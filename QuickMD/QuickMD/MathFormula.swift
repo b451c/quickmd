@@ -211,6 +211,8 @@ enum MathColorRule {
     static var evaluationsForTesting = 0
     /// Tests: how many decisions are kept.
     static var drawnCacheCountForTesting: Int { drawnCache.count }
+    /// Tests that count decisions: the cache emptied, whatever ran before.
+    static func resetCacheForTesting() { drawnCache.removeAll() }
     #endif
 
     private struct DrawnKey: Hashable {
@@ -1669,6 +1671,14 @@ enum MathFormula {
     #if DEBUG
     /// Tests: how many display formulas are kept.
     static var cachedDisplayCountForTesting: Int { cache.count }
+    /// Tests that count typesets: every formula cache emptied, so the count
+    /// does not depend on what ran before (the caches are shared and
+    /// dropped wholesale at their limits). Only speed depends on them.
+    static func resetCachesForTesting() {
+        cache.removeAll()
+        brokenCache.removeAll()
+        breakCache.removeAll()
+    }
     #endif
 
     private struct CacheEntry {

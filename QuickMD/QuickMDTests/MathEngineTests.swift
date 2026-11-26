@@ -1027,6 +1027,13 @@ final class MathEngineTests: XCTestCase {
     /// document of 5 000 formulas in two colours on one ground pays two
     /// decisions, not one per formula (work counter).
     func testTheColourRuleRunsOncePerColourAndGround() {
+        // The decisions are dropped wholesale at their limit: start from a
+        // clean cache, whatever ran before (B3; the worst start first).
+        for index in 0..<(MathColorRule.drawnCacheLimit - 1) {
+            _ = MathColorRule.drawnColor(NSColor(srgbRed: CGFloat(index % 256) / 255, green: CGFloat(index / 256) / 255,
+                                                 blue: 0.5, alpha: 1), on: .white, textColor: .black)
+        }
+        MathColorRule.resetCacheForTesting()
         let theme = Self.darkTheme
         let text = NSColor(theme.textColor), page = MathGround.page(theme), header = MathGround.tableHeader(theme)
         let purple = Self.srgb(0x800080)
@@ -1301,6 +1308,15 @@ final class MathEngineTests: XCTestCase {
     /// at 3.8 : 1 there, a darker red; blue as written).
     private static func drawnOnTheLightPage(_ colour: NSColor) -> NSColor {
         MathColorRule.drawnColor(colour, on: NSColor(lightTheme.backgroundColor), textColor: NSColor(lightTheme.textColor))
+    }
+
+    /// The display cache filled to `free` entries short of its limit: the
+    /// `free + 1`-th formula after it drops the cache wholesale.
+    private static func fillDisplayCache(leavingFree free: Int) {
+        MathFormula.resetCachesForTesting()
+        for index in 0..<(MathFormula.cacheLimit - free) {
+            _ = MathFormula.cachedDisplay("y_{\(index)}", fontSize: 7.5, textColor: .black, background: .white)
+        }
     }
 
     /// The glyph runs of `latex` typeset in the light theme, each with its colour.
@@ -2387,6 +2403,13 @@ final class MathEngineTests: XCTestCase {
     @MainActor
     func testAResizeTypesetsOnlyWhenTheBucketChanges() {
         let theme = Self.lightTheme
+        // Whatever ran before: the shared caches are dropped wholesale at
+        // their limits, so a count of typesets depends on how full they
+        // were (round 10, B3: 473 / 490 / 511 entries gave 39 / 22 / 1
+        // typesets where 0 was asserted). The worst start — the warm-up's
+        // last formula drops the others —, then the seam.
+        Self.fillDisplayCache(leavingFree: 39)
+        MathFormula.resetCachesForTesting()
         let id = UUID().uuidString.prefix(8)
         // A document of ordinary formulas, some scaled at narrow widths (the
         // longest, 531 pt, stays on one line down to 372 pt at 0.7).
@@ -2534,6 +2557,7 @@ final class MathEngineTests: XCTestCase {
         let theme = Self.lightTheme
         let latex = #"\frac{a}{b} + \text{"# + UUID().uuidString + "}"
         let parsed = MarkdownBlockParser(theme: theme, fontScale: 1).parse("$$\n" + latex + "\n$$")
+        MathFormula.resetCachesForTesting()   // B3: whatever ran before
         let before = MathFormula.typesetsForTesting
         // The parse task's main-actor step, then a width change.
         let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: parsed)
