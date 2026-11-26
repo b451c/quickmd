@@ -1323,12 +1323,26 @@ enum MathFormula {
         let image = NSImage(size: typeset.size, flipped: false) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.saveGState()
-            display.draw(context)
+            drawUpright(display, in: context)
             context.restoreGState()
             return true
         }
         image.alignmentRect = typeset.alignment
         return Rendered(image: image, descent: typeset.descent)
+    }
+
+    /// Draws `display` into `context` with the text matrix at identity,
+    /// restoring the context's own after. The text matrix is NOT part of the
+    /// graphics state (`saveGState` does not keep it) and the engine's glyphs
+    /// (`CTLineDraw`, `CTFontDrawGlyphs`) follow it: a text field drawn
+    /// before the formula into the same context (one bitmap) left it flipped
+    /// and the formula came out upside down. Every formula the app draws
+    /// goes through here (`rendered`, `MathFormulaView.draw`).
+    static func drawUpright(_ display: MTDisplay, in context: CGContext) {
+        let matrix = context.textMatrix
+        context.textMatrix = .identity
+        display.draw(context)
+        context.textMatrix = matrix
     }
 
     /// A formula typeset, coloured and placed for its image.
@@ -1955,7 +1969,7 @@ final class MathFormulaView: NSView {
         context.translateBy(x: (bounds.width - layout.size.width * scale) / 2,
                             y: (bounds.height - layout.size.height * scale) / 2)
         context.scaleBy(x: scale, y: scale)
-        layout.display.draw(context)
+        MathFormula.drawUpright(layout.display, in: context)
         context.restoreGState()
     }
 

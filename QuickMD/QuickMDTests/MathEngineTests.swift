@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 
 /// The vendored SwiftMath engine, typeset for real (#59).
 ///
@@ -2689,5 +2690,124 @@ final class MathEngineTests: XCTestCase {
         // The line breaker reads the same: x keeps its script, the run breaks like the rest.
         XCTAssertEqual(Self.breaks(#"x\color{red}^2 + y = z"#), "x|+y|=z")
         XCTAssertEqual(Self.breaks(#"x^\color{red}2 + y = z"#), "x|+y|=z")
+    }
+
+    /// F5: CGContext's text matrix is NOT part of the graphics state
+    /// (`saveGState` does not keep it), and the engine draws glyphs with
+    /// `CTLineDraw` / `CTFontDrawGlyphs`, which use it. A text field drawn
+    /// before a formula into the same context (one bitmap: `cacheDisplay`,
+    /// a print page) left it flipped, and the formula's glyphs came out
+    /// upside down (seen on the round-8 board). Each path that draws a
+    /// formula — the `$$` view, the formula image (inline, quotes, print),
+    /// and SwiftUI's renderer that print and PDF use — draws the same ink
+    /// after a text as alone. Control: without `MathFormula.drawUpright`
+    /// the view path differs.
+    @MainActor
+    func testAFormulaIsDrawnUprightAfterTextInTheSameContext() {
+        let latex = #"p(x) = b + d_{2} + \frac{q}{y}"#
+        let image = MathFormula.render(latex, fontSize: 20, textColor: .black, background: .white)!.image
+        let size = CGSize(width: ceil(image.size.width) + 20, height: ceil(image.size.height) + 40)
+        /// Pixels of the formula's area that differ between two renders.
+        func differing(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, lastRows: Int? = nil) -> Int {
+            var count = 0
+            let rows = min(a.pixelsHigh, b.pixelsHigh)
+            for y in (rows - min(rows, lastRows ?? rows))..<rows {
+                for x in 0..<min(a.pixelsWide, b.pixelsWide) {
+                    guard let p = a.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          let q = b.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if abs(p.redComponent - q.redComponent) + abs(p.greenComponent - q.greenComponent)
+                        + abs(p.blueComponent - q.blueComponent) > 0.25 { count += 1 }
+                }
+            }
+            return count
+        }
+        /// The formula's area of a container drawn with `cacheDisplay`: a text field first (or hidden), then `formula`.
+        func viewRender(textFirst: Bool, formula: NSView) -> NSBitmapImageRep {
+            let container = PaintedGround(frame: NSRect(origin: .zero, size: size))
+            let label = NSTextField(labelWithString: "Text first, drawn into the same bitmap")
+            label.font = NSFont.systemFont(ofSize: 14)
+            label.frame = NSRect(x: 4, y: size.height - 22, width: size.width - 8, height: 18)
+            label.isHidden = !textFirst
+            container.addSubview(label)
+            formula.frame = NSRect(x: 10, y: 4, width: image.size.width, height: image.size.height)
+            container.addSubview(formula)
+            let rep = container.bitmapImageRepForCachingDisplay(in: container.bounds)!
+            container.cacheDisplay(in: container.bounds, to: rep)
+            // Only the formula's area (the bottom of the bitmap, below the text).
+            let area = NSRect(x: 10, y: 4, width: image.size.width, height: image.size.height)
+            let crop = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(area.width * 2), pixelsHigh: Int(area.height * 2),
+                                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            crop.size = area.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: crop)
+            rep.draw(in: NSRect(origin: .zero, size: area.size), from: area, operation: .copy, fraction: 1,
+                     respectFlipped: false, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
+            return crop
+        }
+        func mathView() -> NSView {
+            let view = MathFormulaView()
+            view.show(latex, fontSize: 20, textColor: .black, background: .white)
+            return view
+        }
+        func imageView() -> NSView { NSImageView(image: image) }
+        for (path, make) in [("the $$ view", mathView), ("the formula image", imageView)] {
+            let alone = viewRender(textFirst: false, formula: make())
+            let after = viewRender(textFirst: true, formula: make())
+            XCTAssertGreaterThan(Self.ink(NSImage(cgImage: alone.cgImage!, size: alone.size)), 100, path)
+            XCTAssertEqual(differing(alone, after), 0, "\(path): the same ink after a text field")
+        }
+        // Text drawn straight into a bitmap, then the formula image (as TextKit draws an attachment).
+        func drawnRender(textFirst: Bool) -> NSBitmapImageRep {
+            Self.bitmap(size) {
+                if textFirst {
+                    NSAttributedString(string: "Text first, drawn into the same bitmap",
+                                       attributes: [.font: NSFont.systemFont(ofSize: 14)])
+                        .draw(at: NSPoint(x: 4, y: size.height - 22))
+                }
+                image.draw(in: NSRect(x: 10, y: 4, width: image.size.width, height: image.size.height))
+            }
+        }
+        XCTAssertEqual(differing(drawnRender(textFirst: false), drawnRender(textFirst: true),
+                                 lastRows: Int(image.size.height * 2) + 8), 0, "an image after drawn text")
+        // Print and PDF: SwiftUI's renderer, a text then the formula image, in one context.
+        func swiftUIRender(textFirst: Bool) -> NSBitmapImageRep {
+            let content = VStack(alignment: .leading, spacing: 4) {
+                Text("Text first, drawn into the same context").font(.system(size: 14)).opacity(textFirst ? 1 : 0)
+                Image(nsImage: image)
+            }.padding(4).background(Color.white)
+            let renderer = ImageRenderer(content: content)
+            var made: NSBitmapImageRep?
+            renderer.render { size, draw in
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ceil(size.width)) * 2,
+                                           pixelsHigh: Int(ceil(size.height)) * 2, bitsPerSample: 8, samplesPerPixel: 4,
+                                           hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0)!
+                rep.size = size
+                NSGraphicsContext.saveGraphicsState()
+                let context = NSGraphicsContext(bitmapImageRep: rep)!
+                NSGraphicsContext.current = context
+                context.cgContext.scaleBy(x: 2, y: 2)
+                draw(context.cgContext)
+                NSGraphicsContext.restoreGraphicsState()
+                made = rep
+            }
+            return made!
+        }
+        let printAlone = swiftUIRender(textFirst: false), printAfter = swiftUIRender(textFirst: true)
+        XCTAssertGreaterThan(Self.ink(NSImage(cgImage: printAlone.cgImage!, size: printAlone.size)), 100, "print")
+        // The formula's rows: the bottom of the render, above the padding.
+        XCTAssertEqual(printAlone.pixelsHigh, printAfter.pixelsHigh)
+        XCTAssertEqual(differing(printAlone, printAfter, lastRows: Int(image.size.height * 2) + 8), 0,
+                       "print: the same ink after a text")
+    }
+}
+
+/// A view that paints itself white (a row's background, a board's ground).
+private final class PaintedGround: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        bounds.fill()
     }
 }
