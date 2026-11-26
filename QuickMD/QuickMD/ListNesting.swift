@@ -110,9 +110,27 @@ struct ListNesting {
     func indentedCode(_ line: String) -> (owner: Int, columns: Int)? {
         guard !paragraphOpen, !MarkdownRenderer.isBlankLine(line) else { return nil }
         let indent = MarkdownBlockParser.indentColumns(line)
-        guard let item = items.last(where: { $0.contentColumn <= indent }),
-              indent >= item.contentColumn + 4 else { return nil }
+        guard let item = item(reachedBy: indent), indent >= item.contentColumn + 4 else { return nil }
         return (item.sourceLine, item.contentColumn + 4)
+    }
+
+    /// The content column of the item a block starting on `line` would
+    /// belong to (`item(reachedBy:)`), 0 outside every item: what an HTML
+    /// comment's indentation counts from (`HTMLBlockSyntax.commentStart`),
+    /// asked by the block loop and the definitions pre-pass alike, each of
+    /// its own nesting. Asks only: nothing is opened or closed.
+    func contentColumn(owning line: String) -> Int {
+        guard !items.isEmpty else { return 0 }
+        return item(reachedBy: MarkdownBlockParser.indentColumns(line))?.contentColumn ?? 0
+    }
+
+    /// The deepest open item whose content column `indent` reaches: the
+    /// item a line starting a block at that indentation belongs to. The ONE
+    /// "which item owns this line" rule, asked by `indentedCode` and
+    /// `contentColumn(owning:)` (`close(deeperThan:)` leaves exactly this
+    /// item last).
+    private func item(reachedBy indent: Int) -> Item? {
+        items.last(where: { $0.contentColumn <= indent })
     }
 
     /// Items whose content the column `indent` does not reach are over.

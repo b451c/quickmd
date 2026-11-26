@@ -234,7 +234,8 @@ struct MarkdownBlockParser: Sendable {
             }
             let opensVerbatim = !verbatim.isOpen
             if verbatim.contains(trimmed, line: line, at: originalIndex,
-                                 itemColumn: Self.itemColumn(of: line, in: definitionNesting),
+                                 itemColumn: Self.commentColumn(of: line, marker: trimmed,
+                                                                in: definitionNesting),
                                  nextMath: allNextMath, markerAt: { Self.markerLine(allLines[$0]) }) {
                 lines.append(line)
                 lineMap.append(originalIndex)
@@ -441,7 +442,7 @@ struct MarkdownBlockParser: Sendable {
             // still takes that summary).
             if let open = openContainers.last, open.bodyStart == nil, !Self.isBlank(line),
                !HTMLBlockSyntax.startsSummary(line),
-               HTMLBlockSyntax.commentStart(in: line, contentColumn: Self.itemColumn(of: line, in: nesting)) == nil {
+               HTMLBlockSyntax.commentStart(in: line, contentColumn: nesting.contentColumn(owning: line)) == nil {
                 appendSummary(nil, line: open.sourceLine)
             }
 
@@ -576,7 +577,8 @@ struct MarkdownBlockParser: Sendable {
             // owned by the item the comment is in; a container tag after it
             // is read as a container line.
             if let comment = HTMLBlockSyntax.commentBlock(in: lines, at: i,
-                                                          contentColumn: Self.itemColumn(of: line, in: nesting)) {
+                                                          contentColumn: Self.commentColumn(of: line, marker: trimmedLine,
+                                                                                            in: nesting)) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 let owner = nesting.block(startingAt: line)
                 hiddenStarts.append((position: blocks.count, owner: owner))
@@ -1355,27 +1357,14 @@ struct MarkdownBlockParser: Sendable {
         line.trimmingCharacters(in: spacesAndTabs)
     }
 
-    /// The content column of the list item that would own a block starting
-    /// on `line` (`ListNesting`: the deepest open item whose content column
-    /// the line's indentation reaches), 0 outside a list. What an HTML
-    /// comment's indentation counts from (`HTMLBlockSyntax.commentStart`), in
-    /// the block loop and the definitions pre-pass alike. Asks only: the
-    /// nesting changes nothing. A line whose first character after its
-    /// indentation is not `<` starts no HTML block: 0, after one byte scan.
-    static func itemColumn(of line: String, in nesting: ListNesting) -> Int {
-        guard !nesting.items.isEmpty else { return 0 }
-        var indent = 0
-        for byte in line.utf8 {
-            if byte == UInt8(ascii: " ") {
-                indent += 1
-            } else if byte == UInt8(ascii: "\t") {
-                indent += 4 - indent % 4
-            } else {
-                guard byte == UInt8(ascii: "<") else { return 0 }
-                break
-            }
-        }
-        return nesting.items.last(where: { $0.contentColumn <= indent })?.contentColumn ?? 0
+    /// The column an HTML comment starting on `line` counts its indentation
+    /// from: the content column of the item that owns the line, as its
+    /// nesting decides it (`ListNesting.contentColumn(owning:)`, constraint
+    /// 21). `marker` is `markerLine(line)`: a line that does not start with
+    /// `<` starts no comment whatever the column, so it is not asked (the
+    /// block loop and the pre-pass call this for every line).
+    static func commentColumn(of line: String, marker: String, in nesting: ListNesting) -> Int {
+        marker.hasPrefix("<") ? nesting.contentColumn(owning: line) : 0
     }
 
     /// CommonMark's blank line (`MarkdownRenderer.isBlankLine`): a line of
@@ -2066,7 +2055,7 @@ struct MarkdownBlockParser: Sendable {
         /// `nextMathLines` of the lines and `markerAt` their markers: a `$$`
         /// line is read as the block loop reads it (`mathOpening`).
         /// `itemColumn`: the content column of the item that owns the line
-        /// (`MarkdownBlockParser.itemColumn`), for a comment starting on it.
+        /// (`MarkdownBlockParser.commentColumn`), for a comment starting on it.
         mutating func contains(_ marker: String, line: String, at index: Int, itemColumn: Int,
                                nextMath: [Int?], markerAt: (Int) -> String) -> Bool {
             commentLine = nil

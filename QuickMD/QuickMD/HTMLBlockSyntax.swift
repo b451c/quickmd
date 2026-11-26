@@ -661,7 +661,7 @@ enum HTMLBlockSyntax {
     /// the ONE test: at most three columns of indentation past
     /// `contentColumn`, then `<!--`. The block loop and the definitions
     /// pre-pass pass the content column of the item that owns the line
-    /// (`MarkdownBlockParser.itemColumn`), so `- item⏎⏎    <!--` is a
+    /// (`ListNesting.contentColumn(owning:)`), so `- item⏎⏎    <!--` is a
     /// comment, as on GitHub; context-free callers (`MarkdownBlockParser
     /// .startsHTMLBlock`: laziness, table and paragraph ends, footnote
     /// bodies) pass 0 — they ask about the line as given. Four columns more
