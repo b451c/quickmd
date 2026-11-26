@@ -125,9 +125,11 @@ struct VirtualBlockList: NSViewRepresentable {
     let table: BlockHeightTable
     /// Bumped by `MarkdownView` on every parse. THE signal that `blocks` are new.
     let contentVersion: Int
-    /// Bumped when what the rows DRAW changes without the rows changing (a
-    /// `<details>` toggled: its summary's control turns): the materialized
-    /// cells get fresh root views, like a search change.
+    /// Bumped by `MarkdownView` when a `<details>` was toggled or revealed
+    /// (`DocumentContainers.version`): the rows may be others of the same
+    /// parse (then the list reinstalls, carrying anchor and selection by
+    /// block id), or the same rows drawn anew (the summary's control turns:
+    /// a refresh, like a search change) — `BlockListUpdate`.
     var rowStateVersion: Int = 0
     let searchText: String
     let focusedBlockId: String?
@@ -308,27 +310,39 @@ struct VirtualBlockList: NSViewRepresentable {
         // A half-measured document is never shown: keep the previous model until
         // a consistent (blocks, table) pair arrives (D4).
         if table.count == blocks.count {
-            if coordinator.contentVersion != contentVersion
-                || coordinator.blocks.count != blocks.count
-                || coordinator.table.contentWidth != table.contentWidth {
+            let installed = coordinator.blocks
+            let update = BlockListUpdate.decide(
+                contentChanged: coordinator.contentVersion != contentVersion,
+                widthChanged: coordinator.table.contentWidth != table.contentWidth,
+                countChanged: installed.count != blocks.count,
+                rowStateChanged: coordinator.rowStateVersion != rowStateVersion,
+                drawingChanged: coordinator.searchText != searchText
+                    || coordinator.focusedBlockId != focusedBlockId
+                    || coordinator.focusedOccInBlock != focusedOccInBlock,
+                // Only after a toggle, and only when the count stayed.
+                sameRowIds: { installed.elementsEqual(blocks) { $0.id == $1.id } })
+            switch update {
+            case .install(let rows):
                 // S7: the model is replaced wholesale, never merged. The parent's
-                // table is authoritative at a version/width change; between them
-                // the coordinator's own copy is (it holds the height reports).
-                coordinator.install(blocks: blocks, table: table, contentVersion: contentVersion)
-            } else if coordinator.searchText != searchText
-                        || coordinator.focusedBlockId != focusedBlockId
-                        || coordinator.focusedOccInBlock != focusedOccInBlock
-                        || coordinator.rowStateVersion != rowStateVersion {
-                // D11 — same rows, new highlighting: hand the materialized cells
+                // table is authoritative at a version/width/rows change; between
+                // them the coordinator's own copy is (it holds the height reports).
+                coordinator.install(blocks: blocks, table: table, contentVersion: contentVersion, rows: rows)
+            case .refresh:
+                // D11 — same rows, new highlighting (or a toggle that showed or
+                // hid nothing: its control turns): hand the materialized cells
                 // a fresh root view. SwiftUI diffs it and `.id(block.id)` keeps
                 // each block's state (loaded images, rendered diagrams).
                 coordinator.refreshMaterializedRootViews()
+            case .none:
+                break
             }
+            // Taken only with a consistent pair: a toggle that arrived while the
+            // table was still being measured is compared when it lands.
+            coordinator.rowStateVersion = rowStateVersion
         }
         coordinator.searchText = searchText
         coordinator.focusedBlockId = focusedBlockId
         coordinator.focusedOccInBlock = focusedOccInBlock
-        coordinator.rowStateVersion = rowStateVersion
 
         if let request = scrollRequest, request.token != coordinator.lastScrollToken {
             coordinator.lastScrollToken = request.token
@@ -571,13 +585,19 @@ struct VirtualBlockList: NSViewRepresentable {
         /// is in the space above the block.
         private struct CapturedAnchor {
             let row: Int
+            /// The row's block: what a toggle's install finds it by
+            /// (`BlockListUpdate.Rows.otherRows`; ids are stable within a parse).
+            let blockId: String
             let offsetFromBlockTop: CGFloat
             let sourceLine: Int
             let signature: String
         }
 
+        /// `rows` says how the new rows relate to the installed ones
+        /// (`BlockListUpdate`): it decides what the selection keeps and how
+        /// the reader's place is found again.
         func install(blocks newBlocks: [MarkdownBlock], table newTable: BlockHeightTable,
-                     contentVersion newVersion: Int) {
+                     contentVersion newVersion: Int, rows: BlockListUpdate.Rows) {
             guard let tableView else { return }
             #if DEBUG
             let signpostID = listSignpost.makeSignpostID()
@@ -587,6 +607,7 @@ struct VirtualBlockList: NSViewRepresentable {
             #endif
 
             let anchor = captureAnchor()
+            let previousBlocks = blocks
             let previousCount = blocks.count
             self.anchor = nil
             glide.settle()
@@ -602,17 +623,18 @@ struct VirtualBlockList: NSViewRepresentable {
             rowForBlockId.reserveCapacity(newBlocks.count)
             for (index, block) in newBlocks.enumerated() { rowForBlockId[block.id] = index }
             // Before `reloadData`, which configures cells (atomic-row tints)
-            // from it. Clears the selection on a new content version and keeps
-            // it across width-only reinstalls (S-D11).
+            // from it. Clears the selection on a new content version, keeps it
+            // across width-only reinstalls (S-D11) and carries it by block id
+            // across a toggle.
             selection.install(blocks: newBlocks, rowForBlockId: rowForBlockId,
-                              contentVersion: newVersion)
+                              contentVersion: newVersion, rows: rows)
 
             // `reloadData()` re-queries `heightOfRow` for every row (verified on
             // macOS 15 for both an unchanged and a changed row count), so no
             // separate `noteHeightOfRows` pass is needed here.
             tableView.reloadData()
             if let anchor {
-                restore(anchor, previousCount: previousCount)
+                restore(anchor, previousCount: previousCount, previousBlocks: previousBlocks, rows: rows)
             } else if previousCount == 0 {
                 // First content in this list. The top content inset only becomes
                 // visible space once the clip view is scrolled to its minimum,
@@ -695,7 +717,7 @@ struct VirtualBlockList: NSViewRepresentable {
 
             let top = contentTopY()
             if preferringLastAnchor, let anchor, let row = anchoredRow(contentTop: top) {
-                return CapturedAnchor(row: row, offsetFromBlockTop: anchor.offset,
+                return CapturedAnchor(row: row, blockId: blocks[row].id, offsetFromBlockTop: anchor.offset,
                                       sourceLine: blocks[row].sourceLine,
                                       signature: blocks[row].anchorSignature)
             }
@@ -718,7 +740,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 #endif
             }
             guard row >= 0, row < blocks.count else { return nil }
-            return CapturedAnchor(row: row,
+            return CapturedAnchor(row: row, blockId: blocks[row].id,
                                   offsetFromBlockTop: RowGeometry.anchorOffset(
                                       contentTop: top, rowRect: tableView.rect(ofRow: row),
                                       spacingAbove: table.spacing(row)),
@@ -735,13 +757,32 @@ struct VirtualBlockList: NSViewRepresentable {
                                                blocks: blocks)
         }
 
-        private func restore(_ anchor: CapturedAnchor, previousCount: Int) {
+        /// `previousBlocks` / `rows`: the rows the anchor was captured in and
+        /// how the new ones relate to them (`install`); a style switch
+        /// restores into the same rows.
+        private func restore(_ anchor: CapturedAnchor, previousCount: Int,
+                             previousBlocks: [MarkdownBlock] = [], rows: BlockListUpdate.Rows = .sameRows) {
             guard let tableView, !blocks.isEmpty else { return }
             var row = anchor.row
+            var offset = anchor.offsetFromBlockTop
             #if DEBUG
             var matchedBy = "index"
             #endif
-            if previousCount != blocks.count || row >= blocks.count {
+            if rows == .otherRows, let carried = BlockListUpdate.carriedAnchor(
+                fromRow: anchor.row,
+                previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
+                newRow: { self.rowForBlockId[$0] }) {
+                // A toggle: the same parse, other rows. The block is the
+                // identity (a row index or a signature could name another
+                // block): the reader stays exactly where they were, and the
+                // rows above a toggled summary do not move. If the block is
+                // now hidden, the summary that hides it goes to the top.
+                row = carried.row
+                if !carried.isSameBlock { offset = 0 }
+                #if DEBUG
+                matchedBy = carried.isSameBlock ? "block id" : "hiding summary"
+                #endif
+            } else if previousCount != blocks.count || row >= blocks.count {
                 // The document changed shape (auto-reload inserted or removed
                 // blocks), so the row index means nothing on its own.
                 //
@@ -766,9 +807,9 @@ struct VirtualBlockList: NSViewRepresentable {
             }
             guard row >= 0, row < tableView.numberOfRows else { return }
             #if DEBUG
-            listLog.debug("restoreAnchor: by \(matchedBy, privacy: .public), row \(anchor.row) → \(row), offset=\(anchor.offsetFromBlockTop, format: .fixed(precision: 1))")
+            listLog.debug("restoreAnchor: by \(matchedBy, privacy: .public), row \(anchor.row) → \(row), offset=\(offset, format: .fixed(precision: 1))")
             #endif
-            place(row: row, offset: anchor.offsetFromBlockTop, animated: false)
+            place(row: row, offset: offset, animated: false)
         }
 
         /// Puts the reader `offset` below row `row`'s block top in the CURRENT
@@ -2105,16 +2146,28 @@ final class SelectionController: NSObject {
     /// clears the selection, because its offsets point into the OLD strings.
     /// A width-only reinstall (resize, reading mode, sidebars) keeps it: same
     /// blocks, same strings, the offsets are still valid — only the wrap moved.
+    /// A toggled `<details>` (`rows == .otherRows`: same parse, other rows)
+    /// carries it to the blocks' new rows when every row it touches is still
+    /// shown, and clears it when part of it was hidden
+    /// (`DocumentSelection.carried`).
     func install(blocks newBlocks: [MarkdownBlock], rowForBlockId newRows: [String: Int],
-                 contentVersion newVersion: Int) {
-        let sameContent = newVersion == contentVersion && newBlocks.count == blocks.count
+                 contentVersion newVersion: Int, rows: BlockListUpdate.Rows) {
+        let previousBlocks = blocks
+        let sameParse = newVersion == contentVersion
         blocks = newBlocks
         rowForBlockId = newRows
         contentVersion = newVersion
-        guard !sameContent else { return }
+        if sameParse, rows == .sameRows, previousBlocks.count == newBlocks.count { return }
+        // Row numbers (or the strings) changed: lengths are per row.
         lengthCache = [:]
-        guard selection != nil else { return }
-        selection = nil
+        guard let previous = selection else { return }
+        if sameParse, rows == .otherRows {
+            selection = previous.carried(
+                previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
+                newRow: { newRows[$0] })
+        } else {
+            selection = nil
+        }
         // Text views only: the cells' tints are reconfigured by the
         // `reloadData` that follows (the table's row geometry is still the old
         // one at this point, so it is not asked about rows here).

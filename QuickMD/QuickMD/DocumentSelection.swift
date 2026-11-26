@@ -133,6 +133,29 @@ struct DocumentSelection: Equatable {
         if focus > unit.end { return DocumentSelection(anchor: unit.start, focus: focus) }
         return DocumentSelection(anchor: unit.start, focus: unit.end)
     }
+
+    /// This selection in another row list of the SAME parse — a `<details>`
+    /// was toggled (`BlockListUpdate.Rows.otherRows`) — or nil when part of
+    /// it is no longer shown.
+    ///
+    /// `previousId` names the block of an old row, `newRow` finds a block's
+    /// row in the new list. Every row from the first to the last the
+    /// selection touches must still be shown; then anchor and focus move to
+    /// their blocks' new rows with their offsets unchanged (same parse, same
+    /// strings). Rows that appear between them (a section opened inside the
+    /// selection) become part of it, as in a browser. An empty selection
+    /// (the point a click parked) is carried the same way.
+    func carried(previousId: (Int) -> String?, newRow: (String) -> Int?) -> DocumentSelection? {
+        let (start, end) = normalized
+        guard start.row >= 0, start.row <= end.row else { return nil }
+        for row in start.row...end.row {
+            guard let id = previousId(row), newRow(id) != nil else { return nil }
+        }
+        guard let anchorId = previousId(anchor.row), let anchorRow = newRow(anchorId),
+              let focusId = previousId(focus.row), let focusRow = newRow(focusId) else { return nil }
+        return DocumentSelection(anchor: SelectionPoint(row: anchorRow, offset: anchor.offset),
+                                 focus: SelectionPoint(row: focusRow, offset: focus.offset))
+    }
 }
 
 // MARK: - Autoscroll at the screen edge

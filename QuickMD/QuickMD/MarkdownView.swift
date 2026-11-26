@@ -33,18 +33,13 @@ struct MarkdownView: View {
     /// What the `fileMissing` banner says (gone, or there but unreadable).
     @State private var fileProblem: FileWatcher.Problem = .missing
     @State private var cachedBlocks: [MarkdownBlock] = []
-    /// Some block of `cachedBlocks` opens an HTML container (`<details>`):
-    /// only then is the list handed a `ContainerPresentation`.
-    @State private var documentHasContainers = false
-    /// The containers (`HTMLContainer.id`) the reader toggled away from
-    /// their default (`<details open>` or not). Positional ids, like block
-    /// ids: kept across a re-parse, so a reload or a keystroke side by side
-    /// does not close what the reader opened.
-    @State private var containerToggles = Set<Int>()
-    /// Bumped on every toggle: the list redraws its rows even when the
-    /// toggle showed or hid none (an empty `<details>`), so the disclosure
-    /// control turns.
-    @State private var containerToggleVersion = 0
+    /// The `<details>` of `cachedBlocks`: the reader's open / closed choices
+    /// (by caption key, so a reload or a keystroke side by side does not
+    /// close what the reader opened, even with a container added above) and
+    /// the rows the list shows (`ContainerPresentation`, built once per
+    /// parse, measurement or toggle — never per body evaluation). Nothing
+    /// for a document without containers.
+    @State private var containers = DocumentContainers()
     /// Incremented on every successful parse. Text blocks use it to invalidate
     /// their NSAttributedString caches — a font-size-only change leaves the
     /// characters identical, so nothing cheaper detects it reliably.
@@ -329,14 +324,15 @@ struct MarkdownView: View {
                     // `measured.table`, one layout path for every document size,
                     // nothing estimated — see VirtualBlockList.swift.
                     // Closed `<details>` leave their blocks out of the list
-                    // (`ContainerPresentation`); rows it reports are mapped
-                    // back to the parse's.
-                    let shown = shownContainers
+                    // (`ContainerPresentation`, already built — reading it
+                    // costs nothing); rows it reports are mapped back to the
+                    // parse's.
+                    let shown = containers.presentation
                     VirtualBlockList(
                         blocks: shown?.blocks ?? cachedBlocks,
                         table: shown?.table ?? measured.table,
                         contentVersion: contentVersion,
-                        rowStateVersion: containerToggleVersion,
+                        rowStateVersion: containers.version,
                         searchText: searchText,
                         focusedBlockId: focusedBlockId,
                         focusedOccInBlock: focusedOccInBlock,
@@ -344,7 +340,9 @@ struct MarkdownView: View {
                         layoutStyle: isReadingMode ? .reading(fontScale: CGFloat(renderedFontScale)) : .standard,
                         contentWidth: $contentWidth,
                         onHeightReport: { blockId, row, height in
-                            applyHeightReport(blockId: blockId, row: shown?.documentRow(row) ?? row, height: height)
+                            applyHeightReport(blockId: blockId,
+                                              row: containers.presentation?.documentRow(row) ?? row,
+                                              height: height)
                         },
                         content: { block in AnyView(hostedBlockView(for: block)) },
                         selectableText: { block, version in
@@ -903,7 +901,6 @@ struct MarkdownView: View {
             let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: parsed.blocks)
             heightCache.removeAll()  // new content/theme — stale heights would mis-seed diagrams
             cachedBlocks = blocks
-            documentHasContainers = blocks.contains { $0.opensContainer != nil }
             renderedFontScale = Double(scale)
             contentVersion += 1
             // The column this parse was measured at, in the same transaction
@@ -921,6 +918,10 @@ struct MarkdownView: View {
                                                       theme: currentTheme, fontScale: scale,
                                                       contentWidth: width, math: .swiftMath)
                 : .empty
+            // Before anything below can ask to reveal a block (landing,
+            // cross-document anchor): the containers of THESE blocks.
+            containers.install(blocks: blocks, contentVersion: contentVersion, table: measured.table,
+                               rhythm: measured.rhythm, fontScale: scale)
             headings = ToCEntry.entries(of: blocks)
             // A landing that waited for THIS parse (Source Edit saved, then
             // left before the re-parse arrived): requested in the transaction
@@ -983,6 +984,8 @@ struct MarkdownView: View {
                                                           math: .swiftMath,
                                                           reusing: reusableStrings,
                                                           reusingTables: reusableTables)
+            containers.install(blocks: blocks, contentVersion: version, table: measured.table,
+                               rhythm: measured.rhythm, fontScale: scale)
             if firstTableForParse {
                 rerunSearchAfterReparse()
                 followCrossDocumentAnchor()
@@ -1506,7 +1509,7 @@ struct MarkdownView: View {
                     toggleToolTip: block.opensContainer.map { container in
                         { url in
                             HTMLBlockSyntax.toggledContainer(url) == container.id
-                                ? ContainerDisclosureControl.toolTip(isOpen: isContainerOpen(container)) : nil
+                                ? ContainerDisclosureControl.toolTip(isOpen: containers.isOpen(container)) : nil
                         }
                     }
                 )
@@ -1516,7 +1519,7 @@ struct MarkdownView: View {
                     // the measurer wrapped it at). A click on the caption
                     // toggles too, through its link.
                     HStack(alignment: .top, spacing: 0) {
-                        ContainerDisclosureControl(isOpen: isContainerOpen(container), theme: theme,
+                        ContainerDisclosureControl(isOpen: containers.isOpen(container), theme: theme,
                                                    fontScale: scale) {
                             toggleContainer(container.id)
                         }
@@ -1618,36 +1621,17 @@ struct MarkdownView: View {
 
     // MARK: - HTML containers (`<details>`)
 
-    /// What the list shows when the document has containers; nil when it
-    /// has none (every block shown, nothing to map).
-    private var shownContainers: ContainerPresentation? {
-        guard documentHasContainers else { return nil }
-        return ContainerPresentation(blocks: cachedBlocks, table: measured.table, rhythm: measured.rhythm,
-                                     fontScale: CGFloat(renderedFontScale), isOpen: isContainerOpen)
-    }
-
-    private func isContainerOpen(_ container: HTMLContainer) -> Bool {
-        container.kind.isOpenByDefault != containerToggles.contains(container.id)
-    }
-
+    /// Opens or closes container `id` of the current parse (its control, its
+    /// caption's link): the presentation is rebuilt once, here, and the list
+    /// reinstalls its rows or redraws them (`BlockListUpdate`).
     private func toggleContainer(_ id: Int) {
-        if containerToggles.remove(id) == nil { containerToggles.insert(id) }
-        containerToggleVersion += 1
+        containers.toggle(id)
     }
 
-    /// Opens every closed container block `blockId` is inside: its innermost
-    /// one and up its parents.
+    /// Opens every closed container block `blockId` is inside (its
+    /// innermost one and up its parents).
     private func revealContainers(of blockId: String) {
-        guard documentHasContainers,
-              let block = cachedBlocks.first(where: { $0.id == blockId }), let innermost = block.container
-        else { return }
-        var byId: [Int: HTMLContainer] = [:]
-        for summary in cachedBlocks { if let container = summary.opensContainer { byId[container.id] = container } }
-        var next: Int? = innermost
-        while let id = next, let container = byId[id] {
-            if !isContainerOpen(container) { toggleContainer(id) }
-            next = container.parent.flatMap { $0 < id ? $0 : nil }
-        }
+        containers.reveal(blockId: blockId)
     }
 
     // MARK: - Search Helpers
@@ -1862,6 +1846,8 @@ struct MarkdownView: View {
         guard row < table.heights.count, abs(table.heights[row] - height) >= 0.5 else { return }
         // The block's height only: its space above stays as measured.
         measured = measured.replacingHeight(height, at: row)
+        // The list's rows follow without being rebuilt.
+        containers.replaceHeight(height, atDocumentRow: row)
     }
 
     /// Recompute focusedBlockId and focusedOccInBlock from currentMatchIndex

@@ -6,9 +6,21 @@ import CoreGraphics
 // The parse keeps every block of a document, inside a container or not
 // (`MarkdownBlock.container`, `HTMLContainer`): search, copy, the table of
 // contents and print see a closed `<details>`'s content. Only the document
-// LIST shows less, and what it shows is decided here, on the view side
-// (`ContainerPresentation`). A document without containers is never
-// handed one.
+// LIST shows less, and what it shows is decided here, on the view side:
+//
+//  * `ContainerPresentation` — the rows of one parse the list shows for one
+//    set of open / closed containers, with the height table cut to match.
+//  * `DocumentContainers` — one window's state: the reader's choices (by
+//    `HTMLContainer.key`, so they survive edits elsewhere in the file) and
+//    the presentation built from them, rebuilt only when an input changes
+//    (a parse, a measurement, a toggle) and never per body evaluation.
+//  * `BlockListUpdate` — what `VirtualBlockList` does with a new (blocks,
+//    table) pair: install, redraw, or nothing. A toggle reinstalls only when
+//    it changed WHICH rows are shown; rows are then matched by block id
+//    (scroll anchor, selection), never by index.
+//
+// A document without containers does no work in any of them: no
+// presentation, no toggle state, and the list compares nothing.
 //
 // Compiled into the app and the test target (no view code).
 
@@ -132,5 +144,226 @@ struct ContainerPresentation {
     private static func isHidden(_ block: MarkdownBlock, bodyHidden: [Bool]) -> Bool {
         guard let id = block.container, id >= 0, id < bodyHidden.count else { return false }
         return bodyHidden[id]
+    }
+}
+
+// MARK: - One window's state
+
+/// The reader's `<details>` state in one window and what it makes the list
+/// show. `MarkdownView` holds one (`@State`) and hands the list
+/// `presentation` (nil: the parse itself) and `version`.
+///
+/// The presentation is built when an input changes — `install` (a parse
+/// landed, or a measurement at a new width), `toggle`, `reveal` — and read
+/// for free otherwise: the view's body runs on every search keystroke,
+/// height report and toast. A height report patches it in place
+/// (`replaceHeight`). For a document without containers `install` keeps
+/// nothing and every other call returns at once.
+struct DocumentContainers {
+    /// What the presentation is built from: the parse's blocks and their
+    /// measurement.
+    private struct Source {
+        let blocks: [MarkdownBlock]
+        var table: BlockHeightTable
+        let rhythm: [BlockLayout.Spacing.Row]
+        let fontScale: CGFloat
+    }
+
+    /// The installed parse's containers, in id order. Empty for a document
+    /// without any.
+    private(set) var containers: [HTMLContainer] = []
+    /// The parse's row of each container's summary, by container id.
+    private var summaryRows: [Int] = []
+    /// The reader's choices, by `HTMLContainer.key`: open (true) or closed.
+    /// A container the reader never toggled follows its tag. Only keys of
+    /// the installed parse are kept, so this never outgrows the document.
+    private var chosen: [String: Bool] = [:]
+    private var source: Source?
+    /// The parse the containers were read from.
+    private var contentVersion: Int?
+    /// What the list shows; nil for a document without containers (the
+    /// list is handed the parse itself).
+    private(set) var presentation: ContainerPresentation?
+    /// Bumped by every toggle and reveal: the list redraws its rows even
+    /// when nothing was shown or hidden (an empty `<details>`'s control
+    /// still turns), and reinstalls when the shown rows changed
+    /// (`VirtualBlockList.rowStateVersion`, `BlockListUpdate`).
+    private(set) var version = 0
+    #if DEBUG
+    /// Presentations built (test seam): once per change, never per read.
+    private(set) var presentationBuilds = 0
+    #endif
+
+    var hasContainers: Bool { !containers.isEmpty }
+
+    /// Whether the reader sees `container`'s blocks.
+    func isOpen(_ container: HTMLContainer) -> Bool {
+        chosen[container.key] ?? container.kind.isOpenByDefault
+    }
+
+    /// The container `id` of the installed parse.
+    func container(_ id: Int) -> HTMLContainer? {
+        if id >= 0, id < containers.count, containers[id].id == id { return containers[id] }
+        return containers.first { $0.id == id }
+    }
+
+    /// The parse's row of `container`'s summary.
+    func summaryRow(of container: HTMLContainer) -> Int? {
+        guard container.id >= 0, container.id < summaryRows.count,
+              self.container(container.id) === container else { return nil }
+        return summaryRows[container.id]
+    }
+
+    /// A parse landed (new `contentVersion`), or the same parse was measured
+    /// again (same version, new table). Reads the containers once per
+    /// parse; the reader's choices whose key the new parse does not have are
+    /// dropped. `table` / `rhythm` are `blocks`' measurement (may be
+    /// unmeasured), `fontScale` the parse's.
+    mutating func install(blocks: [MarkdownBlock], contentVersion: Int, table: BlockHeightTable,
+                          rhythm: [BlockLayout.Spacing.Row], fontScale: CGFloat) {
+        if contentVersion != self.contentVersion {
+            self.contentVersion = contentVersion
+            containers = []
+            summaryRows = []
+            for row in blocks.indices {
+                guard let container = blocks[row].opensContainer else { continue }
+                containers.append(container)
+                summaryRows.append(row)
+            }
+            if !chosen.isEmpty {
+                let keys = Set(containers.map(\.key))
+                chosen = chosen.filter { keys.contains($0.key) }
+            }
+        }
+        guard !containers.isEmpty else {
+            source = nil
+            presentation = nil
+            return
+        }
+        source = Source(blocks: blocks, table: table, rhythm: rhythm, fontScale: fontScale)
+        rebuild()
+    }
+
+    /// The reader opened or closed container `id` (its control, its
+    /// caption's link).
+    mutating func toggle(_ id: Int) {
+        guard let container = container(id) else { return }
+        chosen[container.key] = !isOpen(container)
+        version += 1
+        rebuild()
+    }
+
+    /// Opens every closed container around the block `blockId` — a search
+    /// match, a heading, a link target inside a closed `<details>` — walking
+    /// up from its innermost one (`HTMLContainer.parent`). True when any
+    /// opened.
+    @discardableResult
+    mutating func reveal(blockId: String) -> Bool {
+        guard !containers.isEmpty, let source,
+              let block = source.blocks.first(where: { $0.id == blockId }) else { return false }
+        var changed = false
+        var next = block.container
+        while let id = next, let container = container(id) {
+            if !isOpen(container) {
+                chosen[container.key] = true
+                changed = true
+            }
+            // A parent's id is lower: the walk ends.
+            next = container.parent.flatMap { $0 < id ? $0 : nil }
+        }
+        guard changed else { return false }
+        version += 1
+        rebuild()
+        return true
+    }
+
+    /// A `.reported` row of the parse's row `row` told its real height:
+    /// the presentation follows without being rebuilt.
+    mutating func replaceHeight(_ height: CGFloat, atDocumentRow row: Int) {
+        guard var source, row >= 0, row < source.table.count else { return }
+        source.table = source.table.replacingHeight(height, at: row)
+        self.source = source
+        presentation = presentation?.replacingHeight(height, atDocumentRow: row)
+    }
+
+    private mutating func rebuild() {
+        guard let source else {
+            presentation = nil
+            return
+        }
+        let chosen = self.chosen
+        presentation = ContainerPresentation(blocks: source.blocks, table: source.table, rhythm: source.rhythm,
+                                             fontScale: source.fontScale,
+                                             isOpen: { chosen[$0.key] ?? $0.kind.isOpenByDefault })
+        #if DEBUG
+        presentationBuilds += 1
+        #endif
+    }
+}
+
+// MARK: - How a presentation reaches the list
+
+/// What `VirtualBlockList.updateNSView` does with a (blocks, table) pair of
+/// matching count — the one rule, decided from cheap comparisons first.
+enum BlockListUpdate: Equatable {
+    /// How the rows of an install relate to the installed ones.
+    enum Rows: Equatable {
+        /// Another parse (or the first): new strings, and block ids that are
+        /// only positional. The selection is cleared; the scroll anchor is
+        /// found again by content (`anchorSignature`) or source line.
+        case newContent
+        /// The same rows of the same parse, at another width: row indices,
+        /// selection offsets and the anchor's row all hold.
+        case sameRows
+        /// The same parse, other rows — a `<details>` was toggled. Ids are
+        /// stable within one parse, so the anchor and the selection are
+        /// carried by block id (`carriedAnchor`,
+        /// `DocumentSelection.carried`).
+        case otherRows
+    }
+
+    case install(Rows)
+    /// Same rows, new drawing (search, focus, a toggle that showed or hid
+    /// nothing): the materialized cells get fresh root views.
+    case refresh
+    case none
+
+    /// - Parameters:
+    ///   - contentChanged: another `contentVersion` than the installed one.
+    ///   - widthChanged: the table was measured at another width.
+    ///   - countChanged: another number of rows.
+    ///   - rowStateChanged: `rowStateVersion` moved (a toggle or a reveal).
+    ///   - drawingChanged: search term or focus moved.
+    ///   - sameRowIds: whether the rows are the installed ones, id for id —
+    ///     asked only when a toggle could have changed them with the count
+    ///     unchanged (two toggles in one update), so a document without
+    ///     containers never compares a row.
+    static func decide(contentChanged: Bool, widthChanged: Bool, countChanged: Bool,
+                       rowStateChanged: Bool, drawingChanged: Bool,
+                       sameRowIds: () -> Bool) -> BlockListUpdate {
+        if contentChanged { return .install(.newContent) }
+        if countChanged || (rowStateChanged && !sameRowIds()) { return .install(.otherRows) }
+        if widthChanged { return .install(.sameRows) }
+        if drawingChanged || rowStateChanged { return .refresh }
+        return .none
+    }
+
+    /// Where an `.otherRows` install keeps the reader whose top row was
+    /// `row` of the previous rows (`previousId`): on the same block when it
+    /// is still shown (`isSameBlock`, keep the offset into it) — whatever
+    /// was toggled above or below, the reading position holds — and else on
+    /// the nearest earlier block still shown, which is the summary row of
+    /// the container that now hides it (every block between that summary
+    /// and this one is in the same hidden body). Nil when neither exists.
+    static func carriedAnchor(fromRow row: Int, previousId: (Int) -> String?,
+                              newRow: (String) -> Int?) -> (row: Int, isSameBlock: Bool)? {
+        guard let id = previousId(row) else { return nil }
+        if let shown = newRow(id) { return (shown, true) }
+        var earlier = row - 1
+        while earlier >= 0 {
+            if let id = previousId(earlier), let shown = newRow(id) { return (shown, false) }
+            earlier -= 1
+        }
+        return nil
     }
 }

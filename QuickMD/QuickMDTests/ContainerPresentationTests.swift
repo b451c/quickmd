@@ -2,11 +2,15 @@ import XCTest
 import AppKit
 
 /// `<details>` on the view side (`ContainerPresentation.swift`): what the
-/// list shows and the cost of deep nesting.
+/// list shows, the reader's choices across re-parses, how a toggle reaches
+/// the list (rows, scroll anchor, selection) and the cost of deep nesting.
 ///
 /// Negative controls (each checked by breaking the code on purpose and
 /// seeing the named test fail):
-/// - keys made of the positional id → `testKeysAreCaptionsWithOrdinalsAndIdsStayPositional`;
+/// - `presentation` rebuilt per read → `testThePresentationIsBuiltOncePerChangeNeverPerRead`;
+/// - the update rule ignoring the row ids → `testATogglePairWithTheSameCountReinstalls`;
+/// - keys made of the positional id → `testTheReadersChoiceFollowsItsCaptionAcrossAContainerAddedAbove`;
+/// - a selection always cleared on a toggle → `testASelectionIsCarriedAcrossAToggleAbove`;
 /// - the per-body (quadratic) container tagging → `testTenThousandNestedDetailsCostLinearTime`.
 final class ContainerPresentationTests: XCTestCase {
 
@@ -28,42 +32,155 @@ final class ContainerPresentationTests: XCTestCase {
                          contentWidth: width, spacingAbove: (0..<count).map { $0 == 0 ? 0 : 7 })
     }
 
-    // MARK: - V5: nesting costs one number per block
-
-    func testABlockStoresItsInnermostContainerAndContainersTheirParent() {
-        let blocks = parse("<details>\n<summary>O</summary>\n\n<details>\n<summary>I</summary>\n\ndeep\n</details>\n\nouter\n</details>")
-        XCTAssertEqual(blocks.map { plainText($0) }, ["O", "I", "deep", "outer"])
-        XCTAssertEqual(blocks.map(\.container), [nil, 0, 1, 0])
-        XCTAssertEqual(blocks.compactMap(\.opensContainer).map(\.parent), [nil, 0])
+    private func installed(_ blocks: [MarkdownBlock], version: Int = 1,
+                           into state: inout DocumentContainers) {
+        state.install(blocks: blocks, contentVersion: version, table: table(blocks.count), rhythm: [], fontScale: 1)
     }
 
-    /// 10 000 unclosed `<details>` (100 KB): the parse and the presentation
-    /// stay linear in the count.
-    func testTenThousandNestedDetailsCostLinearTime() {
-        func work(_ count: Int) -> (text: String, table: BlockHeightTable) {
-            let text = String(repeating: "<details>\n", count: count)
-            return (text, table(parse(text).count))
-        }
-        func run(_ input: (text: String, table: BlockHeightTable)) -> (blocks: [MarkdownBlock], shown: Int) {
-            let blocks = parse(input.text)
-            let shown = ContainerPresentation(blocks: blocks, table: input.table, rhythm: [], fontScale: 1,
-                                              isOpen: { $0.kind.isOpenByDefault })
-            return (blocks, shown.blocks.count)
-        }
-        // What the timed work does, at the full size.
-        let full = run(work(10_000))
-        XCTAssertEqual(full.blocks.compactMap(\.opensContainer).count, 10_000)
-        XCTAssertEqual(full.shown, 1, "every body closed: only the outermost summary")
-        XCTAssertEqual(full.blocks.last?.opensContainer?.parent, 9_998)
-
-        let cost = CostScaling.compare(small: 1_250, limit: 24) { count in
-            let input = work(count)
-            return { _ = run(input) }
-        }
-        XCTAssertLessThan(cost.ratio, 24, cost.description)
+    private func shownTexts(_ state: DocumentContainers) -> [String] {
+        (state.presentation?.blocks ?? []).map { plainText($0) ?? "<\($0.id)>" }
     }
 
-    // MARK: - Keys
+    private static let oneSection = "intro\n\n<details>\n<summary>A</summary>\n\na body\n</details>\n\nmiddle\n\nend"
+
+    // MARK: - V1: built once per change
+
+    func testThePresentationIsBuiltOncePerChangeNeverPerRead() {
+        let blocks = parse(Self.oneSection)
+        var state = DocumentContainers()
+        installed(blocks, into: &state)
+        XCTAssertEqual(state.presentationBuilds, 1)
+        for _ in 0..<100 { XCTAssertEqual(state.presentation?.blocks.count, 4) }
+        XCTAssertEqual(state.presentationBuilds, 1, "reading the presentation builds nothing")
+
+        state.replaceHeight(99, atDocumentRow: 3)
+        XCTAssertEqual(state.presentationBuilds, 1, "a height report patches it")
+        XCTAssertEqual(state.presentation?.table.heights[2], 99, "the report reached the shown row of document row 3")
+
+        state.toggle(0)
+        XCTAssertEqual(state.presentationBuilds, 2, "a toggle builds once")
+        XCTAssertEqual(shownTexts(state), ["intro", "A", "a body", "middle", "end"])
+        XCTAssertEqual(state.presentation?.table.heights[3], 99, "the reported height survives the rebuild")
+
+        state.install(blocks: blocks, contentVersion: 1, table: table(blocks.count, width: 300), rhythm: [],
+                      fontScale: 1)
+        XCTAssertEqual(state.presentationBuilds, 3, "a re-measure builds once")
+        XCTAssertEqual(state.presentation?.blocks.count, 5, "the reader's toggle holds across a re-measure")
+    }
+
+    func testADocumentWithoutContainersBuildsAndKeepsNothing() {
+        var state = DocumentContainers()
+        installed(parse("# Title\n\ntext\n\n- item"), into: &state)
+        XCTAssertNil(state.presentation)
+        XCTAssertFalse(state.hasContainers)
+        XCTAssertEqual(state.presentationBuilds, 0)
+        state.toggle(0)
+        XCTAssertFalse(state.reveal(blockId: "text-1"))
+        state.replaceHeight(40, atDocumentRow: 1)
+        XCTAssertEqual(state.version, 0)
+        XCTAssertEqual(state.presentationBuilds, 0)
+    }
+
+    // MARK: - V2: how a toggle reaches the list
+
+    /// Two sections, one open: toggling both in one update keeps the count.
+    func testATogglePairWithTheSameCountReinstalls() {
+        let blocks = parse("<details>\n<summary>A</summary>\n\na\n</details>\n\n<details open>\n<summary>B</summary>\n\nb\n</details>")
+        var state = DocumentContainers()
+        installed(blocks, into: &state)
+        let before = state.presentation?.blocks ?? []
+        state.toggle(0)
+        state.toggle(1)
+        let after = state.presentation?.blocks ?? []
+        XCTAssertEqual(before.count, after.count, "fixture: the same number of rows")
+        XCTAssertNotEqual(before.map(\.id), after.map(\.id))
+        let update = BlockListUpdate.decide(contentChanged: false, widthChanged: false, countChanged: false,
+                                            rowStateChanged: true, drawingChanged: false,
+                                            sameRowIds: { before.elementsEqual(after) { $0.id == $1.id } })
+        XCTAssertEqual(update, .install(.otherRows), "other rows: never a refresh over stale rows")
+    }
+
+    func testTheUpdateRule() {
+        func decide(content: Bool = false, width: Bool = false, count: Bool = false, rowState: Bool = false,
+                    drawing: Bool = false, sameIds: Bool = true) -> BlockListUpdate {
+            BlockListUpdate.decide(contentChanged: content, widthChanged: width, countChanged: count,
+                                   rowStateChanged: rowState, drawingChanged: drawing, sameRowIds: { sameIds })
+        }
+        XCTAssertEqual(decide(content: true, width: true, count: true, rowState: true), .install(.newContent))
+        XCTAssertEqual(decide(width: true), .install(.sameRows))
+        XCTAssertEqual(decide(count: true), .install(.otherRows))
+        XCTAssertEqual(decide(width: true, rowState: true, sameIds: false), .install(.otherRows))
+        XCTAssertEqual(decide(rowState: true), .refresh, "a toggle that showed or hid nothing redraws")
+        XCTAssertEqual(decide(drawing: true), .refresh)
+        XCTAssertEqual(decide(), .none)
+    }
+
+    func testRowIdsAreComparedOnlyAfterAToggle() {
+        var compared = 0
+        for (rowState, count) in [(false, false), (true, true), (false, true)] {
+            _ = BlockListUpdate.decide(contentChanged: false, widthChanged: true, countChanged: count,
+                                       rowStateChanged: rowState, drawingChanged: true,
+                                       sameRowIds: { compared += 1; return true })
+        }
+        XCTAssertEqual(compared, 0, "no comparison without a toggle, none when the count already differs")
+    }
+
+    func testTheAnchorStaysOnItsBlockWhenASectionAboveOpens() {
+        let blocks = parse(Self.oneSection)
+        var state = DocumentContainers()
+        installed(blocks, into: &state)
+        let before = state.presentation?.blocks ?? []
+        XCTAssertEqual(before.map { plainText($0) }, ["intro", "A", "middle", "end"])
+        state.toggle(0)
+        let after = state.presentation?.blocks ?? []
+        let rows = Dictionary(uniqueKeysWithValues: after.enumerated().map { ($1.id, $0) })
+        let carried = BlockListUpdate.carriedAnchor(fromRow: 2, previousId: { before[$0].id }, newRow: { rows[$0] })
+        XCTAssertEqual(carried?.row, 3)
+        XCTAssertEqual(carried?.isSameBlock, true)
+        XCTAssertEqual(carried.map { plainText(after[$0.row]) }, "middle")
+        // Above the toggled summary nothing moves: the same rows, same order.
+        XCTAssertEqual(after.prefix(2).map(\.id), before.prefix(2).map(\.id))
+    }
+
+    func testAHiddenAnchorMovesToTheSummaryThatHidesIt() {
+        let blocks = parse("<details open>\n<summary>O</summary>\n\nx\n\n<details open>\n<summary>I</summary>\n\ny\n</details>\n</details>\n\nz")
+        var state = DocumentContainers()
+        installed(blocks, into: &state)
+        let before = state.presentation?.blocks ?? []
+        XCTAssertEqual(before.map { plainText($0) }, ["O", "x", "I", "y", "z"])
+        state.toggle(0)
+        let after = state.presentation?.blocks ?? []
+        XCTAssertEqual(after.map { plainText($0) }, ["O", "z"])
+        let rows = Dictionary(uniqueKeysWithValues: after.enumerated().map { ($1.id, $0) })
+        let carried = BlockListUpdate.carriedAnchor(fromRow: 3, previousId: { before[$0].id }, newRow: { rows[$0] })
+        XCTAssertEqual(carried?.row, 0, "the outer summary, which hides the inner one too")
+        XCTAssertEqual(carried?.isSameBlock, false)
+    }
+
+    // MARK: - V3: the reader's choices survive edits elsewhere
+
+    func testTheReadersChoiceFollowsItsCaptionAcrossAContainerAddedAbove() {
+        let two = "<details>\n<summary>A</summary>\n\na\n</details>\n\n<details>\n<summary>B</summary>\n\nb\n</details>"
+        var state = DocumentContainers()
+        installed(parse(two), into: &state)
+        state.toggle(1)
+        XCTAssertEqual(shownTexts(state), ["A", "B", "b"])
+
+        // Auto-reload / typing side by side: a new section above B.
+        let three = parse("<details>\n<summary>New</summary>\n\nn\n</details>\n\n" + two)
+        installed(three, version: 2, into: &state)
+        XCTAssertEqual(shownTexts(state), ["New", "A", "B", "b"], "B stays open, the new one opens closed")
+    }
+
+    func testChoicesOfVanishedContainersAreDropped() {
+        let two = parse("<details>\n<summary>A</summary>\n\na\n</details>\n\n<details>\n<summary>B</summary>\n\nb\n</details>")
+        var state = DocumentContainers()
+        installed(two, into: &state)
+        state.toggle(1)
+        installed(parse("<details>\n<summary>A</summary>\n\na\n</details>"), version: 2, into: &state)
+        installed(two, version: 3, into: &state)
+        XCTAssertEqual(shownTexts(state), ["A", "B"], "B's choice went with B: it is back at its default")
+    }
 
     func testKeysAreCaptionsWithOrdinalsAndIdsStayPositional() {
         let blocks = parse("<details>\n<summary>Same</summary>\n</details>\n\n<details>\n<summary>Same</summary>\n</details>\n\n<details>\n</details>")
@@ -73,5 +190,101 @@ final class ContainerPresentationTests: XCTestCase {
                                                HTMLContainer.key(caption: "Same", ordinal: 1),
                                                HTMLContainer.key(caption: "Details", ordinal: 0)])
         XCTAssertNotEqual(HTMLContainer.key(caption: "1:a", ordinal: 0), HTMLContainer.key(caption: "a", ordinal: 1))
+    }
+
+    // MARK: - V4: a toggle keeps the selection
+
+    func testASelectionIsCarriedAcrossAToggleAbove() {
+        let blocks = parse(Self.oneSection)
+        var state = DocumentContainers()
+        installed(blocks, into: &state)
+        let before = state.presentation?.blocks ?? []
+        state.toggle(0)
+        let after = state.presentation?.blocks ?? []
+        let rows = Dictionary(uniqueKeysWithValues: after.enumerated().map { ($1.id, $0) })
+        // "middle" (from offset 3) to "end" (to offset 2), below the section.
+        let selection = DocumentSelection(anchor: SelectionPoint(row: 2, offset: 3),
+                                          focus: SelectionPoint(row: 3, offset: 2))
+        XCTAssertEqual(selection.carried(previousId: { before[$0].id }, newRow: { rows[$0] }),
+                       DocumentSelection(anchor: SelectionPoint(row: 3, offset: 3),
+                                         focus: SelectionPoint(row: 4, offset: 2)))
+        // Across the summary: the opened body joins the selection.
+        let across = DocumentSelection(anchor: SelectionPoint(row: 3, offset: 1),
+                                       focus: SelectionPoint(row: 0, offset: 1))
+        XCTAssertEqual(across.carried(previousId: { before[$0].id }, newRow: { rows[$0] }),
+                       DocumentSelection(anchor: SelectionPoint(row: 4, offset: 1),
+                                         focus: SelectionPoint(row: 0, offset: 1)))
+        // The point a click on the caption parked.
+        let parked = DocumentSelection(collapsedAt: SelectionPoint(row: 1, offset: 0))
+        XCTAssertEqual(parked.carried(previousId: { before[$0].id }, newRow: { rows[$0] }), parked)
+    }
+
+    func testASelectionPartlyHiddenByAToggleIsCleared() {
+        let blocks = parse(Self.oneSection)
+        var state = DocumentContainers()
+        installed(blocks, into: &state)
+        state.toggle(0)
+        let before = state.presentation?.blocks ?? []
+        XCTAssertEqual(before.count, 5)
+        state.toggle(0)
+        let after = state.presentation?.blocks ?? []
+        let rows = Dictionary(uniqueKeysWithValues: after.enumerated().map { ($1.id, $0) })
+        for selection in [
+            // From the summary across the body to "middle".
+            DocumentSelection(anchor: SelectionPoint(row: 1, offset: 0), focus: SelectionPoint(row: 3, offset: 2)),
+            // Inside the body.
+            DocumentSelection(anchor: SelectionPoint(row: 2, offset: 0), focus: SelectionPoint(row: 2, offset: 4)),
+        ] {
+            XCTAssertNil(selection.carried(previousId: { before[$0].id }, newRow: { rows[$0] }))
+        }
+    }
+
+    // MARK: - V5: nesting costs one number per block
+
+    func testABlockStoresItsInnermostContainerAndContainersTheirParent() {
+        let blocks = parse("<details>\n<summary>O</summary>\n\n<details>\n<summary>I</summary>\n\ndeep\n</details>\n\nouter\n</details>")
+        XCTAssertEqual(blocks.map { plainText($0) }, ["O", "I", "deep", "outer"])
+        XCTAssertEqual(blocks.map(\.container), [nil, 0, 1, 0])
+        XCTAssertEqual(blocks.compactMap(\.opensContainer).map(\.parent), [nil, 0])
+    }
+
+    func testRevealOpensEveryContainerAroundABlock() {
+        let blocks = parse("<details>\n<summary>O</summary>\n\n<details>\n<summary>I</summary>\n\ndeep\n</details>\n</details>\n\nafter")
+        var state = DocumentContainers()
+        installed(blocks, into: &state)
+        XCTAssertEqual(shownTexts(state), ["O", "after"])
+        XCTAssertTrue(state.reveal(blockId: blocks[2].id))
+        XCTAssertEqual(shownTexts(state), ["O", "I", "deep", "after"])
+        XCTAssertEqual(state.version, 1, "one change for the whole chain")
+        XCTAssertEqual(state.presentationBuilds, 2, "one rebuild for the whole chain")
+        XCTAssertFalse(state.reveal(blockId: blocks[2].id), "already shown")
+    }
+
+    /// 10 000 unclosed `<details>` (100 KB): the parse, the presentation and
+    /// a reveal of the deepest block stay linear in the count.
+    func testTenThousandNestedDetailsCostLinearTime() {
+        func work(_ count: Int) -> (text: String, table: BlockHeightTable, deepest: String) {
+            let text = String(repeating: "<details>\n", count: count)
+            let sample = parse(text)
+            return (text, table(sample.count), sample[sample.count - 1].id)
+        }
+        func run(_ input: (text: String, table: BlockHeightTable, deepest: String)) -> DocumentContainers {
+            let blocks = parse(input.text)
+            var state = DocumentContainers()
+            state.install(blocks: blocks, contentVersion: 1, table: input.table, rhythm: [], fontScale: 1)
+            state.reveal(blockId: input.deepest)
+            return state
+        }
+        // What the timed work does, at the full size.
+        let full = run(work(10_000))
+        XCTAssertEqual(full.containers.count, 10_000)
+        XCTAssertEqual(full.presentation?.blocks.count, 10_000, "the reveal opened the whole chain")
+        XCTAssertEqual(full.containers.last?.parent, 9_998)
+
+        let cost = CostScaling.compare(small: 1_250, limit: 24) { count in
+            let input = work(count)
+            return { _ = run(input) }
+        }
+        XCTAssertLessThan(cost.ratio, 24, cost.description)
     }
 }
