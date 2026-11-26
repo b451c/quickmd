@@ -10,8 +10,11 @@ import CoreGraphics
 // no date of reading — the file's path, the position in it (a line number,
 // a short fingerprint of the text at that line: FNV-1a 64 of the block's
 // `anchorSignature`, never the text itself; the position inside the block
-// as a fraction; the block's row in the parse as a hint) and the file's
-// size and modification date. One defaults key, JSON.
+// as a fraction; the block's row in the parse as a hint). One defaults key,
+// JSON. The sentence also names the file's size and modification date:
+// they are NOT stored (review C1: the fingerprint is checked at every
+// opening, so they would decide nothing; storing less than the sentence
+// says is allowed, storing more is not).
 //
 // The place is the one Go ▸ Back uses (`NavigationPlace`), read from the list
 // on demand at the moments a reader leaves a document (the window resigns
@@ -24,24 +27,6 @@ import CoreGraphics
 // remove forgets that document's (`RecentDocumentsStore`, O2).
 //
 // Compiled into the app and the test target (no view code).
-
-/// A file's size and modification date when its text was read: two equal
-/// stamps mean the same text, so a stored place's row is taken as it is.
-struct FileStamp: Equatable {
-    let size: Int64
-    /// Nanoseconds since 1970 (`st_mtimespec`), exact through JSON.
-    let modified: Int64
-
-    /// `stat(2)` of the file: metadata only — the sandbox allows it
-    /// everywhere — and nothing is read. Nil when the file is not there.
-    static func of(_ url: URL) -> FileStamp? {
-        guard url.isFileURL else { return nil }
-        var info = stat()
-        guard stat(url.path, &info) == 0 else { return nil }
-        return FileStamp(size: Int64(info.st_size),
-                         modified: Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec))
-    }
-}
 
 /// The remembered places, a pure value: what is stored, in what order, and
 /// the rules for saving and finding a place again. `ReadingPlacesStore`
@@ -63,11 +48,6 @@ struct ReadingPlaces: Equatable {
         let fraction: Double
         /// The block's row in the parse (a hint).
         let row: Int
-        /// The file's size and modification date (`FileStamp`).
-        let size: Int64
-        let modified: Int64
-
-        var stamp: FileStamp { FileStamp(size: size, modified: modified) }
     }
 
     /// What a save does with a document's entry.
@@ -145,22 +125,20 @@ struct ReadingPlaces: Equatable {
         place.rowHint <= 0 && place.offset < 1
     }
 
-    /// What saving `place` of the file at `path` (read when the file had
-    /// `stamp`) does to its entry.
-    static func saving(_ place: NavigationPlace, path: String, stamp: FileStamp) -> Saving {
+    /// What saving `place` of the file at `path` does to its entry.
+    static func saving(_ place: NavigationPlace, path: String) -> Saving {
         if isAtTheVeryTop(place) { return .forget }
         guard let fraction = place.fraction, fraction.isFinite else { return .keep }
         return .remember(Entry(path: path, line: place.sourceLine, fingerprint: fingerprint(signature: place.signature),
-                               fraction: Double(fraction), row: place.rowHint,
-                               size: stamp.size, modified: stamp.modified))
+                               fraction: Double(fraction), row: place.rowHint))
     }
 
     /// Saves `place`; true when anything changed (and must be written). An
     /// unchanged place changes nothing — not even the order: a document only
     /// looked at again moves nothing and writes nothing.
     @discardableResult
-    mutating func save(_ place: NavigationPlace, path: String, stamp: FileStamp) -> Bool {
-        switch Self.saving(place, path: path, stamp: stamp) {
+    mutating func save(_ place: NavigationPlace, path: String) -> Bool {
+        switch Self.saving(place, path: path) {
         case .remember(let entry): return remember(entry)
         case .forget: return forget(path: path)
         case .keep: return false
@@ -242,15 +220,18 @@ struct ReadingPlaces: Equatable {
         byPath[path]
     }
 
-    /// Where the stored place is in `blocks` (the file's parse now), D9.2:
-    /// the same stamp (size and modification date) → its row as it is;
-    /// otherwise its fingerprint within `searchDistance` rows of that row,
+    /// Where the stored place is in `blocks` (the file's parse now), D9.2
+    /// as amended by review C1: the fingerprint is ALWAYS checked — first at
+    /// the stored row (one hash), then within `searchDistance` rows of it,
     /// then the first block at or after its line; nil → the document opens
-    /// at the top. `work`: fingerprints compared (test seam).
-    static func resolve(_ entry: Entry, in blocks: [MarkdownBlock], stamp: FileStamp?,
-                        work: inout Int) -> AnchorResolver.Resolution? {
+    /// at the top. Never the stored row on trust: an equal size and
+    /// modification date do not mean equal rows (another version of the app
+    /// parses differently; a same-size rewrite within a coarse timestamp,
+    /// 1 s on HFS+ and SMB, 2 s on FAT). `work`: fingerprints compared (test
+    /// seam).
+    static func resolve(_ entry: Entry, in blocks: [MarkdownBlock], work: inout Int) -> AnchorResolver.Resolution? {
         AnchorResolver.resolve(rowHint: entry.row, sourceLine: entry.line, in: blocks,
-                               sameRows: stamp == entry.stamp, maxDistance: searchDistance, work: &work,
+                               sameRows: false, maxDistance: searchDistance, work: &work,
                                matches: { fingerprint(of: $0) == entry.fingerprint })
     }
 
@@ -337,13 +318,12 @@ final class ReadingPlacesStore {
         return places.entry(forPath: ReadingPlaces.key(for: url))
     }
 
-    /// The reader leaves `url` at `place` (read when the file had `stamp`).
-    /// Written only when that changed the entry; nothing for a file that is
-    /// never remembered.
-    func save(_ place: NavigationPlace, for url: URL, stamp: FileStamp) {
+    /// The reader leaves `url` at `place`. Written only when that changed
+    /// the entry; nothing for a file that is never remembered.
+    func save(_ place: NavigationPlace, for url: URL) {
         guard mayRemember(url) else { return }
         var next = places
-        guard next.save(place, path: ReadingPlaces.key(for: url), stamp: stamp) else { return }
+        guard next.save(place, path: ReadingPlaces.key(for: url)) else { return }
         places = next
         write(next)
     }

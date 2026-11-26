@@ -1280,9 +1280,8 @@ final class RecentDocumentsStoreTests: XCTestCase {
     private func rememberPlaces(_ names: [String], in places: ReadingPlacesStore) {
         let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
             .parse((0..<10).map { "Paragraph \($0)." }.joined(separator: "\n\n"))
-        let stamp = FileStamp(size: 10, modified: 20)
         for name in names {
-            places.save(NavigationPlace(block: blocks[4], row: 4, offset: 20, blockHeight: 80), for: doc(name), stamp: stamp)
+            places.save(NavigationPlace(block: blocks[4], row: 4, offset: 20, blockHeight: 80), for: doc(name))
         }
     }
 
@@ -1348,8 +1347,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         system.resolvePending()
         let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
             .parse("One.\n\nTwo.\n\nThree.")
-        places.save(NavigationPlace(block: blocks[2], row: 2, offset: 5, blockHeight: 20), for: link("x"),
-                    stamp: FileStamp(size: 1, modified: 2))
+        places.save(NavigationPlace(block: blocks[2], row: 2, offset: 5, blockHeight: 20), for: link("x"))
         XCTAssertEqual(places.entries.count, 1)
         store.remove(real("x"))
         XCTAssertEqual(places.entries, [])

@@ -169,9 +169,6 @@ struct MarkdownView: View {
     /// Looked up once per window: a tab shown again must not bring an old
     /// place back over where the reader is now.
     @State private var reopenLookedUp = false
-    /// The file's size and modification date when `currentText` was read
-    /// from it: a saved place belongs to THAT text.
-    @State private var loadedStamp: FileStamp?
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
@@ -799,9 +796,6 @@ struct MarkdownView: View {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
             editSession.environment.documentURL = url
-            // The same text under its new name (a later save is stored
-            // under the new path).
-            if let url { loadedStamp = FileStamp.of(url) }
             startWatching(url)
             if fileMissing {
                 withAnimation(.easeInOut(duration: 0.2)) { fileMissing = false }
@@ -1288,15 +1282,9 @@ struct MarkdownView: View {
             }
             return .ownedBySession
         }
-        // The file's stamp BEFORE its bytes: a write in between leaves an
-        // older stamp, which only makes a later reopen look the place up by
-        // its fingerprint (never a newer stamp over older text).
-        let stamp = FileStamp.of(url)
         // Only the read can fail: decoding falls back to Latin-1.
         guard let data = try? Data(contentsOf: url),
               let decoded = MarkdownDocument.decode(data) else { return .unreadable }
-        // A place saved from now on belongs to this text.
-        loadedStamp = stamp
         let text = MarkdownDocument.normalizeLineEndings(decoded)
         let changed = text != currentText
         if changed {
@@ -1352,9 +1340,6 @@ struct MarkdownView: View {
             renderedText: { currentText },
             commitText: { text in
                 if !SourceEditSession.isSameText(text, currentText) { currentText = text }
-                // The rendered text is the disk's again (a save, a disk
-                // change taken in): its stamp, for the place saved later.
-                if let url = documentURL { loadedStamp = FileStamp.of(url) }
                 // The preview compares the buffer with the saved text: a new
                 // saved text (Save, an external change) can end it or start it.
                 previewScheduler.flush()
@@ -1631,11 +1616,10 @@ struct MarkdownView: View {
 
     /// Once per window, at its first appearance: the place this document
     /// was left at (one dictionary read; nothing for a file never read
-    /// before or never remembered) and the stamp of its file.
+    /// before or never remembered).
     private func lookUpReadingPlace() {
         guard !reopenLookedUp, let url = documentURL else { return }
         reopenLookedUp = true
-        loadedStamp = FileStamp.of(url)
         pendingReopen = ReadingPlacesStore.shared.entry(for: url)
     }
 
@@ -1664,7 +1648,7 @@ struct MarkdownView: View {
             pendingReopen = nil
         }
         var work = 0
-        guard let found = ReadingPlaces.resolve(entry, in: cachedBlocks, stamp: loadedStamp, work: &work),
+        guard let found = ReadingPlaces.resolve(entry, in: cachedBlocks, work: &work),
               found.row < cachedBlocks.count else { return }
         let heights = measured.table.heights
         let height = found.row < heights.count ? heights[found.row] : 0
@@ -1699,13 +1683,13 @@ struct MarkdownView: View {
     /// `@MainActor`: it asks the recent list (constraints, older SDK).
     @MainActor
     private func saveReadingPlace() {
-        guard let url = documentURL, let stamp = loadedStamp,
+        guard let url = documentURL,
               pendingReopen == nil, !editSession.isActive,
               !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
               installedText == currentText,
               RecentDocumentsStore.shared.keepsReadingPlace(of: url),
               let place = readingPosition.place() else { return }
-        ReadingPlacesStore.shared.save(place, for: url, stamp: stamp)
+        ReadingPlacesStore.shared.save(place, for: url)
     }
 
     // MARK: - Block Rendering

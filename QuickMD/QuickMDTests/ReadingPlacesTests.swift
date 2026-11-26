@@ -18,8 +18,9 @@ import AppKit
 /// - no distance limit in the stored place's resolve (`maxDistance` nil) →
 ///   `testAChangedFileLooksForTheFingerprintOnlyFiftyRowsAround` and
 ///   `testAnOpeningCostsTheSameAtTwoHundredAndTenThousandBlocks`;
-/// - the stamp ignored (`sameRows` false) →
-///   `testTheSameFileTakesTheStoredRowAsItIs` and the cost test;
+/// - the stored row taken on trust (`sameRows` true, the first draft's rule
+///   for an unchanged-looking file) → `testTheStoredRowIsCheckedByItsFingerprintEveryTime`
+///   and the cost test;
 /// - the very top remembered like any place →
 ///   `testTheVeryTopStoresNothingAndForgetsTheEntry`;
 /// - an unchanged place written again (no "changed?" check in `remember`) →
@@ -63,12 +64,8 @@ final class ReadingPlacesTests: XCTestCase {
         URL(fileURLWithPath: "/ReadingPlacesTests/\(name).md", isDirectory: false)
     }
 
-    private let stamp = FileStamp(size: 1_234, modified: 1_700_000_000_123_456_789)
-    private let otherStamp = FileStamp(size: 1_240, modified: 1_700_000_100_000_000_000)
-
     private func entry(_ path: String, row: Int = 3, fraction: Double = 0.25) -> ReadingPlaces.Entry {
-        .init(path: path, line: row * 2, fingerprint: Int64(row), fraction: fraction, row: row,
-              size: stamp.size, modified: stamp.modified)
+        .init(path: path, line: row * 2, fingerprint: Int64(row), fraction: fraction, row: row)
     }
 
     /// The place of `row` in `blocks`, `offset` points into a block `height` tall.
@@ -88,11 +85,12 @@ final class ReadingPlacesTests: XCTestCase {
         let blocks = parse("# Guide\n\nZebra crossing at the secret harbour.\n\nMore.")
         let reader = 1
         var places = ReadingPlaces()
-        XCTAssertTrue(places.save(place(reader, in: blocks), path: "/a/notes.md", stamp: stamp))
+        XCTAssertTrue(places.save(place(reader, in: blocks), path: "/a/notes.md"))
         let data = try XCTUnwrap(places.encoded())
         let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         XCTAssertEqual(json.count, 1)
-        XCTAssertEqual(Set(json[0].keys), ["path", "line", "fingerprint", "fraction", "row", "size", "modified"])
+        XCTAssertEqual(Set(json[0].keys), ["path", "line", "fingerprint", "fraction", "row"],
+                       "no size, no modification date (review C1: they would decide nothing)")
         let text = try XCTUnwrap(String(data: data, encoding: .utf8))
         for word in ["Zebra", "crossing", "secret", "harbour", "Guide"] {
             XCTAssertFalse(text.contains(word), "the document's text is never stored: \(word)")
@@ -101,7 +99,6 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(stored.line, blocks[reader].sourceLine)
         XCTAssertEqual(stored.row, reader)
         XCTAssertEqual(stored.fraction, 0.25)
-        XCTAssertEqual(stored.stamp, stamp)
         // The fingerprint is FNV-1a 64 of the block's signature: a fixed
         // function, the same in every launch (never `hashValue`).
         XCTAssertEqual(stored.fingerprint, Int64(bitPattern: StableHash.fnv1a64(blocks[reader].anchorSignature)))
@@ -148,7 +145,7 @@ final class ReadingPlacesTests: XCTestCase {
             Data("not json at all".utf8),
             Data("{\"path\": \"/a.md\"}".utf8),
             Data("[{\"path\": \"/a.md\", \"line\": 1}]".utf8),
-            Data("[{\"path\": \"/a.md\", \"line\": \"one\", \"fingerprint\": 1, \"fraction\": 0.5, \"row\": 1, \"size\": 1, \"modified\": 1}]".utf8),
+            Data("[{\"path\": \"/a.md\", \"line\": \"one\", \"fingerprint\": 1, \"fraction\": 0.5, \"row\": 1}]".utf8),
             Data([0xFF, 0xFE, 0x00, 0x7B]),
         ]
         for data in bad {
@@ -160,7 +157,7 @@ final class ReadingPlacesTests: XCTestCase {
         let places = store()
         XCTAssertNil(places.entry(for: url("a")))
         let blocks = parse(paragraphs(5).joined(separator: "\n\n"))
-        places.save(place(2, in: blocks), for: url("a"), stamp: stamp)
+        places.save(place(2, in: blocks), for: url("a"))
         XCTAssertEqual(ReadingPlaces.decoded(from: suite.defaults.data(forKey: ReadingPlacesStore.defaultsKey)).count, 1)
     }
 
@@ -207,17 +204,17 @@ final class ReadingPlacesTests: XCTestCase {
         let blocks = parse(paragraphs(20).joined(separator: "\n\n"))
         let places = store()
         for _ in 0..<500 {
-            places.save(place(7, in: blocks), for: url("a"), stamp: stamp)
+            places.save(place(7, in: blocks), for: url("a"))
         }
-        places.save(place(3, in: blocks), for: url("b"), stamp: stamp)
+        places.save(place(3, in: blocks), for: url("b"))
         #if DEBUG
         XCTAssertEqual(places.writes, 2)
         #endif
         // a again, unchanged: b stays the most recent.
-        places.save(place(7, in: blocks), for: url("a"), stamp: stamp)
+        places.save(place(7, in: blocks), for: url("a"))
         XCTAssertEqual(places.entries.map(\.path), [url("b").path, url("a").path])
         // a moved on: written, and in front.
-        places.save(place(8, in: blocks), for: url("a"), stamp: stamp)
+        places.save(place(8, in: blocks), for: url("a"))
         XCTAssertEqual(places.entries.map(\.path), [url("a").path, url("b").path])
         #if DEBUG
         XCTAssertEqual(places.writes, 3)
@@ -228,23 +225,23 @@ final class ReadingPlacesTests: XCTestCase {
     /// a document opens anyway: nothing is stored, and a stored place goes.
     func testTheVeryTopStoresNothingAndForgetsTheEntry() {
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
-        XCTAssertEqual(ReadingPlaces.saving(place(0, in: blocks, offset: 0), path: "/a.md", stamp: stamp), .forget)
-        XCTAssertEqual(ReadingPlaces.saving(place(0, in: blocks, offset: 0.5), path: "/a.md", stamp: stamp), .forget)
-        XCTAssertEqual(ReadingPlaces.saving(place(0, in: blocks, offset: -14), path: "/a.md", stamp: stamp), .forget,
+        XCTAssertEqual(ReadingPlaces.saving(place(0, in: blocks, offset: 0), path: "/a.md"), .forget)
+        XCTAssertEqual(ReadingPlaces.saving(place(0, in: blocks, offset: 0.5), path: "/a.md"), .forget)
+        XCTAssertEqual(ReadingPlaces.saving(place(0, in: blocks, offset: -14), path: "/a.md"), .forget,
                        "the air above the first block")
-        guard case .remember = ReadingPlaces.saving(place(0, in: blocks, offset: 30), path: "/a.md", stamp: stamp) else {
+        guard case .remember = ReadingPlaces.saving(place(0, in: blocks, offset: 30), path: "/a.md") else {
             return XCTFail("inside the first block is a place")
         }
-        guard case .remember = ReadingPlaces.saving(place(1, in: blocks, offset: 0), path: "/a.md", stamp: stamp) else {
+        guard case .remember = ReadingPlaces.saving(place(1, in: blocks, offset: 0), path: "/a.md") else {
             return XCTFail("the second block is a place")
         }
 
         let places = store()
-        places.save(place(0, in: blocks, offset: 0), for: url("a"), stamp: stamp)
+        places.save(place(0, in: blocks, offset: 0), for: url("a"))
         XCTAssertNil(suite.defaults.object(forKey: ReadingPlacesStore.defaultsKey), "nothing written for the top")
-        places.save(place(5, in: blocks), for: url("a"), stamp: stamp)
+        places.save(place(5, in: blocks), for: url("a"))
         XCTAssertNotNil(places.entry(for: url("a")))
-        places.save(place(0, in: blocks, offset: 0), for: url("a"), stamp: stamp)
+        places.save(place(0, in: blocks, offset: 0), for: url("a"))
         XCTAssertNil(places.entry(for: url("a")))
         XCTAssertNil(suite.defaults.object(forKey: ReadingPlacesStore.defaultsKey), "the last entry gone = the key gone")
         #if DEBUG
@@ -257,15 +254,15 @@ final class ReadingPlacesTests: XCTestCase {
     func testAPlaceWithoutItsBlockHeightKeepsTheStoredOne() {
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
         let places = store()
-        places.save(place(4, in: blocks), for: url("a"), stamp: stamp)
-        places.save(place(6, in: blocks, height: 0), for: url("a"), stamp: stamp)
+        places.save(place(4, in: blocks), for: url("a"))
+        places.save(place(6, in: blocks, height: 0), for: url("a"))
         XCTAssertEqual(places.entry(for: url("a"))?.row, 4)
     }
 
     func testForgettingOneDocumentOrAll() {
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
         let places = store()
-        for name in ["a", "b", "c"] { places.save(place(4, in: blocks), for: url(name), stamp: stamp) }
+        for name in ["a", "b", "c"] { places.save(place(4, in: blocks), for: url(name)) }
         places.forget(fileKeys: [RecentDocumentsStore.fileKey(url("b"))])
         XCTAssertEqual(places.entries.map(\.path), [url("c").path, url("a").path])
         places.forgetAll()
@@ -283,7 +280,7 @@ final class ReadingPlacesTests: XCTestCase {
     /// same defaults) reads them.
     func testThePlacesSurviveARelaunch() {
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
-        store().save(place(6, in: blocks, offset: 80), for: url("a"), stamp: stamp)
+        store().save(place(6, in: blocks, offset: 80), for: url("a"))
         let relaunched = store()
         XCTAssertEqual(relaunched.entry(for: url("a"))?.row, 6)
         XCTAssertEqual(relaunched.entry(for: url("a"))?.fraction, 0.5)
@@ -291,32 +288,33 @@ final class ReadingPlacesTests: XCTestCase {
 
     // MARK: - Finding the place again (D9.2)
 
-    /// Size and modification date unchanged: the same text, the same parse —
-    /// the stored row is taken as it is, no block compared.
-    func testTheSameFileTakesTheStoredRowAsItIs() throws {
-        let blocks = parse(paragraphs(30).joined(separator: "\n\n"))
+    /// The stored row is never taken on trust (review C1): the fingerprint
+    /// is checked there first. A file that looks unchanged (another version
+    /// of the app parsing it differently; a same-size rewrite within a
+    /// coarse timestamp) and now has two paragraphs above the place: the
+    /// block is found two rows down, not the row it was on.
+    func testTheStoredRowIsCheckedByItsFingerprintEveryTime() throws {
+        let before = parse(paragraphs(30).joined(separator: "\n\n"))
         var places = ReadingPlaces()
-        places.save(place(12, in: blocks, offset: 40, height: 160), path: "/a.md", stamp: stamp)
+        places.save(place(4, in: before, offset: 40, height: 160), path: "/a.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
         var work = 0
-        XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, stamp: stamp, work: &work), .init(row: 12, match: .hint))
-        XCTAssertEqual(work, 0)
-        // Even where the row's text reads otherwise now (a theme that
-        // renders differently is still the same file): the stamp decides.
-        let edited = parse((paragraphs(12) + ["Rewritten."] + paragraphs(17, from: 13)).joined(separator: "\n\n"))
-        XCTAssertEqual(ReadingPlaces.resolve(stored, in: edited, stamp: stamp, work: &work)?.row, 12)
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: before, work: &work), .init(row: 4, match: .hint))
+        XCTAssertEqual(work, 1, "one fingerprint compared where it is")
+        let shifted = parse((["Inserted one.", "Inserted two."] + paragraphs(30)).joined(separator: "\n\n"))
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: shifted, work: &work), .init(row: 6, match: .signature))
     }
 
-    /// The file changed (another stamp) and three paragraphs were added
+    /// The file changed and three paragraphs were added
     /// above: the block is found by its fingerprint, three rows down.
     func testAChangedFileFindsTheBlockByItsFingerprint() throws {
         let before = parse(paragraphs(30).joined(separator: "\n\n"))
         var places = ReadingPlaces()
-        places.save(place(12, in: before), path: "/a.md", stamp: stamp)
+        places.save(place(12, in: before), path: "/a.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
         let after = parse((["New A.", "New B.", "New C."] + paragraphs(30)).joined(separator: "\n\n"))
         var work = 0
-        XCTAssertEqual(ReadingPlaces.resolve(stored, in: after, stamp: otherStamp, work: &work),
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: after, work: &work),
                        .init(row: 15, match: .signature))
     }
 
@@ -325,14 +323,14 @@ final class ReadingPlacesTests: XCTestCase {
     func testAnEditedBlockIsFoundByItsLineAndAShorterFileOpensAtTheTop() throws {
         let before = parse(paragraphs(30).joined(separator: "\n\n"))
         var places = ReadingPlaces()
-        places.save(place(12, in: before), path: "/a.md", stamp: stamp)
+        places.save(place(12, in: before), path: "/a.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
         let edited = parse((paragraphs(12) + ["Rewritten."] + paragraphs(17, from: 13)).joined(separator: "\n\n"))
         var work = 0
-        XCTAssertEqual(ReadingPlaces.resolve(stored, in: edited, stamp: otherStamp, work: &work),
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: edited, work: &work),
                        .init(row: 12, match: .sourceLine))
         let shorter = parse(paragraphs(5).joined(separator: "\n\n"))
-        XCTAssertNil(ReadingPlaces.resolve(stored, in: shorter, stamp: otherStamp, work: &work))
+        XCTAssertNil(ReadingPlaces.resolve(stored, in: shorter, work: &work))
     }
 
     /// The fingerprint counts only within 50 rows of the stored row: a
@@ -341,12 +339,12 @@ final class ReadingPlacesTests: XCTestCase {
         let before = parse(paragraphs(200).joined(separator: "\n\n"))
         var places = ReadingPlaces()
         let reader = 20
-        places.save(place(reader, in: before), path: "/a.md", stamp: stamp)
+        places.save(place(reader, in: before), path: "/a.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
         for added in [50, 51] {
             let after = parse((paragraphs(added, from: 1_000) + paragraphs(200)).joined(separator: "\n\n"))
             var work = 0
-            let found = try XCTUnwrap(ReadingPlaces.resolve(stored, in: after, stamp: otherStamp, work: &work))
+            let found = try XCTUnwrap(ReadingPlaces.resolve(stored, in: after, work: &work))
             if added == ReadingPlaces.searchDistance {
                 XCTAssertEqual(found, .init(row: reader + added, match: .signature))
             } else {
@@ -362,7 +360,7 @@ final class ReadingPlacesTests: XCTestCase {
     func testTheOffsetIsTheStoredShareOfTheBlockNow() throws {
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
         var places = ReadingPlaces()
-        places.save(place(4, in: blocks, offset: 60, height: 240), path: "/a.md", stamp: stamp)
+        places.save(place(4, in: blocks, offset: 60, height: 240), path: "/a.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
         XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 240, gapAbove: 14), 60)
         XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 360, gapAbove: 21), 90, "zoomed in")
@@ -379,7 +377,7 @@ final class ReadingPlacesTests: XCTestCase {
         var places = ReadingPlaces()
         // 20 pt into the 24.5 pt space above a one-line paragraph (20 pt).
         places.save(NavigationPlace(block: blocks[4], row: 4, offset: -20, blockHeight: 20, gapAbove: 24.5),
-                    path: "/a.md", stamp: stamp)
+                    path: "/a.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
         XCTAssertEqual(stored.fraction, -20 / 24.5, accuracy: 1e-12)
         // Narrower: the paragraph wraps to four lines, the space is the same.
@@ -391,12 +389,12 @@ final class ReadingPlacesTests: XCTestCase {
         // A stored share beyond the space (edited defaults) never lands
         // inside the block before.
         let beyond = ReadingPlaces.Entry(path: "/a.md", line: stored.line, fingerprint: stored.fingerprint, fraction: -5,
-                                         row: stored.row, size: stored.size, modified: stored.modified)
+                                         row: stored.row)
         XCTAssertEqual(ReadingPlaces.offset(of: beyond, inBlockOfHeight: 80, gapAbove: 24.5), -24.5)
         // The space above not known when the place was read: nothing to say,
         // the stored place stands.
         XCTAssertEqual(ReadingPlaces.saving(NavigationPlace(block: blocks[4], row: 4, offset: -20, blockHeight: 20),
-                                            path: "/a.md", stamp: stamp), .keep)
+                                            path: "/a.md"), .keep)
     }
 
     // MARK: - Precedence at an opening (D9.2, D9.4)
@@ -450,7 +448,7 @@ final class ReadingPlacesTests: XCTestCase {
         let places = ReadingPlacesStore(defaults: suite.defaults,
                                         mayRemember: { ReadingPlaces.isRemembered($0, appBundle: app) })
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
-        places.save(place(5, in: blocks), for: bundled, stamp: stamp)
+        places.save(place(5, in: blocks), for: bundled)
         XCTAssertNil(places.entry(for: bundled))
         XCTAssertNil(suite.defaults.object(forKey: ReadingPlacesStore.defaultsKey))
     }
@@ -459,8 +457,8 @@ final class ReadingPlacesTests: XCTestCase {
 
     /// Opening a document does not get slower with its size: the defaults
     /// are decoded once per process, each opening is one dictionary read,
-    /// the same file's place is taken with no block compared, a changed
-    /// file's place compares at most the ±50 rows around it — the same work
+    /// a place where it was costs one fingerprint, a changed file's place
+    /// compares at most the ±50 rows around it — the same work
     /// at 200 and at 10 000 blocks. Work counters, never the clock.
     func testAnOpeningCostsTheSameAtTwoHundredAndTenThousandBlocks() throws {
         let base = parse(paragraphs(200).joined(separator: "\n\n"))
@@ -470,10 +468,10 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(tenThousand.count, 10_000)
         let places = store()
         for index in 0..<ReadingPlaces.capacity {
-            places.save(place(index % 90 + 1, in: base), for: url("doc\(index)"), stamp: stamp)
+            places.save(place(index % 90 + 1, in: base), for: url("doc\(index)"))
         }
         let reader = 70
-        places.save(place(reader, in: base), for: url("target"), stamp: stamp)
+        places.save(place(reader, in: base), for: url("target"))
         let relaunched = store()
         for _ in 0..<1_000 { _ = relaunched.entry(for: url("doc5")) }
         let stored = try XCTUnwrap(relaunched.entry(for: url("target")))
@@ -484,17 +482,16 @@ final class ReadingPlacesTests: XCTestCase {
 
         var costs: [[Int]] = []
         for blocks in [base, tenThousand] {
-            var same = 0, atHint = 0, gone = 0
-            XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, stamp: stamp, work: &same)?.row, reader)
-            XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, stamp: otherStamp, work: &atHint)?.row, reader)
+            var atHint = 0, gone = 0
+            XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, work: &atHint)?.row, reader)
             var missing = stored
             missing = .init(path: missing.path, line: missing.line, fingerprint: 42, fraction: missing.fraction,
-                            row: missing.row, size: missing.size, modified: missing.modified)
-            _ = ReadingPlaces.resolve(missing, in: blocks, stamp: otherStamp, work: &gone)
-            costs.append([same, atHint, gone])
+                            row: missing.row)
+            _ = ReadingPlaces.resolve(missing, in: blocks, work: &gone)
+            costs.append([atHint, gone])
         }
-        XCTAssertEqual(costs[0], [0, 1, costs[0][2]])
+        XCTAssertEqual(costs[0], [1, costs[0][1]])
         XCTAssertEqual(costs[0], costs[1], "the same work at 200 and 10 000 blocks")
-        XCTAssertLessThanOrEqual(costs[1][2], 2 * ReadingPlaces.searchDistance + 1)
+        XCTAssertLessThanOrEqual(costs[1][1], 2 * ReadingPlaces.searchDistance + 1)
     }
 }
