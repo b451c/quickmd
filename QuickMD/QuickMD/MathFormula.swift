@@ -23,11 +23,13 @@ import AppKit
 ///   bands of Dracula, Gruvbox and Nord and on Nord's alerts (2.32–2.99);
 ///   `#BBBBBB` on every light ground (1.53–1.92).
 /// - every other colour needs `colourMinimumContrast`, 1.75 : 1. Gone:
-///   yellow on every light ground (1.00–1.17), CSS `purple` on dark grounds
-///   (1.03–1.76), pure blue on the dark themes' header bands and on the
-///   Dracula, Gruvbox and Nord pages (1.07–1.72). Kept: red everywhere
-///   (2.29 and up), CSS `green` everywhere (1.78 and up), CSS `orange` on
-///   every light page (1.83 and up), pure blue on Auto dark's page (1.93).
+///   yellow on every light ground (1.00–1.17), CSS `purple` on every dark
+///   ground but Auto dark's page (1.03–1.65), pure blue on every dark ground
+///   but Auto dark's page and alert tints (1.07–1.75), CSS `orange` on the
+///   header bands and most alert tints of Auto light and Solarized Light
+///   (1.57–1.75). Kept: red everywhere (2.29 and up), CSS `green` everywhere
+///   (1.78 and up), `orange` on every light page (1.83 and up), pure blue
+///   on Auto dark's page (1.93).
 /// One number cannot do both: pure blue on a dark page (at most 1.93) sits
 /// below black on Dracula's header band (2.29). (Round 4 used 3 for every
 /// colour; 1.75 for every colour left black on that band.)
