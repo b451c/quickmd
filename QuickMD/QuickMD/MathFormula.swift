@@ -114,27 +114,51 @@ enum MathColorRule {
 
 // MARK: - Colour names written in a formula (v1.17)
 
-/// What a colour an author wrote means. The engine reads `#RRGGBB` only
-/// (`MTColor(fromHexString:)`: a name gives no colour, `#F00` reads as a dark
-/// green), and its parser takes a `{…}` of letters, digits and `#` only: a
-/// model (`\color[rgb]{1,0,0}`), `\definecolor` or `red!50` failed the WHOLE
-/// formula, which showed its source. Both are handled here, in our code —
-/// no engine edit (`MathFormula.parse`):
+/// What a colour an author wrote means, and how far it reaches. The engine
+/// reads `#RRGGBB` only (`MTColor(fromHexString:)`: a name gives no colour,
+/// `#F00` reads as a dark green), its parser takes a `{…}` of letters,
+/// digits and `#` only (a model, `\definecolor` or `red!50` failed the WHOLE
+/// formula, which showed its source), and its `\color` takes one argument.
+/// All three are handled here, in our code — no engine edit
+/// (`MathFormula.parse`):
 /// - before parsing, `prepare` rewrites what the parser cannot take: a
 ///   colour argument with a model, or one the parser refuses, becomes
 ///   `{#RRGGBB}`, or `{}` when we do not read it; a
 ///   `\definecolor{name}{model}{value}` is taken out (it draws nothing) and
-///   remembered for the rest of its formula;
+///   remembered for the rest of its formula; every `\color` becomes a
+///   switch (below); `\fcolorbox{f}{b}{x}` becomes `\colorbox{b}{x}` — its
+///   frame is left out: the engine's `\boxed` strokes its frame in the
+///   colour it hands its content, so a frame of its own colour would need an
+///   engine edit, and a frame in the text colour is not the author's;
 /// - after parsing, `resolve` rewrites every colour atom's string (a name,
-///   `#RGB`) to `#RRGGBB`.
+///   `#RGB`) to `#RRGGBB`, and `keepOperatorsBinary` keeps the spacing
+///   around a switch.
 /// A colour we cannot read never costs the reader the formula: its argument
 /// is drawn in the formula's colour. Every colour then goes through
 /// `MathColorRule` against its `MathGround`.
 ///
-/// What a name means — as MathJax, which GitHub draws formulas with, has it
-/// (its colour extension looks up `\definecolor`s, then the 68 `dvipsnames`
-/// exactly, then hands the name to the browser's CSS; KaTeX hands every name
-/// to CSS), so a document looks as its author saw it there:
+/// `\color{c}` is a SWITCH, as in LaTeX and in MathJax 3 (which GitHub
+/// draws formulas with): it colours the REST of its group — up to the `}`
+/// that closes the group, a cell's `&`, `\\` or `\cr`, `\right`, `\end`, a
+/// fraction command (`\over`, `\atop`, `\choose`, `\brack`, `\brace`) or
+/// the formula's end. These are where MathJax ends it (its colour is a
+/// "style" stack item, closed by every closing item: `}`, a cell, `\right`,
+/// `\middle`, `\end`, `\over`, the end); so the colour does not carry
+/// across `&` or `\\` in an environment, one before `\left` colours the
+/// whole `\left…\right`, one inside it stops at `\right`. `prepare` wraps
+/// the rest in braces — `{\color{red}Red}` (the usual idiom on GitHub)
+/// becomes `{\color{red}{Red}}`, `a \color{red} + b` becomes
+/// `a \color{red}{ + b}` — and the run is transparent to TeX's spacing, as
+/// MathJax's colour is: that `+` stays a binary operator
+/// (`keepOperatorsBinary`). A second switch in the same group nests in the
+/// first, as the rest of the group is the second's. Not followed: MathJax
+/// also draws the `\right` delimiter after a switch inside `\left…\right`
+/// in its colour; here it keeps the formula's.
+///
+/// What a name means — as MathJax has it (its colour extension looks up
+/// `\definecolor`s, then the 68 `dvipsnames` exactly, then hands the name to
+/// the browser's CSS; KaTeX hands every name to CSS), so a document looks
+/// as its author saw it there:
 /// 1. `#RRGGBB`, `#RGB`;
 /// 2. a colour its formula defined (`\definecolor`, exact name);
 /// 3. the 68 `dvipsnames`, exact (`Red` = #ED1B23, `ForestGreen`), MathJax's
@@ -145,12 +169,11 @@ enum MathColorRule {
 ///    `orange`, `purple`, `brown`, `lime`, `pink`, `violet`, `darkgray`,
 ///    `lightgray`): what GitHub and KaTeX draw.
 /// Models (`\color[model]{value}`, `\textcolor[…]`, `\colorbox[…]`,
-/// `\definecolor`): MathJax's `rgb` (three of 0…1, ×255 rounded down), `RGB`
-/// (three of 0…255), `gray` (0…1) and `named`, plus xcolor's `HTML` (six hex
-/// digits; MathJax refuses that one and shows an error). Not read: other
-/// models (`cmyk`), values out of range, a `\definecolor` in another formula
-/// (MathJax's hold for the page). `\fcolorbox` stays unknown to the engine:
-/// such a formula shows its source.
+/// `\fcolorbox[…]{…}[…]{…}`, `\definecolor`): MathJax's `rgb` (three of
+/// 0…1, ×255 rounded down), `RGB` (three of 0…255), `gray` (0…1) and
+/// `named`, plus xcolor's `HTML` (six hex digits; MathJax refuses that one
+/// and shows an error). Not read: other models (`cmyk`), values out of
+/// range, a `\definecolor` in another formula (MathJax's hold for the page).
 enum MathColorNames {
     /// A formula as the engine's parser takes it, and what it defines.
     struct Prepared: Equatable {
@@ -159,74 +182,236 @@ enum MathColorNames {
         let defined: [String: String]
         /// Whether the formula names a colour command at all (else nothing to resolve).
         let mentionsColor: Bool
+        /// `prepare(_:separatingTopLevelSwitches:)` only: each switch of the
+        /// formula's own top level, taken out of `latex`.
+        var topLevelSwitches: [TopLevelSwitch] = []
     }
 
-    /// `latex` with every colour argument the parser cannot take rewritten
-    /// (see the type): one pass over its bytes; a formula without "color"
-    /// comes back untouched.
-    static func prepare(_ latex: String) -> Prepared {
+    /// A `\color` of a formula's top level, taken out of it so that a line
+    /// break can fall inside its run (`MathFormula` → line breaking).
+    struct TopLevelSwitch: Equatable {
+        /// Where it stood in `Prepared.latex` (a UTF-8 offset): its run is
+        /// everything after it.
+        let offset: Int
+        /// `#RRGGBB`, or nil when the colour is not read (the run is then
+        /// drawn in the formula's colour).
+        let hex: String?
+    }
+
+    /// `latex` with every colour command the parser cannot take as it is
+    /// rewritten (see the type): ONE pass over its bytes, every brace and
+    /// bracket matched before it (`Rewriter`), so its cost is linear in the
+    /// formula; a formula without "color" comes back untouched.
+    /// `separatingTopLevelSwitches`: the switches of the formula's top level
+    /// are taken out instead of wrapped (`Prepared.topLevelSwitches`) — the
+    /// formula the line breaker reads, whose top-level atoms are then the
+    /// atoms of those runs.
+    static func prepare(_ latex: String, separatingTopLevelSwitches: Bool = false) -> Prepared {
         guard latex.contains("color") else { return Prepared(latex: latex, defined: [:], mentionsColor: false) }
-        let bytes = Array(latex.utf8)
+        var rewriter = Rewriter(Array(latex.utf8), separating: separatingTopLevelSwitches)
+        rewriter.run()
+        return Prepared(latex: String(decoding: rewriter.out, as: UTF8.self), defined: rewriter.defined,
+                        mentionsColor: true, topLevelSwitches: rewriter.switches)
+    }
+
+    /// `prepare`'s pass. Until round 7 each colour command looked for its
+    /// `}` (and `]`) by scanning on to the end of the formula, so one whose
+    /// brace never closed cost the length of the rest: `\color{` × 20 000
+    /// (140 KB) took 2.5 s, × 80 000 40 s, on the main thread, twice per
+    /// inline formula. Now `closing` and `nextBracket` are built once, before
+    /// the pass, and every lookup is constant time.
+    private struct Rewriter {
+        let bytes: [UInt8]
+        let separating: Bool
+        /// For each `{` (by index), the index of its `}`; -1: never closed
+        /// (and for every other byte).
+        private var closing: [Int]
+        /// For each index, the first `]` at or after it; -1: none.
+        private var nextBracket: [Int]
         var out: [UInt8] = []
-        out.reserveCapacity(bytes.count)
         var defined: [String: String] = [:]
-        var index = 0
-        while index < bytes.count {
-            guard bytes[index] == UInt8(ascii: "\\") else {
-                out.append(bytes[index])
+        var switches: [TopLevelSwitch] = []
+        /// The groups open in the source, the formula itself first (one per
+        /// `{`, `\left`, `\begin`): how many switch runs opened in each are
+        /// not closed yet.
+        private var openRuns = [0]
+
+        init(_ bytes: [UInt8], separating: Bool) {
+            self.bytes = bytes
+            self.separating = separating
+            var closing = [Int](repeating: -1, count: bytes.count)
+            var open: [Int] = []
+            var index = 0
+            while index < bytes.count {
+                switch bytes[index] {
+                case UInt8(ascii: "\\"): index += 1   // an escaped brace is not a brace
+                case UInt8(ascii: "{"): open.append(index)
+                case UInt8(ascii: "}"): if let start = open.popLast() { closing[start] = index }
+                default: break
+                }
                 index += 1
-                continue
             }
-            var end = index + 1
-            while end < bytes.count, isLetter(bytes[end]) { end += 1 }
-            guard end > index + 1 else {
-                // A control symbol (`\\`, `\{`): copied whole, never read as a command.
-                out.append(contentsOf: bytes[index..<min(end + 1, bytes.count)])
-                index = end + 1
-                continue
+            var nextBracket = [Int](repeating: -1, count: bytes.count)
+            var next = -1
+            for at in bytes.indices.reversed() {
+                if bytes[at] == UInt8(ascii: "]") { next = at }
+                nextBracket[at] = next
             }
-            switch String(decoding: bytes[(index + 1)..<end], as: UTF8.self) {
-            case "color", "textcolor", "colorbox":
-                out.append(contentsOf: bytes[index..<end])
-                var at = skipSpaces(bytes, from: end)
-                var model: String?
-                if at < bytes.count, bytes[at] == UInt8(ascii: "[") {
-                    guard let close = bytes[at...].firstIndex(of: UInt8(ascii: "]")) else { index = end; continue }
-                    model = text(bytes[(at + 1)..<close])
-                    at = skipSpaces(bytes, from: close + 1)
-                }
-                // No `{`: left to the parser, as written.
-                guard let found = group(bytes, at: at) else { index = end; continue }
-                let (value, after) = found
-                if model == nil, value.utf8.allSatisfy({ isLetter($0) || isDigit($0) || $0 == UInt8(ascii: "#") }) {
-                    // The parser takes it; `resolve` reads it.
-                    out.append(contentsOf: bytes[end..<after])
-                } else {
-                    let hex = model.map { self.hex(model: $0, value: value, defined: defined) }
-                        ?? self.hex(for: value.trimmingCharacters(in: .whitespaces), defined: defined)
-                    out.append(contentsOf: Array("{\(hex ?? "")}".utf8))
-                }
-                index = after
-            case "definecolor":
-                guard let name = group(bytes, at: skipSpaces(bytes, from: end)),
-                      let model = group(bytes, at: skipSpaces(bytes, from: name.end)),
-                      let value = group(bytes, at: skipSpaces(bytes, from: model.end))
-                else {
-                    out.append(contentsOf: bytes[index..<end])
-                    index = end
+            self.closing = closing
+            self.nextBracket = nextBracket
+            out.reserveCapacity(bytes.count + 16)
+        }
+
+        mutating func run() {
+            var index = 0
+            while index < bytes.count {
+                let byte = bytes[index]
+                switch byte {
+                case UInt8(ascii: "\\"):
+                    index = command(at: index)
                     continue
+                case UInt8(ascii: "{"):
+                    openRuns.append(0)
+                case UInt8(ascii: "}"):
+                    closeGroup()
+                case UInt8(ascii: "&"):
+                    endCell()
+                default:
+                    break
                 }
-                if let hex = hex(model: model.text.trimmingCharacters(in: .whitespaces), value: value.text,
+                out.append(byte)
+                index += 1
+            }
+            // Runs still open: closed at the formula's end, innermost first.
+            for runs in openRuns.reversed() { closeRuns(runs) }
+        }
+
+        /// The command at `index` (a `\`) handled and copied; the index after it.
+        private mutating func command(at index: Int) -> Int {
+            var end = index + 1
+            while end < bytes.count, MathColorNames.isLetter(bytes[end]) { end += 1 }
+            guard end > index + 1 else {
+                // A control symbol (`\\`, `\{`): copied whole, never read as
+                // a command; `\\` ends a row.
+                let after = min(end + 1, bytes.count)
+                if end < bytes.count, bytes[end] == UInt8(ascii: "\\") { endCell() }
+                out.append(contentsOf: bytes[index..<after])
+                return after
+            }
+            let spelled = bytes[index..<end]
+            switch String(decoding: bytes[(index + 1)..<end], as: UTF8.self) {
+            case "color":
+                guard let argument = colourArgument(at: end) else { break }
+                if separating, openRuns.count == 1 {
+                    switches.append(TopLevelSwitch(offset: out.count, hex: argument.hex))
+                    return argument.after
+                }
+                out.append(contentsOf: spelled)
+                out.append(contentsOf: argument.written)
+                out.append(UInt8(ascii: "{"))
+                openRuns[openRuns.count - 1] += 1
+                return argument.after
+            case "textcolor", "colorbox":
+                // The content that follows is read as any group.
+                guard let argument = colourArgument(at: end) else { break }
+                out.append(contentsOf: spelled)
+                out.append(contentsOf: argument.written)
+                return argument.after
+            case "fcolorbox":
+                // `\fcolorbox[fmodel]{f}[bmodel]{b}{x}` (the box's model
+                // defaults to the frame's, as MathJax reads it): `\colorbox{b}{x}`.
+                guard let frame = colourArgument(at: end),
+                      let box = colourArgument(at: frame.after, defaultModel: frame.model) else { break }
+                out.append(contentsOf: Array(#"\colorbox"#.utf8))
+                out.append(contentsOf: box.written)
+                return box.after
+            case "definecolor":
+                guard let name = group(at: skipSpaces(from: end)),
+                      let model = group(at: skipSpaces(from: name.end)),
+                      let value = group(at: skipSpaces(from: model.end)) else { break }
+                if let hex = MathColorNames.hex(model: model.text.trimmingCharacters(in: .whitespaces), value: value.text,
                                  defined: defined) {
                     defined[name.text.trimmingCharacters(in: .whitespaces)] = hex
                 }
-                index = value.end
+                return value.end
+            case "left", "begin":
+                out.append(contentsOf: spelled)
+                openRuns.append(0)
+                return end
+            case "right", "end":
+                closeGroup()
+                out.append(contentsOf: spelled)
+                return end
+            case "cr", "over", "atop", "choose", "brack", "brace":
+                endCell()
+                out.append(contentsOf: spelled)
+                return end
             default:
-                out.append(contentsOf: bytes[index..<end])
-                index = end
+                break
             }
+            // Any other command, and a colour command whose argument is not
+            // there: copied, left to the parser.
+            out.append(contentsOf: spelled)
+            return end
         }
-        return Prepared(latex: String(decoding: out, as: UTF8.self), defined: defined, mentionsColor: true)
+
+        /// The colour argument after a colour command (`[model]{value}`,
+        /// spaces allowed before each): as the parser takes it (`{value}`
+        /// when it can read it as written, else `{#RRGGBB}` or `{}`), what
+        /// colour it is, its model and the index after it; nil when no `{`
+        /// follows or it never closes (the command is then left as written).
+        private func colourArgument(at start: Int, defaultModel: String? = nil)
+            -> (written: [UInt8], hex: String?, model: String?, after: Int)? {
+            var at = skipSpaces(from: start)
+            var model = defaultModel
+            if at < bytes.count, bytes[at] == UInt8(ascii: "[") {
+                let close = nextBracket[at]
+                guard close >= 0 else { return nil }
+                model = MathColorNames.text(bytes[(at + 1)..<close])
+                at = skipSpaces(from: close + 1)
+            }
+            guard let value = group(at: at) else { return nil }
+            let hex = model.map { MathColorNames.hex(model: $0, value: value.text, defined: defined) }
+                ?? MathColorNames.hex(for: value.text.trimmingCharacters(in: .whitespaces), defined: defined)
+            let readable = value.text.utf8.allSatisfy {
+                MathColorNames.isLetter($0) || MathColorNames.isDigit($0) || $0 == UInt8(ascii: "#")
+            }
+            if model == nil, readable {
+                // The parser takes it; `resolve` reads it.
+                return (Array(bytes[start..<value.end]), hex, nil, value.end)
+            }
+            return (Array("{\(hex ?? "")}".utf8), hex, model, value.end)
+        }
+
+        /// The text of the `{…}` group that opens at `start` and the index
+        /// after it; nil when none opens there or it never closes.
+        private func group(at start: Int) -> (text: String, end: Int)? {
+            guard start < bytes.count, bytes[start] == UInt8(ascii: "{"), closing[start] >= 0 else { return nil }
+            return (String(decoding: bytes[(start + 1)..<closing[start]], as: UTF8.self), closing[start] + 1)
+        }
+
+        private func skipSpaces(from start: Int) -> Int {
+            var at = start
+            while at < bytes.count, MathColorNames.isSpace(bytes[at]) { at += 1 }
+            return at
+        }
+
+        private mutating func closeRuns(_ count: Int) {
+            out.append(contentsOf: repeatElement(UInt8(ascii: "}"), count: count))
+        }
+
+        /// A `&`, `\\`, `\cr` or fraction command: the runs of this group
+        /// end; what follows starts a cell.
+        private mutating func endCell() {
+            closeRuns(openRuns[openRuns.count - 1])
+            openRuns[openRuns.count - 1] = 0
+        }
+
+        /// A `}`, `\right`, `\end`: the runs of this group end, and the group.
+        private mutating func closeGroup() {
+            closeRuns(openRuns[openRuns.count - 1])
+            if openRuns.count > 1 { openRuns.removeLast() } else { openRuns[0] = 0 }
+        }
     }
 
     /// `#RRGGBB` for a colour written without a model, or nil when it names
@@ -300,49 +485,54 @@ enum MathColorNames {
         }
     }
 
+    /// A switch's run (`a \color{red} + b`; every `MTMathColor` since
+    /// `prepare` makes `\color` a switch) is transparent to TeX's spacing, as
+    /// MathJax's colour is. The engine sets the run's list on its own, where
+    /// a first binary operator turns unary (TeX's rule 5: `+` drawn tight to
+    /// `b`, as a sign); one that the atom before the run keeps binary — not
+    /// a binary operator, relation, opening, punctuation or large operator,
+    /// and not the start of the list — gets an empty ordinary atom in front
+    /// of it (TeX's `{}+`), which draws nothing and gives the `+` its spaces
+    /// on both sides, exactly as without the colour. Every run in `list`,
+    /// nested ones too; `previous`: the atom before `list` when it is itself
+    /// a run's.
+    static func keepOperatorsBinary(in list: MTMathList?, after previous: MTMathAtom? = nil) {
+        guard let list else { return }
+        func significant(_ atom: MTMathAtom) -> Bool { atom.type != .space && atom.type != .style }
+        var previous = previous
+        for atom in list.atoms {
+            if let run = atom as? MTMathColor {
+                if let inner = run.innerList, inner.atoms.first(where: significant)?.type == .binaryOperator,
+                   let before = previous, !before.type.isNotBinaryOperator() {
+                    inner.insert(MTMathAtom(type: .ordinary, value: ""), at: 0)
+                }
+                keepOperatorsBinary(in: run.innerList, after: previous)
+            } else {
+                for inner in MathInk.lists(inside: atom) { keepOperatorsBinary(in: inner) }
+            }
+            if significant(atom) { previous = atom }
+        }
+    }
+
     // MARK: Bytes
 
-    private static func isLetter(_ byte: UInt8) -> Bool {
+    fileprivate static func isLetter(_ byte: UInt8) -> Bool {
         (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z")) || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
     }
 
-    private static func isDigit(_ byte: UInt8) -> Bool { byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9") }
+    fileprivate static func isDigit(_ byte: UInt8) -> Bool { byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9") }
 
     private static func isHexDigit(_ byte: UInt8) -> Bool {
         isDigit(byte) || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
             || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "F"))
     }
 
-    private static func skipSpaces(_ bytes: [UInt8], from start: Int) -> Int {
-        var at = start
-        while at < bytes.count, bytes[at] == UInt8(ascii: " ") || bytes[at] == UInt8(ascii: "\n")
-                || bytes[at] == UInt8(ascii: "\t") { at += 1 }
-        return at
+    fileprivate static func isSpace(_ byte: UInt8) -> Bool {
+        byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\n") || byte == UInt8(ascii: "\t")
     }
 
-    private static func text(_ bytes: ArraySlice<UInt8>) -> String {
+    fileprivate static func text(_ bytes: ArraySlice<UInt8>) -> String {
         String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
-    }
-
-    /// The text of the `{…}` group that opens at `start` (nested braces
-    /// counted) and the index after it; nil when none opens there or it
-    /// never closes.
-    private static func group(_ bytes: [UInt8], at start: Int) -> (text: String, end: Int)? {
-        guard start < bytes.count, bytes[start] == UInt8(ascii: "{") else { return nil }
-        var depth = 0
-        var at = start
-        while at < bytes.count {
-            switch bytes[at] {
-            case UInt8(ascii: "\\"): at += 1   // an escaped brace is not a brace
-            case UInt8(ascii: "{"): depth += 1
-            case UInt8(ascii: "}"):
-                depth -= 1
-                if depth == 0 { return (String(decoding: bytes[(start + 1)..<at], as: UTF8.self), at + 1) }
-            default: break
-            }
-            at += 1
-        }
-        return nil
     }
 
     /// The 68 `dvipsnames` with MathJax's values (MathJax-src
@@ -768,15 +958,19 @@ enum MathFormula {
     #endif
 
     /// THE parse of a formula (`typeset`, `MathInk.drawsSomething`): the
-    /// colour arguments the engine's parser cannot take rewritten first,
-    /// every colour then as `#RRGGBB`, which is all the engine reads
-    /// (`MathColorNames`); nil when it does not parse.
+    /// colour commands the engine's parser cannot take as written rewritten
+    /// first (`\color` a switch), every colour then as `#RRGGBB`, which is
+    /// all the engine reads, and a switch's spacing kept (`MathColorNames`);
+    /// nil when it does not parse.
     static func parse(_ latex: String) -> MTMathList? {
         let prepared = MathColorNames.prepare(latex)
         var error: NSError?
         guard let list = MTMathListBuilder.build(fromString: prepared.latex, error: &error), error == nil
         else { return nil }
-        if prepared.mentionsColor { MathColorNames.resolve(in: list, defined: prepared.defined) }
+        if prepared.mentionsColor {
+            MathColorNames.resolve(in: list, defined: prepared.defined)
+            MathColorNames.keepOperatorsBinary(in: list)
+        }
         return list
     }
 

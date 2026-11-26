@@ -1183,6 +1183,194 @@ final class MathEngineTests: XCTestCase {
             .allSatisfy { Self.same($0, white) }, "white on a black box stays")
     }
 
+    // MARK: - v1.17: colour review (round 7)
+
+    /// The glyph runs of `latex` typeset in the light theme, each with its colour.
+    private func colouredRuns(_ latex: String, file: StaticString = #filePath,
+                              line: UInt = #line) -> [(text: String, color: NSColor?)] {
+        let theme = Self.lightTheme
+        guard let display = MathFormula.typeset(latex, fontSize: 20, textColor: NSColor(theme.textColor),
+                                                background: NSColor(theme.backgroundColor))?.display else {
+            XCTFail("\(latex) must typeset", file: file, line: line)
+            return []
+        }
+        return Self.runs(of: display)
+    }
+
+    /// The characters of `latex` drawn in `colour`, and those drawn in the
+    /// text colour, in drawing order.
+    private func split(_ latex: String, _ colour: NSColor,
+                       file: StaticString = #filePath, line: UInt = #line) -> (coloured: String, text: String) {
+        let text = NSColor(Self.lightTheme.textColor)
+        var coloured = "", plain = ""
+        for run in colouredRuns(latex, file: file, line: line) {
+            if Self.same(run.color, colour) { coloured += run.text }
+            else if Self.same(run.color, text) { plain += run.text }
+            else { XCTFail("\(latex): \(run.text) in \(String(describing: run.color))", file: file, line: line) }
+        }
+        return (coloured, plain)
+    }
+
+    /// P2: `\color{c}` is a switch (LaTeX, MathJax 3 on GitHub): it colours
+    /// the rest of its group, up to the group's `}`, a cell's `&` / `\\`,
+    /// `\right`, `\end`, a `\over`, or the formula's end. Until round 7 the
+    /// engine took one argument: `{\color{red}Red}` drew only the R red,
+    /// `{\color{blue} a+b=c}` only the a, `\text{\color{red} word}` only the
+    /// space. Each case below is (formula, drawn in the colour, drawn in the
+    /// text colour); the control at the end shows the one-argument reading.
+    func testAColourSwitchColoursTheRestOfItsGroup() {
+        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1), blue = NSColor(red: 0, green: 0, blue: 1, alpha: 1)
+        let cases: [(String, String, String)] = [
+            (#"{\color{red}Red}"#, "Red", ""),
+            (#"{\color{red} a+b=c} + d"#, "a+b=c", "+d"),
+            (#"\text{\color{red} word} + x"#, "word", "+x"),
+            // At the top level: to the end of the formula.
+            (#"x + \color{red} a + b"#, "a+b", "x+"),
+            (#"\color{red} a + b = c"#, "a+b=c", ""),
+            // The author's old-style argument is part of the run, as on GitHub.
+            (#"\color{red}{a} + b"#, "a+b", ""),
+            // Inside a fraction's argument, a script, a \text.
+            (#"\frac{\color{red} a + b}{c} + d"#, "a+b", "c+d"),
+            (#"x^{\color{red}2 y} + z"#, "2y", "x+z"),
+            // Where MathJax ends it: a cell, a row, \right, \end, \over.
+            (#"\begin{matrix} \color{red} a & b \\ c & d \end{matrix}"#, "a", "bcd"),
+            (#"\begin{matrix} a & \color{red} b \\ c & d \end{matrix}"#, "b", "acd"),
+            (#"\left( \color{red} a + b \right) + c"#, "a+b", "+c"),
+            (#"{\color{red} a \over b} + c"#, "a", "b+c"),
+            (#"\begin{aligned} \color{red} x &= y \\ z &= w \end{aligned}"#, "x", "=yz=w"),
+            // Before \left it takes the whole \left…\right.
+            (#"a + \color{red} \left( b \right) c"#, "bc", "a+"),
+            // A colour model; an unread colour draws in the text colour.
+            (#"a + \color[rgb]{1,0,0} b + c"#, "b+c", "a+"),
+            (#"a + \color{nocolour} b + c"#, "", "a+b+c"),
+        ]
+        for (latex, coloured, plain) in cases {
+            let drawn = split(latex, red)
+            XCTAssertEqual(drawn.coloured, coloured, "\(latex): in the colour")
+            XCTAssertEqual(drawn.text, plain, "\(latex): in the text colour")
+        }
+        // A second switch takes over for the rest; one in a nested group ends with it.
+        let text = NSColor(Self.lightTheme.textColor)
+        func colours(_ latex: String) -> String {
+            colouredRuns(latex).map { run in
+                String(repeating: Self.same(run.color, red) ? "r" : Self.same(run.color, blue) ? "b"
+                       : Self.same(run.color, text) ? "t" : "?", count: run.text.count)
+            }.joined()
+        }
+        XCTAssertEqual(colours(#"\color{red} a + \color{blue} b + c"#), "rrbbb")
+        XCTAssertEqual(colours(#"\color{red} a + {\color{blue} b + c} + d"#), "rrbbbrr")
+        XCTAssertEqual(colours(#"x \color{red}\color{blue} y"#), "tb")
+        XCTAssertEqual(colours(#"\color{red} a + \textcolor{blue}{b} + c"#), "rrbrr")
+        // The delimiters of \left…\right: in the colour when the switch is
+        // before \left, in the text colour when it is inside.
+        func delimiters(_ latex: String) -> [NSColor?] {
+            let theme = Self.lightTheme
+            let display = MathFormula.typeset(latex, fontSize: 20, textColor: NSColor(theme.textColor),
+                                              background: NSColor(theme.backgroundColor))?.display
+            return Self.all(MTGlyphDisplay.self, in: display).map(\.textColor)
+        }
+        XCTAssertEqual(delimiters(#"a + \color{red} \left( b \right) c"#).count, 2)
+        XCTAssertTrue(delimiters(#"a + \color{red} \left( b \right) c"#).allSatisfy { Self.same($0, red) })
+        XCTAssertTrue(delimiters(#"\left( \color{red} b \right) c"#).allSatisfy { Self.same($0, text) })
+        // What the pass writes for the parser.
+        XCTAssertEqual(MathColorNames.prepare(#"{\color{red}Red}"#).latex, #"{\color{red}{Red}}"#)
+        XCTAssertEqual(MathColorNames.prepare(#"a \color{red} + b"#).latex, #"a \color{red}{ + b}"#)
+        XCTAssertEqual(MathColorNames.prepare(#"\begin{matrix} \color{red} a & b \end{matrix}"#).latex,
+                       #"\begin{matrix} \color{red}{ a }& b \end{matrix}"#)
+        XCTAssertEqual(MathColorNames.prepare(#"\color{red} a + \color{blue} b"#).latex,
+                       #"\color{red}{ a + \color{blue}{ b}}"#)
+        // Unchanged: \textcolor, \colorbox, a \color with no argument, an escaped brace.
+        for latex in [#"\textcolor{red}{x} + y"#, #"\colorbox{red}{x} + y"#, #"a \color b"#, #"\color{red"#,
+                      #"\{ \textcolor {red} {x} \}"#] {
+            XCTAssertEqual(MathColorNames.prepare(latex).latex, latex)
+        }
+        // Control: the engine's own reading (one argument) colours one atom.
+        var error: NSError?
+        let oneArgument = MTMathListBuilder.build(fromString: #"{\color{#FF0000}Red}"#, error: &error)
+        let engineOnly = MTTypesetter.createLineForMathList(oneArgument, font: font, style: .display)
+        engineOnly?.textColor = .black
+        let runs = Self.runs(of: engineOnly)
+        XCTAssertEqual(runs.filter { Self.same($0.color, red) }.map(\.text).joined(), "R")
+    }
+
+    /// P2: the switch must not change the spacing of what follows it. The
+    /// engine sets a colour's list on its own, where a first `+` turns unary
+    /// (drawn tight, as a sign); after an ordinary atom it stays binary here
+    /// (`keepOperatorsBinary`), as in MathJax, so `a \color{red}+ b` is as
+    /// wide as `a + b` — and a sign stays a sign (`a = \color{red}- b`). The
+    /// control: the same formula without `keepOperatorsBinary` is narrower.
+    func testAColourSwitchKeepsTheSpacingOfWhatFollows() {
+        func width(_ latex: String) -> CGFloat {
+            MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white)?.display.width ?? -1
+        }
+        let pairs: [(String, String)] = [
+            (#"a \color{red}+ b"#, "a + b"), (#"a \color{red} \times b"#, #"a \times b"#),
+            (#"(a) \color{red} - b"#, "(a) - b"), (#"a = \color{red} - b"#, "a = -b"),
+            (#"\color{red} - b"#, "-b"), (#"a + \color{red} b"#, "a + b"), (#"a \color{red} = b"#, "a = b"),
+            (#"x \color{red} + \color{blue} + y"#, "x + + y"),
+            (#"\begin{matrix} \color{red} - a & b \end{matrix}"#, #"\begin{matrix} -a & b \end{matrix}"#),
+            (#"a {\color{red} + b}"#, "a {+ b}"), (#"\frac{\color{red} - a}{b}"#, #"\frac{-a}{b}"#),
+        ]
+        for (coloured, plain) in pairs {
+            XCTAssertGreaterThan(width(plain), 0, plain)
+            XCTAssertEqual(width(coloured), width(plain), accuracy: 0.01, "\(coloured) is spaced as \(plain)")
+        }
+        // Control: without the empty atom the `+` is set as a sign.
+        var error: NSError?
+        let unkept = MTMathListBuilder.build(fromString: MathColorNames.prepare(#"a \color{red}+ b"#).latex, error: &error)
+        let tight = MTTypesetter.createLineForMathList(unkept, font: MathFont.latinModernFont.mtfont(size: 20),
+                                                       style: .display)?.width ?? 0
+        XCTAssertLessThan(tight, width("a + b") - 5, "a sign: no spaces")
+    }
+
+    /// P3: `\fcolorbox{f}{b}{x}` draws its content on the box colour (the
+    /// frame is left out: the engine strokes a frame in the colour it hands
+    /// its content); until round 7 the formula showed its source.
+    func testAFramedColourBoxDrawsItsContent() {
+        let yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
+        for latex in [#"\fcolorbox{red}{yellow}{x}"#, #"a + \fcolorbox{#F00}{#FFFF00}{x}"#,
+                      #"\fcolorbox[rgb]{1,0,0}[named]{yellow}{x}"#, #"\fcolorbox[HTML]{FF0000}{FFFF00}{x}"#,
+                      #"\fcolorbox { red } { yellow } {x}"#] {
+            XCTAssertTrue(MathInk.typesetsToSomething(latex), "\(latex): drawn, not its source")
+            guard let display = MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white)?.display
+            else { XCTFail(latex); continue }
+            XCTAssertTrue(Self.text(of: display).hasSuffix("x"), latex)
+            let boxes = Self.all(MTDisplay.self, in: display).filter { $0.localBackgroundColor != nil }
+            XCTAssertEqual(boxes.count, 1, latex)
+            XCTAssertTrue(Self.same(boxes.first?.localBackgroundColor, yellow), latex)
+        }
+        XCTAssertEqual(MathColorNames.prepare(#"\fcolorbox{red}{yellow}{x}"#).latex, #"\colorbox{yellow}{x}"#)
+        // A box colour not read: the content, on no box.
+        XCTAssertEqual(MathColorNames.prepare(#"\fcolorbox[rgb]{1,0,0}{yellow}{x}"#).latex, #"\colorbox{}{x}"#)
+        XCTAssertTrue(MathInk.typesetsToSomething(#"\fcolorbox[rgb]{1,0,0}{yellow}{x}"#))
+        // Incomplete: left to the parser (its source is shown).
+        XCTAssertEqual(MathColorNames.prepare(#"\fcolorbox{red}"#).latex, #"\fcolorbox{red}"#)
+        // Control: the engine alone does not know the command.
+        var error: NSError?
+        XCTAssertNil(MTMathListBuilder.build(fromString: #"\fcolorbox{red}{yellow}{x}"#, error: &error))
+    }
+
+    /// P1: the colour pass finds every argument in constant time — braces
+    /// and brackets are matched once, before it. Before, each colour command
+    /// whose brace or bracket never closed looked for it to the end of the
+    /// formula: `\color{` × 20 000 cost 2.5 s, × 80 000 40 s, on the main
+    /// thread. Cost RATIOS (`CostScaling`, CPU time of this thread): 8× the
+    /// input costs about 8×, not 64×. A formula of unclosed commands comes
+    /// back as written (the parser decides).
+    func testTheColourPassIsLinearInTheFormula() {
+        let chains = [#"\color{"#, #"\color["#, #"\textcolor{"#, #"\colorbox[rgb]{"#, #"\definecolor{"#,
+                      #"\fcolorbox{"#, #"\color{red} a + {"#]
+        for chain in chains {
+            let sample = String(repeating: chain, count: 50) + "x"
+            if !chain.hasSuffix("+ {") { XCTAssertEqual(MathColorNames.prepare(sample).latex, sample, chain) }
+            let result = CostScaling.compare(small: 2000, limit: 24) { n in
+                let latex = String(repeating: chain, count: n) + "x"
+                return { _ = MathColorNames.prepare(latex) }
+            }
+            XCTAssertLessThan(result.ratio, 24, "\(chain): \(result)")
+        }
+    }
+
     // MARK: - v1.17: measured is drawn (taller inline fractions, new spacing)
 
     /// Formulas of every kind the update changed or added, for the box checks.
