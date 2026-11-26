@@ -157,8 +157,10 @@ enum MathFormula {
         case .center: x = (size.width - box.width) / 2
         case .right: x = size.width - box.width
         }
-        let height = max(box.height, fontSize / 2)
-        display.position = CGPoint(x: x - box.minX, y: (size.height - height) / 2 - box.minY)
+        // Centred in its own image. Not MathImage's `max(height, fontSize / 2)`:
+        // that pushed a formula shorter than half the font size (`\ldots`,
+        // `.`, `,`, `\_`) below its image, where nothing of it was drawn.
+        display.position = CGPoint(x: x - box.minX, y: (size.height - box.height) / 2 - box.minY)
         return Typeset(display: display, size: size, ascent: box.maxY, descent: -box.minY)
     }
 

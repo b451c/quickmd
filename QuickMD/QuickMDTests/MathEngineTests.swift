@@ -806,9 +806,12 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The one renderer is `MathImage.asImage()` line for line: a formula
-    /// without colours, drawn inside the engine's box, is the same image,
-    /// pixel for pixel, in both styles. Where the engine draws outside its
-    /// box, the image is larger by that (MathImage cuts it off).
+    /// without colours, drawn inside the engine's box and at least half its
+    /// font size tall, is the same image, pixel for pixel, in both styles.
+    /// Where the engine draws outside its box, the image is larger by that
+    /// (MathImage cuts it off); a shorter formula (`x` alone at 20 pt) is
+    /// centred in its image instead of pushed below it
+    /// (`testAFormulaShorterThanHalfItsFontSizeDrawsInsideItsImage`).
     func testTheRendererDrawsWhatMathImageDraws() {
         for latex in [#"\sqrt[3]{x}"#, #"a + \sqrt[3]{80x}"#, #"\overrightarrow{x}"#, #"\overrightarrow{AB}"#] {
             var reference = MathImage(latex: latex, fontSize: 20, textColor: .black)
@@ -818,7 +821,7 @@ final class MathEngineTests: XCTestCase {
             XCTAssertTrue(whole.width >= cut.width && whole.height >= cut.height && whole != cut, "\(latex): \(cut) → \(whole)")
         }
         let formulas = [#"\frac{20}{x + y} = 12"#, #"\sqrt{x} + \hat{a}"#, #"\sum_{i=1}^{n} x_i^2"#,
-                        #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\int_0^1 f(x)\,dx"#, "12×4=48", "x"]
+                        #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\int_0^1 f(x)\,dx"#, "12×4=48", "xy^2"]
         for latex in formulas {
             for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
                 var reference = MathImage(latex: latex, fontSize: 20, textColor: .black, labelMode: mode,
@@ -973,41 +976,69 @@ final class MathEngineTests: XCTestCase {
     /// 3 cut off) and a stretchy arrow over narrow content stuck out on both
     /// sides (`\overrightarrow{x}`) — `MathFormula.drawnBox`.
     func testEveryFormulaDrawsInsideTheBoxItIsMeasuredBy() {
-        let margin: CGFloat = 16
         for latex in Self.boxCases {
             for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
                 guard let typeset = MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white,
                                                         labelMode: mode, textAlignment: alignment)
                 else { XCTFail(latex); continue }
-                let display = typeset.display, size = typeset.size
-                let canvas = CGSize(width: size.width + 2 * margin, height: size.height + 2 * margin)
-                let rep = Self.bitmap(canvas) {
-                    guard let context = NSGraphicsContext.current?.cgContext else { return }
-                    context.translateBy(x: margin, y: margin)
-                    display.draw(context)
-                }
-                var inkRows = (Int.max, Int.min), inkColumns = (Int.max, Int.min)
-                for y in 0..<rep.pixelsHigh {
-                    for x in 0..<rep.pixelsWide {
-                        guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                              min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.9 else { continue }
-                        inkRows = (min(inkRows.0, y), max(inkRows.1, y))
-                        inkColumns = (min(inkColumns.0, x), max(inkColumns.1, x))
-                    }
-                }
-                guard inkRows.0 <= inkRows.1 else {
-                    XCTFail("\(latex) draws nothing")
-                    continue
-                }
-                // The box in pixels (2×; the bitmap's rows run from the top). One pixel of anti-aliasing.
-                let box = (left: Int(margin * 2) - 1, right: Int((margin + size.width) * 2),
-                           top: Int(margin * 2) - 1, bottom: Int((margin + size.height) * 2))
-                XCTAssertGreaterThanOrEqual(inkColumns.0, box.left, "\(latex) \(mode): ink left of its box")
-                XCTAssertLessThanOrEqual(inkColumns.1, box.right, "\(latex) \(mode): ink right of its box")
-                XCTAssertGreaterThanOrEqual(inkRows.0, box.top, "\(latex) \(mode): ink above its box")
-                XCTAssertLessThanOrEqual(inkRows.1, box.bottom, "\(latex) \(mode): ink below its box")
+                if let outside = Self.inkOutsideImage(typeset) { XCTFail("\(latex) \(mode): \(outside)") }
             }
         }
+    }
+
+    /// Formulas shorter than half their font size: MathImage centred them as
+    /// if they were that tall, which put them below their own image — at
+    /// 14 pt `$\ldots$`, `$.$` and `$\_$` drew nothing, `$,$` lost its tail.
+    /// Every one draws inside its image at every size, and an inline formula
+    /// or a `$$` block of one draws something.
+    func testAFormulaShorterThanHalfItsFontSizeDrawsInsideItsImage() {
+        let tiny = [".", #"\ldots"#, ",", #"\_"#, #"\cdots"#, "-", #"\cdot"#, #"\infty"#, "x", "x.", "a,b"]
+        for latex in tiny {
+            for size: CGFloat in [10, 14, 17.5, 21, 28] {
+                for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
+                    guard let typeset = MathFormula.typeset(latex, fontSize: size, textColor: .black,
+                                                            background: .white, labelMode: mode,
+                                                            textAlignment: alignment)
+                    else { XCTFail(latex); continue }
+                    if let outside = Self.inkOutsideImage(typeset) { XCTFail("\(latex) at \(size) \(mode): \(outside)") }
+                }
+            }
+            let theme = Self.lightTheme
+            XCTAssertGreaterThan(Self.ink(MathRendering.swiftMath.inlineImage(latex, theme, 14)), 0, "$\(latex)$")
+            XCTAssertGreaterThan(Self.ink(MathRendering.displayFormula(latex, fontSize: 20, theme: theme)?.image), 0,
+                                 "$$\(latex)$$")
+        }
+    }
+
+    /// Where a typeset formula draws outside its image, drawn on a larger
+    /// canvas at 2× (one pixel of anti-aliasing allowed), or nil.
+    private static func inkOutsideImage(_ typeset: MathFormula.Typeset) -> String? {
+        let margin: CGFloat = 16
+        let display = typeset.display, size = typeset.size
+        let canvas = CGSize(width: size.width + 2 * margin, height: size.height + 2 * margin)
+        let rep = bitmap(canvas) {
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            context.translateBy(x: margin, y: margin)
+            display.draw(context)
+        }
+        var inkRows = (Int.max, Int.min), inkColumns = (Int.max, Int.min)
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                      min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.9 else { continue }
+                inkRows = (min(inkRows.0, y), max(inkRows.1, y))
+                inkColumns = (min(inkColumns.0, x), max(inkColumns.1, x))
+            }
+        }
+        guard inkRows.0 <= inkRows.1 else { return "draws nothing" }
+        // The box in pixels (2×; the bitmap's rows run from the top).
+        let box = (left: Int(margin * 2) - 1, right: Int((margin + size.width) * 2),
+                   top: Int(margin * 2) - 1, bottom: Int((margin + size.height) * 2))
+        if inkColumns.0 < box.left { return "ink left of its box" }
+        if inkColumns.1 > box.right { return "ink right of its box" }
+        if inkRows.0 < box.top { return "ink above its box (\(inkRows.0) < \(box.top))" }
+        if inkRows.1 > box.bottom { return "ink below its box (\(inkRows.1) > \(box.bottom))" }
+        return nil
     }
 
     /// The engine through the measurer, as the app runs it: in a paragraph
@@ -1105,12 +1136,12 @@ final class MathEngineTests: XCTestCase {
                 let frame = BlockLayout.Math.displayFrame(formula: image.size, columnWidth: column)
                 XCTAssertEqual(frame.midX, column / 2, accuracy: 0.001, "\(latex) at \(column): centred")
             }
-            // Drawn whole: the view at its size shows what the image holds.
+            // Drawn whole: the view at its size shows what the image holds —
+            // drawn into this file's own 2× bitmap, never the screen's scale
+            // (`cacheDisplay` would follow the machine's screens).
             view.frame = CGRect(origin: .zero, size: image.size)
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { XCTFail(latex); continue }
-            view.cacheDisplay(in: view.bounds, to: rep)
             let shown = NSImage(size: image.size)
-            shown.addRepresentation(rep)
+            shown.addRepresentation(Self.bitmap(image.size) { view.draw(view.bounds) })
             XCTAssertEqual(Self.ink(shown) > 0, true, latex)
             XCTAssertEqual(Double(Self.ink(shown)), Double(Self.ink(image)), accuracy: Double(Self.ink(image)) * 0.02,
                            "\(latex): the view draws the whole formula")
