@@ -31,7 +31,9 @@ private let recentsLog = Logger(subsystem: "pl.falami.studio.QuickMD", category:
 ///
 /// One gate, one policy: AppKit's own notes are refused there and nowhere
 /// else. The sidebar's per-row `remove` hands an open document to the same
-/// policy; the system list is never rebuilt.
+/// policy; the system list is never rebuilt. The gate also refuses every
+/// note for a document inside the app's bundle (Help ▸ Acknowledgements,
+/// `BundledDocuments`), which `register` never lists either.
 ///
 /// A removed row stays removed through ONE filter, `shownSystemRecents()`:
 /// the store keeps the removed files as hashes of their standardized paths
@@ -308,10 +310,23 @@ final class RecentDocumentsStore: ObservableObject {
     func installGates() {
         guard gates == nil else { return }
         let policy = notePolicy
+        let fileURL = environment.fileURL
         gates = environment.installGates(
-            { policy.allowsNote(for: $0) },
+            { policy.allowsNote(for: $0) && !Self.isBundled($0, fileURL: fileURL) },
             { [weak self] in self?.systemListWillClear() },
             { [weak self] in self?.documentOpenedAgain($0) })
+    }
+
+    /// A document inside the app's bundle (Help ▸ Acknowledgements,
+    /// `BundledDocuments`): AppKit's own notes for it are refused at the note
+    /// gate, so it never reaches the system's list or the Dock's. Judged on
+    /// the main thread, where AppKit notes (measured); a note from another
+    /// thread is not judged here (AppKit's behaviour stands, as without the
+    /// gate).
+    private nonisolated static func isBundled(_ document: AnyObject?,
+                                              fileURL: @escaping @MainActor (AnyObject) -> URL?) -> Bool {
+        guard let document, Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { BundledDocuments.contains(fileURL(document)) }
     }
 
     /// AppKit opened a document that was ALREADY open: its open funnel
@@ -632,8 +647,12 @@ final class RecentDocumentsStore: ObservableObject {
     /// top; the list is capped at `maxEntries`. A removed file opened again
     /// is shown again (its keys go, in every spelling known now; the
     /// canonical one also when it is resolved). The row's owner is the
-    /// window that shows it.
+    /// window that shows it. A document inside the app's bundle (Help ▸
+    /// Acknowledgements, `BundledDocuments`) is never listed: this is the one
+    /// place a row is added and the system list is told, for a window's
+    /// opening and for an explicit open again alike.
     private func register(_ url: URL, owner: UUID?) {
+        guard !BundledDocuments.contains(url) else { return }
         let keys = knownKeys(url)
         noteChange(opened: keys)
         let hashes = keys.map(StableHash.fnv1a64)

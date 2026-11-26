@@ -21,6 +21,12 @@ private let viewSignpost = OSSignposter(subsystem: "pl.falami.studio.QuickMD", c
 struct MarkdownView: View {
     let document: MarkdownDocument
     let documentURL: URL?
+    /// The document ships inside the app (Help ▸ Acknowledgements;
+    /// `BundledDocuments`): read, never edited — no Edit pill, Edit Source /
+    /// Edit Side by Side / Open in External Editor disabled — and never on a
+    /// recent list (`RecentDocumentsStore`). Spec T2c: the reading-position
+    /// save asks this too, so a bundled document's place is never remembered.
+    private var isBundledDocument: Bool { BundledDocuments.contains(documentURL) }
     @Environment(\.colorScheme) private var colorScheme
     /// The text currently displayed. Starts as the document's content and is
     /// refreshed from disk by FileWatcher whenever the file changes (the
@@ -593,9 +599,13 @@ struct MarkdownView: View {
                     ReloadDocumentButton(theme: theme) {
                         reloadManually()
                     }
-                    EditSourceButton(theme: theme, window: hostWindow,
-                                     action: { toggleSourceEdit() },
-                                     sideBySideAction: { toggleSideBySide() })
+                    // Help ▸ Acknowledgements (inside the app's bundle) is
+                    // read, never edited: no pencil.
+                    if !isBundledDocument {
+                        EditSourceButton(theme: theme, window: hostWindow,
+                                         action: { toggleSourceEdit() },
+                                         sideBySideAction: { toggleSideBySide() })
+                    }
                 }
                 CopySourceButton(theme: theme) {
                     copyToClipboard(currentText)
@@ -750,7 +760,7 @@ struct MarkdownView: View {
         configuredDocumentStack
         .focusedSceneValue(\.sourceEditState,
                            SourceEditMenuState(isEditing: editSession.isActive, isDirty: editSession.isDirty,
-                                               isSideBySide: isSideBySide))
+                                               isSideBySide: isSideBySide, isBundledDocument: isBundledDocument))
         // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
@@ -1242,8 +1252,9 @@ struct MarkdownView: View {
     /// ⌘E — hand the document off to the user's configured editor, at the line
     /// the reader is at when that editor documents a line link (v1.11 E-D1).
     private func openInExternalEditor() {
-        // Two editors on one file: not while Source Edit is showing.
-        guard !editSession.isActive, let url = documentURL else { return }
+        // Two editors on one file: not while Source Edit is showing. Never a
+        // document inside the app's bundle (the menu item is disabled too).
+        guard !editSession.isActive, !isBundledDocument, let url = documentURL else { return }
         let line = readingPosition.editorLine()
         if let result = ExternalEditorManager.openInEditor(url, line: line) {
             showToast(ExternalEditorManager.toastText(for: result))
@@ -1298,7 +1309,9 @@ struct MarkdownView: View {
             editSession.requestLeave()
             return
         }
-        guard graphicPreview == nil else { return }
+        // A document inside the app's bundle is never edited (its menu items
+        // are disabled and it has no Edit pill; this covers every other path).
+        guard graphicPreview == nil, !isBundledDocument else { return }
         // Side by side refuses BEFORE entering when the screen has no room.
         let fit = sideBySide ? sideBySideFit() : .fits
         if fit == .tooNarrow {

@@ -1262,4 +1262,53 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(RecentDocumentsStore.fileKey(path: "/private/tmp/" + volume.dropFirst(9) + "/missing/c.md"),
                        "/tmp/" + volume.dropFirst(9) + "/missing/c.md")
     }
+
+    // MARK: - A document inside the app's bundle (Help ▸ Acknowledgements, spec T8)
+
+    /// Inside the running bundle (`BundledDocuments.contains`): the test
+    /// runner's bundle here, the app's in the app.
+    private var bundledDocument: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Acknowledgements.md", isDirectory: false)
+    }
+
+    /// Opened, shown again, closed, opened again after a clear, opened again
+    /// through our own open: never on the session list, never told to the
+    /// system, and AppKit's own notes for it (open, close) are refused at the
+    /// gate. Other documents around it are listed as always. Negative
+    /// controls: without the `register` guard the session and system lists
+    /// get it; without the gate's check AppKit's close puts it on the system
+    /// list.
+    func testADocumentInsideTheAppNeverJoinsEitherList() {
+        system.urls = [doc("seed")]
+        let store = makeStore()
+        let acknowledgements = system.openDocument(bundledDocument)
+        XCTAssertEqual(system.urls, [doc("seed")], "AppKit's note at its opening is refused")
+        let window = UUID()
+        store.noteOpened(bundledDocument, window: window)
+        store.noteOpened(bundledDocument, window: UUID())
+        XCTAssertEqual(store.documents, [doc("seed")])
+        XCTAssertEqual(system.noted, [], "the system is never told")
+
+        _ = system.openDocument(doc("other"))
+        store.noteOpened(doc("other"), window: UUID())
+        XCTAssertEqual(store.documents, [doc("other"), doc("seed")], "another document is listed as always")
+
+        store.clear()
+        system.appKitOpensAgain(acknowledgements)
+        store.noteOpenedAgain(bundledDocument)
+        XCTAssertEqual(store.documents, [], "an explicit open again after a clear lists nothing")
+        system.close(acknowledgements)
+        XCTAssertEqual(system.urls, [], "its close is refused")
+        XCTAssertFalse(system.noted.contains(bundledDocument))
+    }
+
+    /// Without the note gate (AppKit's method not found) the store still
+    /// never lists it; AppKit's own notes then stand, as for every document.
+    func testWithoutTheGateTheStoreStillNeverListsABundledDocument() {
+        system.gatesAnswer = .init(notes: false, clears: true, opens: true)
+        let store = makeStore()
+        store.noteOpened(bundledDocument, window: UUID())
+        XCTAssertEqual(store.documents, [])
+        XCTAssertEqual(system.noted, [])
+    }
 }
