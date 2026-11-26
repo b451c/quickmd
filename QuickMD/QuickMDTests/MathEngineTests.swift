@@ -3040,10 +3040,10 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertLessThanOrEqual(box.width, column + 0.0001, label)
                 if layout.lineCount > 1 {
                     brokenColumns += 1
-                    XCTAssertEqual(type, floorType, accuracy: 0.01, "\(label): broken, the body text's size")
+                    XCTAssertEqual(type, floorType, "\(label): broken, exactly the body text's size")
                 }
                 if let previous {
-                    XCTAssertGreaterThanOrEqual(type, previous.type - 0.01, "\(label): a wider column never shrinks it")
+                    XCTAssertGreaterThanOrEqual(type, previous.type, "\(label): a wider column never shrinks it")
                     if previous.lines > 1, layout.lineCount == previous.lines {
                         XCTAssertEqual(box.height, previous.height, "\(label): same lines, same height")
                     }
@@ -3065,6 +3065,47 @@ final class MathEngineTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(drops, 0, "growing to fill the column makes the type drop as the column widens")
+    }
+
+    /// B4 (round 10): a broken formula is drawn at EXACTLY 0.7 × its size,
+    /// at every zoom — its placed box (the ink past the engine's box, rounded
+    /// up to a whole point) is never wider than the wrap width. The chain's
+    /// lines filled 137.1 of a 137.14 pt wrap and the box rounded up to 138:
+    /// at a 96 pt column it was drawn at 13.91 pt (14 at 95), and at 300 % at
+    /// 288 pt 41.94 (42 at 287). The board's formulas, every 1 pt, at 100,
+    /// 200 and 300 %. Control: the lines filled to the wrap width itself.
+    @MainActor
+    func testABrokenFormulaIsDrawnAtExactlyTheFloor() {
+        let probes = [
+            #"\int_0^1 x^2\,dx + \int_0^1 x^3\,dx + \int_0^1 x^4\,dx + \int_0^1 x^5\,dx = \frac{1}{3} + \frac{1}{4} + \frac{1}{5} + \frac{1}{6}"#,
+            #"f(x) = x^{2} + x^{3} + x^{4} + x^{5} + x^{6} + x^{7} + x^{8} + x^{9} + x^{10} + x^{11} + x^{12}"#,
+        ]
+        var broken = 0
+        for latex in Array(Self.wideBoard.prefix(2)) + probes {
+            for zoom: CGFloat in [1, 2, 3] {
+                let fontSize = BlockLayout.Math.fontSize * zoom
+                for column in stride(from: CGFloat(60) * zoom, through: 900, by: 1) {
+                    guard let block = MathFormula.displayBlock(latex, fontSize: fontSize, textColor: .black,
+                                                               background: .white, columnWidth: column),
+                          block.layout.lineCount > 1 else { continue }
+                    broken += 1
+                    let scale = BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width, isBroken: true,
+                                                              columnWidth: column)
+                    XCTAssertEqual(scale, BlockLayout.Math.minimumDisplayScale,
+                                   "\(latex.prefix(20)) ×\(Int(zoom)) at \(Int(column)): \(block.layout.size.width) wide")
+                    XCTAssertLessThanOrEqual(block.layout.size.width,
+                                             BlockLayout.Math.wrapWidth(columnWidth: column), "within the wrap")
+                }
+            }
+        }
+        XCTAssertGreaterThan(broken, 5000, "the range exercises broken layouts")
+        // The reviewer's columns.
+        for (fontSize, column) in [(CGFloat(20), CGFloat(96)), (60, 288)] {
+            let block = MathFormula.displayBlock(Self.wideBoard[1], fontSize: fontSize, textColor: .black,
+                                                 background: .white, columnWidth: column)
+            XCTAssertGreaterThan(block?.layout.lineCount ?? 0, 1)
+            XCTAssertEqual(block?.box.width ?? 0, (block?.layout.size.width ?? 0) * BlockLayout.Math.minimumDisplayScale)
+        }
     }
 
     /// The window's check, headless (round 10): the window run's document

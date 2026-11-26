@@ -1883,6 +1883,11 @@ enum MathFormula {
         let leads: [CGFloat]
         let joins: [CGFloat]
         let ranks: [MathLineBreaking.Rank]
+        /// What a line's drawn box adds to the engine's: the first piece's
+        /// ink before its start, and the most any piece's ink reaches past
+        /// its end (a line may end with it).
+        let leftOverhang: CGFloat
+        let rightOverhang: CGFloat
     }
 
     /// `latex`'s pieces at `fontSize` (kept), or nil when it cannot break.
@@ -1901,9 +1906,13 @@ enum MathFormula {
         let spaceAfterScript = font.mathTable?.spaceAfterScript ?? 0
         let starts = list.starts
         var widths: [CGFloat] = [], leads: [CGFloat] = [], joins: [CGFloat] = []
+        var leftOverhang: CGFloat = 0, rightOverhang: CGFloat = 0
         for piece in starts.indices {
             guard let display = line(list.lineList(piece...piece), font: font) else { return nil }
             widths.append(display.width)
+            let ink = drawnBox(of: display)
+            if piece == 0 { leftOverhang = max(0, -ink.minX) }
+            rightOverhang = max(rightOverhang, ink.maxX - display.width)
             leads.append(piece == 0 ? 0 : lead(of: display))
             // The engine advances past a script by its space after scripts:
             // a piece ending in one is that much wider when another follows.
@@ -1912,7 +1921,8 @@ enum MathFormula {
         }
         // ranks[k]: the break before piece k (the first piece has none).
         let ranks = [MathLineBreaking.Rank.relation] + MathLineBreaking.ranks(of: list.breaks, in: list.atoms)
-        return BreakAnalysis(list: list, widths: widths, leads: leads, joins: joins, ranks: ranks)
+        return BreakAnalysis(list: list, widths: widths, leads: leads, joins: joins, ranks: ranks,
+                             leftOverhang: leftOverhang, rightOverhang: rightOverhang)
     }
 
     /// Whether the engine lays `atom` out as a base with scripts beside it
@@ -1931,14 +1941,52 @@ enum MathFormula {
     }
 
     /// `list` broken into lines `wrapWidth` wide (`MathLineBreaking`), placed
-    /// as one display, or nil when it cannot break there.
+    /// as one display, or nil when it cannot break there. The placed box —
+    /// the ink past the engine's box, rounded up to a whole point — is no
+    /// wider than `wrapWidth`, so a broken formula is drawn at exactly
+    /// `BlockLayout.Math.minimumDisplayScale` (round 10, B4: the chain's
+    /// lines filled 137.1 of a 137.14 pt wrap and its box rounded up to 138,
+    /// so at a 96 pt column it was drawn at 13.91 pt, not 14, and the type
+    /// shrank as the column widened from 95). The lines are filled to the
+    /// wrap width less what the drawn box adds (`BreakAnalysis` overhangs,
+    /// the rounding); a layout still wider (a line's width is not exactly
+    /// its pieces' sum) is broken again that much narrower, at most
+    /// `fitAttempts` times.
     private static func brokenLines(of list: MTMathList, latex: String, fontSize: CGFloat, textColor: NSColor,
                                     background: NSColor, wrapWidth: CGFloat, indent: CGFloat) -> Typeset? {
-        guard let analysis = breakAnalysis(latex, fontSize: fontSize),
-              let lines = MathLineBreaking.lines(widths: analysis.widths, leads: analysis.leads,
-                                                 joins: analysis.joins, ranks: analysis.ranks,
-                                                 wrapWidth: wrapWidth, indent: indent)
-        else { return nil }
+        guard let analysis = breakAnalysis(latex, fontSize: fontSize) else { return nil }
+        func lines(_ bound: CGFloat) -> [ClosedRange<Int>]? {
+            MathLineBreaking.lines(widths: analysis.widths, leads: analysis.leads, joins: analysis.joins,
+                                   ranks: analysis.ranks, wrapWidth: bound, indent: indent)
+        }
+        var bound = wrapWidth.rounded(.down) - analysis.leftOverhang - analysis.rightOverhang
+        var made: Typeset?
+        var tried: [ClosedRange<Int>]?
+        for _ in 0..<fitAttempts {
+            guard let chosen = lines(bound), chosen != tried,
+                  let stacked = stack(chosen, of: analysis, list: list, fontSize: fontSize, textColor: textColor,
+                                      background: background, indent: indent) else { break }
+            made = stacked
+            tried = chosen
+            guard stacked.size.width > wrapWidth else { break }
+            bound -= stacked.size.width - wrapWidth
+        }
+        if let made { return made }
+        // A piece wider than the room the overhangs leave: the lines at the wrap width.
+        guard let chosen = lines(wrapWidth) else { return nil }
+        return stack(chosen, of: analysis, list: list, fontSize: fontSize, textColor: textColor,
+                     background: background, indent: indent)
+    }
+
+    /// How many times `brokenLines` breaks a formula narrower when its box
+    /// came out wider than the wrap width.
+    static let fitAttempts = 3
+
+    /// `lines` (ranges of `analysis`'s pieces) each typeset and stacked into
+    /// one placed display.
+    private static func stack(_ lines: [ClosedRange<Int>], of analysis: BreakAnalysis, list: MTMathList,
+                              fontSize: CGFloat, textColor: NSColor, background: NSColor,
+                              indent: CGFloat) -> Typeset? {
         let font = MathFont.latinModernFont.mtfont(size: fontSize)
         // Each line typeset by the engine, stacked from the top: baselines
         // `brokenLineSpacing` apart, more when the ink of two lines would come
