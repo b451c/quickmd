@@ -297,10 +297,6 @@ struct MarkdownTheme: Sendable, Identifiable {
     /// Captures: (1) hash marks, (2) header text
     static let headerPattern = #"^(#{1,6})[ \t]+(.*)$"#
 
-    /// Matches task list items: - [ ] or - [x] with optional indentation
-    /// Captures: (1) indent whitespace, (2) check state (space or x), (3) content
-    static let taskListPattern = #"^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$"#
-
     // MARK: - Escape Characters
 
     /// Characters that can be escaped with backslash in markdown

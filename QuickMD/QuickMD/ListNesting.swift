@@ -153,38 +153,125 @@ struct ListNesting {
         }
     }
 
-    /// The column an item's content starts at (CommonMark): its indent, the
-    /// marker (`-`, `*`, `+`, or 1–9 digits and `.`/`)`), and the one to four
-    /// columns of white space after it. Five or more (or none before the end
-    /// of the line) count as one: the rest is the content's own indentation.
-    /// A task item's `[ ]` is content — the box sits where the text would.
+    /// The column an item's content starts at (CommonMark), read by the one
+    /// marker reader (`ListMarker.contentColumn`): its indent, the marker,
+    /// and the one to four columns of white space after it. Five or more
+    /// (or none before the end of the line) count as one: the rest is the
+    /// content's own indentation. A task item's `[ ]` is content — the box
+    /// sits where the text would. 0 for a line that is no item.
     static func contentColumn(ofItem line: String) -> Int {
-        var column = 0
-        var index = line.startIndex
-        // Leading indentation (a tab runs to the next multiple of 4).
-        while index < line.endIndex, line[index] == " " || line[index] == "\t" {
-            column += line[index] == "\t" ? 4 - column % 4 : 1
-            index = line.index(after: index)
-        }
-        // The marker.
-        if index < line.endIndex, "-*+".contains(line[index]) {
-            column += 1
-            index = line.index(after: index)
-        } else {
-            while index < line.endIndex, line[index].isASCII, line[index].isNumber {
-                column += 1
-                index = line.index(after: index)
-            }
-            if index < line.endIndex { column += 1; index = line.index(after: index) }  // `.` or `)`
-        }
-        // White space after it.
-        let markerEnd = column
-        while index < line.endIndex, line[index] == " " || line[index] == "\t" {
-            column += line[index] == "\t" ? 4 - column % 4 : 1
-            index = line.index(after: index)
-        }
-        let spaces = column - markerEnd
-        if index == line.endIndex || spaces > 4 { return markerEnd + 1 }
-        return column
+        ListMarker.read(line)?.contentColumn ?? 0
     }
+}
+
+// MARK: - List item markers (v1.17)
+
+/// One list item marker on a line, read as CommonMark reads it: after the
+/// line's spaces and tabs, a bullet (`-`, `*`, `+`) or an
+/// ordered marker (one to nine ASCII digits, then `.` or `)`), then a space,
+/// a tab or the end of the line.
+///
+/// The ONE reader of item markers: "is this line an item, of which kind,
+/// where does its marker end, where does its content start, is it empty?"
+/// is answered here for the renderer (`classify` and so `isListItem`,
+/// `listMarker`, `renderLine` with its task box `taskBox`
+/// (once `parseTaskList`), `orderedItem` and so `orderedMarkers`,
+/// `canInterruptParagraph`, `asParagraphText`, `listItemColumn`) and the
+/// nesting (`contentColumn(ofItem:)`). Until 1.16 each had a regular
+/// expression of its own (`classify` ran up to three per line). The
+/// renderer still reads what it read then (`MarkdownRenderer.listMarker`):
+/// an empty item and a bullet followed by a tab are no items yet.
+///
+/// A hand-written scan over the UTF-8 bytes, never a regular expression:
+/// it is asked about every line of a document (the parse-time budget; the
+/// patterns it replaced ran on every line). A thematic break (`- - -`,
+/// `* * *`) reads as a bullet here: every caller tests `isRuleRun` FIRST
+/// (`MarkdownRenderer.listMarker` does).
+struct ListMarker: Equatable {
+    enum Kind: Equatable {
+        case bullet
+        /// The number as written (leading zeros dropped) and `.` or `)`.
+        case ordered(number: Int, delimiter: Character)
+    }
+
+    let kind: Kind
+    /// The marker's first character.
+    let start: String.Index
+    /// Right after the marker (the bullet, or the digits and the delimiter).
+    let end: String.Index
+    /// The column the marker starts at (a tab runs to the next multiple of 4).
+    let column: Int
+    /// The column the item's content starts at (see `ListNesting
+    /// .contentColumn(ofItem:)`).
+    let contentColumn: Int
+    /// The first character after the white space that follows the marker:
+    /// where the content starts when it is within four columns (CommonMark),
+    /// the line's end when nothing follows.
+    let contentStart: String.Index
+    /// Where the drawn text starts: after the marker and ONE space or tab,
+    /// as an item has always been drawn (more white space is the text's).
+    let textStart: String.Index
+    /// Nothing but spaces and tabs after the marker: an empty item.
+    let isEmpty: Bool
+
+    /// The marker at the start of `line` (after its spaces and tabs), or nil.
+    static func read(_ line: String) -> ListMarker? {
+        read(line, from: line.startIndex, column: 0)
+    }
+
+    /// The marker after the spaces and tabs at `from`, which is at `column`.
+    static func read(_ line: String, from: String.Index, column startColumn: Int) -> ListMarker? {
+        let bytes = line.utf8
+        var index = from
+        var column = startColumn
+        while index < bytes.endIndex, bytes[index] == space || bytes[index] == tab {
+            column += bytes[index] == tab ? 4 - column % 4 : 1
+            bytes.formIndex(after: &index)
+        }
+        guard index < bytes.endIndex else { return nil }
+        let start = index
+        let markerColumn = column
+        let kind: Kind
+        let first = bytes[index]
+        if first == UInt8(ascii: "-") || first == UInt8(ascii: "*") || first == UInt8(ascii: "+") {
+            kind = .bullet
+            bytes.formIndex(after: &index)
+            column += 1
+        } else if first >= zero && first <= nine {
+            // `[0-9]`, never `\d` (Unicode digits are text, GitHub).
+            var number = 0
+            var digits = 0
+            while index < bytes.endIndex, bytes[index] >= zero, bytes[index] <= nine {
+                digits += 1
+                guard digits <= 9 else { return nil }
+                number = number * 10 + Int(bytes[index] - zero)
+                bytes.formIndex(after: &index)
+            }
+            guard index < bytes.endIndex,
+                  bytes[index] == UInt8(ascii: ".") || bytes[index] == UInt8(ascii: ")") else { return nil }
+            kind = .ordered(number: number, delimiter: bytes[index] == UInt8(ascii: ".") ? "." : ")")
+            bytes.formIndex(after: &index)
+            column += digits + 1
+        } else {
+            return nil
+        }
+        let end = index
+        let endColumn = column
+        // A marker is followed by white space or ends the line.
+        guard index == bytes.endIndex || bytes[index] == space || bytes[index] == tab else { return nil }
+        let textStart = index == bytes.endIndex ? index : bytes.index(after: index)
+        while index < bytes.endIndex, bytes[index] == space || bytes[index] == tab {
+            column += bytes[index] == tab ? 4 - column % 4 : 1
+            bytes.formIndex(after: &index)
+        }
+        let isEmpty = index == bytes.endIndex
+        let contentColumn = isEmpty || column - endColumn > 4 ? endColumn + 1 : column
+        return ListMarker(kind: kind, start: start, end: end, column: markerColumn, contentColumn: contentColumn,
+                          contentStart: index, textStart: textStart, isEmpty: isEmpty)
+    }
+
+    private static let space = UInt8(ascii: " ")
+    private static let tab = UInt8(ascii: "\t")
+    private static let zero = UInt8(ascii: "0")
+    private static let nine = UInt8(ascii: "9")
 }
