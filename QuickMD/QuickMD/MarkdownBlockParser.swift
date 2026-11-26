@@ -556,12 +556,13 @@ struct MarkdownBlockParser: Sendable {
                     if let owner { paragraphOwners[sourceLine] = owner }
                     textBuffer.append((line: MarkdownRenderer.asParagraphLine(text), originalIndex: sourceLine))
                 }
+                // Containers this line opens get ids from here on (`.open`).
+                let firstOpened = containerCount
                 for event in html.events {
                     switch event {
                     case .open(let kind):
                         summarizeIfAwaiting()
                         flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                        if let owner { containerOwners[containerCount] = owner }
                         openContainers.append(OpenContainer(container: HTMLContainer(id: containerCount, kind: kind),
                                                             sourceLine: sourceLine))
                         containerCount += 1
@@ -579,6 +580,9 @@ struct MarkdownBlockParser: Sendable {
                     case .close:
                         closeContainer()
                     }
+                }
+                if let owner {
+                    for id in firstOpened..<containerCount { containerOwners[id] = owner }
                 }
                 i = html.end
                 continue

@@ -55,6 +55,17 @@ final class HTMLBlockParsingTests: XCTestCase {
         return result
     }
 
+    /// The innermost container `block` is inside (nil: none). The one place
+    /// these tests read the container representation (`MarkdownBlock`).
+    private func container(_ block: MarkdownBlock) -> Int? {
+        block.containers.last
+    }
+
+    /// The container `block` is the summary row of: its id and kind.
+    private func opens(_ block: MarkdownBlock?) -> (id: Int, isOpenByDefault: Bool)? {
+        block?.opensContainer.map { ($0.id, $0.kind.isOpenByDefault) }
+    }
+
     /// The font traits of the run of `block` whose text is `text`.
     private func traits(of text: String, in block: MarkdownBlock) throws -> NSFontDescriptor.SymbolicTraits? {
         guard case .text(let attributed) = block.content else { return nil }
@@ -276,7 +287,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(summary.listIndent, 0)
         XCTAssertTrue(try paragraphs(summary).allSatisfy { ($0.style?.headIndent ?? 0) == 0 })
         let body = try XCTUnwrap(blocks.first { plainText($0) == "body" })
-        XCTAssertEqual(body.containers, [0])
+        XCTAssertEqual(container(body), 0)
         XCTAssertGreaterThan(try XCTUnwrap(paragraphs(body).first?.style).headIndent, 0, "the body is the item's")
         // A default summary (no `<summary>`) and a one-line details too.
         XCTAssertEqual(try markers("1. a\n   <details>\n\n   body\n   </details>\n1. b"), "1 2")
@@ -386,7 +397,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(blocks.filter { $0.opensContainer != nil }.compactMap(plainText), ["First Body", "B"])
         // An opening tag ends it too: the inner details is the outer one's content.
         let nested = parse("<details>\n<summary>A\n<details>\n<summary>B</summary>\n\nx\n</details>\n</details>")
-        XCTAssertEqual(nested.map(\.containers), [[], [0], [0, 1]])
+        XCTAssertEqual(nested.map(container), [nil, 0, 1])
         XCTAssertEqual(nested.compactMap(plainText), ["A", "B", "x"])
         // On one line.
         XCTAssertEqual(parse("<details><summary>T</details>\nafter").compactMap(plainText), ["T", "after"])
@@ -396,7 +407,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         // Neither `</summary>` nor a container tag within the look-ahead.
         let blocks = parse("<details>\n<summary>Title\n\nbody one\n\nbody two")
         XCTAssertEqual(blocks.compactMap(plainText), ["Title", "body one", "body two"])
-        XCTAssertEqual(blocks.map(\.containers), [[], [0], [0]])
+        XCTAssertEqual(blocks.map(container), [nil, 0, 0])
     }
 
     // MARK: - N2: the tag lexer is linear
@@ -444,7 +455,7 @@ final class HTMLBlockParsingTests: XCTestCase {
     func testACommentBeforeTheSummaryKeepsTheCaption() {
         let blocks = parse("<details>\n<!-- c -->\n<summary>X</summary>\n\nbody\n</details>")
         XCTAssertEqual(blocks.compactMap(plainText), ["X", "body"])
-        XCTAssertEqual(blocks.map(\.containers), [[], [0]])
+        XCTAssertEqual(blocks.map(container), [nil, 0])
         XCTAssertEqual(blocks.first?.opensContainer?.id, 0)
         let multiLine = parse("<details>\n<!--\nnote\n-->\n<summary>X</summary>\n</details>")
         XCTAssertEqual(multiLine.compactMap(plainText), ["X"])
@@ -458,15 +469,18 @@ final class HTMLBlockParsingTests: XCTestCase {
         let crlf = "a\r\n\r\n<!-- c\r\n-->\r\n\r\n<details>\r\n<summary>S</summary>\r\n\r\nbody\r\n</details>\r\n\r\nz <!-- x --> w\r\n"
         let blocks = parse(MarkdownDocument.normalizeLineEndings(crlf))
         XCTAssertEqual(blocks.compactMap(plainText), ["a", "S", "body", "z w"])
-        XCTAssertEqual(blocks.map(\.containers), [[], [], [0], []])
+        XCTAssertEqual(blocks.map(container), [nil, nil, 0, nil])
     }
 
     /// GitHub: `<DETAILS OPEN>` and `<details class="x" open>` are open
     /// (`<details open="">`).
     func testOpenAttributeSpellings() {
-        let open = HTMLContainer(id: 0, kind: .details(isOpenByDefault: true))
-        XCTAssertEqual(parse("<DETAILS OPEN>\n<summary>S</summary>\n\nbody\n</DETAILS>").first?.opensContainer, open)
-        XCTAssertEqual(parse("<details class=\"x\" open>\n<summary>S</summary>\n</details>").first?.opensContainer, open)
+        for markdown in ["<DETAILS OPEN>\n<summary>S</summary>\n\nbody\n</DETAILS>",
+                         "<details class=\"x\" open>\n<summary>S</summary>\n</details>"] {
+            let summary = opens(parse(markdown).first)
+            XCTAssertEqual(summary?.id, 0, markdown)
+            XCTAssertEqual(summary?.isOpenByDefault, true, markdown)
+        }
     }
 
     /// The PR reads a container tag after any spaces or tabs, as this parser
@@ -483,10 +497,11 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// `<details>` (an HTML parser ignores `/>` on a non-void element).
     func testDetailsLookalikes() {
         let foo = parse("<detailsfoo>\n<summary>S</summary>\n\nbody\n</detailsfoo>")
-        XCTAssertTrue(foo.allSatisfy { $0.opensContainer == nil && $0.containers.isEmpty })
+        XCTAssertTrue(foo.allSatisfy { $0.opensContainer == nil && container($0) == nil })
         XCTAssertTrue(texts(foo).contains("S"))
         let selfClosing = parse("<details/>\n<summary>S</summary>\n\nbody\n</details>")
-        XCTAssertEqual(selfClosing.first?.opensContainer, HTMLContainer(id: 0, kind: .details(isOpenByDefault: false)))
-        XCTAssertEqual(selfClosing.map(\.containers), [[], [0]])
+        XCTAssertEqual(opens(selfClosing.first)?.id, 0)
+        XCTAssertEqual(opens(selfClosing.first)?.isOpenByDefault, false)
+        XCTAssertEqual(selfClosing.map(container), [nil, 0])
     }
 }
