@@ -62,7 +62,10 @@ struct MarkdownView: View {
     @State private var keyMonitor: Any?
     /// The NSWindow hosting this view (set by `WindowConfigurator`); the key
     /// monitor uses it to ignore events addressed to other tabs' windows.
-    @State private var hostWindow: NSWindow?
+    /// WEAK (T10): the window owns this view's graph, so a strong reference
+    /// here kept every closed window with its whole document alive.
+    @State private var hostWindowRef = WeakWindowRef()
+    private var hostWindow: NSWindow? { hostWindowRef.window }
     @AppStorage("isToCVisible") private var isToCVisible: Bool = false
     @AppStorage(RecentDocumentsSidebar.visibilityDefaultsKey) private var isDocumentListVisible: Bool = false
     @AppStorage("documentListWidth") private var documentListWidth: Double = 220
@@ -593,7 +596,7 @@ struct MarkdownView: View {
                     ReloadDocumentButton(theme: theme) {
                         reloadManually()
                     }
-                    EditSourceButton(theme: theme, window: hostWindow,
+                    EditSourceButton(theme: theme, window: hostWindowRef,
                                      action: { toggleSourceEdit() },
                                      sideBySideAction: { toggleSideBySide() })
                 }
@@ -700,7 +703,7 @@ struct MarkdownView: View {
             // window keeps SwiftUI's shared tabbingIdentifier.
             // Remembered so the process-global key monitor below can ignore
             // key events addressed to OTHER windows (tabs are separate windows).
-            hostWindow = window
+            hostWindowRef = WeakWindowRef(window)
         })
         .preferredColorScheme(windowColorScheme)
         .background(SystemColorSchemeReader { systemColorScheme = $0 })
@@ -1160,7 +1163,7 @@ struct MarkdownView: View {
         // display. Not while Source Edit is up.
         .modifier(ReviewPromptTrigger(isRendered: contentVersion > 0,
                                       isEditing: editSession.isActive,
-                                      window: hostWindow))
+                                      window: hostWindowRef))
         #endif
     }
 
