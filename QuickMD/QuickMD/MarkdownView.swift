@@ -371,6 +371,11 @@ struct MarkdownView: View {
                         // half: not covered.
                         isCovered: graphicPreview != nil || (editSession.isActive && !isSideBySide),
                         readingPosition: readingPosition,
+                        // A place names the parse's row, by block id (the
+                        // rows the list leaves out are not counted).
+                        documentRow: { blockId, row in
+                            containers.documentRow(ofReportedBlock: blockId, listRow: row)
+                        },
                         column: documentColumn
                     )
                     .frame(maxWidth: .infinity)
