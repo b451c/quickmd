@@ -3217,6 +3217,76 @@ final class MathEngineTests: XCTestCase {
         let white = Self.srgb(0xFFFFFF)
         XCTAssertTrue(MathColorRule.drawnColor(white, on: Self.srgb(0x777777), textColor: Self.srgb(0xE0E0E0)) === white)
     }
+
+    /// B1 (round 10, the reviewer's mechanism): SwiftUI centres the box in
+    /// the column and puts each edge on a whole point, so the view's frame is
+    /// the box ± 1 pt — and the round-9 view, which read its column back from
+    /// that width, drew another column's lines in 703 of 3 903 (formula,
+    /// column) cases over 250–900 pt, taller than its row. Here the view is
+    /// asked for sizes the way SwiftUI asks (intrinsic, 0, infinity, an
+    /// earlier column, the real one), framed the way SwiftUI frames it (edges
+    /// rounded) and at every width from box − 1 to box + 1 in 0.25 pt steps,
+    /// and DRAWN: the drawing — lines, scale — never depends on the frame;
+    /// it is the measurer's (0.7 while broken), for the board's formulas at
+    /// every column 250–900 pt. The window run's three cases are pinned with
+    /// their ink: the fixture sum at 360 (box 324.8 × 71: round 9 drew 4
+    /// lines at 18.05 pt, 112.8 pt tall), the `\color` sum at 360 (82 pt in
+    /// a 47 pt row), the chain at 353 (15.1 pt). Control: reading the column
+    /// back from the width.
+    @MainActor
+    func testTheDrawingNeverDependsOnTheFrameSwiftUIGives() {
+        let sum = #"a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14} + a_{15} + a_{16} + a_{17} + a_{18} + a_{19} + a_{20} + a_{21} + a_{22} + a_{23} + a_{24} + a_{25} + a_{26} = \sum_{i=1}^{26} a_i"#
+        let chain = #"(a+b)^4 = (a+b)^2(a+b)^2 = (a^2+2ab+b^2)(a^2+2ab+b^2) = a^4+2a^3b+a^2b^2+2a^3b+4a^2b^2+2ab^3+a^2b^2+2ab^3+b^4 = a^4+4a^3b+6a^2b^2+4ab^3+b^4"#
+        let coloured = #"\color{purple} c_1 + c_2 + c_3 + c_4 + c_5 + c_6 + c_7 + c_8 + c_9 + c_{10} + c_{11} + c_{12} + c_{13} + c_{14} + c_{15} + c_{16} + c_{17} + c_{18} + c_{19} + c_{20} + c_{21} + c_{22} + c_{23} + c_{24} = C"#
+        let polynomial = "p(x) = c_{0} + " + (1...13).map { "c_{\($0)} x^{\($0)}" }.joined(separator: " + ") + " + r(x)"
+        let theme = Self.lightTheme
+        let text = NSColor(theme.textColor), page = MathGround.page(theme)
+        /// The frames SwiftUI may give a box in a column: edges on whole points, and box − 1 … box + 1.
+        func frames(_ box: CGSize, in column: CGFloat) -> [CGSize] {
+            let left = ((column - box.width) / 2).rounded(), right = ((column + box.width) / 2).rounded()
+            return [CGSize(width: right - left, height: box.height)]
+                + stride(from: CGFloat(-1), through: 1, by: 0.25).map { CGSize(width: box.width + $0, height: box.height) }
+        }
+        var cases = 0
+        for latex in [sum, chain, coloured, polynomial] {
+            let view = MathFormulaView()
+            for step in 0...650 {
+                let column = CGFloat(250 + step)
+                view.show(latex, fontSize: 20, textColor: text, background: page, columnWidth: column)
+                // SwiftUI's questions first; none of them changes what is drawn.
+                for asked in [view.intrinsicContentSize.width, 0, .infinity, 836, column] { _ = view.size(inColumn: asked) }
+                guard let expected = MathFormula.displayBlock(latex, fontSize: 20, textColor: text, background: page,
+                                                              columnWidth: column) else { XCTFail(latex); continue }
+                let scale = BlockLayout.Math.displayScale(formulaWidth: expected.layout.size.width,
+                                                          isBroken: expected.layout.lineCount > 1, columnWidth: column)
+                XCTAssertEqual(view.boxSize, expected.box.size, "\(latex.prefix(12)) at \(Int(column))")
+                for frame in frames(expected.box.size, in: column) {
+                    view.frame = CGRect(origin: .zero, size: frame)
+                    _ = Self.drawn(view)
+                    cases += 1
+                    let label = "\(latex.prefix(12)) at \(Int(column)), frame \(frame.width)"
+                    XCTAssertEqual(view.lastDrawForTesting?.lineCount, expected.layout.lineCount, "\(label): the measured lines")
+                    XCTAssertEqual(view.lastDrawForTesting?.scale ?? 0, scale, accuracy: 0.000_001, "\(label): the measured scale")
+                }
+            }
+        }
+        XCTAssertEqual(cases, 4 * 651 * 10)
+        // The window run's cases, with their ink (no taller than the row's box).
+        for (latex, column, lines) in [(sum, CGFloat(360), 3), (coloured, 360, 0), (chain, 353, 0)] {
+            let view = MathFormulaView()
+            view.show(latex, fontSize: 20, textColor: text, background: page, columnWidth: column)
+            guard let expected = view.drawn else { XCTFail(latex); continue }
+            if lines > 0 { XCTAssertEqual(expected.layout.lineCount, lines, "\(latex.prefix(12)) at \(column)") }
+            XCTAssertGreaterThan(expected.layout.lineCount, 1, "\(latex.prefix(12)) at \(column): broken")
+            for frame in frames(expected.box.size, in: column) {
+                view.frame = CGRect(origin: .zero, size: frame)
+                let label = "\(latex.prefix(12)) at \(column), frame \(frame.width)"
+                guard let ink = Self.inkBox(Self.drawn(view)) else { XCTFail(label); continue }
+                XCTAssertEqual(view.lastDrawForTesting?.scale ?? 0, BlockLayout.Math.minimumDisplayScale, accuracy: 0.000_001, label)
+                XCTAssertLessThanOrEqual(ink.height, expected.box.height + 0.5, "\(label): no taller than the row's box")
+            }
+        }
+    }
 }
 
 /// A view that paints itself white (a row's background, a board's ground).
