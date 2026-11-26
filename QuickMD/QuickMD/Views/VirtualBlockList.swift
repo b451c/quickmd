@@ -75,6 +75,20 @@ struct VirtualBlockList: NSViewRepresentable {
         /// reader was at (Go ▸ Back / Forward, `NavigationPlace`), put back
         /// exactly as the list's own anchor restore puts it (`place`).
         case offset(CGFloat)
+        /// The content top this share of the block's height below its top
+        /// (a place inside the block: Go ▸ Back / Forward, a reopen), put
+        /// against the list's own height of the block; while that height is
+        /// an estimate the anchor keeps the share and places it again when
+        /// the block reports its real height (`PlaceShare`, review C6).
+        case share(CGFloat)
+
+        /// A place's target as a scroll anchor.
+        init(_ target: PlaceTarget) {
+            switch target {
+            case .offset(let offset): self = .offset(offset)
+            case .share(let share): self = .share(share)
+            }
+        }
     }
 
     /// One programmatic scroll. `token` is the trigger: the coordinator acts when
@@ -442,6 +456,10 @@ struct VirtualBlockList: NSViewRepresentable {
             /// (`RowGeometry.anchorPlacement`) or AppKit clamped the scroll at
             /// an end of the document.
             var placed: CGFloat
+            /// A share of the block's height still to be put against its
+            /// real height (`Anchor.share` on a block whose height is an
+            /// estimate); nil once it is real, and for every other anchor.
+            var share: CGFloat? = nil
         }
 
         // MARK: Inputs refreshed per update
@@ -869,7 +887,7 @@ struct VirtualBlockList: NSViewRepresentable {
         /// layout — or inside the block, while its estimated height cannot hold
         /// that offset (`RowGeometry.anchorPlacement`) — and makes that the
         /// list's `anchor`. Animated = a jump: `isJumping` until it lands.
-        private func place(row: Int, offset: CGFloat, animated: Bool) {
+        private func place(row: Int, offset: CGFloat, animated: Bool, share: CGFloat? = nil) {
             guard let tableView, let scrollView, row >= 0, row < blocks.count,
                   row < tableView.numberOfRows else { return }
             let rect = tableView.rect(ofRow: row)
@@ -878,8 +896,7 @@ struct VirtualBlockList: NSViewRepresentable {
             let placement = RowGeometry.anchorPlacement(
                 offset: offset, blockHeight: RowGeometry.contentRect(rowRect: rect, spacingAbove: spacing).height,
                 topInset: scrollView.contentInsets.top,
-                heightIsEstimate: row < table.kinds.count && table.kinds[row] == .reported
-                    && !reportedBlocks.contains(blocks[row].id))
+                heightIsEstimate: heightIsEstimate(row))
             var completion: (() -> Void)?
             if animated {
                 let token = glide.start()
@@ -894,10 +911,17 @@ struct VirtualBlockList: NSViewRepresentable {
                 glide.settle()
             }
             let reached = setContentTop(blockTop + placement, animated: animated, completion: completion)
-            anchor = ReaderAnchor(blockId: blocks[row].id, offset: offset, placed: reached - blockTop)
+            anchor = ReaderAnchor(blockId: blocks[row].id, offset: offset, placed: reached - blockTop, share: share)
             #if DEBUG
             listLog.debug("place: row \(row) offset=\(offset, format: .fixed(precision: 1)) placed=\(reached - blockTop, format: .fixed(precision: 1))\(animated ? " (jump)" : "", privacy: .public)")
             #endif
+        }
+
+        /// Row `row`'s block height is an estimate its view has not
+        /// corrected yet (a `.reported` row that never reported).
+        private func heightIsEstimate(_ row: Int) -> Bool {
+            row < table.kinds.count && table.kinds[row] == .reported && row < blocks.count
+                && !reportedBlocks.contains(blocks[row].id)
         }
 
         /// The reader scrolled with input that starts now (scroller, scroll
@@ -1032,7 +1056,12 @@ struct VirtualBlockList: NSViewRepresentable {
                     // may have moved under it), or into the block that just
                     // reported.
                     if let anchorRow, let anchor = self.anchor {
-                        self.place(row: anchorRow, offset: anchor.offset, animated: self.isJumping)
+                        // A share still waiting for this block's real height
+                        // is put against it now (`PlaceShare`).
+                        let next = PlaceShare.afterReport(offset: anchor.offset, share: anchor.share,
+                                                          reportedRowIsAnchor: row == anchorRow,
+                                                          height: self.table.heights[anchorRow])
+                        self.place(row: anchorRow, offset: next.offset, animated: self.isJumping, share: next.share)
                     }
                 case .shift:
                     let reached = self.setContentTop(top + delta, animated: false)
@@ -1065,6 +1094,7 @@ struct VirtualBlockList: NSViewRepresentable {
             // offset is handed over as is, never through a document y and back
             // (that would round, and Back would not read back exactly).
             let offset: CGFloat
+            var share: CGFloat?
             var needsMatch = false
             switch request.anchor {
             case .top:
@@ -1073,6 +1103,9 @@ struct VirtualBlockList: NSViewRepresentable {
                 offset = 0
             case .offset(let placeOffset):
                 offset = placeOffset
+            case .share(let placeShare):
+                offset = PlaceShare.offset(placeShare, inBlockOfHeight: row < table.heights.count ? table.heights[row] : 0)
+                share = PlaceShare.kept(placeShare, heightIsEstimate: heightIsEstimate(row))
             case .center, .match:
                 // The BLOCK's middle (not its row's, which includes the space
                 // above it) at the centre of the CONTENT area (between the
@@ -1093,7 +1126,7 @@ struct VirtualBlockList: NSViewRepresentable {
             #if DEBUG
             listLog.debug("scrollRequest: \(request.blockId, privacy: .public) row \(row) anchor=\(String(describing: request.anchor), privacy: .public) target=\(self.blockTopY(row) + offset, format: .fixed(precision: 1))")
             #endif
-            place(row: row, offset: offset, animated: request.animated)
+            place(row: row, offset: offset, animated: request.animated, share: share)
             matchAim.jumped(to: request.blockId, needsMatch: needsMatch)
             if needsMatch, !isJumping {
                 // No glide to wait for (not animated, or already there).

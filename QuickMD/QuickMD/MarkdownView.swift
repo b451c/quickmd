@@ -1601,7 +1601,7 @@ struct MarkdownView: View {
             NSSound.beep()
             return
         }
-        requestScroll(to: cachedBlocks[landing.row].id, anchor: .offset(landing.offset), animated: true)
+        requestScroll(to: cachedBlocks[landing.row].id, anchor: .init(landing.target), animated: true)
     }
 
     /// The fragment of an `other.md#section` link that opened (or brought
@@ -1683,11 +1683,10 @@ struct MarkdownView: View {
         var work = 0
         guard let found = ReadingPlaces.resolve(entry, in: cachedBlocks, work: &work),
               found.row < cachedBlocks.count else { return }
-        let heights = measured.table.heights
-        let height = found.row < heights.count ? heights[found.row] : 0
-        let offset = ReadingPlaces.offset(of: entry, inBlockOfHeight: height,
-                                          gapAbove: listGapAbove(documentRow: found.row) ?? 0)
-        requestScroll(to: cachedBlocks[found.row].id, anchor: .offset(offset), animated: false)
+        // Inside the block a share, which the list keeps until the block's
+        // real height is known (an image still loading, review C6).
+        let target = ReadingPlaces.target(of: entry, gapAbove: listGapAbove(documentRow: found.row) ?? 0)
+        requestScroll(to: cachedBlocks[found.row].id, anchor: .init(target), animated: false)
     }
 
     /// The space above the parse's row `row` as the list lays it out now:

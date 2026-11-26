@@ -270,9 +270,20 @@ struct ReadingPlaces: Equatable {
     /// space above the block (a negative share) — of that space now
     /// (`NavigationPlace.fraction`), never further up than the space.
     static func offset(of entry: Entry, inBlockOfHeight height: CGFloat, gapAbove gap: CGFloat) -> CGFloat {
+        switch target(of: entry, gapAbove: gap) {
+        case .share(let share): return PlaceShare.offset(share, inBlockOfHeight: height)
+        case .offset(let offset): return offset
+        }
+    }
+
+    /// What the scroll request carries (review C6): a place inside the
+    /// block as its SHARE, which the list puts against its own height of
+    /// the block and keeps while that height is an estimate; a place above
+    /// the block as points of the space above it now.
+    static func target(of entry: Entry, gapAbove gap: CGFloat) -> PlaceTarget {
         let fraction = CGFloat(entry.fraction)
-        guard fraction.isFinite else { return 0 }
-        return fraction < 0 ? max(fraction, -1) * gap : fraction * height
+        guard fraction.isFinite else { return .offset(0) }
+        return fraction < 0 ? .offset(max(fraction, -1) * gap) : .share(min(fraction, 1))
     }
 
     // MARK: Stored form

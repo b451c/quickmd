@@ -20,6 +20,9 @@ import SwiftUI
 /// - an offset in the space above a block scaled by the block's height
 ///   (217adbe's rule) → `testInTheSpaceAboveABlockBackKeepsItsShareOfThatSpace`;
 /// - that space's share not scaled at all → the same test (the zoom part);
+/// - a share put in points of the estimate at a report (or a landing that
+///   hands points instead of the share) →
+///   `testAShareOfABlockWhoseHeightIsAnEstimateWaitsForItsRealHeight`;
 /// - no cut after Back → `testANewJumpAfterBackCutsTheJumpsAhead`;
 /// - the cap keeping the OLDEST jumps → `testTheNewestFiftyJumpsAreKept`;
 /// - no "would not move the reader" rule →
@@ -295,7 +298,7 @@ final class NavigationPlacesTests: XCTestCase {
         position.placeProvider = list
         var history = NavigationHistory()
         XCTAssertTrue(history.recordJump(toBlock: blocks[0].id, in: blocks, from: position, fontScale: 1))
-        XCTAssertEqual(history.go(.back, in: blocks), .init(row: 0, offset: 900))
+        XCTAssertEqual(history.go(.back, in: blocks), .init(row: 0, offset: 900, share: 900 / 1300))
         XCTAssertEqual(history.go(.forward, in: blocks), .init(row: 0, offset: 0))
         // At its top already: nothing.
         list.reading = NavigationPlace(block: blocks[0], row: 0, offset: 4, blockHeight: 1300)
@@ -357,7 +360,7 @@ final class NavigationPlacesTests: XCTestCase {
 
         var back = history(offset: 300)
         XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { now.heights[$0] }, gapAbove: { now.spacing($0) }),
-                       .init(row: reader, offset: 450))
+                       .init(row: reader, offset: 450, share: 0.5))
         // Forward goes to a heading's top: 0 at any height.
         XCTAssertEqual(back.go(.forward, in: zoomed, blockHeight: { now.heights[$0] }, gapAbove: { now.spacing($0) }),
                        .init(row: row("Reference", in: zoomed), offset: 0))
@@ -368,9 +371,10 @@ final class NavigationPlacesTests: XCTestCase {
         // The same height: the offset exactly as read (Back reads back as it
         // was); a layout not measured yet: the offset as read.
         back = history(offset: 300.25)
-        XCTAssertEqual(back.go(.back, in: blocks, blockHeight: { then.heights[$0] }), .init(row: reader, offset: 300.25))
+        XCTAssertEqual(back.go(.back, in: blocks, blockHeight: { then.heights[$0] }),
+                       .init(row: reader, offset: 300.25, share: 300.25 / 600))
         back = history(offset: 300)
-        XCTAssertEqual(back.go(.back, in: zoomed), .init(row: reader, offset: 300))
+        XCTAssertEqual(back.go(.back, in: zoomed), .init(row: reader, offset: 300, share: 0.5))
         // A place whose block height was not known keeps its points.
         var unknown = NavigationHistory()
         unknown.record(from: place("Step one of the install.", in: blocks, offset: 300), to: place("Reference", in: blocks))
@@ -410,7 +414,7 @@ final class NavigationPlacesTests: XCTestCase {
         // Inside the block the same width change still keeps the line.
         back = history(offset: 10)
         XCTAssertEqual(back.go(.back, in: blocks, blockHeight: { narrow.heights[$0] }, gapAbove: { narrow.spacing($0) }),
-                       .init(row: reader, offset: 40))
+                       .init(row: reader, offset: 40, share: 0.5))
 
         // A zoom from a place in the space: the space grows with the zoom,
         // the block's own wrap does not matter.
@@ -439,6 +443,47 @@ final class NavigationPlacesTests: XCTestCase {
                    to: place("Reference", in: blocks))
         XCTAssertEqual(top.go(.back, in: blocks, blockHeight: { narrow.heights[$0] }, gapAbove: { narrow.spacing($0) }),
                        .init(row: 0, offset: -6))
+    }
+
+    /// A place inside a picture or a diagram whose height is still an
+    /// ESTIMATE (an image not loaded yet is a placeholder) stays "this share
+    /// of this block" until the block reports its real height (review C6):
+    /// placed against the estimate, kept by the anchor, put against the
+    /// real height at the block's own first report, and spent then. Before,
+    /// the share became points of the estimate: a reader left 3/4 down an
+    /// 800 pt picture came back 75 pt into it.
+    func testAShareOfABlockWhoseHeightIsAnEstimateWaitsForItsRealHeight() {
+        // Placed on a 100 pt placeholder.
+        XCTAssertEqual(PlaceShare.offset(0.75, inBlockOfHeight: 100), 75)
+        XCTAssertEqual(PlaceShare.kept(0.75, heightIsEstimate: true), 0.75)
+        XCTAssertNil(PlaceShare.kept(0.75, heightIsEstimate: false), "a real height needs nothing kept")
+        // Another row reports first (a picture above): the anchor stays as
+        // it is and keeps its share.
+        let other = PlaceShare.afterReport(offset: 75, share: 0.75, reportedRowIsAnchor: false, height: 100)
+        XCTAssertEqual(other.offset, 75)
+        XCTAssertEqual(other.share, 0.75)
+        // The picture itself reports 800 pt: 3/4 down it, the share spent.
+        let own = PlaceShare.afterReport(offset: 75, share: 0.75, reportedRowIsAnchor: true, height: 800)
+        XCTAssertEqual(own.offset, 600)
+        XCTAssertNil(own.share)
+        // An anchor without a share keeps its points, as before.
+        let points = PlaceShare.afterReport(offset: 75, share: nil, reportedRowIsAnchor: true, height: 800)
+        XCTAssertEqual(points.offset, 75)
+        XCTAssertNil(points.share)
+
+        // Back / Forward hand the list the share for a place inside its
+        // block, points above it or when the height was not known.
+        let blocks = parse(document)
+        let reader = row("Step one of the install.", in: blocks)
+        var history = NavigationHistory()
+        history.record(from: NavigationPlace(block: blocks[reader], row: reader, offset: 600, blockHeight: 800),
+                       to: place("Reference", in: blocks))
+        XCTAssertEqual(history.go(.back, in: blocks)?.target, .share(0.75))
+        XCTAssertEqual(history.go(.forward, in: blocks)?.target, .offset(0), "a heading's top")
+        var above = NavigationHistory()
+        above.record(from: NavigationPlace(block: blocks[reader], row: reader, offset: -10, blockHeight: 800, gapAbove: 14),
+                     to: place("Reference", in: blocks))
+        XCTAssertEqual(above.go(.back, in: blocks)?.target, .offset(-10))
     }
 
     func testAnEditedBlockIsFoundByItsLine() {

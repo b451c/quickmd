@@ -86,6 +86,12 @@ struct NavigationPlace: Equatable {
         return blockHeight > 0 ? offset / blockHeight : nil
     }
 
+    /// `fraction` for a place INSIDE its block (nil above it, or when the
+    /// height was not known): what a landing hands the list as a share.
+    var blockShare: CGFloat? {
+        offset >= 0 && blockHeight > 0 ? offset / blockHeight : nil
+    }
+
     /// The same block of the same parse as `other` (the offsets may differ).
     func isSameBlock(as other: NavigationPlace) -> Bool {
         rowHint == other.rowHint && signature == other.signature
@@ -114,6 +120,48 @@ struct NavigationPlace: Equatable {
     func withRowHint(_ row: Int) -> NavigationPlace {
         NavigationPlace(sourceLine: sourceLine, signature: signature, rowHint: row, offset: offset,
                         blockHeight: blockHeight, gapAbove: gapAbove)
+    }
+}
+
+// MARK: - A place inside a block whose height is still an estimate (review C6)
+
+/// Where a scroll to a place puts the reader: points below the block's
+/// top, or a share of the block's height (a place inside it), which the
+/// list computes against its own, current height of the block.
+enum PlaceTarget: Equatable {
+    case offset(CGFloat)
+    case share(CGFloat)
+}
+
+/// The rule for a share of a block whose height is only an ESTIMATE (an
+/// image not loaded yet is a placeholder, a diagram not rendered yet its
+/// default): the share is kept by the list's anchor and put against the
+/// block's real height when the block first reports it — only while the
+/// reader has not moved (the list re-places its anchor only while the
+/// content top is where it put it). Before, the share became points of the
+/// estimate and stayed so: a reader left far down a tall picture came back
+/// near its top. One rule for a reopen and for Back / Forward.
+enum PlaceShare {
+    /// The offset for `share` of a block `height` tall.
+    static func offset(_ share: CGFloat, inBlockOfHeight height: CGFloat) -> CGFloat {
+        share * max(height, 0)
+    }
+
+    /// What the anchor keeps of `share` once placed: the share while the
+    /// block's height is an estimate, nothing once it is real.
+    static func kept(_ share: CGFloat, heightIsEstimate: Bool) -> CGFloat? {
+        heightIsEstimate ? share : nil
+    }
+
+    /// A height report while the anchor holds: where it goes now. The
+    /// anchored block's own report (`reportedRowIsAnchor`) with a share
+    /// kept → that share of the real `height`, and the share is spent; any
+    /// other report → the anchor's offset as it is, the share still kept.
+    static func afterReport(offset: CGFloat, share: CGFloat?, reportedRowIsAnchor: Bool,
+                            height: CGFloat) -> (offset: CGFloat, share: CGFloat?) {
+        guard reportedRowIsAnchor else { return (offset, share) }
+        guard let share else { return (offset, nil) }
+        return (Self.offset(share, inBlockOfHeight: height), nil)
     }
 }
 
@@ -275,7 +323,16 @@ struct NavigationHistory: Equatable {
     /// its block's top.
     struct Landing: Equatable {
         let row: Int
+        /// The offset in the layout shown now.
         let offset: CGFloat
+        /// For a place inside its block whose height was known: that share
+        /// of the block (`NavigationPlace.fraction`), which the list puts
+        /// against its own height of the block — and keeps while that height
+        /// is an estimate (review C6, `PlaceShare`). Nil above the block.
+        var share: CGFloat? = nil
+
+        /// What the scroll request carries.
+        var target: PlaceTarget { share.map { .share($0) } ?? .offset(offset) }
     }
 
     static let capacity = 50
@@ -356,7 +413,8 @@ struct NavigationHistory: Equatable {
                 jumps[index].from = jumps[index].from.withRowHint(found.row)
                 return Landing(row: found.row,
                                offset: jumps[index].from.offset(inBlockOfHeight: blockHeight(found.row),
-                                                                gapAbove: gapAbove(found.row)))
+                                                                gapAbove: gapAbove(found.row)),
+                               share: jumps[index].from.blockShare)
             }
         case .forward:
             while cursor < jumps.count {
@@ -369,7 +427,8 @@ struct NavigationHistory: Equatable {
                 cursor = index + 1
                 return Landing(row: found.row,
                                offset: jumps[index].to.offset(inBlockOfHeight: blockHeight(found.row),
-                                                                gapAbove: gapAbove(found.row)))
+                                                                gapAbove: gapAbove(found.row)),
+                               share: jumps[index].to.blockShare)
             }
         }
         return nil

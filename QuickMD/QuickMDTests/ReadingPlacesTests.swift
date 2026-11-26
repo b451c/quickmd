@@ -40,6 +40,8 @@ import AppKit
 /// - no validation at decode, or the ±50 window without saturating
 ///   arithmetic → `testAForeignOrCorruptEntryIsDroppedAndNothingTraps`
 ///   (the latter traps the test process, as it trapped the app);
+/// - a reopen handing the list points of the estimated height instead of
+///   the share → `testAReopenHandsTheListAShareOfTheBlock`;
 /// - a place above a block stored or restored as a share of the BLOCK →
 ///   `testAPlaceInTheSpaceAboveABlockIsStoredAsAShareOfThatSpace`.
 final class ReadingPlacesTests: XCTestCase {
@@ -536,6 +538,18 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 240, gapAbove: 14), 60)
         XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 360, gapAbove: 21), 90, "zoomed in")
         XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 120, gapAbove: 14), 30, "a wider window")
+    }
+
+    /// A reopen hands the list a place inside its block as a SHARE, which
+    /// the list keeps until the block's real height is known (review C6: a
+    /// place 3/4 down a picture that is a 100 pt placeholder at launch); a
+    /// place above the block as points of the space above it now.
+    func testAReopenHandsTheListAShareOfTheBlock() {
+        let inside = ReadingPlaces.Entry(path: "/a.md", line: 8, fingerprint: 1, fraction: 0.75)
+        XCTAssertEqual(ReadingPlaces.target(of: inside, gapAbove: 14), .share(0.75))
+        XCTAssertEqual(ReadingPlaces.offset(of: inside, inBlockOfHeight: 100, gapAbove: 14), 75)
+        let above = ReadingPlaces.Entry(path: "/a.md", line: 8, fingerprint: 1, fraction: -0.5)
+        XCTAssertEqual(ReadingPlaces.target(of: above, gapAbove: 14), .offset(-7))
     }
 
     /// A place in the space ABOVE a block is stored as a share of that
