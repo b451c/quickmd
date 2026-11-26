@@ -2,19 +2,21 @@ import XCTest
 import SwiftUI
 import AppKit
 
-/// T9 (1.17): what building a row of the document list costs.
+/// T9 (1.17): `ListFitting` — the list answers SwiftUI's sizing itself, with
+/// exactly the size SwiftUI would have derived from AppKit's fitting size, and
+/// AppKit is asked for that size again only when the scroll view's own geometry
+/// changes (never because a row view came or went).
 ///
-/// `ListFitting` — the list answers SwiftUI's sizing itself, with exactly the
-/// size SwiftUI would have derived from AppKit's fitting size, and AppKit is
-/// asked for that size only when the scroll view's own geometry changes (never
-/// because a row view came or went).
-///
-/// Negative controls: `testTheCacheAnswersFromItsKeyAlone` shows the cache
-/// never asks again within one key (so the key must hold the frame, and does);
-/// `testSwiftUISizesTheListExactlyAsWithoutAnAnswerOfItsOwn`
-/// compares against SwiftUI's own sizing of the SAME scroll view (an answer
-/// that ignored the fitting size, or gave it for a proposal, fails it — both
-/// were tried in the T9 probe).
+/// The cache is checked against AppKit's fresh answer in every state the tests
+/// put the scroll view in — those assertions hold whatever AppKit answers, and
+/// on macOS 27.2 they are negative controls too: without the clip view's frame
+/// in the key `testAScrollerStyleChangeAtRunTimeIsNeverServedStale` fails (the
+/// old 17 pt after the switch to overlay scrollers), without the frame
+/// `testTheScrollViewsOwnFrameIsInTheKey` fails (17 pt where AppKit says 0).
+/// `testSwiftUISizesTheListExactlyAsWithoutAnAnswerOfItsOwn` compares against
+/// SwiftUI's own sizing of the SAME scroll view (an answer that ignored the
+/// fitting size, or gave 0 for an unspecified dimension, fails it — both were
+/// tried in the T9 probe).
 final class ListMaterializationTests: XCTestCase {
 
     // MARK: - The size for a proposal
@@ -72,6 +74,12 @@ final class ListMaterializationTests: XCTestCase {
         XCTAssertEqual(ask(), first)
         XCTAssertEqual(asked, 1, "rows coming and going are not geometry")
 
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 600))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 600, "the fixture scrolled")
+        XCTAssertEqual(ask(), first)
+        XCTAssertEqual(asked, 1, "a scroll step is not geometry")
+
         scrollView.setFrameSize(NSSize(width: 410, height: 300))
         XCTAssertEqual(ask(), scrollView.fittingSize)
         XCTAssertEqual(asked, 2, "a new frame asks again")
@@ -83,11 +91,9 @@ final class ListMaterializationTests: XCTestCase {
         XCTAssertEqual(cache.computations, 3)
     }
 
-    /// Negative control for the cache: within one geometry it never asks
-    /// AppKit again, even if AppKit would now answer differently — so the
-    /// key must hold everything the answer depends on. The frame is in it
-    /// (on macOS 27.2 a legacy scroller counts only in a scroll view wider
-    /// than the scroller: 17 pt at 40 pt wide, 0 at 17 pt).
+    /// Within one geometry the cache never asks AppKit again, even if AppKit
+    /// would now answer differently — which is why the key must hold
+    /// everything the answer follows (the two tests below).
     func testTheCacheAnswersFromItsKeyAlone() {
         let scrollView = Self.listScrollView(style: .legacy, rows: 0)
         var cache = ListFitting.Cache()
@@ -97,8 +103,56 @@ final class ListMaterializationTests: XCTestCase {
                        "the same key never asks again")
 
         scrollView.setFrameSize(NSSize(width: 17, height: 40))
-        XCTAssertNotEqual(ListFitting.Geometry(scrollView), geometry, "the frame is part of the key")
+        XCTAssertNotEqual(ListFitting.Geometry(scrollView), geometry,
+                          "a resize (which moves the clip view and the scroller with it) is a new key")
         XCTAssertEqual(cache.fittingSize(for: ListFitting.Geometry(scrollView)) { .zero }, .zero)
+    }
+
+    /// The scroller style changes while the app runs (a mouse plugged in or
+    /// unplugged, "Show scroll bars" in System Settings): AppKit sets every
+    /// scroll view's `scrollerStyle` — as here — and its fitting size follows
+    /// only when the scroll view is laid out again and the clip view takes or
+    /// gives back the scroller's column. In every state of both switches the
+    /// cache answers what AppKit answers at that moment, never an older size:
+    /// a stale minimum is a window that cannot shrink to its real minimum.
+    func testAScrollerStyleChangeAtRunTimeIsNeverServedStale() {
+        let scrollView = Self.listScrollView(style: .legacy, rows: 20)
+        var cache = ListFitting.Cache()
+        func check(_ state: String, file: StaticString = #filePath, line: UInt = #line) -> CGSize {
+            let answer = cache.fittingSize(for: ListFitting.Geometry(scrollView)) { scrollView.fittingSize }
+            XCTAssertEqual(answer, scrollView.fittingSize, state, file: file, line: line)
+            return answer
+        }
+        scrollView.layoutSubtreeIfNeeded()
+        let legacy = check("legacy, laid out")
+        scrollView.scrollerStyle = .overlay
+        _ = check("overlay set, not laid out yet")
+        scrollView.layoutSubtreeIfNeeded()
+        let overlay = check("overlay, laid out")
+        scrollView.scrollerStyle = .legacy
+        _ = check("legacy set, not laid out yet")
+        scrollView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(check("legacy again, laid out"), legacy)
+        XCTAssertNotEqual(legacy, overlay, "the switch changes AppKit's answer (a legacy scroller takes room)")
+    }
+
+    /// The scroll view's own frame: AppKit reads it apart from the subviews —
+    /// with the clip view and the scroller held where they were, another width
+    /// can be another answer (on macOS 27.2: 17 pt at 600 pt wide, 0 at 300) —
+    /// and the cache follows it. (In the app a resize moves the subviews at
+    /// once; this is the state that shows the frame itself is needed.)
+    func testTheScrollViewsOwnFrameIsInTheKey() {
+        let scrollView = Self.listScrollView(style: .legacy, rows: 0)
+        guard let scroller = scrollView.verticalScroller else { return XCTFail("the list has a vertical scroller") }
+        let clipFrame = scrollView.contentView.frame, scrollerFrame = scroller.frame
+        var cache = ListFitting.Cache()
+        for width in [600.0, 300, 40, 600] {
+            scrollView.setFrameSize(NSSize(width: width, height: 400))
+            scrollView.contentView.frame = clipFrame
+            scroller.frame = scrollerFrame
+            let answer = cache.fittingSize(for: ListFitting.Geometry(scrollView)) { scrollView.fittingSize }
+            XCTAssertEqual(answer, scrollView.fittingSize, "\(width) pt wide, subviews unmoved")
+        }
     }
 
     // MARK: - SwiftUI's sizing, with and without the answer
@@ -134,6 +188,35 @@ final class ListMaterializationTests: XCTestCase {
             }
             XCTAssertEqual(sizes(answering: true), sizes(answering: false), "style \(style.rawValue)")
         }
+    }
+
+    /// The same comparison across a scroller style change while hosted: both
+    /// lists switch legacy → overlay → legacy (as AppKit switches every scroll
+    /// view), are laid out, and SwiftUI gets the same sizes from both after
+    /// each switch — and the minimum it derives is AppKit's answer at that
+    /// moment (beside a 120 pt sibling), so SwiftUI did ask the list again and
+    /// was not served the size from before the switch.
+    @MainActor
+    func testAfterAScrollerStyleChangeSwiftUIGetsTheSameSizes() {
+        let proposals: [CGSize] = [.zero, CGSize(width: 10, height: 10), CGSize(width: 500, height: 300)]
+        func sizes(answering: Bool) -> [String] {
+            let list: AnyView = answering ? AnyView(AnsweringList(style: .legacy)) : AnyView(DefaultList(style: .legacy))
+            let root = AnyView(HStack(spacing: 0) { list; Color.clear.frame(width: 120) })
+            let (controller, window) = Self.host(root)
+            defer { window.contentView = nil; window.close() }
+            guard let scrollView = Self.scrollView(in: controller.view) else { return ["no scroll view"] }
+            var out: [String] = []
+            for style in [NSScroller.Style.legacy, .overlay, .legacy] {
+                scrollView.scrollerStyle = style
+                Self.settle(window)
+                XCTAssertEqual(controller.view.fittingSize.width, scrollView.fittingSize.width + 120,
+                               "style \(style.rawValue), answering \(answering): the window's minimum follows AppKit's answer now")
+                out.append("\(style.rawValue): " + proposals.map { "\(controller.sizeThatFits(in: $0))" }
+                    .joined(separator: " ") + " fitting \(controller.view.fittingSize)")
+            }
+            return out
+        }
+        XCTAssertEqual(sizes(answering: true), sizes(answering: false))
     }
 
     // MARK: - Fixtures
@@ -203,6 +286,27 @@ final class ListMaterializationTests: XCTestCase {
     private static func containsScrollView(_ view: NSView) -> Bool {
         if view is NSScrollView { return view.window != nil }
         return view.subviews.contains { containsScrollView($0) }
+    }
+
+    static func scrollView(in view: NSView) -> NSScrollView? {
+        if let scrollView = view as? NSScrollView { return scrollView }
+        return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+    }
+
+    /// Lays the window out and turns the run loop until nothing in it needs
+    /// layout any more (at most 10 s).
+    @MainActor
+    static func settle(_ window: NSWindow) {
+        let deadline = Date(timeIntervalSinceNow: 10)
+        repeat {
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        } while Date() < deadline && needsLayout(window.contentView)
+    }
+
+    private static func needsLayout(_ view: NSView?) -> Bool {
+        guard let view else { return false }
+        return view.needsLayout || view.subviews.contains { $0 is NSScrollView ? $0.needsLayout : needsLayout($0) }
     }
 }
 

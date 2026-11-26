@@ -1,21 +1,15 @@
 import AppKit
 
-// MARK: - What it costs to build a row (T9, 1.17)
+// MARK: - The list's size for SwiftUI (T9, 1.17)
 //
 // An accessibility client that asks about a row nobody can see makes AppKit
 // build that row's cell on the spot (`NSTableViewCellMockElement` →
 // `viewAtColumn:row:makeIfNecessary:`), put it into the table for one turn of
-// the run loop and take it away again. Every scroll step that brings a row in
-// does the first half of the same. Two answers here keep that work to what the
-// row itself needs, without changing what any reader sees:
-//
-//  * `ListFitting` — the list's size for SwiftUI, answered without asking Auto
-//    Layout about every view in the table;
-//  * `RowCellReuse` — a cell AppKit hands back for a row it already shows keeps
-//    its root view when the row is built for a question, not for display.
-//
-// Both are measured in the T9 probe (the app's own sources hosted in a window
-// that is never shown; numbers in the T9 report).
+// the run loop and take it away again; every scroll step that brings a row in
+// puts one into the table too. `ListFitting` keeps each of those from paying
+// for an Auto Layout pass over every other view in the table, without changing
+// any size SwiftUI gets. Measured in the T9 probe (the app's own sources hosted
+// in a window that is never shown; numbers in the T9 report).
 
 /// SwiftUI's size for the document list, answered by the list itself
 /// (`VirtualBlockList.sizeThatFits`).
@@ -34,9 +28,10 @@ import AppKit
 /// `ListMaterializationTests` against SwiftUI's own sizing of the same scroll
 /// view): a proposed dimension is the proposal but never less than the fitting
 /// size, an unspecified one is the fitting size. The fitting size is AppKit's
-/// own, asked again only when the scroll view's own geometry changes
-/// (`Cache`): it is the legacy scroller's width when the scroller fits, else 0,
-/// and no row, cell or text view inside the table moves it.
+/// own (`Cache`): SwiftUI asks the list in every layout pass that reaches it,
+/// and the cache asks AppKit again whenever the scroll view's own geometry
+/// (`Geometry`) differs from the last time — no row, cell or text view inside
+/// the table moves AppKit's answer, so none of them is in it.
 enum ListFitting {
 
     /// The size SwiftUI gets for a proposal (nil = unspecified).
@@ -45,18 +40,39 @@ enum ListFitting {
                height: proposedHeight.map { max($0, fitting.height) } ?? fitting.height)
     }
 
-    /// What of the scroll view's own AppKit's fitting size can depend on: its
-    /// size, its scrollers and their style, its border and insets. Measured on
-    /// macOS 27.2: 17 pt with a regular legacy scroller (13 pt small), 0 with an
-    /// overlay or hidden scroller and for a scroll view no wider than its
-    /// scroller; the insets and the rows never change it — they are in the key
-    /// all the same, so a change there only costs one more question to AppKit.
+    /// What AppKit's fitting size of the scroll view reads: the scroll view's
+    /// frame and the frames of its own subviews (clip view, scrollers), the
+    /// scrollers' style, visibility and control size, the border and insets.
+    /// Measured on macOS 27.2: 17 pt with a regular legacy scroller beside the
+    /// clip view (13 pt small), 0 with an overlay or hidden scroller (the clip
+    /// view then spans the scroller) and for a scroll view no wider than its
+    /// scroller.
+    ///
+    /// Two parts are shown to matter (`ListMaterializationTests`):
+    /// - the clip view's frame: a scroller style change at run time (legacy ⇄
+    ///   overlay, e.g. a mouse plugged in, or "Show scroll bars" in System
+    ///   Settings) sets `scrollerStyle` first, and AppKit still answers the old
+    ///   size until the scroll view is laid out again and the clip view takes
+    ///   or gives back the scroller's column — keyed by the style alone, the
+    ///   cache would keep that stale answer, and the window could not shrink
+    ///   to its real minimum;
+    /// - the frame: AppKit reads it apart from the subviews (with the clip view
+    ///   and the scroller held where they were, 600 pt wide answers 17 and
+    ///   300 pt 0). A resize moves the subviews at once, so in the app the
+    ///   scroller's frame changes too; the frame keeps the key from relying
+    ///   on that, at no cost (every resize step changes both).
+    /// The rest is what AppKit's tiling reads; insets have never moved the
+    /// answer and are in the key all the same, which only costs one more
+    /// question to AppKit when they change. Scrolling moves the clip view's
+    /// bounds, never its frame, so a scroll step never asks AppKit.
     struct Geometry: Equatable {
         let frameSize: CGSize
+        let clipFrame: CGRect
         let scrollerStyle: NSScroller.Style
         let hasVerticalScroller: Bool
         let hasHorizontalScroller: Bool
         let verticalScrollerFrame: CGRect?
+        let horizontalScrollerFrame: CGRect?
         let verticalScrollerIsHidden: Bool
         let verticalScrollerControlSize: NSControl.ControlSize?
         let borderType: NSBorderType
@@ -64,10 +80,12 @@ enum ListFitting {
 
         init(_ scrollView: NSScrollView) {
             frameSize = scrollView.frame.size
+            clipFrame = scrollView.contentView.frame
             scrollerStyle = scrollView.scrollerStyle
             hasVerticalScroller = scrollView.hasVerticalScroller
             hasHorizontalScroller = scrollView.hasHorizontalScroller
             verticalScrollerFrame = scrollView.verticalScroller?.frame
+            horizontalScrollerFrame = scrollView.hasHorizontalScroller ? scrollView.horizontalScroller?.frame : nil
             verticalScrollerIsHidden = scrollView.verticalScroller?.isHidden ?? true
             verticalScrollerControlSize = scrollView.verticalScroller?.controlSize
             borderType = scrollView.borderType
