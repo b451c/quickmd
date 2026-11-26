@@ -249,21 +249,61 @@ enum BlockLayout {
                                                                        fontScale: fontScale))
         }
 
-        /// Where the triangle's centre sits below the row's top.
+        /// Where the triangle's centre sits below the row's top: the middle
+        /// of the first line's CAPITALS, as a browser's disclosure marker
+        /// sits beside the first line's text.
         ///
-        /// On a plain first line (the caption's text in `font`) in the middle
-        /// of its line box, as it always was. A first line whose text sits
-        /// lower — a caption that starts with a formula taller than the text
-        /// — moves it down by as much, so it stays beside the text, as a
-        /// browser's disclosure marker sits on the first line. `firstLineInkTop`
-        /// is where the measured caption's first-line capitals start
-        /// (`Spacing.Edges.inkAbove` of its row, `MeasuredBlocks.rhythm`);
-        /// nil before the row is measured: the plain line. `font` is the
-        /// body font at the row's zoom.
+        /// On a plain first line (the caption's text in `font`) that is
+        /// `capitalsMiddle`, where TextKit puts the capitals of a line set
+        /// in `font` alone — NOT the middle of its line box: a font with a
+        /// large line gap (leading, which TextKit 1 adds below the text) has
+        /// its text in the upper part of the box, and the triangle sat
+        /// visibly below the caption (a custom body font, round 6). At the
+        /// system font the capitals sit about half a point below the box's
+        /// middle (TextKit puts the baseline on the whole point below the
+        /// ascender). A first
+        /// line whose text sits lower — a caption that starts with a formula
+        /// taller than the text — moves it down by as much (`drop`), so it
+        /// stays beside the text. `firstLineInkTop` is where the measured
+        /// caption's first-line capitals start (`Spacing.Edges.inkAbove` of
+        /// its row, `MeasuredBlocks.rhythm` — the same layout the caption's
+        /// text view runs); nil before the row is measured: the plain line.
+        /// `font` is the body font at the row's zoom.
         static func controlCentreY(firstLineInkTop: CGFloat?, font: NSFont) -> CGFloat {
+            capitalsMiddle(font) + drop(firstLineInkTop: firstLineInkTop, font: font)
+        }
+
+        /// How much lower than a plain first line's the measured caption's
+        /// first-line capitals start: never negative (a bold first word,
+        /// whose capitals are a fraction taller, moves nothing).
+        static func drop(firstLineInkTop: CGFloat?, font: NSFont) -> CGFloat {
             let plain = plainLine(font)
-            let drop = firstLineInkTop.map { max(0, $0 - (plain.baselineOffset - font.capHeight)) } ?? 0
-            return plain.height / 2 + drop
+            return firstLineInkTop.map { max(0, $0 - (plain.baselineOffset - font.capHeight)) } ?? 0
+        }
+
+        /// The middle of the capitals of a line set in `font` alone, below
+        /// the line's top: its baseline less half the cap height.
+        static func capitalsMiddle(_ font: NSFont) -> CGFloat {
+            plainLine(font).baselineOffset - font.capHeight / 2
+        }
+
+        /// The control's frame — its hit area — is one plain line box tall
+        /// and starts `drop` below the row's top, as it always did; the
+        /// triangle is drawn this far from the frame's middle so that its
+        /// centre is `controlCentreY` (negative: up). The row's height and
+        /// the hit area do not depend on where the capitals are.
+        static func glyphOffset(_ font: NSFont) -> CGFloat {
+            capitalsMiddle(font) - plainLine(font).height / 2
+        }
+
+        /// Print (`MarkdownPrintableBlockView`): where, in the marker's own
+        /// frame `markerHeight` tall, the caption's first baseline lies —
+        /// the marker's first-text-baseline guide, so the marker's centre is
+        /// half the cap height of `font` (the caption's first font) above
+        /// the caption's first baseline: the middle of its capitals, the
+        /// screen's rule.
+        static func printedMarkerBaseline(markerHeight: CGFloat, font: NSFont) -> CGFloat {
+            markerHeight / 2 + font.capHeight / 2
         }
 
         /// TextKit 1's line box of a line set in `font` alone: its height and
@@ -1640,6 +1680,41 @@ class DocumentCellTextView: NSTextView {
     override func scrollToVisible(_ rect: NSRect) -> Bool {
         if frameSizeChanges > 0 { return false }
         return super.scrollToVisible(rect)
+    }
+}
+
+// MARK: - Printed container summary
+
+/// A `<details>` summary as print draws it (`MarkdownPrintableBlockView`).
+/// Print shows every container open (the parse keeps their blocks), so the
+/// marker points down, in the control's column as on screen
+/// (`BlockLayout.ContainerSummary` at 100 %), the caption beside it on one
+/// first baseline — the marker's centre on the middle of the caption's
+/// first-line capitals, the screen's rule (`printedMarkerBaseline`). Here
+/// rather than in the export's file so the unit tests draw the very view.
+/// SwiftUI `Text`, no representable: the HStack is safe.
+struct PrintedContainerSummary: View {
+    let caption: Text
+    /// The caption's first font (`captionFont(of:fallback:)`).
+    let captionFont: NSFont
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Image(systemName: "arrowtriangle.down.fill")
+                .font(.system(size: BlockLayout.ContainerSummary.glyphSize))
+                .foregroundColor(.black)
+                .frame(width: BlockLayout.ContainerSummary.controlWidth(fontScale: 1), alignment: .center)
+                .alignmentGuide(.firstTextBaseline) { marker in
+                    BlockLayout.ContainerSummary.printedMarkerBaseline(markerHeight: marker.height, font: captionFont)
+                }
+            caption.foregroundColor(.black)
+        }
+    }
+
+    /// The font of the caption's first run, as its text carries it (the
+    /// renderer's AppKit scope); `fallback` when it carries none.
+    static func captionFont(of caption: AttributedString, fallback: NSFont) -> NSFont {
+        caption.runs.first?[AttributeScopes.AppKitAttributes.FontAttribute.self] ?? fallback
     }
 }
 

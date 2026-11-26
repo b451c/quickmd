@@ -2246,16 +2246,18 @@ struct ContainerDisclosureControl: View {
         // per font and size (`plainLine`): nothing is laid out per body.
         let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * fontScale)
         let lineHeight = Metrics.plainLine(font).height
-        let centre = Metrics.controlCentreY(firstLineInkTop: firstLineInkTop, font: font)
         Image(systemName: "arrowtriangle.right.fill")
             .font(.system(size: Metrics.glyphSize(fontScale: fontScale)))
             .foregroundColor(theme.textColor)
             .rotationEffect(.degrees(isOpen ? 90 : 0))
-            // A first line's box tall, centred where the caption's first
-            // line puts it.
+            // Centred on the first line's capitals (`controlCentreY`): drawn
+            // off the frame's middle, which moves neither the frame nor the
+            // hit area.
+            .offset(y: Metrics.glyphOffset(font))
+            // A first line's box tall, as low as the caption's first line.
             .frame(width: width, height: lineHeight)
             .overlay(DisclosureHitArea(toolTip: Self.toolTip(isOpen: isOpen), action: toggle))
-            .padding(.top, max(0, centre - lineHeight / 2))
+            .padding(.top, Metrics.drop(firstLineInkTop: firstLineInkTop, font: font))
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(caption)

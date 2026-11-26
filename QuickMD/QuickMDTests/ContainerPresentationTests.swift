@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 
 /// `<details>` on the view side (`ContainerPresentation.swift`): what the
 /// list shows, the reader's choices across re-parses, how a toggle reaches
@@ -512,49 +513,144 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertEqual(Summary.controlColumnWidth(contentWidth: 20, fontScale: 1), 10, "at most half the column")
     }
 
-    /// A body family with LEADING (half an em at every size), as a fixture —
-    /// named, like `FontTests`' Georgia / Menlo, because a test must not
-    /// depend on what else is installed (constraint 28): Hiragino Sans is
-    /// the Japanese system font, a core font of `/System/Library/Fonts` on
-    /// every macOS since 10.11, with Latin letters and bold faces of its
-    /// own. The test proves the premise (the family resolves, its line has
-    /// leading) instead of assuming it; the pins themselves describe roles.
-    private static let familyWithLeading = "Hiragino Sans"
-
-    /// The control sits where it always sat (the middle of the body font's
-    /// plain line box) beside a plain or bold caption — in the system font
-    /// and in a custom body font with leading, at 50 / 100 / 125 / 175 % —
-    /// and moves down with a first line whose text sits lower. A bold face
-    /// with taller capitals (the custom font's) puts the ink a fraction of a
-    /// point higher: the control moves only DOWN, so it stays.
-    func testTheControlSitsMidLineBesideAPlainCaptionAndFollowsALowerOne() {
+    /// A body font whose line box is much taller than its capitals — the
+    /// box's middle at least 1.5 pt (at 14 pt) below the capitals' middle,
+    /// where the triangle centred on the box sat visibly below the caption
+    /// (round 6) — that resolves as the body family and has the captions'
+    /// letters. Found by METRICS among the installed families, never by
+    /// name (constraint 28); nil when the machine has none.
+    private func themeWithTallLineBox() -> MarkdownTheme? {
         typealias Summary = BlockLayout.ContainerSummary
-        let custom = theme.resolvingFonts(defaults: DocumentFonts(body: Self.familyWithLeading))
-        for (theme, hasLeading) in [(theme, false), (custom, true)] {
-            for scale: CGFloat in [0.5, 1, 1.25, 1.75] {
-                let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * scale)
-                let line = Summary.plainLine(font)
-                let leading = hasLeading ? "with leading" : "system font"
-                if hasLeading {
-                    // The premise, proved: the custom family itself, with leading.
-                    XCTAssertEqual(font.familyName, Self.familyWithLeading, "premise: the family resolves")
-                    XCTAssertGreaterThan(font.leading, 0.2 * font.pointSize, "premise: its line has leading")
-                }
-                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: nil, font: font), line.height / 2)
-                var plainInkTop: CGFloat?
-                for caption in ["Plain caption", "<b>Bold</b> caption"] {
-                    let blocks = MarkdownBlockParser(theme: theme, fontScale: scale)
-                        .parse("<details>\n<summary>\(caption)</summary>\n</details>")
-                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
-                                                               contentWidth: 400, heightSeeds: [:], math: nil)
-                    let inkTop = measured.rhythm[0].edges.inkAbove
-                    plainInkTop = plainInkTop ?? inkTop
-                    XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: inkTop, font: font), line.height / 2,
-                                   accuracy: 0.01, "\(caption), \(leading), at \(scale): where the control always was")
-                }
-                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: (plainInkTop ?? 0) + 6, font: font),
-                               line.height / 2 + 6, accuracy: 0.01, "text 6 pt lower, \(leading), at \(scale): the control too")
+        let letters = CharacterSet(charactersIn: "PlainBoldcaptionH")
+        for family in NSFontManager.shared.availableFontFamilies.sorted() {
+            guard let candidate = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: 14),
+                  candidate.coveredCharacterSet.isSuperset(of: letters),
+                  Summary.plainLine(candidate).height / 2 - Summary.capitalsMiddle(candidate) >= 1.5 else { continue }
+            let custom = theme.resolvingFonts(defaults: DocumentFonts(body: family))
+            let font = custom.fonts.appKit(size: BlockLayout.Spacing.bodySize)
+            guard font.familyName == family,
+                  Summary.plainLine(font).height / 2 - Summary.capitalsMiddle(font) >= 1.5 else { continue }
+            return custom
+        }
+        return nil
+    }
+
+    /// Where the caption's text view puts its first line's capitals: the
+    /// row's own text view class, set up as the rows set it up
+    /// (`configureForSelfSizing`), at the caption's wrap width — the first
+    /// baseline less half the tallest cap height among the first line's
+    /// fonts, below the text's top.
+    private func capitals(of ns: NSAttributedString, width: CGFloat) throws -> (middle: CGFloat, capHeight: CGFloat) {
+        let textView = DocumentCellTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        textView.configureForSelfSizing()
+        textView.textStorage?.setAttributedString(ns)
+        let layoutManager = try XCTUnwrap(textView.layoutManager)
+        let container = try XCTUnwrap(textView.textContainer)
+        layoutManager.ensureLayout(for: container)
+        var firstLine = NSRange()
+        let fragment = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstLine)
+        let baseline = fragment.minY + layoutManager.location(forGlyphAt: 0).y
+        var capHeight: CGFloat = 0
+        let characters = layoutManager.characterRange(forGlyphRange: firstLine, actualGlyphRange: nil)
+        ns.enumerateAttribute(.font, in: characters) { value, _, _ in
+            if let font = value as? NSFont { capHeight = max(capHeight, font.capHeight) }
+        }
+        return (baseline - capHeight / 2, capHeight)
+    }
+
+    /// The ROLE (round 6): the triangle's centre is the middle of the
+    /// capitals of the caption's first line, as the caption's text view lays
+    /// them out — before the row is measured and after, plain or bold, at
+    /// 50 to 175 % — and a first line whose text sits lower moves it as
+    /// much. The hit area keeps its place: one plain line box from `drop`.
+    /// A bold first word, whose capitals are a fraction taller, moves
+    /// nothing (only down), so there it is within half that difference.
+    private func assertTheControlSitsOnTheCapitals(_ theme: MarkdownTheme, _ kind: String) throws {
+        typealias Summary = BlockLayout.ContainerSummary
+        for scale: CGFloat in [0.5, 1, 1.25, 1.5, 1.75] {
+            let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * scale)
+            var plainInkTop: CGFloat?
+            for caption in ["Plain caption", "<b>Bold</b> caption"] {
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: scale)
+                    .parse("<details>\n<summary>\(caption)</summary>\n</details>")
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
+                                                           contentWidth: 400, heightSeeds: [:], math: nil)
+                let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+                let caps = try capitals(of: ns, width: Summary.textWidth(contentWidth: 400, fontScale: scale))
+                let inkTop = measured.rhythm[0].edges.inkAbove
+                plainInkTop = plainInkTop ?? inkTop
+                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: inkTop, font: font), caps.middle,
+                               accuracy: max(0, caps.capHeight - font.capHeight) / 2 + 0.01,
+                               "\(caption), \(kind), at \(scale): the middle of the first line's capitals")
+                XCTAssertEqual(Summary.drop(firstLineInkTop: inkTop, font: font), 0, accuracy: 0.01,
+                               "\(caption), \(kind), at \(scale): the hit area where it always was")
             }
+            let caps = Summary.controlCentreY(firstLineInkTop: plainInkTop, font: font)
+            XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: nil, font: font), caps, accuracy: 0.01,
+                           "\(kind), at \(scale): before the row is measured")
+            XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: (plainInkTop ?? 0) + 6, font: font), caps + 6,
+                           accuracy: 0.01, "text 6 pt lower, \(kind), at \(scale): the control too")
+            XCTAssertEqual(Summary.drop(firstLineInkTop: (plainInkTop ?? 0) + 6, font: font), 6, accuracy: 0.01)
+            // The triangle is drawn off the hit area's middle by the difference.
+            XCTAssertEqual(Summary.plainLine(font).height / 2 + Summary.glyphOffset(font), caps, accuracy: 0.01)
+        }
+    }
+
+    func testTheControlSitsOnTheFirstLinesCapitalsInTheSystemFont() throws {
+        // How far that is from the line box's middle (where it sat before
+        // round 6) depends on the system font's metrics, so on the OS: not
+        // pinned (constraint 28).
+        try assertTheControlSitsOnTheCapitals(theme, "system font")
+    }
+
+    func testTheControlSitsOnTheFirstLinesCapitalsInAFontWithATallLineBox() throws {
+        guard let tall = themeWithTallLineBox() else {
+            throw XCTSkip("no installed font has a line box much taller than its capitals")
+        }
+        try assertTheControlSitsOnTheCapitals(tall, "a line box much taller than the capitals")
+    }
+
+    /// Print draws the marker by the same rule: its centre on the middle of
+    /// the caption's first-line capitals (`printedMarkerBaseline`), checked
+    /// on the drawn pixels of the very view print draws
+    /// (`PrintedContainerSummary`; print hands it `PrintableMath.text`, which
+    /// is this `Text` for a caption without formulas) — the marker's ink
+    /// against a caption of capitals only — in the system font and in a
+    /// font with a tall line box.
+    @MainActor
+    func testThePrintedMarkerSitsOnTheCaptionsCapitals() throws {
+        var themes: [(MarkdownTheme, String)] = [(theme, "system font")]
+        if let tall = themeWithTallLineBox() { themes.append((tall, "a tall line box")) }
+        for (theme, kind) in themes {
+            let blocks = MarkdownBlockParser(theme: theme).parse("<details>\n<summary>HHHH</summary>\n</details>")
+            guard case .text(let rendered) = blocks[0].content else { return XCTFail("\(kind): no summary row") }
+            let view = PrintedContainerSummary(
+                caption: Text(HTMLBlockSyntax.removingToggleLinks(rendered)),
+                captionFont: PrintedContainerSummary.captionFont(
+                    of: rendered, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)))
+                .frame(width: 200, alignment: .leading)
+                .background(Color.white)
+            let renderer = ImageRenderer(content: view)
+            let scale: CGFloat = 4
+            renderer.scale = scale
+            let image = try XCTUnwrap(renderer.cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let column = Int(BlockLayout.ContainerSummary.controlWidth(fontScale: 1) * scale)
+            /// The middle of the dark rows of the columns `columns`, in points.
+            func inkMiddle(_ columns: Range<Int>) -> CGFloat? {
+                var rows: [Int] = []
+                for y in 0..<image.height {
+                    if columns.contains(where: { x in
+                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                        return color.brightnessComponent < 0.5
+                    }) { rows.append(y) }
+                }
+                guard let top = rows.first, let bottom = rows.last else { return nil }
+                return CGFloat(top + bottom + 1) / 2 / scale
+            }
+            let marker = try XCTUnwrap(inkMiddle(0..<column), "\(kind): a marker is drawn")
+            let capitals = try XCTUnwrap(inkMiddle(column..<image.width), "\(kind): a caption is drawn")
+            XCTAssertEqual(marker, capitals, accuracy: 0.5, "\(kind): the marker on the capitals' middle")
         }
     }
 
