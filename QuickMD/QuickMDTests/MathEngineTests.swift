@@ -2793,6 +2793,30 @@ final class MathEngineTests: XCTestCase {
         // The line breaker reads the same: x keeps its script, the run breaks like the rest.
         XCTAssertEqual(Self.breaks(#"x\color{red}^2 + y = z"#), "x|+y|=z")
         XCTAssertEqual(Self.breaks(#"x^\color{red}2 + y = z"#), "x|+y|=z")
+        // Round 10 (B6): a prime after a switch, and switches written one
+        // after another, keep the atom's script in BOTH passes — the main one
+        // (drawn) and the separating one (the line breaker). Control: until
+        // round 10 the prime went on an empty base and a second switch gave
+        // `^` an empty base in the main pass only.
+        let blue = Self.drawnOnTheLightPage(NSColor(red: 0, green: 0, blue: 1, alpha: 1))
+        for latex in [#"x\color{red}'+y"#, #"x\color{red}''+y"#, #"x\color{red}\color{blue}^2 + y"#,
+                      #"x\color{red} \color{blue}_1 + y"#, #"x\color{red}\color{blue}' + y"#] {
+            var error: NSError?
+            let prepared = MathColorNames.prepare(latex).latex
+            let list = MTMathListBuilder.build(fromString: prepared, error: &error)
+            XCTAssertNil(error, "\(latex) → \(prepared)")
+            for atom in list?.atoms ?? [] {
+                let scripted = atom.superScript != nil || atom.subScript != nil
+                XCTAssertFalse(scripted && atom.nucleus.isEmpty, "\(latex) → \(prepared): an empty base")
+            }
+            XCTAssertTrue(list?.atoms.first?.superScript != nil || list?.atoms.first?.subScript != nil,
+                          "\(latex) → \(prepared): x keeps its script")
+            XCTAssertEqual(Self.breaks(latex + " = z"), "x|+y|=z", "\(latex): the breaker reads it the same")
+        }
+        let stacked = split(#"x\color{red}\color{blue}^2 + y"#, blue)
+        XCTAssertEqual(stacked.coloured.sorted(), "2+y".sorted(), "the last switch's colour")
+        XCTAssertEqual(stacked.text, "x")
+        XCTAssertEqual(split(#"x\color{red}'+y"#, red).text, "x", "the prime and the rest in the colour")
     }
 
     /// F5: CGContext's text matrix is NOT part of the graphics state

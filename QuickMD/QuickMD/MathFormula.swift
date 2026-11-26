@@ -388,10 +388,10 @@ enum MathColorNames {
         /// atom): how many switch runs opened in each are not closed yet.
         private var openRuns = [0]
         /// What is due when the pass reaches a source index, the nearest
-        /// last: the `}` after a script's coloured atom, then what the switch
-        /// that coloured it does next (`switchGoesOn`).
+        /// last: the `}` after a script's coloured atom, then what the
+        /// switches that coloured it do next (`switchesGoOn`).
         private var due: [(index: Int, step: Due)] = []
-        private enum Due { case closeAtom, switchGoesOn(Argument) }
+        private enum Due { case closeAtom, switchesGoOn([Argument]) }
         #if DEBUG
         /// Bytes visited, decoded or copied (`MathColorNames.prepareWorkForTesting`).
         var work = 0
@@ -481,7 +481,16 @@ enum MathColorNames {
                     // After `^` or `_` (`x^\color{red}2`): the script's atom
                     // only, never the rest of the group as its script.
                     if afterScriptOperator() { return colourOneAtom(argument, at: argument.after) }
-                    return switchGoesOn(argument, at: argument.after)
+                    // Switches written one after another
+                    // (`x\color{red}\color{blue}^2`) are one step: the
+                    // scripts after the last are the atom's before them.
+                    var chain = [argument]
+                    var at = argument.after
+                    while let following = followingSwitch(at: at) {
+                        chain.append(following)
+                        at = following.after
+                    }
+                    return switchesGoOn(chain, at: at)
                 }
             case "textcolor", "colorbox":
                 // The content that follows is read as any group.
@@ -551,54 +560,87 @@ enum MathColorNames {
             return end
         }
 
-        /// The switch's colour, its source going on at `index`: scripts that
-        /// follow it (`x\color{red}^2 + y`) take their atom in its colour —
-        /// the script stays the atom's before the switch, never an empty
-        /// base's —, then its run starts: the rest of the group, wrapped in
-        /// braces, or (separating, the top level) taken out as a
-        /// `TopLevelSwitch`.
-        private mutating func switchGoesOn(_ argument: Argument, at index: Int) -> Int {
+        /// The switches' colours (`chain`: one, or several written one after
+        /// another, the last innermost), their source going on at `index`.
+        /// Scripts that follow them (`x\color{red}^2 + y`, `x\color{red}'`)
+        /// stay the atom's before the switches — never an empty base's — and
+        /// take the last switch's colour; then the runs start: the rest of
+        /// the group, wrapped in braces, or (separating, the top level) taken
+        /// out as `TopLevelSwitch`es. Both passes take this one rule (round
+        /// 10: a second switch let the main pass give `^` an empty base while
+        /// the separating pass gave it to `x`).
+        private mutating func switchesGoOn(_ chain: [Argument], at index: Int) -> Int {
+            let last = chain[chain.count - 1]
             let next = skipSpaces(from: index)
+            if next < bytes.count, bytes[next] == UInt8(ascii: "'") {
+                // Primes: the atom's superscript (`x'` is `x^{\prime}`), in the colour.
+                var end = next
+                while end < bytes.count, bytes[end] == UInt8(ascii: "'") { end += 1 }
+                count(end - index)
+                out.append(contentsOf: Array("^{".utf8))
+                out.append(contentsOf: Array(#"\color"#.utf8))
+                out.append(contentsOf: last.written)
+                out.append(UInt8(ascii: "{"))
+                for _ in next..<end { out.append(contentsOf: Array(#"\prime "#.utf8)) }
+                out.append(contentsOf: Array("}}".utf8))
+                return switchesGoOn(chain, at: end)
+            }
             if next < bytes.count, bytes[next] == UInt8(ascii: "^") || bytes[next] == UInt8(ascii: "_") {
                 count(next + 1 - index)
                 out.append(contentsOf: bytes[index...next])
-                return colourOneAtom(argument, at: next + 1, thenGoOn: true)
+                return colourOneAtom(last, at: next + 1, thenGoOn: chain)
             }
-            if separating, openRuns.count == 1 {
-                switches.append(TopLevelSwitch(offset: out.count, hex: argument.hex))
-                return index
+            for argument in chain {
+                if separating, openRuns.count == 1 {
+                    switches.append(TopLevelSwitch(offset: out.count, hex: argument.hex))
+                    continue
+                }
+                out.append(contentsOf: Array(#"\color"#.utf8))
+                out.append(contentsOf: argument.written)
+                out.append(UInt8(ascii: "{"))
+                openRuns[openRuns.count - 1] += 1
             }
-            out.append(contentsOf: Array(#"\color"#.utf8))
-            out.append(contentsOf: argument.written)
-            out.append(UInt8(ascii: "{"))
-            openRuns[openRuns.count - 1] += 1
             return index
+        }
+
+        /// A `\color` switch right at `index` (spaces before it allowed) whose
+        /// argument reads: it, its index after; nil otherwise (the main loop
+        /// copies what is there).
+        private mutating func followingSwitch(at index: Int) -> Argument? {
+            let start = skipSpaces(from: index)
+            let name = Array(#"\color"#.utf8)
+            guard start + name.count <= bytes.count, Array(bytes[start..<(start + name.count)]) == name,
+                  start + name.count == bytes.count || !MathColorNames.isLetter(bytes[start + name.count])
+            else { return nil }
+            guard case .read(let argument) = colourArgument(at: start + name.count) else { return nil }
+            count(start + name.count - index)
+            return argument
         }
 
         /// A script's atom in the switch's colour (`x^\color{red}{2}`): a
         /// group as it is (the colour's argument), else the next character,
         /// control symbol, or command with the groups and `[…]` right after
         /// it, in braces closed when the pass reaches its end. `thenGoOn`:
-        /// the switch goes on after it (`switchGoesOn`).
-        private mutating func colourOneAtom(_ argument: Argument, at index: Int, thenGoOn: Bool = false) -> Int {
+        /// the switches go on after it (`switchesGoOn`).
+        private mutating func colourOneAtom(_ argument: Argument, at index: Int, thenGoOn: [Argument]? = nil) -> Int {
             let start = skipSpaces(from: index)
             count(start - index)
             out.append(contentsOf: bytes[index..<start])
             out.append(contentsOf: Array(#"\color"#.utf8))
             out.append(contentsOf: argument.written)
             if start < bytes.count, bytes[start] == UInt8(ascii: "{"), closing[start] >= 0 {
-                if thenGoOn { due.append((closing[start] + 1, .switchGoesOn(argument))) }
+                if let chain = thenGoOn { due.append((closing[start] + 1, .switchesGoOn(chain))) }
                 return start
             }
             let end = atomEnd(from: start)
             guard end > start else {
                 // Nothing to colour (`x^\color{red}}`): an empty atom.
                 out.append(contentsOf: Array("{}".utf8))
-                return thenGoOn ? switchGoesOn(argument, at: start) : start
+                return thenGoOn.map { switchesGoOn($0, at: start) } ?? start
             }
             out.append(UInt8(ascii: "{"))
             openRuns.append(0)
-            if thenGoOn { due.append((end, .switchGoesOn(argument))) }
+            if let chain = thenGoOn { due.append((end, .switchesGoOn(chain))) }
             due.append((end, .closeAtom))
             return start
         }
@@ -642,8 +684,8 @@ enum MathColorNames {
                 closeGroup()
                 out.append(UInt8(ascii: "}"))
                 return index
-            case .switchGoesOn(let argument):
-                return switchGoesOn(argument, at: index)
+            case .switchesGoOn(let chain):
+                return switchesGoOn(chain, at: index)
             }
         }
 
