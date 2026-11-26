@@ -526,10 +526,10 @@ final class AcknowledgementsTests: XCTestCase {
         return (folder, folder.appendingPathComponent("Fake.app", isDirectory: true))
     }
 
-    /// The disk step: a symlinked spelling, `..` after a symlink (the
-    /// system's meaning, which text folding gets wrong), a symlink to the
-    /// file itself, the Data volume's firmlinked spelling, a file not yet
-    /// there; and the ways out stay out.
+    /// The disk step, with spellings this test makes itself (true on any
+    /// macOS): a symlinked spelling, `..` after a symlink (the system's
+    /// meaning, which text folding gets wrong), a symlink to the file itself,
+    /// a file not yet there; and the ways out stay out.
     func testAnotherSpellingOnDiskOfAFileInTheBundleIsInside() throws {
         let (folder, bundle) = try makeFakeBundle()
         let manager = FileManager.default
@@ -550,12 +550,23 @@ final class AcknowledgementsTests: XCTestCase {
         }
         XCTAssertTrue(BundledDocuments.contains(at("Fake.app/Contents/Resources/A.md"), inBundleAt: at("Link.app")),
                       "the bundle itself named through a symlink")
+    }
 
-        let dataVolume = URL(fileURLWithPath: "/System/Volumes/Data" + (BundledDocuments.canonicalPath(of: bundle) ?? ""))
-        if manager.fileExists(atPath: dataVolume.path) {
-            XCTAssertTrue(BundledDocuments.contains(dataVolume.appendingPathComponent("Contents/Resources/A.md"), inBundleAt: bundle),
-                          "the firmlinked Data-volume spelling")
-        }
+    /// The Data volume's firmlinked spelling (`/System/Volumes/Data/…`) of a
+    /// file inside the bundle is inside. A firmlink is the system's own
+    /// mapping and differs between macOS versions, so this is checked only
+    /// where the system itself (`canonicalPathKey`, not our code) maps the
+    /// Data-volume spelling of the bundle back to its usual one; skipped,
+    /// with what it found, elsewhere.
+    func testTheDataVolumeSpellingIsInsideWhereTheSystemMapsIt() throws {
+        let (_, bundle) = try makeFakeBundle()
+        let usual = try XCTUnwrap(try bundle.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        let dataVolume = URL(fileURLWithPath: "/System/Volumes/Data" + usual, isDirectory: true)
+        let mapped = (try? dataVolume.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath
+        try XCTSkipUnless(mapped == usual, "the system maps \(dataVolume.path) to \(mapped ?? "nothing"), "
+                                           + "not to \(usual): no firmlinked spelling of the bundle here")
+        XCTAssertTrue(BundledDocuments.contains(dataVolume.appendingPathComponent("Contents/Resources/A.md"), inBundleAt: bundle),
+                      "the firmlinked Data-volume spelling")
     }
 
     /// A case-insensitive volume answers to any letter case: the disk step
