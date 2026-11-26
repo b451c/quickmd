@@ -197,9 +197,13 @@ final class AcknowledgementsTests: XCTestCase {
 
     /// Strings that exist in `mermaid.min.js` only because a package's code is
     /// in it, each found in that package's own sources (the bundle's source
-    /// map) and nowhere else. Reviewer's five first: note that
+    /// map, or for a package inside another one's prebuilt file, its own
+    /// published code) and nowhere else. Reviewer's five first: note that
     /// `this.chevrotainLexer=new` is Langium's code (its lexer builds
-    /// Chevrotain's), so Chevrotain has markers of its own.
+    /// Chevrotain's), so Chevrotain has markers of its own. Packages inside
+    /// another one's prebuilt file: heap (cytoscape), path-data-parser and
+    /// points-on-curve (Rough.js); lodash, gl-matrix, hachure-fill and
+    /// points-on-path have no string of their own in the bundle.
     private static let bundledPackageMarkers: [(marker: String, package: String)] = [
         ("katex-display", "katex"),
         ("dayjs_plugin_isoWeek", "dayjs"),
@@ -220,7 +224,10 @@ final class AcknowledgementsTests: XCTestCase {
         ("can not read an implicit mapping pair; a colon is missed", "js-yaml"),
         ("Cannot change both RGB and HSL channels at the same time", "khroma"),
         ("lodash modularize exports=\"es\" -o ./", "lodash-es"),
-        ("A curve must have at least three points.", "roughjs"),
+        ("zigzag-line", "roughjs"),
+        ("A curve must have at least three points.", "points-on-curve"),
+        ("Path data ended short", "path-data-parser"),
+        ("lo must be non-negative", "heap"),
         ("Random bytes length must be >= 16", "uuid"),
         ("Initial bisect points must have opposite signs", "@upsetjs/venn.js"),
         ("In a Browser environments only Uint8Arrays are supported.", "vscode-jsonrpc"),
