@@ -384,9 +384,11 @@ struct MarkdownBlockParser: Sendable {
             }
 
             // A container's first line of content that is not its summary:
-            // the container gets the default one before it.
+            // the container gets the default one before it. A comment
+            // between the tag and `<summary>` is no content (a browser
+            // still takes that summary).
             if let open = openContainers.last, open.bodyStart == nil, !Self.isBlank(line),
-               !HTMLBlockSyntax.startsSummary(line) {
+               !HTMLBlockSyntax.startsSummary(line), HTMLBlockSyntax.commentStart(in: line) == nil {
                 appendSummary(nil, line: open.sourceLine)
             }
 
@@ -548,11 +550,11 @@ struct MarkdownBlockParser: Sendable {
                 // takes in the ordered-list walk (`hiddenStarts`).
                 let owner = nesting.block(startingAt: line)
                 hiddenStarts.append((position: blocks.count, owner: owner))
-                // Text on a container line is paragraph text, the item's
-                // when the line is in one.
+                // Text on a container line is HTML content: paragraph TEXT,
+                // never a heading, rule or list item (`asParagraphLine`).
                 func appendText(_ text: String) {
                     if let owner { paragraphOwners[sourceLine] = owner }
-                    textBuffer.append((line: text, originalIndex: sourceLine))
+                    textBuffer.append((line: MarkdownRenderer.asParagraphLine(text), originalIndex: sourceLine))
                 }
                 for event in html.events {
                     switch event {

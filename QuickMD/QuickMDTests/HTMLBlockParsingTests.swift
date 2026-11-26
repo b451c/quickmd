@@ -330,4 +330,163 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(shown("`a` <!-- x -->"), "a")
         XCTAssertEqual(shown("a <!-- x"), "a <!-- x")
     }
+
+    // MARK: - S9 and N9: a summary is inline text
+
+    /// GitHub: `<summary># Title</summary>` shows "# Title" (a summary is
+    /// phrasing content). Every block marker is drawn as its characters:
+    /// no heading, bullet, task box, rule, quote or list indent.
+    func testASummaryIsInlineTextOnly() throws {
+        for caption in ["# Title", "- x", "- [ ] x", "1. x", "---", "> x", "* * *"] {
+            let blocks = parse("<details>\n<summary>\(caption)</summary>\n</details>")
+            XCTAssertEqual(blocks.count, 1, caption)
+            let summary = try XCTUnwrap(blocks.first, caption)
+            XCTAssertEqual(plainText(summary), caption)
+            XCTAssertNotNil(summary.opensContainer)
+            XCTAssertTrue(try paragraphs(summary).allSatisfy { ($0.style?.headIndent ?? 0) == 0 }, caption)
+        }
+    }
+
+    func testASummaryKeepsInlineFormatting() throws {
+        let blocks = parse("<details>\n<summary>**b** `c` [l](https://example.com) $x$</summary>\n</details>")
+        let summary = try XCTUnwrap(blocks.first)
+        guard case .text(let attr) = summary.content else { return XCTFail() }
+        XCTAssertEqual(plainText(summary), "b c l $x$")
+        XCTAssertEqual(try traits(of: "b", in: summary)?.contains(.bold), true)
+        XCTAssertEqual(try traits(of: "c", in: summary)?.contains(.monoSpace), true)
+        XCTAssertEqual(links(summary)["l"], URL(string: "https://example.com"))
+        XCTAssertTrue(InlineMathSegmenter.hasMath(attr), "the formula is a formula")
+    }
+
+    /// A `<summary>` outside any container, and text beside container tags,
+    /// are paragraph TEXT: never a heading or a list item.
+    func testStraySummaryAndContainerLineTextStayParagraphText() throws {
+        for caption in ["# T", "- x", "1. x", "---"] {
+            let blocks = parse("<summary>\(caption)</summary>")
+            XCTAssertEqual(texts(blocks), [caption], caption)
+            XCTAssertEqual(headingCount(blocks), 0, caption)
+            let first = try XCTUnwrap(blocks.first, caption)
+            XCTAssertNil(first.opensContainer)
+            XCTAssertTrue(try paragraphs(first).allSatisfy { $0.style == nil }, caption)
+        }
+        let body = parse("<details><summary>S</summary># not a heading</details>")
+        XCTAssertEqual(texts(body), ["S", "# not a heading"])
+        XCTAssertEqual(headingCount(body), 0)
+    }
+
+    // MARK: - N1: a container tag ends an open summary
+
+    /// `<details>⏎<summary>First⏎Body⏎</details>⏎<details>⏎<summary>B</summary>`
+    /// is one HTML block on GitHub, so the browser reads it: `</details>`
+    /// closes the open summary (HTML "in body": pop to the details), whose
+    /// text is "First Body"; the second details is its own, captioned "B".
+    func testAContainerTagEndsAnOpenSummary() {
+        let blocks = parse("<details>\n<summary>First\nBody\n</details>\n<details>\n<summary>B</summary>")
+        XCTAssertEqual(blocks.compactMap { $0.opensContainer?.id }, [0, 1])
+        XCTAssertEqual(blocks.filter { $0.opensContainer != nil }.compactMap(plainText), ["First Body", "B"])
+        // An opening tag ends it too: the inner details is the outer one's content.
+        let nested = parse("<details>\n<summary>A\n<details>\n<summary>B</summary>\n\nx\n</details>\n</details>")
+        XCTAssertEqual(nested.map(\.containers), [[], [0], [0, 1]])
+        XCTAssertEqual(nested.compactMap(plainText), ["A", "B", "x"])
+        // On one line.
+        XCTAssertEqual(parse("<details><summary>T</details>\nafter").compactMap(plainText), ["T", "after"])
+    }
+
+    func testAnUnclosedSummaryIsTheRestOfItsLine() {
+        // Neither `</summary>` nor a container tag within the look-ahead.
+        let blocks = parse("<details>\n<summary>Title\n\nbody one\n\nbody two")
+        XCTAssertEqual(blocks.compactMap(plainText), ["Title", "body one", "body two"])
+        XCTAssertEqual(blocks.map(\.containers), [[], [0], [0]])
+    }
+
+    // MARK: - N2: the tag lexer is linear
+
+    /// `<details>` followed by 100 000 `<a b="` on one line, and lines whose
+    /// quoted values never close: the lexer stays linear (it already was at
+    /// 57974da; this pins it).
+    func testTheTagLexerIsLinearOnUnclosedQuotes() {
+        for unit in ["<a b=\"", "<a b='x", "<a b=\"x\" c='"] {
+            XCTAssertNotNil(HTMLBlockSyntax.containerLine(in: ["<details>" + String(repeating: unit, count: 100_000)],
+                                                          at: 0))
+            let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+                let lines = ["<details>" + String(repeating: unit, count: n)]
+                return { _ = HTMLBlockSyntax.containerLine(in: lines, at: 0) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(unit): \(cost.description)")
+        }
+    }
+
+    // MARK: - N3: `<b>`, `<i>`, `<code>` in a summary
+
+    func testSummaryInlineTagsKeepTheirMarkersTight() throws {
+        func caption(_ inner: String) -> String? {
+            parse("<details>\n<summary>\(inner)</summary>\n</details>").first.flatMap(plainText)
+        }
+        XCTAssertEqual(caption("<b> x </b>"), "x")
+        XCTAssertEqual(caption("a<b> x </b>b"), "a x b")
+        XCTAssertEqual(caption("<i> y </i>"), "y")
+        XCTAssertEqual(caption("<b> </b>z"), "z")
+        XCTAssertEqual(caption("<code>a`b</code>"), "a`b")
+        XCTAssertEqual(caption("<code>`x`</code>"), "`x`")
+        XCTAssertEqual(caption("<code><b>c</b></code>"), "c")
+        XCTAssertEqual(caption("<b>open"), "open")
+        XCTAssertEqual(caption("stray</b> text"), "stray text")
+        XCTAssertEqual(caption("<b><i>both</i></b>"), "both")
+
+        let summary = try XCTUnwrap(parse("<details>\n<summary><b> x </b> and <code>a`b</code></summary>\n</details>").first)
+        XCTAssertEqual(try traits(of: "x", in: summary)?.contains(.bold), true)
+        XCTAssertEqual(try traits(of: "a`b", in: summary)?.contains(.monoSpace), true, "one code span")
+    }
+
+    // MARK: - N4: a comment before the summary
+
+    /// A browser takes the `<summary>` after a comment as the caption.
+    func testACommentBeforeTheSummaryKeepsTheCaption() {
+        let blocks = parse("<details>\n<!-- c -->\n<summary>X</summary>\n\nbody\n</details>")
+        XCTAssertEqual(blocks.compactMap(plainText), ["X", "body"])
+        XCTAssertEqual(blocks.map(\.containers), [[], [0]])
+        XCTAssertEqual(blocks.first?.opensContainer?.id, 0)
+        let multiLine = parse("<details>\n<!--\nnote\n-->\n<summary>X</summary>\n</details>")
+        XCTAssertEqual(multiLine.compactMap(plainText), ["X"])
+    }
+
+    // MARK: - Behaviours the PR claims
+
+    /// CRLF documents are normalized once (`MarkdownDocument
+    /// .normalizeLineEndings`) and then read as LF.
+    func testCRLFCommentsAndDetails() {
+        let crlf = "a\r\n\r\n<!-- c\r\n-->\r\n\r\n<details>\r\n<summary>S</summary>\r\n\r\nbody\r\n</details>\r\n\r\nz <!-- x --> w\r\n"
+        let blocks = parse(MarkdownDocument.normalizeLineEndings(crlf))
+        XCTAssertEqual(blocks.compactMap(plainText), ["a", "S", "body", "z w"])
+        XCTAssertEqual(blocks.map(\.containers), [[], [], [0], []])
+    }
+
+    /// GitHub: `<DETAILS OPEN>` and `<details class="x" open>` are open
+    /// (`<details open="">`).
+    func testOpenAttributeSpellings() {
+        let open = HTMLContainer(id: 0, kind: .details(isOpenByDefault: true))
+        XCTAssertEqual(parse("<DETAILS OPEN>\n<summary>S</summary>\n\nbody\n</DETAILS>").first?.opensContainer, open)
+        XCTAssertEqual(parse("<details class=\"x\" open>\n<summary>S</summary>\n</details>").first?.opensContainer, open)
+    }
+
+    /// The PR reads a container tag after any spaces or tabs, as this parser
+    /// reads a fence. Deviation kept: GitHub makes a top-level tab (four
+    /// columns) indented code (`<pre><code>&lt;details&gt;`); QuickMD reads
+    /// no top-level indented code.
+    func testTabsBeforeTheTag() {
+        XCTAssertNotNil(parse("\t<details>\n<summary>S</summary>\n</details>").first?.opensContainer)
+        XCTAssertNotNil(parse("  \t<details>\n\t<summary>S</summary>\n</details>").first?.opensContainer)
+    }
+
+    /// GitHub: `<detailsfoo>` is another element (no details; the
+    /// `<summary>` under it is a stray one, "S" as text); `<details/>` is
+    /// `<details>` (an HTML parser ignores `/>` on a non-void element).
+    func testDetailsLookalikes() {
+        let foo = parse("<detailsfoo>\n<summary>S</summary>\n\nbody\n</detailsfoo>")
+        XCTAssertTrue(foo.allSatisfy { $0.opensContainer == nil && $0.containers.isEmpty })
+        XCTAssertTrue(texts(foo).contains("S"))
+        let selfClosing = parse("<details/>\n<summary>S</summary>\n\nbody\n</details>")
+        XCTAssertEqual(selfClosing.first?.opensContainer, HTMLContainer(id: 0, kind: .details(isOpenByDefault: false)))
+        XCTAssertEqual(selfClosing.map(\.containers), [[], [0]])
+    }
 }

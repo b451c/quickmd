@@ -227,8 +227,14 @@ struct MarkdownRenderer: Sendable {
     /// the text that toggles the container (`HTMLBlockSyntax.toggleURL`): a
     /// click on the caption opens or closes it, as in a browser. A link of
     /// the caption's own keeps its destination.
+    ///
+    /// INLINE text only (the inline pass, never `renderLine`): a summary is
+    /// phrasing content, so `# Title`, `- x`, `- [ ] x`, `1. x`, `---` and
+    /// `> x` draw their characters — no heading, bullet, task box, rule or
+    /// list indent — while bold, code, links and formulas still work.
     func renderContainerSummary(_ markdown: String, container: Int) -> AttributedString {
-        var text = render(Self.asParagraphText(markdown))
+        var text = renderInlineFormatting(markdown)
+        text.append(AttributedString("\n"))
         let toggle = HTMLBlockSyntax.toggleURL(for: container)
         for (link, range) in text.runs[\.link] where link == nil {
             text[range].link = toggle

@@ -96,28 +96,34 @@ enum HTMLBlockSyntax {
     /// A container line starts (after any spaces or tabs) with a container
     /// tag, opening or closing, or with `<summary>`. The rest of the line is
     /// read too: more container tags, a summary, text. A `<summary>` that
-    /// does not close on its line takes the following lines up to the one
-    /// with `</summary>` (at most `summaryLineLimit`); without one, the
+    /// its line leaves open takes the following lines up to the one that
+    /// ends it (at most `summaryLineLimit`): the line with `</summary>`, or
+    /// one with a container tag — a container tag ends an open summary
+    /// (`events`), as `</details>` does in a browser, so neither it nor what
+    /// follows it is ever swallowed into the caption. With neither, the
     /// summary is the rest of its own line.
     static func containerLine(in lines: [String], at index: Int) -> (events: [ContainerEvent], end: Int)? {
         let first = lines[index].drop(while: { $0 == " " || $0 == "\t" })
         guard let tag = leadingTag(first),
               containerTags[tag.name] != nil || (tag.name == summaryTag && !tag.isClosing) else { return nil }
 
-        var text = String(first)
+        var pieces = tags(in: first)
         var end = index + 1
-        if opensUnclosedSummary(text) {
+        if leavesSummaryOpen(pieces) {
             var next = index + 1
             while next < lines.count, next <= index + summaryLineLimit {
-                if lines[next].range(of: "</summary", options: .caseInsensitive) != nil {
-                    text = ([text] + lines[(index + 1)...next]).joined(separator: "\n")
+                // A line without `<` holds no tag: not lexed.
+                if lines[next].utf8.contains(UInt8(ascii: "<")), endsSummary(tags(in: lines[next][...])) {
+                    // Lexed again as one text: a tag may run over a line break.
+                    let text = ([String(first)] + lines[(index + 1)...next]).joined(separator: "\n")
+                    pieces = tags(in: text[...])
                     end = next + 1
                     break
                 }
                 next += 1
             }
         }
-        return (events(in: tags(in: text[...])), end)
+        return (events(in: pieces), end)
     }
 
     /// Whether a summary starts on the line: what `containerLine` would read
@@ -142,10 +148,27 @@ enum HTMLBlockSyntax {
         return tag(in: text, at: text.startIndex)?.0
     }
 
-    /// `<summary` with no `</summary` after it on the text.
-    private static func opensUnclosedSummary(_ text: String) -> Bool {
-        guard let open = text.range(of: "<summary", options: .caseInsensitive) else { return false }
-        return text.range(of: "</summary", options: .caseInsensitive, range: open.upperBound..<text.endIndex) == nil
+    /// Whether `pieces` leave a `<summary>` open at their end, read as
+    /// `events` reads them: `</summary>` and any container tag end it.
+    private static func leavesSummaryOpen(_ pieces: [Piece]) -> Bool {
+        var open = false
+        for case .tag(let tag) in pieces {
+            if tag.name == summaryTag {
+                open = !tag.isClosing
+            } else if containerTags[tag.name] != nil {
+                open = false
+            }
+        }
+        return open
+    }
+
+    /// Whether a line's `pieces` end an open summary: `</summary>`, or a
+    /// container tag (`leavesSummaryOpen`).
+    private static func endsSummary(_ pieces: [Piece]) -> Bool {
+        pieces.contains { piece in
+            guard case .tag(let tag) = piece else { return false }
+            return (tag.name == summaryTag && tag.isClosing) || containerTags[tag.name] != nil
+        }
     }
 
     private static func events(in pieces: [Piece]) -> [ContainerEvent] {
@@ -157,14 +180,22 @@ enum HTMLBlockSyntax {
         }
         var pending = ""
         for piece in pieces {
-            if summary != nil {
-                if case .tag(let tag) = piece, tag.name == summaryTag, tag.isClosing {
-                    events.append(.summary(summaryText(summary!)))
-                    summary = nil
-                } else {
+            if let caption = summary {
+                guard case .tag(let tag) = piece, tag.name == summaryTag || containerTags[tag.name] != nil else {
                     summary!.append(piece)
+                    continue
                 }
-                continue
+                // `</summary>` closes the caption. A container tag ends it
+                // too (a browser closes an open summary at `</details>`) and
+                // is then read as itself below; a `<summary>` inside one is
+                // more caption, as before.
+                if tag.name == summaryTag, !tag.isClosing {
+                    summary!.append(piece)
+                    continue
+                }
+                events.append(.summary(summaryText(caption)))
+                summary = nil
+                if tag.name == summaryTag { continue }
             }
             switch piece {
             case .text(let text):
@@ -193,28 +224,77 @@ enum HTMLBlockSyntax {
         return events
     }
 
-    /// A summary's content as Markdown inline text: the inline tags
+    /// A summary's content as Markdown inline text: the inline elements
     /// Markdown can say are said its way (`<b>`/`<strong>` `**`, `<i>`/`<em>`
-    /// `*`, `<code>` a backtick), a `<br>` is a space, any other tag is
+    /// `*`, `<code>` a code span), a `<br>` is a space, any other tag is
     /// dropped and its text kept. Line breaks are spaces; runs of
     /// whitespace are one.
+    ///
+    /// An element is written around its TRIMMED content, its outer white
+    /// space outside the markers (`<b> x </b>` is ` **x** `: `** x **` is
+    /// not emphasis and drew its asterisks), and not at all when it holds
+    /// nothing but white space. A code span's backtick run is longer than
+    /// any run in its content and padded with a space when the content
+    /// starts or ends with a backtick (CommonMark strips that space), so
+    /// `<code>a`b</code>` stays one span. Inside `<code>` other elements add
+    /// no markers. A closing tag closes the elements opened after its own
+    /// (a browser does); a stray one is dropped; elements still open at the
+    /// end are closed there.
     static func summaryText(_ pieces: [Piece]) -> String {
-        var out = ""
+        // The open elements, innermost last: name and the text written
+        // inside it so far. The bottom entry is the caption itself.
+        var open: [(name: String, text: String)] = [("", "")]
+        func inCode() -> Bool { open.contains { $0.name == "code" } }
+        func closeInnermost() {
+            let element = open.removeLast()
+            open[open.count - 1].text += wrapped(element.text, in: element.name)
+        }
         for piece in pieces {
             switch piece {
             case .text(let text):
-                out += text
+                open[open.count - 1].text += text
             case .tag(let tag):
                 switch tag.name {
-                case "b", "strong": out += "**"
-                case "i", "em": out += "*"
-                case "code": out += "`"
-                default: out += " "
+                case "b", "strong", "i", "em", "code":
+                    if !tag.isClosing {
+                        if !inCode() { open.append((tag.name, "")) }
+                    } else if let at = open.lastIndex(where: { $0.name == tag.name }), at > 0 {
+                        while open.count > at { closeInnermost() }
+                    }
+                default:
+                    open[open.count - 1].text += " "
                 }
             }
         }
-        return out.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+        while open.count > 1 { closeInnermost() }
+        return open[0].text.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
             .joined(separator: " ")
+    }
+
+    /// `content` as the Markdown of the inline element `name` (`summaryText`).
+    private static func wrapped(_ content: String, in name: String) -> String {
+        func isSpace(_ c: Character) -> Bool { c == " " || c == "\t" || c == "\n" || c == "\r" }
+        guard let first = content.firstIndex(where: { !isSpace($0) }),
+              let last = content.lastIndex(where: { !isSpace($0) }) else { return content }
+        let core = content[first...last]
+        let lead = content[..<first], trail = content[content.index(after: last)...]
+        let open: String, close: String
+        switch name {
+        case "b", "strong":
+            (open, close) = ("**", "**")
+        case "i", "em":
+            (open, close) = ("*", "*")
+        default:
+            var longest = 0, run = 0
+            for c in core {
+                run = c == "`" ? run + 1 : 0
+                longest = max(longest, run)
+            }
+            let fence = String(repeating: "`", count: longest + 1)
+            let pad = core.first == "`" || core.last == "`" ? " " : ""
+            (open, close) = (fence + pad, pad + fence)
+        }
+        return lead + open + core + close + trail
     }
 
     // MARK: Tags
@@ -247,6 +327,13 @@ enum HTMLBlockSyntax {
     }
 
     /// The tag starting at `start` (a `<`) and the index after its `>`.
+    ///
+    /// Linear over all the tags `tags(in:)` tries, unclosed quotes included
+    /// (`<details>` + 100 000 `<a b="`, pinned by `HTMLBlockParsingTests
+    /// .testTheTagLexerIsLinearOnUnclosedQuotes`): a `<` outside a quoted
+    /// value ends a tag, so a scan crosses another tag's start only inside
+    /// a value, and a value that never closes can only start after the
+    /// text's last quote of its kind.
     private static func tag(in text: Substring, at start: Substring.Index) -> (HTMLTag, Substring.Index)? {
         var i = text.index(after: start)
         func peek() -> Character? { i < text.endIndex ? text[i] : nil }
