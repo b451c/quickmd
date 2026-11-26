@@ -1531,8 +1531,9 @@ struct MarkdownView: View {
                         .overlay(alignment: .topLeading) {
                             ContainerDisclosureControl(
                                 isOpen: containers.isOpen(container),
-                                caption: textBlockMeta[block.id]?.plain ?? String(attributedString.characters),
-                                defaultCaption: MarkdownBlockParser.defaultSummary(of: container.kind),
+                                caption: DocumentContainers.spokenCaption(
+                                    shown: measured.converted[block.id], rendered: attributedString,
+                                    fallback: MarkdownBlockParser.defaultSummary(of: container.kind)),
                                 theme: theme, fontScale: scale, width: column,
                                 firstLineInkTop: summaryFirstLineInkTop(block, container)) {
                                 toggleContainer(container.id)
@@ -2218,14 +2219,15 @@ struct SystemColorSchemeReader: NSViewRepresentable {
 /// cursor updates, which the cell's hosting view would otherwise answer
 /// with the arrow.
 ///
-/// Accessibility: one button, labelled with the caption, valued
-/// "expanded" / "collapsed"; its action toggles.
+/// Accessibility: one button, labelled with the caption's text as the
+/// caption view shows it (`DocumentContainers.spokenCaption`: formulas left
+/// out, never their `$…$` source), valued "expanded" / "collapsed"; its
+/// action toggles. VoiceOver then reads the caption's text view as well —
+/// the button, then the text, as for any linked text beside its control.
 struct ContainerDisclosureControl: View {
     let isOpen: Bool
-    /// The caption as plain text (the accessibility label).
+    /// The accessibility label (`DocumentContainers.spokenCaption`).
     let caption: String
-    /// What the label says for a caption with no text.
-    let defaultCaption: String
     let theme: MarkdownTheme
     let fontScale: CGFloat
     /// The control's column, `BlockLayout.ContainerSummary.controlColumnWidth`.
@@ -2245,7 +2247,6 @@ struct ContainerDisclosureControl: View {
         let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * fontScale)
         let lineHeight = Metrics.plainLine(font).height
         let centre = Metrics.controlCentreY(firstLineInkTop: firstLineInkTop, font: font)
-        let label = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         Image(systemName: "arrowtriangle.right.fill")
             .font(.system(size: Metrics.glyphSize(fontScale: fontScale)))
             .foregroundColor(theme.textColor)
@@ -2257,7 +2258,7 @@ struct ContainerDisclosureControl: View {
             .padding(.top, max(0, centre - lineHeight / 2))
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(label.isEmpty ? defaultCaption : label)
+            .accessibilityLabel(caption)
             .accessibilityValue(isOpen ? "expanded" : "collapsed")
             .accessibilityAction { toggle() }
     }
@@ -2266,7 +2267,10 @@ struct ContainerDisclosureControl: View {
 /// A transparent AppKit view that is clicked (`action` on a mouse-up inside
 /// it), shows the pointing hand while the pointer is over it, and has a
 /// tooltip. A press on it gives the document the keyboard, as a press
-/// anywhere else in a row does, but starts no selection.
+/// anywhere else in a row does, but starts no selection. A Control-click or
+/// a right click opens the DOCUMENT's context menu, as anywhere else in the
+/// document (`SelectionController.contextMenu`: Copy and Select All — Look
+/// Up only over a word, never over the triangle), and toggles nothing.
 struct DisclosureHitArea: NSViewRepresentable {
     let toolTip: String
     let action: () -> Void
@@ -2274,9 +2278,13 @@ struct DisclosureHitArea: NSViewRepresentable {
     final class HitView: NSView {
         var action: () -> Void = {}
         /// The row's document selection (`BlockSelectionContext`, from the
-        /// cell's environment): who takes the keyboard on a press.
+        /// cell's environment): who takes the keyboard on a press, and whose
+        /// context menu a Control-click or right click opens.
         weak var selectionController: SelectionController?
         private var tracking: NSTrackingArea?
+        /// The press was a Control-click: its menu was shown, its mouse-up
+        /// toggles nothing.
+        private var pressShowedMenu = false
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -2296,12 +2304,31 @@ struct DisclosureHitArea: NSViewRepresentable {
         // arrow keys in the field.
         override func mouseDown(with event: NSEvent) {
             selectionController?.takeFocusForClick()
+            pressShowedMenu = event.modifierFlags.contains(.control)
+            if pressShowedMenu { showContextMenu(for: event) }
         }
         override func mouseUp(with event: NSEvent) {
+            guard !pressShowedMenu else {
+                pressShowedMenu = false
+                return
+            }
             guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
             action()
             // The rows may be re-laid out under the pointer: keep the hand.
             NSCursor.pointingHand.set()
+        }
+        override func rightMouseDown(with event: NSEvent) {
+            guard selectionController != nil else { return super.rightMouseDown(with: event) }
+            showContextMenu(for: event)
+        }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            selectionController?.contextMenu(for: event) ?? super.menu(for: event)
+        }
+        /// The document's menu, as `SelectionController.mouseDown` shows it
+        /// for a Control-click in a row.
+        private func showContextMenu(for event: NSEvent) {
+            guard let selectionController else { return }
+            NSMenu.popUpContextMenu(selectionController.contextMenu(for: event), with: event, for: self)
         }
     }
 

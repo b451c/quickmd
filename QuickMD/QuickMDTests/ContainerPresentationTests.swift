@@ -15,7 +15,8 @@ import AppKit
 /// - a report mapped through the current rows → `testAReportFindsItsBlockByIdAcrossAToggle`;
 /// - a selection always cleared on a toggle → `testASelectionIsCarriedAcrossAToggleAbove`;
 /// - the per-body (quadratic) container tagging → `testTenThousandNestedDetailsCostLinearTime`;
-/// - an unrounded control column → `testTheCaptionWrapsAtTheColumnLessAWholePointControl`.
+/// - an unrounded control column → `testTheCaptionWrapsAtTheColumnLessAWholePointControl`;
+/// - the label from the rendered characters → `testTheControlIsLabelledWithTheCaptionsTextNotItsFormulaSource`.
 final class ContainerPresentationTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -378,23 +379,83 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertEqual(Summary.controlColumnWidth(contentWidth: 20, fontScale: 1), 10, "at most half the column")
     }
 
+    /// The serif or sans-serif text family with the MOST leading that has a
+    /// bold face and draws Latin letters itself (no fallback font) — chosen
+    /// by those properties, never by name (constraint 28); ties go to the
+    /// first family in name order.
+    private func bodyFamilyWithLeading() -> String? {
+        let latin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        var best: (family: String, leading: CGFloat)?
+        for family in NSFontManager.shared.availableFontFamilies.sorted() {
+            let fonts = DocumentFonts(body: family)
+            let font = fonts.appKit(size: BlockLayout.Spacing.bodySize)
+            // NSFontFamilyClass, the top four bits: 1...7 serifs, 8 sans serif.
+            let familyClass = font.fontDescriptor.symbolicTraits.rawValue >> 28
+            guard font.familyName == family, font.leading > 0.5, font.capHeight > 0,
+                  (1...8).contains(familyClass), font.leading > best?.leading ?? 0,
+                  fonts.appKit(size: BlockLayout.Spacing.bodySize, weight: .bold)
+                      .fontDescriptor.symbolicTraits.contains(.bold) else { continue }
+            let covered = font.coveredCharacterSet
+            if latin.unicodeScalars.allSatisfy({ covered.contains($0) }) { best = (family, font.leading) }
+        }
+        return best?.family
+    }
+
+    /// The control sits where it always sat (the middle of the body font's
+    /// plain line box) beside a plain or bold caption — in the system font
+    /// and in a custom body font with leading, at 50 / 100 / 125 / 175 % —
+    /// and moves down with a first line whose text sits lower. A bold face
+    /// with taller capitals (the custom font's) puts the ink up to a quarter
+    /// point higher: the control moves only DOWN, so it stays.
     func testTheControlSitsMidLineBesideAPlainCaptionAndFollowsALowerOne() {
         typealias Summary = BlockLayout.ContainerSummary
-        for scale: CGFloat in [1, 1.25] {
-            let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * scale)
-            let line = Summary.plainLine(font)
-            XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: nil, font: font), line.height / 2)
-            for caption in ["Plain caption", "<b>Bold</b> caption"] {
-                let blocks = parse("<details>\n<summary>\(caption)</summary>\n</details>", fontScale: scale)
-                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
-                                                           contentWidth: 400, heightSeeds: [:], math: nil)
-                let inkTop = measured.rhythm[0].edges.inkAbove
-                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: inkTop, font: font), line.height / 2,
-                               accuracy: 0.01, "\(caption) at \(scale): where the control always was")
-                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: inkTop + 6, font: font),
-                               line.height / 2 + 6, accuracy: 0.01, "text 6 pt lower: the control too")
+        var themes = [theme]
+        // Every macOS ships such families; the system font's pins hold
+        // whatever is installed.
+        if let family = bodyFamilyWithLeading() {
+            themes.append(theme.resolvingFonts(defaults: DocumentFonts(body: family)))
+        }
+        XCTAssertEqual(themes.count, 2, "no installed text family with leading")
+        for theme in themes {
+            for scale: CGFloat in [0.5, 1, 1.25, 1.75] {
+                let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * scale)
+                let line = Summary.plainLine(font)
+                let leading = font.leading > 0.5 ? "with leading" : "no leading"
+                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: nil, font: font), line.height / 2)
+                var plainInkTop: CGFloat?
+                for caption in ["Plain caption", "<b>Bold</b> caption"] {
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: scale)
+                        .parse("<details>\n<summary>\(caption)</summary>\n</details>")
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
+                                                               contentWidth: 400, heightSeeds: [:], math: nil)
+                    let inkTop = measured.rhythm[0].edges.inkAbove
+                    plainInkTop = plainInkTop ?? inkTop
+                    XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: inkTop, font: font), line.height / 2,
+                                   accuracy: 0.01, "\(caption), \(leading), at \(scale): where the control always was")
+                }
+                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: (plainInkTop ?? 0) + 6, font: font),
+                               line.height / 2 + 6, accuracy: 0.01, "text 6 pt lower, \(leading), at \(scale): the control too")
             }
         }
+    }
+
+    /// The control's accessibility label is what the caption's view shows,
+    /// formulas left out — never the `$…$` source the rendered string keeps.
+    func testTheControlIsLabelledWithTheCaptionsTextNotItsFormulaSource() {
+        let blocks = parse("<details>\n<summary>Energy $E = mc^2$ explained</summary>\n</details>")
+        guard case .text(let rendered) = blocks[0].content else { return XCTFail("fixture: no summary row") }
+        XCTAssertTrue(String(rendered.characters).contains("$E = mc^2$"), "fixture: the source is in the string")
+        XCTAssertEqual(DocumentContainers.spokenCaption(shown: nil, rendered: rendered, fallback: "Details"),
+                       "Energy explained", "before the row is measured")
+        let typesetting = MathRendering(inlineImage: { _, _, _ in NSImage(size: NSSize(width: 30, height: 12)) },
+                                        displayHeight: { _, _, _ in 40 }, typesets: { _ in true })
+        let shown = BlockTextConverter.makeNSAttributedString(from: rendered, hasInlineMath: true, theme: theme,
+                                                              fontScale: 1, math: typesetting)
+        XCTAssertTrue(shown.string.contains("\u{FFFC}"), "fixture: the formula is an attachment")
+        XCTAssertEqual(DocumentContainers.spokenCaption(shown: shown, rendered: rendered, fallback: "Details"),
+                       "Energy explained", "the measured string")
+        XCTAssertEqual(DocumentContainers.spokenCaption(shown: nil, rendered: AttributedString(" "), fallback: "Details"),
+                       "Details")
     }
 
     func testASubstitutedFormulaStaysInItsContainer() {

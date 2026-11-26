@@ -391,6 +391,26 @@ struct DocumentContainers {
         }
         return carried
     }
+
+    /// What the control's accessibility label says for a caption: the text
+    /// the caption's view shows (`shown`, the measured string), formulas
+    /// left out — a reader hears the caption's text, never the `$…$`
+    /// source the rendered string still carries; nil before the row is
+    /// measured: the rendered caption without its formula runs. Whitespace
+    /// runs are one space; `fallback` (the kind's default caption) for a
+    /// caption with no text.
+    static func spokenCaption(shown: NSAttributedString?, rendered: AttributedString, fallback: String) -> String {
+        var text = ""
+        if let shown {
+            text = shown.string.replacingOccurrences(of: "\u{FFFC}", with: " ")
+        } else {
+            for run in rendered.runs where run[InlineFormulaAttribute.self] == nil {
+                text += String(rendered[run.range].characters)
+            }
+        }
+        let spoken = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return spoken.isEmpty ? fallback : spoken
+    }
 }
 
 // MARK: - How a presentation reaches the list
