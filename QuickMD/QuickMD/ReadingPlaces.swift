@@ -1,0 +1,375 @@
+import Foundation
+import CoreGraphics
+
+// MARK: - A document reopens where the reader stopped (v1.17 T2c)
+//
+// When a document is opened, it is shown at the place the reader left it.
+// What is kept for that is exactly what the privacy policy says, and
+// nothing else (owner's sentence, PRIVACY.md "File Access"): for each of the
+// 200 documents read most recently — kept by ORDER, most recent first, with
+// no date of reading — the file's path, the position in it (a line number,
+// a short fingerprint of the text at that line: FNV-1a 64 of the block's
+// `anchorSignature`, never the text itself; the position inside the block
+// as a fraction; the block's row in the parse as a hint) and the file's
+// size and modification date. One defaults key, JSON.
+//
+// The place is the one Go ▸ Back uses (`NavigationPlace`), read from the list
+// on demand at the moments a reader leaves a document (the window resigns
+// key, the app resigns active or hides, the window closes, the app
+// terminates) — never per scroll, never on a timer — and written only when
+// it changed. It is found again by the one resolver (`AnchorResolver`) and
+// put back by an ordinary scroll request.
+//
+// "Clear Menu" / "Clear list" forget every place and the sidebar's per-row
+// remove forgets that document's (`RecentDocumentsStore`, O2).
+//
+// Compiled into the app and the test target (no view code).
+
+/// A file's size and modification date when its text was read: two equal
+/// stamps mean the same text, so a stored place's row is taken as it is.
+struct FileStamp: Equatable {
+    let size: Int64
+    /// Nanoseconds since 1970 (`st_mtimespec`), exact through JSON.
+    let modified: Int64
+
+    /// `stat(2)` of the file: metadata only — the sandbox allows it
+    /// everywhere — and nothing is read. Nil when the file is not there.
+    static func of(_ url: URL) -> FileStamp? {
+        guard url.isFileURL else { return nil }
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return FileStamp(size: Int64(info.st_size),
+                         modified: Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec))
+    }
+}
+
+/// The remembered places, a pure value: what is stored, in what order, and
+/// the rules for saving and finding a place again. `ReadingPlacesStore`
+/// keeps it in the defaults; the view only wires the two.
+struct ReadingPlaces: Equatable {
+
+    /// One document's place — the fields the privacy sentence names, and
+    /// no other.
+    struct Entry: Codable, Equatable {
+        /// The file's path, standardized (`key(for:)`): the lookup key.
+        let path: String
+        /// The 0-based line the block starts on (`MarkdownBlock.sourceLine`).
+        let line: Int
+        /// FNV-1a 64 of the block's `anchorSignature`, as a signed bit
+        /// pattern (exact in JSON): a fingerprint, never the text.
+        let fingerprint: Int64
+        /// Where inside the block the reader was, as a share of its height.
+        let fraction: Double
+        /// The block's row in the parse (a hint).
+        let row: Int
+        /// The file's size and modification date (`FileStamp`).
+        let size: Int64
+        let modified: Int64
+
+        var stamp: FileStamp { FileStamp(size: size, modified: modified) }
+    }
+
+    /// What a save does with a document's entry.
+    enum Saving: Equatable {
+        case remember(Entry)
+        /// The reader is at the very top: the document opens there anyway.
+        case forget
+        /// Nothing can be said (the block's height is not known): the
+        /// stored place stands.
+        case keep
+    }
+
+    /// Documents remembered at most; the least recently read goes first.
+    static let capacity = 200
+    /// How far from its row a stored block is looked for when the file
+    /// changed (D9.2): further away it is another block that reads the same.
+    static let searchDistance = 50
+
+    /// Paths, most recently read first.
+    private(set) var order: [String] = []
+    /// The entries by path: the lookup at an opening is one read.
+    private var byPath: [String: Entry] = [:]
+
+    var count: Int { order.count }
+    /// The entries in their stored order.
+    var entries: [Entry] { order.compactMap { byPath[$0] } }
+
+    init(entries: [Entry] = []) {
+        for entry in entries where byPath[entry.path] == nil && order.count < Self.capacity {
+            order.append(entry.path)
+            byPath[entry.path] = entry
+        }
+    }
+
+    // MARK: Keys and fingerprints
+
+    /// THE key of a document: its standardized path — the bookmark key's
+    /// rule (`FolderAccessBroker.bookmarkKeyPath`), called, never copied.
+    static func key(for url: URL) -> String {
+        FolderAccessBroker.bookmarkKeyPath(url)
+    }
+
+    /// The stored fingerprint of a block: FNV-1a 64 of its
+    /// `anchorSignature` (`StableHash`, the same in every launch — never
+    /// `hashValue`, which is seeded per process).
+    static func fingerprint(of block: MarkdownBlock) -> Int64 {
+        fingerprint(signature: block.anchorSignature)
+    }
+
+    static func fingerprint(signature: String) -> Int64 {
+        Int64(bitPattern: StableHash.fnv1a64(signature))
+    }
+
+    /// Whether a document's place may be remembered at all: not a document
+    /// inside the app itself (Help ▸ Acknowledgements opens one, spec T8:
+    /// it never joins the recent list or the remembered places). THE hook:
+    /// when `BundledDocuments.contains(_:)` (feat/acknowledgements) is
+    /// merged, this asks it instead.
+    static func isRemembered(_ url: URL) -> Bool {
+        isRemembered(url, appBundle: Bundle.main.bundleURL)
+    }
+
+    static func isRemembered(_ url: URL, appBundle: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let bundle = appBundle.standardizedFileURL.path
+        let path = url.standardizedFileURL.path
+        return !(path == bundle || path.hasPrefix(bundle + "/"))
+    }
+
+    // MARK: Saving
+
+    /// The reader is at the very top of the document (its first block,
+    /// within a point of its top): there is nothing to remember.
+    static func isAtTheVeryTop(_ place: NavigationPlace) -> Bool {
+        place.rowHint <= 0 && place.offset < 1
+    }
+
+    /// What saving `place` of the file at `path` (read when the file had
+    /// `stamp`) does to its entry.
+    static func saving(_ place: NavigationPlace, path: String, stamp: FileStamp) -> Saving {
+        if isAtTheVeryTop(place) { return .forget }
+        guard let fraction = place.fraction, fraction.isFinite else { return .keep }
+        return .remember(Entry(path: path, line: place.sourceLine, fingerprint: fingerprint(signature: place.signature),
+                               fraction: Double(fraction), row: place.rowHint,
+                               size: stamp.size, modified: stamp.modified))
+    }
+
+    /// Saves `place`; true when anything changed (and must be written). An
+    /// unchanged place changes nothing — not even the order: a document only
+    /// looked at again moves nothing and writes nothing.
+    @discardableResult
+    mutating func save(_ place: NavigationPlace, path: String, stamp: FileStamp) -> Bool {
+        switch Self.saving(place, path: path, stamp: stamp) {
+        case .remember(let entry): return remember(entry)
+        case .forget: return forget(path: path)
+        case .keep: return false
+        }
+    }
+
+    /// `entry` as the most recently read; true when it changed anything.
+    @discardableResult
+    mutating func remember(_ entry: Entry) -> Bool {
+        guard byPath[entry.path] != entry else { return false }
+        if byPath[entry.path] != nil { order.removeAll { $0 == entry.path } }
+        order.insert(entry.path, at: 0)
+        byPath[entry.path] = entry
+        while order.count > Self.capacity {
+            byPath[order.removeLast()] = nil
+        }
+        return true
+    }
+
+    // MARK: Forgetting
+
+    @discardableResult
+    mutating func forget(path: String) -> Bool {
+        guard byPath.removeValue(forKey: path) != nil else { return false }
+        order.removeAll { $0 == path }
+        return true
+    }
+
+    /// Forgets every entry whose path `matches`; true when any went.
+    @discardableResult
+    mutating func forget(where matches: (String) -> Bool) -> Bool {
+        let gone = order.filter(matches)
+        for path in gone { byPath[path] = nil }
+        order.removeAll { byPath[$0] == nil }
+        return !gone.isEmpty
+    }
+
+    @discardableResult
+    mutating func forgetAll() -> Bool {
+        guard !order.isEmpty else { return false }
+        order = []
+        byPath = [:]
+        return true
+    }
+
+    // MARK: Reopening
+
+    /// What a window does with the place it found for its document.
+    enum ReopenStep: Equatable {
+        /// Put the reader there now.
+        case apply
+        /// Not yet: no height table for these blocks, or the window is not
+        /// visible (a background tab restored at launch).
+        case wait
+        /// Never: the place is forgotten for this window.
+        case drop
+    }
+
+    /// THE precedence at an opening (D9.2, D9.4), in this order:
+    /// 1. `overruled` — a cross-document `#fragment` or a Source Edit
+    ///    landing decided where the document shows: they win;
+    /// 2. `isEditing` — Source Edit is active: the list is not what the
+    ///    reader reads, and leaving it lands where the editor was;
+    /// 3. not `isReady` (the first height table in a VISIBLE window) → wait;
+    /// 4. `readerMoved` (asked last, only when the place would apply: one
+    ///    capture of the list) — the reader is no longer at the top: a
+    ///    remembered place never moves a reader who already moved.
+    static func reopenStep(overruled: Bool, isEditing: Bool, isReady: Bool,
+                           readerMoved: () -> Bool) -> ReopenStep {
+        if overruled || isEditing { return .drop }
+        guard isReady else { return .wait }
+        return readerMoved() ? .drop : .apply
+    }
+
+    // MARK: Looking up and finding again
+
+    /// The entry of the file at `path`: one dictionary read.
+    func entry(forPath path: String) -> Entry? {
+        byPath[path]
+    }
+
+    /// Where the stored place is in `blocks` (the file's parse now), D9.2:
+    /// the same stamp (size and modification date) → its row as it is;
+    /// otherwise its fingerprint within `searchDistance` rows of that row,
+    /// then the first block at or after its line; nil → the document opens
+    /// at the top. `work`: fingerprints compared (test seam).
+    static func resolve(_ entry: Entry, in blocks: [MarkdownBlock], stamp: FileStamp?,
+                        work: inout Int) -> AnchorResolver.Resolution? {
+        AnchorResolver.resolve(rowHint: entry.row, sourceLine: entry.line, in: blocks,
+                               sameRows: stamp == entry.stamp, maxDistance: searchDistance, work: &work,
+                               matches: { fingerprint(of: $0) == entry.fingerprint })
+    }
+
+    /// The offset below its block's top that puts the reader back: the
+    /// stored share of the block's height now.
+    static func offset(of entry: Entry, inBlockOfHeight height: CGFloat) -> CGFloat {
+        CGFloat(entry.fraction) * height
+    }
+
+    // MARK: Stored form
+
+    /// The JSON of the entries, most recently read first.
+    func encoded() -> Data? {
+        try? JSONEncoder().encode(entries)
+    }
+
+    /// The entries in `data`; anything that is not exactly that (garbage, a
+    /// field missing or of another type, another shape) is an EMPTY store —
+    /// the places are a convenience, never a reason to fail. Duplicated
+    /// paths keep their first (most recent) entry; past `capacity` the rest
+    /// is dropped.
+    static func decoded(from data: Data?) -> ReadingPlaces {
+        guard let data, let entries = try? JSONDecoder().decode([Entry].self, from: data) else {
+            return ReadingPlaces()
+        }
+        return ReadingPlaces(entries: entries)
+    }
+}
+
+/// The remembered places in the defaults (one key, `defaultsKey`): read once
+/// per process at the first opening, written only when a place changed.
+///
+/// Whether a document open right now may remember a new place after a clear
+/// or a remove is the recent list's rule, asked by the view
+/// (`RecentDocumentsStore.keepsReadingPlace(of:)`), not a second rule here.
+///
+/// Main thread by convention, deliberately not `@MainActor` (the views call
+/// it from helpers, which are nonisolated on the older SDK CI builds with).
+final class ReadingPlacesStore {
+    static let defaultsKey = "readingPositions"
+    static let shared = ReadingPlacesStore(defaults: .standard)
+
+    private let defaults: UserDefaults
+    private let mayRemember: (URL) -> Bool
+    private var loaded: ReadingPlaces?
+    #if DEBUG
+    /// Test seams: decodes of the defaults (once per process) and writes
+    /// (only when a place changed).
+    private(set) var decodes = 0
+    private(set) var writes = 0
+    #endif
+
+    /// `mayRemember`: THE hook for files that are never remembered
+    /// (`ReadingPlaces.isRemembered`), asked at every opening and save.
+    init(defaults: UserDefaults, mayRemember: @escaping (URL) -> Bool = ReadingPlaces.isRemembered) {
+        self.defaults = defaults
+        self.mayRemember = mayRemember
+    }
+
+    private var places: ReadingPlaces {
+        get {
+            if let loaded { return loaded }
+            #if DEBUG
+            decodes += 1
+            #endif
+            let decoded = ReadingPlaces.decoded(from: defaults.data(forKey: Self.defaultsKey))
+            loaded = decoded
+            return decoded
+        }
+        set { loaded = newValue }
+    }
+
+    /// The remembered entries, most recently read first (tests).
+    var entries: [ReadingPlaces.Entry] { places.entries }
+
+    /// The place `url` was left at (one dictionary read; nil for a file
+    /// never read before, or never remembered).
+    func entry(for url: URL) -> ReadingPlaces.Entry? {
+        guard mayRemember(url) else { return nil }
+        return places.entry(forPath: ReadingPlaces.key(for: url))
+    }
+
+    /// The reader leaves `url` at `place` (read when the file had `stamp`).
+    /// Written only when that changed the entry; nothing for a file that is
+    /// never remembered.
+    func save(_ place: NavigationPlace, for url: URL, stamp: FileStamp) {
+        guard mayRemember(url) else { return }
+        var next = places
+        guard next.save(place, path: ReadingPlaces.key(for: url), stamp: stamp) else { return }
+        places = next
+        write(next)
+    }
+
+    /// Clear Menu / Clear list: every place.
+    func forgetAll() {
+        var next = places
+        guard next.forgetAll() else { return }
+        places = next
+        write(next)
+    }
+
+    /// The sidebar's per-row remove: the place of the file in any of these
+    /// spellings (`RecentDocumentsStore.fileKey`s).
+    func forget(fileKeys: [String]) {
+        guard !fileKeys.isEmpty else { return }
+        let keys = Set(fileKeys)
+        var next = places
+        guard next.forget(where: { keys.contains(RecentDocumentsStore.fileKey(path: $0)) }) else { return }
+        places = next
+        write(next)
+    }
+
+    private func write(_ places: ReadingPlaces) {
+        #if DEBUG
+        writes += 1
+        #endif
+        if places.count == 0 {
+            defaults.removeObject(forKey: Self.defaultsKey)
+        } else if let data = places.encoded() {
+            defaults.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}

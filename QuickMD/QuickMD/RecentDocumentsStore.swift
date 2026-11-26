@@ -81,6 +81,10 @@ final class RecentDocumentsStore: ObservableObject {
         /// asked once per opening or rename of a window's file and at most
         /// once per reader's click, never by the filter, the seed or the menu.
         var resolveCanonicalPath: @MainActor (URL, @escaping @MainActor (String?) -> Void) -> Void
+        /// The remembered reading places (T2c, O2): a clear forgets them all,
+        /// a removed row that file's. Nil: none are kept (tests that are not
+        /// about them).
+        var readingPlaces: ReadingPlacesStore? = nil
     }
 
     /// What the store knows of a window: the file it shows (in the entry
@@ -438,6 +442,19 @@ final class RecentDocumentsStore: ObservableObject {
         }
     }
 
+    /// Whether the reading place of `url` may be remembered now (T2c): by
+    /// THE rule of the lists, a document is remembered because it was
+    /// OPENED after a clear or a remove, never because it was still open. So
+    /// not while every open document of that file is refused by the policy
+    /// (open at a clear, its row removed); yes again once it is opened again
+    /// (released). Otherwise a mere switch to another app right after Clear
+    /// Menu would store again the place of every document still open. No
+    /// file is touched (the spellings its windows resolved).
+    func keepsReadingPlace(of url: URL) -> Bool {
+        let open = openDocuments(at: Self.entryURL(url))
+        return open.isEmpty || open.contains { notePolicy.allowsNote(for: $0) }
+    }
+
     /// The sidebar's per-row remove: off the session list, and its key goes
     /// to the removed rows, so the one filter hides it from the seed of
     /// every later launch and from our Open Recent until the file is opened
@@ -495,7 +512,9 @@ final class RecentDocumentsStore: ObservableObject {
         rowOwners.removeAll()
         pendingAnswers.removeAll()
         setRemovedKeys([])
-        // Spec T2c (O2): forget every remembered reading position here.
+        // Every remembered reading place too (O2), for every clear: the
+        // sidebar's, Clear Menu's, AppKit's own through the gate.
+        environment.readingPlaces?.forgetAll()
     }
 
     /// The only writer of the removed rows: capped oldest first, persisted
@@ -545,7 +564,8 @@ final class RecentDocumentsStore: ObservableObject {
         notePolicy.refuse(openDocuments(matching: keys))
         let hashes = keys.map(StableHash.fnv1a64)
         setRemovedKeys(removedOrder.filter { !hashes.contains($0) } + hashes)
-        // Spec T2c (O2): forget the remembered reading position of these keys here.
+        // And the file's remembered reading place, in every spelling known (O2).
+        environment.readingPlaces?.forget(fileKeys: keys)
     }
 
     /// The open documents that match `keys` and that the policy refuses.
@@ -730,7 +750,8 @@ extension RecentDocumentsStore.Environment {
                     let path = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
                     Task { @MainActor in done(path) }
                 }
-            })
+            },
+            readingPlaces: .shared)
     }
 }
 

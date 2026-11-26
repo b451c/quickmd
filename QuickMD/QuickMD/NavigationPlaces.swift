@@ -66,6 +66,13 @@ struct NavigationPlace: Equatable {
                   blockHeight: blockHeight)
     }
 
+    /// Where inside its block the place is, as a share of the block's height
+    /// (0 = its top, 1 = its bottom; below 0 in the space above it); nil
+    /// when the height was not known. What a stored place keeps (T2c).
+    var fraction: CGFloat? {
+        blockHeight > 0 ? offset / blockHeight : nil
+    }
+
     /// The same block of the same parse as `other` (the offsets may differ).
     func isSameBlock(as other: NavigationPlace) -> Bool {
         rowHint == other.rowHint && signature == other.signature
@@ -143,8 +150,12 @@ enum AnchorResolver {
     /// The rule with the content test as a predicate (`matches`: does this
     /// block hold the place's content). `work` counts the blocks whose
     /// content was compared (test seam: one when the hint holds, and the
-    /// scan stops early).
+    /// scan stops early). `maxDistance`: step 3 looks only at the rows this
+    /// close to the hint (a stored place, T2c D9.2: a block further away is
+    /// another one that happens to read the same); nil = the whole document
+    /// (the list's anchor, Back / Forward).
     static func resolve(rowHint: Int, sourceLine: Int, in blocks: [MarkdownBlock], sameRows: Bool,
+                        maxDistance: Int? = nil,
                         work: inout Int, matches: (MarkdownBlock) -> Bool) -> Resolution? {
         guard !blocks.isEmpty else { return nil }
         if blocks.indices.contains(rowHint) {
@@ -154,11 +165,20 @@ enum AnchorResolver {
         }
         var best: Int?
         var bestDistance = Int.max
-        for (index, block) in blocks.enumerated() {
+        // The rows step 3 may look at: all, or the window around the hint
+        // (empty when the hint is that far outside the document).
+        var first = 0
+        var last = blocks.count - 1
+        if let maxDistance {
+            first = max(first, rowHint - maxDistance)
+            last = min(last, rowHint + maxDistance)
+        }
+        for index in stride(from: first, through: last, by: 1) {
             // Past the hint, the distance only grows: nothing left can win.
             if index > rowHint, index - rowHint >= bestDistance { break }
             // Already compared above.
             if index == rowHint { continue }
+            let block = blocks[index]
             work += 1
             guard matches(block) else { continue }
             let distance = abs(index - rowHint)
