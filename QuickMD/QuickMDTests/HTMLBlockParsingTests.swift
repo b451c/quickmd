@@ -655,21 +655,144 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertTrue(content.contains("continued"), content)
     }
 
-    /// `> <!-- a⏎>⏎> b -->⏎> c` → GitHub: the quote shows "c" only. KNOWN
-    /// DEVIATION, pinned: a quote's body is read by the quote branch, and a
-    /// comment across its blank line shows its source (the pre-pass would
-    /// have to read quote comments too). A later task changes this pin.
-    func testAQuoteCommentAcrossABlankLineShowsItsSource() throws {
-        guard case .blockquote(let content, _) = try XCTUnwrap(parse("> <!-- a\n>\n> b -->\n> c").first).content else {
+    // MARK: - Round 3: comments inside block quotes and alerts
+
+    /// Each quote or alert block as its markers (or its alert kind) and the
+    /// paragraphs `renderQuotedBody` draws, " | " between paragraphs.
+    private func quotes(_ blocks: [MarkdownBlock]) -> [String] {
+        let renderer = MarkdownRenderer(theme: theme)
+        return blocks.compactMap { block in
+            let head: String, content: String
+            switch block.content {
+            case .blockquote(let body, let level): (head, content) = (String(repeating: ">", count: level), body)
+            case .alert(let kind, let body): (head, content) = (kind.rawValue, body)
+            default: return nil
+            }
+            let shown = String(renderer.renderQuotedBody(content).characters).components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            return ([head] + shown.map { $0.isEmpty ? "|" : $0 }).joined(separator: " ")
+        }
+    }
+
+    /// The quote reads comments by the one rule (`QuoteTip` →
+    /// `CommentBlockReader`, column 0 = the quote's content). GitHub
+    /// (`gh api markdown`, 2026-11-26), each quote's paragraphs:
+    /// `> a⏎> <!-- x⏎>⏎> y -->⏎> b` → a, b; `> <!-- a⏎>⏎> b -->⏎> c` → c;
+    /// `> <!-- x⏎>⏎> y --> after⏎> b` → " after", b; `> a⏎> <!-- x -->⏎> b` →
+    /// a, b; `> <!-- x⏎>> nested⏎> -->⏎> b` → b; `> <!-- x⏎> ```⏎> -->⏎> b` →
+    /// b; `> ```⏎> <!-- x⏎> ```⏎> b -->` → the code `<!-- x`, then "b -->";
+    /// `> a⏎>     <!-- x⏎>⏎> y -->` → "a <!-- x", "y -->" (four columns).
+    func testACommentInAQuoteRunsOverBlankQuoteLines() {
+        XCTAssertEqual(quotes(parse("> a\n> <!-- x\n>\n> y -->\n> b")), ["> a | b"])
+        XCTAssertEqual(quotes(parse("> <!-- a\n>\n> b -->\n> c")), ["> c"])
+        XCTAssertEqual(quotes(parse("> <!-- x\n>\n> y --> after\n> b")), ["> after | b"])
+        XCTAssertEqual(quotes(parse("> a\n> <!-- x -->\n> b")), ["> a | b"])
+        XCTAssertEqual(quotes(parse("> <!-- x\n>> nested\n> -->\n> b")), ["> b"])
+        XCTAssertEqual(quotes(parse("> <!-- x\n> ```\n> -->\n> b")), ["> b"])
+        let fenced = quotes(parse("> ```\n> <!-- x\n> ```\n> b -->"))
+        XCTAssertEqual(fenced.count, 1)
+        XCTAssertTrue(fenced.first?.contains("<!-- x") == true && fenced.first?.hasSuffix("b -->") == true, "\(fenced)")
+        XCTAssertEqual(quotes(parse("> a\n>     <!-- x\n>\n> y -->")), ["> a <!-- x | y -->"])
+        // Without a blank line inside, as before (one comment, hidden).
+        XCTAssertEqual(quotes(parse("> <!-- a\n> b -->\n> c")), ["> c"])
+    }
+
+    /// A comment block ends with its quote: a line without `>` (or with
+    /// fewer) never continues it, nor the line after its `-->` (no
+    /// laziness for HTML blocks). GitHub: `> a⏎> <!-- x⏎> y -->⏎lazy` →
+    /// quote a, then paragraph "lazy"; `> <!-- x --> text⏎lazy` → quote
+    /// " text", paragraph "lazy". Unclosed in its quote (`> a⏎> <!-- x⏎>⏎
+    /// y -->⏎> b`, `> a⏎> <!-- x⏎>⏎> y⏎⏎out`, `> > <!-- x⏎> y -->⏎> z`) it
+    /// ends with the quote and the rest is read on, as cmark reads it;
+    /// GitHub's sanitizer then hides the rest of the page (it shows only
+    /// "a") — the deviation kept for comments in list items too.
+    func testACommentInAQuoteEndsWithTheQuote() {
+        var blocks = parse("> a\n> <!-- x\n> y -->\nlazy")
+        XCTAssertEqual(quotes(blocks), ["> a"])
+        XCTAssertEqual(texts(blocks), ["lazy"])
+        blocks = parse("> <!-- x --> text\nlazy")
+        XCTAssertEqual(quotes(blocks), ["> text"])
+        XCTAssertEqual(texts(blocks), ["lazy"])
+        blocks = parse("> a\n> <!-- x\n>\ny -->\n> b")
+        XCTAssertEqual(quotes(blocks), ["> a", "> b"])
+        XCTAssertEqual(texts(blocks), ["y -->"])
+        blocks = parse("> a\n> <!-- x\n>\n> y\n\nout")
+        XCTAssertEqual(quotes(blocks), ["> a"])
+        XCTAssertEqual(texts(blocks), ["out"])
+        XCTAssertEqual(quotes(parse("> > <!-- x\n> y -->\n> z")), ["> y --> z"])
+    }
+
+    /// An alert's body is a quote body. GitHub: `> [!NOTE]⏎> <!-- x⏎>⏎>
+    /// y -->⏎> body` and `> [!NOTE]⏎> <!-- x -->⏎> body` → a note "body";
+    /// `> [!NOTE]⏎> <!-- x -->` → a plain quote "[!NOTE]" (no body);
+    /// `> <!-- x -->⏎> [!NOTE]⏎> body` → a note "body" (a comment before the
+    /// marker leaves no blank line).
+    func testACommentInAnAlert() {
+        XCTAssertEqual(quotes(parse("> [!NOTE]\n> <!-- x\n>\n> y -->\n> body")), ["note body"])
+        XCTAssertEqual(quotes(parse("> [!NOTE]\n> <!-- x -->\n> body")), ["note body"])
+        XCTAssertEqual(quotes(parse("> [!NOTE]\n> <!-- x -->")), ["> [!NOTE]"])
+        XCTAssertEqual(quotes(parse("> <!-- x -->\n> [!NOTE]\n> body")), ["note body"])
+    }
+
+    /// The pre-pass reads the quote's comments by the same `QuoteTip`.
+    /// GitHub: `> a⏎> <!-- [^n]⏎>⏎> -->⏎> b[^m] c[^n]` numbers m 1, n 2 (the
+    /// comment's `[^n]` cites nothing); a `[r]:` or `[^f]:` inside a quote's
+    /// comment defines nothing (`[r]`, `Text[^f]` stay text).
+    func testAQuoteCommentHoldsNoReferencesOrDefinitions() {
+        XCTAssertEqual(footnoteList(parse("> a\n> <!-- [^n]\n>\n> -->\n> b[^m] c[^n]\n\n[^n]: N\n[^m]: M")),
+                       ["1. M", "2. N"])
+        XCTAssertEqual(quotes(parse("> a\n> <!-- x\n>\n> [r]: http://example.com\n> -->\n> [r]")), ["> a | [r]"])
+        let footnote = parse("> <!-- x\n>\n> [^f]: F\n> -->\n\nText[^f]")
+        XCTAssertEqual(texts(footnote), ["Text[^f]"])
+        XCTAssertTrue(footnoteList(footnote).isEmpty)
+        // The text beside a quote's comment is drawn as Markdown (the
+        // deliberate deviation: GitHub shows " b[^b]" raw), so its reference
+        // counts, as it does beside a comment outside a quote.
+        XCTAssertEqual(footnoteList(parse("> <!-- x --> b[^b]\n\nText[^a]\n\n[^a]: A\n[^b]: B")), ["1. B", "2. A"])
+    }
+
+    /// Formulas: GitHub reads the HTML block before any `$$` (`> $$⏎>
+    /// <!-- x -->⏎> $$` is "$$", the comment, "$$"), and a quote's display
+    /// math is decided as GitHub decides it (`quotedBodyLines`): QuickMD
+    /// agrees. A `<!--` inside a formula beside a comment opens nothing
+    /// (formulas are decided first, `unclosedCommentStart`): KNOWN
+    /// DEVIATION from GitHub, whose sanitizer reads `$x <!-- y$` as an
+    /// unclosed comment.
+    func testCommentsAndFormulasInAQuote() throws {
+        XCTAssertEqual(quotes(parse("> $$\n> <!-- x -->\n> $$")), ["> $$ | $$"])
+        guard case .blockquote(let math, _) = try XCTUnwrap(parse("> $$\n> x\n> $$").first).content else {
             return XCTFail()
         }
-        XCTAssertTrue(content.contains("<!-- a"), content)
-        // Without a blank line inside, the soft-joined comment is hidden.
-        guard case .blockquote(let joined, _) = try XCTUnwrap(parse("> <!-- a\n> b -->\n> c").first).content else {
-            return XCTFail()
-        }
-        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody(joined).characters)
-            .trimmingCharacters(in: .whitespacesAndNewlines), "c")
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(math), [.displayMath(latex: "x")])
+        let formula = parse("> <!-- a --> $x <!-- y$\n> b")
+        XCTAssertEqual(formula.count, 1)
+        guard case .blockquote(let shown, _) = try XCTUnwrap(formula.first).content else { return XCTFail() }
+        XCTAssertTrue(shown.contains("$x <!-- y$") && shown.hasSuffix("b"), shown)
+    }
+
+    /// A quote that holds only a comment draws no row (GitHub: an empty
+    /// blockquote), yet it ends an ordered list as that blockquote does
+    /// (GitHub: `1. a⏎> <!-- x -->⏎1. b` is two lists, b numbered 1).
+    func testAQuoteOfOnlyACommentDrawsNothingButEndsAList() throws {
+        let blocks = parse("> <!-- x -->\n\npara")
+        XCTAssertTrue(quotes(blocks).isEmpty)
+        XCTAssertEqual(texts(blocks), ["para"])
+        XCTAssertEqual(try markers("1. a\n> <!-- x -->\n1. b"), "1 1")
+        XCTAssertEqual(try markers("1. a\n> <!-- x\n>\n> -->\n1. b"), "1 1")
+        // A comment inside the item's quote: the list goes on (b is 2).
+        XCTAssertEqual(try markers("1. a\n   > <!-- x -->\n2. b"), "1 2")
+    }
+
+    /// A list inside a quote has no list structure in the quote body, so a
+    /// comment there counts from the quote's margin. GitHub and QuickMD hide
+    /// `>   <!-- x` under `> - item`. KNOWN DEVIATION, pinned: `>     <!-- x`
+    /// (the four-space continuation style) is text here, while GitHub
+    /// hides it in the item.
+    func testACommentInAListInsideAQuote() {
+        let hidden = quotes(parse("> - item\n>\n>   <!-- x\n>\n>   y -->\n> - next"))
+        XCTAssertEqual(hidden, ["> - item | - next"])
+        let shown = quotes(parse("> - item\n>\n>     <!-- x\n>\n>     y -->\n> - next"))
+        XCTAssertTrue(shown.first?.contains("<!-- x") == true, "\(shown)")
     }
 
     // MARK: - Round 2: heading ids, summary footnotes, container-line text in items

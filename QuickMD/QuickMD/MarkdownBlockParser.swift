@@ -298,8 +298,12 @@ struct MarkdownBlockParser: Sendable {
             } else {
                 lines.append(line)
                 lineMap.append(originalIndex)
-                placement.kept(line)
-                if originalIndex < containerLinesNotedUntil {
+                if let quoteComment = placement.kept(line) {
+                    // A line of a comment block in a quote: only the text
+                    // beside the comments is drawn (a paragraph of its own).
+                    footnoteNumbering.note((quoteComment.shown ?? quoteComment.containerTail)
+                        .map { MarkdownRenderer.asParagraphLine(String($0)) } ?? "")
+                } else if originalIndex < containerLinesNotedUntil {
                     // A line of a summary an earlier container line took.
                     footnoteNumbering.note("")
                 } else if !noteContainerLine(at: originalIndex) {
@@ -863,6 +867,11 @@ struct MarkdownBlockParser: Sendable {
                 // before it (`MarkdownBlock.joinsPrevious`): `> a` then `>> b`
                 // is one quote on the page, drawn as two rows.
                 var previousGroupWasQuote = false
+                // The run held a comment block (`QuoteTip.take`): if it then
+                // draws nothing, it still stands in the ordered-list walk, as
+                // GitHub's (empty) blockquote ends a list.
+                var runHadComment = false
+                let runStart = blocks.count
 
                 while i < lines.count {
                     // The predicate the branch was entered on (`markerLine`),
@@ -892,12 +901,33 @@ struct MarkdownBlockParser: Sendable {
                     let groupLevel = level
                     var groupLines: [String] = []
                     var tip = QuoteTip()
+                    // A line of the group itself. A line of a comment block
+                    // (`QuoteTip.take`) draws only the text beside its
+                    // comments, a paragraph of its own (as outside a quote,
+                    // `asParagraphLine`); a blank line stands for the rest,
+                    // so the comment still ends the paragraph before it
+                    // (GitHub: `> a⏎> <!-- x⏎>⏎> y -->⏎> b` is two paragraphs).
+                    // A comment the group starts with leaves no blank: the
+                    // alert marker may follow it (GitHub: `> <!-- x -->⏎>
+                    // [!NOTE]⏎> body` is a note).
+                    func takeGroupLine(_ content: String) {
+                        groupSourceLine = groupSourceLine ?? lineMap[i]
+                        guard let comment = tip.take(content) else {
+                            groupLines.append(content)
+                            return
+                        }
+                        runHadComment = true
+                        if !groupLines.isEmpty { groupLines.append("") }
+                        // A container tag shows as text, as on any quote line.
+                        if let shown = comment.shown ?? comment.containerTail {
+                            groupLines.append(MarkdownRenderer.asParagraphLine(String(shown)))
+                            groupLines.append("")
+                        }
+                    }
                     if definitionLines.contains(i) {
                         tip.takeDefinition()
                     } else {
-                        groupLines.append(String(scanner))
-                        groupSourceLine = lineMap[i]
-                        tip.take(groupLines[0])
+                        takeGroupLine(String(scanner))
                     }
                     i += 1
 
@@ -927,6 +957,14 @@ struct MarkdownBlockParser: Sendable {
                             }
                         }
 
+                        if nextLevel > groupLevel, tip.inComment {
+                            // A deeper `>` inside the group's comment is its
+                            // text (`QuoteTip.inComment`; the pre-pass reads it
+                            // so too, `DefinitionPlacement.quoteContent`).
+                            takeGroupLine(String(DefinitionPlacement.quoteContent(of: nextLine, level: groupLevel)))
+                            i += 1
+                            continue
+                        }
                         if nextLevel != groupLevel {
                             // Fewer markers than the group: what follows them may
                             // continue the group's paragraph lazily (`> > a` then
@@ -950,9 +988,7 @@ struct MarkdownBlockParser: Sendable {
                         if definitionLines.contains(i) {
                             tip.takeDefinition()
                         } else {
-                            groupLines.append(String(nextScanner))
-                            groupSourceLine = groupSourceLine ?? lineMap[i]
-                            tip.take(groupLines[groupLines.count - 1])
+                            takeGroupLine(String(nextScanner))
                         }
                         i += 1
                     }
@@ -992,6 +1028,9 @@ struct MarkdownBlockParser: Sendable {
                         }
                         blockIndex += 1
                     }
+                }
+                if runHadComment, blocks.count == runStart {
+                    hiddenStarts.append((position: blocks.count, owner: turnOwner?.owner))
                 }
                 continue
             }
@@ -2066,8 +2105,17 @@ struct MarkdownBlockParser: Sendable {
     /// What a quote group's lines end in, as CommonMark reads them: an OPEN
     /// paragraph (a paragraph's or a list item's text) is the one block a
     /// lazy line may continue. A blank or empty quote line closes it, as do a
-    /// fenced code block (open or just closed), an ATX heading, a Setext
-    /// underline, a rule and a table.
+    /// fenced code block (open or just closed), an HTML comment block, an
+    /// ATX heading, a Setext underline, a rule and a table.
+    ///
+    /// HTML comments in the quote are read by the ONE comment rule
+    /// (`HTMLBlockSyntax.CommentBlockReader`, on what follows the group's
+    /// markers; the quote is the container, so its content column is 0): a
+    /// comment block may interrupt the quote's paragraph, runs over blank
+    /// quote lines to its `-->`, and ends with the group (a line without
+    /// markers, or with fewer, never continues it). The block loop and the
+    /// definitions pre-pass both read the group through this type, so they
+    /// agree on which quote lines are comment.
     struct QuoteTip {
         private(set) var endsInParagraph = false
         private var fence: Fence?
@@ -2076,11 +2124,19 @@ struct MarkdownBlockParser: Sendable {
         /// The open paragraph holds link definitions only, so far: another
         /// may follow, and it draws nothing (`takeDefinition`).
         private(set) var onlyDefinitions = false
+        private var comment = HTMLBlockSyntax.CommentBlockReader()
 
         /// Whether a link definition may stand on the group's next line: it
         /// would start a paragraph, or go on with one of definitions only —
-        /// not in the quote's fence or table (`DefinitionPlacement`).
-        var admitsDefinition: Bool { fence == nil && !inTable && (!endsInParagraph || onlyDefinitions) }
+        /// not in the quote's fence, comment or table (`DefinitionPlacement`).
+        var admitsDefinition: Bool {
+            fence == nil && !comment.isOpen && !inTable && (!endsInParagraph || onlyDefinitions)
+        }
+
+        /// Inside a comment block of the quote: the next group line is its
+        /// text — a deeper `>` included (an HTML block takes no new block
+        /// start, CommonMark).
+        var inComment: Bool { comment.isOpen }
 
         /// A link definition the pre-pass took out: it opens (or goes on
         /// with) a paragraph of definitions only, which a lazy line continues
@@ -2105,8 +2161,13 @@ struct MarkdownBlockParser: Sendable {
             previousHadPipe = false
         }
 
-        /// A line of the group itself (marked at the group's level).
-        mutating func take(_ content: String) {
+        /// A line of the group itself (marked at the group's level; `content`
+        /// is what follows the markers). Returns what the line holds when it
+        /// is a line of a comment block (`CommentBlockReader.Line`: the text
+        /// beside the comments, to be shown as a paragraph of its own), nil
+        /// for any other line.
+        @discardableResult
+        mutating func take(_ content: String) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             let marker = MarkdownBlockParser.markerLine(content)
             // Under definitions only, `===` is text (CommonMark).
             let afterDefinitions = onlyDefinitions
@@ -2115,8 +2176,22 @@ struct MarkdownBlockParser: Sendable {
                 // Inside the quote's fence: only its closing line matters.
                 if MarkdownBlockParser.closesFence(marker, open) { fence = nil }
                 endsInParagraph = false
-                return
+                return nil
             }
+            // A comment block: no lazy line continues it, nor the line after
+            // its `-->` (the HTML block ends with that line).
+            if let line = comment.read(content, contentColumn: 0) {
+                endsInParagraph = false
+                inTable = false
+                previousHadPipe = false
+                return line
+            }
+            takeBlockLine(content, marker: marker, afterDefinitions: afterDefinitions)
+            return nil
+        }
+
+        /// `take` for a line outside the quote's fence and comments.
+        private mutating func takeBlockLine(_ content: String, marker: String, afterDefinitions: Bool) {
             defer { previousHadPipe = content.contains("|") }
             if MarkdownRenderer.isBlankLine(content) {
                 endsInParagraph = false
@@ -2283,7 +2358,7 @@ struct MarkdownBlockParser: Sendable {
         func footnoteDefinitionText(_ marker: String) -> String? {
             guard marker.hasPrefix(">") else { return nil }
             let (level, content) = Self.quoteMarkers(of: marker)
-            if let tip = quote, tip.inFence, level >= quoteLevel { return nil }
+            if let tip = quote, tip.inFence || tip.inComment, level >= quoteLevel { return nil }
             return MarkdownBlockParser.markerLine(String(content))
         }
 
@@ -2318,7 +2393,8 @@ struct MarkdownBlockParser: Sendable {
 
         private func step(level: Int, content: String) -> QuoteStep {
             guard let tip = quote else { return .newGroup }
-            if level == quoteLevel { return .same }
+            // A deeper `>` inside the group's comment is its text (`QuoteTip`).
+            if level == quoteLevel || (level > quoteLevel && tip.inComment) { return .same }
             if level < quoteLevel, tip.endsInParagraph, MarkdownBlockParser.startsNoBlock(content) {
                 return .lazy
             }
@@ -2338,36 +2414,54 @@ struct MarkdownBlockParser: Sendable {
             return (level, content)
         }
 
-        /// Any other line, kept for the block loop.
-        mutating func kept(_ line: String) {
+        /// What follows the first `level` markers of a quote line (each `>`
+        /// with one optional space after it): a group line's content as the
+        /// group of that level reads it — the block loop and `kept` alike.
+        static func quoteContent(of marker: String, level: Int) -> Substring {
+            var content = marker[...]
+            for _ in 0..<level where content.hasPrefix(">") {
+                content = content.dropFirst()
+                if content.hasPrefix(" ") { content = content.dropFirst() }
+            }
+            return content
+        }
+
+        /// Any other line, kept for the block loop. Returns what a quote line
+        /// holds when it is a line of a comment block in its quote
+        /// (`QuoteTip.take`), nil otherwise: the block loop shows only the
+        /// text beside the comments, so only that counts for footnotes.
+        @discardableResult
+        mutating func kept(_ line: String) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             if MarkdownRenderer.isBlankLine(line) {
                 paragraphOpen = false
                 quote = nil
-                return
+                return nil
             }
             let marker = MarkdownBlockParser.markerLine(line)
             if marker.hasPrefix(">") {
                 let (level, content) = Self.quoteMarkers(of: marker)
                 var tip = quote ?? QuoteTip()
+                var comment: HTMLBlockSyntax.CommentBlockReader.Line?
                 switch step(level: level, content: String(content)) {
                 case .same:
-                    tip.take(String(content))
+                    comment = tip.take(String(level > quoteLevel ? Self.quoteContent(of: marker, level: quoteLevel)
+                                                                 : content))
                 case .lazy:
                     tip.takeLazy()
                 case .newGroup:
                     tip = QuoteTip()
-                    tip.take(String(content))
+                    comment = tip.take(String(content))
                     quoteLevel = level
                 }
                 quote = tip
                 paragraphOpen = tip.endsInParagraph
-                return
+                return comment
             }
             if var tip = quote, tip.endsInParagraph, MarkdownBlockParser.startsNoBlock(line) {
                 tip.takeLazy()
                 quote = tip
                 paragraphOpen = true
-                return
+                return nil
             }
             quote = nil
             let nsRange = NSRange(line.startIndex..., in: line)
@@ -2376,9 +2470,10 @@ struct MarkdownBlockParser: Sendable {
                 || (paragraphOpen && marker.range(of: MarkdownTheme.setextH1Pattern,
                                                    options: .regularExpression) != nil) {
                 paragraphOpen = false
-                return
+                return nil
             }
             paragraphOpen = true
+            return nil
         }
     }
 
