@@ -40,9 +40,9 @@ enum FootnoteReferenceScan {
         let utf8 = text.utf8
         let codeSpans = InlineSyntaxScanner.CodeSpanTable(text)
         let closing = InlineSyntaxScanner.NextClosingBracket(text)
-        let pairs = InlineSyntaxScanner.PairTable(text)
         var brackets = InlineSyntaxScanner.LinkBrackets<Void>()
         var formulas = InlineMathSegmenter.Cursor(text, codeSpans: codeSpans)
+        let pairs = InlineSyntaxScanner.PairTable(text, formulas: formulas.formulas)
         // The renderer's own comment rule (`renderInlineFormatting`, `<`):
         // once a `<!--` finds no `-->`, none after it can.
         var commentCloserMissing = false

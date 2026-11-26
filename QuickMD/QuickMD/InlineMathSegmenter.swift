@@ -214,6 +214,10 @@ enum InlineMathSegmenter {
         /// No formulas (front matter, a heading's id text).
         init() { formulas = [] }
 
+        /// Formulas another pass over the same text decided — the pair table
+        /// (`InlineSyntaxScanner.PairTable`) walks them as that pass does.
+        init(formulas: [Formula]) { self.formulas = formulas }
+
         /// The formula starting at UTF-8 `offset`, if any; formulas starting
         /// before it are passed for good. Call `pass()` once it is used.
         mutating func formula(at offset: Int) -> Formula? {

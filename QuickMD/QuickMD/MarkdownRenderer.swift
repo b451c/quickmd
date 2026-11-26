@@ -1161,15 +1161,17 @@ struct MarkdownRenderer: Sendable {
         // otherwise copy the rest of the line at every `[` / `![`.
         var text = text
         text.makeContiguousUTF8()
-        var parse = InlineParse(text: text)
-        var remaining = text[...]
-        let utf8 = text.utf8
+        let codeSpans = InlineSyntaxScanner.CodeSpanTable(text)
         // Formulas first, on the source (`InlineMathSegmenter.Cursor`): each
         // is one opaque atom, so no delimiter run, bracket, autolink or
-        // character reference inside it is ever seen. A properties value
+        // character reference inside it is ever seen — by this pass nor by
+        // its pair table, which decides pictures. A properties value
         // (`escapesDisabled`) is front matter, which has no math.
         var formulas = escapesDisabled || formulasDisabled ? InlineMathSegmenter.Cursor()
-            : InlineMathSegmenter.Cursor(text, codeSpans: parse.codeSpans, entities: !entitiesLiteral)
+            : InlineMathSegmenter.Cursor(text, codeSpans: codeSpans, entities: !entitiesLiteral)
+        var parse = InlineParse(text: text, codeSpans: codeSpans, formulas: formulas.formulas)
+        var remaining = text[...]
+        let utf8 = text.utf8
         // Every `-->` search of the line (the `<` case): linear.
         var commentClosers = HTMLBlockSyntax.CommentCloserCache()
 
@@ -1365,10 +1367,12 @@ struct MarkdownRenderer: Sendable {
         /// Which `]` closes a link: the shared rule.
         private var brackets = InlineSyntaxScanner.LinkBrackets<Opener>()
 
-        init(text: String) {
+        /// `formulas`: the pass's own (`InlineMathSegmenter.Cursor`, built
+        /// on `codeSpans`), so the pair table skips exactly what it skips.
+        init(text: String, codeSpans: InlineSyntaxScanner.CodeSpanTable, formulas: [InlineMathSegmenter.Formula]) {
             self.text = text
-            pairs = InlineSyntaxScanner.PairTable(text)
-            codeSpans = InlineSyntaxScanner.CodeSpanTable(text)
+            pairs = InlineSyntaxScanner.PairTable(text, formulas: formulas)
+            self.codeSpans = codeSpans
             closingBrackets = InlineSyntaxScanner.NextClosingBracket(text)
         }
 

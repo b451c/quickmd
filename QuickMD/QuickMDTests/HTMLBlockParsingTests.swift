@@ -998,6 +998,100 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(quotes(parse("> <!-- x -->\n>\n> [!NOTE]\n> body")), ["note body"])
     }
 
+    // MARK: - Round 5: a picture's brackets are the inline pass's brackets
+
+    /// The text of a rendered line and, per link run, "run text->url".
+    private func shownInline(_ line: String) -> (text: String, links: [String]) {
+        let attr = MarkdownRenderer(theme: theme).renderInline(line)
+        var links: [String] = []
+        for run in attr.runs {
+            if let url = run.link { links.append("\(String(attr[run.range].characters))->\(url.absoluteString)") }
+        }
+        return (String(attr.characters), links)
+    }
+
+    /// The pair table that decides a picture passes over what the inline
+    /// pass reads as one atom. It let a formula's `]` close the alt (and saw
+    /// a comment inside a formula, and a `]` inside an angle autolink) where
+    /// the pass did not, so a refused picture came out as "!" and a LINK to
+    /// the picture's file. QuickMD's formula rule (constraint 23, quoted in
+    /// `InlineMathSegmenter`): brackets inside a formula are LaTeX, so
+    /// `![alt $]$](p.png)` is a picture as `[alt $]$](u)` is a link. GitHub
+    /// finds math after its brackets and draws `![alt $]$](p.png)` and
+    /// `[text $a]b$ more](u)` as text, and "![x $" for the comment line (the
+    /// comment wins there) — the same deliberate deviation.
+    func testAPicturesBracketsAreTheInlinePassesBrackets() {
+        let formula = shownInline("![alt $]$](p.png)")
+        XCTAssertEqual(formula.text, "[Image: alt $]$]")
+        XCTAssertEqual(formula.links, ["[Image: alt $]$]->p.png"])
+        let comment = shownInline("![x $<!--$](y.png) -->")
+        XCTAssertEqual(comment.text, "[Image: x $<!--$] -->")
+        XCTAssertEqual(comment.links, ["[Image: x $<!--$]->y.png"])
+        // CommonMark and GitHub: an autolink outranks brackets, so this is
+        // one picture (GitHub: alt "a http://x] b").
+        let autolink = shownInline("![a <http://x]> b](u.png)")
+        XCTAssertTrue(autolink.text.hasPrefix("[Image: a "), autolink.text)
+        XCTAssertEqual(autolink.links.map { $0.components(separatedBy: "->").last }, ["u.png"])
+
+        // The link side was already so; pinned with the pictures.
+        let link = shownInline("[text $a]b$ more](https://example.com)")
+        XCTAssertEqual(link.text, "text $a]b$ more")
+        XCTAssertEqual(Set(link.links.map { $0.components(separatedBy: "->").last }), ["https://example.com"])
+        let reference = parse("[a $]$ b][r]\n\n[r]: https://example.com")
+        XCTAssertEqual(reference.count, 1)
+        XCTAssertEqual(reference.first.map(plainText), "a $]$ b")
+        XCTAssertEqual(Set(reference.first.map(links)?.values.map(\.absoluteString) ?? []), ["https://example.com"])
+        // A footnote label runs to its first `]`, formula or not — as on
+        // GitHub, where both lines are text.
+        let footnote = parse("Text[^n $]$] x\n\n[^n $]$]: N")
+        XCTAssertEqual(footnote.compactMap(plainText), ["Text[^n $]$] x", "[^n $]$]: N"])
+        // Unchanged without a formula or an autolink.
+        XCTAssertEqual(shownInline("![alt](p.png)").links, ["[Image: alt]->p.png"])
+        XCTAssertEqual(shownInline("![a <b](p.png)").text, "[Image: a <b]")
+    }
+
+    /// The parser's image paragraphs read the line with the same formulas:
+    /// a line of pictures whose alts hold `]` in a formula is a picture or
+    /// a row of pictures, never "!" and a link.
+    func testImageParagraphsPassOverFormulas() {
+        guard case .image(let url, let alt, _, _)? = parse("![alt $]$](p.png)").first?.content else {
+            return XCTFail("\(parse("![alt $]$](p.png)").map(\.content))")
+        }
+        XCTAssertEqual(url, "p.png")
+        XCTAssertEqual(alt, "alt $]$")
+        guard case .imageRow(let images)? = parse("![a $]$](p.png) ![b $]$](q.png)").first?.content else {
+            return XCTFail("\(parse("![a $]$](p.png) ![b $]$](q.png)").map(\.content))")
+        }
+        XCTAssertEqual(images.map(\.alt), ["a $]$", "b $]$"])
+        XCTAssertEqual(images.map(\.url), ["p.png", "q.png"])
+        // `$[$` before a `](` is no formula (it would cut the link,
+        // `InlineMathSegmenter`), so its `[` counts: no picture there.
+        let cut = parse("![b $[$](q.png)").compactMap(plainText)
+        XCTAssertEqual(cut.count, 1)
+        XCTAssertFalse(cut.joined().contains("[Image"), "\(cut)")
+    }
+
+    /// The table walks the pass's formulas once: linear in the line.
+    func testThePairTableWithFormulasIsLinear() {
+        let renderer = MarkdownRenderer(theme: theme)
+        let open = CostScaling.compare(small: 2_000, limit: 24) { n in
+            let line = String(repeating: "![$]$ [$[$ ", count: n)
+            return { _ = renderer.renderInline(line) }
+        }
+        XCTAssertLessThanOrEqual(open.ratio, 24, open.description)
+        let closed = CostScaling.compare(small: 2_000, limit: 24) { n in
+            let line = String(repeating: "![a $]$](p.png) [b $]$](u) ", count: n)
+            return { _ = renderer.renderInline(line) }
+        }
+        XCTAssertLessThanOrEqual(closed.ratio, 24, closed.description)
+        let parser = MarkdownBlockParser(theme: theme)
+        let row = CostScaling.compare(small: 2_000, limit: 24) { n in
+            let markdown = String(repeating: "![a $]$](p.png) ", count: n)
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(row.ratio, 24, row.description)
+    }
+
     // MARK: - Round 2: heading ids, summary footnotes, container-line text in items
 
     /// GitHub (`mode=markdown`): `## A <!-- x -->`, `## A`, `## A <!-- y -->`,

@@ -159,7 +159,6 @@ enum ReferenceLinks {
         var text = line
         text.makeContiguousUTF8()
         let utf8 = text.utf8
-        let pairs = InlineSyntaxScanner.PairTable(text)
         let codeSpans = InlineSyntaxScanner.CodeSpanTable(text)
         let closingBrackets = InlineSyntaxScanner.NextClosingBracket(text)
         let autolinks = MarkdownRenderer.AutolinkScan()
@@ -169,6 +168,7 @@ enum ReferenceLinks {
         var brackets = InlineSyntaxScanner.LinkBrackets<Void>()
         var formulas = InlineMathSegmenter.Cursor(text, codeSpans: codeSpans,
                                                   lineBreaksAreSpaces: lineBreaksAreSpaces)
+        let pairs = InlineSyntaxScanner.PairTable(text, formulas: formulas.formulas)
         // The renderer's comment rule: once a `<!--` finds no `-->`, none can.
         var commentCloserMissing = false
 

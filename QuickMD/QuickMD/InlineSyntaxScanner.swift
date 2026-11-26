@@ -42,11 +42,19 @@ enum InlineSyntaxScanner {
     /// lines never reach a `[`.
     final class PairTable {
         private let text: String
-        private lazy var pairs: (brackets: [Int: Int], parens: [Int: Int]) = Self.build(text)
+        private let formulas: [InlineMathSegmenter.Formula]
+        private lazy var pairs: (brackets: [Int: Int], parens: [Int: Int]) = Self.build(text, formulas: formulas)
 
         /// `text` should be native contiguous UTF-8 (the renderer ensures it);
         /// substrings handed to the scanner later must be slices of it.
-        init(_ text: String) { self.text = text }
+        /// `formulas`: the formulas the pass reading `text` decided
+        /// (`InlineMathSegmenter.Cursor.formulas`, or `formulas(in:)` with the
+        /// same options) — the table passes over each as the pass does, so a
+        /// `[` or `]` inside one is LaTeX here too (constraint 23).
+        init(_ text: String, formulas: [InlineMathSegmenter.Formula]) {
+            self.text = text
+            self.formulas = formulas
+        }
 
         fileprivate func lookup(for slice: Substring) -> Lookup {
             Lookup(table: self, base: text.utf8.distance(from: text.startIndex, to: slice.startIndex))
@@ -55,21 +63,37 @@ enum InlineSyntaxScanner {
         fileprivate func closingParen(atAbsolute offset: Int) -> Int? { pairs.parens[offset] }
 
         /// Two linear passes. Parens first, everywhere (a destination is not
-        /// code). Then brackets, skipping code spans (code spans outrank
-        /// brackets), inline HTML comments (raw HTML outranks brackets too:
-        /// `![a <!-- b](x) c -->](y.png)` is ONE picture, its alt as written,
-        /// GitHub) and the destination after a `](` — the renderer consumes
+        /// code). Then brackets, skipping what the inline pass reads as ONE
+        /// atom, so a picture is decided by the brackets the pass sees:
+        /// formulas (decided first, constraint 23: `![alt $]$](p.png)` is a
+        /// picture whose alt holds the formula, as `[a $]$](u)` is a link —
+        /// GitHub, which finds math after its brackets, makes neither), code
+        /// spans (they outrank brackets), inline HTML comments and angle
+        /// autolinks (both outrank brackets too, CommonMark:
+        /// `![a <!-- b](x) c -->](y.png)` and `![a <http://x]> b](u.png)` are
+        /// ONE picture each, GitHub), and the destination after a `](` —
+        /// the renderer consumes
         /// it as the link's, so a backtick in a URL (`[a](u`x) [b](v)`) must
         /// not open a "span" that swallows a later link's `[`.
-        private static func build(_ text: String) -> (brackets: [Int: Int], parens: [Int: Int]) {
+        private static func build(_ text: String,
+                                  formulas: [InlineMathSegmenter.Formula]) -> (brackets: [Int: Int], parens: [Int: Int]) {
             InlineSyntaxScanner.withBytes(text[...]) { bytes in
                 var brackets: [Int: Int] = [:]
                 let parens = pairParens(bytes)
                 var openBrackets: [Int] = []
                 var codeSpans = CodeSpanScanner()
                 var comments = InlineCommentScanner()
+                var cursor = InlineMathSegmenter.Cursor(formulas: formulas)
+                var reach = 0
                 var i = 0
                 while i < bytes.count {
+                    // A formula first, as in the pass (`renderInlineFormatting`):
+                    // one that starts inside something jumped over is none.
+                    if !cursor.formulas.isEmpty, let formula = cursor.formula(at: i) {
+                        cursor.pass()
+                        i = formula.end
+                        continue
+                    }
                     if isEscape(bytes, at: i, before: bytes.count) { i += 2; continue }
                     if bytes[i] == backtick, let end = codeSpans.end(bytes, at: i) {
                         i = end
@@ -77,6 +101,12 @@ enum InlineSyntaxScanner {
                     }
                     if bytes[i] == lessThan, let end = comments.end(bytes, at: i) {
                         i = end
+                        continue
+                    }
+                    // An attempt stops at the first white space, `<` or `>`,
+                    // so attempts at successive `<` never overlap: linear.
+                    if bytes[i] == lessThan, let autolink = withBytesFrom(bytes, i, { scanAngleAutolink($0, reach: &reach) }) {
+                        i += autolink.close + 1
                         continue
                     }
                     switch bytes[i] {
@@ -311,8 +341,10 @@ enum InlineSyntaxScanner {
         // image's `]` and `)` are looked up. A scan per image ran to the
         // line's end when an alt held an unclosed `<!--` (quadratic on
         // `intro⏎` + 100 000 `![<!--](x)`, round 5); the table reads it once.
-        // Its text is the trimmed line, so offsets are the same.
-        let lookup = Lookup(table: PairTable(String(trimmed)), base: 0)
+        // Its text is the trimmed line, so offsets are the same; its formulas
+        // are the renderer's for that line.
+        let text = String(trimmed)
+        let lookup = Lookup(table: PairTable(text, formulas: InlineMathSegmenter.formulas(in: text)), base: 0)
         guard let found = withBytes(trimmed, { bytes -> [(alt: String, url: String, end: Int)]? in
             var images: [(alt: String, url: String, end: Int)] = []
             var i = 0
@@ -369,7 +401,7 @@ enum InlineSyntaxScanner {
         let trimmed = Substring(scalars[first...last])
         guard trimmed.utf8.starts(with: "![".utf8) || trimmed.utf8.starts(with: "[![".utf8) else { return nil }
         let text = String(trimmed)
-        let pairs = PairTable(text)
+        let pairs = PairTable(text, formulas: InlineMathSegmenter.formulas(in: text))
         var images: [LineImage] = []
         var index = text.startIndex
         var spaceBefore = false
@@ -464,6 +496,11 @@ enum InlineSyntaxScanner {
     // MARK: Byte access
 
     fileprivate typealias Bytes = UnsafeBufferPointer<UInt8>
+
+    /// `body` over the bytes of `bytes` from `start` on (offsets from there).
+    fileprivate static func withBytesFrom<R>(_ bytes: Bytes, _ start: Int, _ body: (Bytes) -> R) -> R {
+        body(Bytes(rebasing: bytes[start...]))
+    }
 
     /// Runs `body` over the UTF-8 bytes of `text`; offsets in the buffer are
     /// UTF-8 offsets from `text.startIndex`. Native Swift strings hand out
