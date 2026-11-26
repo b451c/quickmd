@@ -88,6 +88,18 @@ final class MathEngineTests: XCTestCase {
         return Self.text(of: display)
     }
 
+    /// Whether two layouts of a `$$` formula are the same lines: the same
+    /// size, count and text of each line. By value, never by identity — a
+    /// cache dropped wholesale gives a new object for the same layout
+    /// (constraint 28: no test depends on a cache hit).
+    private static func sameLines(_ a: MathFormula.Typeset?, _ b: MathFormula.Typeset?) -> Bool {
+        guard let a, let b else { return false }
+        func lines(_ layout: MathFormula.Typeset) -> [String] {
+            layout.lineCount > 1 ? layout.display.subDisplays.map { text(of: $0) } : [text(of: layout.display)]
+        }
+        return a.lineCount == b.lineCount && a.size == b.size && lines(a) == lines(b)
+    }
+
     private static func text(of display: MTDisplay?) -> String {
         guard let display else { return "" }
         if let line = display as? MTCTLineDisplay { return plain(line.attributedString?.string ?? "") }
@@ -1778,18 +1790,20 @@ final class MathEngineTests: XCTestCase {
                       width: CGFloat(maxX - minX + 1) * unit, height: CGFloat(maxY - minY + 1) * unit)
     }
 
-    /// The rule alone: a layout that fits is not scaled; a wider one is
-    /// scaled to the column — never wider than it (owner, board 3: nothing
-    /// is cut); the box is centred and as tall as the scaled layout, rounded
-    /// up to a whole point. A formula breaks only when even half size would
-    /// not fit (`needsBreaking`), at a wrap width that stays the same within
-    /// a 32 pt bucket of column.
+    /// The rule alone: a layout on one line that fits is not scaled; a wider
+    /// one is scaled to the column — never wider than it (owner, board 3:
+    /// nothing is cut); the box is centred and as tall as the scaled layout,
+    /// rounded up to a whole point. A formula breaks only when even 0.7
+    /// would not fit (`needsBreaking`), at a wrap width that stays the same
+    /// within a 32 pt bucket of column; a BROKEN layout is drawn at 0.7
+    /// whatever room the column leaves, less only if a line would not fit
+    /// (owner, board 1 of round 9: D, continuous).
     func testADisplayFormulaIsScaledToItsColumnAndNeverWiderThanIt() {
         let formula = CGSize(width: 401, height: 37)
         var previous: CGFloat = 0
         for column: CGFloat in [100, 150, 200, 200.5, 201, 250, 300, 380, 400, 400.5, 401, 402, 600, 2000] {
-            let scale = BlockLayout.Math.displayScale(formulaWidth: formula.width, columnWidth: column)
-            let box = BlockLayout.Math.displayFrame(formula: formula, columnWidth: column)
+            let scale = BlockLayout.Math.displayScale(formulaWidth: formula.width, isBroken: false, columnWidth: column)
+            let box = BlockLayout.Math.displayFrame(formula: formula, isBroken: false, columnWidth: column)
             XCTAssertLessThanOrEqual(scale, 1, "\(column)")
             XCTAssertGreaterThanOrEqual(scale, previous, "\(column): a wider column never shrinks it")
             previous = scale
@@ -1798,7 +1812,7 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertEqual(scale, 1, "\(column): fits")
                 XCTAssertEqual(box.size, formula, "\(column): untouched")
             } else {
-                XCTAssertEqual(box.width, column, "\(column): exactly the column (the view reads it back)")
+                XCTAssertEqual(box.width, column, "\(column): exactly the column")
             }
             XCTAssertEqual(BlockLayout.Math.needsBreaking(formulaWidth: formula.width, columnWidth: column),
                            column < formula.width * BlockLayout.Math.minimumDisplayScale, "\(column)")
@@ -1807,14 +1821,25 @@ final class MathEngineTests: XCTestCase {
             XCTAssertLessThan(box.height, formula.height * scale + 1, "\(column)")
             XCTAssertEqual(box.height, box.height.rounded(.up), "\(column): whole points")
         }
-        XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: 401, columnWidth: 0), 1, "no column yet")
+        XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: 401, isBroken: false, columnWidth: 0), 1, "no column yet")
+        XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: 401, isBroken: true, columnWidth: 0), 1, "no column yet")
+        // Broken: the floor's scale, whatever room is left; less only when a line would not fit.
+        let floor = BlockLayout.Math.minimumDisplayScale
+        for column: CGFloat in [200, 280.7, 300, 401, 600, 2000] {
+            let scale = BlockLayout.Math.displayScale(formulaWidth: formula.width, isBroken: true, columnWidth: column)
+            let box = BlockLayout.Math.displayFrame(formula: formula, isBroken: true, columnWidth: column)
+            XCTAssertEqual(scale, min(floor, column / formula.width), accuracy: 0.0001, "\(column): broken")
+            XCTAssertLessThanOrEqual(box.width, column, "\(column): broken, never wider")
+            XCTAssertEqual(box.width, formula.width * scale, accuracy: 0.0001, "\(column): broken box")
+            XCTAssertEqual(box.midX, column / 2, accuracy: 0.0001, "\(column): centred")
+        }
         XCTAssertFalse(BlockLayout.Math.needsBreaking(formulaWidth: 4000, columnWidth: 0), "no column yet")
         // The wrap width: whole buckets of column at half size, at least one.
         let bucket = BlockLayout.Math.wrapBucket
         for column: CGFloat in [10, 31, 32, 33, 300, 319.5, 320, 610, 836] {
             let wrap = BlockLayout.Math.wrapWidth(columnWidth: column)
             let bucketed = max(bucket, (column / bucket).rounded(.down) * bucket)
-            XCTAssertEqual(wrap, bucketed / BlockLayout.Math.minimumDisplayScale, "\(column)")
+            XCTAssertEqual(wrap, bucketed / BlockLayout.Math.minimumDisplayScale, accuracy: 0.0001, "\(column)")
             XCTAssertEqual(wrap, BlockLayout.Math.wrapWidth(columnWidth: bucketed + bucket - 0.5), "\(column): one bucket")
         }
     }
@@ -1852,11 +1877,12 @@ final class MathEngineTests: XCTestCase {
                     XCTAssertEqual(row - chrome, box.height, accuracy: 0.0001, "\(label): measured = drawn")
                     XCTAssertLessThanOrEqual(box.width, column, "\(label): never wider than the column")
                     guard let layout = view.layout(inColumn: column) else { XCTFail(label); continue }
-                    let scale = BlockLayout.Math.displayScale(formulaWidth: layout.size.width, columnWidth: column)
+                    let scale = BlockLayout.Math.displayScale(formulaWidth: layout.size.width,
+                                                              isBroken: layout.lineCount > 1, columnWidth: column)
                     XCTAssertEqual(box.width, layout.size.width * scale, accuracy: 0.0001, label)
-                    // The view finds the same layout from its own width.
-                    XCTAssertTrue(view.layout(inColumn: box.width)?.display === layout.display, "\(label): one layout")
                     view.frame = CGRect(origin: .zero, size: box)
+                    // The view draws the layout it was sized for.
+                    XCTAssertTrue(Self.sameLines(view.drawingLayout, layout), "\(label): one layout")
                     guard let ink = Self.inkBox(Self.drawn(view)) else { XCTFail(label); continue }
                     XCTAssertTrue(CGRect(origin: .zero, size: box).insetBy(dx: -0.01, dy: -0.01).contains(ink),
                                   "\(label): \(ink) inside \(box)")
@@ -1902,7 +1928,8 @@ final class MathEngineTests: XCTestCase {
                 XCTFail(latex); continue
             }
             for column in [image.size.width, image.size.width + 0.5, 600, 1400] {
-                XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: image.size.width, columnWidth: column), 1)
+                XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: image.size.width, isBroken: false,
+                                                             columnWidth: column), 1)
                 XCTAssertEqual(MathRendering.swiftMath.displayFormulaHeight(latex, theme: theme, fontScale: 1,
                                                                             columnWidth: column),
                                image.size.height, "\(latex) in \(column)")
@@ -2151,8 +2178,8 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// Past the floor a formula that can break is broken: every line within
-    /// the wrap width (so the block is at least about half size), the block
-    /// scaled to exactly the column, the first line at the left, every
+    /// the wrap width, the block drawn at the floor's scale (0.7) and never
+    /// wider than the column, the first line at the left, every
     /// other one starting with its operator, the operator a quad in, a
     /// leading `+` spaced as inside the formula, the ink of each line clear
     /// of the next (the limits of a sum), nothing lost or repeated, the
@@ -2176,11 +2203,13 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertEqual(lines.count, layout.display.subDisplays.count, label)
                 XCTAssertGreaterThan(lines.count, 1, label)
                 let wrap = BlockLayout.Math.wrapWidth(columnWidth: column)
-                let box = BlockLayout.Math.displayFrame(formula: layout.size, columnWidth: column)
-                XCTAssertEqual(box.width, column, "\(label): the column, exactly")
-                let scale = BlockLayout.Math.displayScale(formulaWidth: layout.size.width, columnWidth: column)
-                XCTAssertGreaterThanOrEqual(scale, column / (wrap + 2), "\(label): the widest line fits the wrap")
-                XCTAssertLessThanOrEqual(scale, 1, label)
+                XCTAssertEqual(layout.lineCount, lines.count, label)
+                let box = BlockLayout.Math.displayFrame(formula: layout.size, isBroken: true, columnWidth: column)
+                XCTAssertLessThanOrEqual(box.width, column, "\(label): never wider than the column")
+                let scale = BlockLayout.Math.displayScale(formulaWidth: layout.size.width, isBroken: true,
+                                                          columnWidth: column)
+                XCTAssertEqual(scale, BlockLayout.Math.minimumDisplayScale, accuracy: 0.0001,
+                               "\(label): drawn at the floor (the widest line fits the wrap)")
                 XCTAssertEqual(Self.text(of: layout.display), Self.text(of: natural.display),
                                "\(label): every atom once, in order")
                 XCTAssertEqual(Self.text(of: lines[0]).first, Self.text(of: natural.display).first,
@@ -2218,7 +2247,8 @@ final class MathEngineTests: XCTestCase {
                 // relation (or the line count) asks for it.
                 if latex.hasPrefix("a_{1}"), column == 610 {
                     XCTAssertEqual(lines.count, 2, label)
-                    XCTAssertGreaterThan(scale * fontSize, 17, "\(label): about 18 pt type (was 10.3)")
+                    XCTAssertEqual(scale * fontSize, 14, accuracy: 0.001,
+                                   "\(label): the body text's 14 pt (18.4 when it grew to fill the column)")
                 }
                 // The chain: a line starts at a `=` wherever one is near the balanced break.
                 if latex.hasPrefix("(a+b)^4"), column < 400 {
@@ -2293,19 +2323,22 @@ final class MathEngineTests: XCTestCase {
                 let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black,
                                                        background: .white, columnWidth: column)
                 XCTAssertTrue(layout?.display === natural.display, "\(label): its own layout")
-                let box = BlockLayout.Math.displayFrame(formula: natural.size, columnWidth: column)
+                XCTAssertEqual(layout?.lineCount, 1, label)
+                let box = BlockLayout.Math.displayFrame(formula: natural.size, isBroken: false, columnWidth: column)
                 XCTAssertEqual(box.width, column, "\(label): shrunk to the column")
-                XCTAssertLessThan(BlockLayout.Math.displayScale(formulaWidth: natural.size.width, columnWidth: column),
+                XCTAssertLessThan(BlockLayout.Math.displayScale(formulaWidth: natural.size.width, isBroken: false,
+                                                                columnWidth: column),
                                   BlockLayout.Math.minimumDisplayScale, "\(label): below the floor")
             }
         }
     }
 
     /// One layout for the row, the view and print, at every width: the
-    /// measurer's height is the view's box, the view draws the layout of its
-    /// own width, print (`PrintableMath.displayImage`, compiled only) asks the
-    /// same function with the printed column; the accessibility label stays
-    /// the whole LaTeX.
+    /// measurer's height is the view's box, the view draws the layout it was
+    /// sized for, print (`PrintableMathBlockView`, compiled only) asks the
+    /// same function (`MathFormula.displayBlock`) with the printed column
+    /// (532 pt is among the widths); the accessibility label stays the
+    /// whole LaTeX.
     @MainActor
     func testABrokenFormulaIsMeasuredAsItIsDrawnAndPrinted() {
         let theme = Self.lightTheme
@@ -2323,12 +2356,14 @@ final class MathEngineTests: XCTestCase {
                 let label = "\(latex.prefix(30)) in \(column)"
                 XCTAssertEqual(row - chrome, box.height, accuracy: 0.0001, "\(label): measured = drawn")
                 XCTAssertLessThanOrEqual(box.width, column, label)
-                XCTAssertTrue(view.layout(inColumn: box.width)?.display === view.layout(inColumn: column)?.display,
-                              "\(label): the view's own width gives the same layout")
-                let printed = MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
-                                                        background: .white, columnWidth: column)
-                XCTAssertLessThanOrEqual(BlockLayout.Math.displayFrame(formula: printed?.size ?? .zero,
-                                                                       columnWidth: column).width, column, label)
+                view.frame = CGRect(origin: .zero, size: box)
+                XCTAssertTrue(Self.sameLines(view.drawingLayout, view.layout(inColumn: column)),
+                              "\(label): the view draws the measured layout")
+                // Print: the same function, black on white paper, the same box.
+                let printed = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
+                                                       background: .white, columnWidth: column)
+                XCTAssertEqual(printed?.box.size, box, "\(label): printed as drawn")
+                XCTAssertEqual(printed?.layout.lineCount, view.layout(inColumn: column)?.lineCount, label)
             }
         }
     }
@@ -2344,14 +2379,15 @@ final class MathEngineTests: XCTestCase {
     func testAResizeTypesetsOnlyWhenTheBucketChanges() {
         let theme = Self.lightTheme
         let id = UUID().uuidString.prefix(8)
-        // A document of ordinary formulas, some scaled at narrow widths.
+        // A document of ordinary formulas, some scaled at narrow widths (the
+        // longest, 531 pt, stays on one line down to 372 pt at 0.7).
         let ordinary = (0..<40).map { index in
             MarkdownBlock(id: "o\(index)", content: .mathBlock(latex: #"\frac{a_{\#(index)}}{b} + \sqrt{x} = \text{\#(id)}"#
                 + (index % 4 == 0 ? String(repeating: " + c", count: 10) : "")), sourceLine: index)
         }
         _ = BlockHeightMeasurer.measure(blocks: ordinary, theme: theme, fontScale: 1, contentWidth: 700, math: .swiftMath)
         var before = MathFormula.typesetsForTesting
-        for column in stride(from: CGFloat(690), through: 300, by: -7) {
+        for column in stride(from: CGFloat(690), through: 380, by: -7) {
             _ = BlockHeightMeasurer.measure(blocks: ordinary, theme: theme, fontScale: 1, contentWidth: column,
                                             math: .swiftMath)
         }
@@ -2496,10 +2532,11 @@ final class MathEngineTests: XCTestCase {
         let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
         let measured = BlockHeightMeasurer.measureMathRows(raw.mathPendingRows, in: raw, blocks: blocks, theme: theme,
                                                            fontScale: 1, contentWidth: 600, math: .swiftMath)
-        let narrower = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 300,
+        // (about 512 pt wide: still one line, scaled, at 400)
+        let narrower = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 400,
                                                    math: nil)
         _ = BlockHeightMeasurer.measureMathRows(narrower.mathPendingRows, in: narrower, blocks: blocks, theme: theme,
-                                                fontScale: 1, contentWidth: 300, math: .swiftMath)
+                                                fontScale: 1, contentWidth: 400, math: .swiftMath)
         // The view.
         let view = MathFormulaView()
         view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
@@ -2549,7 +2586,8 @@ final class MathEngineTests: XCTestCase {
     /// toward `maximumGroups` (each such group costs two parses). Until
     /// round 9 every top-level `{` counted, a fraction's two arguments too:
     /// 33 fractions (66 groups), 33 second derivatives and 69 terms with
-    /// `\mathrm{d}x` never broke and shrank to about 0.3 at 300 pt. Control:
+    /// `\mathrm{d}x` never broke and shrank to about 0.3 at 300 pt (now
+    /// broken and drawn at the floor's 0.7). Control:
     /// with every `{` counted, the three return nil and stay on one line.
     func testCommandArgumentsDoNotCountAsGroups() {
         let fractions = (1...33).map { #"\frac{1}{\#($0)}"# }.joined(separator: " + ")
@@ -2562,8 +2600,8 @@ final class MathEngineTests: XCTestCase {
                   let layout = MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
                                                          columnWidth: 300) else { XCTFail(label); continue }
             XCTAssertFalse(layout.display === natural.display, "\(label): broken at 300 pt")
-            XCTAssertGreaterThanOrEqual(BlockLayout.Math.displayScale(formulaWidth: layout.size.width, columnWidth: 300),
-                                        0.5, label)
+            XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: layout.size.width, isBroken: true, columnWidth: 300),
+                           BlockLayout.Math.minimumDisplayScale, accuracy: 0.0001, label)
         }
         // What is read as one atom, what is flattened (kept whole, a line may start before it).
         let cases: [(String, String)] = [
@@ -2625,8 +2663,8 @@ final class MathEngineTests: XCTestCase {
     /// the one place it is decided). Until round 9 the fewest breaks inside
     /// parentheses came first at any count: eight `(a + … + f)` groups at a
     /// 200 pt column took 8 lines where filling takes 5, and a fuzz of 20 000
-    /// inputs found 472 past filling + 1. Here: eight four-term groups at
-    /// 200 pt (filling 6 lines, every parenthesis whole 8), and 1 500 random
+    /// inputs found 472 past filling + 1. Here: eight four-term groups at a
+    /// 256 pt column (filling 6 lines), and 1 500 random
     /// inputs of parenthesised runs checked against every partition (the
     /// count, no line past the wrap width, the fewest breaks inside
     /// parentheses any filling or filling + 1 lines allow). Control: the
@@ -2657,11 +2695,11 @@ final class MathEngineTests: XCTestCase {
             "(" + (1...4).map { "a_{\(group)\($0)}" }.joined(separator: " + ") + ")"
         }.joined(separator: " + ")
         let indent = BlockLayout.Math.continuationIndent * 20
-        let wrap = BlockLayout.Math.wrapWidth(columnWidth: 200)
+        let wrap = BlockLayout.Math.wrapWidth(columnWidth: 256)
         guard let analysis = MathFormula.breakAnalysis(groups, fontSize: 20),
               let filled = filling(analysis.widths, analysis.leads, analysis.joins, indent, wrap: wrap),
               let layout = MathFormula.displayLayout(groups, fontSize: 20, textColor: .black, background: .white,
-                                                     columnWidth: 200) else { return XCTFail("eight groups") }
+                                                     columnWidth: 256) else { return XCTFail("eight groups") }
         XCTAssertEqual(filled, 6)
         XCTAssertLessThanOrEqual(layout.display.subDisplays.count, filled + 1, "filling gives \(filled)")
         // Random small inputs against every partition.
@@ -2860,17 +2898,15 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The `$$` view draws the layout it was sized for, the measurer's.
-    /// Under the half-size floor a broken formula is never narrower than its
-    /// column's wrap bucket, so the view could read its column back from its
-    /// own width; under a higher floor (the board's B or E: 0.7) a broken
-    /// formula can fit its column unscaled and be narrower than it — laid
-    /// out again for that narrower width it got other lines than its row
-    /// was measured with (round 8's board, the 60 % polynomial). Control:
-    /// the formula's layout for the view's own width differs.
+    /// Under the old half-size floor a broken formula was never narrower
+    /// than its column's wrap bucket, so the view could read its column back
+    /// from its own width; drawn at 0.7, a broken formula is narrower than
+    /// its column — laid out again for that narrower width it got other
+    /// lines than its row was measured with (round 8's board, the 60 %
+    /// polynomial). Control: the formula's layout for the view's own width
+    /// differs.
     @MainActor
     func testTheDisplayViewDrawsTheLayoutItWasSizedFor() {
-        BlockLayout.Math.minimumDisplayScaleForTesting = 0.7
-        defer { BlockLayout.Math.minimumDisplayScaleForTesting = nil }
         let column: CGFloat = 610
         var checked = 0
         for terms in 8...24 {
@@ -2881,20 +2917,80 @@ final class MathEngineTests: XCTestCase {
             view.frame = CGRect(origin: .zero, size: box)
             guard let measured = MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
                                                            columnWidth: column),
-                  measured.display !== view.typeset?.display, box.width < column - 1,
-                  MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
-                                            columnWidth: box.width)?.display !== measured.display
+                  measured.lineCount > 1, box.width < column - 1,
+                  !Self.sameLines(MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
+                                                            columnWidth: box.width), measured)
             else { continue }
             checked += 1
             XCTAssertEqual(view.drawingColumn, column, "\(terms) terms")
-            XCTAssertTrue(view.drawingLayout?.display === measured.display, "\(terms) terms: the measurer's lines")
+            XCTAssertTrue(Self.sameLines(view.drawingLayout, measured), "\(terms) terms: the measurer's lines")
             // SwiftUI may ask for other sizes first: the frame decides.
             _ = view.size(inColumn: 300)
             _ = view.size(inColumn: column)
             _ = view.size(inColumn: 1200)
-            XCTAssertTrue(view.drawingLayout?.display === measured.display, "\(terms) terms, after other sizes")
+            XCTAssertTrue(Self.sameLines(view.drawingLayout, measured), "\(terms) terms, after other sizes")
         }
-        XCTAssertGreaterThan(checked, 0, "a broken formula narrower than its column at 0.7")
+        XCTAssertGreaterThan(checked, 0, "a broken formula narrower than its column")
+    }
+
+    /// F7 (owner, board 1 of round 9: D, continuous, f = 0.7): a `$$`
+    /// formula's type never shrinks when the column widens. Every 1 pt from
+    /// 250 to 900 pt, as the view draws it (box width over layout width ×
+    /// 20 pt): non-decreasing; while broken exactly 14 pt (0.7 × 20, the body
+    /// text), so a 32 pt bucket edge, where only the lines may change, never
+    /// steps the type; and the row height changes only where the line count
+    /// does. The board's sum and chain and three of its probe formulas (a
+    /// long run of text with integrals, a spaced relation, a matrix next to
+    /// `cases`). Control: the rule of rounds 6–9, a broken formula that grows
+    /// to fill its column (the type jumped down by up to 9 pt as the window
+    /// widened).
+    @MainActor
+    func testAWideFormulasTypeNeverShrinksAsTheColumnWidens() {
+        let fontSize = BlockLayout.Math.fontSize, floorType = fontSize * BlockLayout.Math.minimumDisplayScale
+        let probes = [
+            #"\(\text{Check convergence on }[0,+\infty)\text{: for }x^{p}\text{ with }p>-1\text{, }\int_{0}^{1} x^{p} dx\text{ converges, but }\int_{1}^{+\infty} x^{p} dx\text{ diverges. Here, }p=\frac{1}{16}>-1\text{, so the integral from 1 to }+\infty\text{ diverges.}\)"#,
+            #"x = 1 \quad \text{and} \quad y = 2 \qquad a - b \qquad \int\!\!\!\int f(x,y)\,dx\,dy"#,
+            #"\begin{pmatrix} -1 & 2 \\ 3 & -4 \end{pmatrix} \qquad |x| = \begin{cases} -x & x < 0 \\ x & x \ge 0 \end{cases}"#,
+        ]
+        var brokenColumns = 0
+        for latex in Array(Self.wideBoard.prefix(2)) + probes {
+            let view = MathFormulaView()
+            view.show(latex, fontSize: fontSize, textColor: .black, background: .white)
+            var previous: (type: CGFloat, lines: Int, height: CGFloat)?
+            for step in 0...650 {
+                let column = CGFloat(250 + step)
+                let label = "\(latex.prefix(30)) at \(Int(column))"
+                guard let layout = view.layout(inColumn: column), layout.size.width > 0 else { XCTFail(label); continue }
+                let box = view.size(inColumn: column)
+                let type = fontSize * box.width / layout.size.width
+                XCTAssertLessThanOrEqual(box.width, column + 0.0001, label)
+                if layout.lineCount > 1 {
+                    brokenColumns += 1
+                    XCTAssertEqual(type, floorType, accuracy: 0.01, "\(label): broken, the body text's size")
+                }
+                if let previous {
+                    XCTAssertGreaterThanOrEqual(type, previous.type - 0.01, "\(label): a wider column never shrinks it")
+                    if previous.lines > 1, layout.lineCount == previous.lines {
+                        XCTAssertEqual(box.height, previous.height, "\(label): same lines, same height")
+                    }
+                }
+                previous = (type, layout.lineCount, box.height)
+            }
+        }
+        XCTAssertGreaterThan(brokenColumns, 1000, "the range exercises broken layouts")
+        // Control: the broken formula scaled to fill its column, as rounds 6–9 drew it.
+        var drops = 0
+        for latex in Self.wideBoard.prefix(2) {
+            var previous: CGFloat?
+            for column in stride(from: CGFloat(250), through: 900, by: 1) {
+                guard let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black,
+                                                             background: .white, columnWidth: column) else { continue }
+                let filled = fontSize * min(1, column / layout.size.width)
+                if let previous, filled < previous - 0.5 { drops += 1 }
+                previous = filled
+            }
+        }
+        XCTAssertGreaterThan(drops, 0, "growing to fill the column makes the type drop as the column widens")
     }
 }
 

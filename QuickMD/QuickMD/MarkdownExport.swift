@@ -982,13 +982,13 @@ class PrintManager {
 /// text baseline. Print is black on white paper (`background`), so an
 /// author's white prints black (`MathColorRule`).
 enum PrintableMath {
-    /// A display formula's image, as laid out for a column `columnWidth`
-    /// wide (`MathFormula.displayLayout`, the screen's rule: one line, or
-    /// broken past the half-size floor; 0: one line).
+    /// A display formula's image on one line (a formula inside a quote or
+    /// an alert; a `$$` block takes its layout in the printed column,
+    /// `PrintableMathBlockView`).
     static func displayImage(_ latex: String, textColor: NSColor = .black,
-                             background: NSColor = .white, columnWidth: CGFloat = 0) -> NSImage? {
+                             background: NSColor = .white) -> NSImage? {
         MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
-                                  background: background, columnWidth: columnWidth)
+                                  background: background, columnWidth: 0)
             .map { MathFormula.rendered($0).image }
     }
 
@@ -1114,17 +1114,18 @@ struct PrintableQuotedFormula: View {
 /// Display math for print / PDF (see `PrintableMath`). Falls back to the
 /// LaTeX source in monospace when SwiftMath cannot typeset it. Laid out and
 /// placed by the screen's rule against the printed column
-/// (`MathFormula.displayLayout`, `BlockLayout.Math.displayFrame`): scaled
-/// down to fit, to half size at most; past that broken into lines, or shrunk
-/// to the column when it cannot break; centred — never wider than the
-/// column, so never drawn into the page margin and never cut.
+/// (`MathFormula.displayBlock`): scaled down to fit on one line, to 0.7 at
+/// most; past that broken into lines drawn at 0.7, or shrunk to the column
+/// when it cannot break; centred — never wider than the column, so never
+/// drawn into the page margin and never cut.
 struct PrintableMathBlockView: View {
     let latex: String
 
     var body: some View {
         Group {
-            if let image = PrintableMath.displayImage(latex, columnWidth: PrintableMath.columnWidth) {
-                let box = BlockLayout.Math.displayFrame(formula: image.size, columnWidth: PrintableMath.columnWidth)
+            if let block = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
+                                                    background: .white, columnWidth: PrintableMath.columnWidth) {
+                let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
                     .resizable()
                     .frame(width: box.width, height: image.size.height * box.width / max(image.size.width, 1))

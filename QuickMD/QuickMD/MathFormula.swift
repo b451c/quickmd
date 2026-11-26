@@ -942,7 +942,7 @@ enum MathColorNames {
 // MARK: - Where a `$$` formula breaks into lines (v1.17)
 
 /// The owner's rule (2026-11-26, boards 3 and 4; rounds 6 and 7): a `$$`
-/// formula that does not fit its column even at half size breaks into lines
+/// formula that does not fit its column even at 0.7 (`minimumDisplayScale`) breaks into lines
 /// by THIS rule — not the engine's own fitter, which broke between
 /// juxtaposed factors (`6a^2 | b^2`), split `A =` from its matrix and broke
 /// inside `aligned` cells:
@@ -1481,6 +1481,10 @@ enum MathFormula {
         /// degree that grows the image grows it upwards and the formula's
         /// baseline stays where 1.16 put it.
         let alignment: CGRect
+        /// How many lines: 1, or a `$$` formula's broken layout's
+        /// (`displayLayout`), which `BlockLayout.Math.displayScale` scales
+        /// differently.
+        var lineCount = 1
     }
 
     /// The display `render` draws, coloured and placed in an image of `size`
@@ -1614,8 +1618,9 @@ enum MathFormula {
 
     /// What a `$$` block draws in a column `columnWidth` wide — THE one
     /// layout of the view (`MathFormulaView`), the measurer
-    /// (`MathRendering.displaySize`) and print (`PrintableMath.displayImage`),
-    /// which `BlockLayout.Math.displayFrame` scales into the column:
+    /// (`MathRendering.displayBox`) and print (`PrintableMathBlockView`), all
+    /// through `displayBlock`, which `BlockLayout.Math.displayFrame` scales
+    /// into the column:
     /// - the formula on one line (`cachedDisplay`) when it fits at
     ///   `BlockLayout.Math.minimumDisplayScale` or more, and with no column
     ///   yet (0);
@@ -1648,6 +1653,20 @@ enum MathFormula {
                                  background: background, wrapWidth: wrapWidth, indent: indent * fontSize)
         brokenCache[key] = CacheEntry(typeset: broken)
         return broken ?? natural
+    }
+
+    /// A `$$` block in a column `columnWidth` wide: its layout
+    /// (`displayLayout`) and the box it is drawn in
+    /// (`BlockLayout.Math.displayFrame`, which knows whether the layout is
+    /// broken). The view (`MathFormulaView.size`), the measurer
+    /// (`MathRendering.displayBox`) and print (`PrintableMathBlockView`, at
+    /// the printed column) all take both from here.
+    static func displayBlock(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
+                             columnWidth: CGFloat) -> (layout: Typeset, box: CGRect)? {
+        guard let layout = displayLayout(latex, fontSize: fontSize, textColor: textColor, background: background,
+                                         columnWidth: columnWidth) else { return nil }
+        return (layout, BlockLayout.Math.displayFrame(formula: layout.size, isBroken: layout.lineCount > 1,
+                                                      columnWidth: columnWidth))
     }
 
     /// The most broken layouts kept (one per formula, colour and wrap-width
@@ -1853,8 +1872,10 @@ enum MathFormula {
             displays.append(display)
         }
         let stacked = MTMathListDisplay(withDisplays: displays, range: NSMakeRange(0, analysis.list.atoms.count))
-        return placed(stacked, list: list, fontSize: fontSize, textColor: textColor, background: background,
-                      textAlignment: .left)
+        var made = placed(stacked, list: list, fontSize: fontSize, textColor: textColor, background: background,
+                          textAlignment: .left)
+        made.lineCount = displays.count
+        return made
     }
 
     /// `list` typeset as one display-style line (a work counter in tests).
@@ -2029,11 +2050,12 @@ enum MathFormula {
 // MARK: - The `$$` block's formula on screen
 
 /// What a `$$` row shows (`MathBlockView`): the formula's layout in its
-/// column (`MathFormula.displayLayout`, the call behind
-/// `MathRendering.displaySize`: one line, or broken into lines past the
-/// half-size floor), typeset ONCE per formula, colour, zoom and wrap-width
-/// bucket, and drawn in the box `BlockLayout.Math.displayFrame` gives it —
-/// scaled down when the column is narrower. Vector at every scale: `draw`
+/// column (`MathFormula.displayLayout`: one line, or broken into lines past
+/// the one-line floor), typeset ONCE per formula, colour, zoom and wrap-width
+/// bucket, and drawn in the box `MathFormula.displayBlock` gives it (the
+/// measurer's, `MathRendering.displayBox`) — a formula on one line scaled
+/// down when the column is narrower, a broken one at the floor's scale.
+/// Vector at every scale: `draw`
 /// draws the display tree itself into the view's context under a scale
 /// transform, nothing is rasterised before the scale, so it is as sharp on
 /// Retina at 60 % as at 100 %. A new width only redraws (or, past the floor,
@@ -2075,10 +2097,17 @@ final class MathFormulaView: NSView {
                                          background: shown.background, columnWidth: columnWidth)
     }
 
-    /// The view's size in a column `columnWidth` wide (`displayFrame`).
+    /// The view's size in a column `columnWidth` wide
+    /// (`MathFormula.displayBlock`, the measurer's box).
     func size(inColumn columnWidth: CGFloat) -> CGSize {
-        let box = BlockLayout.Math.displayFrame(formula: layout(inColumn: columnWidth)?.size ?? .zero,
-                                                columnWidth: columnWidth).size
+        let box: CGSize
+        if let shown, let block = MathFormula.displayBlock(shown.latex, fontSize: shown.fontSize,
+                                                           textColor: shown.textColor, background: shown.background,
+                                                           columnWidth: columnWidth) {
+            box = block.box.size
+        } else {
+            box = .zero
+        }
         sizedColumns.removeAll { $0.column == columnWidth }
         sizedColumns.append((box.width, columnWidth))
         if sizedColumns.count > 4 { sizedColumns.removeFirst() }
@@ -2087,13 +2116,11 @@ final class MathFormulaView: NSView {
 
     /// The column the view draws for: the one its width was sized from
     /// (`sizedColumns`, the latest that gave this width), else its width.
-    /// A box is the column whenever its formula is scaled, but a broken
-    /// formula that fits unscaled is narrower than its column — the view
-    /// must not lay it out again for its own, narrower width (another wrap
-    /// bucket: other lines than the row was measured with, drawn past its
-    /// box). Under the half-size floor a broken layout is never narrower
-    /// than its column's bucket; a higher floor (the board's B or E) makes
-    /// it so.
+    /// A formula on one line that is scaled fills its column, but a broken
+    /// one (drawn at `minimumDisplayScale`) is usually narrower than its
+    /// column — the view must not lay it out again for its own, narrower
+    /// width (another wrap bucket: other lines than the row was measured
+    /// with, drawn past its box).
     var drawingColumn: CGFloat {
         sizedColumns.last { abs($0.boxWidth - bounds.width) < 0.5 }?.column ?? bounds.width
     }
@@ -2145,11 +2172,10 @@ extension MathRendering {
     /// image its row was measured from. Lives here rather than in
     /// `BlockHeightMeasurer.swift`, so that file stays free of the engine.
     ///
-    /// `displaySize` is the size of that formula's layout in the column
-    /// (`MathFormula.displayLayout`: its natural size on one line, or its
-    /// lines past the half-size floor), `displayHeight` its natural height:
-    /// what `MathBlockView` draws, scaled into the column by
-    /// `BlockLayout.Math.displayFrame`.
+    /// `displayBox` is that formula's box in the column
+    /// (`MathFormula.displayBlock`: its layout, one line or broken past the
+    /// one-line floor, scaled by `BlockLayout.Math.displayFrame`),
+    /// `displayHeight` its natural height: what `MathBlockView` draws.
     static let swiftMath = MathRendering(
         inlineImage: { latex, theme, fontSize in
             inlineFormula(latex, fontSize: fontSize, color: NSColor(theme.textColor), ground: MathGround.page(theme))
@@ -2175,10 +2201,10 @@ extension MathRendering {
         inlineImageInColor: { latex, theme, fontSize, color, ground in
             inlineFormula(latex, fontSize: fontSize, color: color, ground: ground)
         },
-        displaySize: { latex, theme, fontScale, columnWidth in
-            MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize * fontScale,
-                                      textColor: NSColor(theme.textColor), background: MathGround.page(theme),
-                                      columnWidth: columnWidth)?.size ?? .zero
+        displayBox: { latex, theme, fontScale, columnWidth in
+            MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize * fontScale,
+                                     textColor: NSColor(theme.textColor), background: MathGround.page(theme),
+                                     columnWidth: columnWidth)?.box.size ?? .zero
         }
     )
 

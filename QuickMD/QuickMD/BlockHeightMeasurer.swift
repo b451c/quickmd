@@ -639,47 +639,43 @@ enum BlockLayout {
         /// same 100 pt an unloaded image starts at.
         static let placeholderHeight: CGFloat = 100
 
-        /// The least a `$$` formula is scaled to fit its column on one line —
-        /// the inline formulas' floor too (`FittingMathAttachment`). A formula
-        /// that would need less breaks into lines (`MathLineBreaking`); one
+        /// The least a `$$` formula is scaled to fit its column on one line,
+        /// and the scale a BROKEN formula is drawn at: 0.7 of the `$$` size
+        /// (20 pt), i.e. 14 pt, the body text (`VerticalRhythm.bodySize`), at
+        /// every zoom. A formula that would need less breaks into lines
+        /// (`MathLineBreaking`) and stays at this scale: lines are added, the
+        /// type never shrinks further and never grows back while broken; one
         /// that cannot break shrinks below it to the column (owner, board 3,
-        /// 2026-11-26: nothing is ever cut).
-        static let minimumDisplayScale: CGFloat = 0.5
-
-        #if DEBUG
-        /// Tests: another one-line floor (a candidate of the owner's board on
-        /// when a formula breaks), set and restored by the test.
-        static var minimumDisplayScaleForTesting: CGFloat?
-        #endif
-
-        /// The one-line floor in force: `minimumDisplayScale` (in Debug, the
-        /// test's when one is set).
-        static var oneLineFloor: CGFloat {
-            #if DEBUG
-            if let floor = minimumDisplayScaleForTesting { return floor }
-            #endif
-            return minimumDisplayScale
-        }
+        /// 2026-11-26: nothing is ever cut). Why "continuous" (owner, board 1
+        /// of round 9, candidate D): a broken formula that grew to fill its
+        /// column made the type jump DOWN when the window widened (a saw of
+        /// up to 9 pt at the half-size floor, 5.5 pt at 0.7); held at the
+        /// floor, a wider window never shows a smaller formula. Inline
+        /// formulas keep their own floor (`FittingMathAttachment.minimumScale`).
+        static let minimumDisplayScale: CGFloat = 0.7
 
         /// Whether a `$$` formula `formulaWidth` wide at its natural size must
         /// break to fit a column `columnWidth` wide: it does not fit even at
         /// `minimumDisplayScale`. A column of 0 (not laid out yet) breaks nothing.
         static func needsBreaking(formulaWidth: CGFloat, columnWidth: CGFloat) -> Bool {
-            columnWidth > 0 && formulaWidth * oneLineFloor > columnWidth
+            columnWidth > 0 && formulaWidth * minimumDisplayScale > columnWidth
         }
 
         /// The column widths a broken formula is laid out for are rounded down
         /// to a multiple of this: a live resize breaks a formula anew (and
         /// typesets its lines) only when the column crosses a multiple of 32
-        /// points; in between, only its scale follows the column. One layout
-        /// is kept per bucket (`MathFormula.brokenCacheLimit`).
+        /// points. One layout is kept per bucket (`MathFormula.brokenCacheLimit`).
+        /// A broken formula's type is the same at every width
+        /// (`minimumDisplayScale`), so a bucket edge can change its lines but
+        /// never its type; a line is added at most one bucket before the
+        /// column alone would need it.
         static let wrapBucket: CGFloat = 32
 
         /// How wide (at the formula's natural size) the lines of a formula
         /// broken for a column `columnWidth` wide are filled: the column, in
         /// whole `wrapBucket`s (at least one), at `minimumDisplayScale`.
         static func wrapWidth(columnWidth: CGFloat) -> CGFloat {
-            max(wrapBucket, (columnWidth / wrapBucket).rounded(.down) * wrapBucket) / oneLineFloor
+            max(wrapBucket, (columnWidth / wrapBucket).rounded(.down) * wrapBucket) / minimumDisplayScale
         }
 
         /// The lines of a broken formula: baselines at least this many ems of
@@ -694,31 +690,37 @@ enum BlockLayout {
         /// as one (owner's board, round 6).
         static let continuationIndent: CGFloat = 1
 
-        /// How a `$$` formula whose layout (`MathFormula.displayLayout`: one
-        /// line, broken or shrunk) is `formulaWidth` wide is scaled in a
-        /// column `columnWidth` wide: 1 when it fits, else down to the column
-        /// — the layout already decided that it is at least
-        /// `minimumDisplayScale` on one line, or about that broken, or less
-        /// only when it cannot break. A column of 0 (not laid out yet) scales
-        /// nothing.
-        static func displayScale(formulaWidth: CGFloat, columnWidth: CGFloat) -> CGFloat {
-            guard columnWidth > 0, formulaWidth > columnWidth else { return 1 }
-            return columnWidth / formulaWidth
+        /// How a `$$` formula whose layout (`MathFormula.displayLayout`) is
+        /// `formulaWidth` wide is scaled in a column `columnWidth` wide — THE
+        /// one place that decides it:
+        /// - on one line: 1 when it fits, else down to the column (the layout
+        ///   already decided that this is `minimumDisplayScale` or more, or
+        ///   less only when it cannot break);
+        /// - broken (`isBroken`): `minimumDisplayScale`, whatever room the
+        ///   column leaves (its lines are filled for it, `wrapWidth`), less
+        ///   only if a line were wider than the column at that scale.
+        /// A column of 0 (not laid out yet) scales nothing.
+        static func displayScale(formulaWidth: CGFloat, isBroken: Bool, columnWidth: CGFloat) -> CGFloat {
+            guard columnWidth > 0 else { return 1 }
+            let fit = formulaWidth > columnWidth ? columnWidth / formulaWidth : 1
+            return isBroken ? min(minimumDisplayScale, fit) : fit
         }
 
         /// Where a `$$` formula goes in a column `columnWidth` wide — ONE rule
         /// for the view (`MathFormulaView`), the measurer
         /// (`MathRendering.displayFormulaHeight`) and print
-        /// (`PrintableMathBlockView`, against the printed column), as the
-        /// inline formulas have `FittingMathAttachment` (v1.17). `size` is the
-        /// size of the formula's layout in that column
-        /// (`MathFormula.displayLayout`); the box is that size times
-        /// `displayScale`, centred: never wider than the column, as wide as
-        /// the column whenever it is scaled (the view draws the layout of the
-        /// column it was sized for, `MathFormulaView.drawingColumn`, so a box
-        /// narrower than its column draws the measured lines too). Its
-        /// height, rounded up to a whole point, is the row's: a formula that
-        /// fits keeps its image's size exactly.
+        /// (`PrintableMathBlockView`, against the printed column), all through
+        /// `MathFormula.displayBlock`, as the inline formulas have
+        /// `FittingMathAttachment` (v1.17). `size` is the size of the
+        /// formula's layout in that column (`MathFormula.displayLayout`),
+        /// `isBroken` whether that layout is broken into lines; the box is
+        /// that size times `displayScale`, centred: never wider than the
+        /// column; as wide as the column when a formula on one line is
+        /// scaled; a broken formula's box is usually narrower (its lines at
+        /// `minimumDisplayScale`), and the view draws the layout of the column
+        /// it was sized for (`MathFormulaView.drawingColumn`), so it draws the
+        /// measured lines. Its height, rounded up to a whole point, is the
+        /// row's: a formula that fits keeps its image's size exactly.
         ///
         /// Why our own layout and not the engine's line breaking at the
         /// view's width: until 1.17 the view (`MTMathUILabel`) typeset at its
@@ -726,11 +728,13 @@ enum BlockLayout {
         /// fraction of a point narrower than the formula broke its last atoms
         /// onto a second line below the measured row, under the next block;
         /// and the engine's fitter breaks between juxtaposed factors.
-        static func displayFrame(formula size: CGSize, columnWidth: CGFloat) -> CGRect {
-            let scale = displayScale(formulaWidth: size.width, columnWidth: columnWidth)
-            // The 0.001 keeps a product like 13.0000001 from adding a point.
+        static func displayFrame(formula size: CGSize, isBroken: Bool, columnWidth: CGFloat) -> CGRect {
+            let scale = displayScale(formulaWidth: size.width, isBroken: isBroken, columnWidth: columnWidth)
+            // The 0.001 keeps a product like 13.0000001 from adding a point;
+            // a box scaled to the column is the column exactly.
+            let fills = size.width * scale >= columnWidth - 0.001
             let box = scale < 1
-                ? CGSize(width: columnWidth, height: ceil(size.height * scale - 0.001))
+                ? CGSize(width: fills ? columnWidth : size.width * scale, height: ceil(size.height * scale - 0.001))
                 : size
             return CGRect(x: (columnWidth - box.width) / 2, y: 0, width: box.width, height: box.height)
         }
@@ -856,8 +860,8 @@ struct MathRendering {
     /// back to an italic literal).
     let inlineImage: (_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat) -> NSImage?
     /// Height of the formula a `$$` block draws at its natural size. Rows ask
-    /// `displayFormulaHeight`, which scales it into the column when the
-    /// engine also gives `displaySize`; a stub without it is as tall at every
+    /// `displayFormulaHeight`, which takes the box in the column when the
+    /// engine also gives `displayBox`; a stub without it is as tall at every
     /// width.
     let displayHeight: (_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat) -> CGFloat
     /// False when the engine cannot typeset this display formula at all (an
@@ -882,21 +886,19 @@ struct MathRendering {
     /// attachment character matters there).
     var inlineImageInColor: ((_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat,
                               _ color: NSColor, _ ground: NSColor) -> NSImage?)?
-    /// The size of what a `$$` block draws in a column `columnWidth` wide
-    /// (v1.17, `MathFormula.displayLayout`: the formula on one line, or
-    /// broken into lines when it does not fit even at half size): what
-    /// `BlockLayout.Math.displayFrame` scales into the column. nil (stubs) =
-    /// `displayHeight` at every width.
-    var displaySize: ((_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat,
-                       _ columnWidth: CGFloat) -> CGSize)?
+    /// The box a `$$` block's formula takes in a column `columnWidth` wide
+    /// (v1.17, `MathFormula.displayBlock`: its layout there, one line or
+    /// broken, scaled by `BlockLayout.Math.displayFrame`), the box
+    /// `MathFormulaView` draws in. nil (stubs) = `displayHeight` at every width.
+    var displayBox: ((_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat,
+                      _ columnWidth: CGFloat) -> CGSize)?
 
-    /// The height of a `$$` block's formula in a column `columnWidth` wide:
-    /// `BlockLayout.Math.displayFrame`, the rule `MathFormulaView` draws by.
+    /// The height of a `$$` block's formula in a column `columnWidth` wide
+    /// (`displayBox`).
     func displayFormulaHeight(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
                               columnWidth: CGFloat) -> CGFloat {
-        guard let displaySize else { return displayHeight(latex, theme, fontScale) }
-        return BlockLayout.Math.displayFrame(formula: displaySize(latex, theme, fontScale, columnWidth),
-                                             columnWidth: columnWidth).height
+        guard let displayBox else { return displayHeight(latex, theme, fontScale) }
+        return displayBox(latex, theme, fontScale, columnWidth).height
     }
 
     /// The image an inline formula is drawn with: in `color` when it is link

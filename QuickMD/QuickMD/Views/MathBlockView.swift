@@ -4,9 +4,9 @@ import SwiftUI
 
 /// Renders display math ($$...$$): the formula its row was measured from,
 /// laid out for the column (`MathFormula.displayLayout`: one line, scaled
-/// down to half size at most; past that broken into lines by
-/// `MathLineBreaking`, or shrunk to the column when it cannot break) and
-/// scaled into it (`BlockLayout.Math.displayFrame`) — one rule for the row,
+/// down to 0.7 at most; past that broken into lines by `MathLineBreaking`
+/// and drawn at 0.7, or shrunk to the column when it cannot break) and
+/// scaled into it (`MathFormula.displayBlock`) — one rule for the row,
 /// the view and print, never wider than the column — in the theme's text
 /// colour with the colours an author wrote judged against the theme's
 /// background (`MathColorRule`).
