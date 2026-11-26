@@ -32,9 +32,9 @@ final class DocumentLifetimeTests: XCTestCase {
     @MainActor
     func testAViewThatKnowsItsWindowLetsTheClosedWindowGo() {
         weak var weakWindow: NSWindow?
-        weak var weakParse: StandInParse?
+        weak var weakParse: DocumentContentStandIn?
         autoreleasepool {
-            let parse = StandInParse()
+            let parse = DocumentContentStandIn()
             weakParse = parse
             let window = Self.offscreenWindow()
             weakWindow = window
@@ -103,10 +103,10 @@ final class DocumentLifetimeTests: XCTestCase {
     @MainActor
     func testAMonitorTheViewInstalledGoesWhenItsWindowCloses() {
         weak var weakWindow: NSWindow?
-        weak var weakParse: StandInParse?
+        weak var weakParse: DocumentContentStandIn?
         let recorder = CloseRecorder()
         autoreleasepool {
-            let parse = StandInParse()
+            let parse = DocumentContentStandIn()
             weakParse = parse
             let window = Self.offscreenWindow()
             weakWindow = window
@@ -151,12 +151,12 @@ final class DocumentLifetimeTests: XCTestCase {
     /// nor the document it was bound to, and calling it does nothing.
     func testWhatTheMenuKeepsOfAClosedWindowReachesNothing() {
         weak var weakRelay: DocumentCommandRelay<StandInCommand>?
-        weak var weakParse: StandInParse?
+        weak var weakParse: DocumentContentStandIn?
         var keptByTheMenu: (() -> Void)?
         var keptZoom: ((Int) -> Void)?
         var calls = 0
         autoreleasepool {
-            let parse = StandInParse()
+            let parse = DocumentContentStandIn()
             weakParse = parse
             // The window's state: the relay, bound to a view that holds the parse.
             var relay: DocumentCommandRelay<StandInCommand>? = DocumentCommandRelay()
@@ -222,7 +222,7 @@ final class DocumentLifetimeTests: XCTestCase {
 
 /// What a document's parse stands for: something big the view keeps in its
 /// state, watched through a weak reference.
-final class StandInParse {
+private final class DocumentContentStandIn {
     var knowsWindow = false
 }
 
@@ -250,10 +250,10 @@ private struct WindowReporter: NSViewRepresentable {
 
 /// The document view's shape: its window and its parse in its own state.
 private struct WindowAwareDocument: View {
-    @State private var parse: StandInParse
+    @State private var parse: DocumentContentStandIn
     @State private var window = WeakWindowRef()
 
-    init(parse: StandInParse) {
+    init(parse: DocumentContentStandIn) {
         _parse = State(initialValue: parse)
     }
 
@@ -267,7 +267,7 @@ private struct WindowAwareDocument: View {
 }
 
 /// What a stand-in saw: its window, its monitor, its close.
-final class CloseRecorder {
+private final class CloseRecorder {
     var knowsWindow = false
     var monitorInstalled = false
     var events: [String] = []
@@ -294,11 +294,11 @@ private struct ClosingDocument: View {
 /// (and its parse), removed on disappear and at close.
 private struct MonitoringDocument: View {
     let recorder: CloseRecorder
-    @State private var parse: StandInParse
+    @State private var parse: DocumentContentStandIn
     @State private var window = WeakWindowRef()
     @State private var monitor: Any?
 
-    init(parse: StandInParse, recorder: CloseRecorder) {
+    init(parse: DocumentContentStandIn, recorder: CloseRecorder) {
         self.recorder = recorder
         _parse = State(initialValue: parse)
     }
@@ -328,7 +328,7 @@ private struct MonitoringDocument: View {
 }
 
 /// The document view's command set, in small.
-enum StandInCommand: CustomStringConvertible {
+private enum StandInCommand: CustomStringConvertible {
     case find
     case zoom(Int)
 
