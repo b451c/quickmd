@@ -28,8 +28,10 @@ import Foundation
 /// document's link definitions here, only inline link tails are known (a
 /// reference link has no destination text to hide). A formula is skipped
 /// whole, as the renderer draws it before anything else
-/// (`InlineMathSegmenter.Cursor`): `$x^{[^a]}$` cites nothing. Linear in
-/// the text.
+/// (`InlineMathSegmenter.Cursor`): `$x^{[^a]}$` cites nothing. So is an
+/// inline HTML comment, which the renderer draws as nothing
+/// (`HTMLBlockSyntax.skippingInlineComment`): `<!-- [^a] -->` cites nothing.
+/// Linear in the text.
 enum FootnoteReferenceScan {
     static func labels(in text: String, defined: Set<String>) -> [String] {
         guard !defined.isEmpty, text.contains("[^") else { return [] }
@@ -41,6 +43,9 @@ enum FootnoteReferenceScan {
         let pairs = InlineSyntaxScanner.PairTable(text)
         var brackets = InlineSyntaxScanner.LinkBrackets<Void>()
         var formulas = InlineMathSegmenter.Cursor(text, codeSpans: codeSpans)
+        // The renderer's own comment rule (`renderInlineFormatting`, `<`):
+        // once a `<!--` finds no `-->`, none after it can.
+        var commentCloserMissing = false
         var labels: [String] = []
         var index = text.startIndex
         while index < text.endIndex {
@@ -60,9 +65,20 @@ enum FootnoteReferenceScan {
                 index = codeSpans.span(at: text[index...]).end
                 continue
             }
-            if byte == UInt8(ascii: "<"), let autolink = InlineSyntaxScanner.angleAutolink(atStartOf: text[index...]) {
-                index = autolink.end
-                continue
+            if byte == UInt8(ascii: "<") {
+                // An inline HTML comment is drawn as nothing: a `[^a]` in
+                // it cites nothing (`HTMLBlockSyntax.skippingInlineComment`).
+                if !commentCloserMissing, HTMLBlockSyntax.opensComment(text[index...]) {
+                    if let rest = HTMLBlockSyntax.skippingInlineComment(text[index...]) {
+                        index = rest.startIndex
+                        continue
+                    }
+                    commentCloserMissing = true
+                }
+                if let autolink = InlineSyntaxScanner.angleAutolink(atStartOf: text[index...]) {
+                    index = autolink.end
+                    continue
+                }
             }
             if byte == UInt8(ascii: "["), next < text.endIndex, utf8[next] == UInt8(ascii: "^") {
                 let labelStart = utf8.index(after: next)

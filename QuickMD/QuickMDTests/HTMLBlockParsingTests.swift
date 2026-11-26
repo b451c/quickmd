@@ -211,4 +211,30 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
         XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
     }
+
+    // MARK: - S5: footnote references inside comments
+
+    /// `Intro <!-- [^b] --> text[^a]` with both defined → GitHub lists only a,
+    /// as 1. A reference in a comment block cites nothing either; one in a
+    /// closed `<details>` does (its blocks are drawn when opened, printed,
+    /// searched).
+    func testAFootnoteReferenceInACommentCitesNothing() {
+        let inline = parse("Intro <!-- [^b] --> text[^a]\n\n[^a]: A\n[^b]: B")
+        XCTAssertEqual(footnoteList(inline), ["1. A"])
+        XCTAssertEqual(texts(inline).first, "Intro text\u{00B9}")
+        XCTAssertEqual(footnoteList(parse("<!--\nsee[^b]\n-->\ntext[^a]\n\n[^a]: A\n[^b]: B")), ["1. A"])
+        XCTAssertEqual(footnoteList(parse("x <!-- a\nb [^b] --> y[^a]\n\n[^a]: A\n[^b]: B")), ["1. A"])
+        XCTAssertEqual(footnoteList(parse("<details>\n<summary>S</summary>\n\nsee[^a]\n</details>\n\n[^a]: A")),
+                       ["1. A"])
+    }
+
+    func testTheReferenceScanSkipsCommentsAsTheRendererDoes() {
+        let defined: Set<String> = ["a", "b"]
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "x <!-- [^b] --> [^a]", defined: defined), ["a"])
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "<!---->[^b]", defined: defined), ["b"])
+        // Unclosed: literal text, its reference counts (and is drawn).
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "<!-- [^b] [^a]", defined: defined), ["b", "a"])
+        // In a code span the comment is code.
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "`<!--` [^a] `-->`", defined: defined), ["a"])
+    }
 }
