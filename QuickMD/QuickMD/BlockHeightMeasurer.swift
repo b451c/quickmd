@@ -745,7 +745,7 @@ enum BlockLayout {
 /// The two things measurement needs from the math engine. Injected rather than
 /// called directly so this file stays free of the vendored SwiftMath sources
 /// (see the file header): production installs `MathRendering.swiftMath`
-/// (`MathBlockView.swift`), the parity tests install a deterministic stub.
+/// (`MathFormula.swift`), the parity tests install a deterministic stub.
 ///
 /// `MathRendering.swiftMath` is MAIN-ACTOR-ONLY — see the thread rule in the
 /// file header. An off-main `measure` takes `math: nil` and defers those rows.
@@ -771,14 +771,17 @@ struct MathRendering {
     /// Renders one inline formula as `inlineImage` does, in `color` instead of
     /// the theme's text colour: a formula that is link text (`[$x$](u)`) takes
     /// the link's colour (v1.16). The colour is an INPUT of the image, so the
-    /// engine is not touched. nil = `inlineImage` stands in (stubs, the search
-    /// placeholder: only the attachment character matters there).
-    var inlineImageInColor: ((_ latex: String, _ fontSize: CGFloat, _ color: NSColor) -> NSImage?)?
+    /// engine is not touched; the theme is what it is drawn on (the colours
+    /// an author wrote are judged against its background, `MathColorRule`).
+    /// nil = `inlineImage` stands in (stubs, the search placeholder: only the
+    /// attachment character matters there).
+    var inlineImageInColor: ((_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat,
+                              _ color: NSColor) -> NSImage?)?
 
     /// The image an inline formula is drawn with: in `color` when it is link
     /// text (`inlineImageInColor`), else in the theme's text colour.
     func formulaImage(_ latex: String, theme: MarkdownTheme, fontSize: CGFloat, color: NSColor?) -> NSImage? {
-        if let color, let inColor = inlineImageInColor { return inColor(latex, fontSize, color) }
+        if let color, let inColor = inlineImageInColor { return inColor(latex, theme, fontSize, color) }
         return inlineImage(latex, theme, fontSize)
     }
 

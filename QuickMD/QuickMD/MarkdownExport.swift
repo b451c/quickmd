@@ -970,28 +970,29 @@ class PrintManager {
 
 /// `ImageRenderer` (vector PDF, print) draws any `NSViewRepresentable` as a
 /// yellow "unsupported" placeholder, so the printable views must never host
-/// `MTMathUILabel`; and SwiftUI `Text` drops `NSTextAttachment`, so inline math
+/// an AppKit view; and SwiftUI `Text` drops `NSTextAttachment`, so inline math
 /// cannot ride the attachment the on-screen `NSTextView` uses either. Both go
-/// through `MathImage` → SwiftUI `Image` instead: display math as a centred
-/// image block, inline math as `Text(Image)` runs interpolated into the
-/// paragraph, sitting on the text baseline.
+/// through `MathFormula.render` (the screen's entry, with its colour rule) →
+/// SwiftUI `Image` instead: display math as a centred image block, inline
+/// math as `Text(Image)` runs interpolated into the paragraph, sitting on the
+/// text baseline. Print is black on white paper (`background`), so an
+/// author's white prints black (`MathColorRule`).
 enum PrintableMath {
-    static func displayImage(_ latex: String) -> NSImage? {
-        var mathImage = MathImage(latex: latex, fontSize: BlockLayout.Math.fontSize, textColor: .black)
-        let (error, image, _) = mathImage.asImage()
-        return error == nil ? image : nil
+    static func displayImage(_ latex: String, textColor: NSColor = .black,
+                             background: NSColor = .white) -> NSImage? {
+        MathFormula.render(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
+                           background: background)?.image
     }
 
     /// `color`: a formula that is link text prints in the link's colour
     /// (v1.16, as on screen); black otherwise.
-    static func inlineImage(_ latex: String, fontSize: CGFloat = 14,
-                            color: NSColor = .black) -> (image: NSImage, descent: CGFloat)? {
-        var mathImage = MathImage(latex: latex, fontSize: fontSize, textColor: color,
-                                  labelMode: .text, textAlignment: .left)
-        let (error, image, info) = mathImage.asImage()
-        // Nothing drawn: the italic literal, as on screen (`MathInk`).
-        guard error == nil, let image, MathInk.drawsSomething(latex, image: image) else { return nil }
-        return (image, info?.descent ?? 0)
+    static func inlineImage(_ latex: String, fontSize: CGFloat = 14, color: NSColor = .black,
+                            background: NSColor = .white) -> (image: NSImage, descent: CGFloat)? {
+        guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color, background: background,
+                                                labelMode: .text, textAlignment: .left),
+              // Nothing drawn: the italic literal, as on screen (`MathInk`).
+              MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
+        return (rendered.image, rendered.descent)
     }
 
     /// The paragraph as SwiftUI `Text`, with every `$…$` segment replaced by its

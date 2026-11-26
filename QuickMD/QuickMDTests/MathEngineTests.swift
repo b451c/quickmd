@@ -23,6 +23,20 @@ import AppKit
 /// and the public entry, which always typeset a copy. The "Signs and spaces"
 /// tests have their own control: without the previous-atom rule and the
 /// per-command space width the sign test and the space test fail.
+///
+/// v1.17 (engine updated to upstream dc079d8): one test per thing the update
+/// brought that a reader can see, the app's own checks around the engine
+/// (`MathInk`, the colour rule `MathColorRule`, the one renderer
+/// `MathFormula`) and the invariants of constraint 29 that the update had to
+/// keep. Negative controls: against the engine of 1.16 (57974da; the few
+/// lines of `MathInk` / `MathFormula` naming the new atom and display kinds
+/// taken out so it compiles) every "what the engine update draws" test, the
+/// `MathInk` test and the colour-rule path tests fail. The rest have
+/// mutation controls, each failing its test: no colour rule; upstream's
+/// `preprocessMathList` (immediate neighbour) instead of ours (the older sign
+/// tests stay green then: upstream's `finalized` covers the public entry);
+/// upstream's `backgroundColor` on every NSView; `MathInk` without `\boxed`'s
+/// frame; a display class missing from `MathFormula.displayClasses`.
 final class MathEngineTests: XCTestCase {
 
     // MARK: - Fixtures
@@ -75,7 +89,10 @@ final class MathEngineTests: XCTestCase {
         if let limits = display as? MTLargeOpLimitsDisplay {
             return text(of: limits.nucleus) + text(of: limits.upperLimit) + text(of: limits.lowerLimit)
         }
-        return ""   // a single glyph: a delimiter, a big operator, a radical sign
+        // The frame of `\boxed`, the brace or arrow of `\overbrace` and
+        // `\xrightarrow` (v1.17) draw their list inside; a single glyph (a
+        // delimiter, a big operator, a radical sign) has none.
+        return MathFormula.children(of: display).map { text(of: $0) }.joined()
     }
 
     /// The engine draws variables with the mathematical italic letters; map
@@ -87,6 +104,7 @@ final class MathEngineTests: XCTestCase {
             switch scalar.value {
             case 0x1D434...0x1D44D: result.append(UnicodeScalar(scalar.value - 0x1D434 + 0x41)!)   // 𝐴…𝑍
             case 0x1D44E...0x1D467: result.append(UnicodeScalar(scalar.value - 0x1D44E + 0x61)!)   // 𝑎…𝑧
+            case 0x1D6FC...0x1D714: result.append(UnicodeScalar(scalar.value - 0x1D6FC + 0x3B1)!)  // 𝛼…𝜔
             case 0x210E: result.append("h")                                                         // ℎ
             case 0x2212: result.append("-")                                                         // −
             case 0x20, 0xA0: continue
@@ -368,5 +386,552 @@ final class MathEngineTests: XCTestCase {
             XCTAssertEqual(Self.nuclei(of: list), before, latex)
             XCTAssertEqual(Self.text(of: second), Self.text(of: first), latex)
         }
+    }
+
+    // MARK: - v1.17 helpers
+
+    private func display(_ latex: String, style: MTLineStyle = .display, maxWidth: CGFloat = 0,
+                         file: StaticString = #filePath, line: UInt = #line) -> MTMathListDisplay? {
+        guard let list = build(latex, file: file, line: line) else { return nil }
+        let display = maxWidth > 0
+            ? MTTypesetter.createLineForMathList(list, font: font, style: style, maxWidth: maxWidth)
+            : MTTypesetter.createLineForMathList(list, font: font, style: style)
+        XCTAssertNotNil(display, "\(latex) must typeset", file: file, line: line)
+        return display
+    }
+
+    private func height(_ latex: String, style: MTLineStyle = .display,
+                        file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
+        guard let display = display(latex, style: style, file: file, line: line) else { return 0 }
+        return display.ascent + display.descent
+    }
+
+    /// Every display of class `T` in the tree, in drawing order.
+    private static func all<T: MTDisplay>(_ type: T.Type, in display: MTDisplay?) -> [T] {
+        guard let display else { return [] }
+        let own: [T] = (display as? T).map { [$0] } ?? []
+        return own + MathFormula.children(of: display).flatMap { all(type, in: $0) }
+    }
+
+    /// The glyph runs a formula draws, each with the colour it is drawn in.
+    private static func runs(of display: MTDisplay?) -> [(text: String, color: NSColor?)] {
+        guard let display else { return [] }
+        if let line = display as? MTCTLineDisplay {
+            let text = plain(line.attributedString?.string ?? "")
+            return text.isEmpty ? [] : [(text, line.textColor)]
+        }
+        return MathFormula.children(of: display).flatMap { runs(of: $0) }
+    }
+
+    private static func same(_ color: NSColor?, _ expected: NSColor) -> Bool {
+        guard let a = color?.usingColorSpace(.sRGB), let b = expected.usingColorSpace(.sRGB) else { return false }
+        return abs(a.redComponent - b.redComponent) < 0.002 && abs(a.greenComponent - b.greenComponent) < 0.002
+            && abs(a.blueComponent - b.blueComponent) < 0.002 && abs(a.alphaComponent - b.alphaComponent) < 0.002
+    }
+
+    /// The width a space command adds between two letters.
+    private func gap(_ command: String) -> CGFloat { width("a \(command) b") - width("ab") }
+
+    /// A 2× bitmap of `size` points on `background`, `draw` called with it current.
+    private static func bitmap(_ size: CGSize, background: NSColor = .white, draw: () -> Void) -> NSBitmapImageRep {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: max(1, Int(ceil(size.width * 2))),
+                                   pixelsHigh: max(1, Int(ceil(size.height * 2))), bitsPerSample: 8,
+                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                   bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        background.setFill()
+        NSRect(origin: .zero, size: size).fill()
+        draw()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+
+    /// Pixels of `image` drawn on `background` that read against it
+    /// (`MathColorRule.contrast` ≥ 3 : 1): what a reader can see.
+    private static func visiblePixels(_ image: NSImage?, on background: NSColor) -> Int {
+        guard let image, image.size.width > 0, image.size.height > 0 else { return 0 }
+        let rep = bitmap(image.size, background: background) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
+        var count = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                if let pixel = rep.colorAt(x: x, y: y),
+                   (MathColorRule.contrast(pixel, on: background) ?? 0) >= 3 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    /// Pixels of `image` on white that are not white (anything drawn).
+    private static func ink(_ image: NSImage?) -> Int {
+        guard let image, image.size.width > 0, image.size.height > 0 else { return 0 }
+        let rep = bitmap(image.size) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
+        var count = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                if let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.95 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    private static var darkTheme: MarkdownTheme { MarkdownTheme.cached(for: .dark) }
+    private static var lightTheme: MarkdownTheme { MarkdownTheme.cached(for: .light) }
+
+    // MARK: - v1.17: what the engine update draws
+
+    /// Upstream f4d8270: a character typed in a formula is drawn — and the
+    /// same as its command. Until 1.16 every non-ASCII character outside
+    /// `\text` was dropped: `12×4=48` drew `124=48`.
+    func testUnicodeTypedInAFormulaIsDrawnInOrder() {
+        XCTAssertEqual(drawn("12×4=48"), "12×4=48")
+        XCTAssertEqual(drawn("x≤3 ≥ y ≠ z"), "x≤3≥y≠z")
+        XCTAssertEqual(drawn("α+β=γ"), "α+β=γ")
+        XCTAssertEqual(drawn("x→0"), "x→0")
+        XCTAssertEqual(drawn("a−b"), "a-b", "U+2212 is the minus sign")
+        XCTAssertEqual(drawn("x∈ℝ"), "x∈ℝ")
+        let typedAndCommand = [("12×4=48", #"12\times4=48"#), ("36÷5", #"36\div5"#), ("x≤3", #"x\le3"#),
+                               ("x≥3", #"x\ge3"#), ("a≠b", #"a\ne b"#), ("x→0", #"x\to0"#),
+                               ("α+β=γ", #"\alpha+\beta=\gamma"#), ("a−b", "a-b"), ("∑_{i} x_i", #"\sum_{i} x_i"#),
+                               ("x∈A", #"x\in A"#)]
+        for (typed, command) in typedAndCommand {
+            XCTAssertEqual(width(typed), width(command), accuracy: 0.01, "\(typed) is spaced as \(command)")
+            XCTAssertEqual(drawn(typed), drawn(command), typed)
+        }
+        // Other scripts: kept as written, in order, in text and in math.
+        XCTAssertEqual(drawn(#"\text{数学 и математика}"#), "数学иматематика")
+        XCTAssertEqual(drawn(#"\text{привет} = x"#), "привет=x")
+        XCTAssertEqual(drawn("中文 + x"), "中文+x")
+    }
+
+    /// Upstream #69 (503cc64): the degree of an nth root sits on its radical
+    /// wherever the radical ends up — after spacing moved it, after a script,
+    /// on a wrapped line. It stayed where the radical was first made.
+    func testTheRootDegreeStaysOnItsRadical() {
+        func offsets(_ display: MTDisplay?) -> [CGPoint] {
+            Self.all(MTRadicalDisplay.self, in: display).compactMap { radical in
+                radical.degree.map { CGPoint(x: $0.position.x - radical.position.x, y: $0.position.y - radical.position.y) }
+            }
+        }
+        guard let alone = offsets(display(#"\sqrt[3]{x}"#)).first,
+              let aloneN = offsets(display(#"\sqrt[n]{y}"#)).first else { return XCTFail("no degree") }
+        for (latex, expected) in [(#"a + \sqrt[3]{x}"#, alone), (#"x^2\sqrt[n]{y}"#, aloneN),
+                                  (#"\left( a + \sqrt[3]{x} \right)"#, alone)] {
+            let found = offsets(display(latex))
+            XCTAssertEqual(found.count, 1, latex)
+            XCTAssertEqual(found.first?.x ?? .nan, expected.x, accuracy: 0.01, latex)
+            XCTAssertEqual(found.first?.y ?? .nan, expected.y, accuracy: 0.01, latex)
+        }
+        // Wrapped: the radical lands on a later line, its degree with it.
+        let wrapped = display(#"a + b + c + d + e + \sqrt[3]{x}"#, maxWidth: 60)
+        let lines = Set((wrapped?.subDisplays ?? []).map { $0.position.y.rounded() })
+        XCTAssertGreaterThan(lines.count, 1, "the formula wraps at 60 pt")
+        XCTAssertEqual(offsets(wrapped).first?.x ?? .nan, alone.x, accuracy: 0.01)
+        XCTAssertEqual(offsets(wrapped).first?.y ?? .nan, alone.y, accuracy: 0.01)
+    }
+
+    /// Upstream #69 (280c0e7): `\vec` sits clear above its letter, the same
+    /// distance above a short letter as above a tall one. It collapsed onto
+    /// x-height letters.
+    func testAVectorArrowClearsItsLetter() {
+        var gaps: [CGFloat] = []
+        for latex in [#"\vec{x}"#, #"\vec{a}"#, #"\vec{b}"#, #"\vec{A}"#] {
+            guard let accent = Self.all(MTAccentDisplay.self, in: display(latex)).first,
+                  let arrow = accent.accent, let letter = accent.accentee else { XCTFail(latex); continue }
+            let gap = (arrow.position.y - arrow.descent) - letter.ascent
+            XCTAssertGreaterThan(gap, 0, "\(latex): the arrow is above the letter")
+            gaps.append(gap)
+        }
+        for gap in gaps.dropFirst() { XCTAssertEqual(gap, gaps[0], accuracy: 0.01, "one distance for every letter") }
+        XCTAssertGreaterThan(height(#"\vec{b}"#), height(#"\vec{x}"#), "the arrow follows the letter's height")
+    }
+
+    /// Upstream #69 (b82ec3c): an inline (text style) fraction keeps the
+    /// display style's distance between its parts and the bar; they hugged it.
+    func testAnInlineFractionKeepsItsPartsClearOfTheBar() {
+        guard let table = font.mathTable else { return XCTFail("no math table") }
+        for latex in [#"\frac{a}{b}"#, #"\frac{x}{y}"#, #"\frac{1}{2}"#, #"\frac{20}{x + y}"#] {
+            for style in [MTLineStyle.display, .text] {
+                guard let fraction = Self.all(MTFractionDisplay.self, in: display(latex, style: style)).first,
+                      let numerator = fraction.numerator, let denominator = fraction.denominator
+                else { XCTFail(latex); continue }
+                let above = fraction.numeratorUp - numerator.descent - (fraction.linePosition + fraction.lineThickness / 2)
+                let below = (fraction.linePosition - fraction.lineThickness / 2)
+                    - (denominator.ascent - fraction.denominatorDown)
+                XCTAssertGreaterThanOrEqual(above, table.fractionNumeratorDisplayStyleGapMin - 0.01, "\(latex) \(style)")
+                XCTAssertGreaterThanOrEqual(below, table.fractionDenominatorDisplayStyleGapMin - 0.01, "\(latex) \(style)")
+            }
+        }
+    }
+
+    /// Upstream #77 (f4c9732): TeX's spaces between atoms, by both atoms'
+    /// types and the style. Every relation compares widths with each other or
+    /// with a space command's own width.
+    func testAtomsAreSpacedAsInTeX() {
+        let thin = gap(#"\,"#), medium = gap(#"\:"#), thick = gap(#"\;"#)
+        XCTAssertGreaterThan(thin, 0.5)
+        // A thin space after a comma, none before it.
+        XCTAssertEqual(width("x,y") - width("x") - width(",") - width("y"), thin, accuracy: 0.01)
+        XCTAssertEqual(width("f(x,y)") - width("f(x") - width(",") - width("y)"), thin, accuracy: 0.01)
+        // An operator name and what it applies to: a thin space, also after its script.
+        XCTAssertEqual(width(#"\sin x"#) - width(#"\sin"#) - width("x"), thin, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(width(#"\sin^2 x"#) - width(#"\sin^2"#) - width("x"), thin - 0.01)
+        // A subtraction has a medium space on each side, a sign none.
+        XCTAssertEqual(width("a-b") - width("a") - width("-") - width("b"), 2 * medium, accuracy: 0.01)
+        XCTAssertEqual(width("-b") - width("-") - width("b"), 0, accuracy: 0.01)
+        XCTAssertEqual(width("x=y") - width("x") - width("=") - width("y"), 2 * thick, accuracy: 0.01)
+        // In a script the medium and thick spaces are left out: `a_{i+1}`, `x \to 0` under `\lim`.
+        func script(_ latex: String) -> CGFloat {
+            Self.all(MTMathListDisplay.self, in: display(latex)).first { $0.type == .ssubscript }?.width
+                ?? Self.all(MTLargeOpLimitsDisplay.self, in: display(latex)).first?.lowerLimit?.width ?? .nan
+        }
+        XCTAssertEqual(script("a_{i+1}") - script("a_{i}") - script("a_{+}") - script("a_{1}"), 0, accuracy: 0.01)
+        XCTAssertEqual(script(#"\lim_{x \to 0} f"#) - script(#"\lim_{x} f"#) - script(#"\lim_{\to} f"#)
+                       - script(#"\lim_{0} f"#), 0, accuracy: 0.01)
+        XCTAssertGreaterThan(width("i+1") - width("i") - width("+") - width("1"), thin, "but not in display style")
+    }
+
+    /// Upstream #77 (4c57d4b): the alignment environments of real documents
+    /// draw; until 1.16 each was an "Unknown environment" shown as source.
+    func testTheAlignmentEnvironmentsDraw() {
+        for environment in ["align", "align*", "gathered", "multline", "multline*"] {
+            let latex = environment.hasPrefix("multline")
+                ? "\\begin{\(environment)} a + b + c \\\\ = d \\end{\(environment)}"
+                : environment == "gathered"
+                    ? "\\begin{gathered} a = b \\\\ c = d \\end{gathered}"
+                    : "\\begin{\(environment)} a &= b \\\\ c &= d \\end{\(environment)}"
+            XCTAssertEqual(drawn(latex), environment.hasPrefix("multline") ? "a+b+c=d" : "a=bc=d", environment)
+            XCTAssertTrue(MathInk.typesetsToSomething(latex), environment)
+            XCTAssertGreaterThan(height(latex), height("a = b") * 1.5, "\(environment): two rows")
+        }
+        for environment in ["equation", "equation*"] {
+            let latex = "\\begin{\(environment)} E = mc^2 \\end{\(environment)}"
+            XCTAssertEqual(drawn(latex), "E=mc2", environment)
+            XCTAssertEqual(width(latex), width("E = mc^2"), accuracy: 0.01, "\(environment) is its content")
+        }
+        // dcases: display-style parts; rcases: the brace on the right.
+        let cases = #"\begin{cases} \frac{1}{2} & x > 0 \\ 0 & x \le 0 \end{cases}"#
+        let dcases = #"\begin{dcases} \frac{1}{2} & x > 0 \\ 0 & x \le 0 \end{dcases}"#
+        XCTAssertEqual(drawn(dcases), "12x>00x≤0")
+        XCTAssertGreaterThan(height(dcases), height(cases), "dcases sets its fractions in display style")
+        guard let rcases = display(#"\begin{rcases} a & x > 0 \\ b & x \le 0 \end{rcases}"#) else { return }
+        XCTAssertEqual(Self.text(of: rcases), "ax>0bx≤0")
+        let flat = rcases.subDisplays.count == 1 ? (rcases.subDisplays[0] as? MTMathListDisplay)?.subDisplays ?? [] : rcases.subDisplays
+        XCTAssertTrue(flat.last.map { !($0 is MTMathListDisplay) } ?? false, "rcases ends with its brace: \(flat)")
+        XCTAssertTrue(flat.first.map { $0 is MTMathListDisplay } ?? false, "and starts with its rows")
+    }
+
+    /// Upstream #77 (09ff65e, 572e637, 399691c, a10fa8f): the commands that
+    /// showed as source until 1.16, as they draw now.
+    func testTheNewCommandsDraw() {
+        // \boxed: the content inside a frame larger than it.
+        XCTAssertEqual(drawn(#"\boxed{x = 2}"#), "x=2")
+        XCTAssertGreaterThan(width(#"\boxed{x = 2}"#), width("x = 2"))
+        XCTAssertGreaterThan(height(#"\boxed{x = 2}"#), height("x = 2"))
+        // \overset, \underset, \stackrel: the label over or under its base, spaced as the base's class.
+        XCTAssertEqual(drawn(#"\overset{a}{=}"#), "=a")
+        XCTAssertEqual(drawn(#"\underset{n}{\max}"#), "maxn")
+        XCTAssertEqual(drawn(#"\stackrel{def}{=}"#), "=def")
+        XCTAssertGreaterThan(height(#"\overset{a}{=}"#), height("="))
+        XCTAssertEqual(width(#"x \overset{a}{=} y"#) - width(#"\overset{a}{=}"#), width("x = y") - width("="),
+                       accuracy: 0.01, "\\overset{a}{=} is a relation")
+        XCTAssertEqual(width(#"x \stackrel{d}{=} y"#) - width(#"\stackrel{d}{=}"#), width("x = y") - width("="),
+                       accuracy: 0.01, "\\stackrel is a relation")
+        // Extensible arrows: as wide as their labels, at least 1.75 em, a relation.
+        XCTAssertEqual(drawn(#"\xrightarrow{f}"#), "f")
+        XCTAssertEqual(drawn(#"\xleftarrow[b]{a}"#), "ab")
+        XCTAssertGreaterThanOrEqual(width(#"\xrightarrow{f}"#), 1.75 * font.fontSize - 0.01)
+        XCTAssertGreaterThan(width(#"\xrightarrow{a long label}"#), width(#"\xrightarrow{f}"#))
+        XCTAssertEqual(width(#"A \xrightarrow{f} B"#) - width(#"\xrightarrow{f}"#), width("A = B") - width("="),
+                       accuracy: 0.01, "an arrow is a relation")
+        XCTAssertGreaterThan(width(#"\xrightarrow{}"#), 0, "an arrow with no label")
+        // \therefore, \because.
+        XCTAssertEqual(drawn(#"\therefore x \because y"#), "∴x∵y")
+        // \dfrac, \tfrac, \dbinom, \tbinom force their parts' style: in a script
+        // they are larger than \frac and \binom.
+        XCTAssertGreaterThan(height(#"x^{\dfrac{a}{b}}"#), height(#"x^{\frac{a}{b}}"#))
+        XCTAssertGreaterThan(height(#"x^{\tfrac{a}{b}}"#), height(#"x^{\frac{a}{b}}"#))
+        XCTAssertGreaterThan(height(#"x^{\dbinom{a}{b}}"#), height(#"x^{\binom{a}{b}}"#))
+        XCTAssertGreaterThan(height(#"x^{\tbinom{a}{b}}"#), height(#"x^{\binom{a}{b}}"#))
+        XCTAssertEqual(drawn(#"\dfrac{a}{b} + \tbinom{n}{k}"#), "ab+nk")
+        // \scriptstyle and \scriptscriptstyle make what follows smaller.
+        XCTAssertLessThan(width(#"\scriptstyle x"#), width("x"))
+        XCTAssertLessThan(width(#"\scriptscriptstyle x"#), width(#"\scriptstyle x"#))
+        XCTAssertEqual(height(#"\displaystyle \frac{a}{b}"#, style: .text), height(#"\frac{a}{b}"#), accuracy: 0.01)
+        XCTAssertEqual(height(#"\textstyle \frac{a}{b}"#), height(#"\frac{a}{b}"#, style: .text), accuracy: 0.01)
+        // \: is the medium space (4 mu), as \>.
+        XCTAssertEqual(gap(#"\:"#), gap(#"\>"#), accuracy: 0.01)
+        XCTAssertEqual(gap(#"\:"#), gap(#"\,"#) * 4 / 3, accuracy: 0.01)
+    }
+
+    /// Upstream #77 (1afd7e4): `\color`, `\textcolor` and `\colorbox` draw
+    /// their argument; `\textcolor{red}{12ab}` drew nothing until 1.16.
+    func testColourCommandsDrawTheirArgumentInTheirColour() {
+        let theme = Self.lightTheme
+        let text = NSColor(theme.textColor), background = NSColor(theme.backgroundColor)
+        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
+        func runs(_ latex: String) -> [(text: String, color: NSColor?)] {
+            Self.runs(of: MathFormula.typeset(latex, fontSize: 20, textColor: text, background: background)?.display)
+        }
+        let coloured = runs(#"\textcolor{#FF0000}{12ab} + y"#)
+        XCTAssertEqual(coloured.map(\.text).joined(), "12ab+y")
+        XCTAssertTrue(coloured.filter { "12ab".contains($0.text) }.allSatisfy { Self.same($0.color, red) }, "\(coloured)")
+        XCTAssertTrue(coloured.filter { "+y".contains($0.text) }.allSatisfy { Self.same($0.color, text) }, "\(coloured)")
+        XCTAssertTrue(runs(#"\color{#FF0000}{x}"#).allSatisfy { Self.same($0.color, red) })
+        // \colorbox: the argument on a box of the colour.
+        guard let (boxed, _) = MathFormula.typeset(#"\colorbox{#FFFF00}{x}"#, fontSize: 20, textColor: text,
+                                                   background: background) else { return XCTFail("colorbox") }
+        let boxes = Self.all(MTDisplay.self, in: boxed).filter { $0.localBackgroundColor != nil }
+        XCTAssertEqual(boxes.count, 1)
+        XCTAssertTrue(Self.same(boxes.first?.localBackgroundColor, NSColor(red: 1, green: 1, blue: 0, alpha: 1)))
+        XCTAssertEqual(Self.text(of: boxed), "x")
+        // A colour name the engine does not know: no colour, the argument still drawn.
+        let named = runs(#"\textcolor{red}{12ab}"#)
+        XCTAssertEqual(named.map(\.text).joined(), "12ab")
+        XCTAssertTrue(named.allSatisfy { Self.same($0.color, text) })
+        XCTAssertTrue(MathInk.typesetsToSomething(#"\textcolor{red}{12ab}"#))
+    }
+
+    // MARK: - v1.17: invariants the update keeps (constraint 29)
+
+    /// Rule 5 also on the internal entry, which nested lists take without
+    /// `finalized` (our `prevNoad` in `preprocessMathList`, kept on top of
+    /// upstream): a sign after a style change or a space is set tight.
+    func testASignIsSetTightThroughTheInternalEntryToo() {
+        func internalWidth(_ latex: String) -> CGFloat {
+            guard let list = build(latex),
+                  let display = MTTypesetter.createLineForMathList(list, font: font, style: .display, cramped: false)
+            else { XCTFail(latex); return 0 }
+            return display.width
+        }
+        let sign = internalWidth("-x")
+        XCTAssertEqual(internalWidth(#"\displaystyle -x"#), sign, accuracy: 0.01)
+        XCTAssertEqual(internalWidth(#"\quad -x"#) - sign, internalWidth(#"\quad x"#) - internalWidth("x"), accuracy: 0.01)
+        XCTAssertGreaterThan(internalWidth("a - x") - internalWidth("a") - sign, 1, "a subtraction keeps its space")
+    }
+
+    /// `backgroundColor` is the label's alone (our edit of `MTBezierPath.swift`):
+    /// upstream declares it on every NSView, where a read of a text view's
+    /// colour as an optional then bound to the layer property.
+    func testBackgroundColorBelongsToTheLabelAlone() {
+        let textView = NSTextView()
+        textView.backgroundColor = .systemRed
+        let read: NSColor? = textView.backgroundColor
+        XCTAssertEqual(read, .systemRed, "an NSTextView's own property")
+        let label = MTMathUILabel()
+        label.backgroundColor = .systemRed
+        XCTAssertNotNil(label.backgroundColor)
+    }
+
+    /// Upstream's switch for KaTeX-like inline layout (`.tex`) stays at its
+    /// default: the look the owner chose on the board.
+    func testTheLayoutConventionsStayReadable() {
+        XCTAssertEqual(MTLayoutConventions.current, .readable)
+    }
+
+    // MARK: - v1.17: what the app decides around the engine
+
+    /// One formula per atom type; `nil` = the builder makes no such top-level
+    /// atom, an atom is made by hand. A switch with no default: a type added
+    /// upstream fails to compile here, as in `MathInk.draws`.
+    private static func samples(_ type: MTMathAtomType) -> [(latex: String?, atom: MTMathAtom?, draws: Bool)] {
+        func atom(_ value: String) -> MTMathAtom { MTMathAtom(type: type, value: value) }
+        switch type {
+        case .ordinary: return [(#"\infty"#, nil, true), (#"\text{ }"#, nil, false)]
+        case .number: return [("1", nil, true)]
+        case .variable: return [("x", nil, true)]
+        case .largeOperator: return [(#"\sum"#, nil, true), (#"\lim"#, nil, true)]
+        case .binaryOperator: return [("+", nil, true)]
+        case .unaryOperator: return [(nil, atom("-"), true), (nil, atom(""), false)]
+        case .relation: return [("=", nil, true)]
+        case .open: return [("(", nil, true)]
+        case .close: return [(")", nil, true)]
+        case .fraction: return [(#"\frac{a}{b}"#, nil, true), (#"\frac{}{}"#, nil, false), (#"\binom{}{}"#, nil, true)]
+        case .radical: return [(#"\sqrt{x}"#, nil, true), (#"\sqrt{}"#, nil, true)]
+        case .punctuation: return [(",", nil, true)]
+        case .placeholder: return [(nil, atom("\u{25A1}"), true), (nil, atom(""), false)]
+        case .inner: return [(#"\left( x \right)"#, nil, true), (#"\left. \right."#, nil, false)]
+        case .underline:
+            return [(#"\underline{x}"#, nil, true), (#"\underline{}"#, nil, false), (#"\underbrace{x}"#, nil, true),
+                    (#"\underbrace{}"#, nil, false), (#"\underset{a}{}"#, nil, true), (#"\underset{}{}"#, nil, false)]
+        case .overline:
+            return [(#"\overline{x}"#, nil, true), (#"\overline{}"#, nil, false), (#"\overbrace{}"#, nil, false),
+                    (#"\overbrace{}^{a}"#, nil, true), (#"\overset{}{}"#, nil, false), (#"\overset{a}{x}"#, nil, true),
+                    (#"\xrightarrow{}"#, nil, true), (#"\xleftarrow{}"#, nil, true), (#"\xrightarrow[b]{a}"#, nil, true)]
+        case .accent: return [(#"\hat{x}"#, nil, true), (#"\hat{}"#, nil, false), (#"\vec{}"#, nil, false)]
+        case .boundary: return [(nil, atom("("), true), (nil, atom(""), false)]
+        case .space: return [(#"\quad"#, nil, false), (#"\,"#, nil, false)]
+        case .style: return [(#"\displaystyle"#, nil, false)]
+        case .color: return [(#"\color{#FF0000}{x}"#, nil, true), (#"\color{#FF0000}{}"#, nil, false)]
+        case .textcolor: return [(#"\textcolor{#FF0000}{x}"#, nil, true), (#"\textcolor{red}{x}"#, nil, true),
+                                 (#"\textcolor{#FF0000}{}"#, nil, false)]
+        case .colorBox: return [(#"\colorbox{#FFFF00}{x}"#, nil, true), (#"\colorbox{#FFFF00}{}"#, nil, false)]
+        case .boxed: return [(#"\boxed{x}"#, nil, true), (#"\boxed{}"#, nil, true)]
+        case .table: return [(#"\begin{matrix} a & b \end{matrix}"#, nil, true),
+                             (#"\begin{matrix} {} & {} \end{matrix}"#, nil, false)]
+        }
+    }
+
+    /// `MathInk` (what shows its source instead of an empty row) decides every
+    /// atom type of the engine, and agrees with what the engine really draws:
+    /// ink in the image, display and text style. Until 1.16 it did not know
+    /// `\boxed` and the extensible arrows, so `$$\boxed{x}$$` showed its LaTeX.
+    func testMathInkDecidesEveryAtomTypeAsTheEngineDraws() {
+        let types = (0...2000).compactMap { MTMathAtomType(rawValue: $0) }
+        XCTAssertGreaterThanOrEqual(types.count, 25, "every case of the enum")
+        let theme = Self.lightTheme
+        for type in types {
+            let samples = Self.samples(type)
+            XCTAssertFalse(samples.isEmpty, "\(type)")
+            for sample in samples {
+                if let atom = sample.atom {
+                    XCTAssertEqual(MathInk.draws(atom), sample.draws, "\(type) atom \(atom.nucleus)")
+                    continue
+                }
+                guard let latex = sample.latex, let list = build(latex) else { continue }
+                XCTAssertEqual(list.atoms.count, 1, "\(latex): one atom")
+                XCTAssertEqual(list.atoms.first?.type, type, "\(latex) is a \(type)")
+                XCTAssertEqual(MathInk.draws(list), sample.draws, "MathInk on \(latex)")
+                XCTAssertEqual(MathInk.typesetsToSomething(latex), sample.draws, "\(latex) as a $$ block")
+                let display = MathRendering.displayFormula(latex, fontSize: 20, theme: theme)?.image
+                XCTAssertEqual(Self.ink(display) > 0, sample.draws, "\(latex): ink of the display image")
+                let inline = MathRendering.swiftMath.inlineImage(latex, theme, 14)
+                XCTAssertEqual(inline != nil, sample.draws, "\(latex): inline formula or its literal")
+            }
+        }
+    }
+
+    /// The one renderer is `MathImage.asImage()` line for line: a formula
+    /// without colours is the same image, pixel for pixel, in both styles.
+    func testTheRendererDrawsWhatMathImageDraws() {
+        let formulas = [#"\frac{20}{x + y} = 12"#, #"\sqrt[3]{x} + \vec{a}"#, #"\sum_{i=1}^{n} x_i^2"#,
+                        #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\int_0^1 f(x)\,dx"#, "12×4=48", "x"]
+        for latex in formulas {
+            for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
+                var reference = MathImage(latex: latex, fontSize: 20, textColor: .black, labelMode: mode,
+                                          textAlignment: alignment)
+                let (_, expected, info) = reference.asImage()
+                guard let expected, let ours = MathFormula.render(latex, fontSize: 20, textColor: .black,
+                                                                  background: .white, labelMode: mode,
+                                                                  textAlignment: alignment)
+                else { XCTFail(latex); continue }
+                XCTAssertEqual(ours.image.size, expected.size, latex)
+                XCTAssertEqual(ours.descent, info?.descent ?? .nan, accuracy: 0.0001, latex)
+                let a = Self.bitmap(expected.size) { expected.draw(in: NSRect(origin: .zero, size: expected.size)) }
+                let b = Self.bitmap(ours.image.size) { ours.image.draw(in: NSRect(origin: .zero, size: ours.image.size)) }
+                XCTAssertEqual(a.tiffRepresentation, b.tiffRepresentation, "\(latex) \(mode)")
+            }
+        }
+    }
+
+    /// The colour rule walks the display tree by class; the engine has no
+    /// list of its display kinds, so the run time does: a display class
+    /// upstream adds fails here until `MathFormula.children(of:)` decides it.
+    func testEveryDisplayClassIsKnownToTheColourRule() {
+        let capacity = objc_getClassList(nil, 0)
+        let classes = UnsafeMutablePointer<AnyClass>.allocate(capacity: Int(capacity))
+        defer { classes.deallocate() }
+        let count = objc_getClassList(AutoreleasingUnsafeMutablePointer(classes), capacity)
+        let base: AnyClass = MTDisplay.self
+        var found: [String] = []
+        for index in 0..<Int(min(count, capacity)) {
+            var current: AnyClass? = class_getSuperclass(classes[index])
+            while let parent = current, parent !== base { current = class_getSuperclass(parent) }
+            if current != nil { found.append(NSStringFromClass(classes[index])) }
+        }
+        found.append(NSStringFromClass(base))
+        let known = MathFormula.displayClasses.map { NSStringFromClass($0) }
+        XCTAssertGreaterThanOrEqual(found.count, 12, "the engine's display classes are in the class list: \(found)")
+        XCTAssertEqual(Set(found), Set(known), "a display class the colour rule does not know")
+    }
+
+    // MARK: - v1.17: the colour rule (owner 2026-11-26)
+
+    /// Black and near-black on a dark theme, white and near-white on a light
+    /// one, are drawn in the formula's colour; every other colour as written.
+    func testAnInvisibleColourIsDrawnInTheTextColour() {
+        let black = NSColor(red: 0, green: 0, blue: 0, alpha: 1), white = NSColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let nearBlack = NSColor(red: 0.2, green: 0.2, blue: 0.2, alpha: 1)       // #333333
+        let nearWhite = NSColor(red: 0.933, green: 0.933, blue: 0.933, alpha: 1) // #EEEEEE
+        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
+        let themes = MarkdownTheme.allBuiltInThemes + [MarkdownTheme.cached(for: .dark)]
+        XCTAssertEqual(Set(themes.map(\.isDark)), [true, false])
+        for theme in themes {
+            let text = NSColor(theme.textColor), background = NSColor(theme.backgroundColor)
+            func drawn(_ color: NSColor) -> NSColor { MathColorRule.drawnColor(color, on: background, textColor: text) }
+            let invisible = theme.isDark ? [black, nearBlack] : [white, nearWhite]
+            let visible = theme.isDark ? [white, red] : [black, red]
+            for color in invisible { XCTAssertTrue(drawn(color) === text, "\(theme.name): \(color)") }
+            for color in visible { XCTAssertTrue(drawn(color) === color, "\(theme.name): \(color)") }
+            XCTAssertGreaterThanOrEqual(MathColorRule.contrast(text, on: background) ?? 0, MathColorRule.minimumContrast,
+                                        "\(theme.name): its own text reads")
+        }
+        // Colours picked to be seen stay, even the faint ones: pure blue on
+        // Auto dark, orange on Auto light.
+        let dark = Self.darkTheme, light = Self.lightTheme
+        let blue = NSColor(red: 0, green: 0, blue: 1, alpha: 1), orange = NSColor(red: 1, green: 0.647, blue: 0, alpha: 1)
+        XCTAssertTrue(MathColorRule.drawnColor(blue, on: NSColor(dark.backgroundColor), textColor: .white) === blue)
+        XCTAssertTrue(MathColorRule.drawnColor(orange, on: NSColor(light.backgroundColor), textColor: .black) === orange)
+        // On a box whose colour the text colour does not read on: black or white, whichever reads.
+        let yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
+        XCTAssertTrue(Self.same(MathColorRule.drawnColor(.white, on: yellow, textColor: .white), .black))
+        XCTAssertTrue(Self.same(MathColorRule.drawnColor(black, on: NSColor(red: 0, green: 0, blue: 0.4, alpha: 1),
+                                                         textColor: black), .white))
+    }
+
+    /// The rule on every path that typesets: the renderer every path calls,
+    /// and the engine seam's inline, display (quote) and link-text closures.
+    /// An author's black on a dark page is SEEN; their red stays red.
+    func testTheColourRuleHoldsOnEveryPathThatTypesets() {
+        let dark = Self.darkTheme, light = Self.lightTheme
+        let darkBackground = NSColor(dark.backgroundColor), lightBackground = NSColor(light.backgroundColor)
+        let blackX = #"\textcolor{#000000}{x}"#, whiteX = #"\textcolor{#FFFFFF}{x}"#
+        // The renderer: the run's colour.
+        let darkText = NSColor(dark.textColor)
+        let runs = Self.runs(of: MathFormula.typeset(#"{\color{#000000} x} + \textcolor{#FF0000}{y}"#, fontSize: 20,
+                                                     textColor: darkText, background: darkBackground)?.display)
+        XCTAssertTrue(Self.same(runs.first { $0.text == "x" }?.color, darkText), "\(runs)")
+        XCTAssertTrue(Self.same(runs.first { $0.text == "y" }?.color, NSColor(red: 1, green: 0, blue: 0, alpha: 1)))
+        // Each closure of the seam: what is drawn reads on the theme's page.
+        let engine = MathRendering.swiftMath
+        XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImage(blackX, dark, 14), on: darkBackground), 0, "inline")
+        XCTAssertGreaterThan(Self.visiblePixels(engine.displayImage?(blackX, dark, 20), on: darkBackground), 0, "quote")
+        XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImageInColor?(blackX, dark, 14, NSColor(dark.linkColor)),
+                                                on: darkBackground), 0, "link text")
+        XCTAssertGreaterThan(Self.visiblePixels(MathRendering.displayFormula(blackX, fontSize: 20, theme: dark)?.image,
+                                                on: darkBackground), 0, "$$ block")
+        XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImage(whiteX, light, 14), on: lightBackground), 0, "light")
+        // Print / PDF: black on white paper (`PrintableMath` calls the renderer so).
+        XCTAssertGreaterThan(Self.visiblePixels(MathFormula.render(whiteX, fontSize: 14, textColor: .black,
+                                                                   background: .white)?.image, on: .white), 0, "print")
+        // The control: with no rule the author's black is all but invisible there.
+        var unruled = MathImage(latex: blackX, fontSize: 14, textColor: darkText, labelMode: .text, textAlignment: .left)
+        XCTAssertEqual(Self.visiblePixels(unruled.asImage().1, on: darkBackground), 0)
+    }
+
+    /// Text on an author's box follows the rule against the BOX: a white box
+    /// on a dark theme carries black text, not the theme's white.
+    func testTextOnAColourBoxReadsOnTheBox() {
+        func colours(_ latex: String, _ theme: MarkdownTheme) -> (box: NSColor?, text: [NSColor?]) {
+            let typeset = MathFormula.typeset(latex, fontSize: 20, textColor: NSColor(theme.textColor),
+                                              background: NSColor(theme.backgroundColor))?.display
+            let box = Self.all(MTDisplay.self, in: typeset).first { $0.localBackgroundColor != nil }
+            return (box?.localBackgroundColor, Self.runs(of: typeset).map(\.color))
+        }
+        let white = NSColor(red: 1, green: 1, blue: 1, alpha: 1), yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
+        let onDark = colours(#"\colorbox{#FFFFFF}{x}"#, Self.darkTheme)
+        XCTAssertTrue(Self.same(onDark.box, white), "the box as written")
+        XCTAssertTrue(onDark.text.allSatisfy { Self.same($0, .black) }, "\(onDark.text)")
+        XCTAssertTrue(colours(#"\colorbox{#FFFF00}{x}"#, Self.darkTheme).text.allSatisfy { Self.same($0, .black) })
+        let onLight = colours(#"\colorbox{#FFFF00}{x}"#, Self.lightTheme)
+        XCTAssertTrue(Self.same(onLight.box, yellow))
+        XCTAssertTrue(onLight.text.allSatisfy { Self.same($0, NSColor(Self.lightTheme.textColor)) }, "the text colour reads")
+        // An author's colour inside the box is judged against the box.
+        XCTAssertTrue(colours(#"\colorbox{#FFFF00}{\textcolor{#FFFFFF}{x}}"#, Self.lightTheme).text
+            .allSatisfy { Self.same($0, NSColor(Self.lightTheme.textColor)) })
+        XCTAssertTrue(colours(#"\colorbox{#000000}{\textcolor{#FFFFFF}{x}}"#, Self.lightTheme).text
+            .allSatisfy { Self.same($0, white) }, "white on a black box stays")
     }
 }

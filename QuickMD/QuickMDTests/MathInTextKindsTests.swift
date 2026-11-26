@@ -1086,7 +1086,7 @@ final class MathInTextKindsTests: XCTestCase {
         return MathRendering(inlineImage: { latex, theme, _ in
             asked?(latex, "theme.text")
             return box(latex, NSColor(theme.textColor))
-        }, displayHeight: { _, _, _ in 40 }, inlineImageInColor: { latex, _, color in
+        }, displayHeight: { _, _, _ in 40 }, inlineImageInColor: { latex, _, _, color in
             asked?(latex, self.role(color))
             return box(latex, color)
         })
@@ -1157,7 +1157,7 @@ final class MathInTextKindsTests: XCTestCase {
             // The sizes `engine()` gives, through the colour entry too.
             let base = engine()
             let math = MathRendering(inlineImage: base.inlineImage, displayHeight: base.displayHeight,
-                                     inlineImageInColor: { latex, size, _ in base.inlineImage(latex, self.theme, size) })
+                                     inlineImageInColor: { latex, theme, size, _ in base.inlineImage(latex, theme, size) })
             let plain = measure(plainBlocks, math: math, width: width)
             let linked = measure(linkedBlocks, math: math, width: width)
             XCTAssertEqual(plainBlocks.count, linkedBlocks.count, formula)
@@ -1209,7 +1209,7 @@ final class MathInTextKindsTests: XCTestCase {
                     NSImage(size: latex == "long" ? NSSize(width: 500, height: 6) : NSSize(width: 20, height: 6),
                             flipped: true) { NSColor(theme.textColor).setFill(); $0.fill(); return true }
                 }, displayHeight: { _, _, _ in 40 },
-                inlineImageInColor: { _, _, color in
+                inlineImageInColor: { _, _, _, color in
                     NSImage(size: NSSize(width: 500, height: 6), flipped: true) { color.setFill(); $0.fill(); return true }
                 }), width: width)
             guard let string = measured.converted[blocks[0].id] else { XCTFail(markdown); continue }
