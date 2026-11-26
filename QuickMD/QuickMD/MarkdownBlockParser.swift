@@ -426,6 +426,11 @@ struct MarkdownBlockParser: Sendable {
         var openContainers: [OpenContainer] = []
         var containerBodies: [(id: Int, range: Range<Int>)] = []
         var containerCount = 0
+        // Where each container's summary row is (by id) and the line of the
+        // tag that closed it: the summary's `HTMLContainer` learns that line
+        // at the end (`HTMLContainer.closingLine`, section copy's end).
+        var summaryPositions: [Int: Int] = [:]
+        var closingLines: [Int: Int] = [:]
         // How many containers had each caption so far: the ordinal in a
         // container's `key` (`HTMLContainer.key(caption:ordinal:)`).
         var captionCounts: [String: Int] = [:]
@@ -443,6 +448,7 @@ struct MarkdownBlockParser: Sendable {
             captionCounts[text] = ordinal + 1
             let container = HTMLContainer(id: open.id, kind: open.kind, parent: open.parent,
                                           key: HTMLContainer.key(caption: text, ordinal: ordinal))
+            summaryPositions[container.id] = blocks.count
             blocks.append(.containerSummary(index: blockIndex,
                                             activeRenderer.renderContainerSummary(text, container: container.id),
                                             container: container, sourceLine: line))
@@ -457,11 +463,14 @@ struct MarkdownBlockParser: Sendable {
                 appendSummary(nil, line: open.sourceLine)
             }
         }
-        func closeContainer() {
+        // `closingLine`: the line of the tag that closes it; nil for one the
+        // end of the document closes.
+        func closeContainer(closingLine: Int? = nil) {
             summarizeIfAwaiting()
             guard let open = openContainers.popLast(), let bodyStart = open.bodyStart else { return }
             flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
             containerBodies.append((id: open.id, range: bodyStart..<blocks.count))
+            if let closingLine { closingLines[open.id] = closingLine }
         }
         // The text beside a comment block's comments (`CommentBlock.shown`):
         // each a paragraph of its own, drawn as text whatever it starts with
@@ -533,7 +542,7 @@ struct MarkdownBlockParser: Sendable {
                         summarizeIfAwaiting()
                         appendText(text)
                     case .close:
-                        closeContainer()
+                        closeContainer(closingLine: sourceLine)
                     }
                 }
                 if let owner {
@@ -1245,6 +1254,11 @@ struct MarkdownBlockParser: Sendable {
                                              hidden: hiddenStarts))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
+        for (id, line) in closingLines {
+            guard let position = summaryPositions[id], position < blocks.count,
+                  let opened = blocks[position].opensContainer, opened.id == id else { continue }
+            blocks[position] = blocks[position].opening(opened.closed(at: line))
+        }
 
         // Append footnotes block at end of document if any definitions exist
         if !footnoteDefinitions.isEmpty {
@@ -1284,7 +1298,7 @@ struct MarkdownBlockParser: Sendable {
             // source line keeps `sourceLine` non-decreasing across the block list
             // (definitions in the middle of a document would otherwise make the
             // final block point backwards).
-            blocks.append(.text(index: blockIndex, footnoteText, sourceLine: max(allLines.count - 1, 0)))
+            blocks.append(.footnoteList(index: blockIndex, footnoteText, sourceLine: max(allLines.count - 1, 0)))
             blockIndex += 1
         }
 

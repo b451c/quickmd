@@ -609,6 +609,26 @@ struct VirtualBlockList: NSViewRepresentable {
             let anchor = captureAnchor()
             let previousBlocks = blocks
             let previousCount = blocks.count
+            var newRowForBlockId: [String: Int] = [:]
+            newRowForBlockId.reserveCapacity(newBlocks.count)
+            for (index, block) in newBlocks.enumerated() { newRowForBlockId[block.id] = index }
+            // A toggle or a fold that hides the reader's block hands the anchor
+            // to the row hiding it, kept where it is on screen when it was:
+            // read both block spans while the previous layout is still
+            // installed (`BlockListUpdate.restoredAnchor`).
+            var previousSpans: [Int: ClosedRange<CGFloat>] = [:]
+            if let anchor, rows == .otherRows, newRowForBlockId[anchor.blockId] == nil,
+               let carried = BlockListUpdate.carriedAnchor(
+                   fromRow: anchor.row, previousId: { $0 >= 0 && $0 < previousCount ? previousBlocks[$0].id : nil },
+                   newRow: { newRowForBlockId[$0] }),
+               carried.previousRow < tableView.numberOfRows, anchor.row < tableView.numberOfRows {
+                for row in [anchor.row, carried.previousRow] {
+                    let top = blockTopY(row)
+                    previousSpans[row] = top...max(top, tableView.rect(ofRow: row).maxY)
+                }
+            }
+            let previousLayout = previousSpans.isEmpty ? nil : BlockListUpdate.PreviousLayout(
+                blockSpan: { previousSpans[$0] }, topInset: scrollView?.contentInsets.top ?? 0)
             self.anchor = nil
             glide.settle()
             isSwitchingLayout = false
@@ -619,9 +639,7 @@ struct VirtualBlockList: NSViewRepresentable {
             table = newTable
             contentVersion = newVersion
             generation += 1
-            rowForBlockId = [:]
-            rowForBlockId.reserveCapacity(newBlocks.count)
-            for (index, block) in newBlocks.enumerated() { rowForBlockId[block.id] = index }
+            rowForBlockId = newRowForBlockId
             // Before `reloadData`, which configures cells (atomic-row tints)
             // from it. Clears the selection on a new content version, keeps it
             // across width-only reinstalls (S-D11) and carries it by block id
@@ -634,7 +652,8 @@ struct VirtualBlockList: NSViewRepresentable {
             // separate `noteHeightOfRows` pass is needed here.
             tableView.reloadData()
             if let anchor {
-                restore(anchor, previousCount: previousCount, previousBlocks: previousBlocks, rows: rows)
+                restore(anchor, previousCount: previousCount, previousBlocks: previousBlocks, rows: rows,
+                        previous: previousLayout)
             } else if previousCount == 0 {
                 // First content in this list. The top content inset only becomes
                 // visible space once the clip view is scrolled to its minimum,
@@ -761,7 +780,8 @@ struct VirtualBlockList: NSViewRepresentable {
         /// how the new ones relate to them (`install`); a style switch
         /// restores into the same rows.
         private func restore(_ anchor: CapturedAnchor, previousCount: Int,
-                             previousBlocks: [MarkdownBlock] = [], rows: BlockListUpdate.Rows = .sameRows) {
+                             previousBlocks: [MarkdownBlock] = [], rows: BlockListUpdate.Rows = .sameRows,
+                             previous: BlockListUpdate.PreviousLayout? = nil) {
             guard let tableView, !blocks.isEmpty else { return }
             #if DEBUG
             var contentMatch = "signature"
@@ -776,6 +796,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 previousCount: previousCount, newCount: blocks.count,
                 previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
                 newRow: { self.rowForBlockId[$0] },
+                previous: previous,
                 byContent: {
                     // The document changed shape (auto-reload inserted or
                     // removed blocks), so the row index means nothing on its own.

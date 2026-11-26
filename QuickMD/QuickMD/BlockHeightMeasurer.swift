@@ -593,6 +593,50 @@ enum BlockLayout {
             }
             return max(fonts, ascent)
         }
+
+        // MARK: Folding (v1.17)
+
+        /// The fold chevron beside a heading and the hint after a folded
+        /// title. Both are overlays that take no layout: the chevron sits in
+        /// the row's leading gutter (`Document.contentHorizontalPadding`,
+        /// outside the column the title wraps in), the hint in the copy
+        /// button's slot (the strip the title already gives up). So neither
+        /// changes a wrap width or a row height (`HeadingLayoutTests`), and
+        /// the measurer knows nothing about them. Neither scales with zoom,
+        /// like the copy button: the gutter does not either.
+        enum Fold {
+            /// The chevron glyph's point size.
+            static let glyphSize: CGFloat = 11
+            /// The gutter before the title the chevron lives in: the row's
+            /// leading padding (the hover covers it too).
+            static let gutterWidth: CGFloat = Document.contentHorizontalPadding
+            /// The chevron's clickable square around the glyph — small, so a
+            /// selection drag can still start in the margin beside a heading.
+            static let hitWidth: CGFloat = 18
+            static let hitHeight: CGFloat = 18
+            /// How far before the title's leading edge the chevron's centre
+            /// sits: the middle of the gutter.
+            static let centreBeforeTitle: CGFloat = gutterWidth / 2
+            /// The hint's capsule: as wide as the copy button's slot it takes
+            /// while the button is hidden.
+            static let hintWidth: CGFloat = copyButtonWidth
+            static let hintHeight: CGFloat = 14
+            static let hintGlyphSize: CGFloat = 10
+
+            /// The leading edge of the chevron's frame, from the title's
+            /// leading edge (negative: in the gutter).
+            static var hitLeading: CGFloat { -centreBeforeTitle - hitWidth / 2 }
+
+            /// Where the chevron's and the hint's centres sit, from the
+            /// heading row's top: the middle of the title's first-line
+            /// capitals — its first baseline (pushed down by `titleTopInset`
+            /// like the title itself, `titleGeometry`) less half the heading
+            /// font's cap height. Capitals, not the line box: a heading's box
+            /// carries its leading below the text.
+            static func centreY(titleTopInset: CGFloat, titleFirstBaseline: CGFloat, capHeight: CGFloat) -> CGFloat {
+                titleTopInset + titleFirstBaseline - capHeight / 2
+            }
+        }
     }
 
     // MARK: Tables

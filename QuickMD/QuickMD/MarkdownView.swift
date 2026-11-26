@@ -751,6 +751,10 @@ struct MarkdownView: View {
         .focusedSceneValue(\.sourceEditState,
                            SourceEditMenuState(isEditing: editSession.isActive, isDirty: editSession.isDirty,
                                                isSideBySide: isSideBySide))
+        // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
+        // per tab, off while the editor alone covers the list.
+        .focusedSceneValue(\.foldMenuState, foldMenuState)
+        .focusedSceneValue(\.foldAllAction, { applyFoldAll($0) })
         .focusedSceneValue(\.toggleSourceEditAction, { toggleSourceEdit() })
         .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
@@ -939,7 +943,8 @@ struct MarkdownView: View {
                                                       contentWidth: width, math: .swiftMath)
                 : .empty
             // Before anything below can ask to reveal a block (landing,
-            // cross-document anchor): the containers of THESE blocks.
+            // cross-document anchor): the containers and sections of THESE
+            // blocks, the reader's choices and folds carried over.
             containers.install(blocks: blocks, contentVersion: contentVersion, table: measured.table,
                                rhythm: measured.rhythm, fontScale: scale)
             headings = ToCEntry.entries(of: blocks)
@@ -1634,7 +1639,12 @@ struct MarkdownView: View {
                             copySection(entry)
                         }
                     },
-                    isReadingMode: isReadingMode
+                    isReadingMode: isReadingMode,
+                    // A chevron only where the section holds something.
+                    fold: containers.canFold(blockId: block.id)
+                        ? HeadingBlockView.Fold(isFolded: containers.isFolded(blockId: block.id),
+                                                toggle: { toggleFold(block.id) })
+                        : nil
                 )
 
             case .mathBlock(let latex):
@@ -1669,9 +1679,37 @@ struct MarkdownView: View {
         containers.toggle(id)
     }
 
-    /// Opens every closed container block `blockId` is inside (its
-    /// innermost one and up its parents).
-    private func revealContainers(of blockId: String) {
+    /// Folds or unfolds the section under heading `blockId` (its chevron):
+    /// view state of this window only — side by side too, where the
+    /// preview re-parses keep it by the heading's id. The presentation is
+    /// rebuilt once, here; the list reinstalls its rows and keeps the
+    /// reader's place by block id (`BlockListUpdate`).
+    private func toggleFold(_ blockId: String) {
+        containers.toggleFold(blockId: blockId)
+    }
+
+    /// What the View menu's fold commands may do in this tab now.
+    private var foldMenuState: FoldMenuState {
+        FoldMenuState(canFoldAll: containers.folds.canFoldAll, hasFolds: containers.folds.hasFolds,
+                      isEditing: editSession.isActive, isSideBySide: isSideBySide)
+    }
+
+    /// View ▸ Fold All Sections / Unfold All Sections. Gated by the same
+    /// state as the menu (a stale key equivalent does nothing); the list
+    /// keeps the reader on the heading that folded their top row.
+    private func applyFoldAll(_ command: FoldAllCommand) {
+        let state = foldMenuState
+        switch command {
+        case .foldAll: guard state.canFoldAll else { return }
+        case .unfoldAll: guard state.canUnfoldAll else { return }
+        }
+        containers.apply(command)
+    }
+
+    /// Shows block `blockId`: opens every closed container it is inside
+    /// (its innermost one and up its parents) and unfolds exactly the
+    /// folded sections that hide it — one rebuild (`DocumentContainers.reveal`).
+    private func revealHiddenRows(of blockId: String) {
         containers.reveal(blockId: blockId)
     }
 
@@ -1713,7 +1751,9 @@ struct MarkdownView: View {
     private func copySection(_ entry: ToCEntry) {
         let source = SideBySidePreview.sectionSource(isShowing: isSideBySideShowing, installed: installedText,
                                                      current: currentText)
-        if let section = SectionExtractor.extractSection(from: source, entry: entry, headings: headings) {
+        // The section as the chevron folds it (`SectionBounds`), read from
+        // the blocks the headings came from.
+        if let section = SectionExtractor.extractSection(from: source, entry: entry, blocks: cachedBlocks) {
             copyToClipboard(section)
         }
     }
@@ -1879,10 +1919,12 @@ struct MarkdownView: View {
     /// the coordinator acts on, so asking twice for the same block scrolls twice
     /// and an unrelated body re-evaluation scrolls not at all.
     private func requestScroll(to blockId: String, anchor: VirtualBlockList.Anchor, animated: Bool) {
-        // A heading, match or anchor inside a closed `<details>`: open it
-        // (and every one around it) first, as a browser's find does. The
-        // list installs the new rows before it scrolls.
-        revealContainers(of: blockId)
+        // A heading, match or anchor inside a closed `<details>` or a folded
+        // section: open it (and every one around it) first, as a browser's
+        // find does. The ONE place a jump reveals — Contents, links, search
+        // focus, the Source Edit landing all come through here. The list
+        // installs the new rows before it scrolls.
+        revealHiddenRows(of: blockId)
         scrollRequestToken += 1
         scrollRequest = VirtualBlockList.ScrollRequest(blockId: blockId, anchor: anchor,
                                                       animated: animated, token: scrollRequestToken)
@@ -2318,9 +2360,16 @@ struct ContainerDisclosureControl: View {
 /// a right click opens the DOCUMENT's context menu, as anywhere else in the
 /// document (`SelectionController.contextMenu`: Copy and Select All — Look
 /// Up only over a word, never over the triangle), and toggles nothing.
+/// `ignoresDrags` (the heading fold chevron): a press that moves more than
+/// `stillClickTolerance` before it is released does nothing — a drag that
+/// happens to start on the control is not a click.
 struct DisclosureHitArea: NSViewRepresentable {
     let toolTip: String
+    var ignoresDrags = false
     let action: () -> Void
+
+    /// How far a press may move and still count as a click (`ignoresDrags`).
+    static let stillClickTolerance: CGFloat = 3
 
     final class HitView: NSView {
         var action: () -> Void = {}
@@ -2332,6 +2381,10 @@ struct DisclosureHitArea: NSViewRepresentable {
         /// The press was a Control-click: its menu was shown, its mouse-up
         /// toggles nothing.
         private var pressShowedMenu = false
+        /// See `DisclosureHitArea.ignoresDrags`.
+        var ignoresDrags = false
+        /// Where the press went down, in window coordinates.
+        private var pressLocation: NSPoint?
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -2351,6 +2404,7 @@ struct DisclosureHitArea: NSViewRepresentable {
         // arrow keys in the field.
         override func mouseDown(with event: NSEvent) {
             selectionController?.takeFocusForClick()
+            pressLocation = event.locationInWindow
             pressShowedMenu = event.modifierFlags.contains(.control)
             if pressShowedMenu { showContextMenu(for: event) }
         }
@@ -2360,6 +2414,11 @@ struct DisclosureHitArea: NSViewRepresentable {
                 return
             }
             guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            if ignoresDrags, let start = pressLocation,
+               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y)
+                > DisclosureHitArea.stillClickTolerance {
+                return
+            }
             action()
             // The rows may be re-laid out under the pointer: keep the hand.
             NSCursor.pointingHand.set()
@@ -2382,6 +2441,7 @@ struct DisclosureHitArea: NSViewRepresentable {
     func makeNSView(context: Context) -> HitView {
         let view = HitView()
         view.action = action
+        view.ignoresDrags = ignoresDrags
         view.toolTip = toolTip
         view.selectionController = context.environment.blockSelection?.controller
         return view
@@ -2389,6 +2449,7 @@ struct DisclosureHitArea: NSViewRepresentable {
 
     func updateNSView(_ view: HitView, context: Context) {
         view.action = action
+        view.ignoresDrags = ignoresDrags
         view.selectionController = context.environment.blockSelection?.controller
         if view.toolTip != toolTip { view.toolTip = toolTip }
     }

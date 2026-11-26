@@ -101,6 +101,17 @@ struct FocusedDiscardSourceChangesKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
+/// View ▸ Fold All Sections / Unfold All Sections, in the FOCUSED document
+/// only. `FoldMenuState` lives in HeadingFolds.swift (compiled into the
+/// tests).
+struct FocusedFoldMenuStateKey: FocusedValueKey {
+    typealias Value = FoldMenuState
+}
+
+struct FocusedFoldAllActionKey: FocusedValueKey {
+    typealias Value = (FoldAllCommand) -> Void
+}
+
 extension FocusedValues {
     var sourceEditState: SourceEditMenuState? {
         get { self[FocusedSourceEditStateKey.self] }
@@ -173,6 +184,14 @@ extension FocusedValues {
     var isReadingMode: Bool? {
         get { self[FocusedReadingModeStateKey.self] }
         set { self[FocusedReadingModeStateKey.self] = newValue }
+    }
+    var foldMenuState: FoldMenuState? {
+        get { self[FocusedFoldMenuStateKey.self] }
+        set { self[FocusedFoldMenuStateKey.self] = newValue }
+    }
+    var foldAllAction: ((FoldAllCommand) -> Void)? {
+        get { self[FocusedFoldAllActionKey.self] }
+        set { self[FocusedFoldAllActionKey.self] = newValue }
     }
 }
 
