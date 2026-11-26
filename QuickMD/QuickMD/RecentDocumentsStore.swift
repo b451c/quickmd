@@ -115,9 +115,11 @@ final class RecentDocumentsStore: ObservableObject {
 
     private let environment: Environment
     /// Windows that already registered their document (MarkdownView's
-    /// per-window token), with their order for the cap. Deliberately NOT
-    /// emptied by a clear: an open window does not re-add what was cleared.
-    private var rememberedWindows: Set<UUID> = []
+    /// per-window token) and the URL each one shows, with their order for
+    /// the cap. A rename finds its row through this URL (`documentMoved`).
+    /// Deliberately NOT emptied by a clear: an open window does not re-add
+    /// what was cleared.
+    private var rememberedWindows: [UUID: URL] = [:]
     private var rememberedOrder: [UUID] = []
     /// nil until `installGates()` ran, then what it installed.
     private(set) var gates: Gates?
@@ -144,15 +146,37 @@ final class RecentDocumentsStore: ObservableObject {
         documents = Self.seed(shownSystemRecents())
     }
 
-    /// The key of a removed row: FNV-1a 64 of the standardized path (the
-    /// `FolderAccessBroker.bookmarkKeyPath` rule), so two spellings of one
-    /// path are one key. A file URL's path is already the file system's
-    /// decomposed form, so a name's two Unicode forms are one key too
-    /// (measured; pinned by a test). From the URL alone (the
-    /// `standardizedFileURL` the store uses everywhere): no file is opened or
-    /// read.
+    /// THE "same file" spelling of the store: every comparison of two URLs in
+    /// the store, and the removed keys, go through it. It never depends on
+    /// the file existing: `URL.standardizedFileURL` drops "/private" only
+    /// while the file exists (measured: `/private/tmp/x.md` gives `/tmp/x.md`
+    /// while it exists and stays as it is once it is gone), so a renamed
+    /// file's old URL stopped matching its row. Here, from the URL alone (no
+    /// file is touched):
+    /// 1. `URL.standardized` (dot segments, lexical);
+    /// 2. the three `/private` links mapped textually: `/private/tmp`,
+    ///    `/private/var`, `/private/etc` become `/tmp`, `/var`, `/etc` (the
+    ///    spelling `standardizedFileURL` gives an existing file);
+    /// 3. decomposed Unicode (NFD) by our own call, so a name's two Unicode
+    ///    forms are one key on every macOS.
+    ///
+    /// Not `FolderAccessBroker.bookmarkKeyPath`: that is the bookmark key
+    /// (constraint 26) and stays as it is.
+    nonisolated static func fileKey(_ url: URL) -> String {
+        var path = url.standardized.path
+        for link in ["/tmp", "/var", "/etc"] {
+            let target = "/private" + link
+            if path == target || path.hasPrefix(target + "/") {
+                path.removeFirst("/private".count)
+                break
+            }
+        }
+        return path.decomposedStringWithCanonicalMapping
+    }
+
+    /// The stored key of a removed row: FNV-1a 64 of `fileKey`.
     nonisolated static func removalKey(for url: URL) -> UInt64 {
-        StableHash.fnv1a64(FolderAccessBroker.bookmarkKeyPath(url))
+        StableHash.fnv1a64(fileKey(url))
     }
 
     /// THE filter: the system's list without the rows the reader removed.
@@ -180,14 +204,13 @@ final class RecentDocumentsStore: ObservableObject {
     }
 
     /// The system's list as the session list holds it: standardized, one
-    /// entry per file (the first, i.e. the newest), capped.
+    /// entry per file (`fileKey`; the first, i.e. the newest), capped.
     private static func seed(_ urls: [URL]) -> [URL] {
-        var seen = Set<URL>()
+        var seen = Set<String>()
         var result: [URL] = []
         for url in urls {
-            let std = url.standardizedFileURL
-            guard seen.insert(std).inserted else { continue }
-            result.append(std)
+            guard seen.insert(fileKey(url)).inserted else { continue }
+            result.append(url.standardizedFileURL)
             if result.count == maxEntries { break }
         }
         return result
@@ -215,8 +238,8 @@ final class RecentDocumentsStore: ObservableObject {
     /// unless every open document of that file was refused by a clear or a
     /// remove (a window whose token the cap dropped, an `onAppear` again).
     func noteOpened(_ url: URL, window: UUID) {
-        guard remember(window) else { return }
-        let open = openDocuments(at: url.standardizedFileURL)
+        guard remember(window, showing: url) else { return }
+        let open = openDocuments(at: url)
         if !open.isEmpty, open.allSatisfy({ !notePolicy.allowsNote(for: $0) }) { return }
         register(url)
     }
@@ -229,37 +252,46 @@ final class RecentDocumentsStore: ObservableObject {
     /// opening: released, and listed on both lists. (The same open from
     /// Finder or `open` never reaches our code: a recorded limit.)
     func noteOpenedAgain(_ url: URL) {
-        let std = url.standardizedFileURL
-        let refused = openDocuments(at: std).filter { !notePolicy.allowsNote(for: $0) }
+        let refused = openDocuments(at: url).filter { !notePolicy.allowsNote(for: $0) }
         guard !refused.isEmpty else { return }
         notePolicy.release(refused)
-        register(std)
+        register(url)
     }
 
-    /// An open document's file was renamed or moved (its view's
-    /// `documentURL` changed). The listed entry follows IN PLACE; a file that
-    /// is not listed (a cleared one included) is not added, and the window's
-    /// token is left alone. The system's entry is a bookmark and follows the
-    /// file by itself (measured), so a REMOVED file's key follows it too:
-    /// otherwise its entry would come back under the new name.
-    func documentMoved(from old: URL, to new: URL) {
-        let oldStd = old.standardizedFileURL
-        let newStd = new.standardizedFileURL
-        guard oldStd != newStd else { return }
-        let oldKey = Self.removalKey(for: oldStd)
-        if removedKeys.contains(oldKey) {
+    /// The file of `window`'s document was renamed or moved (its view's
+    /// `documentURL` changed to `new`). The row is found through the URL the
+    /// store already knows for that window, never by standardizing the old
+    /// path (it no longer exists). The listed entry follows IN PLACE; a file
+    /// that is not listed (a cleared one included) is not added, and the
+    /// window's token is left alone.
+    /// The system's entry is a bookmark and follows the file by itself
+    /// (measured), so the removed keys follow too:
+    /// - a REMOVED file's key moves to the new name (else its entry would
+    ///   come back under that name);
+    /// - a file that was not removed takes the new name's key out of the
+    ///   removed rows (the reader's open file now has that name).
+    func documentMoved(window: UUID, to new: URL) {
+        guard let old = rememberedWindows[window] else { return }
+        rememberedWindows[window] = new
+        let oldKey = Self.fileKey(old)
+        let newKey = Self.fileKey(new)
+        guard oldKey != newKey else { return }
+        let oldHash = StableHash.fnv1a64(oldKey)
+        let newHash = StableHash.fnv1a64(newKey)
+        if removedKeys.contains(oldHash) {
             // In place; the new key once.
-            let newKey = Self.removalKey(for: newStd)
             setRemovedKeys(removedOrder.compactMap { key in
-                key == oldKey ? newKey : (key == newKey ? nil : key)
+                key == oldHash ? newHash : (key == newHash ? nil : key)
             })
+        } else {
+            setRemovedKeys(removedOrder.filter { $0 != newHash })
         }
-        guard let index = documents.firstIndex(where: { $0.standardizedFileURL == oldStd }) else { return }
+        guard let index = documents.firstIndex(where: { Self.fileKey($0) == oldKey }) else { return }
         var moved = documents
-        moved[index] = newStd
+        moved[index] = new.standardizedFileURL
         // The new name listed before (another file had it): no duplicate.
         documents = moved.enumerated()
-            .filter { $0.offset == index || $0.element.standardizedFileURL != newStd }
+            .filter { $0.offset == index || Self.fileKey($0.element) != newKey }
             .map(\.element)
     }
 
@@ -274,10 +306,10 @@ final class RecentDocumentsStore: ObservableObject {
     /// its document goes to the same policy a clear uses, so its close does
     /// not move it to the top of the system list.
     func remove(_ url: URL) {
-        let std = url.standardizedFileURL
-        documents.removeAll { $0.standardizedFileURL == std }
-        notePolicy.refuse(openDocuments(at: std))
-        let key = Self.removalKey(for: std)
+        let fileKey = Self.fileKey(url)
+        documents.removeAll { Self.fileKey($0) == fileKey }
+        notePolicy.refuse(openDocuments(at: url))
+        let key = StableHash.fnv1a64(fileKey)
         setRemovedKeys(removedOrder.filter { $0 != key } + [key])
         // Spec T2c (O2): forget this file's remembered reading position here.
     }
@@ -323,9 +355,10 @@ final class RecentDocumentsStore: ObservableObject {
         }
     }
 
-    /// The open documents that show the file `std` (standardized).
-    private func openDocuments(at std: URL) -> [AnyObject] {
-        environment.openDocuments().filter { environment.fileURL($0)?.standardizedFileURL == std }
+    /// The open documents that show the file of `url` (`fileKey`).
+    private func openDocuments(at url: URL) -> [AnyObject] {
+        let key = Self.fileKey(url)
+        return environment.openDocuments().filter { environment.fileURL($0).map(Self.fileKey) == key }
     }
 
     /// An opening. Duplicates are moved to the top; the list is capped at
@@ -333,11 +366,9 @@ final class RecentDocumentsStore: ObservableObject {
     /// goes).
     private func register(_ url: URL) {
         let std = url.standardizedFileURL
-        let key = Self.removalKey(for: std)
-        if removedKeys.contains(key) {
-            setRemovedKeys(removedOrder.filter { $0 != key })
-        }
-        documents.removeAll { $0.standardizedFileURL == std }
+        let fileKey = Self.fileKey(url)
+        setRemovedKeys(removedOrder.filter { $0 != StableHash.fnv1a64(fileKey) })
+        documents.removeAll { Self.fileKey($0) == fileKey }
         documents.insert(std, at: 0)
         if documents.count > Self.maxEntries {
             documents = Array(documents.prefix(Self.maxEntries))
@@ -345,12 +376,14 @@ final class RecentDocumentsStore: ObservableObject {
         environment.noteSystem(std)
     }
 
-    /// True when `window` was not remembered yet (and is now).
-    private func remember(_ window: UUID) -> Bool {
-        guard rememberedWindows.insert(window).inserted else { return false }
+    /// True when `window` was not remembered yet (and is now, with the URL
+    /// its view shows).
+    private func remember(_ window: UUID, showing url: URL) -> Bool {
+        guard rememberedWindows[window] == nil else { return false }
+        rememberedWindows[window] = url
         rememberedOrder.append(window)
         if rememberedOrder.count > Self.maxRememberedWindows {
-            rememberedWindows.remove(rememberedOrder.removeFirst())
+            rememberedWindows.removeValue(forKey: rememberedOrder.removeFirst())
         }
         return true
     }

@@ -750,12 +750,12 @@ struct MarkdownView: View {
         .focusedSceneValue(\.discardSourceChangesAction, { editSession.discardChanges() })
         // A document can be moved or renamed while open: the session's URL
         // and the watcher follow the view's (both set on appear too), and so
-        // does its row in the recent list. A "file missing" from the old path
-        // no longer applies. The capture list holds the PREVIOUS value (the
-        // macOS 13 form passes only the new one).
-        .onChange(of: documentURL) { [documentURL] url in
-            if let old = documentURL, let url {
-                RecentDocumentsStore.shared.documentMoved(from: old, to: url)
+        // does its row in the recent list (found through this window's token:
+        // the old path no longer exists). A "file missing" from the old path
+        // no longer applies.
+        .onChange(of: documentURL) { url in
+            if let url {
+                RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
             editSession.environment.documentURL = url
             startWatching(url)

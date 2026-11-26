@@ -524,40 +524,125 @@ final class RecentDocumentsStoreTests: XCTestCase {
 
     // MARK: - A renamed or moved open document
 
-    func testAMovedDocumentKeepsItsPlaceUnderItsNewName() {
-        let store = makeStore()
-        for name in ["y", "x", "z"] { store.noteOpened(doc(name), window: UUID()) }
-        let noted = system.noted
-        store.documentMoved(from: doc("x"), to: doc("x2"))
-        XCTAssertEqual(store.documents, [doc("z"), doc("x2"), doc("y")])
-        XCTAssertEqual(system.noted, noted, "the system's entry is a bookmark and follows the file")
+    /// Opens `names` in that order, one window each; returns the tokens.
+    @discardableResult
+    private func openWindows(_ store: RecentDocumentsStore, _ names: [String]) -> [String: UUID] {
+        var tokens: [String: UUID] = [:]
+        for name in names {
+            let token = UUID()
+            tokens[name] = token
+            store.noteOpened(doc(name), window: token)
+        }
+        return tokens
     }
 
-    func testAMovedDocumentThatIsNotListedIsNotAdded() {
+    func testAMovedDocumentKeepsItsPlaceUnderItsNewName() {
         let store = makeStore()
+        let windows = openWindows(store, ["y", "x", "z"])
+        let noted = system.noted
+        store.documentMoved(window: windows["x"]!, to: doc("x2"))
+        XCTAssertEqual(store.documents, [doc("z"), doc("x2"), doc("y")])
+        XCTAssertEqual(system.noted, noted, "the system's entry is a bookmark and follows the file")
+        // A second rename of the same window follows the first.
+        store.documentMoved(window: windows["x"]!, to: doc("x3"))
+        XCTAssertEqual(store.documents, [doc("z"), doc("x3"), doc("y")])
+    }
+
+    /// The GUI case (G1): a file under /tmp was listed as `/tmp/…` (its
+    /// existing spelling), and after the rename the view reports
+    /// `/private/tmp/…` — the old path is gone, so standardizing it no longer
+    /// drops "/private". None of these paths exist here.
+    func testARenameUnderTmpFindsTheRowWhateverTheSpellingOfThePaths() {
+        let store = makeStore()
+        let dir = "/tmp/RecentDocumentsStoreTests-\(UUID().uuidString)"
+        let listed = URL(fileURLWithPath: dir + "/x.md", isDirectory: false)
+        let token = UUID()
+        store.noteOpened(listed, window: token)
         store.noteOpened(doc("y"), window: UUID())
-        store.documentMoved(from: doc("x"), to: doc("x2"))
+        let renamed = URL(fileURLWithPath: "/private" + dir + "/x2.md", isDirectory: false)
+        store.documentMoved(window: token, to: renamed)
+        XCTAssertEqual(store.documents.map(\.lastPathComponent), ["y.md", "x2.md"])
+        XCTAssertEqual(store.documents.count, 2)
+    }
+
+    func testOneFileUnderTmpIsOneRowInEitherSpelling() {
+        let dir = "RecentDocumentsStoreTests-\(UUID().uuidString)"
+        system.urls = [URL(fileURLWithPath: "/tmp/\(dir)/x.md", isDirectory: false)]
+        let store = makeStore()
+        store.noteOpened(URL(fileURLWithPath: "/private/tmp/\(dir)/x.md", isDirectory: false), window: UUID())
+        XCTAssertEqual(store.documents.count, 1)
+        store.remove(URL(fileURLWithPath: "/tmp/\(dir)/x.md", isDirectory: false))
+        system.urls = [URL(fileURLWithPath: "/private/tmp/\(dir)/x.md", isDirectory: false)]
+        XCTAssertEqual(store.shownSystemRecents(), [], "the removed key matches AppKit's other spelling")
+    }
+
+    func testTheFileKeyDoesNotDependOnTheFileExisting() {
+        func key(_ path: String) -> String { RecentDocumentsStore.fileKey(URL(fileURLWithPath: path, isDirectory: false)) }
+        let gone = "RecentDocumentsStoreTests-\(UUID().uuidString)"
+        XCTAssertEqual(key("/private/tmp/\(gone)/x.md"), key("/tmp/\(gone)/x.md"))
+        XCTAssertEqual(key("/private/var/\(gone)/x.md"), key("/var/\(gone)/x.md"))
+        XCTAssertEqual(key("/private/etc/\(gone)/x.md"), key("/etc/\(gone)/x.md"))
+        XCTAssertEqual(key("/tmp/\(gone)/sub/../x.md"), key("/tmp/\(gone)/x.md"))
+        XCTAssertEqual(key("/tmp/\(gone)/caf\u{00E9}.md"), key("/tmp/\(gone)/cafe\u{0301}.md"))
+        // A URL whose path stays precomposed (percent-encoded NFC; Foundation
+        // decomposes only `fileURLWithPath`): one STORED key by our own rule.
+        // (Strings compare canonically anyway; the hash is over bytes.)
+        let precomposed = URL(string: "file:///tmp/\(gone)/caf%C3%A9.md")!
+        XCTAssertTrue(precomposed.path.unicodeScalars.contains("\u{00E9}"), "the probe URL really is NFC")
+        XCTAssertEqual(RecentDocumentsStore.removalKey(for: precomposed),
+                       RecentDocumentsStore.removalKey(for: URL(fileURLWithPath: "/tmp/\(gone)/cafe\u{0301}.md", isDirectory: false)))
+        XCTAssertEqual(key("/private/tmp/\(gone)/x.md"), "/tmp/\(gone)/x.md")
+        // Only those three links, and only as whole components.
+        XCTAssertEqual(key("/private/tmpx/\(gone).md"), "/private/tmpx/\(gone).md")
+        XCTAssertEqual(key("/private/Users/\(gone).md"), "/private/Users/\(gone).md")
+        XCTAssertNotEqual(key("/tmp/\(gone)/x.md"), key("/tmp/\(gone)/y.md"))
+    }
+
+    func testAMoveOfAnUnknownWindowOrARemovedRowAddsNothing() {
+        let store = makeStore()
+        let windows = openWindows(store, ["x", "y"])
+        store.documentMoved(window: UUID(), to: doc("q"))
+        XCTAssertEqual(store.documents, [doc("y"), doc("x")])
+        store.remove(doc("x"))
+        store.documentMoved(window: windows["x"]!, to: doc("x2"))
         XCTAssertEqual(store.documents, [doc("y")])
     }
 
     func testAfterClearAMovedDocumentIsNotAdded() {
         let store = makeStore()
         _ = system.openDocument(doc("x"))
-        store.noteOpened(doc("x"), window: UUID())
+        let token = UUID()
+        store.noteOpened(doc("x"), window: token)
         store.clear()
-        store.documentMoved(from: doc("x"), to: doc("x2"))
+        store.documentMoved(window: token, to: doc("x2"))
         XCTAssertEqual(store.documents, [])
         XCTAssertEqual(system.urls, [])
     }
 
     func testAMoveOntoAListedNameLeavesOneEntry() {
         let store = makeStore()
-        for name in ["n", "x", "y"] { store.noteOpened(doc(name), window: UUID()) }
-        store.documentMoved(from: doc("x"), to: doc("n"))
+        let windows = openWindows(store, ["n", "x"])
+        let yWindow = UUID()
+        store.noteOpened(URL(fileURLWithPath: "/RecentDocumentsStoreTests/sub/../y.md", isDirectory: false), window: yWindow)
+        store.documentMoved(window: windows["x"]!, to: doc("n"))
         XCTAssertEqual(store.documents, [doc("y"), doc("n")])
-        store.documentMoved(from: URL(fileURLWithPath: "/RecentDocumentsStoreTests/sub/../y.md", isDirectory: false),
-                            to: doc("y"))
+        store.documentMoved(window: yWindow, to: doc("y"))
         XCTAssertEqual(store.documents, [doc("y"), doc("n")], "another spelling is not a move")
+    }
+
+    /// Review S1 (G2): a listed document renamed onto a name that was
+    /// removed earlier is the reader's open file under that name: shown.
+    func testAListedDocumentRenamedOntoARemovedNameIsShown() {
+        system.urls = [doc("z")]
+        let store = makeStore()
+        store.remove(doc("z"))
+        let windows = openWindows(store, ["x"])
+        store.documentMoved(window: windows["x"]!, to: doc("z"))
+        system.urls = [doc("z")]  // AppKit's bookmark follows the file
+        XCTAssertEqual(store.removedKeyCount, 0)
+        XCTAssertEqual(store.shownSystemRecents(), [doc("z")])
+        XCTAssertEqual(store.documents, [doc("z")])
+        XCTAssertEqual(makeStore().documents, [doc("z")], "shown after a relaunch too")
     }
 
     // MARK: - A removed row stays removed (the one filter)
@@ -667,10 +752,11 @@ final class RecentDocumentsStoreTests: XCTestCase {
     func testARemovedOpenFileRenamedStaysHidden() {
         let store = makeStore()
         _ = system.openDocument(doc("x"))
-        store.noteOpened(doc("x"), window: UUID())
+        let token = UUID()
+        store.noteOpened(doc("x"), window: token)
         store.remove(doc("x"))
         // The system's bookmark follows the file to its new name.
-        store.documentMoved(from: doc("x"), to: doc("x2"))
+        store.documentMoved(window: token, to: doc("x2"))
         system.urls = [doc("x2")]
         XCTAssertEqual(store.shownSystemRecents(), [])
         XCTAssertEqual(store.removedKeyCount, 1)
