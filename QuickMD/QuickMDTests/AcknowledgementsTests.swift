@@ -14,7 +14,9 @@ import SwiftUI
 /// - the Objective-C originals its files say they were translated from;
 /// - every font file, with its family, version and licence read from the
 ///   font itself (CoreText name table);
-/// - every script, with the version it states, and the notices it carries;
+/// - every script, with the version it states; for Mermaid's bundle, every
+///   package a marker finds in it and every notice it keeps must be listed
+///   in `mermaid-THIRD-PARTY-NOTICES.txt`, generated for the same version;
 /// - every licence file, which the document must point at by its path in
 ///   the app's resources and, for an MIT licence, reproduce (copyright line
 ///   and text).
@@ -90,7 +92,7 @@ final class AcknowledgementsTests: XCTestCase {
         let phaseStart = try XCTUnwrap(project.range(of: "/* Begin PBXResourcesBuildPhase section */"))
         let phaseEnd = try XCTUnwrap(project.range(of: "/* End PBXResourcesBuildPhase section */"))
         let phase = project[phaseStart.upperBound..<phaseEnd.lowerBound]
-        for name in [BundledDocuments.acknowledgementsFileName, "mermaid-LICENSE.txt"] {
+        for name in [BundledDocuments.acknowledgementsFileName, "mermaid-LICENSE.txt", Self.mermaidNoticesName] {
             XCTAssertTrue(phase.contains("/* \(name) in Resources */"), "\(name) is not in the app's Resources phase")
         }
 
@@ -169,9 +171,9 @@ final class AcknowledgementsTests: XCTestCase {
         }
     }
 
-    /// Every script: the component and the version the file states, and every
-    /// package whose notice the bundle carries.
-    func testEveryBundledScriptIsNamedWithItsVersionAndItsBundledNotices() throws {
+    /// Every script: known, and the component named with the version the
+    /// file states.
+    func testEveryBundledScriptIsNamedWithItsVersion() throws {
         let text = try document()
         let scriptExtensions: Set<String> = ["js", "mjs", "css", "wasm"]
         let scripts = files(under: Self.sources).filter { scriptExtensions.contains($0.pathExtension.lowercased()) }
@@ -181,20 +183,101 @@ final class AcknowledgementsTests: XCTestCase {
                 XCTFail("\(relativePath(script)): a bundled script this test does not know; name it in Acknowledgements.md and here")
                 continue
             }
-            let source = try String(contentsOf: script, encoding: .utf8)
-            let versionRange = try XCTUnwrap(source.range(of: #"version:"[0-9]+\.[0-9]+\.[0-9]+""#, options: .regularExpression))
-            let version = source[versionRange].dropFirst("version:\"".count).dropLast()
+            let version = try mermaidVersion(in: String(contentsOf: script, encoding: .utf8))
             XCTAssertTrue(text.contains("Mermaid \(version),"), "Acknowledgements.md does not name Mermaid \(version)")
-            // esbuild keeps the bundled packages' notices in one closing block.
-            let block = try XCTUnwrap(source.range(of: "/*! Bundled license information:"), "the notices block")
-            let packages = source[block.upperBound...].split(separator: "\n")
-                .filter { !$0.hasPrefix(" ") && $0.hasSuffix(":") && $0.contains("/") }
-                .map { String($0.prefix { $0 != "/" }) }
-            XCTAssertFalse(packages.isEmpty)
-            for package in packages {
-                XCTAssertTrue(text.range(of: package, options: .caseInsensitive) != nil,
-                              "the Mermaid bundle carries the notice of \(package): not named")
-            }
+        }
+    }
+
+    // MARK: - What Mermaid's bundle carries
+
+    /// The notices of every package inside `mermaid.min.js`
+    /// (`Resources/mermaid-THIRD-PARTY-NOTICES.txt`; generator and its input
+    /// list: docs notes of spec T8).
+    private static let mermaidNoticesName = "mermaid-THIRD-PARTY-NOTICES.txt"
+
+    /// Strings that exist in `mermaid.min.js` only because a package's code is
+    /// in it, each found in that package's own sources (the bundle's source
+    /// map) and nowhere else. Reviewer's five first: note that
+    /// `this.chevrotainLexer=new` is Langium's code (its lexer builds
+    /// Chevrotain's), so Chevrotain has markers of its own.
+    private static let bundledPackageMarkers: [(marker: String, package: String)] = [
+        ("katex-display", "katex"),
+        ("dayjs_plugin_isoWeek", "dayjs"),
+        ("langiumDocumentFactory", "langium"),
+        ("this.chevrotainLexer=new", "langium"),
+        ("marked(): input parameter", "marked"),
+        ("The path does not start with the walker's top Rule!", "chevrotain"),
+        ("Range out of order in character class", "@chevrotain/regexp-to-ast"),
+        ("Invalid production type encountered", "chevrotain-allstar"),
+        ("data-tt-policy-suffix", "dompurify"),
+        ("node shape can not be used at small sizes so", "cytoscape"),
+        ("cytoscapeCoseBilkent", "cytoscape-cose-bilkent"),
+        ("Edge owner graph or owner graph manager is null!", "layout-base"),
+        ("invalid format: ", "d3-format"),
+        ("too late; already running", "d3-transition"),
+        ("http://www.w3.org/2000/xmlns/", "d3-selection"),
+        ("Cannot set a named edge when isMultigraph = false", "dagre-d3-es"),
+        ("can not read an implicit mapping pair; a colon is missed", "js-yaml"),
+        ("Cannot change both RGB and HSL channels at the same time", "khroma"),
+        ("lodash modularize exports=\"es\" -o ./", "lodash-es"),
+        ("A curve must have at least three points.", "roughjs"),
+        ("Random bytes length must be >= 16", "uuid"),
+        ("Initial bisect points must have opposite signs", "@upsetjs/venn.js"),
+        ("In a Browser environments only Uint8Arrays are supported.", "vscode-jsonrpc"),
+        ("Unknown change event received", "vscode-languageserver-textdocument"),
+        ("[UriError]: Scheme contains illegal characters.", "vscode-uri"),
+        ("Path must be a string. Received ", "path-browserify"),
+        ("Multiple root nodes are not allowed in a treemap.", "@mermaid-js/parser"),
+    ]
+
+    /// The version `mermaid.min.js` states (`version:"11.14.0"`).
+    private func mermaidVersion(in bundle: String) throws -> String {
+        let range = try XCTUnwrap(bundle.range(of: #"version:"[0-9]+\.[0-9]+\.[0-9]+""#, options: .regularExpression))
+        return String(bundle[range].dropFirst("version:\"".count).dropLast())
+    }
+
+    /// The notices file is shipped, is for the bundle's Mermaid version, and
+    /// lists (with a licence block) every package whose code a marker finds
+    /// in the bundle and every package whose notice the bundle keeps; the
+    /// document points at it.
+    func testTheMermaidNoticesCoverEveryPackageTheBundleCarries() throws {
+        let bundle = try String(contentsOf: Self.sources.appendingPathComponent("Resources/mermaid.min.js"), encoding: .utf8)
+        let notices = try String(contentsOf: Self.sources.appendingPathComponent("Resources/\(Self.mermaidNoticesName)"),
+                                 encoding: .utf8)
+        let version = try mermaidVersion(in: bundle)
+        XCTAssertTrue(notices.hasPrefix("Third-party software in mermaid.min.js (Mermaid \(version))\n"),
+                      "the notices are for another Mermaid than the bundle's \(version): regenerate them")
+        XCTAssertTrue(try document().contains("`\(Self.mermaidNoticesName)`"), "Acknowledgements.md points at the notices")
+        let shipped = Self.builtApp.appendingPathComponent("Contents/Resources/\(Self.mermaidNoticesName)")
+        XCTAssertEqual(try? Data(contentsOf: shipped), notices.data(using: .utf8), "the built app carries the notices")
+
+        // The package list: "  name version (licence)" lines after "Packages (N):".
+        let lines = notices.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let listStart = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("Packages (") })
+        let listed = lines[(listStart + 1)...].prefix { $0.hasPrefix("  ") }.map { String($0.dropFirst(2)) }
+        XCTAssertEqual(lines[listStart], "Packages (\(listed.count)):")
+        let headers = Set(lines.filter { !$0.hasPrefix(" ") })
+        for entry in listed {
+            XCTAssertTrue(headers.contains(entry), "\(entry) has no licence block")
+        }
+        func isListed(_ package: String) -> Bool { listed.contains { $0.hasPrefix(package + " ") } }
+
+        var found = 0
+        for (marker, package) in Self.bundledPackageMarkers where bundle.contains(marker) {
+            found += 1
+            XCTAssertTrue(isListed(package), "mermaid.min.js carries \(package) (\"\(marker)\"): not in the notices")
+        }
+        XCTAssertGreaterThanOrEqual(found, Self.bundledPackageMarkers.count - 2,
+                                    "the markers no longer match the bundle: refresh the table with the new Mermaid")
+
+        // esbuild keeps some packages' legal comments in one closing block.
+        let block = try XCTUnwrap(bundle.range(of: "/*! Bundled license information:"), "the bundle's notices block")
+        let kept = bundle[block.upperBound...].split(separator: "\n")
+            .filter { !$0.hasPrefix(" ") && $0.hasSuffix(":") && $0.contains("/") }
+            .map { String($0.prefix { $0 != "/" }) }
+        XCTAssertFalse(kept.isEmpty)
+        for package in kept {
+            XCTAssertTrue(isListed(package), "the bundle keeps the notice of \(package): not in the notices")
         }
     }
 

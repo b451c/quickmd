@@ -22,7 +22,7 @@ Draws `mermaid` diagrams, offline. Mermaid 11.14.0, bundled as `mermaid.min.js`,
 
 Copyright (c) 2014 - 2022 Knut Sveidqvist. MIT License (below), bundled as `mermaid-LICENSE.txt`.
 
-The Mermaid bundle also contains DOMPurify (Apache License 2.0 and Mozilla Public License 2.0), js-yaml (MIT), lodash-es (MIT, based on Underscore.js) and code in Cytoscape.js under the MIT License. Their notices are kept at the end of `mermaid.min.js`.
+Mermaid's bundle contains code from other open-source packages, among them D3, KaTeX, Cytoscape.js, Langium, Chevrotain, dagre-d3-es, DOMPurify, lodash-es, marked, js-yaml and Day.js, under the MIT, ISC, BSD-3-Clause and Apache-2.0 licences (DOMPurify: Apache-2.0 or MPL-2.0). Every one of them, with its version and licence text, is listed in `mermaid-THIRD-PARTY-NOTICES.txt`.
 
 ## Math fonts
 
