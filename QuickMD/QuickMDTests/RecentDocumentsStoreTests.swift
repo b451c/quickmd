@@ -34,6 +34,8 @@ final class RecentDocumentsStoreTests: XCTestCase {
         var gateInstalls = 0
         var gateAnswer = true
         var gate: RecentNotePolicy?
+        /// The system's own cap (`maximumRecentDocumentCount`); nil = none.
+        var cap: Int?
 
         var environment: RecentDocumentsStore.Environment {
             .init(
@@ -44,6 +46,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
                 },
                 clearSystem: { [unowned self] in clears += 1; urls.removeAll() },
                 openDocuments: { [unowned self] in open },
+                fileURL: { ($0 as? FakeDocument)?.url },
                 installGate: { [unowned self] policy in
                     gateInstalls += 1
                     if gateAnswer { gate = policy }
@@ -54,6 +57,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         private func put(_ url: URL) {
             urls.removeAll { $0 == url }
             urls.insert(url, at: 0)
+            if let cap, urls.count > cap { urls.removeLast(urls.count - cap) }
         }
 
         /// AppKit's own note (`addDocument:` / `removeDocument:`), through
@@ -191,21 +195,74 @@ final class RecentDocumentsStoreTests: XCTestCase {
 
     // MARK: - Remove
 
-    func testRemoveTakesTheDocumentOffTheSessionListOnly() {
+    func testRemoveTakesTheDocumentOffBothListsInTheirOrder() {
         system.urls = [doc("a")]
         let store = makeStore()
         let windowX = UUID()
         store.noteOpened(doc("x"), window: windowX)
         store.noteOpened(doc("y"), window: UUID())
+        XCTAssertEqual(system.urls, [doc("y"), doc("x"), doc("a")])
         store.remove(URL(fileURLWithPath: "/RecentDocumentsStoreTests/sub/../x.md", isDirectory: false))
         XCTAssertEqual(store.documents, [doc("y"), doc("a")])
-        XCTAssertEqual(system.urls, [doc("y"), doc("x"), doc("a")],
-                       "the system list keeps it (File ▸ Open Recent, the seed at the next launch)")
-        XCTAssertEqual(system.clears, 0)
+        XCTAssertEqual(system.urls, [doc("y"), doc("a")],
+                       "off File ▸ Open Recent and off the seed of the next launch, the others in their order")
+        XCTAssertEqual(system.clears, 1)
+        XCTAssertEqual(Array(system.noted.suffix(2)), [doc("a"), doc("y")], "noted again oldest first")
         // Its tab shown again does not bring it back either.
         store.noteOpened(doc("x"), window: windowX)
         XCTAssertEqual(store.documents, [doc("y"), doc("a")])
-        XCTAssertEqual(system.noted, [doc("x"), doc("y")])
+        XCTAssertEqual(system.urls, [doc("y"), doc("a")])
+    }
+
+    func testRemoveFromAFullSystemListDropsExactlyThatEntry() {
+        system.cap = 10
+        system.urls = (0..<10).map { doc("s\($0)") }
+        let store = makeStore()
+        store.remove(doc("s4"))
+        XCTAssertEqual(system.urls, (0..<10).filter { $0 != 4 }.map { doc("s\($0)") })
+        XCTAssertEqual(store.documents, system.urls)
+    }
+
+    func testRemoveOfAFileTheSystemDoesNotListLeavesTheSystemListAlone() {
+        system.urls = [doc("a"), doc("b")]
+        let store = makeStore()
+        store.remove(doc("z"))
+        XCTAssertEqual(system.clears, 0)
+        XCTAssertEqual(system.noted, [])
+        XCTAssertEqual(system.urls, [doc("a"), doc("b")])
+        XCTAssertEqual(system.gateInstalls, 0)
+    }
+
+    func testARemovedDocumentThatIsOpenStaysOffWhenItCloses() {
+        let store = makeStore()
+        let x = system.openDocument(doc("x"))
+        store.noteOpened(doc("x"), window: UUID())
+        let y = system.openDocument(doc("y"))
+        store.noteOpened(doc("y"), window: UUID())
+        store.remove(doc("x"))
+        XCTAssertEqual(system.gateInstalls, 1, "the gate goes in with the first refusal")
+        XCTAssertEqual(system.urls, [doc("y")])
+        system.close(x)
+        XCTAssertEqual(system.urls, [doc("y")], "its close does not put it back")
+        system.close(y)
+        XCTAssertEqual(system.urls, [doc("y")])
+        // Opened again later: an opening.
+        _ = system.openDocument(doc("x"))
+        XCTAssertEqual(system.urls, [doc("x"), doc("y")])
+    }
+
+    func testClearAfterRemoveEmptiesEverythingAndKeepsBothOff() {
+        let store = makeStore()
+        let x = system.openDocument(doc("x"))
+        let y = system.openDocument(doc("y"))
+        store.remove(doc("x"))
+        store.clear()
+        XCTAssertEqual(store.documents, [])
+        XCTAssertEqual(system.urls, [])
+        XCTAssertEqual(store.notePolicy.refusedCount, 2)
+        system.close(x)
+        system.close(y)
+        XCTAssertEqual(system.urls, [])
     }
 
     // MARK: - The remembered windows are bounded

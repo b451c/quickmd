@@ -23,7 +23,9 @@ private let recentsLog = Logger(subsystem: "pl.falami.studio.QuickMD", category:
 ///   `RecentNotePolicy`). `clear()` hands the documents open at that moment to
 ///   `notePolicy`, and the gate in front of AppKit's
 ///   `noteNewRecentDocument:` refuses their notes for as long as they live.
-///   One gate, one policy: there is no second way to keep an entry off a list.
+///   One gate, one policy: AppKit's own notes are refused there and nowhere
+///   else. The sidebar's per-row `remove` takes one entry off the system
+///   list (a rebuild) and hands an open document to the same policy.
 ///
 /// AppKit is reached only through `Environment`, so tests never touch
 /// `NSDocumentController.shared` (the live one is `Environment.appKit`).
@@ -41,6 +43,8 @@ final class RecentDocumentsStore: ObservableObject {
         var clearSystem: @MainActor () -> Void
         /// The documents open right now (`NSDocument`s in the app).
         var openDocuments: @MainActor () -> [AnyObject]
+        /// The file an open document shows (`NSDocument.fileURL`).
+        var fileURL: @MainActor (AnyObject) -> URL?
         /// Puts the policy in front of AppKit's own notes
         /// (`noteNewRecentDocument:`); false = no gate, AppKit notes as before.
         var installGate: @MainActor (RecentNotePolicy) -> Bool
@@ -99,13 +103,30 @@ final class RecentDocumentsStore: ObservableObject {
         register(url)
     }
 
-    /// Takes a document off the SESSION list only (the sidebar's per-row
-    /// remove). The system list keeps it, so File ▸ Open Recent still shows
-    /// it and the sidebar lists it again after a relaunch (seeded from the
-    /// system list); AppKit offers no public call to remove one entry.
+    /// The sidebar's per-row remove: off BOTH lists, and it stays off (before
+    /// 1.17 only the sidebar forgot it: File ▸ Open Recent kept it and the
+    /// sidebar listed it again after a relaunch).
+    /// - AppKit has no call that removes one entry, so the system list is
+    ///   rebuilt without it: emptied, then the remaining entries noted again
+    ///   OLDEST first (each note puts its entry on top, so the order is kept;
+    ///   fewer entries than before, so the system's cap drops none). Only
+    ///   when the system list holds the file.
+    /// - If the file is open, its close must not put it back: that document
+    ///   goes to the same policy a clear uses. A later opening of the file
+    ///   lists it again.
     func remove(_ url: URL) {
         let std = url.standardizedFileURL
         documents.removeAll { $0.standardizedFileURL == std }
+        let open = environment.openDocuments().filter {
+            environment.fileURL($0)?.standardizedFileURL == std
+        }
+        if !open.isEmpty { refuseNotes(for: open) }
+        let system = environment.systemRecents()
+        let remaining = system.filter { $0.standardizedFileURL != std }
+        if remaining.count < system.count {
+            environment.clearSystem()
+            for entry in remaining.reversed() { environment.noteSystem(entry) }
+        }
         // Spec T2c (O2): forget this file's remembered reading position here.
     }
 
@@ -120,13 +141,14 @@ final class RecentDocumentsStore: ObservableObject {
         // Spec T2c (O2): forget every remembered reading position here.
     }
 
-    /// The gate goes in at the FIRST clear, synchronously, before anything is
-    /// refused: until then the policy refuses nothing, so a gate would only
-    /// pass notes through, and no note made after a clear can reach AppKit
-    /// before the clear that installs it. A clear is a reader's action, so
-    /// this is long after `applicationDidFinishLaunching` (constraint 32),
-    /// and AppKit's method stays untouched for readers who never clear. One
-    /// try: a missing method stays missing.
+    /// The gate goes in the FIRST time anything is refused (a clear, or the
+    /// remove of an open file), synchronously, before the refusal: until then
+    /// the policy refuses nothing, so a gate would only pass notes through,
+    /// and no note made after a clear can reach AppKit before the clear that
+    /// installs it. Both are a reader's action, so this is long after
+    /// `applicationDidFinishLaunching` (constraint 32), and AppKit's method
+    /// stays untouched for readers who never clear. One try: a missing
+    /// method stays missing.
     private func refuseNotes(for openDocuments: [AnyObject]) {
         if isGateInstalled == nil {
             isGateInstalled = environment.installGate(notePolicy)
@@ -165,6 +187,7 @@ extension RecentDocumentsStore.Environment {
             noteSystem: { NSDocumentController.shared.noteNewRecentDocumentURL($0) },
             clearSystem: { NSDocumentController.shared.clearRecentDocuments(nil) },
             openDocuments: { NSDocumentController.shared.documents },
+            fileURL: { ($0 as? NSDocument)?.fileURL },
             installGate: { policy in
                 // The class that implements it is NSDocumentController
                 // (SwiftUI's PlatformDocumentController does not override it).
