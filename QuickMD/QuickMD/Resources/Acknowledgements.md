@@ -22,7 +22,7 @@ Draws `mermaid` diagrams, offline. Mermaid 11.14.0, bundled as `mermaid.min.js`,
 
 Copyright (c) 2014 - 2022 Knut Sveidqvist. MIT License (below), bundled as `mermaid-LICENSE.txt`.
 
-Mermaid's bundle contains code from other open-source packages, among them D3, KaTeX, Cytoscape.js, Langium, Chevrotain, dagre-d3-es, DOMPurify, Lodash, marked, js-yaml, Day.js and Rough.js, under the MIT, ISC, BSD-3-Clause and Apache-2.0 licences (DOMPurify: Apache-2.0 or MPL-2.0); KaTeX's glyph images are under the SIL Open Font License 1.1. `mermaid-THIRD-PARTY-NOTICES.txt` lists every one of those packages with its version and licence text, including the packages that one of them already carries inside its own prebuilt file, and the notices their sources carry. A few short pieces of code are credited in those sources only by a link to where they came from, with no licence named; the file lists them as the sources give them.
+Mermaid's bundle contains code from other open-source packages, among them D3, KaTeX, Cytoscape.js, Langium, Chevrotain, dagre-d3-es, DOMPurify, Lodash, marked, js-yaml, Day.js and Rough.js, under the MIT, ISC, BSD-3-Clause and Apache-2.0 licences (DOMPurify: Apache-2.0 or MPL-2.0); KaTeX's glyph images are under the SIL Open Font License 1.1. `mermaid-THIRD-PARTY-NOTICES.txt` lists every one of those packages with its version and licence text, including the packages that one of them already carries inside its own prebuilt file, and the notices their sources carry. A few short pieces of code are credited in those sources only by a link or a reference to where they came from, with no licence named; the file lists them as the sources give them.
 
 ## Math fonts
 

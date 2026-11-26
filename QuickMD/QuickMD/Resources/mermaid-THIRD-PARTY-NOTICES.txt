@@ -14,8 +14,8 @@ files it publishes on npm, verbatim. Packages with the same texts share
 one block. After them: code inside those packages that carries a
 notice of its own only as a source comment (the minified bundle drops
 it), with the licence text that notice names; code that the sources
-credit only by a link to where it came from, as they give it; and the
-notices the bundle itself keeps at its end.
+credit only by a link or a reference to where it came from, as they
+give it; and the notices the bundle itself keeps at its end.
 
 Packages (79):
   @braintree/sanitize-url 7.1.1 (MIT)
@@ -2609,7 +2609,31 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTI
 USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Code credited in the sources only by a link to where it came from
+Langium 4.2.0: profiler.ts, copyright Y. Daveluy (MIT)
+========================================================================
+/******************************************************************************
+ * Copyright 2025 Y. Daveluy
+ * This program and the accompanying materials are made available under the
+ * terms of the MIT License, which is available in the project root.
+ ******************************************************************************/
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+========================================================================
+Code credited in the sources only by a link or a reference to where it came from
 ========================================================================
 These sources name no licence for it; given here as they give it.
 
@@ -2617,16 +2641,24 @@ These sources name no licence for it; given here as they give it.
 - khroma (luminance.js): SOURCE: https://planetcalc.com/7779
 - khroma (channel.js): SOURCE: https://gist.github.com/mjackson/5311256
 - khroma (mix.js): SOURCE: https://github.com/sass/dart-sass/blob/7457d2e9e7e623d9844ffd037a070cf32d39c348/lib/src/functions/color.dart#L718-L756
-- cytoscape (cytoscape.esm.mjs): code from http://mjijackson.com/2008/02/rgb-to-hsl-and-rgb-to-hsv-color-model-conversion-algorithms-in-javascript
+- cytoscape (cytoscape.esm.mjs): now, convert to rgb code from http://mjijackson.com/2008/02/rgb-to-hsl-and-rgb-to-hsv-color-model-conversion-algorithms-in-javascript
 - cytoscape (cytoscape.esm.mjs): Explained by Blindman67 at https://stackoverflow.com/a/44856925/11028828
 - layout-base (layout-base.js): adapted from: https://stackoverflow.com/a/19303725
 - @chevrotain/utils (to-fast-properties.ts): based on: https://github.com/petkaantonov/bluebird/blob/b97c0d2d487e8c5076e8bd897e0dcd4622d31846/src/util.js#L201-L216
 - chevrotain (lexer.ts): We are mapping charCode above ASCI (256) into buckets each in the size of 256. This is because ASCI are the most common start chars so each one of those will get its own possible token configs vector. Tokens starting with charCodes "above" ASCI are uncommon, so we can "afford" to place these into buckets of possible token configs, What we gain from this is avoiding the case of creating an optimization 'charCodeToPatternIdxToConfig' which would contain 10,000+ arrays of small size (e.g unicode Identifiers scenario). Our 'charCodeToPatternIdxToConfig' max size will now be: 256 + (2^16 / 2^8) - 1 === 511 note the hack for fast division integer part extraction See: https://stackoverflow.com/a/4228528
-- katex (katex.mjs): See http://stackoverflow.com/a/8460753
+- katex (katex.mjs): Some hackery to make ParseError a prototype of Error See http://stackoverflow.com/a/8460753 $FlowFixMe
 - katex (katex.mjs): Taken from TeX source, tex.web, function make_left_right
 - js-yaml (js-yaml.mjs): YAML error class. http://stackoverflow.com/questions/8458984
 - mermaid (utils.ts): Decodes HTML, source: {@link https://github.com/shrpne/entity-decode/blob/v2.0.1/browser.js} @param html - HTML as a string @returns Unescaped HTML
 - mermaid (ganttRenderer.js): From this stack exchange question: http://stackoverflow.com/questions/1890203/unique-for-arrays-in-javascript @param arr
+- dagre-d3-es (util.js): Rectangle intersection algorithm from: http://math.stackexchange.com/questions/108113/find-edge-between-two-boxes
+- mermaid (intersect-rect.js): Rectangle intersection algorithm from: https://math.stackexchange.com/questions/108113/find-edge-between-two-boxes
+- mermaid (regexes.ts): Match Jekyll-style front matter blocks (https://jekyllrb.com/docs/front-matter/). Based on regex used by Jekyll: https://github.com/jekyll/jekyll/blob/6dd3cc21c40b98054851846425af06c64f9fb466/lib/jekyll/document.rb#L10 Note that JS doesn't support the "\A" anchor, which means we can't use multiline mode. Relevant YAML spec: https://yaml.org/spec/1.2.2/#914-explicit-documents
+- cytoscape (cytoscape.esm.mjs): from https://github.com/WICG/EventListenerOptions/blob/gh-pages/explainer.md#feature-detection
+- katex (katex.mjs): AMSMath's automatic \dots, based on \mdots@@ macro.
+- katex (katex.mjs): Spacing, based on amsmath.sty's override of LaTeX defaults \DeclareRobustCommand{\tmspace}[3]{% \ifmmode\mskip#1#2\else\kern#1#3\fi\relax}
+- katex (katex.mjs): New KaTeX logo based on tweaking LaTeX logo
+- langium (indentation-aware.ts): A token builder that is sensitive to indentation in the input text. It will generate tokens for indentation and dedentation based on the indentation level. The first generic parameter corresponds to the names of terminal tokens, while the second one corresponds to the names of keyword tokens. Both parameters are optional and can be imported from `./generated/ast.js`. Inspired by https://github.com/chevrotain/chevrotain/blob/master/examples/lexer/python_indentation/python_indentation.js
 
 ========================================================================
 Notices kept at the end of mermaid.min.js itself

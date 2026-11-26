@@ -287,6 +287,13 @@ final class AcknowledgementsTests: XCTestCase {
         for package in kept {
             XCTAssertTrue(isListed(package), "the bundle keeps the notice of \(package): not in the notices")
         }
+
+        // Found by review in the bundle's sources: a notice with its own
+        // holder (copied with the MIT text) and a code-origin link (listed).
+        let linkOnly = try XCTUnwrap(notices.range(of: "Code credited in the sources only by a link or a reference"))
+        XCTAssertTrue(notices[..<linkOnly.lowerBound].contains("Copyright 2025 Y. Daveluy"), "Langium's profiler.ts notice")
+        XCTAssertTrue(notices[linkOnly.upperBound...].contains("dagre-d3-es (util.js): Rectangle intersection algorithm from:"),
+                      "dagre-d3-es's rectangle-intersection link")
     }
 
     /// What each licence kind's text must contain: its own identifying line
@@ -304,7 +311,7 @@ final class AcknowledgementsTests: XCTestCase {
     /// The blocks of the notices file, pinned: when Mermaid (or what the
     /// generator finds in it) changes, the file is regenerated and this
     /// number with it.
-    private static let mermaidNoticeBlocks = 55
+    private static let mermaidNoticeBlocks = 56
 
     /// Every package the notices cover, as its title reads ("name version
     /// (licence)", `[inside …]` for one inside another's prebuilt file),
@@ -437,7 +444,7 @@ final class AcknowledgementsTests: XCTestCase {
         let rules = lines.indices.filter { lines[$0] == rule }
         XCTAssertEqual(rules.count % 2, 0, "every block has a title between two rules")
         XCTAssertEqual(rules.count / 2, Self.mermaidNoticeBlocks, "the number of blocks changed: regenerate and pin")
-        let unlicensed: Set<String> = ["Code credited in the sources only by a link to where it came from",
+        let unlicensed: Set<String> = ["Code credited in the sources only by a link or a reference to where it came from",
                                        "Notices kept at the end of mermaid.min.js itself"]
         for pair in stride(from: 0, to: rules.count - 1, by: 2) {
             let titles = Array(lines[(rules[pair] + 1)..<rules[pair + 1]])
