@@ -306,6 +306,117 @@ final class AcknowledgementsTests: XCTestCase {
     /// number with it.
     private static let mermaidNoticeBlocks = 55
 
+    /// Every package the notices cover, as its title reads ("name version
+    /// (licence)", `[inside …]` for one inside another's prebuilt file),
+    /// pinned: 79 packages sit in 48 licence blocks, many of them sharing a
+    /// block, so the block count alone does not see one title dropped from a
+    /// shared block. Regenerated notices update this list.
+    private static let mermaidNoticePackages: [String] = [
+        "@braintree/sanitize-url 7.1.1 (MIT)",
+        "@chevrotain/cst-dts-gen 11.1.1 (Apache-2.0)",
+        "@chevrotain/gast 11.1.1 (Apache-2.0)",
+        "@chevrotain/regexp-to-ast 11.1.1 (Apache-2.0)",
+        "@chevrotain/utils 11.1.1 (Apache-2.0)",
+        "@iconify/utils 3.0.2 (MIT)",
+        "@mermaid-js/parser 1.1.0 (MIT)",
+        "@upsetjs/venn.js 2.0.0 (MIT)",
+        "chevrotain 11.1.1 (Apache-2.0)",
+        "chevrotain-allstar 0.3.1 (MIT)",
+        "cose-base 1.0.3 (MIT)",
+        "cose-base 2.2.0 (MIT)",
+        "cytoscape 3.33.1 (MIT)",
+        "cytoscape-cose-bilkent 4.1.0 (MIT)",
+        "cytoscape-fcose 2.2.0 (MIT)",
+        "d3 7.9.0 (ISC)",
+        "d3-array 2.12.1 (BSD-3-Clause)",
+        "d3-array 3.2.4 (ISC)",
+        "d3-axis 3.0.0 (ISC)",
+        "d3-brush 3.0.0 (ISC)",
+        "d3-chord 3.0.1 (ISC)",
+        "d3-color 3.1.0 (ISC)",
+        "d3-contour 4.0.2 (ISC)",
+        "d3-delaunay 6.0.4 (ISC)",
+        "d3-dispatch 3.0.1 (ISC)",
+        "d3-drag 3.0.0 (ISC)",
+        "d3-dsv 3.0.1 (ISC)",
+        "d3-ease 3.0.1 (BSD-3-Clause)",
+        "d3-fetch 3.0.1 (ISC)",
+        "d3-force 3.0.0 (ISC)",
+        "d3-format 3.1.0 (ISC)",
+        "d3-geo 3.1.1 (ISC)",
+        "d3-hierarchy 3.1.2 (ISC)",
+        "d3-interpolate 3.0.1 (ISC)",
+        "d3-path 1.0.9 (BSD-3-Clause)",
+        "d3-path 3.1.0 (ISC)",
+        "d3-polygon 3.0.1 (ISC)",
+        "d3-quadtree 3.0.1 (ISC)",
+        "d3-random 3.0.1 (ISC)",
+        "d3-sankey 0.12.3 (BSD-3-Clause)",
+        "d3-scale 4.0.2 (ISC)",
+        "d3-scale-chromatic 3.1.0 (ISC)",
+        "d3-selection 3.0.0 (ISC)",
+        "d3-shape 1.3.7 (BSD-3-Clause)",
+        "d3-shape 3.2.0 (ISC)",
+        "d3-time 3.1.0 (ISC)",
+        "d3-time-format 4.1.0 (ISC)",
+        "d3-timer 3.0.1 (ISC)",
+        "d3-transition 3.0.1 (ISC)",
+        "d3-zoom 3.0.0 (ISC)",
+        "dagre-d3-es 7.0.14 (MIT)",
+        "dayjs 1.11.19 (MIT)",
+        "dompurify 3.3.1 ((MPL-2.0 OR Apache-2.0))",
+        "gl-matrix 3.4.4 (MIT) [inside cytoscape 3.33.1]",
+        "hachure-fill 0.5.2 (MIT) [inside roughjs 4.6.6]",
+        "heap 0.2.7 (MIT) [inside cytoscape 3.33.1]",
+        "internmap 2.0.3 (ISC)",
+        "js-yaml 4.1.1 (MIT)",
+        "katex 0.16.25 (MIT)",
+        "khroma 2.1.0 (no licence in package.json; its licence file: MIT)",
+        "langium 4.2.0 (MIT)",
+        "layout-base 1.0.2 (MIT)",
+        "layout-base 2.0.1 (MIT)",
+        "lodash 4.17.21 (MIT) [inside cytoscape 3.33.1]",
+        "lodash-es 4.17.23 (MIT)",
+        "marked 16.3.0 (MIT)",
+        "path-browserify 1.0.1 (MIT)",
+        "path-data-parser 0.1.0 (MIT) [inside roughjs 4.6.6]",
+        "points-on-curve 0.2.0 (MIT) [inside roughjs 4.6.6]",
+        "points-on-path 0.2.1 (MIT) [inside roughjs 4.6.6]",
+        "roughjs 4.6.6 (MIT)",
+        "stylis 4.3.6 (MIT)",
+        "ts-dedent 2.2.0 (MIT)",
+        "uuid 11.1.0 (MIT)",
+        "vscode-jsonrpc 8.2.0 (MIT)",
+        "vscode-languageserver-protocol 3.17.5 (MIT)",
+        "vscode-languageserver-textdocument 1.0.12 (MIT)",
+        "vscode-languageserver-types 3.17.5 (MIT)",
+        "vscode-uri 3.1.0 (MIT)",
+    ]
+
+    /// The package titles of the notices, in the list and in the licence
+    /// blocks, are exactly the pinned 79, and "Packages (N)" counts the
+    /// titles the blocks hold. Dropping one package from a shared block
+    /// (title, list line and count together) fails here.
+    func testTheMermaidNoticesCoverThePinnedPackages() throws {
+        let notices = try String(contentsOf: Self.sources.appendingPathComponent("Resources/\(Self.mermaidNoticesName)"),
+                                 encoding: .utf8)
+        let lines = notices.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let title = #"^@?[a-z0-9][\w.\-]*(/[\w.\-]+)? [0-9]+\.[0-9]+\.[0-9]+ \(.+\)( \[inside [^\]]+\])?$"#
+        let rule = String(repeating: "=", count: 72)
+        let rules = lines.indices.filter { lines[$0] == rule }
+        var inBlocks: [String] = []
+        for pair in stride(from: 0, to: rules.count - 1, by: 2) {
+            inBlocks += lines[(rules[pair] + 1)..<rules[pair + 1]].filter { $0.range(of: title, options: .regularExpression) != nil }
+        }
+        let listStart = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("Packages (") })
+        let listed = lines[(listStart + 1)...].prefix { $0.hasPrefix("  ") }.map { String($0.dropFirst(2)) }
+
+        XCTAssertEqual(Self.mermaidNoticePackages.count, 79)
+        XCTAssertEqual(inBlocks.sorted(), Self.mermaidNoticePackages.sorted(), "the licence blocks' package titles")
+        XCTAssertEqual(listed.sorted(), Self.mermaidNoticePackages.sorted(), "the package list")
+        XCTAssertEqual(lines[listStart], "Packages (\(inBlocks.count)):", "the count is the blocks' titles")
+    }
+
     /// Every block of the notices carries a real licence text for the kind
     /// its title names (a file of titles without texts fails), the number of
     /// blocks is the generated one, and the file was generated for THIS
