@@ -612,53 +612,88 @@ enum MathColorNames {
 
 // MARK: - Where a `$$` formula breaks into lines (v1.17)
 
-/// The owner's rule (2026-11-26, boards 3 and 4; round 6): a `$$` formula
-/// that does not fit its column even at half size breaks into lines by THIS
-/// rule — not the engine's own fitter, which broke between juxtaposed factors
-/// (`6a^2 | b^2`), split `A =` from its matrix and broke inside `aligned`
-/// cells:
+/// The owner's rule (2026-11-26, boards 3 and 4; rounds 6 and 7): a `$$`
+/// formula that does not fit its column even at half size breaks into lines
+/// by THIS rule — not the engine's own fitter, which broke between
+/// juxtaposed factors (`6a^2 | b^2`), split `A =` from its matrix and broke
+/// inside `aligned` cells:
 /// - only at the TOP level of the formula's list: never inside anything the
 ///   parser keeps as one atom (a fraction, a radical, scripts — so never
 ///   between a large operator and its limits —, `\left…\right`, a matrix /
-///   `aligned` / `cases` cell, a colour or `\boxed` group, an accent or a
-///   brace), nor inside a `{…}` group the parser flattens into the list: a
-///   bare one, or the argument of `\text{…}`, `\mathrm{…}` and the other
-///   font commands (`groupedAtoms`);
-/// - only AFTER a relation or a binary operator, by the engine's own atom
-///   types after TeX's rules 5 and 6 (`MTMathList.finalized`, so a unary
-///   minus is no break point), never at the formula's start or end, never
-///   before a relation, a closing delimiter or punctuation — and so never
-///   between juxtaposed factors, nor between a large operator and its
-///   operand. The operator stays at the end of its line (TeX's rule for
-///   breaking a formula in text);
-/// - lines are filled greedily to the wrap width, and end at the best
-///   break that fits (`lines`, `Rank`): after the last RELATION outside
-///   parentheses that leaves the line at least `preferredMinimumFill` full,
-///   else after the last binary operator outside parentheses that does,
-///   else after the last break that fits (inside parentheses: `(a + b)`
-///   written without `\left…\right` is atoms of their own, so the rule
-///   counts its depth). Why: a chain `a = b = c` reads best with each line
-///   starting a new member, as TeX displays are set, and a parenthesis
-///   held together — but not at the price of a line much shorter than the
-///   others.
-/// When one piece between two break points is wider than a line (a matrix,
-/// a wide fraction) or there is no break point, the formula does not break:
+///   `aligned` / `cases` cell, a `\textcolor`, `\colorbox` or `\boxed`
+///   group, a colour switch inside any group, an accent or a brace), nor
+///   inside a `{…}` group the parser flattens into the list: a bare one, or
+///   the argument of `\text{…}`, `\mathrm{…}` and the other font commands
+///   (`groupedAtoms`). A colour switch of the top level (`\color{red} a + b
+///   + …`) does not make the rest of the formula one atom: the breaker reads
+///   the formula with those switches taken out
+///   (`MathColorNames.prepare(_:separatingTopLevelSwitches:)`), and each
+///   line carries the colour of its run (`MathFormula.BreakableList`);
+/// - only BEFORE a relation or a binary operator, which then starts its
+///   line (round 7: the TeXbook's rule for displays, and what users of
+///   amsmath's `multline` and `split` write — "= …", "+ …"), by the
+///   engine's own atom types after TeX's rules 5 and 6
+///   (`MTMathList.finalized`, so a unary minus is no break point); never
+///   before the formula's first atom (the first line never starts with an
+///   operator it did not have), never between two relations (`\le =`, `:=`
+///   stay together), never after an opening delimiter, punctuation or a
+///   large operator, never before an operator that a closing delimiter or
+///   punctuation follows or that ends the formula — and so never between
+///   juxtaposed factors, nor between a large operator and its operand. A
+///   continuation line that starts with a binary operator keeps its binary
+///   spacing: an empty ordinary atom stands before it (TeX's `{}+`; the
+///   engine makes a `+` that opens a list unary), and the line is moved
+///   left by the space that atom leaves before the operator, so every
+///   continuation line's operator starts at the same indent;
+/// - as many lines as filling each to the wrap width gives (the fewest that
+///   keep every parenthesis whole, when they can be kept whole: see below),
+///   and for that number the breaks that make the WIDEST line as narrow as
+///   it can be (`lines`), so the block is drawn as large as it can be (its
+///   scale is the column over its widest line): the 26-term sum that
+///   filling set as one full line and a short tail is two halves. Relations
+///   are preferred: of the choices whose widest line is within
+///   `relationSlack` (15 %) of the narrowest possible, the one with the
+///   fewest breaks before binary operators — so a chain `a = b = c` has its
+///   lines start at `=`, as TeX displays are set — and of those the
+///   narrowest. A break inside parentheses (`(a + b)` written without
+///   `\left…\right` is atoms of its own) is taken only where no lines in
+///   the wrap width can do without it (round 6's rule), even at the price of
+///   one line more: the chain at 285 pt is four lines that keep its
+///   parentheses whole, not three that split `(a^2 + 2ab | + b^2)`.
+/// The pieces between breaks are measured once (one typeset each, kept per
+/// formula: `MathFormula.BreakAnalysis`); choosing is arithmetic on their
+/// widths, linear in their number (a bisection on the widest line, each
+/// step one pass); past `maximumBalancedPieces` pieces the filled lines are
+/// kept. When one piece is wider than a line (a matrix, a wide fraction) or
+/// there is no break point, the formula does not break:
 /// `MathFormula.displayLayout` shrinks it to the column.
 ///
 /// Main thread only, like the engine (it parses).
 enum MathLineBreaking {
-    /// A line ends at a preferred break (`Rank`) only when that leaves it at
-    /// least this full; else it is filled to its last break.
-    static let preferredMinimumFill: CGFloat = 1.0 / 3
-
     /// How good a break is, best last: inside parentheses (`(a + b)` as
-    /// separate atoms), after a binary operator, after a relation.
+    /// separate atoms), before a binary operator, before a relation.
     enum Rank: Int, Comparable {
         case insideParentheses, binary, relation
         static func < (a: Rank, b: Rank) -> Bool { a.rawValue < b.rawValue }
     }
 
-    /// The rank of a break after each of `points` (`breakPoints`) in `atoms`.
+    /// How much wider (a share of it) than the narrowest possible widest
+    /// line a choice that breaks at more relations may be: 0.15.
+    static let relationSlack: CGFloat = 0.15
+
+    /// More pieces than this are not balanced: the filled lines are kept.
+    static let maximumBalancedPieces = 128
+
+    /// Halvings of the search for the narrowest widest line: 24, well under
+    /// a thousandth of a point for any wrap width.
+    static let bisections = 24
+
+    #if DEBUG
+    /// Tests: steps of `lines`' search (a work counter).
+    static var partitionStepsForTesting = 0
+    #endif
+
+    /// The rank of a break before each of `points` (`breakPoints`) in `atoms`.
     static func ranks(of points: [Int], in atoms: [MTMathAtom]) -> [Rank] {
         var depth = 0
         var depthAt: [Int: Int] = [:]
@@ -676,90 +711,176 @@ enum MathLineBreaking {
 
     /// The most `{…}` groups `groupedAtoms` parses to see whether they are
     /// bare (each costs two parses of what comes before it; a script's
-    /// argument is not parsed); a formula with more does not break.
+    /// argument is not parsed), and the most top-level colour switches a
+    /// formula that breaks may have; a formula with more does not break.
     static let maximumGroups = 64
 
     /// The indices of `atoms` (a formula's top-level list as the engine
-    /// typesets it: `MTMathList.finalized`) after which a line may end;
-    /// `grouped`: indices inside a bare group (`finalizedIndices`).
+    /// typesets it: `MTMathList.finalized`) BEFORE which a line may start
+    /// (each a relation or a binary operator, which starts the line);
+    /// `grouped`: indices inside a bare group but its first
+    /// (`finalizedIndices`).
     static func breakPoints(in atoms: [MTMathAtom], grouped: Set<Int> = []) -> [Int] {
         func significant(_ atom: MTMathAtom) -> Bool { atom.type != .space && atom.type != .style }
-        guard let first = atoms.firstIndex(where: significant) else { return [] }
         var points: [Int] = []
-        for index in atoms.indices where index > first {
+        var previous: MTMathAtom?
+        for index in atoms.indices where significant(atoms[index]) {
             let atom = atoms[index]
-            guard atom.type == .relation || atom.type == .binaryOperator,
-                  !grouped.contains(index),
-                  let next = atoms[(index + 1)...].first(where: significant)
+            defer { previous = atom }
+            guard atom.type == .relation || atom.type == .binaryOperator, let before = previous,
+                  !grouped.contains(index), let next = atoms[(index + 1)...].first(where: significant)
             else { continue }
+            switch before.type {
+            case .relation, .binaryOperator, .open, .punctuation, .largeOperator: continue
+            default: break
+            }
             switch next.type {
-            case .relation, .close, .punctuation: continue
+            case .close, .punctuation: continue
             default: points.append(index)
             }
         }
         return points
     }
 
-    /// The lines a formula of `count` pieces (the stretches between break
-    /// points) breaks into, as ranges of pieces, or nil when it cannot break
-    /// (one piece wider than a line, or a single piece). `width(range)` is
-    /// how wide the engine sets those pieces as one line (nil: it cannot), and
-    /// grows with the range; `ranks[i]`: the break after piece i (the last
-    /// piece's is not used). The first line is `wrapWidth` wide, the next
-    /// ones `indent` less. The last break that fits is found by doubling,
-    /// then halving: a few typesets per line, none longer than twice the
-    /// line, never one per piece. The line ends at the last break of the
-    /// best rank that fits and fills at least `preferredMinimumFill` of the
-    /// line, else at the last that fits.
-    static func lines(count: Int, ranks: [Rank], wrapWidth: CGFloat, indent: CGFloat,
-                      width: (ClosedRange<Int>) -> CGFloat?) -> [ClosedRange<Int>]? {
-        guard count > 1, ranks.count == count else { return nil }
-        var lines: [ClosedRange<Int>] = []
-        var start = 0
-        while start < count {
-            let limit = lines.isEmpty ? wrapWidth : wrapWidth - indent
-            // A piece wider than a line: the formula cannot break.
-            guard let first = width(start...start), first <= limit else { return nil }
-            var fits = start
-            var tooWide = count   // past the last piece: never measured
-            var step = 1
-            while fits + step < count {
-                guard let probe = width(start...(fits + step)) else { return nil }
-                if probe > limit {
-                    tooWide = fits + step
-                    break
-                }
-                fits += step
-                step *= 2
-            }
-            while tooWide - fits > 1 {
-                let middle = (fits + tooWide) / 2
-                guard let middleWidth = width(start...middle) else { return nil }
-                if middleWidth <= limit { fits = middle } else { tooWide = middle }
-            }
-            if fits == count - 1 {
-                lines.append(start...fits)
-                break
-            }
-            var end = fits
-            for rank in [Rank.relation, .binary] where ranks[end] < rank {
-                if let better = (start...fits).last(where: { ranks[$0] >= rank }),
-                   let betterWidth = width(start...better), betterWidth >= limit * preferredMinimumFill {
-                    end = better
-                    break
-                }
-            }
-            lines.append(start...end)
-            start = end + 1
+    /// The lines a formula of `widths.count` pieces (the stretches between
+    /// break points, each starting with its operator but the first) breaks
+    /// into, as ranges of pieces, or nil when it cannot break (one piece
+    /// wider than a line, a single piece, or all of it on one line).
+    /// - `widths[k]`: piece k typeset alone — a later piece as a continuation
+    ///   line, with the space before its operator, `leads[k]`, which a line
+    ///   starting with it does not draw; `joins[k]`: what piece k − 1 adds
+    ///   when piece k follows it on a line (the engine's space after a
+    ///   script); `ranks[k]`: the break before piece k (`ranks[0]` unused).
+    ///   A line of pieces i…j is Σ widths + the joins between them, less
+    ///   `leads[i]` and plus `indent` when i > 0 (a continuation line).
+    /// - At `wrapWidth`: as few breaks inside parentheses as can be, then as
+    ///   few lines (`cheapest`, one pass) — the count filling each line gives,
+    ///   unless that count needs a break inside parentheses that one line
+    ///   more avoids. For that: the narrowest widest line (bisection,
+    ///   `bisections` passes); within `relationSlack` of it, the fewest
+    ///   breaks before binary operators (one pass); of those, the narrowest
+    ///   (bisection). Every pass is linear in the pieces; past
+    ///   `maximumBalancedPieces` the filled lines.
+    static func lines(widths: [CGFloat], leads: [CGFloat], joins: [CGFloat], ranks: [Rank],
+                      wrapWidth: CGFloat, indent: CGFloat) -> [ClosedRange<Int>]? {
+        let count = widths.count
+        guard count > 1, leads.count == count, joins.count == count, ranks.count == count else { return nil }
+        // sums[k]: pieces 0..<k with their joins (the first piece has none).
+        var sums = [CGFloat](repeating: 0, count: count + 1)
+        for piece in 0..<count { sums[piece + 1] = sums[piece] + widths[piece] + (piece > 0 ? joins[piece] : 0) }
+        func extent(_ first: Int, _ last: Int) -> CGFloat {
+            sums[last + 1] - sums[first] - (first > 0 ? joins[first] + leads[first] - indent : 0)
         }
-        return lines.count > 1 ? lines : nil
+        func step() {
+            #if DEBUG
+            partitionStepsForTesting += 1
+            #endif
+        }
+        /// The fewest lines no wider than `bound`, each filled; nil: a piece is wider.
+        func filled(_ bound: CGFloat) -> [ClosedRange<Int>]? {
+            var lines: [ClosedRange<Int>] = []
+            var first = 0
+            while first < count {
+                step()
+                guard extent(first, first) <= bound else { return nil }
+                var last = first
+                while last + 1 < count, extent(first, last + 1) <= bound {
+                    last += 1
+                    step()
+                }
+                lines.append(first...last)
+                first = last + 1
+            }
+            return lines
+        }
+        guard let greedy = filled(wrapWidth), greedy.count > 1 else { return nil }
+        guard count <= maximumBalancedPieces else { return greedy }
+        /// What a choice of lines costs, compared in this order: its breaks
+        /// inside parentheses, its lines, its breaks before binary operators
+        /// (one before a relation costs nothing).
+        typealias Cost = (parentheses: Int, lines: Int, binary: Int)
+        /// The cheapest choice of lines no wider than `bound`, or nil: one
+        /// pass, the line starts that still reach the piece kept in a queue
+        /// ordered by what they cost (a start's reach only shrinks as the
+        /// line grows), so each start is added and dropped once.
+        func cheapest(_ bound: CGFloat) -> (cost: Cost, lines: [ClosedRange<Int>])? {
+            // best[k]: of pieces 0..<k; from[k]: where its last line starts.
+            var best = [Cost?](repeating: nil, count: count + 1)
+            var from = [Int](repeating: 0, count: count + 1)
+            best[0] = (0, 0, 0)
+            func cost(ofLineFrom first: Int) -> Cost {
+                guard let before = best[first] else { return (Int.max / 2, Int.max / 2, Int.max / 2) }
+                return (before.parentheses + (ranks[first] == .insideParentheses ? 1 : 0), before.lines + 1,
+                        before.binary + (ranks[first] == .binary ? 1 : 0))
+            }
+            var queue: [Int] = []
+            var head = 0
+            for end in 1...count {
+                step()
+                let last = end - 1
+                if last > 0, best[last] != nil {
+                    let entering = cost(ofLineFrom: last)
+                    while queue.count > head, cost(ofLineFrom: queue[queue.count - 1]) >= entering { queue.removeLast() }
+                    queue.append(last)
+                }
+                while queue.count > head, extent(queue[head], last) > bound { head += 1 }
+                if extent(0, last) <= bound {
+                    best[end] = (0, 1, 0)
+                    from[end] = 0
+                } else if queue.count > head {
+                    best[end] = cost(ofLineFrom: queue[head])
+                    from[end] = queue[head]
+                }
+            }
+            guard let total = best[count] else { return nil }
+            var lines: [ClosedRange<Int>] = []
+            var end = count
+            while end > 0 {
+                lines.append(from[end]...(end - 1))
+                end = from[end]
+            }
+            return (total, lines.reversed())
+        }
+        /// The narrowest bound in `low…high` at which `cheapest` still costs
+        /// what `accepts` takes, and its lines (`bisections` halvings;
+        /// `lines`: what `high` gives).
+        func narrowest(_ low: CGFloat, _ high: CGFloat, lines: [ClosedRange<Int>],
+                       accepts: (Cost) -> Bool) -> (bound: CGFloat, lines: [ClosedRange<Int>]) {
+            var low = low, high = high, lines = lines
+            for _ in 0..<bisections {
+                let middle = (low + high) / 2
+                if let choice = cheapest(middle), accepts(choice.cost) {
+                    high = middle
+                    lines = choice.lines
+                } else {
+                    low = middle
+                }
+            }
+            return (high, lines)
+        }
+        // 1. At the wrap width: as few breaks inside parentheses as can be
+        // (round 6's rule: only where nothing else fits), then as few lines.
+        guard let fewest = cheapest(wrapWidth) else { return greedy }
+        let parentheses = fewest.cost.parentheses, target = fewest.cost.lines
+        // 2. With those, the narrowest widest line.
+        let balanced = narrowest(0, wrapWidth, lines: fewest.lines) {
+            $0.parentheses == parentheses && $0.lines == target
+        }
+        // 3. Within `relationSlack` of it, the fewest breaks before binary operators.
+        let limit = min(wrapWidth, balanced.bound * (1 + relationSlack))
+        guard let preferred = cheapest(limit), preferred.cost.parentheses == parentheses,
+              preferred.cost.lines == target else { return balanced.lines }
+        // 4. Of those as cheap, the narrowest.
+        return narrowest(balanced.bound, limit, lines: preferred.lines) {
+            $0.parentheses == parentheses && $0.lines == target && $0.binary == preferred.cost.binary
+        }.lines
     }
 
     /// The top-level atoms of `latex` (prepared, `MathColorNames.prepare`;
     /// indices in the list as parsed, before `finalized`) that lie inside a
     /// `{…}` group the parser flattens into the list — a bare one, or a font
     /// command's argument (`\text{…}`, `\mathrm{…}`) — but for each group's
-    /// last atom (a line may end after it); nil when there are more than
+    /// FIRST atom (a line may start before it); nil when there are more than
     /// `maximumGroups` groups. The group's extent is found by parsing what
     /// comes before it and what ends with it: the count of top-level atoms
     /// grows by the group's own. A `{` whose content the parser keeps in one
@@ -771,12 +892,6 @@ enum MathLineBreaking {
         var depth = 0
         var groups = 0
         var index = 0
-        func topLevelCount(_ slice: ArraySlice<UInt8>) -> Int? {
-            var error: NSError?
-            guard let list = MTMathListBuilder.build(fromString: String(decoding: slice, as: UTF8.self), error: &error),
-                  error == nil else { return nil }
-            return list.atoms.count
-        }
         while index < bytes.count {
             switch bytes[index] {
             case UInt8(ascii: "\\"):
@@ -793,7 +908,7 @@ enum MathLineBreaking {
                     if groups > maximumGroups { return nil }
                     if let before = topLevelCount(bytes[..<index]), let through = topLevelCount(bytes[...close]),
                        through - before > 1 {
-                        grouped.formUnion(before..<(through - 1))
+                        grouped.formUnion((before + 1)..<through)
                     }
                 }
                 index = close   // the group's inside is not the top level
@@ -807,19 +922,40 @@ enum MathLineBreaking {
         return grouped
     }
 
+    /// How many top-level atoms `slice` parses to (before `finalized`), or
+    /// nil when it does not parse on its own.
+    static func topLevelCount(_ slice: ArraySlice<UInt8>) -> Int? {
+        var error: NSError?
+        guard let list = MTMathListBuilder.build(fromString: String(decoding: slice, as: UTF8.self), error: &error),
+              error == nil else { return nil }
+        return list.atoms.count
+    }
+
     /// `parsed` (indices of a list as parsed) as indices of its `finalized`
     /// atoms, which fuse runs of digits into one atom (`fusedAtoms`): a
-    /// finalized atom is in when the last parsed atom it holds is.
+    /// finalized atom is in when the first parsed atom it holds is (a line
+    /// starting before it would start there).
     static func finalizedIndices(_ parsed: Set<Int>, in atoms: [MTMathAtom]) -> Set<Int> {
         guard !parsed.isEmpty else { return [] }
         var found = Set<Int>()
         var cursor = 0
         for (index, atom) in atoms.enumerated() {
-            let holds = max(1, atom.fusedAtoms.count)
-            if parsed.contains(cursor + holds - 1) { found.insert(index) }
-            cursor += holds
+            if parsed.contains(cursor) { found.insert(index) }
+            cursor += max(1, atom.fusedAtoms.count)
         }
         return found
+    }
+
+    /// The finalized atom that starts at parsed atom `parsed` (`atoms.count`
+    /// when it is the end), or nil when that falls inside one (digits fused).
+    static func finalizedIndex(startingAt parsed: Int, in atoms: [MTMathAtom]) -> Int? {
+        var cursor = 0
+        for (index, atom) in atoms.enumerated() {
+            if cursor == parsed { return index }
+            if cursor > parsed { return nil }
+            cursor += max(1, atom.fusedAtoms.count)
+        }
+        return cursor == parsed ? atoms.count : nil
     }
 
     /// The `}` that closes the `{` at `start` (escaped braces skipped).
@@ -1051,14 +1187,16 @@ enum MathFormula {
     /// - else broken into lines (`MathLineBreaking`) at the column's wrap
     ///   width (`BlockLayout.Math.wrapWidth`), each line typeset by the
     ///   engine as a display-style list, stacked (`brokenLineSpacing`,
-    ///   `brokenLineGap`), the first at the left edge and the next ones
-    ///   `indent` ems further right;
+    ///   `brokenLineGap`), the first at the left edge and the next ones with
+    ///   their operator `indent` ems further right;
     /// - else (no break point, or one piece wider than a line: a matrix,
     ///   `aligned`, a wide fraction) the one line, which `displayFrame`
     ///   shrinks below the floor to the column.
     /// So nothing is ever wider than the column. Broken layouts are kept per
-    /// wrap width (`brokenCacheLimit`): a resize typesets only when the column
-    /// crosses a `wrapBucket`, and never for a formula that fits.
+    /// wrap width (`brokenCacheLimit`), the measured pieces per formula
+    /// (`breakCacheLimit`): a resize typesets only when the column crosses a
+    /// `wrapBucket` — then only the new lines — and never for a formula that
+    /// fits.
     static func displayLayout(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
                               columnWidth: CGFloat,
                               indent: CGFloat = BlockLayout.Math.continuationIndent) -> Typeset? {
@@ -1071,9 +1209,8 @@ enum MathFormula {
                            background: CacheKey.components(background), wrapWidth: wrapWidth, indent: indent)
         if let hit = brokenCache[key] { return hit.typeset ?? natural }
         if brokenCache.count >= brokenCacheLimit { brokenCache.removeAll() }
-        let broken = brokenLines(of: natural.list, wholeWidth: natural.display.width, latex: latex,
-                                 fontSize: fontSize, textColor: textColor, background: background,
-                                 wrapWidth: wrapWidth, indent: indent * fontSize)
+        let broken = brokenLines(of: natural.list, latex: latex, fontSize: fontSize, textColor: textColor,
+                                 background: background, wrapWidth: wrapWidth, indent: indent * fontSize)
         brokenCache[key] = CacheEntry(typeset: broken)
         return broken ?? natural
     }
@@ -1083,80 +1220,213 @@ enum MathFormula {
     static let brokenCacheLimit = 256
     private static var brokenCache: [CacheKey: CacheEntry] = [:]
 
+    /// The most formulas whose pieces are kept (`BreakAnalysis`), dropped
+    /// wholesale past it.
+    static let breakCacheLimit = 256
+    private static var breakCache: [BreakKey: BreakEntry] = [:]
+
     #if DEBUG
     /// Tests: how many broken layouts are kept.
     static var brokenLayoutCountForTesting: Int { brokenCache.count }
+    /// Tests: how many formulas' pieces are kept.
+    static var breakAnalysisCountForTesting: Int { breakCache.count }
     #endif
 
-    /// `list` broken into lines `wrapWidth` wide (`MathLineBreaking`), placed
-    /// as one display, or nil when it cannot break there. `wholeWidth`: the
-    /// engine's width of the whole formula on one line (already typeset).
-    private static func brokenLines(of list: MTMathList, wholeWidth: CGFloat, latex: String, fontSize: CGFloat,
-                                    textColor: NSColor, background: NSColor, wrapWidth: CGFloat,
-                                    indent: CGFloat) -> Typeset? {
+    private struct BreakKey: Hashable {
+        let latex: String
+        let fontSize: CGFloat
+    }
+
+    private struct BreakEntry {
+        /// nil: the formula cannot break (kept too: not tried again).
+        let analysis: BreakAnalysis?
+    }
+
+    /// A formula's top level as the line breaker reads it: its atoms with
+    /// the top-level colour switches taken out, the run of each, and where a
+    /// line may start (`MathLineBreaking.breakPoints`).
+    struct BreakableList {
+        /// The top-level atoms as the engine typesets them (`finalized`).
+        let atoms: [MTMathAtom]
+        /// The top-level switch run each atom is in (an index into
+        /// `runColours`); nil before the first switch.
+        let runs: [Int?]
+        /// Each run's colour as the parser takes it: `#RRGGBB`, or "" when
+        /// it is not read (drawn in the formula's colour).
+        let runColours: [String]
+        /// The break points: the atoms a continuation line starts at.
+        let breaks: [Int]
+
+        /// Where each piece starts in `atoms`: 0, then every break point.
+        var starts: [Int] { [0] + breaks }
+
+        /// Pieces `pieces` as one line's list: each run's atoms in a colour
+        /// atom, a later run nested in the one before it (as `prepare` nests
+        /// switches), so the line is drawn and spaced as inside the formula;
+        /// a continuation line starts with an empty ordinary atom (TeX's
+        /// `{}+`: its binary operator stays binary, `keepOperatorsBinary`
+        /// does the same for a run that starts with one).
+        func lineList(_ pieces: ClosedRange<Int>) -> MTMathList {
+            let starts = self.starts
+            let end = pieces.upperBound + 1 < starts.count ? starts[pieces.upperBound + 1] : atoms.count
+            let root = MTMathList()
+            if pieces.lowerBound > 0 { root.add(MTMathAtom(type: .ordinary, value: "")) }
+            var target = root
+            var run: Int?
+            for index in starts[pieces.lowerBound]..<end {
+                if let atomRun = runs[index], atomRun != run {
+                    let colour = MTMathColor()
+                    colour.colorString = runColours[atomRun]
+                    let inner = MTMathList()
+                    colour.innerList = inner
+                    target.add(colour)
+                    target = inner
+                    run = atomRun
+                }
+                target.add(atoms[index])
+            }
+            MathColorNames.keepOperatorsBinary(in: root)
+            return root
+        }
+    }
+
+    /// `latex`'s top level for the line breaker, or nil when it cannot
+    /// break (it does not parse that way, more than `maximumGroups` groups or
+    /// top-level switches, a switch inside a number).
+    static func breakableList(_ latex: String) -> BreakableList? {
+        let prepared = MathColorNames.prepare(latex, separatingTopLevelSwitches: true)
+        guard prepared.topLevelSwitches.count <= MathLineBreaking.maximumGroups else { return nil }
+        var error: NSError?
+        guard let list = MTMathListBuilder.build(fromString: prepared.latex, error: &error), error == nil
+        else { return nil }
+        if prepared.mentionsColor {
+            MathColorNames.resolve(in: list, defined: prepared.defined)
+            MathColorNames.keepOperatorsBinary(in: list)
+        }
         // The engine's own types (TeX's rules 5 and 6 applied, digits fused).
         let atoms = list.finalized.atoms
-        guard let grouped = MathLineBreaking.groupedAtoms(in: MathColorNames.prepare(latex).latex) else { return nil }
+        // Each switch's run starts at the atom it stood before: counted by
+        // parsing what comes before it.
+        var runs = [Int?](repeating: nil, count: atoms.count)
+        var runColours: [String] = []
+        let bytes = Array(prepared.latex.utf8)
+        var runStarts: [Int] = []
+        for colourSwitch in prepared.topLevelSwitches {
+            guard let parsed = MathLineBreaking.topLevelCount(bytes[..<colourSwitch.offset]),
+                  let first = MathLineBreaking.finalizedIndex(startingAt: parsed, in: atoms) else { return nil }
+            runStarts.append(first)
+            runColours.append(colourSwitch.hex ?? "")
+        }
+        var current: Int?
+        var next = 0
+        for index in atoms.indices {
+            while next < runStarts.count, runStarts[next] <= index {
+                current = next
+                next += 1
+            }
+            runs[index] = current
+        }
+        guard let grouped = MathLineBreaking.groupedAtoms(in: prepared.latex) else { return nil }
         let breaks = MathLineBreaking.breakPoints(in: atoms,
                                                   grouped: MathLineBreaking.finalizedIndices(grouped, in: atoms))
-        guard !breaks.isEmpty else { return nil }
-        var pieces: [Range<Int>] = []
-        var start = 0
-        for end in breaks {
-            pieces.append(start..<(end + 1))
-            start = end + 1
-        }
-        pieces.append(start..<atoms.count)
+        return BreakableList(atoms: atoms, runs: runs, runColours: runColours, breaks: breaks)
+    }
+
+    /// What `MathLineBreaking.lines` needs of a formula at a font size, its
+    /// pieces measured once — one typeset per piece — and kept for every wrap
+    /// width (`breakCache`).
+    struct BreakAnalysis {
+        let list: BreakableList
+        let widths: [CGFloat]
+        let leads: [CGFloat]
+        let joins: [CGFloat]
+        let ranks: [MathLineBreaking.Rank]
+    }
+
+    /// `latex`'s pieces at `fontSize` (kept), or nil when it cannot break.
+    static func breakAnalysis(_ latex: String, fontSize: CGFloat) -> BreakAnalysis? {
+        let key = BreakKey(latex: latex, fontSize: fontSize)
+        if let hit = breakCache[key] { return hit.analysis }
+        if breakCache.count >= breakCacheLimit { breakCache.removeAll() }
+        let made = analyse(latex, fontSize: fontSize)
+        breakCache[key] = BreakEntry(analysis: made)
+        return made
+    }
+
+    private static func analyse(_ latex: String, fontSize: CGFloat) -> BreakAnalysis? {
+        guard let list = breakableList(latex), !list.breaks.isEmpty else { return nil }
         let font = MathFont.latinModernFont.mtfont(size: fontSize)
-        // A line is measured by typesetting it: exact, and the lines chosen
-        // are the very displays measured (each span typeset once).
-        var measured: [ClosedRange<Int>: MTMathListDisplay] = [:]
-        func lineDisplay(_ range: ClosedRange<Int>) -> MTMathListDisplay? {
-            if let made = measured[range] { return made }
-            let span = pieces[range.lowerBound].lowerBound..<pieces[range.upperBound].upperBound
-            let made = line(atoms[span], continues: range.upperBound < pieces.count - 1, font: font)
-            measured[range] = made
-            return made
+        let spaceAfterScript = font.mathTable?.spaceAfterScript ?? 0
+        let starts = list.starts
+        var widths: [CGFloat] = [], leads: [CGFloat] = [], joins: [CGFloat] = []
+        for piece in starts.indices {
+            guard let display = line(list.lineList(piece...piece), font: font) else { return nil }
+            widths.append(display.width)
+            leads.append(piece == 0 ? 0 : lead(of: display))
+            // The engine advances past a script by its space after scripts:
+            // a piece ending in one is that much wider when another follows.
+            let before = list.atoms[..<starts[piece]].last { $0.type != .space && $0.type != .style }
+            joins.append(piece > 0 && before.map(endsWithScripts) == true ? spaceAfterScript : 0)
         }
-        // The last piece ends the formula: its rank is never asked for.
-        let ranks = MathLineBreaking.ranks(of: breaks, in: atoms) + [.insideParentheses]
-        guard let lines = MathLineBreaking.lines(count: pieces.count, ranks: ranks, wrapWidth: wrapWidth,
-                                                 indent: indent, width: { range in
-            // The whole formula as one line is the one already typeset.
-            range == 0...(pieces.count - 1) ? wholeWidth : lineDisplay(range)?.width
-        })
+        // ranks[k]: the break before piece k (the first piece has none).
+        let ranks = [MathLineBreaking.Rank.relation] + MathLineBreaking.ranks(of: list.breaks, in: list.atoms)
+        return BreakAnalysis(list: list, widths: widths, leads: leads, joins: joins, ranks: ranks)
+    }
+
+    /// Whether the engine lays `atom` out as a base with scripts beside it
+    /// (it advances past it by the font's space after scripts): scripts
+    /// other than a large operator's limits, or a colour run ending in one.
+    static func endsWithScripts(_ atom: MTMathAtom) -> Bool {
+        if atom.superScript != nil || atom.subScript != nil { return !((atom as? MTLargeOperator)?.limits ?? false) }
+        let inner = (atom as? MTMathColor)?.innerList ?? (atom as? MTMathTextColor)?.innerList
+        return inner?.atoms.last { $0.type != .space && $0.type != .style }.map(endsWithScripts) ?? false
+    }
+
+    /// The space a continuation line's empty first atom leaves before its
+    /// operator: where the first thing it draws starts.
+    static func lead(of display: MTMathListDisplay) -> CGFloat {
+        display.subDisplays.first?.position.x ?? 0
+    }
+
+    /// `list` broken into lines `wrapWidth` wide (`MathLineBreaking`), placed
+    /// as one display, or nil when it cannot break there.
+    private static func brokenLines(of list: MTMathList, latex: String, fontSize: CGFloat, textColor: NSColor,
+                                    background: NSColor, wrapWidth: CGFloat, indent: CGFloat) -> Typeset? {
+        guard let analysis = breakAnalysis(latex, fontSize: fontSize),
+              let lines = MathLineBreaking.lines(widths: analysis.widths, leads: analysis.leads,
+                                                 joins: analysis.joins, ranks: analysis.ranks,
+                                                 wrapWidth: wrapWidth, indent: indent)
         else { return nil }
+        let font = MathFont.latinModernFont.mtfont(size: fontSize)
         // Each line typeset by the engine, stacked from the top: baselines
         // `brokenLineSpacing` apart, more when the ink of two lines would come
         // closer than `brokenLineGap` (the limits of a sum).
         var displays: [MTMathListDisplay] = []
         var baseline: CGFloat = 0
         var depthAbove: CGFloat = 0
-        for (number, range) in lines.enumerated() {
-            guard let display = lineDisplay(range) else { return nil }
+        for (number, pieces) in lines.enumerated() {
+            guard let display = line(analysis.list.lineList(pieces), font: font) else { return nil }
             let ink = drawnBox(of: display)
             if number > 0 {
                 baseline -= max(BlockLayout.Math.brokenLineSpacing * fontSize,
                                 depthAbove + BlockLayout.Math.brokenLineGap * fontSize + max(ink.maxY, display.ascent))
             }
-            display.position = CGPoint(x: number == 0 ? 0 : indent, y: baseline)
+            // A continuation line's operator at the indent: the space before
+            // it (its empty first atom's) is not drawn.
+            display.position = CGPoint(x: number == 0 ? 0 : indent - lead(of: display), y: baseline)
             depthAbove = max(-ink.minY, display.descent)
             displays.append(display)
         }
-        let stacked = MTMathListDisplay(withDisplays: displays, range: NSMakeRange(0, atoms.count))
+        let stacked = MTMathListDisplay(withDisplays: displays, range: NSMakeRange(0, analysis.list.atoms.count))
         return placed(stacked, list: list, fontSize: fontSize, textColor: textColor, background: background,
                       textAlignment: .left)
     }
 
-    /// `atoms` typeset as one display-style line. A line that `continues`
-    /// ends at a break, after its operator: an empty atom follows it there
-    /// (TeX's `a + {}`), so the operator keeps the spacing it has inside the
-    /// formula (the engine makes a binary operator at a list's end unary).
-    private static func line(_ atoms: ArraySlice<MTMathAtom>, continues: Bool, font: MTFont?) -> MTMathListDisplay? {
+    /// `list` typeset as one display-style line (a work counter in tests).
+    static func line(_ list: MTMathList, font: MTFont?) -> MTMathListDisplay? {
         #if DEBUG
         typesetsForTesting += 1
         #endif
-        let list = MTMathList(atoms: Array(atoms) + (continues ? [MTMathAtom(type: .ordinary, value: "")] : []))
         return MTTypesetter.createLineForMathList(list, font: font, style: .display)
     }
 

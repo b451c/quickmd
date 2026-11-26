@@ -1867,117 +1867,205 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    // MARK: - v1.17: a `$$` too wide even at half size breaks into lines (owner, board 3, round 6)
+    // MARK: - v1.17: a `$$` too wide even at half size breaks into lines (owner, board 3, rounds 6 and 7)
 
-    /// The top-level atoms of `latex` with a "|" after every break point
-    /// (`MathLineBreaking`): a nucleus, or "□" for an atom that holds lists.
+    /// The top-level atoms of `latex` as the line breaker reads them (its
+    /// top-level colour switches taken out) with a "|" before every break
+    /// point (`MathLineBreaking`): a nucleus, or "□" for an atom that holds
+    /// lists.
     private static func breaks(_ latex: String) -> String {
-        guard let list = MathFormula.parse(latex) else { return "no parse" }
-        let atoms = list.finalized.atoms
-        let grouped = MathLineBreaking.groupedAtoms(in: MathColorNames.prepare(latex).latex) ?? []
-        let points = Set(MathLineBreaking.breakPoints(
-            in: atoms, grouped: MathLineBreaking.finalizedIndices(grouped, in: atoms)))
-        return atoms.indices.map { index in
-            let atom = atoms[index]
+        guard let list = MathFormula.breakableList(latex) else { return "no break list" }
+        let points = Set(list.breaks)
+        return list.atoms.indices.map { index in
+            let atom = list.atoms[index]
             let shown = atom.type == .space || atom.type == .style ? ""
                 : (atom.nucleus.isEmpty ? "□" : atom.nucleus.trimmingCharacters(in: .whitespaces))
-            return shown + (points.contains(index) ? "|" : "")
+            return (points.contains(index) ? "|" : "") + shown
         }.joined()
     }
 
-    /// A line breaks only after a relation or a binary operator of the
-    /// formula's own top level, by the engine's types after TeX's rules 5
-    /// and 6 — each place the rule forbids is checked here.
-    func testABreakFallsOnlyAfterATopLevelRelationOrBinaryOperator() {
+    /// A line starts only at a relation or a binary operator of the
+    /// formula's own top level (round 7: BEFORE it, so the line starts with
+    /// it), by the engine's types after TeX's rules 5 and 6 — each place the
+    /// rule forbids is checked here.
+    func testABreakFallsOnlyBeforeATopLevelRelationOrBinaryOperator() {
         let cases: [(String, String)] = [
-            (#"a + b = c"#, "a+|b=|c"),
+            (#"a + b = c"#, "a|+b|=c"),
             // Never inside a fraction, a radical, scripts, \left…\right, a
             // cell, a colour or \boxed group, an accent.
-            (#"\frac{a+b}{c+d} + e"#, "□+|e"),
-            (#"\sqrt{a+b} = e"#, "□=|e"),
-            (#"x^{a+b} + e_{c=d}"#, "x+|e"),
-            (#"\left( a + b \right) + e"#, "□+|e"),
-            (#"\begin{matrix} a+b & c = d \end{matrix} + e"#, "□+|e"),
+            (#"\frac{a+b}{c+d} + e"#, "□|+e"),
+            (#"\sqrt{a+b} = e"#, "□|=e"),
+            (#"x^{a+b} + e_{c=d}"#, "x|+e"),
+            (#"\left( a + b \right) + e"#, "□|+e"),
+            (#"\begin{matrix} a+b & c = d \end{matrix} + e"#, "□|+e"),
             (#"\begin{aligned} a &= b + c \\ d &= e \end{aligned}"#, "□"),
             (#"\begin{cases} a + b & x = 0 \\ c & x \ne 0 \end{cases}"#, "□"),
-            (#"\textcolor{red}{a+b} + \boxed{c = d} + \hat{e}"#, "□+|□+|\u{0302}"),
+            (#"\textcolor{red}{a+b} + \boxed{c = d} + \hat{e}"#, "□|+□|+\u{0302}"),
             // Never inside a bare group or a \text / \mathrm run (the parser
-            // flattens both into the list).
-            (#"{a+b} + e = {c = d}"#, "a+b+|e=|c=d"),
-            (#"x \alpha {a+b} = e"#, "xαa+b=|e"),
-            (#"\text{a + b} + \mathrm{c = d} = e"#, "a+b+|c=d=|e"),
+            // flattens both into the list); a line may start before one.
+            (#"{a+b} + e = {c = d}"#, "a+b|+e|=c=d"),
+            (#"x \alpha {a+b} = e"#, "xαa+b|=e"),
+            (#"\text{a + b} + \mathrm{c = d} = e"#, "a+b|+c=d|=e"),
             // Never between juxtaposed factors; a unary minus is no break.
-            (#"6a^2b^2 + c"#, "6ab+|c"),
-            (#"a = -b - c"#, "a=|−b−|c"),
+            (#"6a^2b^2 + c"#, "6ab|+c"),
+            (#"a = -b - c"#, "a|=−b|−c"),
             // Never between a large operator and its limits or operand.
-            (#"\sum_{i=1}^{n} a_i + \int_0^1 f = g"#, "∑a+|∫f=|g"),
-            // Never at the start or the end, before a relation, a closing
-            // delimiter or punctuation.
-            (#"= a + b ="#, "=a+|b="),
-            (#"a \le = b"#, "a≤=|b"),
+            (#"\sum_{i=1}^{n} a_i + \int_0^1 f = g"#, "∑a|+∫f|=g"),
+            // Never before the first atom or the last, between two
+            // relations, before an operator a closing delimiter or
+            // punctuation follows.
+            (#"= a + b ="#, "=a|+b="),
+            (#"a \le = b"#, "a|≤=b"),
             (#"(a =) , b =, c"#, "(a=),b=,c"),
             // Spaces and style changes are not atoms (TeX's).
-            (#"a \quad + \, b"#, "a+|b"),
+            (#"a \quad + \, b"#, "a|+b"),
+            // A colour switch of the top level: its run breaks like the rest
+            // (A4); one in a group, and \textcolor, stay one atom.
+            (#"\color{red} a + b = c"#, "a|+b|=c"),
+            (#"x + \color{red} a + b"#, "x|+a|+b"),
+            (#"\color{red} a + {\color{blue} b + c} + d"#, "a|+□|+d"),
+            (#"\color{red} a + \textcolor{blue}{b + c} + d"#, "a|+□|+d"),
+            (#"\color{red} a + \color{blue} b + c"#, "a|+b|+c"),
         ]
         for (latex, expected) in cases {
             XCTAssertEqual(Self.breaks(latex), expected, latex)
         }
         // Digits fused into one number keep their group: `12 + {3 + 4}`.
-        XCTAssertEqual(Self.breaks(#"12 + {3 + 4} = 7"#), "12+|3+4=|7")
+        XCTAssertEqual(Self.breaks(#"12 + {3 + 4} = 7"#), "12|+3+4|=7")
+        // A switch inside a number cannot be told apart: no breaking.
+        XCTAssertEqual(Self.breaks(#"1\color{red}2 + 3"#), "no break list")
         // Past `maximumGroups` bare groups a formula does not break.
         XCTAssertNil(MathLineBreaking.groupedAtoms(
             in: (0...MathLineBreaking.maximumGroups).map { _ in "{a}+" }.joined() + "b"))
     }
 
-    /// The lines, as a pure rule over the pieces' widths: filled greedily to
-    /// the wrap width (continuation lines `indent` narrower); a line ends at
-    /// the last relation that fits when that fills a third of the line, else
-    /// at the last break outside parentheses that does, else at the last
-    /// break that fits; a piece wider than a line or a single piece: no
-    /// breaking. Each line costs a few measurements by doubling and halving,
-    /// none longer than twice the line — never one per piece.
-    func testLinesAreFilledGreedilyAndEndAtTheBestBreak() {
+    /// The lines, as a pure rule over the pieces' widths: as many as filling
+    /// each to the wrap width gives (the fewest), and for that many the
+    /// breaks that make the widest line narrowest; within 15 % of that, a
+    /// choice with fewer breaks inside parentheses, then fewer before binary
+    /// operators (more before relations) wins. Linear: a work counter, no
+    /// clock.
+    func testLinesAreBalancedAtTheFewestLines() {
         typealias Rank = MathLineBreaking.Rank
-        func run(_ widths: [CGFloat], _ ranks: [Rank], wrap: CGFloat,
-                 indent: CGFloat = 0) -> (lines: [ClosedRange<Int>]?, calls: Int, longest: Int) {
-            var calls = 0
-            var longest = 0
-            let lines = MathLineBreaking.lines(count: widths.count, ranks: ranks, wrapWidth: wrap,
-                                               indent: indent) { range in
-                calls += 1
-                longest = max(longest, range.count)
-                return widths[range].reduce(0, +)
-            }
-            return (lines, calls, longest)
+        func lines(_ widths: [CGFloat], _ ranks: [Rank]? = nil, wrap: CGFloat, indent: CGFloat = 0,
+                   leads: [CGFloat]? = nil, joins: [CGFloat]? = nil) -> [ClosedRange<Int>]? {
+            MathLineBreaking.lines(widths: widths, leads: leads ?? widths.map { _ in 0 },
+                                   joins: joins ?? widths.map { _ in 0 },
+                                   ranks: ranks ?? widths.map { _ in .binary }, wrapWidth: wrap, indent: indent)
         }
-        let tens = [CGFloat](repeating: 10, count: 10)
-        let binary = [Rank](repeating: .binary, count: 10)
-        XCTAssertEqual(run(tens, binary, wrap: 35).lines, [0...2, 3...5, 6...8, 9...9])
-        XCTAssertEqual(run(tens, binary, wrap: 35, indent: 10).lines, [0...2, 3...4, 5...6, 7...8, 9...9])
-        // A relation that leaves the line a third full ends it.
-        var relation = binary
-        relation[1] = .relation
-        XCTAssertEqual(run(tens, relation, wrap: 35).lines?.first, 0...1)
-        // One that would leave it less than a third full does not.
-        relation = binary
-        relation[0] = .relation
-        XCTAssertEqual(run(tens, relation, wrap: 35).lines?.first, 0...2)
-        // A break outside parentheses wins over a later one inside them…
-        var parenthesised = binary
-        parenthesised[2] = .insideParentheses
-        XCTAssertEqual(run(tens, parenthesised, wrap: 35).lines?.first, 0...1)
-        // … and when every break is inside, the last that fits.
-        XCTAssertEqual(run(tens, [Rank](repeating: .insideParentheses, count: 10), wrap: 35).lines,
-                       [0...2, 3...5, 6...8, 9...9])
+        /// The reference: lines filled one after the other.
+        func filled(_ widths: [CGFloat], wrap: CGFloat, indent: CGFloat = 0) -> [ClosedRange<Int>] {
+            var result: [ClosedRange<Int>] = []
+            var first = 0
+            while first < widths.count {
+                var last = first
+                let limit = result.isEmpty ? wrap : wrap - indent
+                while last + 1 < widths.count, widths[first...(last + 1)].reduce(0, +) <= limit { last += 1 }
+                result.append(first...last)
+                first = last + 1
+            }
+            return result
+        }
+        func widest(_ lines: [ClosedRange<Int>]?, _ widths: [CGFloat], indent: CGFloat = 0) -> CGFloat {
+            (lines ?? []).enumerated().map { widths[$0.element].reduce(0, +) + ($0.offset > 0 ? indent : 0) }.max() ?? 0
+        }
+        // The 26-term sum's shape: filling gives a full line and a short
+        // tail; balanced, the same two lines are halves.
+        let sum = [CGFloat](repeating: 10, count: 9) + [5]
+        XCTAssertEqual(filled(sum, wrap: 90), [0...8, 9...9])
+        XCTAssertEqual(lines(sum, wrap: 90), [0...4, 5...9])
+        // Never more lines than filling, never a wider widest line, nothing past the wrap.
+        for count in [5, 13, 30, 61] {
+            let widths = (0..<count).map { CGFloat(($0 * 7) % 13 + 3) }
+            for wrap: CGFloat in [16, 25, 40, 77] {
+                for indent: CGFloat in [0, 2] {
+                    let reference = filled(widths, wrap: wrap, indent: indent)
+                    let made = lines(widths, wrap: wrap, indent: indent)
+                    let label = "\(count) pieces, wrap \(wrap), indent \(indent)"
+                    if reference.count == 1 || widths.contains(where: { $0 > wrap - indent }) {
+                        continue
+                    }
+                    XCTAssertEqual(made?.count, reference.count, label)
+                    XCTAssertLessThanOrEqual(widest(made, widths, indent: indent),
+                                             widest(reference, widths, indent: indent) + 0.001, label)
+                    XCTAssertLessThanOrEqual(widest(made, widths, indent: indent), wrap + 0.001, label)
+                    XCTAssertEqual(made?.flatMap { Array($0) }, Array(0..<count), "\(label): every piece once, in order")
+                }
+            }
+        }
+        // A line's own lead (the space before its operator) is not drawn;
+        // a join (after a script) is drawn only between pieces of a line.
+        XCTAssertEqual(lines([10, 12, 12, 12], wrap: 22, leads: [0, 2, 2, 2]), [0...1, 2...3])
+        XCTAssertEqual(lines([10, 12, 12, 12], wrap: 22), [0...1, 2...2, 3...3], "control: leads drawn")
+        XCTAssertEqual(lines([10, 10, 10, 10], wrap: 21, joins: [0, 1, 1, 1]), [0...1, 2...3])
+        XCTAssertEqual(lines([10, 10, 10, 10], wrap: 20.5, joins: [0, 1, 1, 1]), [0...0, 1...1, 2...2, 3...3])
+        // Relations within 15 % of the narrowest: the narrowest is a 10 | 10
+        // split of twenty pieces (50 wide); a relation before piece 11 gives
+        // 55 (10 % wider) and wins; one before piece 12 gives 60 (20 %) and does not.
+        let twenty = [CGFloat](repeating: 5, count: 20)
+        var ranks = [Rank](repeating: .binary, count: 20)
+        XCTAssertEqual(lines(twenty, ranks, wrap: 90), [0...9, 10...19])
+        ranks[11] = .relation
+        XCTAssertEqual(lines(twenty, ranks, wrap: 90), [0...10, 11...19])
+        ranks[11] = .binary
+        ranks[12] = .relation
+        XCTAssertEqual(lines(twenty, ranks, wrap: 90), [0...9, 10...19])
+        // A break inside parentheses only where the lines cannot do without
+        // it — even when avoiding it costs more than the slack.
+        ranks = [Rank](repeating: .binary, count: 20)
+        ranks[10] = .insideParentheses
+        XCTAssertNotEqual(lines(twenty, ranks, wrap: 90)?.first, 0...9)
+        ranks = [Rank](repeating: .insideParentheses, count: 20)
+        ranks[14] = .binary
+        XCTAssertEqual(lines(twenty, ranks, wrap: 90), [0...13, 14...19], "70 wide, 40 % past the narrowest")
+        XCTAssertEqual(lines(twenty, [Rank](repeating: .insideParentheses, count: 20), wrap: 90), [0...9, 10...19])
         // No breaking: a piece wider than a line, a single piece, or all fits.
-        XCTAssertNil(run([10, 40, 10], [.binary, .binary, .binary], wrap: 35).lines)
-        XCTAssertNil(run([10], [.binary], wrap: 35).lines)
-        XCTAssertNil(run([10, 10], [.binary, .binary], wrap: 35).lines)
-        // Cost: 1 000 pieces, 10 lines of 100.
-        let many = run([CGFloat](repeating: 1, count: 1000), [Rank](repeating: .binary, count: 1000), wrap: 100)
-        XCTAssertEqual(many.lines?.count, 10)
-        XCTAssertLessThan(many.calls, 10 * 20, "a few measurements per line, never one per piece")
-        XCTAssertLessThanOrEqual(many.longest, 2 * 100 + 1, "never more than twice a line at once")
+        XCTAssertNil(lines([10, 40, 10], wrap: 35))
+        XCTAssertNil(lines([10], wrap: 35))
+        XCTAssertNil(lines([10, 10], wrap: 35))
+        // Past `maximumBalancedPieces`: the filled lines.
+        let many = [CGFloat](repeating: 1, count: MathLineBreaking.maximumBalancedPieces + 1) + [0.5]
+        XCTAssertEqual(lines(many, wrap: 100), filled(many, wrap: 100))
+        // Linear: the search's steps per piece stay the same as the pieces double.
+        var perPiece: [Double] = []
+        for count in [32, 64, 128] {
+            let widths = (0..<count).map { CGFloat(($0 * 5) % 11 + 4) }
+            let before = MathLineBreaking.partitionStepsForTesting
+            XCTAssertNotNil(lines(widths, wrap: CGFloat(count) * 2.5))
+            perPiece.append(Double(MathLineBreaking.partitionStepsForTesting - before) / Double(count))
+        }
+        XCTAssertLessThan(perPiece.max() ?? 0, 4 * Double(MathLineBreaking.bisections + 2), "\(perPiece)")
+        XCTAssertLessThan((perPiece.last ?? 0) / (perPiece.first ?? 1), 1.3, "steps grow with the pieces: \(perPiece)")
+    }
+
+    /// The pieces' widths add up to the lines the engine typesets: a line of
+    /// pieces i…j is as wide as their widths, the joins between them (the
+    /// space after a script), less the space a continuation line's empty
+    /// first atom leaves — so choosing lines needs no typeset per choice.
+    func testThePiecesAddUpToTheLinesTheEngineTypesets() {
+        let formulas = [
+            Self.wideBoard[0], Self.wideBoard[1],
+            (1...12).map { "(a_{\($0)} + b)^{2}" }.joined(separator: " + "),
+            (1...12).map { #"\frac{\#($0)}{x} + \sqrt{y_{\#($0)}}"# }.joined(separator: " = "),
+            #"\color{red} "# + Self.wideBoard[0],
+            "x = " + (1...10).map { #"\color{blue} a_{\#($0)}^{2} + \color{red} b"# }.joined(separator: " - "),
+        ]
+        let font = MathFont.latinModernFont.mtfont(size: 20)
+        for latex in formulas {
+            guard let analysis = MathFormula.breakAnalysis(latex, fontSize: 20) else { XCTFail(latex); continue }
+            let count = analysis.widths.count
+            XCTAssertGreaterThan(count, 3, latex)
+            for range in [0...1, 0...(count / 2), 1...(count - 1), (count / 3)...(count / 3 + 2), (count - 2)...(count - 1)] {
+                guard let display = MathFormula.line(analysis.list.lineList(range), font: font) else {
+                    XCTFail(latex); continue
+                }
+                let first = range.lowerBound
+                let actual = display.width - (first > 0 ? MathFormula.lead(of: display) : 0)
+                let model = analysis.widths[range].reduce(0, +) + analysis.joins[(first + 1)...range.upperBound].reduce(0, +)
+                    - (first > 0 ? analysis.leads[first] : 0)
+                XCTAssertEqual(actual, model, accuracy: 0.01, "\(latex.prefix(30)) pieces \(range)")
+            }
+        }
     }
 
     /// The five formulas of the W3 board (the window run's 26-term sum, a
@@ -2000,14 +2088,18 @@ final class MathEngineTests: XCTestCase {
 
     /// Past the floor a formula that can break is broken: every line within
     /// the wrap width (so the block is at least about half size), the block
-    /// scaled to exactly the column, the first line at the left, the others
-    /// a quad in, the operator at the end of its line, the ink of each line
-    /// clear of the next (the limits of the sum), nothing lost or repeated,
-    /// and no line ending inside parentheses when a relation could end it.
+    /// scaled to exactly the column, the first line at the left, every
+    /// other one starting with its operator, the operator a quad in, a
+    /// leading `+` spaced as inside the formula, the ink of each line clear
+    /// of the next (the limits of a sum), nothing lost or repeated, the
+    /// widest line as narrow as the line count allows (the 26-term sum at
+    /// 610 pt: two halves, not a full line and a tail).
     @MainActor
     func testAFormulaTooWideAtHalfSizeBreaksIntoLines() {
         let fontSize = BlockLayout.Math.fontSize
-        for latex in Self.wideBoard.prefix(2) {
+        let indent = BlockLayout.Math.continuationIndent * fontSize
+        let medium = 4 * fontSize / 18
+        for latex in Self.wideBoard.prefix(2) + [#"\color{red} "# + Self.wideBoard[0]] {
             guard let natural = MathFormula.cachedDisplay(latex, fontSize: fontSize, textColor: .black,
                                                           background: .white) else { XCTFail(latex); continue }
             for column: CGFloat in [610, 450, 285, 270] {
@@ -2027,13 +2119,26 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertLessThanOrEqual(scale, 1, label)
                 XCTAssertEqual(Self.text(of: layout.display), Self.text(of: natural.display),
                                "\(label): every atom once, in order")
+                XCTAssertEqual(Self.text(of: lines[0]).first, Self.text(of: natural.display).first,
+                               "\(label): the first line starts as the formula")
                 for (number, line) in lines.enumerated() {
-                    let indent = number == 0 ? 0 : BlockLayout.Math.continuationIndent * fontSize
-                    XCTAssertEqual(line.position.x, indent, "\(label) line \(number): its x")
-                    XCTAssertLessThanOrEqual(line.position.x + line.width, wrap + 0.01, "\(label) line \(number)")
+                    XCTAssertLessThanOrEqual(line.position.x + line.width, wrap + 0.5, "\(label) line \(number)")
+                    if number == 0 {
+                        XCTAssertEqual(line.position.x, 0, label)
+                    } else {
+                        let text = Self.text(of: line)
+                        XCTAssertTrue(["+", "=", "-"].contains(String(text.first ?? " ")),
+                                      "\(label) line \(number) starts with its operator: \(text)")
+                        let subDisplays = line.subDisplays
+                        guard subDisplays.count > 1 else { XCTFail(label); continue }
+                        XCTAssertEqual(line.position.x + subDisplays[0].position.x, indent, accuracy: 0.001,
+                                       "\(label) line \(number): the operator a quad in")
+                        if text.first == "+" {
+                            let after = subDisplays[1].position.x - (subDisplays[0].position.x + subDisplays[0].width)
+                            XCTAssertEqual(after, medium, accuracy: 0.01, "\(label) line \(number): a binary `+`")
+                        }
+                    }
                     if number < lines.count - 1 {
-                        XCTAssertTrue(["+", "=", "−"].contains(String(Self.text(of: line).last ?? " ")),
-                                      "\(label) line \(number) ends at an operator: \(Self.text(of: line))")
                         // The ink of this line and the next keep the gap.
                         let above = MathFormula.drawnBox(of: line).offsetBy(dx: 0, dy: line.position.y)
                         let next = lines[number + 1]
@@ -2045,15 +2150,62 @@ final class MathEngineTests: XCTestCase {
                                                     BlockLayout.Math.brokenLineSpacing * fontSize - 0.01, label)
                     }
                 }
-                // The chain: every line but the last ends at a `=` while one fits.
+                // Balanced: no line far narrower than the widest unless a
+                // relation (or the line count) asks for it.
+                if latex.hasPrefix("a_{1}"), column == 610 {
+                    XCTAssertEqual(lines.count, 2, label)
+                    XCTAssertGreaterThan(scale * fontSize, 17, "\(label): about 18 pt type (was 10.3)")
+                }
+                // The chain: a line starts at a `=` wherever one is near the balanced break.
                 if latex.hasPrefix("(a+b)^4"), column < 400 {
                     XCTAssertEqual(Self.text(of: lines[0]).filter { $0 == "(" }.count,
                                    Self.text(of: lines[0]).filter { $0 == ")" }.count,
                                    "\(label): no line ends inside parentheses")
-                    XCTAssertEqual(Self.text(of: lines[0]).last, "=", label)
+                    XCTAssertEqual(Self.text(of: lines[1]).first, "=", label)
                 }
             }
         }
+    }
+
+    /// A4: a top-level colour switch does not make the rest of the formula
+    /// unbreakable (the engine's \color would hold it as one atom): its run
+    /// breaks like the rest and every line carries its colour; text before
+    /// the switch keeps the formula's colour; a colour group nested in the
+    /// run stays one piece. Through the renderer and the colour rule, on a
+    /// light page.
+    @MainActor
+    func testABreakFallsInsideATopLevelColourRun() {
+        let fontSize = BlockLayout.Math.fontSize
+        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
+        let terms = (1...26).map { "a_{\($0)}" }.joined(separator: " + ")
+        func layoutRuns(_ latex: String, _ column: CGFloat) -> [[(text: String, color: NSColor?)]] {
+            guard let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black,
+                                                         background: .white, columnWidth: column) else { return [] }
+            return layout.display.subDisplays.map { Self.runs(of: $0) }
+        }
+        let lines = layoutRuns(#"x = \color{red} "# + terms, 285)
+        XCTAssertGreaterThan(lines.count, 1, "it breaks")
+        for (number, line) in lines.enumerated() {
+            for run in line where !(number == 0 && "x=".contains(run.text)) {
+                XCTAssertTrue(Self.same(run.color, red), "line \(number): \(run.text) in the run's colour")
+            }
+        }
+        XCTAssertTrue(lines.first?.filter { "x=".contains($0.text) }.allSatisfy { Self.same($0.color, .black) } ?? false,
+                      "before the switch: the formula's colour")
+        // A second switch takes over on the lines after it.
+        let two = layoutRuns(#"\color{red} "# + terms + #" = \color{blue} b + c"#, 285)
+        let blue = NSColor(red: 0, green: 0, blue: 1, alpha: 1)
+        XCTAssertTrue(two.last?.contains { $0.text == "c" && Self.same($0.color, blue) } ?? false, "\(two.last ?? [])")
+        // A nested group of the same length stays one piece: too wide for a
+        // line, the formula cannot break and shrinks.
+        let nested = #"x = \color{red} {\color{blue} "# + terms + "}"
+        let natural = MathFormula.cachedDisplay(nested, fontSize: fontSize, textColor: .black, background: .white)
+        XCTAssertTrue(MathFormula.displayLayout(nested, fontSize: fontSize, textColor: .black, background: .white,
+                                                columnWidth: 285)?.display === natural?.display, "one piece")
+        // Control: the formula as the engine reads it (no switch taken out)
+        // has no break point after the switch.
+        let atoms = MathFormula.parse(#"x = \color{red} "# + terms)?.finalized.atoms ?? []
+        XCTAssertEqual(MathLineBreaking.breakPoints(in: atoms), [1], "only before the `=`")
     }
 
     /// What cannot break shrinks below the floor to the column, keeping its
@@ -2094,7 +2246,7 @@ final class MathEngineTests: XCTestCase {
     func testABrokenFormulaIsMeasuredAsItIsDrawnAndPrinted() {
         let theme = Self.lightTheme
         let chrome = 2 * BlockLayout.Math.verticalPadding + 2 * BlockLayout.Document.mathOuterVerticalPadding
-        for latex in Self.wideBoard {
+        for latex in Self.wideBoard + [#"x = \color{red} "# + Self.wideBoard[0]] {
             let view = MathFormulaView()
             view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
                       background: NSColor(theme.backgroundColor))
@@ -2119,8 +2271,11 @@ final class MathEngineTests: XCTestCase {
 
     /// A width change typesets nothing for a formula that fits (on one line
     /// at any scale down to half), and for a broken one only when the column
-    /// crosses a `wrapBucket`; the view at the measurer's width typesets
-    /// nothing more. Broken layouts are bounded. Work counters, no clock.
+    /// crosses a `wrapBucket` — then one typeset per line: the pieces were
+    /// measured once, on the first break (one typeset each), and choosing
+    /// lines is arithmetic. The view at the measurer's width typesets
+    /// nothing more. Broken layouts and measured pieces are bounded. Work
+    /// counters, no clock.
     @MainActor
     func testAResizeTypesetsOnlyWhenTheBucketChanges() {
         let theme = Self.lightTheme
@@ -2137,10 +2292,19 @@ final class MathEngineTests: XCTestCase {
                                             math: .swiftMath)
         }
         XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "formulas that fit: no typeset per width")
-        // A broken one: per bucket, not per point.
-        let wide = MarkdownBlock(id: "w", content: .mathBlock(latex: Self.wideBoard[0] + " + \\text{\(id)}"),
-                                 sourceLine: 0)
+        // A broken one: its pieces once, then per bucket one typeset per line.
+        let latex = Self.wideBoard[0] + " + \\text{\(id)}"
+        let wide = MarkdownBlock(id: "w", content: .mathBlock(latex: latex), sourceLine: 0)
+        _ = BlockHeightMeasurer.measure(blocks: [wide], theme: theme, fontScale: 1, contentWidth: 2000, math: .swiftMath)
+        before = MathFormula.typesetsForTesting
         _ = BlockHeightMeasurer.measure(blocks: [wide], theme: theme, fontScale: 1, contentWidth: 288, math: .swiftMath)
+        let pieces = MathFormula.breakAnalysis(latex, fontSize: BlockLayout.Math.fontSize)?.widths.count ?? 0
+        let lines = { (column: CGFloat) in
+            MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
+                                      background: MathGround.page(theme), columnWidth: column)?.display.subDisplays.count ?? 0
+        }
+        XCTAssertEqual(pieces, 28)
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, pieces + lines(288), "the pieces once, then the lines")
         before = MathFormula.typesetsForTesting
         for column in stride(from: CGFloat(288), through: 319.5, by: 0.5) {
             _ = BlockHeightMeasurer.measure(blocks: [wide], theme: theme, fontScale: 1, contentWidth: column,
@@ -2148,24 +2312,21 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "within a bucket: no typeset")
         _ = BlockHeightMeasurer.measure(blocks: [wide], theme: theme, fontScale: 1, contentWidth: 320, math: .swiftMath)
-        let perBucket = MathFormula.typesetsForTesting - before
-        XCTAssertGreaterThan(perBucket, 0, "a new bucket breaks anew")
-        XCTAssertLessThan(perBucket, 60, "a few typesets per line, not one per piece (27 pieces)")
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, lines(320), "a new bucket: its lines alone")
         before = MathFormula.typesetsForTesting
         let view = MathFormulaView()
-        if case .mathBlock(let latex) = wide.content {
-            view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
-                      background: NSColor(theme.backgroundColor))
-        }
+        view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
+                  background: NSColor(theme.backgroundColor))
         _ = view.size(inColumn: 320)
         XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "the view takes the measurer's layout")
-        // Bounded: more broken layouts than the limit (one per font size).
+        // Bounded: more broken layouts and analyses than the limits (one per font size).
         let short = (1...20).map { "a_{\($0)}" }.joined(separator: " + ")
-        for step in 0..<(MathFormula.brokenCacheLimit + 8) {
+        for step in 0..<(max(MathFormula.brokenCacheLimit, MathFormula.breakCacheLimit) + 8) {
             _ = MathFormula.displayLayout(short, fontSize: 10 + CGFloat(step) / 100, textColor: .black,
                                           background: .white, columnWidth: 60)
         }
         XCTAssertLessThanOrEqual(MathFormula.brokenLayoutCountForTesting, MathFormula.brokenCacheLimit)
+        XCTAssertLessThanOrEqual(MathFormula.breakAnalysisCountForTesting, MathFormula.breakCacheLimit)
     }
 
     // MARK: - v1.17: a hostile formula cannot hang the window
