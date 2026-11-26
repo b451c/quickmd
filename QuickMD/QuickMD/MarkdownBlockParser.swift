@@ -312,18 +312,26 @@ struct MarkdownBlockParser: Sendable {
         var openContainers: [OpenContainer] = []
         var containerBodies: [(id: Int, range: Range<Int>)] = []
         var containerCount = 0
+        // How many containers had each caption so far: the ordinal in a
+        // container's `key` (`HTMLContainer.key(caption:ordinal:)`).
+        var captionCounts: [String: Int] = [:]
         // The innermost open container gets its summary row now: `caption`,
         // or the kind's default when it has none (`<details>` without a
         // `<summary>` reads "Details", as in a browser). Its body starts
-        // after the row.
+        // after the row. The container is described here, once its caption
+        // — part of its key — is known.
         func appendSummary(_ caption: String?, line: Int) {
             guard var open = openContainers.popLast() else { return }
             flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
             let text = caption.flatMap { MarkdownRenderer.isBlankLine($0) ? nil : $0 }
-                ?? Self.defaultSummary(of: open.container.kind)
+                ?? Self.defaultSummary(of: open.kind)
+            let ordinal = captionCounts[text, default: 0]
+            captionCounts[text] = ordinal + 1
+            let container = HTMLContainer(id: open.id, kind: open.kind, parent: open.parent,
+                                          key: HTMLContainer.key(caption: text, ordinal: ordinal))
             blocks.append(.containerSummary(index: blockIndex,
-                                            activeRenderer.renderContainerSummary(text, container: open.container.id),
-                                            container: open.container, sourceLine: line))
+                                            activeRenderer.renderContainerSummary(text, container: container.id),
+                                            container: container, sourceLine: line))
             blockIndex += 1
             open.bodyStart = blocks.count
             openContainers.append(open)
@@ -339,7 +347,7 @@ struct MarkdownBlockParser: Sendable {
             summarizeIfAwaiting()
             guard let open = openContainers.popLast(), let bodyStart = open.bodyStart else { return }
             flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-            containerBodies.append((id: open.container.id, range: bodyStart..<blocks.count))
+            containerBodies.append((id: open.id, range: bodyStart..<blocks.count))
         }
 
         while i < lines.count {
@@ -526,7 +534,10 @@ struct MarkdownBlockParser: Sendable {
                     case .open(let kind):
                         summarizeIfAwaiting()
                         flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                        openContainers.append(OpenContainer(container: HTMLContainer(id: containerCount, kind: kind),
+                        // Inside the innermost open one, which has its
+                        // summary by now (`summarizeIfAwaiting` above).
+                        openContainers.append(OpenContainer(id: containerCount, kind: kind,
+                                                            parent: openContainers.last?.id,
                                                             sourceLine: sourceLine))
                         containerCount += 1
                     case .summary(let caption):
@@ -981,9 +992,15 @@ struct MarkdownBlockParser: Sendable {
 
     // MARK: - HTML containers
 
-    /// A container the block loop has opened and not closed yet.
+    /// A container the block loop has opened and not closed yet. Its
+    /// `HTMLContainer` is made with its summary row (`appendSummary`), when
+    /// the caption that keys it is known.
     struct OpenContainer {
-        let container: HTMLContainer
+        /// `HTMLContainer.id`: the count of containers opened before it.
+        let id: Int
+        let kind: HTMLContainerKind
+        /// `HTMLContainer.parent`: the innermost container open at its tag.
+        let parent: Int?
         /// The line of its opening tag.
         let sourceLine: Int
         /// Where its body starts in the block list: after its summary row.
@@ -998,16 +1015,33 @@ struct MarkdownBlockParser: Sendable {
         }
     }
 
-    /// Tags every block of each body with its container
-    /// (`MarkdownBlock.containers`), outermost first: bodies nest, and an
-    /// outer container opened first has the lower id.
+    /// Tags every block of each body with its INNERMOST container
+    /// (`MarkdownBlock.container`; the ones around it are its `parent`
+    /// chain).
+    ///
+    /// Bodies nest — a container closes before the one around it — so one
+    /// sweep in document order, with a stack of the bodies around the
+    /// current block, finds every block's innermost: each body is pushed and
+    /// popped once. O(blocks + containers) whatever the depth; tagging each
+    /// block with its whole chain was quadratic in it.
     static func assignContainers(_ bodies: [(id: Int, range: Range<Int>)], to blocks: inout [MarkdownBlock]) {
-        var ids = [[Int]](repeating: [], count: blocks.count)
-        for body in bodies.sorted(by: { $0.id < $1.id }) {
-            for position in body.range where position < blocks.count { ids[position].append(body.id) }
+        // By first block; of two bodies starting at the same block, the
+        // outer one (it ends later) first, so the inner one ends up on top.
+        let ordered = bodies.sorted {
+            $0.range.lowerBound != $1.range.lowerBound ? $0.range.lowerBound < $1.range.lowerBound
+                : $0.range.upperBound > $1.range.upperBound
         }
-        for position in blocks.indices where !ids[position].isEmpty {
-            blocks[position] = blocks[position].inContainers(ids[position])
+        var around: [(id: Int, end: Int)] = []
+        var next = 0
+        for position in blocks.indices {
+            while let innermost = around.last, innermost.end <= position { around.removeLast() }
+            while next < ordered.count, ordered[next].range.lowerBound <= position {
+                let body = ordered[next]
+                next += 1
+                // An empty body (`<details></details>`) holds no block.
+                if body.range.upperBound > position { around.append((id: body.id, end: body.range.upperBound)) }
+            }
+            if let innermost = around.last { blocks[position] = blocks[position].inContainer(innermost.id) }
         }
     }
 

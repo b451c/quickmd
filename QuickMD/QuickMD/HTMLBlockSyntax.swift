@@ -16,8 +16,9 @@ import AppKit
 //    HTML): drawn as nothing, like GitHub.
 //  * Containers: an element whose content is more Markdown blocks. The
 //    parser keeps every block of the document in one flat list and tags
-//    each with the containers it is inside (`MarkdownBlock.containers`);
-//    the view decides what that means (`ContainerPresentation`). The one
+//    each with the innermost container it is inside (`MarkdownBlock.container`;
+//    the ones around it through `HTMLContainer.parent`); the view decides
+//    what that means (`ContainerPresentation.swift`). The one
 //    container today is `<details>`, whose `<summary>` becomes a header
 //    row that shows or hides the blocks inside. A new container tag is one
 //    entry in `containerTags` and one `HTMLContainerKind` case.
@@ -47,13 +48,50 @@ enum HTMLContainerKind: Sendable, Equatable {
     }
 }
 
-/// One HTML container of a parsed document.
-struct HTMLContainer: Sendable, Equatable {
+/// One HTML container of a parsed document, as its summary row carries it
+/// (`MarkdownBlock.opensContainer`).
+///
+/// A class, immutable: every block of every document has that optional
+/// field, and a reference keeps it one pointer wide whatever the container
+/// describes (a caption key is a string).
+final class HTMLContainer: Sendable, Equatable, CustomStringConvertible {
     /// 0-based, in order of the opening tags in the document — an outer
     /// container's id is lower than its inner ones'. Positional, like block
-    /// ids: stable across a re-parse of the same text.
+    /// ids: what the parse's rows (`MarkdownBlock.container`) and the
+    /// summary's toggle link (`HTMLBlockSyntax.toggleURL`) name. Never what
+    /// the reader's open / closed choice is remembered by (`key`): a
+    /// `<details>` added above renumbers every container below it.
     let id: Int
     let kind: HTMLContainerKind
+    /// The container this one is inside — the innermost one open at its
+    /// opening tag — or nil at the top level. Its id is lower than this one's.
+    let parent: Int?
+    /// What the reader's choice is remembered by across re-parses
+    /// (`DocumentContainers`): the caption as written plus its ordinal among
+    /// the containers with the same caption (`key(caption:ordinal:)`). It
+    /// survives edits elsewhere in the file — a container added above, an
+    /// auto-reload, typing side by side — which `id` does not.
+    let key: String
+
+    init(id: Int, kind: HTMLContainerKind, parent: Int?, key: String) {
+        self.id = id
+        self.kind = kind
+        self.parent = parent
+        self.key = key
+    }
+
+    /// The key of the `ordinal`-th container (0-based, in document order)
+    /// whose caption is `caption`. The ordinal comes first, so no caption
+    /// can make two keys equal.
+    static func key(caption: String, ordinal: Int) -> String { "\(ordinal):\(caption)" }
+
+    static func == (lhs: HTMLContainer, rhs: HTMLContainer) -> Bool {
+        lhs.id == rhs.id && lhs.kind == rhs.kind && lhs.parent == rhs.parent && lhs.key == rhs.key
+    }
+
+    var description: String {
+        "HTMLContainer(id: \(id), kind: \(kind), parent: \(parent.map(String.init) ?? "nil"), key: \(key))"
+    }
 }
 
 enum HTMLBlockSyntax {
@@ -418,78 +456,4 @@ struct HTMLTag: Equatable {
     let attributes: [String: String]
 
     func hasAttribute(_ name: String) -> Bool { attributes[name] != nil }
-}
-
-// MARK: - Presentation
-
-/// What the document list shows of a parse: every block except those
-/// inside a closed container (`MarkdownBlock.containers`), with the height
-/// table cut to match.
-///
-/// The parse and its measurement always hold EVERY block — search, copy,
-/// the table of contents and print see a closed `<details>`'s content —
-/// and only the list is handed this subset. Hiding rows changes no height,
-/// only the space above the first row after a hidden run, which is derived
-/// again from the rhythm (`BlockLayout.Spacing.above`) as if the rows had
-/// been parsed next to each other.
-struct ContainerPresentation {
-    let blocks: [MarkdownBlock]
-    let table: BlockHeightTable
-    /// The parse's row of each shown row; nil when every row is shown.
-    private let documentRows: [Int]?
-
-    /// The parse's row of shown row `row`.
-    func documentRow(_ row: Int) -> Int {
-        guard let documentRows else { return row }
-        return row >= 0 && row < documentRows.count ? documentRows[row] : -1
-    }
-
-    /// `blocks` with the rows of every closed container left out. `table`
-    /// must be `blocks`' own (same count), `rhythm` its spacing input
-    /// (`MeasuredBlocks.rhythm`, may be empty: the measured spacing is then
-    /// kept), `fontScale` the scale it was measured at.
-    init(blocks: [MarkdownBlock], table: BlockHeightTable, rhythm: [BlockLayout.Spacing.Row],
-         fontScale: CGFloat, isOpen: (HTMLContainer) -> Bool) {
-        var closed = Set<Int>()
-        for block in blocks {
-            if let container = block.opensContainer, !isOpen(container) { closed.insert(container.id) }
-        }
-        guard !closed.isEmpty else {
-            self.blocks = blocks
-            self.table = table
-            self.documentRows = nil
-            return
-        }
-        let measured = table.count == blocks.count
-        let canRespace = measured && rhythm.count == blocks.count
-        var shown: [MarkdownBlock] = []
-        var rows: [Int] = []
-        var heights: [CGFloat] = []
-        var kinds: [RowKind] = []
-        var spacing: [CGFloat] = []
-        for (row, block) in blocks.enumerated() where !block.containers.contains(where: closed.contains) {
-            if measured {
-                heights.append(table.heights[row])
-                kinds.append(table.kinds[row])
-                // Right after the previous shown row: its measured spacing
-                // holds. After a hidden run, the rhythm decides again.
-                let previous = rows.last
-                if canRespace, previous != row - 1 {
-                    spacing.append(BlockLayout.Spacing.above(rhythm[row], after: previous.map { rhythm[$0] },
-                                                             fontScale: fontScale))
-                } else {
-                    spacing.append(previous == nil ? 0 : table.spacing(row))
-                }
-            }
-            shown.append(block)
-            rows.append(row)
-        }
-        self.blocks = shown
-        self.documentRows = rows
-        self.table = measured
-            ? BlockHeightTable(heights: heights, kinds: kinds, contentWidth: table.contentWidth, spacingAbove: spacing)
-            // Not measured yet: an equally unmeasured table (the list waits
-            // for a table of the blocks' count).
-            : table
-    }
 }

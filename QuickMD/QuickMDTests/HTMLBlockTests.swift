@@ -87,11 +87,28 @@ final class HTMLBlockTests: XCTestCase {
 
     // MARK: - Details
 
-    /// (summary text or nil, containers) per block, for compact assertions.
+    /// (text, innermost container, the container it opens) per block, for
+    /// compact assertions.
     private struct Row: Equatable {
         let text: String
-        let containers: [Int]
-        let opens: HTMLContainer?
+        let container: Int?
+        let opens: Opens?
+    }
+
+    /// The structural part of an `HTMLContainer` (its caption key has tests
+    /// of its own, `ContainerPresentationTests`).
+    private struct Opens: Equatable {
+        let id: Int
+        let kind: HTMLContainerKind
+        let parent: Int?
+        init(id: Int, kind: HTMLContainerKind, parent: Int?) {
+            self.id = id
+            self.kind = kind
+            self.parent = parent
+        }
+        init(_ container: HTMLContainer) {
+            self.init(id: container.id, kind: container.kind, parent: container.parent)
+        }
     }
 
     private func rows(_ blocks: [MarkdownBlock]) -> [Row] {
@@ -103,12 +120,16 @@ final class HTMLBlockTests: XCTestCase {
             case .codeBlock(let code, _): text = "```" + code
             default: text = "<\(block.id)>"
             }
-            return Row(text: text, containers: block.containers, opens: block.opensContainer)
+            return Row(text: text, container: block.container, opens: block.opensContainer.map(Opens.init))
         }
     }
 
-    private func closed(_ id: Int) -> HTMLContainer { HTMLContainer(id: id, kind: .details(isOpenByDefault: false)) }
-    private func open(_ id: Int) -> HTMLContainer { HTMLContainer(id: id, kind: .details(isOpenByDefault: true)) }
+    private func closed(_ id: Int, parent: Int? = nil) -> Opens {
+        Opens(id: id, kind: .details(isOpenByDefault: false), parent: parent)
+    }
+    private func open(_ id: Int, parent: Int? = nil) -> Opens {
+        Opens(id: id, kind: .details(isOpenByDefault: true), parent: parent)
+    }
 
     func testDetailsWithSummaryAndMarkdownBody() {
         let md = """
@@ -129,49 +150,49 @@ final class HTMLBlockTests: XCTestCase {
         // The list is drawn as the same list outside a container.
         let list = texts(parse("- a\n- b"))[0]
         XCTAssertEqual(rows(parse(md)), [
-            Row(text: "before", containers: [], opens: nil),
-            Row(text: "Click me", containers: [], opens: closed(0)),
-            Row(text: "Hidden text", containers: [0], opens: nil),
-            Row(text: list, containers: [0], opens: nil),
-            Row(text: "after", containers: [], opens: nil),
+            Row(text: "before", container: nil, opens: nil),
+            Row(text: "Click me", container: nil, opens: closed(0)),
+            Row(text: "Hidden text", container: 0, opens: nil),
+            Row(text: list, container: 0, opens: nil),
+            Row(text: "after", container: nil, opens: nil),
         ])
     }
 
     func testOpenAttribute() {
-        XCTAssertEqual(parse("<details open>\n<summary>S</summary>\n\nbody\n</details>").first?.opensContainer, open(0))
-        XCTAssertEqual(parse("<DETAILS OPEN=\"\">\n<summary>S</summary>\n</DETAILS>").first?.opensContainer, open(0))
-        XCTAssertEqual(parse("<details class=\"x\">\n<summary>S</summary>\n</details>").first?.opensContainer, closed(0))
+        XCTAssertEqual(parse("<details open>\n<summary>S</summary>\n\nbody\n</details>").first?.opensContainer.map(Opens.init), open(0))
+        XCTAssertEqual(parse("<DETAILS OPEN=\"\">\n<summary>S</summary>\n</DETAILS>").first?.opensContainer.map(Opens.init), open(0))
+        XCTAssertEqual(parse("<details class=\"x\">\n<summary>S</summary>\n</details>").first?.opensContainer.map(Opens.init), closed(0))
     }
 
     func testOneLineOpeningAndSummary() {
         let blocks = parse("<details><summary>Title</summary>\n\nBody\n\n</details>")
         XCTAssertEqual(rows(blocks), [
-            Row(text: "Title", containers: [], opens: closed(0)),
-            Row(text: "Body", containers: [0], opens: nil),
+            Row(text: "Title", container: nil, opens: closed(0)),
+            Row(text: "Body", container: 0, opens: nil),
         ])
     }
 
     func testWholeDetailsOnOneLine() {
         XCTAssertEqual(rows(parse("<details><summary>T</summary>Body text</details>\nafter")), [
-            Row(text: "T", containers: [], opens: closed(0)),
-            Row(text: "Body text", containers: [0], opens: nil),
-            Row(text: "after", containers: [], opens: nil),
+            Row(text: "T", container: nil, opens: closed(0)),
+            Row(text: "Body text", container: 0, opens: nil),
+            Row(text: "after", container: nil, opens: nil),
         ])
     }
 
     func testBodyRightAfterSummaryWithoutBlankLine() {
         XCTAssertEqual(rows(parse("<details>\n<summary>T</summary>\nline one\nline two\n</details>")), [
-            Row(text: "T", containers: [], opens: closed(0)),
-            Row(text: "line one line two", containers: [0], opens: nil),
+            Row(text: "T", container: nil, opens: closed(0)),
+            Row(text: "line one line two", container: 0, opens: nil),
         ])
     }
 
     func testMissingSummaryReadsDetails() {
         XCTAssertEqual(rows(parse("<details>\n\nbody\n\n</details>")), [
-            Row(text: "Details", containers: [], opens: closed(0)),
-            Row(text: "body", containers: [0], opens: nil),
+            Row(text: "Details", container: nil, opens: closed(0)),
+            Row(text: "body", container: 0, opens: nil),
         ])
-        XCTAssertEqual(rows(parse("<details></details>")), [Row(text: "Details", containers: [], opens: closed(0))])
+        XCTAssertEqual(rows(parse("<details></details>")), [Row(text: "Details", container: nil, opens: closed(0))])
     }
 
     func testSummaryInlineTagsAndMarkdown() {
@@ -187,8 +208,8 @@ final class HTMLBlockTests: XCTestCase {
 
     func testSummaryOverSeveralLines() {
         XCTAssertEqual(rows(parse("<details>\n<summary>\nLong\ntitle\n</summary>\n\nbody\n</details>")), [
-            Row(text: "Long title", containers: [], opens: closed(0)),
-            Row(text: "body", containers: [0], opens: nil),
+            Row(text: "Long title", container: nil, opens: closed(0)),
+            Row(text: "body", container: 0, opens: nil),
         ])
     }
 
@@ -211,17 +232,17 @@ final class HTMLBlockTests: XCTestCase {
         </details>
         """
         XCTAssertEqual(rows(parse(md)), [
-            Row(text: "Outer", containers: [], opens: closed(0)),
-            Row(text: "outer body", containers: [0], opens: nil),
-            Row(text: "Inner", containers: [0], opens: open(1)),
-            Row(text: "inner body", containers: [0, 1], opens: nil),
-            Row(text: "outer again", containers: [0], opens: nil),
+            Row(text: "Outer", container: nil, opens: closed(0)),
+            Row(text: "outer body", container: 0, opens: nil),
+            Row(text: "Inner", container: 0, opens: open(1, parent: 0)),
+            Row(text: "inner body", container: 1, opens: nil),
+            Row(text: "outer again", container: 0, opens: nil),
         ])
     }
 
     func testUnclosedDetailsRunsToTheEnd() {
         let rows = rows(parse("<details>\n<summary>S</summary>\n\n# Heading\n\ntext"))
-        XCTAssertEqual(rows.map(\.containers), [[], [0], [0]])
+        XCTAssertEqual(rows.map(\.container), [nil, 0, 0])
     }
 
     func testStrayClosingTagDrawsNothing() {
@@ -231,8 +252,8 @@ final class HTMLBlockTests: XCTestCase {
     func testCodeInsideDetailsKeepsItsLines() {
         let rows = rows(parse("<details>\n<summary>S</summary>\n\n```\n</details>\n```\n\n</details>"))
         XCTAssertEqual(rows, [
-            Row(text: "S", containers: [], opens: closed(0)),
-            Row(text: "```</details>", containers: [0], opens: nil),
+            Row(text: "S", container: nil, opens: closed(0)),
+            Row(text: "```</details>", container: 0, opens: nil),
         ])
     }
 
@@ -245,7 +266,7 @@ final class HTMLBlockTests: XCTestCase {
     func testDetailsEndsAParagraphAndAList() {
         XCTAssertEqual(rows(parse("text\n<details>\n<summary>S</summary>\n</details>")).map(\.text), ["text", "S"])
         let rows = rows(parse("- item\n<details>\n<summary>S</summary>\n\nbody\n</details>"))
-        XCTAssertEqual(rows.map(\.containers), [[], [], [0]])
+        XCTAssertEqual(rows.map(\.container), [nil, nil, 0])
     }
 
     func testSummaryRowTogglesThroughItsLinkAndHasNoIndent() {

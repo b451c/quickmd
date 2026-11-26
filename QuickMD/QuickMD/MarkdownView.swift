@@ -1635,15 +1635,18 @@ struct MarkdownView: View {
         containerToggleVersion += 1
     }
 
-    /// Opens every closed container block `blockId` is inside.
+    /// Opens every closed container block `blockId` is inside: its innermost
+    /// one and up its parents.
     private func revealContainers(of blockId: String) {
         guard documentHasContainers,
-              let block = cachedBlocks.first(where: { $0.id == blockId }), !block.containers.isEmpty else { return }
-        let around = Set(block.containers)
-        for summary in cachedBlocks {
-            guard let container = summary.opensContainer, around.contains(container.id),
-                  !isContainerOpen(container) else { continue }
-            toggleContainer(container.id)
+              let block = cachedBlocks.first(where: { $0.id == blockId }), let innermost = block.container
+        else { return }
+        var byId: [Int: HTMLContainer] = [:]
+        for summary in cachedBlocks { if let container = summary.opensContainer { byId[container.id] = container } }
+        var next: Int? = innermost
+        while let id = next, let container = byId[id] {
+            if !isContainerOpen(container) { toggleContainer(id) }
+            next = container.parent.flatMap { $0 < id ? $0 : nil }
         }
     }
 
