@@ -73,7 +73,8 @@ struct ListNesting {
     /// them (change both together): an empty item opens no paragraph, the
     /// next line indented to its content column is its first text (it
     /// belongs to the item), and an empty item cannot interrupt a paragraph
-    /// (`emptyItemContinuesParagraph`).
+    /// (`emptyItemContinuesParagraph`). A line holding nested markers
+    /// (`- - x`) opens one item per marker.
     mutating func text(_ line: String, sourceLine: Int) -> Int? {
         let indent = MarkdownBlockParser.indentColumns(line)
         let awaiting = emptyItem
@@ -83,8 +84,8 @@ struct ListNesting {
             paragraphOpen = false
             return nil
         }
-        let marker = MarkdownRenderer.listMarker(line)
-        if marker == nil, let awaiting, indent >= awaiting.contentColumn {
+        let markers = MarkdownRenderer.itemMarkers(line)
+        if markers.isEmpty, let awaiting, indent >= awaiting.contentColumn {
             // The empty item's first text: its own paragraph.
             paragraphOpen = true
             plainParagraph = false
@@ -93,8 +94,8 @@ struct ListNesting {
             return paragraphOwner
         }
         let isItem: Bool
-        if let marker {
-            isItem = marker.isEmpty
+        if let outer = markers.first {
+            isItem = outer.isEmpty
                 ? !MarkdownRenderer.emptyItemContinuesParagraph(indent: indent, inParagraph: paragraphOpen,
                                                                 plainParagraph: plainParagraph,
                                                                 itemColumn: paragraphItemColumn)
@@ -102,17 +103,17 @@ struct ListNesting {
         } else {
             isItem = false
         }
-        if isItem, let marker {
+        if isItem, let innermost = markers.last {
             close(deeperThan: indent)
-            items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine))
-            if marker.isEmpty {
+            for marker in markers { items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine)) }
+            if innermost.isEmpty {
                 paragraphOpen = false
-                emptyItem = (marker.contentColumn, sourceLine)
+                emptyItem = (innermost.contentColumn, sourceLine)
             } else {
                 paragraphOpen = true
                 plainParagraph = false
                 paragraphOwner = sourceLine
-                paragraphItemColumn = marker.contentColumn
+                paragraphItemColumn = innermost.contentColumn
             }
             return nil
         }
@@ -216,15 +217,15 @@ struct ListNesting {
 
 // MARK: - List item markers (v1.17)
 
-/// One list item marker on a line, read as CommonMark reads it: after the
-/// line's spaces and tabs, a bullet (`-`, `*`, `+`) or an
+/// One list item marker on a line, read as CommonMark reads it: up to the
+/// line's (or the outer marker's) white space, a bullet (`-`, `*`, `+`) or an
 /// ordered marker (one to nine ASCII digits, then `.` or `)`), then a space,
 /// a tab or the end of the line.
 ///
 /// The ONE reader of item markers: "is this line an item, of which kind,
 /// where does its marker end, where does its content start, is it empty?"
 /// is answered here for the renderer (`classify` and so `isListItem`,
-/// `listMarker`, `renderLine` with its task box `taskBox`
+/// `listMarker`, `itemMarkers`, `renderLine` with its task box `taskBox`
 /// (once `parseTaskList`), `orderedItem` and so `orderedMarkers`,
 /// `canInterruptParagraph`, `asParagraphText`, `listItemColumn`,
 /// `joinSoftBreaksIndexed`), the nesting (`ListNesting.text`,
@@ -239,7 +240,7 @@ struct ListNesting {
 /// it is asked about every line of a document (the parse-time budget; the
 /// patterns it replaced ran on every line). A thematic break (`- - -`,
 /// `* * *`) reads as a bullet here: every caller tests `isRuleRun` FIRST
-/// (`MarkdownRenderer.listMarker` does).
+/// (`MarkdownRenderer.itemMarkers` does it for the whole chain).
 struct ListMarker: Equatable {
     enum Kind: Equatable {
         case bullet
@@ -320,9 +321,26 @@ struct ListMarker: Equatable {
             bytes.formIndex(after: &index)
         }
         let isEmpty = index == bytes.endIndex
-        let contentColumn = isEmpty || column - endColumn > 4 ? endColumn + 1 : column
+        let gapIsCode = column - endColumn > 4
+        let contentColumn = isEmpty || gapIsCode ? endColumn + 1 : column
         return ListMarker(kind: kind, start: start, end: end, column: markerColumn, contentColumn: contentColumn,
-                          contentStart: index, textStart: textStart, isEmpty: isEmpty)
+                          contentStart: index, textStart: textStart, isEmpty: isEmpty,
+                          contentIsAtContentColumn: !isEmpty && !gapIsCode)
+    }
+
+    /// The content starts at `contentColumn`: one to four columns of white
+    /// space after the marker, not five or more (indented code), and not
+    /// an empty item.
+    private let contentIsAtContentColumn: Bool
+
+    /// The marker the item's content starts with (`- - x`, `1. - x`, `* *`:
+    /// CommonMark nests a list there, drawn on the same line), or nil: when
+    /// the item is empty, when its content is indented five or more columns
+    /// (indented code), and when the content is a thematic break
+    /// (`- * * *` is a rule inside the item; it stays the item's text here).
+    func nested(in line: String) -> ListMarker? {
+        guard contentIsAtContentColumn, !MarkdownRenderer.isRuleRun(line[contentStart...]) else { return nil }
+        return Self.read(line, from: contentStart, column: contentColumn)
     }
 
     private static let space = UInt8(ascii: " ")

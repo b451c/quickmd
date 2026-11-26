@@ -11,17 +11,21 @@ import AppKit
 ///   none, takes the next line indented to it as its text, and ends at a
 ///   blank line when nothing came yet;
 /// - one or two dashes under paragraph text (`foo⏎-`, `foo⏎--`) make it a
-///   Setext heading, as three always did.
+///   Setext heading, as three always did;
+/// - a marker at the start of an item's text (`- - x`, `1. - x`, `* *`) is
+///   a list nested on that line, drawn as markers side by side.
 ///
 /// Expected structures come from GitHub's renderer (`gh api markdown -f
 /// mode=gfm`, 2026-11-26, generic sample text); the relevant HTML is quoted
 /// at each case.
 ///
-/// Negative controls (checked on the base, release/1.17 c7e1c46): every
-/// test below fails there but `testWhatIsAMarker` (no reader yet: it does
-/// not compile) and `testListMarkersParseInLinearTime` (linear before too) —
-/// empty items drew "-" / "1." as paragraph text, a tab after a bullet was
-/// text, `foo⏎--` was the text "foo --".
+/// Negative controls (run on the base, release/1.17 c7e1c46, 2026-11-26):
+/// the seven tests of empty items, dash headings and nested markers fail
+/// there — empty items drew "-" / "1." as paragraph text, a tab after a
+/// bullet was text, `foo⏎--` was the text "foo --", `- - x` drew "• - x".
+/// `testKnownDeviationsOfEmptyItems` and `testListMarkersParseInLinearTime`
+/// pass there (a kept behaviour, a cost that was linear before too); the
+/// two reader tests need the reader and do not compile there.
 final class ListMarkerTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -83,6 +87,15 @@ final class ListMarkerTests: XCTestCase {
             }
         }
         return out.joined(separator: " ")
+    }
+
+    /// The text x (`headIndent`) of the first paragraph of the first block.
+    private func firstTextX(_ markdown: String) throws -> CGFloat {
+        try XCTUnwrap(paragraphs(try XCTUnwrap(parse(markdown).first)).first?.style?.headIndent)
+    }
+
+    private func width(_ s: String) -> CGFloat {
+        (s as NSString).size(withAttributes: [.font: theme.fonts.appKit(size: 14)]).width
     }
 
     // MARK: - The marker reader
@@ -442,10 +455,79 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(spans.map(\.kind), [.heading])
     }
 
+    // MARK: - Markers nested on an item line
+
+    /// A marker at the start of an item's text is a list nested on that line
+    /// (GitHub draws them side by side): every marker is drawn, the text
+    /// hangs under the innermost.
+    func testAMarkerAtTheStartOfAnItemsTextIsANestedList() throws {
+        // <ul><li><ul><li>x</li></ul></li></ul>
+        XCTAssertEqual(try rows("- - x"), ["• • x"])
+        XCTAssertEqual(try rows("* * x"), ["• • x"])
+        XCTAssertEqual(try rows("- + x"), ["• • x"])
+        XCTAssertEqual(try rows("-  - x"), ["• • x"])
+        // <ul><li><ul><li></li></ul></li></ul>
+        XCTAssertEqual(try rows("* *"), ["• •"])
+        XCTAssertEqual(try rows("- -"), ["• •"])
+        // <ul><li><ul><li><ul><li>x</li></ul></li></ul></li></ul>
+        XCTAssertEqual(try rows("- - - x"), ["• • • x"])
+        // <ul><li><ul><li>-x</li></ul></li></ul>
+        XCTAssertEqual(try rows("- - -x"), ["• • -x"])
+        // <ul><li><ol><li>x</li></ol></li></ul>, <ol><li><ul><li>x</li></ul></li></ol>
+        XCTAssertEqual(try rows("- 1. x"), ["• 1. x"])
+        XCTAssertEqual(try rows("1. - x"), ["1. • x"])
+        XCTAssertEqual(try rows("1) - x"), ["1. • x"])
+        XCTAssertEqual(try rows("- 1."), ["• 1."])
+        // <ol><li><ol start="2"><li>x</li></ol></li></ol>
+        XCTAssertEqual(try rows("1. 2. x"), ["1. 2. x"])
+        // A task nested on the line: <ul><li><ul class="contains-task-list"><li …><input …> x</li></ul></li></ul>;
+        // a box first keeps the rest as text: <li …><input …> - x</li>
+        XCTAssertEqual(try rows("- - [ ] x"), ["• ☐ x"])
+        XCTAssertEqual(try rows("- [ ] - x"), ["☐ - x"])
+        // A rule as an item's text (`<li><hr></li>` on GitHub) stays the
+        // item's text, as before: a row cannot draw a rule after a marker.
+        XCTAssertEqual(try rows("- * * *"), ["• * * *"])
+        XCTAssertEqual(try rows("* - - -"), ["• - - -"])
+        // The whole line a rule is a rule.
+        XCTAssertEqual(try rows("- - -"), ["HR"])
+        // The text hangs under every marker of the line.
+        XCTAssertEqual(try firstTextX("- - a"), 16 + width("• • "), accuracy: 0.01)
+        XCTAssertEqual(try firstTextX("1. - a"), 16 + width("1. • "), accuracy: 0.01)
+        // Only the box takes the checkbox colour.
+        let checked = try XCTUnwrap(parse("- - [x] done").first)
+        guard case .text(let attributed) = checked.content else { return XCTFail("text") }
+        let colours = attributed.runs.map { String(attributed[$0.range].characters) }
+        XCTAssertEqual(colours.first, "• ", "the outer bullet is its own run, in the text colour")
+    }
+
+    /// The nested list goes on below its line: an item there at the nested
+    /// marker's column is its next item, counted on.
+    func testANestedListOnAnItemLineGoesOnBelowIt() throws {
+        // <ol><li><ol><li>a</li><li>b</li></ol></li></ol>
+        XCTAssertEqual(try rows("1. 1. a\n   1. b"), ["1. 1. a | 2. b"])
+        // <ol><li><ol start="5"><li>a</li><li>b</li></ol></li></ol>
+        XCTAssertEqual(try rows("1. 5. a\n   1. b"), ["1. 5. a | 6. b"])
+        // <ul><li><ol><li>a</li><li>b</li></ol></li></ul>
+        XCTAssertEqual(try rows("- 1. a\n  1. b"), ["• 1. a | 2. b"])
+        // The outer list counts on too: <ol><li><ol><li>a</li></ol></li><li>b</li></ol>
+        XCTAssertEqual(try rows("1. 1. a\n1. b"), ["1. 1. a | 2. b"])
+        // <ul><li><ul><li>a</li><li>b</li></ul></li></ul>
+        XCTAssertEqual(try rows("- - a\n  - b"), ["• • a | • b"])
+        // <ol><li><ul><li><p>a</p><p>para</p></li></ul></li><li><p>b</p></li></ol>
+        XCTAssertEqual(try markers("1. - a\n\n     para\n\n2. b"), "1 2")
+        // A later paragraph of the inner item starts at its text:
+        // <ul><li><ul><li><p>a</p><p>para</p></li></ul></li></ul>
+        let blocks = parse("- - a\n\n    para")
+        XCTAssertEqual(blocks.count, 2)
+        let item = try XCTUnwrap(paragraphs(blocks[0]).first?.style?.headIndent)
+        XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent), item, accuracy: 0.01)
+    }
+
     // MARK: - Cost
 
-    /// Empty items and their text lines parse in linear time; so does one
-    /// long line of markers (no rule: it ends in text).
+    /// Empty items, their text lines and nested markers parse in linear
+    /// time; so does one long line of markers (no rule: it ends in text),
+    /// which reads at most `maxMarkersPerLine` of them.
     func testListMarkersParseInLinearTime() {
         let parser = MarkdownBlockParser(theme: theme)
         let unit = "-\n  text\n1.\n- - x\n1. 1. y\n   2. z\n\nparagraph\n-\n\n"
@@ -459,5 +541,7 @@ final class ListMarkerTests: XCTestCase {
             return { _ = parser.parse(markdown) }
         }
         XCTAssertLessThanOrEqual(line.ratio, 24, "\(line) (quadratic would be ~64×)")
+        XCTAssertEqual(MarkdownRenderer.itemMarkers(String(repeating: "- ", count: 50) + "x").count,
+                       MarkdownRenderer.maxMarkersPerLine)
     }
 }

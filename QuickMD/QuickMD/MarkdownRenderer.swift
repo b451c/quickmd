@@ -271,9 +271,37 @@ struct MarkdownRenderer: Sendable {
     /// The hang is the widest DISPLAYED marker, measured in the body font,
     /// not counted in characters: "9. " is wider than "1. " although both
     /// are three characters, and twelve `1.` items end in "12. ".
+    ///
+    /// A marker nested on an item line (`- 1. x`, `1. 1. a`; `itemMarkers`)
+    /// is an item of its own here, at the level of the column it stands at
+    /// (`nestedLevel`), right after its line's own marker: `   1. b` under
+    /// `1. 1. a` is the nested list's second item (GitHub). Such a line
+    /// gets ONE marker for all it draws: `prefix` is every marker of the
+    /// line with the counted numbers, `hang` the same with the line's first
+    /// marker replaced by its list's widest.
     func orderedMarkers(_ lines: [String], ownerLevels: [Int?]? = nil) -> [OrderedMarker?] {
-        let items = lines.map(Self.orderedItem)
-        var out = [OrderedMarker?](repeating: nil, count: lines.count)
+        // One entry per line, plus one per nested marker after its line's.
+        var entries: [WalkEntry] = []
+        entries.reserveCapacity(lines.count)
+        // The lines with nested markers: their markers and first entry.
+        var nestedLines: [(line: Int, markers: [ListMarker], firstEntry: Int)] = []
+        for (index, line) in lines.enumerated() {
+            let markers = Self.itemMarkers(line)
+            guard let outer = markers.first else {
+                entries.append(WalkEntry(line: index, item: nil, nestedLevel: nil))
+                continue
+            }
+            let firstEntry = entries.count
+            entries.append(WalkEntry(line: index, item: Self.orderedItem(outer, level: Self.listLevel(for: line[..<outer.start])),
+                                     nestedLevel: nil))
+            guard markers.count > 1 else { continue }
+            for marker in markers.dropFirst() {
+                let level = Self.nestedLevel(marker, in: line)
+                entries.append(WalkEntry(line: index, item: Self.orderedItem(marker, level: level), nestedLevel: level))
+            }
+            nestedLines.append((index, markers, firstEntry))
+        }
+        var out = [OrderedMarker?](repeating: nil, count: entries.count)
         var widths: [String: CGFloat] = [:]
         func measured(_ prefix: String) -> CGFloat {
             if let w = widths[prefix] { return w }
@@ -281,24 +309,29 @@ struct MarkdownRenderer: Sendable {
             widths[prefix] = w
             return w
         }
-        for start in lines.indices {
-            guard out[start] == nil, let first = items[start] else { continue }
+        for start in entries.indices {
+            guard out[start] == nil, let first = entries[start].item else { continue }
             var members = [start]
-            var i = start + 1
-            while i < lines.count {
-                if let item = items[i] {
+            var e = start + 1
+            while e < entries.count {
+                let entry = entries[e]
+                let i = entry.line
+                if let item = entry.item {
                     if item.level < first.level { break }
                     if item.level == first.level {
                         if item.delimiter != first.delimiter { break }
-                        members.append(i)
+                        members.append(e)
                     }
+                } else if let level = entry.nestedLevel {
+                    // A nested bullet: an item line at its level.
+                    if level <= first.level { break }
                 } else if let ownerLevels, !Self.isListItem(lines[i]) {
                     let owned = i < ownerLevels.count && (ownerLevels[i] ?? -1) >= first.level
                     if !owned && !Self.isBlankLine(lines[i]) { break }
                 } else if !Self.lineContinuesList(lines[i], atLevel: first.level) {
                     break
                 }
-                i += 1
+                e += 1
             }
             let indent = Self.indentSpaces(first.level)
             let prefixes = members.indices.map { indent + "\(first.number + $0). " }
@@ -306,7 +339,37 @@ struct MarkdownRenderer: Sendable {
             for prefix in prefixes.dropFirst() where measured(prefix) > measured(widest) { widest = prefix }
             for (m, prefix) in zip(members, prefixes) { out[m] = OrderedMarker(prefix: prefix, hang: widest) }
         }
-        return out
+        guard !nestedLines.isEmpty else { return out }
+        // Back to one marker per line.
+        var result = [OrderedMarker?](repeating: nil, count: lines.count)
+        for (e, entry) in entries.enumerated() where entry.nestedLevel == nil { result[entry.line] = out[e] }
+        for nested in nestedLines {
+            let counted = out[nested.firstEntry..<(nested.firstEntry + nested.markers.count)]
+            guard counted.contains(where: { $0 != nil }) else { continue }   // bullets only: drawn as they are
+            var glyphs = Self.drawnItem(lines[nested.line], markers: nested.markers).glyphs
+            var head = glyphs[0]
+            for (k, marker) in counted.enumerated() {
+                guard let marker else { continue }
+                if k == 0 {
+                    glyphs[0] = marker.prefix
+                    head = marker.hang
+                } else {
+                    glyphs[k] = String(marker.prefix.drop(while: { $0 == " " }))
+                }
+            }
+            let tail = glyphs.dropFirst().joined()
+            result[nested.line] = OrderedMarker(prefix: glyphs[0] + tail, hang: head + tail)
+        }
+        return result
+    }
+
+    /// One marker in the ordered-list walk (`orderedMarkers`): a line's own
+    /// (its ordered item, nil for any other line) or one nested on an item
+    /// line (`nestedLevel`: the level it counts at).
+    private struct WalkEntry {
+        let line: Int
+        let item: OrderedItem?
+        let nestedLevel: Int?
     }
 
     /// An ordered list item as the source has it: its level, its number
@@ -321,14 +384,18 @@ struct MarkdownRenderer: Sendable {
         var ownPrefix: String { MarkdownRenderer.indentSpaces(level) + "\(number). " }
     }
 
-    private static func orderedItem(_ line: String) -> OrderedItem? {
-        listMarker(line).flatMap { orderedItem($0, level: listLevel(for: line[..<$0.start])) }
-    }
-
     /// The ordered item `marker` is, at `level`; nil for a bullet.
     private static func orderedItem(_ marker: ListMarker, level: Int) -> OrderedItem? {
         guard case .ordered(let number, let delimiter) = marker.kind else { return nil }
         return OrderedItem(level: level, number: number, delimiter: delimiter)
+    }
+
+    /// The level a marker NESTED on an item line (`- 1. x`) counts at in
+    /// the walk: the level the column it stands at gives a line indented to
+    /// it (`listLevel`'s columns: a tab is 2), as `   2. b` under `1. 1. a`
+    /// is read.
+    private static func nestedLevel(_ marker: ListMarker, in line: String) -> Int {
+        min(listLevelColumns(line[..<marker.start]) / 2, 8)
     }
 
     /// A blank line or a line indented deeper than the list's own items keeps
@@ -373,8 +440,8 @@ struct MarkdownRenderer: Sendable {
         // Inside any paragraph (an item's or not): a hard break does not end
         // it, only a blank or structural line does.
         var inParagraph = false
-        // The content column of the item whose OWN paragraph is open: what
-        // an empty item is measured by.
+        // The content column of the item whose OWN paragraph is open (the
+        // innermost marker of its line): what an empty item is measured by.
         var itemColumn = 0
         // The last joined line is an empty item and nothing came after it
         // yet: its content column.
@@ -404,6 +471,7 @@ struct MarkdownRenderer: Sendable {
                 inPlainParagraph = false
                 itemColumn = column
             } else if kind == .listItem, let outer = listMarker(line) {
+                let markers = itemMarkers(line)
                 let isText = outer.isEmpty
                     ? emptyItemContinuesParagraph(indent: outer.column, inParagraph: inParagraph,
                                                   plainParagraph: inPlainParagraph, itemColumn: itemColumn)
@@ -422,11 +490,12 @@ struct MarkdownRenderer: Sendable {
                 } else {
                     joined.append((text, index))
                     inPlainParagraph = false
-                    itemColumn = outer.contentColumn
-                    if outer.isEmpty {
+                    let innermost = markers.last ?? outer
+                    itemColumn = innermost.contentColumn
+                    if innermost.isEmpty {
                         // No paragraph: no lazy line, and trailing spaces on
                         // the marker are no hard break.
-                        emptyItemColumn = outer.contentColumn
+                        emptyItemColumn = innermost.contentColumn
                         inParagraph = false
                         openParagraph = false
                         continue
@@ -570,8 +639,8 @@ struct MarkdownRenderer: Sendable {
     /// thematic break: three or more of ONE of `*`, `-`, `_`, with any
     /// spaces or tabs between them (`* * *`, `- - -`, `**  **`). The one
     /// rule test: every reader of a rule calls it, before any list-item
-    /// test (`isThematicBreak`, `listMarker`). The front-matter fence and
-    /// the setext underline keep their own checks.
+    /// test (`isThematicBreak`, `listMarker`, `ListMarker.nested`). The
+    /// front-matter fence and the setext underline keep their own checks.
     ///
     /// A hand-written scan over the UTF-8 bytes, not a regular expression:
     /// it is asked about every line that starts with `-` or `*` (every
@@ -622,6 +691,26 @@ struct MarkdownRenderer: Sendable {
         return marker
     }
 
+    /// The list item markers `line` opens, outermost first: one for an item
+    /// line, more when an item's content starts with another marker (`- - x`,
+    /// `1. - x`, `* *`: lists nested on one line, as CommonMark reads them),
+    /// none for any other line (a thematic break included). At most
+    /// `maxMarkersPerLine`, the deepest level `listLevel` draws; a further
+    /// marker is the innermost item's text.
+    static func itemMarkers(_ line: String) -> [ListMarker] {
+        guard let outer = listMarker(line) else { return [] }
+        var markers = [outer]
+        while markers.count < maxMarkersPerLine, let next = markers[markers.count - 1].nested(in: line) {
+            markers.append(next)
+        }
+        return markers
+    }
+
+    /// See `itemMarkers`: also what keeps a line of 50 000 `- ` (ended by
+    /// text, so no rule) linear — each marker scans the rest of the line once
+    /// for a rule.
+    static let maxMarkersPerLine = 8
+
     /// Two-plus trailing spaces, or an odd run of trailing backslashes (an
     /// even run is escaped literal backslashes, e.g. `foo\\`).
     static func endsWithHardBreak(_ line: String) -> Bool {
@@ -650,15 +739,18 @@ struct MarkdownRenderer: Sendable {
             return renderHorizontalRule()
         }
 
-        // A list item: bullet, task or ordered, empty too.
-        if let itemMarker = Self.listMarker(line) {
-            let item = Self.drawnItem(line, markers: [itemMarker])
-            // An ordered item's marker comes from the walk
-            // (`orderedMarkers`); otherwise the line draws its own marker
-            // and hangs under it.
+        // A list item: bullet, task or ordered, empty too, with the markers
+        // nested on it (`itemMarkers`).
+        let markers = Self.itemMarkers(line)
+        if !markers.isEmpty {
+            let item = Self.drawnItem(line, markers: markers)
+            // An ordered marker anywhere on the line comes from the walk
+            // (`orderedMarkers`); otherwise the line draws its own markers
+            // and hangs under them.
             let prefix = marker?.prefix ?? item.prefix
             if let checked = item.task {
-                return renderTaskItem(item.text, prefix: prefix, checked: checked)
+                return renderTaskItem(item.text, prefix: prefix, hangingUnder: marker?.hang,
+                                      nested: markers.count > 1, checked: checked)
             }
             return renderListItem(item.text, prefix: prefix, hangingUnder: marker?.hang)
         }
@@ -672,25 +764,25 @@ struct MarkdownRenderer: Sendable {
         return renderInlineFormatting(line)
     }
 
-    /// What an item line draws without list context, from its marker
-    /// (`listMarker`).
+    /// What an item line draws without list context, from its markers
+    /// (`itemMarkers`, outermost first).
     struct DrawnItem {
-        /// The marker as drawn, with the line's indent spaces (`"    • "`,
-        /// `"1. "`); a task's box (`"☐ "`, `"☑ "`) in place of its bullet.
-        /// An ordered marker shows its own number here (`orderedMarkers`
-        /// counts).
+        /// Each marker as drawn: the first with the line's indent spaces
+        /// (`"    • "`, `"1. "`), a nested one without (`"• "`, `"2. "`); a
+        /// task's box (`"☐ "`, `"☑ "`) in place of its bullet. An ordered
+        /// marker shows its own number here (`orderedMarkers` counts).
         var glyphs: [String]
-        /// The item's text: after its marker and one space or tab (a
-        /// task's: after the box and its white space), trailing white space
-        /// dropped. Empty for an empty item.
+        /// The innermost item's text: after its marker and one space or
+        /// tab (a task's: after the box and its white space), trailing white
+        /// space dropped. Empty for an empty item.
         let text: String
-        /// A task item: whether it is checked.
+        /// A task item (the innermost marker): whether it is checked.
         let task: Bool?
 
         var prefix: String { glyphs.joined() }
     }
 
-    /// `markers`: `[listMarker(line)]`.
+    /// `markers`: `itemMarkers(line)`, at least one.
     static func drawnItem(_ line: String, markers: [ListMarker]) -> DrawnItem {
         let end = trailingWhitespaceStart(line)
         var glyphs: [String] = []
@@ -988,8 +1080,13 @@ struct MarkdownRenderer: Sendable {
     /// step deeper than authored. Capped so a pathological indent can't push
     /// text off the right edge.
     static func listLevel(for whitespace: Substring) -> Int {
-        let columns = whitespace.reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
-        return min(columns / 2, 8)
+        min(listLevelColumns(whitespace) / 2, 8)
+    }
+
+    /// The columns `listLevel` counts in `text`: one per character, two for
+    /// a tab.
+    private static func listLevelColumns(_ text: Substring) -> Int {
+        text.utf8.reduce(0) { $0 + ($1 == UInt8(ascii: "\t") ? 2 : 1) }
     }
 
     /// `prefix`: the indent spaces + marker the item draws; `hang`: the
@@ -1024,11 +1121,12 @@ struct MarkdownRenderer: Sendable {
     /// draws it without list context).
     /// Nil for a line that is not an item.
     func listItemColumn(itemLine: String, hang: String?) -> ListItemColumn? {
-        guard let marker = Self.listMarker(itemLine) else { return nil }
-        let level = Self.listLevel(for: itemLine[..<marker.start])
+        let markers = Self.itemMarkers(itemLine)
+        guard let outer = markers.first else { return nil }
+        let level = Self.listLevel(for: itemLine[..<outer.start])
         // What `renderLine` hangs the text under: the walk's hang (an ordered
-        // item), else the marker the line draws.
-        let prefix = hang ?? Self.drawnItem(itemLine, markers: [marker]).prefix
+        // marker on the line), else every marker the line draws.
+        let prefix = hang ?? Self.drawnItem(itemLine, markers: markers).prefix
         return ListItemColumn(level: level, textIndent: scaled(Self.listGutter) + width(of: prefix))
     }
 
@@ -1059,11 +1157,25 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
-    /// `prefix`: the indent spaces and the task's box (`DrawnItem.glyphs`).
-    private func renderTaskItem(_ text: String, prefix: String, checked: Bool) -> AttributedString {
-        var attr = AttributedString(prefix)
+    /// `prefix` ends with the task's box (`DrawnItem.glyphs`). `nested`: the
+    /// markers before the box (`- - [x] t`) keep the text colour and only
+    /// the box takes the checkbox colour; a lone task's indent spaces and box
+    /// take it together, as before. `hang` as in `renderListItem`.
+    private func renderTaskItem(_ text: String, prefix: String, hangingUnder hang: String?,
+                                nested: Bool, checked: Bool) -> AttributedString {
+        let boxColor = checked ? theme.checkboxColor : theme.textColor
+        var attr: AttributedString
+        if nested {
+            attr = AttributedString(String(prefix.dropLast(2)))
+            attr.setDualForeground(theme.textColor)
+            var box = AttributedString(String(prefix.suffix(2)))
+            box.setDualForeground(boxColor)
+            attr.append(box)
+        } else {
+            attr = AttributedString(prefix)
+            attr.setDualForeground(boxColor)
+        }
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
-        attr.setDualForeground(checked ? theme.checkboxColor : theme.textColor)
 
         var content = renderInlineFormatting(text)
         if checked {
@@ -1071,18 +1183,14 @@ struct MarkdownRenderer: Sendable {
             content.setDualForeground(theme.secondaryTextColor)
         }
         attr.append(content)
-        applyListParagraphStyle(&attr, hangingUnder: prefix)
+        let hangWidth = width(of: hang ?? prefix)
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter),
+                           firstLineLead: max(0, hangWidth - width(of: prefix)), hangWidth: hangWidth)
         return attr
     }
 
     private static func indentSpaces(_ level: Int) -> String {
         String(repeating: listIndentUnit, count: level)
-    }
-
-    /// Indents the whole item by the list gutter and hangs its wrapped lines
-    /// under the item text, i.e. past `prefix` (the indent spaces + marker).
-    private func applyListParagraphStyle(_ attr: inout AttributedString, hangingUnder prefix: String) {
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter), hangingUnder: prefix)
     }
 
     /// Indents a whole paragraph by `indent` points and hangs its wrapped lines

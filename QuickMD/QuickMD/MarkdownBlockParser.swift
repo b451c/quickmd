@@ -1972,17 +1972,17 @@ struct MarkdownBlockParser: Sendable {
                 inList = false
                 continue
             }
-            let marker = MarkdownRenderer.listMarker(line)
-            if wasAfterEmptyItem, marker == nil {
+            let markers = MarkdownRenderer.itemMarkers(line)
+            if wasAfterEmptyItem, markers.isEmpty {
                 flushRow()
                 inList = false
             }
-            afterEmptyItem = marker?.isEmpty == true
+            afterEmptyItem = markers.last?.isEmpty == true
             // A list starts at an item that opens the row, or that may
             // interrupt the paragraph before it (CommonMark: a bullet, or an
             // ordered item numbered 1). `joinSoftBreaks` has already made any
             // other item line after paragraph text part of that text.
-            let startsList = !inList && marker != nil
+            let startsList = !inList && !markers.isEmpty
                 && (row.isEmpty || MarkdownRenderer.canInterruptParagraph(line))
             if startsList { flushRow() }
             if row.count >= Self.textChunkLineLimit {
@@ -2408,7 +2408,7 @@ struct MarkdownBlockParser: Sendable {
             // An empty item opens no paragraph (GitHub: `> -⏎b` is a quote
             // holding an empty item, then `b`); one that cannot interrupt
             // the paragraph is its text (`> a⏎> 1.`).
-            if let marker = MarkdownRenderer.listMarker(content), marker.isEmpty,
+            if let innermost = MarkdownRenderer.itemMarkers(content).last, innermost.isEmpty,
                !endsInParagraph || MarkdownRenderer.canInterruptParagraph(content) {
                 endsInParagraph = false
                 return

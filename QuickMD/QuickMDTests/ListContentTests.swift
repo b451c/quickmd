@@ -703,10 +703,12 @@ final class ListContentTests: XCTestCase {
         XCTAssertFalse(MarkdownRenderer.isThematicBreak("***a"))
         XCTAssertFalse(ruleShape("*-*").contains("T:HR"))
         XCTAssertEqual(ruleShape("***a"), ["T:***a"])
-        // GitHub draws `- - x` / `* *` as nested empty bullets; QuickMD keeps
-        // its one-line reading of them (a bullet), and never a rule.
-        XCTAssertEqual(ruleShape("- - x"), ["T:• - x"])
-        XCTAssertEqual(ruleShape("* *"), ["T:• *"])
+        // Two markers are a list nested on one line, never a rule: GitHub
+        // `<ul><li><ul><li>x</li></ul></li></ul>` and
+        // `<ul><li><ul><li></li></ul></li></ul>`, drawn side by side (v1.17,
+        // `ListMarkerTests`; until 1.16 "• - x" and "• *").
+        XCTAssertEqual(ruleShape("- - x"), ["T:• • x"])
+        XCTAssertEqual(ruleShape("* *"), ["T:• • "])
     }
 
     /// The hand-written rule scan answers exactly as the regular expression
