@@ -370,6 +370,9 @@ struct MarkdownBlockParser: Sendable {
                 } else if !readContainerLine(at: originalIndex, line: line) {
                     footnoteNumbering.keep(line)
                     definitionNesting.read(line, sourceLine: originalIndex)
+                    // The nesting knows whether the line is an empty item or
+                    // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
+                    if definitionNesting.awaitsItemContent { placement.emptyItemOpened() }
                 }
             }
         }
@@ -1681,9 +1684,9 @@ struct MarkdownBlockParser: Sendable {
         if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { return false }
         if trimmed.hasPrefix(">") || Self.startsMathBlock(trimmed) { return false }
 
-        // List items — bullets (task items included, they start `- [ ]`) and ordered
-        if ["- ", "* ", "+ "].contains(where: { trimmed.hasPrefix($0) }) { return false }
-        if trimmed.range(of: #"^([0-9]+)\.[ \t]"#, options: .regularExpression) != nil { return false }
+        // List items — bullets (task items included, they start `- [ ]`),
+        // ordered, empty ones too: the one marker reader.
+        if ListMarker.read(line) != nil { return false }
 
         // Table rows (the table branch needs a separator to fire, but a pipe row
         // is still a table row, not a term) and separators
@@ -1929,6 +1932,11 @@ struct MarkdownBlockParser: Sendable {
         var rowJoinsPrevious = false
         // The current block is a list: an item started it or continues it.
         var inList = false
+        // The last line appended is an EMPTY item (`-`, `1.`): its first
+        // text, when it has one, is already on its line (`joinSoftBreaks`),
+        // so a paragraph line after it is no item's — a block of its own
+        // (`- ⏎b` is `<ul><li></li></ul><p>b</p>`, GitHub).
+        var afterEmptyItem = false
 
         func flushRow() {
             guard !row.isEmpty else { return }
@@ -1950,6 +1958,8 @@ struct MarkdownBlockParser: Sendable {
 
         for position in joined.indices {
             let line = joined[position].line
+            let wasAfterEmptyItem = afterEmptyItem
+            afterEmptyItem = false
             if Self.isBlank(line) {
                 flushRow()
                 inList = false
@@ -1962,11 +1972,17 @@ struct MarkdownBlockParser: Sendable {
                 inList = false
                 continue
             }
+            let marker = MarkdownRenderer.listMarker(line)
+            if wasAfterEmptyItem, marker == nil {
+                flushRow()
+                inList = false
+            }
+            afterEmptyItem = marker?.isEmpty == true
             // A list starts at an item that opens the row, or that may
             // interrupt the paragraph before it (CommonMark: a bullet, or an
             // ordered item numbered 1). `joinSoftBreaks` has already made any
             // other item line after paragraph text part of that text.
-            let startsList = !inList && MarkdownRenderer.isListItem(line)
+            let startsList = !inList && marker != nil
                 && (row.isEmpty || MarkdownRenderer.canInterruptParagraph(line))
             if startsList { flushRow() }
             if row.count >= Self.textChunkLineLimit {
@@ -2389,6 +2405,14 @@ struct MarkdownBlockParser: Sendable {
                 endsInParagraph = false
                 return
             }
+            // An empty item opens no paragraph (GitHub: `> -⏎b` is a quote
+            // holding an empty item, then `b`); one that cannot interrupt
+            // the paragraph is its text (`> a⏎> 1.`).
+            if let marker = MarkdownRenderer.listMarker(content), marker.isEmpty,
+               !endsInParagraph || MarkdownRenderer.canInterruptParagraph(content) {
+                endsInParagraph = false
+                return
+            }
             endsInParagraph = true
         }
     }
@@ -2442,8 +2466,10 @@ struct MarkdownBlockParser: Sendable {
         if fenceOpening(marker) != nil || startsMathBlock(marker) { return false }
         let nsRange = NSRange(line.startIndex..., in: line)
         if headerRegex.firstMatch(in: line, range: nsRange) != nil { return false }
+        // A list item, empty ones too (`-`, `1.`): checked against the
+        // document, an empty item starts a list (`> a⏎1.` is a quote and an
+        // empty item, GitHub).
         if MarkdownRenderer.isThematicBreak(line) || MarkdownRenderer.isListItem(line) { return false }
-        if ["-", "*", "+"].contains(marker) { return false }   // an empty item
         if startsHTMLBlock(line, marker: marker) { return false }
         // A footnote definition starts a block (GFM): `> > a` then
         // `> [^m]: note` is the outer quote's footnote, not lazy text.
@@ -2661,6 +2687,13 @@ struct MarkdownBlockParser: Sendable {
             }
             paragraphOpen = true
             return nil
+        }
+
+        /// The line just kept opened an EMPTY list item (`ListNesting
+        /// .awaitsItemContent`): no paragraph is open after it, so a link
+        /// definition may follow (`-⏎[x]: url` defines `x`, GitHub).
+        mutating func emptyItemOpened() {
+            paragraphOpen = false
         }
     }
 

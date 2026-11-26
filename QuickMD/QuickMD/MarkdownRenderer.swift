@@ -355,6 +355,15 @@ struct MarkdownRenderer: Sendable {
 
     /// `joinSoftBreaks`, with the index in `lines` of each joined line's FIRST
     /// input line — how the parser maps a row back to its source line.
+    ///
+    /// An EMPTY item (`-`, `1.`, a marker followed by nothing; CommonMark)
+    /// opens no paragraph: nothing goes on lazily from it. The next line,
+    /// indented to its content column, is its first text and joins the
+    /// marker's line (GitHub: `-⏎  b` is `<li>b</li>`); any other line is not
+    /// the item's (`-⏎b` is an empty item, then a paragraph). An empty item
+    /// cannot interrupt a paragraph (`emptyItemContinuesParagraph`): `text⏎1.`
+    /// is one paragraph. `ListNesting.text` reads every line the same way —
+    /// change both together.
     static func joinSoftBreaksIndexed(_ lines: [String]) -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
@@ -364,9 +373,17 @@ struct MarkdownRenderer: Sendable {
         // Inside any paragraph (an item's or not): a hard break does not end
         // it, only a blank or structural line does.
         var inParagraph = false
+        // The content column of the item whose OWN paragraph is open: what
+        // an empty item is measured by.
+        var itemColumn = 0
+        // The last joined line is an empty item and nothing came after it
+        // yet: its content column.
+        var emptyItemColumn: Int?
 
         for (index, line) in lines.enumerated() {
             let kind = classify(line)
+            let awaitingText = emptyItemColumn
+            emptyItemColumn = nil
             guard kind != .structural else {
                 joined.append((line, index))
                 openParagraph = false
@@ -380,31 +397,68 @@ struct MarkdownRenderer: Sendable {
             while text.last == " " || text.last == "\t" { text.removeLast() }
             if hardBreak && text.hasSuffix("\\") { text.removeLast() }
 
-            if kind == .listItem && inPlainParagraph && !canInterruptParagraph(line) {
-                // CommonMark: only a bullet or an ordered item numbered 1 may
-                // interrupt a paragraph. `1984. A year` after paragraph text
-                // is more of that text — drawn, copied and searched as such.
-                if openParagraph {
-                    joined[joined.count - 1].line += " " + continuationText(text)
+            if kind == .paragraph, let column = awaitingText, MarkdownBlockParser.indentColumns(line) >= column {
+                // The empty item's first text: on the marker's line, the
+                // item's own paragraph from here on.
+                joined[joined.count - 1].line += " " + continuationText(text)
+                inPlainParagraph = false
+                itemColumn = column
+            } else if kind == .listItem, let outer = listMarker(line) {
+                let isText = outer.isEmpty
+                    ? emptyItemContinuesParagraph(indent: outer.column, inParagraph: inParagraph,
+                                                  plainParagraph: inPlainParagraph, itemColumn: itemColumn)
+                    // CommonMark: only a bullet or an ordered item numbered 1
+                    // may interrupt a paragraph. `1984. A year` after
+                    // paragraph text is more of that text — drawn, copied and
+                    // searched as such.
+                    : inPlainParagraph && !canInterruptParagraph(line)
+                if isText {
+                    if openParagraph {
+                        joined[joined.count - 1].line += " " + continuationText(text)
+                    } else {
+                        // After a hard break: its own visual line, still text.
+                        joined.append((asParagraphText(text), index))
+                    }
                 } else {
-                    // After a hard break: its own visual line, still text.
-                    joined.append((asParagraphText(text), index))
+                    joined.append((text, index))
+                    inPlainParagraph = false
+                    itemColumn = outer.contentColumn
+                    if outer.isEmpty {
+                        // No paragraph: no lazy line, and trailing spaces on
+                        // the marker are no hard break.
+                        emptyItemColumn = outer.contentColumn
+                        inParagraph = false
+                        openParagraph = false
+                        continue
+                    }
                 }
-            } else if kind == .paragraph && openParagraph {
+            } else if openParagraph {
                 joined[joined.count - 1].line += " " + continuationText(text)
             } else {
                 joined.append((text, index))
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).
-                let continuesAfterHardBreak = kind == .paragraph && inParagraph
-                if !continuesAfterHardBreak { inPlainParagraph = kind == .paragraph }
+                if !inParagraph { inPlainParagraph = true }
             }
             inParagraph = true
             openParagraph = !hardBreak
         }
 
         return joined
+    }
+
+    /// Whether an EMPTY item line (`ListMarker.isEmpty`), indented `indent`
+    /// columns, is text of the open paragraph rather than an item
+    /// (CommonMark: an empty item cannot interrupt a paragraph). A plain
+    /// paragraph takes it always (`text⏎1.` is "text 1."); an item's own
+    /// paragraph only when the line reaches that item's content column
+    /// (`- a⏎  1.` is "a 1."), while a line short of it is the next item
+    /// (`- a⏎-`: two items, GitHub). The one rule for `joinSoftBreaksIndexed`
+    /// and `ListNesting.text`.
+    static func emptyItemContinuesParagraph(indent: Int, inParagraph: Bool, plainParagraph: Bool,
+                                            itemColumn: Int) -> Bool {
+        inParagraph && (plainParagraph || indent >= itemColumn)
     }
 
     private enum LineKind {
@@ -447,8 +501,8 @@ struct MarkdownRenderer: Sendable {
 
     /// `line` (an item line that may not interrupt a paragraph) as paragraph
     /// text: an ordered item's delimiter or a bullet backslash-escaped, so
-    /// `renderLine` draws `1984. A year` as the characters it is and never
-    /// as an item. Any other line is returned as it is.
+    /// `renderLine` draws `1984. A year` (or an empty `-`) as the characters
+    /// it is and never as an item. Any other line is returned as it is.
     /// (An ordered marker is drawn as `n.` whichever delimiter it had, as
     /// GitHub draws both — an HTML list.)
     static func asParagraphText(_ line: String) -> String {
@@ -548,7 +602,7 @@ struct MarkdownRenderer: Sendable {
         if isBlankLine(line) { return .structural }
         if isATXHeading(line) { return .structural }
         if isThematicBreak(line) { return .structural }
-        if listMarker(line) != nil { return .listItem }
+        if ListMarker.read(line) != nil { return .listItem }
         return .paragraph
     }
 
@@ -562,18 +616,9 @@ struct MarkdownRenderer: Sendable {
     /// The item marker `line` starts with (`ListMarker.read`), nil for a
     /// line that is no item — a thematic break (`- - -`, `* * *`) included,
     /// which is tested first.
-    ///
-    /// Read as until 1.16 (`ListMarkerTests` pins it against those
-    /// patterns): an empty item (`-`, `1.`) is no item, nor is a bullet
-    /// followed by a tab unless a task box follows (`-⇥[ ] x`).
     static func listMarker(_ line: String) -> ListMarker? {
         guard let marker = ListMarker.read(line) else { return nil }
         if marker.kind == .bullet, isRuleRun(line[marker.start...]) { return nil }
-        guard !marker.isEmpty else { return nil }
-        if marker.kind == .bullet, line.utf8[marker.end] != UInt8(ascii: " "),
-           taskBox(line, after: marker) == nil {
-            return nil
-        }
         return marker
     }
 
@@ -605,7 +650,7 @@ struct MarkdownRenderer: Sendable {
             return renderHorizontalRule()
         }
 
-        // A list item: bullet, task or ordered.
+        // A list item: bullet, task or ordered, empty too.
         if let itemMarker = Self.listMarker(line) {
             let item = Self.drawnItem(line, markers: [itemMarker])
             // An ordered item's marker comes from the walk

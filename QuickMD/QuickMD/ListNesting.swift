@@ -42,31 +42,78 @@ struct ListNesting {
     private var plainParagraph = false
     /// The item the open paragraph belongs to.
     private var paragraphOwner: Int?
+    /// The content column of the item whose OWN paragraph is open: what an
+    /// empty item line is measured by (`MarkdownRenderer
+    /// .emptyItemContinuesParagraph`).
+    private var paragraphItemColumn = 0
+    /// The last item opened is EMPTY (`-`, `1.`) and nothing has come after
+    /// it yet: its content column and line. Its first text is the next line
+    /// indented to that column; a blank line first ends it (CommonMark: an
+    /// item may begin with at most one blank line).
+    private var emptyItem: (contentColumn: Int, sourceLine: Int)?
 
-    /// A blank line: closes the open paragraph, never an item.
+    /// The last line read opened an empty item, which has no content yet
+    /// (the definitions pre-pass: no paragraph is open after it).
+    var awaitsItemContent: Bool { emptyItem != nil }
+
+    /// A blank line: closes the open paragraph, never an item — but an empty
+    /// item with nothing in it yet is over (`-⏎⏎  b`: `b` is no item's).
     mutating func blank() {
         paragraphOpen = false
+        if emptyItem != nil, !items.isEmpty { items.removeLast() }
+        emptyItem = nil
     }
 
     /// A line the block loop keeps as text (not blank). Returns the source
     /// line of the item a NON-item line belongs to — the item that owns the
     /// paragraph it starts or continues — or nil: for an item line (it draws
     /// itself), a thematic break, or text outside any list.
+    ///
+    /// The lines are read as `MarkdownRenderer.joinSoftBreaksIndexed` joins
+    /// them (change both together): an empty item opens no paragraph, the
+    /// next line indented to its content column is its first text (it
+    /// belongs to the item), and an empty item cannot interrupt a paragraph
+    /// (`emptyItemContinuesParagraph`).
     mutating func text(_ line: String, sourceLine: Int) -> Int? {
         let indent = MarkdownBlockParser.indentColumns(line)
+        let awaiting = emptyItem
+        emptyItem = nil
         if MarkdownRenderer.isThematicBreak(line) {
             close(deeperThan: indent)
             paragraphOpen = false
             return nil
         }
-        let isItem = MarkdownRenderer.isListItem(line)
-            && !(paragraphOpen && plainParagraph && !MarkdownRenderer.canInterruptParagraph(line))
-        if isItem {
-            close(deeperThan: indent)
-            items.append(Item(contentColumn: Self.contentColumn(ofItem: line), sourceLine: sourceLine))
+        let marker = MarkdownRenderer.listMarker(line)
+        if marker == nil, let awaiting, indent >= awaiting.contentColumn {
+            // The empty item's first text: its own paragraph.
             paragraphOpen = true
             plainParagraph = false
-            paragraphOwner = sourceLine
+            paragraphOwner = awaiting.sourceLine
+            paragraphItemColumn = awaiting.contentColumn
+            return paragraphOwner
+        }
+        let isItem: Bool
+        if let marker {
+            isItem = marker.isEmpty
+                ? !MarkdownRenderer.emptyItemContinuesParagraph(indent: indent, inParagraph: paragraphOpen,
+                                                                plainParagraph: plainParagraph,
+                                                                itemColumn: paragraphItemColumn)
+                : !(paragraphOpen && plainParagraph && !MarkdownRenderer.canInterruptParagraph(line))
+        } else {
+            isItem = false
+        }
+        if isItem, let marker {
+            close(deeperThan: indent)
+            items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine))
+            if marker.isEmpty {
+                paragraphOpen = false
+                emptyItem = (marker.contentColumn, sourceLine)
+            } else {
+                paragraphOpen = true
+                plainParagraph = false
+                paragraphOwner = sourceLine
+                paragraphItemColumn = marker.contentColumn
+            }
             return nil
         }
         if paragraphOpen { return paragraphOwner }
@@ -111,6 +158,9 @@ struct ListNesting {
     mutating func block(startingAt line: String) -> Int? {
         close(deeperThan: MarkdownBlockParser.indentColumns(line))
         paragraphOpen = false
+        // Inside an empty item the block is its content (it is no longer
+        // empty); outside, `close` has ended the item.
+        emptyItem = nil
         return items.last?.sourceLine
     }
 
@@ -176,11 +226,14 @@ struct ListNesting {
 /// is answered here for the renderer (`classify` and so `isListItem`,
 /// `listMarker`, `renderLine` with its task box `taskBox`
 /// (once `parseTaskList`), `orderedItem` and so `orderedMarkers`,
-/// `canInterruptParagraph`, `asParagraphText`, `listItemColumn`) and the
-/// nesting (`contentColumn(ofItem:)`). Until 1.16 each had a regular
-/// expression of its own (`classify` ran up to three per line). The
-/// renderer still reads what it read then (`MarkdownRenderer.listMarker`):
-/// an empty item and a bullet followed by a tab are no items yet.
+/// `canInterruptParagraph`, `asParagraphText`, `listItemColumn`,
+/// `joinSoftBreaksIndexed`), the nesting (`ListNesting.text`,
+/// `contentColumn(ofItem:)`) and the parser (`isTermCandidate`,
+/// `startsNoBlock` through `isListItem`, the row split in
+/// `flushTextBuffer`, `QuoteTip`). Until 1.16 each had its own pattern:
+/// bullets needed a space (not a tab), the term test knew no `)` and no
+/// nine-digit cap, and a marker at the end of the line (`-`, `1.`) was no
+/// item at all, so an empty item drew a literal `-` or nothing.
 ///
 /// A hand-written scan over the UTF-8 bytes, never a regular expression:
 /// it is asked about every line of a document (the parse-time budget; the
@@ -211,7 +264,9 @@ struct ListMarker: Equatable {
     /// Where the drawn text starts: after the marker and ONE space or tab,
     /// as an item has always been drawn (more white space is the text's).
     let textStart: String.Index
-    /// Nothing but spaces and tabs after the marker: an empty item.
+    /// Nothing but spaces and tabs after the marker: an empty item. It
+    /// draws its marker, counts in its list, cannot interrupt a paragraph
+    /// and opens none (CommonMark).
     let isEmpty: Bool
 
     /// The marker at the start of `line` (after its spaces and tabs), or nil.
