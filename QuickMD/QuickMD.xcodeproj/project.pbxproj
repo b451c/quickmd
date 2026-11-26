@@ -191,6 +191,9 @@
 		A1B2C3D401000DA6 /* StableHash.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
 		A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
 		A1B2C3D401000DA8 /* StableHashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA8 /* StableHashTests.swift */; };
+		A1B2C3D401000DA9 /* ListMaterialization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA9 /* ListMaterialization.swift */; };
+		A1B2C3D401000DAA /* ListMaterialization.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA9 /* ListMaterialization.swift */; };
+		A1B2C3D401000DAB /* ListMaterializationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DAB /* ListMaterializationTests.swift */; };
 		A1B2C3D401000400 /* TableRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000400 /* TableRulesTests.swift */; };
 		A1B2C3D4010004A1 /* FootnoteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000004A0 /* FootnoteTests.swift */; };
 		A1B2C3D40100006B /* BlockHeightMeasurer.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000069 /* BlockHeightMeasurer.swift */; };
@@ -299,6 +302,8 @@
 		A1B2C3D400000DA5 /* RecentNoteGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGateTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA6 /* StableHash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHash.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA8 /* StableHashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHashTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000DA9 /* ListMaterialization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListMaterialization.swift; sourceTree = "<group>"; };
+		A1B2C3D400000DAB /* ListMaterializationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListMaterializationTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000400 /* TableRulesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableRulesTests.swift; sourceTree = "<group>"; };
 		A1B2C3D4000004A0 /* FootnoteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteTests.swift; sourceTree = "<group>"; };
 		A1B2C3D40000006C /* VirtualBlockList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualBlockList.swift; sourceTree = "<group>"; };
@@ -503,6 +508,7 @@
 				A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */,
 				A1B2C3D400000DA5 /* RecentNoteGateTests.swift */,
 				A1B2C3D400000DA8 /* StableHashTests.swift */,
+				A1B2C3D400000DAB /* ListMaterializationTests.swift */,
 				A1B2C3D400000400 /* TableRulesTests.swift */,
 				A1B2C3D4000004E1 /* SideBySideTests.swift */,
 				A1B2C3D400000421 /* ListContentTests.swift */,
@@ -610,6 +616,7 @@
 				A1B2C3D40000003B /* RecentDocumentsStore.swift */,
 				A1B2C3D400000DA3 /* RecentNoteGate.swift */,
 				A1B2C3D400000DA6 /* StableHash.swift */,
+				A1B2C3D400000DA9 /* ListMaterialization.swift */,
 				A1B2C3D40000000B /* TipJarProducts.storekit */,
 				A1B2C3D400000005 /* Assets.xcassets */,
 				A1B2C3D400000006 /* QuickMD.entitlements */,
@@ -850,6 +857,7 @@
 				A1B2C3D401000037 /* RecentDocumentsStore.swift in Sources */,
 				A1B2C3D401000DA3 /* RecentNoteGate.swift in Sources */,
 				A1B2C3D401000DA6 /* StableHash.swift in Sources */,
+				A1B2C3D401000DA9 /* ListMaterialization.swift in Sources */,
 				A1B2C3D401000038 /* RecentDocumentsSidebar.swift in Sources */,
 				A1B2C3D401000039 /* SectionExtractor.swift in Sources */,
 				A1B2C3D40100003A /* DocumentSearch.swift in Sources */,
@@ -990,6 +998,7 @@
 				A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */,
 				A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */,
 				A1B2C3D401000DA8 /* StableHashTests.swift in Sources */,
+				A1B2C3D401000DAB /* ListMaterializationTests.swift in Sources */,
 				A1B2C3D401000400 /* TableRulesTests.swift in Sources */,
 				A1B2C3D4010004E2 /* SideBySideTests.swift in Sources */,
 				A1B2C3D401000422 /* ListContentTests.swift in Sources */,
@@ -1023,6 +1032,7 @@
 				A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */,
 				A1B2C3D401000DA4 /* RecentNoteGate.swift in Sources (Tests) */,
 				A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */,
+				A1B2C3D401000DAA /* ListMaterialization.swift in Sources (Tests) */,
 				A1B2C3D4010004E1 /* SideBySide.swift in Sources (Tests) */,
 				A1B2C3D401000421 /* ListNesting.swift in Sources (Tests) */,
 				A1B2C3D401000302 /* ReferenceLinks.swift in Sources (Tests) */,
