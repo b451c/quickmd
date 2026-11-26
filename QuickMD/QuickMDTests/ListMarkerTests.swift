@@ -502,6 +502,86 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(spans.map(\.kind), [.heading])
     }
 
+    /// The text of a link definition after `markdown`'s last block: "x" and
+    /// a link when `[x]` was defined, "[x]" when it was not.
+    private func lastBlockDefinesX(_ markdown: String) throws -> Bool {
+        guard case .text(let last) = try XCTUnwrap(parse(markdown).last).content else { return false }
+        return String(last.characters).trimmingCharacters(in: .whitespacesAndNewlines) == "x"
+            && last.runs.contains(where: { $0.link != nil })
+    }
+
+    /// An underline counts only inside the item the paragraph is in: under
+    /// an item's later paragraph, a line at the margin is outside it — `-`
+    /// is the next item, `--` and `===` lazy text, `---` a rule (round 2:
+    /// each made the paragraph a heading at the margin).
+    func testAnUnderlineCountsOnlyInsideTheParagraphsItem() throws {
+        // <ul><li><p>a</p><p>b</p></li><li></li><li><p>c</p></li></ul>
+        XCTAssertEqual(try rows("- a\n\n  b\n-\n- c"), ["• a", "b", "• | • c"])
+        // <ul><li><p>a</p><p>b<br>--</p></li></ul>, the same for ===
+        XCTAssertEqual(try rows("- a\n\n  b\n--"), ["• a", "b --"])
+        XCTAssertEqual(try rows("- a\n\n  b\n==="), ["• a", "b ==="])
+        // <ol><li><p>a</p><p>b</p></li></ol><ul><li></li></ul>
+        XCTAssertEqual(try rows("1. a\n\n   b\n-"), ["1. a", "b", "•"])
+        // <ul><li><p>a</p><p>b</p></li></ul><hr>
+        XCTAssertEqual(try rows("- a\n\n  b\n---"), ["• a", "b", "HR"])
+        // The paragraph stays the item's (drawn at its text).
+        let blocks = parse("- a\n\n  b\n--")
+        XCTAssertEqual(try paragraphs(blocks[1]).first?.style?.headIndent,
+                       try paragraphs(blocks[0]).first?.style?.headIndent)
+        // The definitions pre-pass reads it so too:
+        // <ul>…<li></li></ul><p><a href="http://e.com">x</a></p> and
+        // <ul><li><p>a</p><p>b<br>--<br>[x]: …</p></li></ul><p>[x]</p>
+        XCTAssertTrue(try lastBlockDefinesX("- a\n\n  b\n-\n[x]: http://e.com\n\n[x]"))
+        XCTAssertFalse(try lastBlockDefinesX("- a\n\n  b\n--\n[x]: http://e.com\n\n[x]"))
+    }
+
+    /// An underline indented four or more columns past the paragraph's
+    /// content is its text (`<p>foo<br>--</p>`; round 2: 1.17 made it a
+    /// heading, as 1.16 did with `===`). Up to three columns it underlines
+    /// (`<h2>foo</h2>`). Three or more dashes keep 1.16's heading at any
+    /// indent (GitHub: text): without it the line would be a rule.
+    func testAnUnderlineIndentedFourColumnsIsText() throws {
+        XCTAssertEqual(try rows("foo\n    --"), ["foo --"])
+        XCTAssertEqual(try rows("foo\n    -"), ["foo -"])
+        XCTAssertEqual(try rows("foo\n\t--"), ["foo --"])
+        XCTAssertEqual(try rows("foo\n    ==="), ["foo ==="])
+        XCTAssertEqual(try rows("foo\n   --"), ["H2:foo"])
+        XCTAssertEqual(try rows("foo\n    ---"), ["H2:foo"], "kept from 1.16 (GitHub: text)")
+        // Under an item's paragraph the columns count from its content:
+        // <ul><li><p>a</p><h2>b</h2></li></ul> (the heading at the margin:
+        // headings inside items are not drawn there yet).
+        XCTAssertEqual(try rows("- a\n\n  b\n     --"), ["• a", "H2:b"])
+        XCTAssertEqual(try rows("- a\n\n  b\n      --"), ["• a", "b --"])
+        // In a quote: <blockquote><p>foo<br>--</p></blockquote>, then the
+        // next line is lazily the quote's.
+        XCTAssertEqual(try rows("> foo\n>     --\nbar"), ["blockquote"])
+        // Source Edit tints the whole title, the indented `--` inside it:
+        // <h2>foo<br>--<br>bar</h2>
+        let text = "foo\n    --\nbar\n--\nbody" as NSString
+        let spans = SourceTint.spans(for: parse(text as String), lineStarts: SourceEditSupport.lineStarts(in: text),
+                                     in: text)
+        XCTAssertEqual(spans.map { text.substring(with: $0.range) }, ["foo\n    --\nbar\n--"])
+    }
+
+    /// After an empty item a paragraph starts afresh, so an underline makes
+    /// it a heading (`<ul><li></li></ul><h2>b</h2>`; round 2: "b -").
+    func testAParagraphAfterAnEmptyItemMayBeAHeading() throws {
+        XCTAssertEqual(try rows("-\nb\n-"), ["•", "H2:b"])
+        XCTAssertEqual(try rows("1.\nfoo\n--"), ["1.", "H2:foo"])
+        // The empty item's own text is not: <ul><li>b<br>--</li></ul> is
+        // GitHub's `-⏎  b⏎--`.
+        XCTAssertEqual(try rows("-\n  b\n--"), ["• b --"])
+    }
+
+    /// Under a definition with terms above it, one or two dashes leave the
+    /// definition list as 1.16 drew it (round 2: the terms and definition
+    /// became one heading). Three dashes are a heading, as in 1.16.
+    func testADefinitionListKeepsOneOrTwoDashesUnderIt() throws {
+        XCTAssertEqual(try rows("Term\n: def\n--"), ["Term | def", "--"])
+        XCTAssertEqual(try rows("Term\n: def\n-").first, "Term | def")
+        XCTAssertEqual(try rows("Term\n: def\n---").first, "H2:Term\n: def")
+    }
+
     // MARK: - Markers nested on an item line
 
     /// A marker at the start of an item's text is a list nested on that line
@@ -588,6 +668,14 @@ final class ListMarkerTests: XCTestCase {
             return { _ = parser.parse(markdown) }
         }
         XCTAssertLessThanOrEqual(line.ratio, 24, "\(line) (quadratic would be ~64×)")
+        // One paragraph of lines each over an underline that does not count
+        // (indented four columns): every line asks where its paragraph
+        // starts (`ListNesting.setextParagraph`, a binary search).
+        let lazy = CostScaling.compare(small: 2_000, limit: 24) { n in
+            let markdown = String(repeating: "text\n    --\n", count: n) + "end\n--"
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(lazy.ratio, 24, "\(lazy) (quadratic would be ~64×)")
         XCTAssertEqual(MarkdownRenderer.itemMarkers(String(repeating: "- ", count: 50) + "x").count,
                        MarkdownRenderer.maxMarkersPerLine)
     }

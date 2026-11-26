@@ -145,12 +145,13 @@ enum SourceTint {
         guard MarkdownBlockParser.headerRegex.firstMatch(in: opening, range: NSRange(opening.startIndex...,
                                                                                     in: opening)) == nil,
               first < limit else { return nil }
-        for index in (first + 1)...limit {
-            let marker = MarkdownBlockParser.markerLine(line(index))
-            if marker.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil
-                || marker.range(of: MarkdownTheme.setextH2Pattern, options: .regularExpression) != nil {
-                return index
-            }
+        // The parser's underline rule (`SetextUnderline.underlines`), read
+        // at the top level: `foo⏎    --⏎bar⏎--` is one heading whose title
+        // holds the indented `--`. (A heading under a list item is drawn
+        // at the margin; its underline's indent is counted from column 0.)
+        for index in (first + 1)...limit
+        where MarkdownBlockParser.SetextUnderline(line(index))?.underlines(ownerColumn: 0) == true {
+            return index
         }
         return nil
     }

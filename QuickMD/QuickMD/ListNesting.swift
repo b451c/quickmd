@@ -47,6 +47,9 @@ struct ListNesting {
     /// line reached (0: no item): what an empty item line is measured by
     /// (`MarkdownRenderer.emptyItemContinuesParagraph`).
     private var paragraphItemColumn = 0
+    /// The source line the open paragraph started on (an item's: its item
+    /// line).
+    private var paragraphStart = 0
     /// The last item opened is EMPTY (`-`, `1.`) and nothing has come after
     /// it yet: its content column and line. Its first text is the next line
     /// indented to that column; a blank line first ends it (CommonMark: an
@@ -92,6 +95,7 @@ struct ListNesting {
             plainParagraph = false
             paragraphOwner = awaiting.sourceLine
             paragraphItemColumn = awaiting.contentColumn
+            paragraphStart = awaiting.sourceLine
             return paragraphOwner
         }
         let isItem: Bool
@@ -114,6 +118,7 @@ struct ListNesting {
                 plainParagraph = false
                 paragraphOwner = sourceLine
                 paragraphItemColumn = innermost.contentColumn
+                paragraphStart = sourceLine
             }
             return nil
         }
@@ -123,8 +128,29 @@ struct ListNesting {
         plainParagraph = true
         paragraphOwner = items.last?.sourceLine
         paragraphItemColumn = items.last?.contentColumn ?? 0
+        paragraphStart = sourceLine
         return paragraphOwner
     }
+
+    /// The paragraph `line` (on `sourceLine`, read next) is in, as a Setext
+    /// underline under it sees it: the line it started on and the content
+    /// column of the item it is in (0: none). Nil when that is no paragraph
+    /// a Setext underline may make a heading: an item's own text (its item
+    /// line, lazy lines, an empty item's first text — headings inside items
+    /// are not drawn), an empty item (`-⏎b⏎-`: `b` starts afresh), a rule.
+    /// Asks only: reads `line` on a copy.
+    func setextParagraph(endingWith line: String, sourceLine: Int) -> (start: Int, ownerColumn: Int)? {
+        var reading = self
+        _ = reading.text(line, sourceLine: sourceLine)
+        guard reading.paragraphOpen, reading.plainParagraph else { return nil }
+        return (reading.paragraphStart, reading.paragraphItemColumn)
+    }
+
+    /// The content column of the item the open paragraph is in, 0 when no
+    /// paragraph is open or it is in no item: what a Setext underline under
+    /// it must reach (`MarkdownBlockParser.SetextUnderline`; the definitions
+    /// pre-pass asks before it reads the line).
+    var openParagraphColumn: Int { paragraphOpen ? paragraphItemColumn : 0 }
 
     /// Whether `line` is an EMPTY item that the open PLAIN paragraph's item
     /// does not reach (`- a⏎⏎  b⏎1.`): the line is outside that item, so

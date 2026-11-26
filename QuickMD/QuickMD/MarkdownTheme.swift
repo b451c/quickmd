@@ -326,20 +326,8 @@ struct MarkdownTheme: Sendable, Identifiable {
     /// the text may follow the colon directly, or be empty.
     static let footnoteDefinitionPattern = #"^[ \t]*\[\^([^\] \t\r\n]+)\]:[ \t]*(.*)"#
 
-    // MARK: - Setext Headers
-
-    /// Matches setext H1 underline: one or more = signs
-    /// Example: Title\n=====
-    static let setextH1Pattern = #"^=+[ \t]*$"#
-
-    /// Matches setext H2 underline: one or more - signs (CommonMark, GitHub:
-    /// `Subtitle⏎-` and `Subtitle⏎--` are headings too). Under paragraph
-    /// text the underline wins over an empty list item (`-` cannot
-    /// interrupt a paragraph) and over a rule (`---`); `- - -` is a rule.
-    /// Until 1.16 it took three or more, so `Subtitle⏎--` was the text
-    /// "Subtitle --".
-    /// Example: Subtitle\n-------
-    static let setextH2Pattern = #"^-+[ \t]*$"#
+    // Setext underlines (`===`, `---`, since 1.17 also `-` and `--`) are read
+    // by one byte scan, `MarkdownBlockParser.SetextUnderline` (v1.17).
 }
 
 // MARK: - Color Hex Extension

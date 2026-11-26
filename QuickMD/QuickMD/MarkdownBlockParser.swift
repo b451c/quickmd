@@ -356,7 +356,7 @@ struct MarkdownBlockParser: Sendable {
             } else {
                 lines.append(line)
                 lineMap.append(originalIndex)
-                if let quoteComment = placement.kept(line) {
+                if let quoteComment = placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn) {
                     // A line of a comment block in a quote: only the text
                     // beside the comments is drawn (a paragraph of its own).
                     footnoteNumbering.note((quoteComment.shown ?? quoteComment.containerTail)
@@ -886,34 +886,40 @@ struct MarkdownBlockParser: Sendable {
             // NOTE: no `!isTableSeparator(nextLine)` guard — a line of pure
             // dashes ALWAYS matches the table-separator pattern (pipes are
             // optional in it), which once made setext H2 unreachable. A
-            // pipe-bearing separator can't match setextH2Pattern anyway.
+            // pipe-bearing separator is no `SetextUnderline` anyway.
             // (Caught by ParserTests.testSetextHeadings.)
+            //
+            // The paragraph is the one `ListNesting` reads `line` into
+            // (`setextParagraph`): a plain paragraph, never an item's own text
+            // nor one after an empty item (`-⏎b⏎-`: `b` alone). The underline
+            // counts only inside that paragraph's item and less than four
+            // columns past its content (`SetextUnderline.underlines`): under
+            // an item's later paragraph a `-` at the margin is the next item,
+            // `--` lazy text (`- a⏎⏎  b⏎--`), and `foo⏎    --` is text. Under
+            // a definition with terms above (`Term⏎: def⏎-`) one or two dashes
+            // leave the definition list as it was in 1.16.
             let trimmed = trimmedLine
-            if i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|") && !trimmed.hasPrefix(">") {
-                let nextLine = Self.markerLine(lines[i + 1])
-                let level: Int?
-                if nextLine.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil {
-                    level = 1
-                } else if nextLine.range(of: MarkdownTheme.setextH2Pattern, options: .regularExpression) != nil {
-                    level = 2
-                } else {
-                    level = nil
-                }
-                if let level, let start = Self.setextParagraphStart(in: textBuffer, endingWith: line) {
-                    let title = Self.setextTitle(textBuffer[start...].map(\.line) + [line])
-                    let headingLine = start < textBuffer.count ? textBuffer[start].originalIndex : sourceLine
-                    var preceding = Array(textBuffer[..<start])
-                    textBuffer.removeAll()
-                    flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                    turnOwner = (nesting.block(startingAt: line), blocks.count)
-                    blocks.append(.heading(index: blockIndex, level: level,
-                                           title: ReferenceLinks.inlinedHeading(title, definitions: referenceDefinitions,
-                                                                                footnoteIds: footnoteDefinitions.map(\.id)),
-                                           sourceLine: headingLine))
-                    blockIndex += 1
-                    i += 2
-                    continue
-                }
+            if i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|") && !trimmed.hasPrefix(">"),
+               let underline = SetextUnderline(lines[i + 1]),
+               let paragraph = nesting.setextParagraph(endingWith: line, sourceLine: sourceLine),
+               underline.underlines(ownerColumn: paragraph.ownerColumn),
+               !(underline.level == 2 && underline.length < 3 && Self.definitionText(of: line) != nil
+                 && trailingTermRun(in: textBuffer, references: referenceDefinitions) != nil) {
+                let start = Self.setextParagraphStart(in: textBuffer, startingAt: paragraph.start,
+                                                      endingWith: sourceLine)
+                let title = Self.setextTitle(textBuffer[start...].map(\.line) + [line])
+                let headingLine = start < textBuffer.count ? textBuffer[start].originalIndex : sourceLine
+                var preceding = Array(textBuffer[..<start])
+                textBuffer.removeAll()
+                flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                turnOwner = (nesting.block(startingAt: line), blocks.count)
+                blocks.append(.heading(index: blockIndex, level: underline.level,
+                                       title: ReferenceLinks.inlinedHeading(title, definitions: referenceDefinitions,
+                                                                            footnoteIds: footnoteDefinitions.map(\.id)),
+                                       sourceLine: headingLine))
+                blockIndex += 1
+                i += 2
+                continue
             }
 
             // Table detection
@@ -1547,8 +1553,7 @@ struct MarkdownBlockParser: Sendable {
         let next = lines[index + 1]
         if Self.isBlank(next) { return true }
         let marker = Self.markerLine(next)
-        if marker.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil
-            || marker.range(of: MarkdownTheme.setextH2Pattern, options: .regularExpression) != nil {
+        if SetextUnderline(next)?.underlines(ownerColumn: 0) == true {
             return false
         }
         if Self.fenceOpening(marker) != nil || Self.startsMathBlock(marker) || marker.hasPrefix(">") { return true }
@@ -1701,7 +1706,7 @@ struct MarkdownBlockParser: Sendable {
 
         // Rules and setext underlines
         if MarkdownRenderer.isRuleRun(trimmed) { return false }
-        if trimmed.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil { return false }
+        if SetextUnderline(trimmed)?.level == 1 { return false }
 
         // ATX headings and standalone image lines — the SAME predicate the
         // block loop uses, so a line is never both an image and a term.
@@ -2018,21 +2023,81 @@ struct MarkdownBlockParser: Sendable {
         }.joined(separator: "\n")
     }
 
-    /// Where the paragraph that `line` (the line over a Setext underline)
-    /// ends starts in the text buffer: after its last blank line or rule.
-    /// Nil when that paragraph is a list item's — an item line starts it or
-    /// interrupts it, by the rule rows are cut by (`flushTextBuffer`).
-    static func setextParagraphStart(in buffer: [(line: String, originalIndex: Int)],
-                                     endingWith line: String) -> Int? {
-        var start = buffer.count
-        while start > 0, !isBlank(buffer[start - 1].line), !MarkdownRenderer.isThematicBreak(buffer[start - 1].line) {
-            start -= 1
+    /// Where, in the text buffer, the paragraph over a Setext underline
+    /// starts: the buffered line from source line `start` on
+    /// (`ListNesting.setextParagraph`); `buffer.count` when the paragraph is
+    /// only the line over the underline (`sourceLine`). The buffer's source
+    /// lines never go down, so it is a binary search. A paragraph that began
+    /// on a line drawn as a block of its own (a picture line is CommonMark
+    /// text) starts at the buffered part: after its last blank line or rule.
+    static func setextParagraphStart(in buffer: [(line: String, originalIndex: Int)], startingAt start: Int,
+                                     endingWith sourceLine: Int) -> Int {
+        if start >= sourceLine { return buffer.count }
+        var low = 0, high = buffer.count
+        while low < high {
+            let middle = (low + high) / 2
+            if buffer[middle].originalIndex < start { low = middle + 1 } else { high = middle }
         }
-        let paragraph = buffer[start...].map(\.line) + [line]
-        for (offset, text) in paragraph.enumerated() where MarkdownRenderer.isListItem(text) {
-            if offset == 0 || MarkdownRenderer.canInterruptParagraph(text) { return nil }
+        if low < buffer.count, buffer[low].originalIndex == start { return low }
+        var walk = buffer.count
+        while walk > 0, !isBlank(buffer[walk - 1].line), !MarkdownRenderer.isThematicBreak(buffer[walk - 1].line) {
+            walk -= 1
         }
-        return start
+        return walk
+    }
+
+    /// A Setext underline by its shape: optional spaces and tabs, a run of
+    /// `=` (level 1) or `-` (level 2), then only spaces and tabs (since 1.17
+    /// one or two dashes too, CommonMark: `Subtitle⏎-` is a heading; until
+    /// 1.16 three were needed). A byte scan, never a regular expression: it
+    /// is asked about the line under every paragraph line. A pipe-bearing
+    /// table separator is none; `- - -` is none (a rule).
+    struct SetextUnderline {
+        /// 1 for `=`, 2 for `-`.
+        let level: Int
+        /// Columns of white space before it (a tab to the next multiple of 4).
+        let indent: Int
+        /// How many `=` or `-` it has.
+        let length: Int
+
+        init?<S: StringProtocol>(_ line: S) {
+            let bytes = line.utf8
+            var index = bytes.startIndex
+            var column = 0
+            while index < bytes.endIndex, bytes[index] == UInt8(ascii: " ") || bytes[index] == UInt8(ascii: "\t") {
+                column += bytes[index] == UInt8(ascii: "\t") ? 4 - column % 4 : 1
+                bytes.formIndex(after: &index)
+            }
+            guard index < bytes.endIndex,
+                  bytes[index] == UInt8(ascii: "=") || bytes[index] == UInt8(ascii: "-") else { return nil }
+            let mark = bytes[index]
+            var length = 0
+            while index < bytes.endIndex, bytes[index] == mark {
+                length += 1
+                bytes.formIndex(after: &index)
+            }
+            while index < bytes.endIndex, bytes[index] == UInt8(ascii: " ") || bytes[index] == UInt8(ascii: "\t") {
+                bytes.formIndex(after: &index)
+            }
+            guard index == bytes.endIndex else { return nil }
+            self.level = mark == UInt8(ascii: "=") ? 1 : 2
+            self.indent = column
+            self.length = length
+        }
+
+        /// Whether it underlines a paragraph in the item whose content
+        /// starts at `ownerColumn` (0: in no item). CommonMark: the underline
+        /// must be inside that item — `- a⏎⏎  b⏎--` is lazy text, `- a⏎⏎  b⏎-`
+        /// the next item — and less than four columns past its content —
+        /// `foo⏎    --` is text (round 2 of 1.17; `===` as well, which 1.16
+        /// read as a heading at any indent). Three or more dashes keep
+        /// 1.16's reading at any indent past the content: without the
+        /// heading the line would be a rule (`isThematicBreak` has no indent
+        /// limit), not the paragraph's text.
+        func underlines(ownerColumn: Int) -> Bool {
+            let reach = indent - ownerColumn
+            return reach >= 0 && (reach < 4 || (level == 2 && length >= 3))
+        }
     }
 
     // MARK: - Fences and `$$` blocks
@@ -2405,9 +2470,7 @@ struct MarkdownBlockParser: Sendable {
                 endsInParagraph = false
                 return
             }
-            if endsInParagraph, !afterDefinitions,
-               marker.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil
-                || marker.range(of: MarkdownTheme.setextH2Pattern, options: .regularExpression) != nil {
+            if endsInParagraph, !afterDefinitions, SetextUnderline(content)?.underlines(ownerColumn: 0) == true {
                 endsInParagraph = false
                 return
             }
@@ -2455,8 +2518,7 @@ struct MarkdownBlockParser: Sendable {
     /// line there.
     static func wouldContinueParagraph(_ line: String) -> Bool {
         let marker = markerLine(line)
-        if marker.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil
-            || marker.range(of: MarkdownTheme.setextH2Pattern, options: .regularExpression) != nil {
+        if SetextUnderline(line)?.underlines(ownerColumn: 0) == true {
             return true
         }
         if MarkdownRenderer.isListItem(line) { return !MarkdownRenderer.canInterruptParagraph(line) }
@@ -2642,7 +2704,10 @@ struct MarkdownBlockParser: Sendable {
         /// (`QuoteTip.take`), nil otherwise: the block loop shows only the
         /// text beside the comments, so only that counts for footnotes.
         @discardableResult
-        mutating func kept(_ line: String) -> HTMLBlockSyntax.CommentBlockReader.Line? {
+        /// `ownerColumn`: the content column of the item the open paragraph
+        /// is in (`ListNesting.openParagraphColumn`, read before this line),
+        /// which a Setext underline must reach, as in the block loop.
+        mutating func kept(_ line: String, ownerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.markerLine(line)
                 let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
@@ -2692,8 +2757,7 @@ struct MarkdownBlockParser: Sendable {
             if MarkdownBlockParser.headerRegex.firstMatch(in: line, range: nsRange) != nil
                 || MarkdownRenderer.isThematicBreak(line)
                 || (paragraphOpen && !itemParagraph
-                    && (marker.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil
-                        || marker.range(of: MarkdownTheme.setextH2Pattern, options: .regularExpression) != nil)) {
+                    && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
                 paragraphOpen = false
                 return nil
             }
