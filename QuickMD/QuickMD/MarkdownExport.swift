@@ -84,6 +84,9 @@ struct ExportWindowContext {
     /// The window is in Source Edit now (what the menu's enabled state comes
     /// from: `SourceEditMenuState.isEditing`).
     let isEditing: () -> Bool
+    /// Shows or removes "Preparing diagrams…" in the window's toast
+    /// (`WaitingToast`).
+    let setWaiting: (Bool) -> Void
 }
 
 struct FocusedExportWindowContextKey: FocusedValueKey {
@@ -731,12 +734,15 @@ class PDFExportManager {
 
     /// Windows whose export is in progress: save panel, diagrams, write.
     private static var exporting = PrintsInPreparation()
+    /// The "Preparing diagrams…" toast of each export waiting for diagrams.
+    private static var waitingToasts: [ObjectIdentifier?: WaitingToast] = [:]
 
     /// `context`: the focused window's live state (`ExportWindowContext`).
     /// The text is read again when the save panel closes — it can stay up
     /// for minutes, during a reload or a Source Edit save — and once more
     /// when the diagrams are ready (`PrintPreparation.prepare(for:…)`); a
-    /// window in Source Edit by then writes no PDF (beep).
+    /// window in Source Edit by then writes no PDF (beep). While diagrams
+    /// render the window shows "Preparing diagrams…" (`WaitingToast`).
     static func exportToPDF(documentText: String, suggestedName: String = "document",
                             documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
@@ -744,11 +750,12 @@ class PDFExportManager {
             return
         }
         // One export per window at a time, as Print: from the command until
-        // the PDF is written or the panel is cancelled; a second one beeps.
+        // the PDF is written or the panel is cancelled. A second one shows
+        // the waiting toast again, or beeps while the save panel is up.
         let target = ExportTarget(context: context)
         let key = target.key
         guard exporting.begin(key) else {
-            NSSound.beep()
+            if waitingToasts[key]?.showNow() != true { NSSound.beep() }
             return
         }
 
@@ -764,8 +771,12 @@ class PDFExportManager {
             Task { @MainActor in
                 defer { exporting.end(key) }
                 guard let url else { return }
+                let toast = target.waitingToast()
+                waitingToasts[key] = toast
+                defer { waitingToasts[key] = nil }
                 guard let text = PrintPreparation.startingText(captured: documentText, window: target.state()),
-                      let document = await Self.prepare(for: .export, text: text, target: target) else {
+                      let document = await Self.prepare(for: .export, text: text, target: target,
+                                                        toast: toast) else {
                     // The window went into Source Edit: Export is off there.
                     NSSound.beep()
                     return
@@ -808,10 +819,12 @@ class PDFExportManager {
 
     /// `prepare`, then the window as it is when the diagrams are ready
     /// (`PrintPreparation.next`): the document to deliver, or nil (dropped).
+    /// `toast` is up while diagrams render — not while the print panel
+    /// waits for a modal panel in its way.
     static func prepare(for command: PrintPreparation.Command, text: String,
-                        target: ExportTarget) async -> PrintableDocument? {
+                        target: ExportTarget, toast: WaitingToast) async -> PrintableDocument? {
         await PrintPreparation.prepare(
-            for: command, text: text, window: { target.state() },
+            for: command, text: text, window: { target.state() }, toast: toast,
             prepare: { await Self.prepare(documentText: $0) },
             pause: { try? await Task.sleep(nanoseconds: 250_000_000) })
     }
@@ -956,6 +969,8 @@ class PrintManager {
 
     /// Windows whose print is being prepared.
     private static var preparing = PrintsInPreparation()
+    /// The "Preparing diagrams…" toast of each print being prepared.
+    private static var waitingToasts: [ObjectIdentifier?: WaitingToast] = [:]
 
     /// The same blocks and diagram pictures as Export as PDF
     /// (`PDFExportManager.prepare`), then PDFKit's print panel on the
@@ -964,23 +979,28 @@ class PrintManager {
     /// are ready: a diagram a light window already showed at 100 % is a
     /// cached snapshot, any other renders offscreen (`MermaidPDFRenderer`: at
     /// most 8 s per diagram, 20 s per document). Meanwhile the app stays
-    /// usable; a second Print of the same window beeps (`PrintsInPreparation`).
-    /// When the diagrams are ready the window is asked again
-    /// (`PrintPreparation.next`): closed or in Source Edit -> no panel (Print
-    /// is off while editing); its text changed (a reload, a Source Edit save)
-    /// -> prepared once more with it; an app-modal panel or a sheet in the
-    /// way -> the panel waits for it.
+    /// usable and, after `WaitingToast.delay`, the window says "Preparing
+    /// diagrams…"; a second Print of the same window shows that again
+    /// (`PrintsInPreparation`). When the diagrams are ready the window is
+    /// asked again (`PrintPreparation.next`): closed or in Source Edit -> no
+    /// panel (Print is off while editing); its text changed (a reload, a
+    /// Source Edit save) -> prepared once more with it; an app-modal panel or
+    /// a sheet in the way -> the panel waits for it.
     static func printDocument(documentText: String, documentURL: URL? = nil,
                               context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else { return }
         let target = ExportTarget(context: context)
         let key = target.key
         guard preparing.begin(key) else {
-            NSSound.beep()
+            if waitingToasts[key]?.showNow() != true { NSSound.beep() }
             return
         }
+        let toast = target.waitingToast()
+        waitingToasts[key] = toast
         Task { @MainActor in
-            let document = await PDFExportManager.prepare(for: .print, text: documentText, target: target)
+            let document = await PDFExportManager.prepare(for: .print, text: documentText, target: target,
+                                                          toast: toast)
+            waitingToasts[key] = nil
             preparing.end(key)
             guard let document else { return }
             present(document, documentURL: documentURL, on: target.window)
@@ -1074,6 +1094,12 @@ struct ExportTarget {
 
     /// One job per window at a time (`PrintsInPreparation`); nil = no window.
     var key: ObjectIdentifier? { window.map(ObjectIdentifier.init) }
+
+    /// "Preparing diagrams…" in this window's toast while it waits.
+    func waitingToast() -> WaitingToast {
+        let context = context
+        return WaitingToast(setShown: { context?.setWaiting($0) })
+    }
 
     /// The window now: closed, editing (its own session — not a path
     /// lookup, which a rename would fool), its text, what is in the way: an

@@ -752,7 +752,8 @@ struct MarkdownView: View {
         .focusedSceneValue(\.exportWindowContext, ExportWindowContext(
             window: { hostWindow },
             currentText: { currentText },
-            isEditing: { editSession.isActive }))
+            isEditing: { editSession.isActive },
+            setWaiting: { setWaitingToast($0) }))
         // A document can be moved or renamed while open: the session's URL
         // and the watcher follow the view's (both set on appear too). A
         // "file missing" from the old path no longer applies.
@@ -1818,6 +1819,18 @@ struct MarkdownView: View {
             withAnimation(.easeOut(duration: 0.3)) {
                 if toastText == message { toastText = nil }
             }
+        }
+    }
+
+    /// "Preparing diagrams…" while Print / Export as PDF wait for this
+    /// window's diagrams (`WaitingToast` decides when): the same toast, kept
+    /// up until the wait ends instead of 1.5 s. Removing it leaves any other
+    /// toast that replaced it meanwhile alone.
+    private func setWaitingToast(_ shown: Bool) {
+        if shown {
+            withAnimation(.easeIn(duration: 0.15)) { toastText = WaitingToast.text }
+        } else if toastText == WaitingToast.text {
+            withAnimation(.easeOut(duration: 0.3)) { toastText = nil }
         }
     }
 

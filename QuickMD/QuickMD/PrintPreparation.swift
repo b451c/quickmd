@@ -135,12 +135,17 @@ enum PrintPreparation {
     /// Prepares `text` and asks `next` about the window until the result can
     /// be delivered: the document, or nil (dropped). `pause` is the short
     /// wait while something modal is in the way. Both commands run this.
+    /// `toast` ("Preparing diagrams…") is up while diagrams render — not
+    /// while the panel waits for a modal panel, and never after the result.
     @MainActor
     static func prepare(for command: Command, text: String,
                         window: @MainActor () -> WindowState,
+                        toast: WaitingToast? = nil,
                         prepare: @MainActor (String) async -> PrintableDocument,
                         pause: @MainActor () async -> Void) async -> PrintableDocument? {
+        defer { toast?.end() }
         var text = text
+        toast?.begin()
         var document = await prepare(text)
         var preparations = 1
         while true {
@@ -151,9 +156,11 @@ enum PrintPreparation {
                 return nil
             case .prepareAgain(let current):
                 text = current
+                toast?.begin()
                 document = await prepare(current)
                 preparations += 1
             case .wait:
+                toast?.end()
                 await pause()
             }
         }
@@ -237,10 +244,12 @@ enum DiagramPictures {
 /// The windows whose print (`PrintManager`) or export (`PDFExportManager`,
 /// its own instance) is in progress: between the command and the print panel
 /// or the written PDF the diagrams render while the app stays usable, and a
-/// second Print (or Export) of the same window in that time is refused with
-/// a beep — it would put a second panel on the window, or a second save
-/// panel and a second render, when both finish. Other windows print and
-/// export freely. Keyed by window identity; nil = no key window.
+/// second Print (or Export) of the same window in that time starts nothing —
+/// it would put a second panel on the window, or a second save panel and a
+/// second render, when both finish. While the diagrams render it shows the
+/// window's `WaitingToast` again; otherwise (Export's save panel is up) it
+/// beeps. Other windows print and export freely. Keyed by window identity;
+/// nil = no document window.
 struct PrintsInPreparation {
     private var windows: Set<ObjectIdentifier?> = []
 
@@ -251,5 +260,63 @@ struct PrintsInPreparation {
 
     mutating func end(_ window: ObjectIdentifier?) {
         windows.remove(window)
+    }
+}
+
+/// "Preparing diagrams…" in the window's own toast while its Print or Export
+/// waits for diagrams (up to 20 s when they cannot come from the cache: a
+/// dark theme, a zoomed window, diagrams never scrolled into view). Shown
+/// only once the wait has lasted `delay`, so the fast path (cached pictures,
+/// no diagrams) shows nothing; removed when the wait ends (the panel
+/// appears, the PDF is written, nothing is delivered) — and with the window,
+/// which owns the toast. A second Print / Export of the window meanwhile
+/// shows it at once instead of a beep (`showNow`). The toast itself is the
+/// window's existing one (`MarkdownView`), kept up instead of 1.5 s.
+@MainActor
+final class WaitingToast {
+    /// Read by the window's toast (a View helper: nonisolated on older SDKs).
+    nonisolated static let text = "Preparing diagrams\u{2026}"
+    nonisolated static let delay: TimeInterval = 0.4
+
+    private let setShown: (Bool) -> Void
+    private let schedule: (TimeInterval, @escaping () -> Void) -> Void
+    private(set) var isWaiting = false
+    /// Which wait a scheduled show belongs to: one that ended and began
+    /// again must not be shown early by the first one's timer.
+    private var generation = 0
+
+    init(setShown: @escaping (Bool) -> Void,
+         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { work() }
+         }) {
+        self.setShown = setShown
+        self.schedule = schedule
+    }
+
+    /// The wait for diagrams starts (again); nothing while it already runs.
+    func begin() {
+        guard !isWaiting else { return }
+        isWaiting = true
+        generation += 1
+        let mine = generation
+        schedule(Self.delay) { [weak self] in
+            guard let self, self.isWaiting, self.generation == mine else { return }
+            self.setShown(true)
+        }
+    }
+
+    /// A second Print / Export of the window: the toast now. False when the
+    /// window is not waiting for diagrams (the caller beeps).
+    @discardableResult
+    func showNow() -> Bool {
+        guard isWaiting else { return false }
+        setShown(true)
+        return true
+    }
+
+    func end() {
+        guard isWaiting else { return }
+        isWaiting = false
+        setShown(false)
     }
 }

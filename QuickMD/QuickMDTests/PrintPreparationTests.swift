@@ -299,6 +299,80 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertNil(window(focused: nil, main: panel, key: panel), "a key panel is no document window")
     }
 
+    // MARK: "Preparing diagrams…"
+
+    /// The toast with its timer in the test's hand: `fire` runs what is due.
+    @MainActor
+    private final class ToastWorld {
+        var shown: [Bool] = []
+        var timers: [(delay: TimeInterval, work: () -> Void)] = []
+        lazy var toast = WaitingToast(setShown: { self.shown.append($0) },
+                                      schedule: { self.timers.append(($0, $1)) })
+
+        func fire() {
+            let due = timers
+            timers = []
+            due.forEach { $0.work() }
+        }
+    }
+
+    func testTheWaitingToastShowsOnlyAfterItsDelay() {
+        let world = ToastWorld()
+        world.toast.begin()
+        XCTAssertEqual(world.shown, [], "nothing at once: the fast path shows no toast")
+        XCTAssertEqual(world.timers.map(\.delay), [WaitingToast.delay])
+        world.fire()
+        XCTAssertEqual(world.shown, [true])
+        world.toast.end()
+        XCTAssertEqual(world.shown, [true, false], "removed when the wait ends")
+    }
+
+    func testAWaitShorterThanTheDelayShowsNothing() {
+        let world = ToastWorld()
+        world.toast.begin()
+        world.toast.end()
+        world.fire()
+        XCTAssertFalse(world.shown.contains(true))
+    }
+
+    func testTheTimerOfAnEndedWaitDoesNotShowTheNextWaitEarly() {
+        let world = ToastWorld()
+        world.toast.begin()
+        world.toast.end()
+        let stale = world.timers
+        world.timers = []
+        world.toast.begin()
+        stale.forEach { $0.work() }
+        XCTAssertFalse(world.shown.contains(true), "the first wait's timer")
+        world.fire()
+        XCTAssertEqual(world.shown.last, true, "the second wait's own timer")
+    }
+
+    func testASecondRequestShowsTheToastAtOnceOnlyWhileWaiting() {
+        let world = ToastWorld()
+        XCTAssertFalse(world.toast.showNow(), "not waiting: the caller beeps")
+        world.toast.begin()
+        XCTAssertTrue(world.toast.showNow(), "no beep: the toast, before its delay")
+        XCTAssertEqual(world.shown, [true])
+        world.toast.end()
+        XCTAssertFalse(world.toast.showNow())
+    }
+
+    func testTheToastIsUpWhileDiagramsRenderNotWhileThePanelWaits() async {
+        let world = ToastWorld()
+        let job = Job([State(currentText: "# A", isBlocked: true), State(currentText: "# A")])
+        _ = await PrintPreparation.prepare(
+            for: .print, text: "# A", window: { job.states.count > 1 ? job.states.removeFirst() : job.states[0] },
+            toast: world.toast,
+            prepare: { text in
+                world.fire()   // the diagrams take longer than the delay
+                return await PrintPreparation.prepare(documentText: text) { _ in [:] }
+            },
+            pause: { XCTAssertEqual(world.shown.last, false, "the wait for a modal panel shows no toast") })
+        XCTAssertEqual(world.shown, [true, false])
+        XCTAssertFalse(world.toast.isWaiting)
+    }
+
     // MARK: A failed render never prints as a picture
 
     // The store is process-wide: every test below uses diagrams of its own
