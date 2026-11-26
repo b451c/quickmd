@@ -5,20 +5,25 @@ import AppKit
 /// What colour a formula's author asked for is drawn in.
 ///
 /// The owner's rule (2026-11-26, on the engine board): colours written in a
-/// formula (`\color`, `\textcolor`, `\colorbox`; the engine reads `#RRGGBB`
-/// only, see below) are drawn as written — EXCEPT a colour that would be
+/// formula (`\color`, `\textcolor`, `\colorbox`; `#RRGGBB`, `#RGB` or a name,
+/// see `MathColorNames`) are drawn as written — EXCEPT a colour that would be
 /// invisible, which is drawn in the formula's own colour instead: black and
 /// near-black on a dark theme, white and near-white on a light one.
 ///
-/// "Near" is a contrast rule against what the colour is drawn on: the
-/// theme's background role (the page, print's white paper), or the box an
-/// author's `\colorbox` paints. Below `minimumContrast` the colour reads as
-/// the page itself. Black on every dark theme QuickMD ships is 1.27–1.68 : 1
-/// against its background, white on every light one 1.00–1.08 : 1; near-black
-/// up to about #444 and near-white down to about #CCC fall below too, as do
-/// the lightest pure colours on a light page (yellow 1.03, cyan 1.20, lime
-/// 1.31 on Auto). Colours an author picks to be seen stay: red 4.1, pure blue
-/// 1.93 on Auto dark, orange 1.89 on Auto light.
+/// "Near" is a contrast rule against what the colour is really drawn on
+/// (`MathGround`: the page, a table's header band, an alert's tint, print's
+/// white paper), or the box an author's `\colorbox` paints. Below
+/// `minimumContrast` the colour does not read there. The number is WCAG 2's
+/// minimum for graphics and large text, 3 : 1 (v1.17 round 4: at 1.75 black
+/// stayed black on Dracula's header band, 2.29 : 1). Black on every dark
+/// ground QuickMD ships is 1.27–2.29 : 1, white on every light one
+/// 1.00–1.25 : 1, so both are always replaced. The price, on the shipped
+/// themes: pure blue (1.07–1.93) and xcolor's `purple` (1.43–2.59) are
+/// replaced on every dark ground, `orange` (#FF8000, 2.01–2.52) and `green`
+/// (#00FF00) on every light one, red on the dark header bands of Dracula,
+/// Gruvbox and Nord and on Nord's alerts (2.29–2.95); red stays on every
+/// page (3.12 and up) — no single number keeps pure blue on a dark page and
+/// still replaces black on Dracula's header band.
 ///
 /// Text on a `\colorbox` is held to the same rule against the BOX: a white
 /// box on a dark theme would otherwise carry the theme's light text. It
@@ -26,17 +31,16 @@ import AppKit
 /// white, whichever reads better. The box itself is drawn as written: a box
 /// the colour of the page hides nothing.
 ///
-/// Colours the engine does not read (named ones such as `red`, or `#F00`
-/// short hex read as another colour) are not this rule's business: a name
-/// gives no colour, so its argument is drawn in the formula's colour — the
-/// content is never dropped.
+/// Names (`red`, `Red`, `navy`) and `#RGB` reach this rule as `#RRGGBB`
+/// (`MathColorNames`); a name nothing knows gives no colour, so its argument
+/// is drawn in the formula's colour — the content is never dropped.
 ///
 /// Compiled into the app and the test target; every path that typesets
 /// (`MathFormula.render`) goes through `drawnColor`.
 enum MathColorRule {
     /// The least contrast (WCAG 2 ratio, 1…21) at which a written colour is
     /// drawn as written. See the type's comment for what falls below it.
-    static let minimumContrast: CGFloat = 1.75
+    static let minimumContrast: CGFloat = 3
 
     /// THE rule: `written` as it is drawn on `background` in a formula whose
     /// own colour is `textColor`.
@@ -76,6 +80,135 @@ enum MathColorRule {
         }
         return 0.2126 * linear(rgb.0) + 0.7152 * linear(rgb.1) + 0.0722 * linear(rgb.2)
     }
+}
+
+// MARK: - Colour names written in a formula (v1.17)
+
+/// What a colour an author wrote means. The engine reads `#RRGGBB` only
+/// (`MTColor(fromHexString:)`: a name gives no colour, `#F00` reads as a dark
+/// green); its colour atoms keep the string as written (`colorString`), and
+/// `MathFormula.typeset` rewrites it to `#RRGGBB` here before typesetting —
+/// no engine edit. Every colour still goes through `MathColorRule` against
+/// its `MathGround`.
+///
+/// What is read, in this order (GitHub draws formulas with MathJax, whose
+/// colour extension looks up user colours, then the 68 `dvipsnames`, then
+/// hands the name to the browser's CSS):
+/// 1. `#RRGGBB`, and `#RGB` (CSS's short form, which MathJax passes to CSS);
+/// 2. LaTeX `xcolor`'s base names, lower case as LaTeX has them, with
+///    xcolor's values (as LaTeX prints them — CSS, hence GitHub, gives
+///    `green`, `darkgray`, `lightgray`, `brown`, `lime`, `orange`, `pink`,
+///    `purple` and `violet` other values);
+/// 3. the 68 `dvipsnames`, capitalised (`Red`, `ForestGreen`), with
+///    MathJax's values;
+/// 4. CSS's 148 names, any case (`navy`, `darkred`, `Crimson`), as MathJax
+///    hands them to the browser.
+/// Not read: `\color[rgb]{…}` and the other models, `\definecolor`,
+/// `\fcolorbox` — the engine's parser does not accept them, so such a
+/// formula shows its source. An unknown name gives no colour: its argument
+/// is drawn in the formula's colour, nothing is hidden.
+enum MathColorNames {
+    /// `#RRGGBB` for what an author wrote, or nil when it names no colour.
+    static func hex(for written: String) -> String? {
+        if written.hasPrefix("#") {
+            let digits = written.dropFirst()
+            guard digits.allSatisfy(\.isHexDigit) else { return nil }
+            switch digits.count {
+            case 6: return "#" + digits.uppercased()
+            case 3: return "#" + digits.uppercased().map { "\($0)\($0)" }.joined()
+            default: return nil
+            }
+        }
+        return xcolor[written] ?? dvipsnames[written] ?? css[written.lowercased()]
+    }
+
+    /// Every colour atom in `list` (scripts, fractions, cells… included)
+    /// with what its author wrote as `#RRGGBB`; unknown names are left as
+    /// written (the engine gives them no colour).
+    static func resolve(in list: MTMathList?) {
+        guard let list else { return }
+        for atom in list.atoms {
+            switch atom {
+            case let color as MTMathColor: color.colorString = hex(for: color.colorString) ?? color.colorString
+            case let color as MTMathTextColor: color.colorString = hex(for: color.colorString) ?? color.colorString
+            case let box as MTMathColorbox: box.colorString = hex(for: box.colorString) ?? box.colorString
+            default: break
+            }
+            for inner in MathInk.lists(inside: atom) { resolve(in: inner) }
+        }
+    }
+
+    /// xcolor's base colours (xcolor.sty: rgb, cmyk and gray definitions).
+    static let xcolor: [String: String] = [
+        "red": "#FF0000", "green": "#00FF00", "blue": "#0000FF", "cyan": "#00FFFF",
+        "magenta": "#FF00FF", "yellow": "#FFFF00", "black": "#000000", "white": "#FFFFFF",
+        "gray": "#808080", "darkgray": "#404040", "lightgray": "#BFBFBF", "brown": "#BF8040",
+        "lime": "#BFFF00", "olive": "#808000", "orange": "#FF8000", "pink": "#FFBFBF",
+        "purple": "#BF0040", "teal": "#008080", "violet": "#800080",
+    ]
+
+    /// The 68 `dvipsnames` with MathJax's values (MathJax-src
+    /// ts/input/tex/color/ColorConstants.ts).
+    static let dvipsnames: [String: String] = [
+        "Apricot": "#FBB982", "Aquamarine": "#00B5BE", "Bittersweet": "#C04F17", "Black": "#221E1F",
+        "Blue": "#2D2F92", "BlueGreen": "#00B3B8", "BlueViolet": "#473992", "BrickRed": "#B6321C",
+        "Brown": "#792500", "BurntOrange": "#F7921D", "CadetBlue": "#74729A", "CarnationPink": "#F282B4",
+        "Cerulean": "#00A2E3", "CornflowerBlue": "#41B0E4", "Cyan": "#00AEEF", "Dandelion": "#FDBC42",
+        "DarkOrchid": "#A4538A", "Emerald": "#00A99D", "ForestGreen": "#009B55", "Fuchsia": "#8C368C",
+        "Goldenrod": "#FFDF42", "Gray": "#949698", "Green": "#00A64F", "GreenYellow": "#DFE674",
+        "JungleGreen": "#00A99A", "Lavender": "#F49EC4", "LimeGreen": "#8DC73E", "Magenta": "#EC008C",
+        "Mahogany": "#A9341F", "Maroon": "#AF3235", "Melon": "#F89E7B", "MidnightBlue": "#006795",
+        "Mulberry": "#A93C93", "NavyBlue": "#006EB8", "OliveGreen": "#3C8031", "Orange": "#F58137",
+        "OrangeRed": "#ED135A", "Orchid": "#AF72B0", "Peach": "#F7965A", "Periwinkle": "#7977B8",
+        "PineGreen": "#008B72", "Plum": "#92268F", "ProcessBlue": "#00B0F0", "Purple": "#99479B",
+        "RawSienna": "#974006", "Red": "#ED1B23", "RedOrange": "#F26035", "RedViolet": "#A1246B",
+        "Rhodamine": "#EF559F", "RoyalBlue": "#0071BC", "RoyalPurple": "#613F99", "RubineRed": "#ED017D",
+        "Salmon": "#F69289", "SeaGreen": "#3FBC9D", "Sepia": "#671800", "SkyBlue": "#46C5DD",
+        "SpringGreen": "#C6DC67", "Tan": "#DA9D76", "TealBlue": "#00AEB3", "Thistle": "#D883B7",
+        "Turquoise": "#00B4CE", "Violet": "#58429B", "VioletRed": "#EF58A0", "White": "#FFFFFF",
+        "WildStrawberry": "#EE2967", "Yellow": "#FFF200", "YellowGreen": "#98CC70", "YellowOrange": "#FAA21A",
+    ]
+
+    /// CSS's named colours (CSS Color 4; the colorjs `color-name` list).
+    static let css: [String: String] = [
+        "aliceblue": "#F0F8FF", "antiquewhite": "#FAEBD7", "aqua": "#00FFFF", "aquamarine": "#7FFFD4",
+        "azure": "#F0FFFF", "beige": "#F5F5DC", "bisque": "#FFE4C4", "black": "#000000",
+        "blanchedalmond": "#FFEBCD", "blue": "#0000FF", "blueviolet": "#8A2BE2", "brown": "#A52A2A",
+        "burlywood": "#DEB887", "cadetblue": "#5F9EA0", "chartreuse": "#7FFF00", "chocolate": "#D2691E",
+        "coral": "#FF7F50", "cornflowerblue": "#6495ED", "cornsilk": "#FFF8DC", "crimson": "#DC143C",
+        "cyan": "#00FFFF", "darkblue": "#00008B", "darkcyan": "#008B8B", "darkgoldenrod": "#B8860B",
+        "darkgray": "#A9A9A9", "darkgreen": "#006400", "darkgrey": "#A9A9A9", "darkkhaki": "#BDB76B",
+        "darkmagenta": "#8B008B", "darkolivegreen": "#556B2F", "darkorange": "#FF8C00", "darkorchid": "#9932CC",
+        "darkred": "#8B0000", "darksalmon": "#E9967A", "darkseagreen": "#8FBC8F", "darkslateblue": "#483D8B",
+        "darkslategray": "#2F4F4F", "darkslategrey": "#2F4F4F", "darkturquoise": "#00CED1", "darkviolet": "#9400D3",
+        "deeppink": "#FF1493", "deepskyblue": "#00BFFF", "dimgray": "#696969", "dimgrey": "#696969",
+        "dodgerblue": "#1E90FF", "firebrick": "#B22222", "floralwhite": "#FFFAF0", "forestgreen": "#228B22",
+        "fuchsia": "#FF00FF", "gainsboro": "#DCDCDC", "ghostwhite": "#F8F8FF", "gold": "#FFD700",
+        "goldenrod": "#DAA520", "gray": "#808080", "green": "#008000", "greenyellow": "#ADFF2F",
+        "grey": "#808080", "honeydew": "#F0FFF0", "hotpink": "#FF69B4", "indianred": "#CD5C5C",
+        "indigo": "#4B0082", "ivory": "#FFFFF0", "khaki": "#F0E68C", "lavender": "#E6E6FA",
+        "lavenderblush": "#FFF0F5", "lawngreen": "#7CFC00", "lemonchiffon": "#FFFACD", "lightblue": "#ADD8E6",
+        "lightcoral": "#F08080", "lightcyan": "#E0FFFF", "lightgoldenrodyellow": "#FAFAD2", "lightgray": "#D3D3D3",
+        "lightgreen": "#90EE90", "lightgrey": "#D3D3D3", "lightpink": "#FFB6C1", "lightsalmon": "#FFA07A",
+        "lightseagreen": "#20B2AA", "lightskyblue": "#87CEFA", "lightslategray": "#778899", "lightslategrey": "#778899",
+        "lightsteelblue": "#B0C4DE", "lightyellow": "#FFFFE0", "lime": "#00FF00", "limegreen": "#32CD32",
+        "linen": "#FAF0E6", "magenta": "#FF00FF", "maroon": "#800000", "mediumaquamarine": "#66CDAA",
+        "mediumblue": "#0000CD", "mediumorchid": "#BA55D3", "mediumpurple": "#9370DB", "mediumseagreen": "#3CB371",
+        "mediumslateblue": "#7B68EE", "mediumspringgreen": "#00FA9A", "mediumturquoise": "#48D1CC", "mediumvioletred": "#C71585",
+        "midnightblue": "#191970", "mintcream": "#F5FFFA", "mistyrose": "#FFE4E1", "moccasin": "#FFE4B5",
+        "navajowhite": "#FFDEAD", "navy": "#000080", "oldlace": "#FDF5E6", "olive": "#808000",
+        "olivedrab": "#6B8E23", "orange": "#FFA500", "orangered": "#FF4500", "orchid": "#DA70D6",
+        "palegoldenrod": "#EEE8AA", "palegreen": "#98FB98", "paleturquoise": "#AFEEEE", "palevioletred": "#DB7093",
+        "papayawhip": "#FFEFD5", "peachpuff": "#FFDAB9", "peru": "#CD853F", "pink": "#FFC0CB",
+        "plum": "#DDA0DD", "powderblue": "#B0E0E6", "purple": "#800080", "rebeccapurple": "#663399",
+        "red": "#FF0000", "rosybrown": "#BC8F8F", "royalblue": "#4169E1", "saddlebrown": "#8B4513",
+        "salmon": "#FA8072", "sandybrown": "#F4A460", "seagreen": "#2E8B57", "seashell": "#FFF5EE",
+        "sienna": "#A0522D", "silver": "#C0C0C0", "skyblue": "#87CEEB", "slateblue": "#6A5ACD",
+        "slategray": "#708090", "slategrey": "#708090", "snow": "#FFFAFA", "springgreen": "#00FF7F",
+        "steelblue": "#4682B4", "tan": "#D2B48C", "teal": "#008080", "thistle": "#D8BFD8",
+        "tomato": "#FF6347", "turquoise": "#40E0D0", "violet": "#EE82EE", "wheat": "#F5DEB3",
+        "white": "#FFFFFF", "whitesmoke": "#F5F5F5", "yellow": "#FFFF00", "yellowgreen": "#9ACD32",
+    ]
 }
 
 // MARK: - One formula, typeset and drawn
@@ -164,6 +297,8 @@ enum MathFormula {
               // never handed to the typesetter (`MathInk.maximumNesting`).
               MathInk.nestsWithinLimit(list)
         else { return nil }
+        // Colour names as `#RRGGBB`, which is all the engine reads.
+        MathColorNames.resolve(in: list)
         #if DEBUG
         typesetsForTesting += 1
         #endif

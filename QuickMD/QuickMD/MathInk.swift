@@ -70,7 +70,8 @@ enum MathInk {
     /// The lists an atom holds, decided per atom type with no default (a type
     /// added upstream fails to compile here until it is decided). Scripts on
     /// any atom; they are also the labels of `\overset`, braces and arrows.
-    private static func lists(inside atom: MTMathAtom) -> [MTMathList] {
+    /// Also how `MathColorNames` finds every colour atom.
+    static func lists(inside atom: MTMathAtom) -> [MTMathList] {
         var found = [atom.subScript, atom.superScript]
         switch atom.type {
         case .ordinary, .number, .variable, .largeOperator, .binaryOperator, .unaryOperator,
