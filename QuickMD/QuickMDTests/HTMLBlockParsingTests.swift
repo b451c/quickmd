@@ -237,4 +237,57 @@ final class HTMLBlockParsingTests: XCTestCase {
         // In a code span the comment is code.
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "`<!--` [^a] `-->`", defined: defined), ["a"])
     }
+
+    // MARK: - S3: comments and ordered lists
+
+    /// `1. a⏎1. b⏎<!-- -->⏎1. c` → GitHub `<ol><li>a</li><li>b</li></ol>` +
+    /// `<ol><li>c</li></ol>`: the comment at the margin ends the list.
+    func testACommentAtTheMarginEndsAnOrderedList() throws {
+        XCTAssertEqual(try markers("1. a\n1. b\n<!-- -->\n1. c"), "1 2 1")
+        // Two columns do not reach "1. "'s content: GitHub draws two lists.
+        XCTAssertEqual(try markers("1. a\n  <!-- x -->\n1. b"), "1 1")
+        // A multi-line one too.
+        XCTAssertEqual(try markers("1. a\n<!--\nnote\n-->\n1. b"), "1 1")
+    }
+
+    /// `1. a⏎   <!-- x -->⏎1. b` → GitHub one `<ol>` (a, b): the comment is
+    /// item a's. So is a loose one (`<p>a</p>` … `<p>b</p>`, one list), and
+    /// one under `10.` at four columns (`<ol start="10">`, a and b).
+    func testACommentInsideAnItemKeepsTheListGoing() throws {
+        XCTAssertEqual(try markers("1. a\n   <!-- x -->\n1. b"), "1 2")
+        XCTAssertEqual(try markers("1. a\n\n   <!-- x -->\n\n1. b"), "1 2")
+        XCTAssertEqual(try markers("10. a\n    <!-- x -->\n11. b"), "10 11")
+        XCTAssertEqual(try markers("1. a\n   <!--\n   note\n   -->\n1. b"), "1 2")
+    }
+
+    // MARK: - S4: `<details>` inside a list item
+
+    /// GitHub: `<ol><li>a <details><summary>S</summary><p>body</p></details></li><li>b</li></ol>`
+    /// — ONE list, b is item 2. The summary row and the body are item a's.
+    /// The summary row keeps the margin (its control and caption are the
+    /// view's: `BlockLayout.ContainerSummary`); only the numbering follows
+    /// the item.
+    func testDetailsInsideAnItemKeepTheListGoing() throws {
+        let markdown = "1. a\n   <details>\n   <summary>S</summary>\n\n   body\n   </details>\n1. b"
+        XCTAssertEqual(try markers(markdown), "1 2")
+        let blocks = parse(markdown)
+        let summary = try XCTUnwrap(blocks.first { $0.opensContainer != nil })
+        XCTAssertEqual(plainText(summary), "S")
+        XCTAssertEqual(summary.listIndent, 0)
+        XCTAssertTrue(try paragraphs(summary).allSatisfy { ($0.style?.headIndent ?? 0) == 0 })
+        let body = try XCTUnwrap(blocks.first { plainText($0) == "body" })
+        XCTAssertEqual(body.containers, [0])
+        XCTAssertGreaterThan(try XCTUnwrap(paragraphs(body).first?.style).headIndent, 0, "the body is the item's")
+        // A default summary (no `<summary>`) and a one-line details too.
+        XCTAssertEqual(try markers("1. a\n   <details>\n\n   body\n   </details>\n1. b"), "1 2")
+        XCTAssertEqual(try markers("1. a\n   <details><summary>S</summary>body</details>\n1. b"), "1 2")
+    }
+
+    /// At the margin a `<details>` ends the list (GitHub: two `<ol>`), and so
+    /// does a stray `</details>` (GitHub: `<ol><li>a</li></ol>`, then the
+    /// HTML block, which takes "1. b" as its raw text).
+    func testDetailsAtTheMarginEndAnOrderedList() throws {
+        XCTAssertEqual(try markers("1. a\n<details>\n<summary>S</summary>\n\nbody\n</details>\n1. b"), "1 1")
+        XCTAssertEqual(try markers("1. a\n</details>\n1. b"), "1 1")
+    }
 }

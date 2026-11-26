@@ -308,6 +308,12 @@ struct MarkdownBlockParser: Sendable {
         // item owns (code, diagrams, pictures, tables, quotes, math, headings).
         var ruleOwners: [Int: Int] = [:]
         var everyBlockOwner: [Int: Int] = [:]
+        // Block starts that draw no row there (an HTML comment, a container
+        // tag line): where in `blocks` they stand and the item that owns
+        // them (`ListOwners.hidden`). The item a container's opening line is
+        // in, by container id: it owns the container's summary row.
+        var hiddenStarts: [(position: Int, owner: Int?)] = []
+        var containerOwners: [Int: Int] = [:]
 
         // HTML containers (`HTMLBlockSyntax.containerLine`, `<details>`):
         // the open ones, innermost last, and the block positions each one's
@@ -505,13 +511,16 @@ struct MarkdownBlockParser: Sendable {
             //
             // A comment (`<!--` … `-->`, kind 2) is drawn as nothing, as on
             // GitHub. It may interrupt a paragraph and ends one; at the
-            // margin it ends a list, like any block. Text after its `-->` is
-            // shown, a paragraph of its own (the HTML block ends with that
-            // line), drawn as text whatever it starts with
-            // (`asParagraphLine`) and owned by the item the comment is in.
+            // margin it ends a list, like any block: it draws no row, so it
+            // stands in for one in the ordered-list walk (`ListOwners
+            // .hidden`). Text after its `-->` is shown, a paragraph of its
+            // own (the HTML block ends with that line), drawn as text
+            // whatever it starts with (`asParagraphLine`) and owned by the
+            // item the comment is in.
             if let comment = HTMLBlockSyntax.commentBlock(in: lines, at: i) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 let owner = nesting.block(startingAt: line)
+                hiddenStarts.append((position: blocks.count, owner: owner))
                 if let after = comment.after {
                     summarizeIfAwaiting()
                     let closingLine = lineMap[comment.end - 1]
@@ -533,12 +542,24 @@ struct MarkdownBlockParser: Sendable {
             // at the end of the document, as a browser does.
             if let html = HTMLBlockSyntax.containerLine(in: lines, at: i) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                _ = nesting.block(startingAt: line)
+                // The item the line is in owns what it draws (constraint 21):
+                // the summary row of a container it opens (`containerOwners`),
+                // its text, and — when it draws nothing here — the place it
+                // takes in the ordered-list walk (`hiddenStarts`).
+                let owner = nesting.block(startingAt: line)
+                hiddenStarts.append((position: blocks.count, owner: owner))
+                // Text on a container line is paragraph text, the item's
+                // when the line is in one.
+                func appendText(_ text: String) {
+                    if let owner { paragraphOwners[sourceLine] = owner }
+                    textBuffer.append((line: text, originalIndex: sourceLine))
+                }
                 for event in html.events {
                     switch event {
                     case .open(let kind):
                         summarizeIfAwaiting()
                         flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                        if let owner { containerOwners[containerCount] = owner }
                         openContainers.append(OpenContainer(container: HTMLContainer(id: containerCount, kind: kind),
                                                             sourceLine: sourceLine))
                         containerCount += 1
@@ -548,11 +569,11 @@ struct MarkdownBlockParser: Sendable {
                         } else {
                             // A summary outside a container, or a second one:
                             // its text, as a browser shows it.
-                            textBuffer.append((line: caption, originalIndex: sourceLine))
+                            appendText(caption)
                         }
                     case .text(let text):
                         summarizeIfAwaiting()
-                        textBuffer.append((line: text, originalIndex: sourceLine))
+                        appendText(text)
                     case .close:
                         closeContainer()
                     }
@@ -941,9 +962,19 @@ struct MarkdownBlockParser: Sendable {
 
         flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
         while !openContainers.isEmpty { closeContainer() }
+        // A summary row is owned by the item its container's opening tag is
+        // in: an ordered list goes on past a `<details>` inside a step.
+        if !containerOwners.isEmpty {
+            for (position, block) in blocks.enumerated() {
+                if let container = block.opensContainer, let owner = containerOwners[container.id] {
+                    everyBlockOwner[position] = owner
+                }
+            }
+        }
         renderPendingRows(pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
                           owners: ListOwners(paragraphs: paragraphOwners, blocks: blockOwners,
-                                             rules: ruleOwners, everyBlock: everyBlockOwner))
+                                             rules: ruleOwners, everyBlock: everyBlockOwner,
+                                             hidden: hiddenStarts))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
 
@@ -2271,6 +2302,12 @@ struct MarkdownBlockParser: Sendable {
         /// code blocks, which are drawn at the item's text): what keeps an
         /// ordered list going past a picture, a table or a quote under it.
         var everyBlock: [Int: Int] = [:]
+        /// Block starts that draw no row (an HTML comment, a container tag
+        /// line), in order: they stand BEFORE the block at `position` and
+        /// are owned by `owner` (nil: no item). Each stands in like a block,
+        /// so one at the margin ends an ordered list (`1. a⏎<!-- -->⏎1. b`
+        /// is two lists on GitHub) and one inside an item does not.
+        var hidden: [(position: Int, owner: Int?)] = []
     }
 
     /// Stands in for a non-text block when the ordered lists are worked
@@ -2315,7 +2352,13 @@ struct MarkdownBlockParser: Sendable {
         // a line no item owns (an item line itself included: it draws itself).
         var lineOwners: [Int?] = []
         var next = 0
+        var nextHidden = 0
         for (position, block) in blocks.enumerated() {
+            while nextHidden < owners.hidden.count, owners.hidden[nextHidden].position <= position {
+                lines.append(Self.blockStandIn)
+                lineOwners.append(owners.hidden[nextHidden].owner)
+                nextHidden += 1
+            }
             if next < pending.count, pending[next].position == position {
                 starts.append(lines.count)
                 for (offset, source) in pending[next].sources.enumerated() {
