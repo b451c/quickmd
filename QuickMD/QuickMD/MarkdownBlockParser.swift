@@ -417,6 +417,9 @@ struct MarkdownBlockParser: Sendable {
         var ruleOwners: [Int: ListNesting.Owner] = [:]
         var itemParents: [Int: ListNesting.Owner] = [:]
         var everyBlockOwner: [Int: ListNesting.Owner] = [:]
+        // Where in `blocks` the definition lists stand (text rows that are
+        // blocks of their own: `ListOwners.definitionLists`).
+        var definitionLists: Set<Int> = []
         // Block starts that draw no row there (an HTML comment, a container
         // tag line): where in `blocks` they stand and the item that owns
         // them (`ListOwners.hidden`). The item a container's opening line is
@@ -1218,7 +1221,12 @@ struct MarkdownBlockParser: Sendable {
 
                 let list = scanDefinitionList(lines, terms: run.terms,
                                               firstDefinition: firstDefinition, from: i + 1,
-                                              references: referenceDefinitions)
+                                              references: referenceDefinitions,
+                                              itemColumn: turnOwner?.owner == nil ? 0
+                                                : nesting.items.last?.contentColumn ?? 0)
+                // A text row to the block list; under an item it is moved to
+                // the item's text like the other blocks it owns.
+                definitionLists.insert(blocks.count)
                 blocks.append(.text(index: blockIndex,
                                     activeRenderer.renderDefinitionList(groups: list.groups),
                                     sourceLine: termSourceLine))
@@ -1265,7 +1273,8 @@ struct MarkdownBlockParser: Sendable {
         }
         renderPendingRows(pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
                           owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
-                                             everyBlock: everyBlockOwner, hidden: hiddenStarts))
+                                             everyBlock: everyBlockOwner, definitionLists: definitionLists,
+                                             hidden: hiddenStarts))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
         for (id, line) in closingLines {
@@ -1847,9 +1856,14 @@ struct MarkdownBlockParser: Sendable {
     /// Walks a definition list whose first group's terms and first definition are
     /// already known, from `start` — the line AFTER that `: definition` line.
     /// Returns the groups and the first line index that is NOT part of the list.
+    /// `itemColumn`: the content column of the list item the list starts in
+    /// (0: none). After a blank line a further definition or group must be
+    /// indented to it to stay in the list — one at the margin is not the
+    /// item's (`ListNesting`) and starts a list of its own, so the item's
+    /// list, drawn at the item's text, never takes it along.
     private func scanDefinitionList(_ lines: [String], terms firstTerms: [String],
                                     firstDefinition: String, from start: Int,
-                                    references: [String: String])
+                                    references: [String: String], itemColumn: Int = 0)
         -> (groups: [MarkdownRenderer.DefinitionGroup], end: Int) {
         var groups: [MarkdownRenderer.DefinitionGroup] = []
         var terms = firstTerms
@@ -1884,7 +1898,12 @@ struct MarkdownBlockParser: Sendable {
                 // The blank ends the definition. One blank + `: ` is a further
                 // (loose) definition of the same terms; one blank + a term run
                 // that has its own definition is a new group in this SAME block;
-                // anything else ends the list, blank line left behind.
+                // anything else ends the list, blank line left behind. Inside
+                // an item, so does a line that leaves it (`itemColumn`).
+                if itemColumn > 0, index + 1 < lines.count, !Self.isBlank(lines[index + 1]),
+                   Self.indentColumns(lines[index + 1]) < itemColumn {
+                    break
+                }
                 if index + 1 < lines.count, let text = Self.definitionText(of: lines[index + 1]) {
                     closeDefinition()
                     current = [text]
@@ -2860,6 +2879,10 @@ struct MarkdownBlockParser: Sendable {
         /// list going past a picture, a table or a quote under it, and what
         /// draws such a block at the item's text (`startsAtItemText`).
         var everyBlock: [Int: ListNesting.Owner] = [:]
+        /// The definition lists, by position: text rows that are blocks of
+        /// their own, so an owned one is moved to the item's text like the
+        /// other blocks (`startsAtItemText(_:isDefinitionList:)`).
+        var definitionLists: Set<Int> = []
         /// Block starts that draw no row (an HTML comment, a container tag
         /// line), in order: they stand BEFORE the block at `position` and
         /// are owned by `owner` (nil: no item). Each stands in like a block,
@@ -2998,7 +3021,8 @@ struct MarkdownBlockParser: Sendable {
                                                          layouts: layouts.isEmpty ? [] : rows.map { layouts[$0] }),
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }
-        for (position, owner) in owners.everyBlock where Self.startsAtItemText(blocks[position]) {
+        for (position, owner) in owners.everyBlock
+        where Self.startsAtItemText(blocks[position], isDefinitionList: owners.definitionLists.contains(position)) {
             guard let column = column(ofItem: owner) else { continue }
             blocks[position] = blocks[position].withListIndent(column.textIndent)
         }
@@ -3007,16 +3031,17 @@ struct MarkdownBlockParser: Sendable {
     /// Whether a block the list item owns is drawn at the item's text
     /// (`MarkdownBlock.listIndent`, GitHub's blocks inside the `<li>`): code,
     /// pictures and rows of them, tables, quotes, alerts, display formulas,
-    /// svg pictures, diagrams and a `<details>` summary row (its control and
-    /// caption). Not a paragraph row — its paragraph style puts an owned
-    /// paragraph there already, a definition list keeps its own indent —
-    /// and not a heading.
-    static func startsAtItemText(_ block: MarkdownBlock) -> Bool {
+    /// svg pictures, diagrams, a `<details>` summary row (its control and
+    /// caption) and a definition list (`isDefinitionList`: a text row of its
+    /// own; its terms and definitions keep their own indents inside it). Not
+    /// a paragraph row — its paragraph style puts an owned paragraph there
+    /// already — and not a heading.
+    static func startsAtItemText(_ block: MarkdownBlock, isDefinitionList: Bool = false) -> Bool {
         switch block.content {
         case .codeBlock, .image, .imageRow, .table, .blockquote, .alert, .mathBlock, .svgImage, .mermaidDiagram:
             return true
         case .text:
-            return block.opensContainer != nil
+            return block.opensContainer != nil || isDefinitionList
         case .heading:
             return false
         }

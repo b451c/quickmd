@@ -415,6 +415,62 @@ final class ListBlockColumnTests: XCTestCase {
         }
     }
 
+    // MARK: - Definition lists
+
+    /// A definition list (PHP Markdown Extra, not GitHub's: there it is the
+    /// item's paragraph `Term : def`) written under an item is the item's,
+    /// like every other block it owns: it starts at the item's text — the
+    /// term there, the definition its own indent further in — and is
+    /// measured in the item's column; on paper too (`printedListIndent`).
+    /// Until 1.17 it sat at the margin under the bullet (the term printed at
+    /// x 0.5). At the margin it is where it was. (Under an item whose text
+    /// starts four or more columns in, `10.` or a nested bullet, the `:` line
+    /// is not read as a definition at all — a parser limit of its own.)
+    func testADefinitionListUnderAnItemStartsAtItsText() throws {
+        let laterItems = (2...10).map { "\($0). x" }.joined(separator: "\n")
+        for markdown in ["- item\n\n  Term\n  : \(wrappingWords)",
+                         "1. item\n\n   Term\n   : \(wrappingWords)\n\n\(laterItems)"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(Array(kinds(blocks).prefix(2)), ["text", "text"], markdown)
+            guard blocks.count >= 2 else { continue }
+            let itemX = try XCTUnwrap(paragraphs(blocks[0]).last?.style?.headIndent)
+            XCTAssertGreaterThan(blocks[1].listIndent, 0, markdown)
+            XCTAssertEqual(blocks[1].listIndent, itemX, accuracy: 0.01, markdown)
+            let lines = try paragraphs(blocks[1])
+            XCTAssertEqual(lines.first?.text, "Term", markdown)
+            XCTAssertNil(lines.first?.style, "the term keeps no indent of its own: the row is moved")
+            // Measured in the item's column, as the view lays it out.
+            for width: CGFloat in [400, 260] {
+                let inset = BlockLayout.ListInset.leading(listIndent: blocks[1].listIndent, contentWidth: width)
+                XCTAssertEqual(measure(blocks, width: width).table.heights[1],
+                               measure([blocks[1].withListIndent(0)], width: width - inset).table.heights[0],
+                               "\(markdown.prefix(8)) at \(width)")
+            }
+        }
+        // Print's parse: the term lines up with the item's printed text.
+        let printed = MarkdownBlockParser(colorScheme: .light).parse("1. Step\n\n   Term\n   : def")
+        let prefix = ("1. " as NSString).size(withAttributes: [
+            .font: MarkdownTheme.exportTheme(for: .light).fonts.appKit(size: 14)]).width
+        XCTAssertEqual(MarkdownRenderer.printedListIndent(printed[1].listIndent), prefix, accuracy: 0.01)
+        XCTAssertEqual(parse("Term\n: def")[0].listIndent, 0)
+        XCTAssertEqual(parse("- item\n\nTerm\n: def").last?.listIndent, 0, "not the item's: at the margin")
+        // A group at the margin after the item's group is not the item's: a
+        // list of its own there (until 1.17 the one list took both groups,
+        // which did not show while it all sat at the margin). Two groups in
+        // the item stay one list at its text.
+        let split = parse("- item\n\n  A\n  : a\n\nMargin\n: m")
+        XCTAssertEqual(kinds(split), ["text", "text", "text"])
+        let itemX = try XCTUnwrap(paragraphs(split[0]).first?.style?.headIndent)
+        XCTAssertEqual(split[1].listIndent, itemX, accuracy: 0.01)
+        XCTAssertEqual(try paragraphs(split[1]).map(\.text), ["A", "    a"])
+        XCTAssertEqual(split[2].listIndent, 0)
+        XCTAssertEqual(try paragraphs(split[2]).first?.text, "Margin")
+        let both = parse("- item\n\n  A\n  : a\n\n  B\n  : b")
+        XCTAssertEqual(kinds(both), ["text", "text"])
+        XCTAssertEqual(both[1].listIndent, itemX, accuracy: 0.01)
+        XCTAssertEqual(try paragraphs(both[1]).map(\.text).filter { !$0.isEmpty }, ["A", "    a", "B", "    b"])
+    }
+
     // MARK: - Rules
 
     /// GitHub: `- a⏎⏎  ---⏎- b` → `<li><p>a</p><hr></li><li><p>b</p></li>`,
