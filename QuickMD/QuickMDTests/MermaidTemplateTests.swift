@@ -49,10 +49,18 @@ final class MermaidTemplateTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         continueAfterFailure = false
+        // Process-wide (constraint 28): the failed-render marks a render here
+        // could leave.
+        MermaidSnapshotStore.forgetFailedDiagramsForTesting()
         for file in ["mermaid-template.html", "mermaid.min.js"] {
             let path = Self.resources.appendingPathComponent(file).path
             XCTAssertTrue(FileManager.default.isReadableFile(atPath: path), "missing \(path). \(Self.needs)")
         }
+    }
+
+    override func tearDown() {
+        MermaidSnapshotStore.forgetFailedDiagramsForTesting()
+        super.tearDown()
     }
 
     /// Records the page's height reports, its load and anything that went
@@ -357,5 +365,68 @@ final class MermaidTemplateTests: XCTestCase {
         let result = offscreen(Self.flowchart, template: Self.resources.appendingPathComponent("missing.html"))
         XCTAssertEqual(result.outcome, .timedOut, "nothing is marked failed for it")
         XCTAssertTrue(result.freed)
+    }
+
+    /// Closing Print's window cancels its job: the render in flight ends at
+    /// once as a timeout — no picture, and a broken diagram is NOT marked
+    /// failed (a cancel says nothing about the diagram).
+    func testACancelledOffscreenRenderIsATimeoutAndMarksNothing() async {
+        let template = Self.resources.appendingPathComponent("mermaid-template.html")
+        // Each runs in a task of its own (`bounded`), cancelled as the render
+        // starts — the window closing then.
+        let outcome = await bounded("a cancelled offscreen render",
+                                    seconds: Self.offscreenRenderTimeout + Self.stepTimeout) {
+            () -> DiagramPictures.Outcome in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await OffscreenMermaidRender.render(source: Self.flowchart, width: 532,
+                                                       timeout: Self.offscreenRenderTimeout,
+                                                       templateURL: template, resourcesURL: Self.resources)
+        }
+        XCTAssertEqual(outcome, .timedOut, "not the picture it would have been")
+
+        let broken = Self.broken + "\n%% " + UUID().uuidString
+        let pictures = await bounded("a cancelled print job",
+                                     seconds: Self.offscreenRenderTimeout + Self.stepTimeout) {
+            await DiagramPictures.collect(sources: [broken], budget: 60, now: { Date() }) { source, _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return await OffscreenMermaidRender.render(source: source, width: 532,
+                                                           timeout: Self.offscreenRenderTimeout,
+                                                           templateURL: template, resourcesURL: Self.resources)
+            }
+        }
+        XCTAssertEqual(pictures?.isEmpty, true)
+        XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: broken), .unknown,
+                       "rendered for the next print, not printed as source for good")
+    }
+
+    // MARK: Accessibility
+
+    private static func isAccessibilityWindow(_ window: NSWindow) -> Bool {
+        (NSApplication.shared.accessibilityChildren() ?? []).contains { ($0 as AnyObject) === window }
+            || (NSApplication.shared.accessibilityWindows() ?? []).contains { ($0 as AnyObject) === window }
+    }
+
+    /// The GUI check of 1.17: while a diagram rendered for print, the app's
+    /// accessibility window list (AXWindows) had an extra untitled window.
+    /// What the app hands accessibility clients is its accessibility
+    /// children; the offscreen window is not one of them.
+    func testTheOffscreenWindowIsNoWindowOfTheAppForAccessibility() {
+        // The check sees windows here: a plain borderless window, off screen
+        // like the render's, is in the list.
+        let plain = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 100, height: 100),
+                             styleMask: [.borderless], backing: .buffered, defer: false)
+        plain.isReleasedWhenClosed = false
+        plain.orderBack(nil)
+        XCTAssertTrue(Self.isAccessibilityWindow(plain), "control: an ordinary window is listed")
+        plain.orderOut(nil)
+
+        let render = OffscreenMermaidRender(source: Self.flowchart, width: 532, timeout: Self.offscreenRenderTimeout,
+                                            templateURL: Self.resources.appendingPathComponent("mermaid-template.html"),
+                                            resourcesURL: Self.resources) { _ in }
+        render.start()
+        defer { render.cancel() }
+        guard let window = render.windowForTesting else { return XCTFail("the render has no window") }
+        XCTAssertTrue(window.isVisible, "still ordered in: WebKit paints only a view in a window on screen")
+        XCTAssertFalse(Self.isAccessibilityWindow(window))
     }
 }

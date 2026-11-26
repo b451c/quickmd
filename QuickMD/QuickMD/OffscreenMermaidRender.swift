@@ -56,6 +56,11 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: 600),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        // Not a window of the app for VoiceOver and other accessibility
+        // clients: it is out of sight and gone in a moment, and an untitled
+        // window in the app's list (AXWindows) is noise or worse — a script
+        // that picks "the" window may pick this one.
+        window.setAccessibilityElement(false)
         window.contentView = webView
         window.orderBack(nil)
         self.window = window
@@ -124,6 +129,46 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
         finish(.timedOut)
     }
 
+    #if DEBUG
+    /// Unit tests only: the offscreen window while the render works.
+    var windowForTesting: NSWindow? { window }
+    #endif
+
+    // MARK: One render, awaited
+
+    /// Keeps in-flight renders alive until their completion fires.
+    @MainActor private static var active: Set<OffscreenMermaidRender> = []
+
+    /// One render as print and PDF run it (`MermaidPDFRenderer`). A cancelled
+    /// task (Print's window closed) ends the render in flight at once, as a
+    /// timeout; `DiagramPictures.collect` then starts no more.
+    @MainActor
+    static func render(source: String, width: CGFloat, timeout: TimeInterval,
+                       templateURL: URL? = Bundle.main.url(forResource: "mermaid-template", withExtension: "html"),
+                       resourcesURL: URL? = Bundle.main.resourceURL) async -> DiagramPictures.Outcome {
+        let inFlight = InFlightRender()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                var render: OffscreenMermaidRender!
+                render = OffscreenMermaidRender(source: source, width: width, timeout: timeout,
+                                                templateURL: templateURL, resourcesURL: resourcesURL) { outcome in
+                    // The render releases this closure after calling it
+                    // (`finish`): no cycle, no leak.
+                    active.remove(render)
+                    inFlight.render = nil
+                    continuation.resume(returning: outcome)
+                }
+                active.insert(render)
+                inFlight.render = render
+                render.start()
+            }
+        } onCancel: {
+            // Runs after the body above (both on the main actor), so the
+            // render is set by then.
+            Task { @MainActor in inFlight.render?.cancel() }
+        }
+    }
+
     private func finish(_ outcome: DiagramPictures.Outcome) {
         guard !finished else { return }
         finished = true
@@ -137,4 +182,10 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
         self.completion = nil
         completion?(outcome)
     }
+}
+
+/// The render a task is waiting for, for its cancellation handler.
+@MainActor
+private final class InFlightRender {
+    var render: OffscreenMermaidRender?
 }

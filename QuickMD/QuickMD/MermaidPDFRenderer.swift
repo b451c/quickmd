@@ -28,38 +28,10 @@ final class MermaidPDFRenderer {
         }
     }
 
-    /// Keeps in-flight renders alive until their completion fires.
-    private static var active: Set<OffscreenMermaidRender> = []
-
-    /// A cancelled task (Print's window closed) ends the render in flight at
-    /// once, as a timeout; `DiagramPictures.collect` then starts no more.
+    /// `OffscreenMermaidRender.render`: a cancelled task (Print's window
+    /// closed) ends the render in flight at once, as a timeout.
     private static func renderOffscreen(source: String, width: CGFloat,
                                         timeout: TimeInterval) async -> DiagramPictures.Outcome {
-        let inFlight = InFlightRender()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                var render: OffscreenMermaidRender!
-                render = OffscreenMermaidRender(source: source, width: width, timeout: timeout) { outcome in
-                    // The render releases this closure after calling it
-                    // (OffscreenMermaidRender.finish): no cycle, no leak.
-                    Self.active.remove(render)
-                    inFlight.render = nil
-                    continuation.resume(returning: outcome)
-                }
-                Self.active.insert(render)
-                inFlight.render = render
-                render.start()
-            }
-        } onCancel: {
-            // Runs after the body above (both on the main actor), so the
-            // render is set by then.
-            Task { @MainActor in inFlight.render?.cancel() }
-        }
+        await OffscreenMermaidRender.render(source: source, width: width, timeout: timeout)
     }
-}
-
-/// The render a task is waiting for, for its cancellation handler.
-@MainActor
-private final class InFlightRender {
-    var render: OffscreenMermaidRender?
 }

@@ -75,9 +75,9 @@ struct MarkdownView: View {
     /// Transient bottom toast ("Copied 12 characters", "Opened in …"). Nil = hidden.
     @State private var toastText: String?
     /// Print / Export jobs of this window showing "Preparing diagrams…"
-    /// (`WaitingToast`): shown while any is, under a transient toast — one
+    /// (`WaitingToastJobs`): shown while any is, under a transient toast — one
     /// shown meanwhile ends after its 1.5 s and the waiting one is back.
-    @State private var waitingToastJobs: Set<UUID> = []
+    @State private var waitingToastJobs = WaitingToastJobs()
     /// This window's live state for Print / Export as PDF: one instance for
     /// the window's life, bound on appear, unbound on disappear.
     @State private var exportContext = ExportWindowContext()
@@ -513,7 +513,7 @@ struct MarkdownView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if let toastText = toastText ?? (waitingToastJobs.isEmpty ? nil : WaitingToast.text) {
+                if let toastText = WaitingToastJobs.text(transient: toastText, waiting: waitingToastJobs) {
                     Text(toastText)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.white)
@@ -1833,12 +1833,9 @@ struct MarkdownView: View {
     /// for this window's diagrams (`WaitingToast` decides when): kept up
     /// until the last job's wait ends, apart from the transient toasts.
     private func setWaitingToast(_ id: UUID, _ shown: Bool) {
-        guard shown != waitingToastJobs.contains(id) else { return }
-        if shown {
-            withAnimation(.easeIn(duration: 0.15)) { _ = waitingToastJobs.insert(id) }
-        } else {
-            withAnimation(.easeOut(duration: 0.3)) { _ = waitingToastJobs.remove(id) }
-        }
+        var jobs = waitingToastJobs
+        guard jobs.set(id, shown: shown) else { return }
+        withAnimation(shown ? .easeIn(duration: 0.15) : .easeOut(duration: 0.3)) { waitingToastJobs = jobs }
     }
 
     /// The closures read this view's state when Print / Export call them —

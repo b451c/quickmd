@@ -960,19 +960,25 @@ class PrintManager {
     ///
     /// When the pages are ready the window decides (`PrintPreparation.next`):
     /// closed or in Source Edit → no panel; its text changed → prepared again
-    /// (at most 3 times); not the reader's window right now (not key: another
-    /// window, app or tab, minimised; a sheet or an app-modal panel) → the job
-    /// WAITS until it is (`WindowWake`: it becomes key, a sheet ends, it
-    /// closes), never taking the keyboard — a panel that took it would print
-    /// on the reader's next Return. Closing the window cancels the job: no
-    /// more offscreen renders, no panel.
+    /// (at most 3 times); not the reader's window right now (not key, not
+    /// visible, not its group's selected tab; a sheet, an app-modal panel, a
+    /// menu) → the job WAITS until it is (`WindowWake`: window events, never a
+    /// timer), never taking the keyboard; the reader typing (a key press
+    /// less than `typingQuiet` ago) → a short pause first, so the panel never
+    /// lands under a Return meant for something else; pages that waited more
+    /// than `maximumWaitForWindow` → dropped when the wait wakes. Closing the
+    /// window cancels the job: no more offscreen renders, no panel.
     ///
     /// One print per window (`PrintsInPreparation`) from ⌘P until the print
-    /// operation ends. The slot is held at most: the preparation (≤ 20 s of
-    /// diagrams plus the parse) + the wait for the window (unbounded, while it
-    /// stays open and is not the reader's) + the print panel. That cannot
-    /// lock the reader out: a second ⌘P needs the window to be key, and the
-    /// moment it is key the waiting job shows its panel.
+    /// operation ends (`PrintSlot`: AppKit's didRun, or the sheet ending on
+    /// the window; a drop and a close free it too). The slot is held at
+    /// most: the preparations (≤ 3, each within the 20 s diagram budget) +
+    /// the wait for the window (until its next event; a job older than 5 min
+    /// is dropped then) + the print panel. That cannot lock the reader out: a
+    /// second ⌘P needs the window to be key, and the moment it is the waiting
+    /// job presents or is dropped. What could still hold it: a print
+    /// operation that neither calls didRun nor ends a sheet on the window —
+    /// held then until the window closes.
     static func printDocument(documentText: String, documentURL: URL? = nil,
                               context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else { return }
@@ -986,52 +992,55 @@ class PrintManager {
             }
             return
         }
-        let release = OnceAction { preparing.end(key) }
+        let slot = PrintSlot(release: { preparing.end(key) })
         let toast = target.waitingToast()
         waitingToasts[key] = toast
         let job = Task { @MainActor in
             let document = await PrintPreparation.preparePrint(
-                text: documentText, window: { target.state() }, toast: toast,
+                text: documentText, window: { target.state() }, toast: toast, now: { Date() },
                 prepare: { await PDFExportManager.prepare(documentText: $0) },
-                pause: { await WindowWake.wait(for: target.window) })
+                waitForWindow: { await WindowWake.wait(for: target.window) },
+                // A cancelled sleep returns at once; the loop then ends (it
+                // checks the task), so this never spins.
+                pause: { seconds in try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) })
             if waitingToasts[key] === toast { waitingToasts[key] = nil }
             guard let document, !Task.isCancelled, !target.isClosed else {
-                release.run()
+                slot.end()
                 return
             }
-            // On its window (key by now); nil = no document window: the
-            // app-modal panel, as before.
-            present(document, documentURL: documentURL, on: target.window, ended: release.run)
+            // On its window (the reader's by now); nil = no document window:
+            // the app-modal panel, as before.
+            present(document, documentURL: documentURL, on: target.window, slot: slot)
         }
         // Closing the window ends its job at once: the offscreen renders stop,
         // no panel, the slot is free.
         target.onClose {
             job.cancel()
-            release.run()
+            slot.end()
         }
     }
 
-    /// `ended` runs once the print operation is over (printed or
-    /// cancelled), or right away when there is none: the window's print slot.
+    /// The slot ends once the print operation is over (printed or
+    /// cancelled), or right away when there is none.
     private static func present(_ document: PrintableDocument, documentURL: URL?, on window: NSWindow?,
-                                ended: @escaping () -> Void) {
+                                slot: PrintSlot) {
         // Use the same multi-page PDF generation as export
         guard let pdfData = PDFExportManager.generateMultiPagePDF(document, documentURL: documentURL) else {
-            ended()
+            slot.end()
             showError("Failed to render document for printing")
             return
         }
 
         // Create PDFDocument from data
         guard let pdfDocument = PDFDocument(data: pdfData) else {
-            ended()
+            slot.end()
             showError("Failed to create PDF for printing")
             return
         }
 
         // Use PDFDocument's native print operation
         guard let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo else {
-            ended()
+            slot.end()
             return
         }
         printInfo.horizontalPagination = .fit
@@ -1047,23 +1056,25 @@ class PrintManager {
             scalingMode: .pageScaleNone,
             autoRotate: false
         ) else {
-            ended()
+            slot.end()
             showError("Failed to create print operation")
             return
         }
 
         printOperation.showsPrintPanel = true
         printOperation.showsProgressPanel = true
-        // The window ⌘P came from — the key window by now (`next` waited
-        // for it), never one the reader is not in.
+        // The window ⌘P came from — the reader's window by now (`next`
+        // waited for it), never one they are not in.
         if let window {
-            let end = PrintOperationEnd(ended)
-            printOperation.runModal(for: window, delegate: end,
-                                    didRun: #selector(PrintOperationEnd.printOperationDidRun(_:success:contextInfo:)),
+            // Before the sheet begins: no other sheet is on the window (`next`
+            // checked), so the next sheet end on it is this panel's.
+            slot.presented(on: window)
+            printOperation.runModal(for: window, delegate: slot,
+                                    didRun: #selector(PrintSlot.printOperationDidRun(_:success:contextInfo:)),
                                     contextInfo: nil)
         } else {
             printOperation.run()
-            ended()
+            slot.end()
         }
     }
 
@@ -1084,8 +1095,10 @@ struct ExportTarget {
     let window: NSWindow?
     let context: ExportWindowContext?
     private let closeWatch: WindowCloseWatch
+    private let secondsSinceKeyPress: () -> TimeInterval
 
-    init(context: ExportWindowContext?) {
+    init(context: ExportWindowContext?,
+         secondsSinceKeyPress: @escaping () -> TimeInterval = PrintPreparation.secondsSinceLastKeyPress) {
         // The focused scene's own window; else the main or key window if it
         // is a document window — never a panel that happens to be key.
         let window = PrintPreparation.documentWindow(focused: context?.window(), main: NSApp.mainWindow,
@@ -1094,6 +1107,7 @@ struct ExportTarget {
         self.window = window
         self.context = context
         self.closeWatch = WindowCloseWatch(window)
+        self.secondsSinceKeyPress = secondsSinceKeyPress
     }
 
     /// One job per window at a time (`PrintsInPreparation`); nil = no window.
@@ -1120,87 +1134,22 @@ struct ExportTarget {
     }
 
     /// The window now: closed, editing (its own session — not a path
-    /// lookup, which a rename would fool), its text, and whether it is the
-    /// reader's window right now.
+    /// lookup, which a rename would fool), its text, whether the reader sees
+    /// it and may type into it — the decision is `WindowState.isReadersWindow`
+    /// — and how long ago they last pressed a key. We never make it key.
     func state() -> PrintPreparation.WindowState {
         let isClosed = closeWatch.didClose
         return PrintPreparation.WindowState(
             isClosed: isClosed,
             isEditing: !isClosed && (context?.isEditing() ?? false),
             currentText: isClosed ? nil : context?.currentText(),
-            isBlocked: Self.isBlocked(window))
-    }
-
-    /// The print panel may appear only on the reader's window: the KEY
-    /// window (so QuickMD is active, its tab is the selected one and it is
-    /// not minimised) with no sheet on it, no app-modal panel up and no menu
-    /// or drag being tracked (the run loop in its event-tracking mode). We
-    /// never make it key ourselves.
-    private static func isBlocked(_ window: NSWindow?) -> Bool {
-        if NSApp.modalWindow != nil || RunLoop.main.currentMode == .eventTracking { return true }
-        guard let window else { return false }
-        return !window.isKeyWindow || window.attachedSheet != nil
-    }
-}
-
-/// Notes that a window closed while its print or export was in progress.
-/// Selector-based: the observation ends with the object, and nothing crosses
-/// an actor (`willClose` posts on main).
-final class WindowCloseWatch: NSObject {
-    private(set) var didClose = false
-    /// Runs once, when the window closes.
-    var onClose: (() -> Void)?
-
-    init(_ window: NSWindow?) {
-        super.init()
-        guard let window else { return }
-        NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)),
-                                               name: NSWindow.willCloseNotification, object: window)
-    }
-
-    @objc private func windowWillClose(_ notification: Notification) {
-        didClose = true
-        let action = onClose
-        onClose = nil
-        action?()
-    }
-}
-
-/// Receives the end of a print operation run as a sheet (printed or
-/// cancelled) and releases the window's print slot. Kept alive by `pending`
-/// until AppKit calls it.
-@MainActor
-private final class PrintOperationEnd: NSObject {
-    private static var pending: Set<PrintOperationEnd> = []
-    private let ended: () -> Void
-
-    init(_ ended: @escaping () -> Void) {
-        self.ended = ended
-        super.init()
-        Self.pending.insert(self)
-    }
-
-    @objc func printOperationDidRun(_ printOperation: NSPrintOperation, success: Bool,
-                                    contextInfo: UnsafeMutableRawPointer?) {
-        Self.pending.remove(self)
-        ended()
-    }
-}
-
-/// An action that runs at most once (a print slot released by whichever
-/// comes first: the operation's end, a drop, the window closing).
-@MainActor
-private final class OnceAction {
-    private var action: (() -> Void)?
-
-    init(_ action: @escaping () -> Void) {
-        self.action = action
-    }
-
-    func run() {
-        let action = self.action
-        self.action = nil
-        action?()
+            isKey: window?.isKeyWindow ?? true,
+            isVisible: window?.isVisible ?? true,
+            isSelectedTab: window.map { window in window.tabGroup.map { $0.selectedWindow === window } ?? true }
+                ?? true,
+            hasSheet: window?.attachedSheet != nil,
+            isAppBusy: NSApp.modalWindow != nil || RunLoop.main.currentMode == .eventTracking,
+            secondsSinceKeyPress: secondsSinceKeyPress())
     }
 }
 

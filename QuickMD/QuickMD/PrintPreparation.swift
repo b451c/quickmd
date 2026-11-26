@@ -69,7 +69,8 @@ enum PrintPreparation {
     // MARK: Print: the window when the pages are ready
 
     /// The window a Print came from, as it is NOW (read through the window's
-    /// live state, `ExportWindowContext`).
+    /// live state, `ExportWindowContext`, and AppKit: `ExportTarget.state`),
+    /// and what the reader is doing.
     struct WindowState: Equatable {
         /// The window closed while its pages were prepared.
         var isClosed = false
@@ -77,13 +78,28 @@ enum PrintPreparation {
         var isEditing = false
         /// The text it shows now — the saved text, == disk; nil when unknown.
         var currentText: String?
-        /// The print panel may not appear now: the window is not the key
-        /// window (the reader is in another window or app, on another tab, or
-        /// it is minimised), an app-modal panel is up, a sheet is on it, or a
-        /// menu or drag is being tracked.
-        /// A panel begun then would take the keyboard from what the reader is
-        /// doing (the next Return would print) or sit behind something.
-        var isBlocked = false
+        /// It is the key window: QuickMD is active and the window takes the
+        /// keyboard (a minimised window is never key).
+        var isKey = true
+        /// It is on screen (`NSWindow.isVisible`).
+        var isVisible = true
+        /// It is its tab group's selected tab (no group: true). Accessibility
+        /// can make a hidden tab's window key; nobody sees a panel there.
+        var isSelectedTab = true
+        /// A sheet is on it.
+        var hasSheet = false
+        /// An app-modal panel is up, or a menu or drag is being tracked.
+        var isAppBusy = false
+        /// Seconds since the reader's last key press, in any app.
+        var secondsSinceKeyPress: TimeInterval = .infinity
+
+        /// The print panel may appear: the reader sees this window and it is
+        /// theirs to type into, with nothing in front of it. A panel begun
+        /// otherwise would take the keyboard from what they are doing (the
+        /// next Return would print) or sit where nobody sees it.
+        var isReadersWindow: Bool {
+            isKey && isVisible && isSelectedTab && !hasSheet && !isAppBusy
+        }
     }
 
     /// What to do once the pages are prepared.
@@ -93,9 +109,12 @@ enum PrintPreparation {
         /// The window's text changed meanwhile (a reload, a Source Edit save):
         /// prepare again with it.
         case prepareAgain(String)
-        /// Wait until the window is the reader's again (key) — or closes.
+        /// Wait until the window is the reader's again — or closes.
         case wait
-        /// Nothing: the window closed, or it is editing.
+        /// The reader is typing: look again after this many seconds.
+        case pauseForTyping(TimeInterval)
+        /// Nothing: the window closed or is editing, or the pages have
+        /// waited too long for it.
         case drop
     }
 
@@ -104,15 +123,32 @@ enum PrintPreparation {
     /// prepared last is presented.
     static let maximumPreparations = 3
 
-    /// The decision when a preparation ends (`preparations` done so far) or
-    /// the window changes while the panel waits.
-    static func next(prepared text: String, preparations: Int, window: WindowState) -> Next {
+    /// The panel never appears sooner than this after the reader's last key
+    /// press: typing in the window (its find field, say) when the pages are
+    /// ready must not end on a Return that prints. The ⌘P press itself delays
+    /// a job that is ready at once by at most this.
+    static let typingQuiet: TimeInterval = 0.75
+
+    /// Pages that waited longer than this for their window are dropped (and
+    /// the window's slot freed): a print panel popping up an hour later is
+    /// worse than pressing ⌘P again — instant then, from the cache.
+    static let maximumWaitForWindow: TimeInterval = 5 * 60
+
+    /// The decision when a preparation ends (`preparations` done so far,
+    /// `secondsSinceReady` since the last one ended) or the window changes
+    /// while the panel waits.
+    static func next(prepared text: String, preparations: Int, secondsSinceReady: TimeInterval,
+                     window: WindowState) -> Next {
         if window.isClosed || window.isEditing { return .drop }
+        if secondsSinceReady > maximumWaitForWindow { return .drop }
         if let current = window.currentText, !SourceEditSession.isSameText(current, text),
            preparations < maximumPreparations {
             return .prepareAgain(current)
         }
-        if window.isBlocked { return .wait }
+        if !window.isReadersWindow { return .wait }
+        if window.secondsSinceKeyPress < typingQuiet {
+            return .pauseForTyping(max(typingQuiet - max(window.secondsSinceKeyPress, 0), 0.05))
+        }
         return .present
     }
 
@@ -127,24 +163,31 @@ enum PrintPreparation {
     }
 
     /// Print: prepares `text` and asks `next` about the window until the
-    /// panel can be shown — the document — or nil (dropped). `pause` waits for
-    /// the window to change (it becomes key, a sheet ends, it closes) and
-    /// returns at once when the task is cancelled (the window closed).
-    /// `toast` ("Preparing diagrams…") is up while diagrams render — not while
-    /// the panel waits for the window, and never after the result.
+    /// panel can be shown — the document — or nil (dropped). `waitForWindow`
+    /// waits for the window to change (it becomes key, a sheet ends, it
+    /// closes), `pause` for a number of seconds (the reader typing); both
+    /// return at once when the task is cancelled (the window closed). `now`
+    /// is the clock the pages' age is read from — only when the loop wakes,
+    /// never through a timer. `toast` ("Preparing diagrams…") is up while
+    /// diagrams render — not while the panel waits, and never after the
+    /// result.
     @MainActor
     static func preparePrint(text: String,
                              window: @MainActor () -> WindowState,
                              toast: WaitingToast? = nil,
+                             now: @MainActor () -> Date,
                              prepare: @MainActor (String) async -> PrintableDocument,
-                             pause: @MainActor () async -> Void) async -> PrintableDocument? {
+                             waitForWindow: @MainActor () async -> Void,
+                             pause: @MainActor (TimeInterval) async -> Void) async -> PrintableDocument? {
         defer { toast?.end() }
         var text = text
         toast?.begin()
         var document = await prepare(text)
+        var ready = now()
         var preparations = 1
         while !Task.isCancelled {
-            switch next(prepared: text, preparations: preparations, window: window()) {
+            switch next(prepared: text, preparations: preparations,
+                        secondsSinceReady: now().timeIntervalSince(ready), window: window()) {
             case .present:
                 return document
             case .drop:
@@ -153,13 +196,24 @@ enum PrintPreparation {
                 text = current
                 toast?.begin()
                 document = await prepare(current)
+                ready = now()
                 preparations += 1
             case .wait:
                 toast?.end()
-                await pause()
+                await waitForWindow()
+            case .pauseForTyping(let seconds):
+                toast?.end()
+                await pause(seconds)
             }
         }
         return nil
+    }
+
+    /// Seconds since the last key press in the login session — read, never
+    /// monitored (constraint 10): no event tap, no permission, works in the
+    /// App Sandbox.
+    static func secondsSinceLastKeyPress() -> TimeInterval {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
     }
 
     /// The document window a command belongs to: the focused scene's own
@@ -373,44 +427,51 @@ final class ExportWindowContext: Equatable {
     static func == (lhs: ExportWindowContext, rhs: ExportWindowContext) -> Bool { lhs === rhs }
 }
 
-/// Print's wait for its window (`PrintPreparation.preparePrint`'s `pause`):
-/// returns when the window becomes key, a sheet on it ends or it closes; when
-/// the run loop is back in its default mode after a menu, a drag or an
-/// app-modal panel; or when the job's task is cancelled — never on a timer,
-/// so a job waiting for its window costs nothing. Everything is registered
-/// on the main actor in the same turn in which `next` looked at the window:
-/// no change between the two can be missed.
+/// Print's wait for its window (`PrintPreparation.preparePrint`'s
+/// `waitForWindow`): returns when the window becomes key, is shown again
+/// (its tab selected, uncovered, restored from the Dock), a sheet on it ends
+/// or it closes; when the run loop is back in its default mode after a menu,
+/// a drag or an app-modal panel; or when the job's task is cancelled — never
+/// on a timer, so a job waiting for its window costs nothing. Everything is
+/// registered on the main actor in the same turn in which `next` looked at
+/// the window: no change between the two can be missed.
 @MainActor
 final class WindowWake: NSObject {
     private var continuation: CheckedContinuation<Void, Never>?
     private var woken = false
 
+    /// The window's events that may make it the reader's again.
+    static let windowEvents: [NSNotification.Name] = [
+        NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification,
+        NSWindow.didDeminiaturizeNotification, NSWindow.didEndSheetNotification,
+        NSWindow.willCloseNotification,
+    ]
+
     /// `window`: the print's document window; nil = none (the app-modal
-    /// print panel waits only for a modal panel or a menu).
-    static func wait(for window: NSWindow?) async {
+    /// print panel waits only for a modal panel or a menu). `mode`: the run
+    /// loop's mode now (a parameter for the tests).
+    static func wait(for window: NSWindow?, mode: RunLoop.Mode? = RunLoop.main.currentMode) async {
         guard !Task.isCancelled else { return }
-        let wake = WindowWake(window)
+        let wake = WindowWake(window, mode: mode)
         await wake.wait()
     }
 
-    private init(_ window: NSWindow?) {
+    private init(_ window: NSWindow?, mode: RunLoop.Mode?) {
         super.init()
         // No document window (the app-modal print panel): any window that
         // becomes key means the modal panel in the way is gone.
-        let names = window == nil ? [NSWindow.didBecomeKeyNotification]
-            : [NSWindow.didBecomeKeyNotification, NSWindow.didEndSheetNotification,
-               NSWindow.willCloseNotification]
-        for name in names {
+        for name in window == nil ? [NSWindow.didBecomeKeyNotification] : Self.windowEvents {
             NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)),
                                                    name: name, object: window)
         }
         // Inside a menu, a drag or an app-modal panel the run loop runs in
         // another mode; this block runs once it is back in the default one.
         // Only then — in the default mode it would run at once, every turn.
-        if let mode = RunLoop.main.currentMode, mode != .default {
+        if let mode, mode != .default {
             RunLoop.main.perform(inModes: [.default]) { [weak self] in
                 Task { @MainActor in self?.wake() }
             }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
     }
 
@@ -437,5 +498,100 @@ final class WindowWake: NSObject {
         woken = true
         continuation?.resume()
         continuation = nil
+    }
+}
+
+/// Notes that a window closed while its print or export was in progress.
+/// Selector-based: the observation ends with the object, and nothing crosses
+/// an actor (`willClose` posts on main).
+final class WindowCloseWatch: NSObject {
+    private(set) var didClose = false
+    /// Runs once, when the window closes (Print: cancels the job).
+    var onClose: (() -> Void)?
+
+    init(_ window: NSWindow?) {
+        super.init()
+        guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)),
+                                               name: NSWindow.willCloseNotification, object: window)
+    }
+
+    @objc private func windowWillClose(_ notification: Notification) {
+        didClose = true
+        let action = onClose
+        onClose = nil
+        action?()
+    }
+}
+
+/// A window's print slot (`PrintsInPreparation`) from ⌘P until its print
+/// operation is over, released ONCE by whichever comes first:
+/// - the operation's end — AppKit's `didRun` callback, printed or cancelled
+///   (this object is the `runModal` delegate);
+/// - the end of the sheet on the window after the panel was presented (a
+///   second way out, should `didRun` never come);
+/// - a drop (closed, editing, too old, nothing to print) or the window
+///   closing (`end()`).
+/// Kept alive by `pending` from presentation until `didRun`, so AppKit never
+/// calls a freed delegate.
+@MainActor
+final class PrintSlot: NSObject {
+    private static var pending: Set<PrintSlot> = []
+    private var release: (() -> Void)?
+
+    init(release: @escaping () -> Void) {
+        self.release = release
+        super.init()
+    }
+
+    /// Still held.
+    var isHeld: Bool { release != nil }
+
+    /// Frees the slot (again: nothing).
+    func end() {
+        NotificationCenter.default.removeObserver(self)
+        let release = self.release
+        self.release = nil
+        release?()
+    }
+
+    /// The print panel was begun as a sheet on `window`.
+    func presented(on window: NSWindow) {
+        guard isHeld else { return }
+        Self.pending.insert(self)
+        NotificationCenter.default.addObserver(self, selector: #selector(sheetEnded(_:)),
+                                               name: NSWindow.didEndSheetNotification, object: window)
+    }
+
+    @objc func printOperationDidRun(_ printOperation: NSPrintOperation, success: Bool,
+                                    contextInfo: UnsafeMutableRawPointer?) {
+        end()
+        Self.pending.remove(self)
+    }
+
+    @objc private func sheetEnded(_ notification: Notification) {
+        end()
+    }
+}
+
+/// The Print / Export jobs of a window showing "Preparing diagrams…"
+/// (`MarkdownView.waitingToastJobs`), apart from the window's transient
+/// toasts: one entry per job (`WaitingToast`'s id), so a Print and an Export
+/// never clear each other's.
+struct WaitingToastJobs: Equatable {
+    private var jobs: Set<UUID> = []
+
+    var isEmpty: Bool { jobs.isEmpty }
+
+    /// False when nothing changed.
+    @discardableResult
+    mutating func set(_ id: UUID, shown: Bool) -> Bool {
+        shown ? jobs.insert(id).inserted : jobs.remove(id) != nil
+    }
+
+    /// What the window's toast shows: a transient toast first (it goes after
+    /// its 1.5 s), else "Preparing diagrams…" while any job waits.
+    static func text(transient: String?, waiting: WaitingToastJobs) -> String? {
+        transient ?? (waiting.isEmpty ? nil : WaitingToast.text)
     }
 }
