@@ -26,7 +26,9 @@ struct MarkdownView: View {
     /// Edit Side by Side / Open in External Editor disabled — and never on a
     /// recent list (`RecentDocumentsStore`). Spec T2c: the reading-position
     /// save asks this too, so a bundled document's place is never remembered.
-    private var isBundledDocument: Bool { BundledDocuments.contains(documentURL) }
+    /// Asked once per document, never per body: the text answer at init (no
+    /// disk), the full one on appear and when the file moves.
+    @State private var isBundledDocument: Bool
     @Environment(\.colorScheme) private var colorScheme
     /// The text currently displayed. Starts as the document's content and is
     /// refreshed from disk by FileWatcher whenever the file changes (the
@@ -217,6 +219,7 @@ struct MarkdownView: View {
     init(document: MarkdownDocument, documentURL: URL?) {
         self.document = document
         self.documentURL = documentURL
+        _isBundledDocument = State(initialValue: BundledDocuments.textuallyContains(documentURL))
         _currentText = State(initialValue: document.text)
         // One read of the Settings default for all three zoom states (SwiftUI
         // keeps only the first view init's values, like any @State initial).
@@ -780,6 +783,7 @@ struct MarkdownView: View {
         // the old path no longer exists). A "file missing" from the old path
         // no longer applies.
         .onChange(of: documentURL) { url in
+            isBundledDocument = BundledDocuments.contains(url)
             if let url {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
@@ -1049,6 +1053,7 @@ struct MarkdownView: View {
         }
         .onAppear {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
+            isBundledDocument = BundledDocuments.contains(documentURL)
             configureEditSession()
             bindExportContext()
             if let url = documentURL {

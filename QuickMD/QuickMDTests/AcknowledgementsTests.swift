@@ -393,24 +393,26 @@ final class AcknowledgementsTests: XCTestCase {
 
     // MARK: - A bundled document
 
-    /// THE predicate, pure: strictly inside the bundle, in any spelling the
-    /// system may report (`/private/var` for `/var`, `..`, a directory URL,
-    /// either Unicode form); nothing else.
+    /// THE predicate's text step: strictly inside the bundle, in the
+    /// spellings text alone can tell (`/private/var` for `/var`, a directory
+    /// URL, `.` segments, either Unicode form); nothing else. The bundle here
+    /// is not on disk, so these answers are the text's.
     func testTheBundledDocumentPredicate() {
-        let app = URL(fileURLWithPath: "/Applications/QuickMD.app", isDirectory: true)
+        let app = URL(fileURLWithPath: "/Applications/QuickMD-NotInstalled.app", isDirectory: true)
         func file(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: false) }
-        let inside = file("/Applications/QuickMD.app/Contents/Resources/Acknowledgements.md")
+        let inside = file("/Applications/QuickMD-NotInstalled.app/Contents/Resources/Acknowledgements.md")
         XCTAssertTrue(BundledDocuments.contains(inside, inBundleAt: app))
-        XCTAssertTrue(BundledDocuments.contains(inside, inBundleAt: URL(fileURLWithPath: "/Applications/QuickMD.app/")))
-        XCTAssertTrue(BundledDocuments.contains(file("/Users/x/../../Applications/QuickMD.app/Contents/Resources/A.md"),
-                                                inBundleAt: app), "a path that climbs in")
-        XCTAssertFalse(BundledDocuments.contains(file("/Applications/QuickMD.app/Contents/Resources/../../../Notes.md"),
-                                                 inBundleAt: app), "a path that climbs out")
-        XCTAssertFalse(BundledDocuments.contains(file("/Applications/QuickMD.app"), inBundleAt: app),
+        XCTAssertTrue(BundledDocuments.contains(inside, inBundleAt: URL(fileURLWithPath: "/Applications/QuickMD-NotInstalled.app/")))
+        XCTAssertTrue(BundledDocuments.contains(file("/Applications/QuickMD-NotInstalled.app/./Contents//Resources/A.md"),
+                                                inBundleAt: app), "`.` and empty segments")
+        let app2 = URL(fileURLWithPath: "/Applications/QuickMD.app", isDirectory: true)
+        XCTAssertFalse(BundledDocuments.contains(file("/Applications/QuickMD.app"), inBundleAt: app2),
                        "the bundle folder itself is not a document")
-        XCTAssertFalse(BundledDocuments.contains(file("/Applications/QuickMD.app2/Notes.md"), inBundleAt: app),
+        XCTAssertFalse(BundledDocuments.contains(file("/Applications/QuickMD-NotInstalled.app2/Notes.md"), inBundleAt: app),
                        "a name that only starts like the bundle")
         XCTAssertFalse(BundledDocuments.contains(file("/Users/x/Notes.md"), inBundleAt: app))
+        XCTAssertFalse(BundledDocuments.contains(file("/Users/x/../../Applications/QuickMD-NotInstalled.app/Contents/A.md"),
+                                                 inBundleAt: app), "`..` is never folded as text: only the disk can")
         XCTAssertFalse(BundledDocuments.contains(nil, inBundleAt: app))
         XCTAssertFalse(BundledDocuments.contains(URL(string: "https://example.com/QuickMD.app/x.md"), inBundleAt: app))
         XCTAssertFalse(BundledDocuments.contains(file("/x.md"), inBundleAt: URL(fileURLWithPath: "/")),
@@ -426,8 +428,112 @@ final class AcknowledgementsTests: XCTestCase {
                       "either Unicode form of a name")
 
         // The running bundle (the test runner's here).
-        XCTAssertTrue(BundledDocuments.contains(Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/A.md")))
+        let runnerFile = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/A.md")
+        XCTAssertTrue(BundledDocuments.contains(runnerFile))
+        XCTAssertTrue(BundledDocuments.textuallyContains(runnerFile))
         XCTAssertFalse(BundledDocuments.contains(FileManager.default.temporaryDirectory.appendingPathComponent("A.md")))
+        XCTAssertFalse(BundledDocuments.textuallyContains(FileManager.default.temporaryDirectory.appendingPathComponent("A.md")))
+    }
+
+    /// A fake bundle in a temporary folder, with a folder beside it:
+    /// `Fake.app/Contents/{Info.plist, Resources/A.md}`, `Other.md`.
+    private func makeFakeBundle() throws -> (folder: URL, bundle: URL) {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BundledDocuments-\(UUID().uuidString)", isDirectory: true)
+        let resources = folder.appendingPathComponent("Fake.app/Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        for path in ["Fake.app/Contents/Resources/A.md", "Fake.app/Contents/Info.plist", "Other.md"] {
+            try Data("x".utf8).write(to: folder.appendingPathComponent(path))
+        }
+        return (folder, folder.appendingPathComponent("Fake.app", isDirectory: true))
+    }
+
+    /// The disk step: a symlinked spelling, `..` after a symlink (the
+    /// system's meaning, which text folding gets wrong), a symlink to the
+    /// file itself, the Data volume's firmlinked spelling, a file not yet
+    /// there; and the ways out stay out.
+    func testAnotherSpellingOnDiskOfAFileInTheBundleIsInside() throws {
+        let (folder, bundle) = try makeFakeBundle()
+        let manager = FileManager.default
+        func at(_ path: String) -> URL { folder.appendingPathComponent(path) }
+        try manager.createSymbolicLink(at: at("Link.app"), withDestinationURL: bundle)
+        try manager.createSymbolicLink(at: at("res"), withDestinationURL: bundle.appendingPathComponent("Contents/Resources"))
+        try manager.createSymbolicLink(at: at("alias.md"), withDestinationURL: bundle.appendingPathComponent("Contents/Resources/A.md"))
+
+        for path in ["Link.app/Contents/Resources/A.md", "res/A.md", "alias.md", "res/../Info.plist",
+                     "Fake.app/Contents/../Contents/Resources/A.md", "Link.app/Contents/Resources/New.md"] {
+            XCTAssertTrue(BundledDocuments.contains(at(path), inBundleAt: bundle), "\(path) is inside the bundle")
+        }
+        // As text, `res/../Info.plist` is `Info.plist` beside the bundle: the
+        // disk says `Fake.app/Contents/Info.plist`.
+        XCTAssertFalse(BundledDocuments.lexicalPath(at("res/../Info.plist").path).contains("Fake.app"))
+        for path in ["Other.md", "Fake.app/Contents/Resources/../../../Other.md", "res/../../../Other.md", "Missing/A.md"] {
+            XCTAssertFalse(BundledDocuments.contains(at(path), inBundleAt: bundle), "\(path) is outside the bundle")
+        }
+        XCTAssertTrue(BundledDocuments.contains(at("Fake.app/Contents/Resources/A.md"), inBundleAt: at("Link.app")),
+                      "the bundle itself named through a symlink")
+
+        let dataVolume = URL(fileURLWithPath: "/System/Volumes/Data" + (BundledDocuments.canonicalPath(of: bundle) ?? ""))
+        if manager.fileExists(atPath: dataVolume.path) {
+            XCTAssertTrue(BundledDocuments.contains(dataVolume.appendingPathComponent("Contents/Resources/A.md"), inBundleAt: bundle),
+                          "the firmlinked Data-volume spelling")
+        }
+    }
+
+    /// A case-insensitive volume answers to any letter case: the disk step
+    /// takes it. Skipped where the temporary folder's volume is
+    /// case-sensitive (there another case is another file).
+    func testACaseDifferentSpellingOnACaseInsensitiveVolumeIsInside() throws {
+        let (folder, bundle) = try makeFakeBundle()
+        let caseSensitive = try folder.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            .volumeSupportsCaseSensitiveNames
+        try XCTSkipIf(caseSensitive != false, "the temporary folder's volume is case-sensitive: no other spelling to test")
+        let spelled = folder.appendingPathComponent("FAKE.APP/contents/RESOURCES/a.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: spelled.path))
+        XCTAssertTrue(BundledDocuments.contains(spelled, inBundleAt: bundle))
+        XCTAssertTrue(BundledDocuments.contains(folder.appendingPathComponent("Fake.app/Contents/Resources/A.md"),
+                                                inBundleAt: folder.appendingPathComponent("fake.app")),
+                      "the bundle in another case")
+        XCTAssertFalse(BundledDocuments.contains(folder.appendingPathComponent("OTHER.md"), inBundleAt: bundle))
+    }
+
+    /// The disk is asked at most once per path: a second question is the
+    /// remembered answer, and a path the text decides never reaches it.
+    func testADocumentPathIsResolvedOnce() throws {
+        let (folder, bundle) = try makeFakeBundle()
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("Link.app"), withDestinationURL: bundle)
+        let location = BundledDocuments.Location(bundle)
+        let memo = BundledDocuments.Memo()
+        var resolves = 0
+        func ask(_ path: String) -> Bool {
+            BundledDocuments.contains(folder.appendingPathComponent(path), in: location, memo: memo) { url in
+                resolves += 1
+                return BundledDocuments.canonicalPath(of: url)
+            }
+        }
+        XCTAssertTrue(ask("Fake.app/Contents/Resources/A.md"))
+        XCTAssertEqual(resolves, 0, "the text decided")
+        XCTAssertTrue(ask("Link.app/Contents/Resources/A.md"))
+        XCTAssertTrue(ask("Link.app/Contents/Resources/A.md"))
+        XCTAssertFalse(ask("Other.md"))
+        XCTAssertFalse(ask("Other.md"))
+        XCTAssertEqual(resolves, 2, "one resolve per path")
+    }
+
+    /// The text step is exact only because the app's bundle has no symbolic
+    /// link that could lead a path written inside it out of it.
+    func testTheAppHoldsNoSymbolicLink() throws {
+        let app = Self.builtApp
+        XCTAssertTrue(FileManager.default.fileExists(atPath: app.path), "needs the built app: \(app.path)")
+        let enumerator = FileManager.default.enumerator(at: app, includingPropertiesForKeys: [.isSymbolicLinkKey])
+        var entries = 0
+        while let url = enumerator?.nextObject() as? URL {
+            entries += 1
+            XCTAssertNotEqual(try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink, true,
+                              "\(url.path) is a symbolic link: BundledDocuments' text step is no longer exact")
+        }
+        XCTAssertGreaterThan(entries, 5, "the scan read the app")
     }
 
     /// The File menu for a bundled document: Edit Source, Edit Side by Side
