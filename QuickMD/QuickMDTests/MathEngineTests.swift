@@ -932,11 +932,19 @@ final class MathEngineTests: XCTestCase {
             NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
                     blue: CGFloat(hex & 255) / 255, alpha: 1)
         }
+        // Black, white and the greys need (nearly) 3 : 1, colours 1.75 : 1,
+        // muted ones in between (round 7: a function of chroma).
         for hex in [0x000000, 0xFFFFFF, 0x808080, 0xBBBBBB, 0xA9A9A9, 0x221E1F, 0x949698, 0x708090, 0x93A1A1] {
-            XCTAssertTrue(MathColorRule.isAchromatic(srgb(hex)), String(format: "#%06X is a grey", hex))
+            XCTAssertGreaterThanOrEqual(MathColorRule.minimumContrast(for: srgb(hex)), 2.4,
+                                        String(format: "#%06X is a grey", hex))
         }
-        for hex in [0xFF0000, 0x0000FF, 0x000080, 0x800080, 0xFFA500, 0x5F9EA0, 0xBC8F8F] {
-            XCTAssertFalse(MathColorRule.isAchromatic(srgb(hex)), String(format: "#%06X is a colour", hex))
+        for hex in [0xFF0000, 0x0000FF, 0x000080, 0x800080, 0xFFA500] {
+            XCTAssertEqual(MathColorRule.minimumContrast(for: srgb(hex)), MathColorRule.colourMinimumContrast,
+                           String(format: "#%06X is a colour", hex))
+        }
+        for hex in [0x5F9EA0, 0xBC8F8F] {
+            let need = MathColorRule.minimumContrast(for: srgb(hex))
+            XCTAssertTrue(need > MathColorRule.colourMinimumContrast && need < 2.3, String(format: "#%06X: %.2f", hex, need))
         }
         // On a box whose colour the text colour does not read on: black or white, whichever reads.
         let yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
@@ -995,7 +1003,7 @@ final class MathEngineTests: XCTestCase {
             (MathColorRule.contrast(greyLevel($0), on: page) ?? 0) >= MathColorRule.neutralMinimumContrast
         }) else { return XCTFail("no grey reads on the page") }
         let grey = greyLevel(level), hex = String(format: "#%02X%02X%02X", level, level, level)
-        XCTAssertTrue(MathColorRule.isAchromatic(grey))
+        XCTAssertEqual(MathColorRule.minimumContrast(for: grey), MathColorRule.neutralMinimumContrast)
         XCTAssertLessThan(MathColorRule.contrast(grey, on: header) ?? 9, MathColorRule.neutralMinimumContrast)
         // A pixel stronger than the grey itself can be on the page: the text colour.
         let strongerThanGrey = (MathColorRule.contrast(grey, on: page) ?? 3) * 1.25
@@ -1369,6 +1377,49 @@ final class MathEngineTests: XCTestCase {
             }
             XCTAssertLessThan(result.ratio, 24, "\(chain): \(result)")
         }
+    }
+
+    /// P4: the contrast a written colour needs is ONE continuous function of
+    /// its chroma (`MathColorRule.minimumContrast(for:)`): 3 : 1 for black,
+    /// white and greys, falling linearly to 1.75 : 1 at chroma 0.30 and
+    /// beyond. Rounds 5–6 had a step at 0.15 that split twins: #6B6B8F
+    /// (0.141) replaced on Dracula's page at 2.80 : 1, #6B6B92 (0.153) kept
+    /// at 2.81 : 1. Control: that step, applied to the same twins, splits them.
+    func testTheContrastAColourNeedsFallsWithItsChroma() {
+        func srgb(_ hex: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                    blue: CGFloat(hex & 255) / 255, alpha: 1)
+        }
+        let need = { (hex: Int) in MathColorRule.minimumContrast(for: srgb(hex)) }
+        for hex in [0x000000, 0xFFFFFF, 0x808080, 0xBBBBBB] { XCTAssertEqual(need(hex), 3, accuracy: 0.0001) }
+        for hex in [0xFF0000, 0x0000FF, 0x008000, 0xFFA500, 0xFFFF00, 0x800080, 0x000080] {
+            XCTAssertEqual(need(hex), 1.75, accuracy: 0.0001, String(format: "#%06X", hex))
+        }
+        XCTAssertEqual(need(0x6B6B8F), 3 - 1.25 * (36.0 / 255) / 0.30, accuracy: 0.0001)
+        // Continuous and falling: one step of chroma (1/255) moves it by at most its slope.
+        let slope = (MathColorRule.neutralMinimumContrast - MathColorRule.colourMinimumContrast) / MathColorRule.fullChroma
+        var previous = need(0x606060)
+        for blue in 0x61...0xFF {
+            let next = need(0x606000 + blue)
+            XCTAssertLessThanOrEqual(next, previous + 0.0001)
+            XCTAssertLessThanOrEqual(previous - next, slope / 255 + 0.0001)
+            previous = next
+        }
+        // The twins on Dracula's page: both kept now.
+        guard let dracula = MarkdownTheme.allBuiltInThemes.first(where: { $0.name == "Dracula" }) else {
+            return XCTFail("Dracula")
+        }
+        let page = MathGround.page(dracula), text = NSColor(dracula.textColor)
+        let twins = [srgb(0x6B6B8F), srgb(0x6B6B92)]
+        XCTAssertEqual(MathColorRule.contrast(twins[0], on: page) ?? 0, 2.80, accuracy: 0.01)
+        XCTAssertEqual(MathColorRule.contrast(twins[1], on: page) ?? 0, 2.81, accuracy: 0.01)
+        for twin in twins { XCTAssertTrue(MathColorRule.drawnColor(twin, on: page, textColor: text) === twin) }
+        // Control: the old step (3 below chroma 0.15, else 1.75) splits them.
+        let stepped = twins.map { twin -> Bool in
+            let need: CGFloat = (MathColorRule.chroma(twin) ?? 1) < 0.15 ? 3 : 1.75
+            return (MathColorRule.contrast(twin, on: page) ?? 0) >= need
+        }
+        XCTAssertEqual(stepped, [false, true])
     }
 
     // MARK: - v1.17: measured is drawn (taller inline fractions, new spacing)

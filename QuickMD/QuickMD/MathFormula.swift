@@ -4,32 +4,41 @@ import AppKit
 
 /// What colour a formula's author asked for is drawn in.
 ///
-/// The owner's rule (2026-11-26, on the engine board; its numbers round 5):
-/// colours written in a formula (`\color`, `\textcolor`, `\colorbox`; a name,
-/// a model or `#RRGGBB`, see `MathColorNames`) are drawn as written — EXCEPT
-/// black on a dark theme and white on a light one (and the greys near them),
-/// which are drawn in the formula's own colour. The author's other colours
-/// are honoured; only one that really vanishes is replaced.
+/// The owner's rule (2026-11-26, on the engine board; its numbers rounds 5
+/// and 7): colours written in a formula (`\color`, `\textcolor`,
+/// `\colorbox`; a name, a model or `#RRGGBB`, see `MathColorNames`) are
+/// drawn as written — EXCEPT black on a dark theme and white on a light one
+/// (and the greys near them), which are drawn in the formula's own colour.
+/// The author's other colours are honoured; only one that really vanishes
+/// is replaced.
 ///
 /// A contrast rule (WCAG 2) against what the colour is really drawn on
 /// (`MathGround`: the page, a table's header band, an alert's tint, print's
-/// white paper) or the box an author's `\colorbox` paints, in two tiers by
-/// the WRITTEN colour (`minimumContrast(for:)`):
-/// - black, white and greys (`isAchromatic`: chroma below
-///   `achromaticChroma`) need `neutralMinimumContrast`, WCAG's 3 : 1 for
-///   graphics and large text. Black on every dark ground QuickMD ships is
-///   1.27–2.29 : 1 (Dracula's header band the highest), white on every light
-///   one 1.00–1.25 : 1: always replaced. `#808080` goes on the dark header
-///   bands of Dracula, Gruvbox and Nord and on Nord's alerts (2.32–2.99);
-///   `#BBBBBB` on every light ground (1.53–1.92).
-/// - every other colour needs `colourMinimumContrast`, 1.75 : 1. Gone:
+/// white paper) or the box an author's `\colorbox` paints. How much
+/// contrast a written colour needs falls with its CHROMA (sRGB: the largest
+/// component minus the smallest, 0…1), in one place,
+/// `minimumContrast(for:)`: `neutralMinimumContrast` (WCAG's 3 : 1 for
+/// graphics and large text) for black, white and greys (chroma 0), falling
+/// linearly to `colourMinimumContrast` (1.75 : 1) at `fullChroma` (0.30) and
+/// beyond. Why a slope and not a step: rounds 5 and 6 had two tiers split at
+/// chroma 0.15, and twins fell on either side — #6B6B8F (0.141) was
+/// replaced on Dracula's page at 2.80 : 1 while #6B6B92 (0.153) stayed at
+/// 2.81 : 1; now they need 2.41 and 2.36 and both stay.
+/// - Black on every dark ground QuickMD ships is 1.27–2.29 : 1 (Dracula's
+///   header band the highest), white on every light one 1.00–1.25 : 1:
+///   always replaced. `#808080` goes on the dark header bands of Dracula,
+///   Gruvbox and Nord and on Nord's alerts (2.32–2.99); `#BBBBBB` on every
+///   light ground (1.53–1.92).
+/// - Every named colour has chroma 0.50 or more (CSS `green` and `purple`
+///   0.50, `red`, `blue`, `orange`, `yellow` 1.0), so it needs 1.75. Gone:
 ///   yellow on every light ground (1.00–1.17), CSS `purple` on every dark
 ///   ground but Auto dark's page (1.03–1.65), pure blue on every dark ground
 ///   but Auto dark's page and alert tints (1.07–1.75), CSS `orange` on the
 ///   header bands and most alert tints of Auto light and Solarized Light
 ///   (1.57–1.75). Kept: red everywhere (2.29 and up), CSS `green` everywhere
 ///   (1.78 and up), `orange` on every light page (1.83 and up), pure blue
-///   on Auto dark's page (1.93).
+///   on Auto dark's page (1.93). (The slope left this table of ten colours
+///   on every built-in ground exactly as the two tiers had it.)
 /// One number cannot do both: pure blue on a dark page (at most 1.93) sits
 /// below black on Dracula's header band (2.29). (Round 4 used 3 for every
 /// colour; 1.75 for every colour left black on that band.)
@@ -46,30 +55,32 @@ import AppKit
 /// Compiled into the app and the test target; every path that typesets
 /// (`MathFormula.render`) goes through `drawnColor`.
 enum MathColorRule {
-    /// The least contrast at which black, white or a grey is drawn as written.
+    /// The contrast black, white and greys (chroma 0) need to be drawn as written.
     static let neutralMinimumContrast: CGFloat = 3
-    /// The least contrast at which any other colour is drawn as written.
+    /// The contrast a colour of chroma `fullChroma` or more needs.
     static let colourMinimumContrast: CGFloat = 1.75
-    /// sRGB chroma (the largest component minus the smallest, 0…1) below
-    /// which a written colour counts as black, white or grey. 0.15 (38 of
-    /// 255) takes in every CSS grey (chroma 0), dvips `Black` / `Gray`
-    /// (0.016), the slate greys (0.125–0.133) and Solarized's base tones
-    /// (0.055–0.118); muted colours stay colours: `rosybrown` (0.18),
-    /// `cadetblue` (0.25), `navy` (0.5).
-    static let achromaticChroma: CGFloat = 0.15
+    /// The chroma from which a colour needs only `colourMinimumContrast`:
+    /// 0.30 (77 of 255). Below it the need rises linearly to
+    /// `neutralMinimumContrast` at 0: the slate greys (0.125–0.133) need
+    /// about 2.45, `rosybrown` (0.18) 2.27, `cadetblue` (0.25) 1.94.
+    static let fullChroma: CGFloat = 0.30
 
-    /// Whether `color` is black, white or a grey (`achromaticChroma`); a
-    /// colour with no sRGB value is not.
-    static func isAchromatic(_ color: NSColor) -> Bool {
-        guard let srgb = color.usingColorSpace(.sRGB) else { return false }
+    /// sRGB chroma of `color` (the largest component minus the smallest,
+    /// 0…1), or nil when it has no sRGB value.
+    static func chroma(_ color: NSColor) -> CGFloat? {
+        guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
         let components = [srgb.redComponent, srgb.greenComponent, srgb.blueComponent]
-        return (components.max() ?? 0) - (components.min() ?? 0) < achromaticChroma
+        return (components.max() ?? 0) - (components.min() ?? 0)
     }
 
-    /// The least contrast (WCAG 2 ratio, 1…21) at which `written` is drawn
-    /// as written: its tier (see the type's comment).
+    /// THE function of the rule: the least contrast (WCAG 2 ratio, 1…21) at
+    /// which `written` is drawn as written — `neutralMinimumContrast` at
+    /// chroma 0, falling linearly to `colourMinimumContrast` at `fullChroma`
+    /// and beyond. A colour with no sRGB value cannot be judged
+    /// (`contrast` gives nil) and is left alone.
     static func minimumContrast(for written: NSColor) -> CGFloat {
-        isAchromatic(written) ? neutralMinimumContrast : colourMinimumContrast
+        let share = min(1, max(0, (chroma(written) ?? fullChroma) / fullChroma))
+        return neutralMinimumContrast - (neutralMinimumContrast - colourMinimumContrast) * share
     }
 
     /// THE rule: `written` as it is drawn on `background` in a formula whose
