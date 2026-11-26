@@ -45,41 +45,28 @@ final class RecentNoteGateTests: XCTestCase {
         XCTAssertEqual(policy.refusedCount, 1)
     }
 
-    /// The set holds its documents WEAKLY and by identity: a refused document
-    /// still goes away, and a new object that the allocator puts at the very
-    /// address of the dead one is a new document (allowed). A set of
-    /// addresses (`ObjectIdentifier`) would refuse it; a strong set would
-    /// keep the first one alive. The test insists on finding a reused
-    /// address, so it cannot pass without testing that case.
-    func testARefusedDocumentCanGoAwayAndANewObjectAtItsAddressIsAllowed() {
+    /// The set holds its documents WEAKLY and by identity. A refused document
+    /// still goes away (a strong set would keep it alive), and its entry then
+    /// holds no identity at all: every new object is allowed, whatever its
+    /// address, and the dead entry is dropped at the next `refuse`. An
+    /// address-keyed set (`ObjectIdentifier`) cannot tell that its document
+    /// is gone, so it keeps the entry and fails the last check, whether or
+    /// not the allocator happens to reuse the address (no reliance on that).
+    func testARefusedDocumentCanGoAwayAndItsEntryNeverMatchesAgain() {
         let policy = RecentNotePolicy()
         weak var gone: FakeDocument?
-        var address: UnsafeMutableRawPointer?
         autoreleasepool {
             let document = FakeDocument()
             gone = document
-            address = Unmanaged.passUnretained(document).toOpaque()
             policy.refuse([document])
             XCTAssertFalse(policy.allowsNote(for: document))
         }
         XCTAssertNil(gone, "the policy must not keep a refused document alive")
         XCTAssertEqual(policy.refusedCount, 0)
-
-        // Keep every miss alive so the allocator moves on; stop at a reuse.
-        var misses: [FakeDocument] = []
-        var reused: FakeDocument?
-        for _ in 0..<100_000 {
-            let candidate = FakeDocument()
-            if Unmanaged.passUnretained(candidate).toOpaque() == address {
-                reused = candidate
-                break
-            }
-            misses.append(candidate)
-        }
-        guard let reused else {
-            return XCTFail("no object was allocated at the freed address (\(misses.count) tried): the case is not tested")
-        }
-        XCTAssertTrue(policy.allowsNote(for: reused), "a new document at a reused address is an opening")
+        let newcomers = (0..<1_000).map { _ in FakeDocument() }
+        XCTAssertTrue(newcomers.allSatisfy { policy.allowsNote(for: $0) }, "a new document is an opening")
+        policy.refuse([])
+        XCTAssertEqual(policy.storedEntryCount, 0, "nothing of the dead document is kept")
     }
 
     // MARK: - Runtime gate (test-only classes)

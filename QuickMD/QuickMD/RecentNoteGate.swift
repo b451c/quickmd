@@ -83,6 +83,14 @@ final class RecentNotePolicy: @unchecked Sendable {
         defer { lock.unlock() }
         return refused.filter { $0.object != nil }.count
     }
+
+    /// Entries stored, alive or not (tests: an entry whose document went
+    /// away is dropped at the next `refuse`, so nothing of it can match).
+    var storedEntryCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return refused.count
+    }
 }
 
 /// Puts a step in front of one Objective-C method of the shape
