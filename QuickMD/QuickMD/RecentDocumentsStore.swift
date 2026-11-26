@@ -69,6 +69,11 @@ final class RecentDocumentsStore: ObservableObject {
                                       _ willClear: @escaping @MainActor () -> Void) -> Gates
         /// Where the removed rows' keys are kept (`removedKeysDefaultsKey`).
         var defaults: UserDefaults
+        /// The file's canonical path (symlinks resolved, the volume's own
+        /// letter case; `URLResourceValues.canonicalPath`), nil when it
+        /// cannot be read. TOUCHES THE FILE: called only for a reader's
+        /// action (`readerKeys`), never by the filter or the menu.
+        var canonicalPath: @MainActor (URL) -> String?
     }
 
     /// Which gates are in place.
@@ -252,7 +257,7 @@ final class RecentDocumentsStore: ObservableObject {
     /// opening: released, and listed on both lists. (The same open from
     /// Finder or `open` never reaches our code: a recorded limit.)
     func noteOpenedAgain(_ url: URL) {
-        let refused = openDocuments(at: url).filter { !notePolicy.allowsNote(for: $0) }
+        let refused = openDocuments(matching: readerKeys(url)).filter { !notePolicy.allowsNote(for: $0) }
         guard !refused.isEmpty else { return }
         notePolicy.release(refused)
         register(url)
@@ -304,13 +309,16 @@ final class RecentDocumentsStore: ObservableObject {
     /// the GUI (the oldest re-noted one, both builds; a standalone AppKit
     /// probe confirmed the sequence is not reliable). If the file is open,
     /// its document goes to the same policy a clear uses, so its close does
-    /// not move it to the top of the system list.
+    /// not move it to the top of the system list. The click records the
+    /// row's spelling and, when the file can be read, its canonical one
+    /// (`readerKeys`), so AppKit's entry is hidden even when the row reached
+    /// the file through a symlink or in another letter case.
     func remove(_ url: URL) {
-        let fileKey = Self.fileKey(url)
-        documents.removeAll { Self.fileKey($0) == fileKey }
-        notePolicy.refuse(openDocuments(at: url))
-        let key = StableHash.fnv1a64(fileKey)
-        setRemovedKeys(removedOrder.filter { $0 != key } + [key])
+        let keys = readerKeys(url)
+        documents.removeAll { keys.contains(Self.fileKey($0)) }
+        notePolicy.refuse(openDocuments(matching: keys))
+        let hashes = keys.map(StableHash.fnv1a64)
+        setRemovedKeys(removedOrder.filter { !hashes.contains($0) } + hashes)
         // Spec T2c (O2): forget this file's remembered reading position here.
     }
 
@@ -355,20 +363,44 @@ final class RecentDocumentsStore: ObservableObject {
         }
     }
 
-    /// The open documents that show the file of `url` (`fileKey`).
+    /// The open documents that show the file of `url` (`fileKey`, no file
+    /// touched: a view's own URL is its document's).
     private func openDocuments(at url: URL) -> [AnyObject] {
         let key = Self.fileKey(url)
         return environment.openDocuments().filter { environment.fileURL($0).map(Self.fileKey) == key }
     }
 
+    /// The open documents whose file matches one of `keys` in either of
+    /// ITS spellings (`readerKeys`): for a reader's action only.
+    private func openDocuments(matching keys: [String]) -> [AnyObject] {
+        environment.openDocuments().filter { document in
+            guard let url = environment.fileURL(document) else { return false }
+            return readerKeys(url).contains { keys.contains($0) }
+        }
+    }
+
+    /// The file's keys for a READER'S action — the remove click and an
+    /// opening (`register`: a new window, or an explicit open through
+    /// `DocumentOpener`): its `fileKey`, then, when the file can be read and
+    /// is spelled otherwise, the `fileKey` of its canonical path (symlinks
+    /// resolved, the volume's letter case). Touching the file is fine there;
+    /// the filter and the menu never call this.
+    private func readerKeys(_ url: URL) -> [String] {
+        let key = Self.fileKey(url)
+        guard let canonical = environment.canonicalPath(url.standardized) else { return [key] }
+        let canonicalKey = Self.fileKey(URL(fileURLWithPath: canonical, isDirectory: false))
+        return canonicalKey == key ? [key] : [key, canonicalKey]
+    }
+
     /// An opening. Duplicates are moved to the top; the list is capped at
-    /// `maxEntries`. A removed file opened again is shown again (its key
-    /// goes).
+    /// `maxEntries`. A removed file opened again is shown again (its keys
+    /// go, in both spellings).
     private func register(_ url: URL) {
         let std = url.standardizedFileURL
-        let fileKey = Self.fileKey(url)
-        setRemovedKeys(removedOrder.filter { $0 != StableHash.fnv1a64(fileKey) })
-        documents.removeAll { Self.fileKey($0) == fileKey }
+        let keys = readerKeys(url)
+        let hashes = keys.map(StableHash.fnv1a64)
+        setRemovedKeys(removedOrder.filter { !hashes.contains($0) })
+        documents.removeAll { keys.contains(Self.fileKey($0)) }
         documents.insert(std, at: 0)
         if documents.count > Self.maxEntries {
             documents = Array(documents.prefix(Self.maxEntries))
@@ -431,6 +463,7 @@ extension RecentDocumentsStore.Environment {
                 }
                 return .init(notes: notes, clears: clears)
             },
-            defaults: .standard)
+            defaults: .standard,
+            canonicalPath: { try? $0.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath })
     }
 }

@@ -40,6 +40,10 @@ final class RecentDocumentsStoreTests: XCTestCase {
         var clearGate: (@MainActor () -> Void)?
         /// The test's own defaults (`TemporaryDefaults`), never the real ones.
         let defaults: UserDefaults
+        /// Canonical paths by path (a symlink's target, the volume's letter
+        /// case); a path not in it cannot be read. No real file is touched.
+        var canonical: [String: String] = [:]
+        var canonicalReads = 0
 
         init(defaults: UserDefaults) {
             self.defaults = defaults
@@ -61,7 +65,8 @@ final class RecentDocumentsStoreTests: XCTestCase {
                     if gatesAnswer.clears { clearGate = willClear }
                     return gatesAnswer
                 },
-                defaults: defaults)
+                defaults: defaults,
+                canonicalPath: { [unowned self] url in canonicalReads += 1; return canonical[url.path] })
         }
 
         private func put(_ url: URL) {
@@ -777,5 +782,105 @@ final class RecentDocumentsStoreTests: XCTestCase {
         environment.clear()
         XCTAssertEqual(store.clearsHandled, 1, "Clear Menu is the store's clear")
         XCTAssertEqual(store.removedKeyCount, 0)
+    }
+
+    // MARK: - Two spellings of one file (review N1): the canonical path at a reader's action
+
+    /// `/RDST/link` is a symlink of the reader's to `/RDST/real` (in the fake:
+    /// a canonical-path table; nothing exists on disk).
+    private func link(_ name: String) -> URL {
+        URL(fileURLWithPath: "/RecentDocumentsStoreTests/link/\(name).md", isDirectory: false)
+    }
+
+    private func real(_ name: String) -> URL {
+        URL(fileURLWithPath: "/RecentDocumentsStoreTests/real/\(name).md", isDirectory: false)
+    }
+
+    private func linkTheFolders(_ names: [String]) {
+        for name in names {
+            system.canonical[link(name).path] = real(name).path
+            system.canonical[real(name).path] = real(name).path
+        }
+    }
+
+    func testARowRemovedThroughASymlinkHidesAppKitsEntryOfTheRealPath() {
+        linkTheFolders(["x"])
+        system.urls = [real("x"), doc("y")]
+        let store = makeStore()
+        store.noteOpened(link("x"), window: UUID())
+        XCTAssertEqual(store.documents, [link("x"), doc("y")], "the opening's canonical spelling replaces the seeded row")
+        store.remove(link("x"))
+        XCTAssertEqual(store.documents, [doc("y")], "both rows go")
+        XCTAssertEqual(store.shownSystemRecents(), [doc("y")])
+        XCTAssertEqual(makeStore().documents, [doc("y")], "hidden after a relaunch")
+    }
+
+    func testARowRemovedInAnotherLetterCaseHidesAppKitsEntry() {
+        let upper = URL(fileURLWithPath: "/RecentDocumentsStoreTests/Notes.MD", isDirectory: false)
+        let onDisk = URL(fileURLWithPath: "/RecentDocumentsStoreTests/notes.md", isDirectory: false)
+        system.canonical[upper.path] = onDisk.path
+        system.urls = [onDisk]
+        let store = makeStore()
+        store.remove(upper)
+        XCTAssertEqual(store.shownSystemRecents(), [])
+    }
+
+    func testReopeningThroughTheOtherSpellingShowsTheEntryAgain() {
+        linkTheFolders(["x"])
+        system.urls = [real("x")]
+        let store = makeStore()
+        store.remove(real("x"))
+        XCTAssertEqual(store.shownSystemRecents(), [])
+        store.noteOpened(link("x"), window: UUID())
+        XCTAssertEqual(store.removedKeyCount, 0)
+        XCTAssertTrue(store.shownSystemRecents().contains(real("x")))
+    }
+
+    func testAnExplicitOpenThroughTheOtherSpellingReleasesTheRefusedDocument() {
+        linkTheFolders(["x"])
+        let store = makeStore()
+        let x = system.openDocument(real("x"))
+        store.noteOpened(real("x"), window: UUID())
+        store.clear()
+        store.noteOpenedAgain(link("x"))
+        XCTAssertEqual(store.notePolicy.refusedCount, 0)
+        XCTAssertEqual(store.documents.count, 1)
+        system.close(x)
+        XCTAssertTrue(system.urls.contains(real("x")), "its close is noted again")
+    }
+
+    func testADocumentOpenedThroughTheLinkIsReleasedByAnExplicitOpenOfTheRealPath() {
+        linkTheFolders(["x"])
+        let store = makeStore()
+        _ = system.openDocument(link("x"))
+        store.noteOpened(link("x"), window: UUID())
+        store.clear()
+        store.noteOpenedAgain(real("x"))
+        XCTAssertEqual(store.notePolicy.refusedCount, 0, "the document's own spelling is resolved too")
+        XCTAssertEqual(store.documents.count, 1)
+    }
+
+    func testTheFilterTheMenuAndTheSeedNeverTouchAFile() {
+        linkTheFolders(["x"])
+        system.urls = [real("x"), doc("y")]
+        let store = makeStore()
+        store.remove(link("x"))
+        let reads = system.canonicalReads
+        XCTAssertGreaterThan(reads, 0, "the remove click reads the canonical path")
+        _ = store.shownSystemRecents()
+        let menu = OpenRecentMenu(mainMenu: { nil },
+                                  environment: store.openRecentMenuEnvironment(open: { _, _ in }, reportFailure: { _ in }))
+        menu.menuNeedsUpdate(NSMenu(title: "Open Recent"))
+        _ = makeStore(installingGates: false)
+        XCTAssertEqual(system.canonicalReads, reads)
+    }
+
+    func testAFileThatCannotBeReadIsRemovedByItsOwnSpelling() {
+        // No canonical path (gone, unmounted, no access): the row's key only.
+        system.urls = [doc("x")]
+        let store = makeStore()
+        store.remove(doc("x"))
+        XCTAssertEqual(store.removedKeyCount, 1)
+        XCTAssertEqual(store.shownSystemRecents(), [])
     }
 }
