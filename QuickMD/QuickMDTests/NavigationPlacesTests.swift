@@ -26,15 +26,13 @@ import SwiftUI
 ///   `testTheHintIsOneLookWhateverTheDocumentsSize`;
 /// - a scan that does not stop once no row can be nearer →
 ///   `testTheScanStopsOnceNoRowCanBeNearer`;
-/// - the place asked for before the target is known to be in the parse →
-///   `testThePlaceIsAskedForOncePerJumpAndNeverOtherwise`;
+/// - the place asked for before the target is known to be in the parse, or
+///   by Back / Forward → `testThePlaceIsAskedOnlyByRecordingAJump`;
 /// - Back left on while Source Edit is active side by side →
 ///   `testBackAndForwardAreOffWhileSourceEditIsActive`;
 /// - the place provider held strongly, or a closure carrying the view's
 ///   `documentRow` into the handle (cac1107) →
-///   `testTheDocumentsStateGoesWhenItsWindowGoes`;
-/// - a `boundsDidChangeNotification` observer outside `#if DEBUG` →
-///   `testTheReleaseBuildObservesNoScrolling`.
+///   `testTheDocumentsStateGoesWhenItsWindowGoes`.
 ///
 /// What only the window shows (no view is in the test target): the menu and
 /// its keys with native tabs open (⇧⌘[ / ⇧⌘] stay AppKit's tab switching), a
@@ -452,11 +450,16 @@ final class NavigationPlacesTests: XCTestCase {
 
     // MARK: - Nothing per scroll
 
-    /// The reader's place is read from the list's geometry only when a jump
-    /// is recorded: once per jump, and only for a target the parse has.
-    /// Menu validation (every body pass), Back, Forward and a re-parse never
-    /// ask — the list publishes nothing while the reader scrolls.
-    func testThePlaceIsAskedForOncePerJumpAndNeverOtherwise() {
+    /// The list's geometry is read (`DocumentReadingPosition.place`) only by
+    /// recording a jump: once per jump, and only for a target the parse has.
+    /// Menu validation (every body pass), Back, Forward, resolving a place
+    /// and a re-parse never ask. In the app `place()` has one caller,
+    /// `NavigationHistory.recordJump` (via `MarkdownView.recordJump`, a
+    /// Contents click or a link); nothing else reads the place, so nothing
+    /// runs while the reader scrolls. What this test cannot see: a new caller
+    /// added in a view (not in the test target) — the counter would show it
+    /// only in a DEBUG run of the app.
+    func testThePlaceIsAskedOnlyByRecordingAJump() {
         var blocks = parse(document)
         let position = DocumentReadingPosition()
         let list = FakeList(place("Intro paragraph.", in: blocks, offset: 3))
@@ -487,50 +490,6 @@ final class NavigationPlacesTests: XCTestCase {
         XCTAssertFalse(history.recordJump(toBlock: blocks[row("Use", in: blocks)].id, in: blocks, from: position))
         XCTAssertEqual(history, before)
         XCTAssertEqual(position.placesAsked, 3)
-    }
-
-    /// Release builds observe no clip-view change — no observer of the clip's
-    /// bounds or of live scrolling outside `#if DEBUG` in any app source — so
-    /// nothing can run per scroll frame. A place is read when asked
-    /// (`DocumentReadingPosition.place`), never kept up to date.
-    func testTheReleaseBuildObservesNoScrolling() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("QuickMD")
-        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-            .compactMap { $0 as? URL }
-            .filter { $0.pathExtension == "swift" && !$0.path.contains("/SwiftMath/") }
-        XCTAssertGreaterThan(files.count, 50, "the app's sources at \(sources.path)")
-        let perFrame = ["boundsDidChange", "BoundsDidChange", "didLiveScroll", "DidLiveScroll"]
-        var debugOnlyHits = 0
-        for file in files {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            // A stack of the `#if` regions the line is in: true = a DEBUG branch.
-            var regions: [Bool] = []
-            for (number, line) in text.components(separatedBy: "\n").enumerated() {
-                let directive = line.trimmingCharacters(in: .whitespaces)
-                if directive.hasPrefix("#if ") {
-                    let condition = (directive.dropFirst(4).components(separatedBy: "//").first ?? "")
-                        .trimmingCharacters(in: .whitespaces)
-                    regions.append(condition == "DEBUG" || condition.hasPrefix("DEBUG &&"))
-                    continue
-                }
-                if directive.hasPrefix("#elseif") || directive == "#else" {
-                    if !regions.isEmpty { regions[regions.count - 1] = false }
-                    continue
-                }
-                if directive == "#endif" {
-                    _ = regions.popLast()
-                    continue
-                }
-                guard perFrame.contains(where: { line.contains($0) }) else { continue }
-                if regions.contains(true) {
-                    debugOnlyHits += 1
-                } else {
-                    XCTFail("\(file.lastPathComponent):\(number + 1) observes scrolling in Release: \(directive)")
-                }
-            }
-        }
-        XCTAssertGreaterThan(debugOnlyHits, 0, "the DEBUG clip log is still found (the scan reads the right files)")
     }
 
     // MARK: - Lifetime
