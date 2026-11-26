@@ -697,15 +697,15 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(quotes(parse("> <!-- a\n> b -->\n> c")), ["> c"])
     }
 
-    /// A comment block ends with its quote: a line without `>` (or with
-    /// fewer) never continues it, nor the line after its `-->` (no
-    /// laziness for HTML blocks). GitHub: `> a⏎> <!-- x⏎> y -->⏎lazy` →
-    /// quote a, then paragraph "lazy"; `> <!-- x --> text⏎lazy` → quote
-    /// " text", paragraph "lazy". Unclosed in its quote (`> a⏎> <!-- x⏎>⏎
-    /// y -->⏎> b`, `> a⏎> <!-- x⏎>⏎> y⏎⏎out`, `> > <!-- x⏎> y -->⏎> z`) it
-    /// ends with the quote and the rest is read on, as cmark reads it;
-    /// GitHub's sanitizer then hides the rest of the page (it shows only
-    /// "a") — the deviation kept for comments in list items too.
+    /// A closed comment block ends with its `-->` line: a line without `>`
+    /// (or with fewer) after it never continues the quote (no laziness for
+    /// HTML blocks). GitHub: `> a⏎> <!-- x⏎> y -->⏎lazy` → quote a, then
+    /// paragraph "lazy"; `> <!-- x --> text⏎lazy` → quote " text",
+    /// paragraph "lazy". An unclosed one with no `-->` after it ends with
+    /// its quote and the rest is read on (`> a⏎> <!-- x⏎>⏎> y⏎⏎out`): cmark
+    /// does so; GitHub's sanitizer then hides the rest of the page — the
+    /// deviation kept for list items too. With a `-->` later it runs on to
+    /// it (`testAQuoteCommentRunsOnToALaterCloser`).
     func testACommentInAQuoteEndsWithTheQuote() {
         var blocks = parse("> a\n> <!-- x\n> y -->\nlazy")
         XCTAssertEqual(quotes(blocks), ["> a"])
@@ -713,13 +713,9 @@ final class HTMLBlockParsingTests: XCTestCase {
         blocks = parse("> <!-- x --> text\nlazy")
         XCTAssertEqual(quotes(blocks), ["> text"])
         XCTAssertEqual(texts(blocks), ["lazy"])
-        blocks = parse("> a\n> <!-- x\n>\ny -->\n> b")
-        XCTAssertEqual(quotes(blocks), ["> a", "> b"])
-        XCTAssertEqual(texts(blocks), ["y -->"])
         blocks = parse("> a\n> <!-- x\n>\n> y\n\nout")
         XCTAssertEqual(quotes(blocks), ["> a"])
         XCTAssertEqual(texts(blocks), ["out"])
-        XCTAssertEqual(quotes(parse("> > <!-- x\n> y -->\n> z")), ["> y --> z"])
     }
 
     /// An alert's body is a quote body. GitHub: `> [!NOTE]⏎> <!-- x⏎>⏎>
@@ -793,6 +789,73 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(hidden, ["> - item | - next"])
         let shown = quotes(parse("> - item\n>\n>     <!-- x\n>\n>     y -->\n> - next"))
         XCTAssertTrue(shown.first?.contains("<!-- x") == true, "\(shown)")
+    }
+
+    // MARK: - Round 4: a comment runs on to a later `-->`
+
+    /// A comment opened in an item ends with the item only when no later
+    /// line holds a `-->`; otherwise it runs to that line (as the browser
+    /// reads GitHub's page; 57974da did so too). GitHub: `- one⏎  <!--⏎-
+    /// two⏎- three⏎  -->⏎⏎after` and `1. one⏎   <!-- old⏎2. two⏎   -->⏎3.
+    /// three` show "one" only (its sanitizer then hides the rest; QuickMD
+    /// shows what follows the `-->`). Without a later `-->` the S1 input
+    /// keeps item 2 and its definition
+    /// (`testThePrePassAndTheBlockLoopAgreeOnACommentStart`).
+    func testACommentInAnItemRunsOnToALaterCloser() throws {
+        let bullets = parse("- one\n  <!--\n- two\n- three\n  -->\n\nafter")
+        XCTAssertFalse(texts(bullets).contains { $0.contains("two") || $0.contains("three") }, "\(texts(bullets))")
+        XCTAssertEqual(texts(bullets).last, "after")
+        XCTAssertEqual(try markers("- one\n  <!--\n- two\n- three\n  -->\n\nafter"), "•")
+        let ordered = parse("1. one\n   <!-- old\n2. two\n   -->\n3. three")
+        XCTAssertFalse(texts(ordered).contains { $0.contains("two") }, "\(texts(ordered))")
+        XCTAssertTrue(texts(ordered).contains { $0.contains("three") }, "\(texts(ordered))")
+        XCTAssertEqual(try markers("1. one\n   <!-- old\n2. two\n   -->\n3. three"), "1 2")
+        // Both passes: what the comment hides defines and cites nothing.
+        let defined = parse("- one\n  <!--\n[a]: http://x\n  -->\n\nSee [a]")
+        XCTAssertEqual(texts(defined).last, "See [a]")
+        XCTAssertTrue(links(try XCTUnwrap(defined.last)).isEmpty)
+        XCTAssertEqual(footnoteList(parse("- one\n  <!--\nText[^b]\n  -->\n\nText[^a] [^b]\n\n[^a]: A\n[^b]: B")),
+                       ["1. A", "2. B"])
+    }
+
+    /// The same rule for a quote's comment: it runs on past the group's
+    /// end to a later `-->`. GitHub: `> a⏎> <!-- x⏎lazy⏎> y -->` shows only
+    /// quote "a" (QuickMD too); with `⏎⏎after` it also shows only "a" (its
+    /// sanitizer; QuickMD shows "after"). `> a⏎> <!-- x⏎>⏎y -->⏎> b`: the
+    /// comment closes on the line without `>` and "b" goes on in the quote.
+    func testAQuoteCommentRunsOnToALaterCloser() {
+        XCTAssertEqual(quotes(parse("> a\n> <!-- x\nlazy\n> y -->")), ["> a"])
+        XCTAssertTrue(texts(parse("> a\n> <!-- x\nlazy\n> y -->")).isEmpty)
+        let after = parse("> a\n> <!-- x\nlazy\n> y -->\n\nafter")
+        XCTAssertEqual(quotes(after), ["> a"])
+        XCTAssertEqual(texts(after), ["after"])
+        let closed = parse("> a\n> <!-- x\n>\ny -->\n> b")
+        XCTAssertEqual(quotes(closed), ["> a | b"])
+        XCTAssertTrue(texts(closed).isEmpty)
+        XCTAssertEqual(quotes(parse("> > <!-- x\n> y -->\n> z")), ["> z"])
+        // Both passes: a definition or footnote in the run-on part is none.
+        XCTAssertEqual(quotes(parse("> a\n> <!-- x\n[r]: http://example.com\n> -->\n> [r]")), ["> a | [r]"])
+        let footnote = parse("> <!-- x\n[^f]: F\n> -->\n\nText[^f]")
+        XCTAssertEqual(texts(footnote), ["Text[^f]"])
+        XCTAssertTrue(footnoteList(footnote).isEmpty)
+        // A fence line in the run-on part is comment, not code.
+        XCTAssertFalse(parse("> <!-- x\n```\n> -->\nafter").contains {
+            if case .codeBlock = $0.content { return true } else { return false }
+        })
+    }
+
+    /// The "later `-->`" question is answered once per parse
+    /// (`commentCloserFollows`): many comments that end with their item or
+    /// quote stay linear.
+    func testManyCommentsEndingWithTheirContainerAreLinear() {
+        let parser = MarkdownBlockParser(theme: theme)
+        for unit in ["- a\n  <!--\n", "> a\n> <!--\nx\n", "1. a\n   <!-- x\n\n"] {
+            let cost = CostScaling.compare(small: 2_000, limit: 24) { n in
+                let markdown = "-->\n" + String(repeating: unit, count: n)
+                return { _ = parser.parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(unit.debugDescription): \(cost.description)")
+        }
     }
 
     // MARK: - Round 2: heading ids, summary footnotes, container-line text in items

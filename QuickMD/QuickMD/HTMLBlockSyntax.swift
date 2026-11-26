@@ -534,29 +534,34 @@ enum HTMLBlockSyntax {
     /// CommonMark HTML block kind 2: the line starts a comment block
     /// (`commentStart`); the block ends with the first line that contains
     /// `-->` (the start line included: `<!-- note -->`, `<!-->`), or before
-    /// the first line its item does not reach (`CommentBlockReader
-    /// .endsBefore`). A comment that never closes otherwise runs to the end
-    /// of the document, as it does on GitHub.
-    static func commentBlock(in lines: [String], at index: Int, contentColumn: Int = 0) -> CommentBlock? {
+    /// the first line its item does not reach when no later line holds a
+    /// `-->` (`CommentBlockReader.endsBefore`; `closerFollows(i)`: a line at
+    /// `i` or after it holds one). A comment that never closes otherwise
+    /// runs to the end of the document, as it does on GitHub.
+    static func commentBlock(in lines: [String], at index: Int, contentColumn: Int = 0,
+                             closerFollows: (Int) -> Bool) -> CommentBlock? {
         var reader = CommentBlockReader()
         guard let first = reader.read(lines[index], contentColumn: contentColumn) else { return nil }
         var block = CommentBlock(end: index + 1, shown: [], containerTail: nil)
-        func take(_ line: CommentBlockReader.Line, at position: Int) {
-            if let shown = line.shown { block.shown.append((line: position, text: shown)) }
-            block.containerTail = line.containerTail
-            block.end = position + 1
-        }
-        take(first, at: index)
-        var next = index + 1
+        block.take(first, at: index)
+        readOn(&reader, into: &block, in: lines, from: index + 1, closerFollows: closerFollows)
+        return block
+    }
+
+    /// The lines of an open comment block from `lines[index]` on, up to the
+    /// line that closes it or before the one that ends it with its item.
+    private static func readOn(_ reader: inout CommentBlockReader, into block: inout CommentBlock,
+                               in lines: [String], from index: Int, closerFollows: (Int) -> Bool) {
+        var next = index
         while reader.isOpen, next < lines.count {
-            // `read` returns nil only for a line the block does not reach.
-            guard !reader.endsBefore(lines[next]),
-                  let line = reader.read(lines[next], contentColumn: contentColumn) else { break }
-            take(line, at: next)
+            // `read` returns nil only for a line the block does not reach;
+            // the block is open, so its column is not asked.
+            guard !reader.endsBefore(lines[next], closerFollows: { closerFollows(next) }),
+                  let line = reader.read(lines[next], contentColumn: 0) else { break }
+            block.take(line, at: next)
             next += 1
         }
         if reader.isOpen { block.end = lines.count }
-        return block
     }
 
     /// A comment block as the block loop takes it (`commentBlock`).
@@ -569,6 +574,12 @@ enum HTMLBlockSyntax {
         /// The block's last line goes on with a container line
         /// (`CommentBlockReader.Line.containerTail`).
         var containerTail: Substring?
+
+        fileprivate mutating func take(_ line: CommentBlockReader.Line, at position: Int) {
+            if let shown = line.shown { self.shown.append((line: position, text: shown)) }
+            containerTail = line.containerTail
+            end = position + 1
+        }
     }
 
     /// A comment block read line by line: the ONE rule for what starts,
@@ -603,10 +614,14 @@ enum HTMLBlockSyntax {
         /// Whether the open block ends BEFORE `line`: a line that is not
         /// blank and does not reach the owning item's content column closes
         /// the item, and with it the HTML block (CommonMark: no laziness for
-        /// HTML blocks). Closes the block then.
-        mutating func endsBefore(_ line: String) -> Bool {
+        /// HTML blocks) — unless `line` or a line after it holds a `-->`
+        /// (`closerFollows`, asked only then): the comment then runs to that
+        /// line, as the browser reads GitHub's page (`- one⏎  <!--⏎- two⏎
+        /// -->` hides "two"; with no later `-->`, `1. Step⏎    <!-- TODO⏎
+        /// 2. Step two` keeps item 2). Closes the block when it ends.
+        mutating func endsBefore(_ line: String, closerFollows: () -> Bool) -> Bool {
             guard isOpen, column > 0, !MarkdownRenderer.isBlankLine(line),
-                  MarkdownBlockParser.indentColumns(line) < column else { return false }
+                  MarkdownBlockParser.indentColumns(line) < column, !closerFollows() else { return false }
             isOpen = false
             return true
         }
@@ -732,6 +747,12 @@ enum HTMLBlockSyntax {
             index = next
         }
         return nil
+    }
+
+    /// Whether `line` holds a `-->` anywhere (a byte scan): a comment open
+    /// before it would close there (`CommentBlockReader.endsBefore`).
+    static func holdsCommentCloser(_ line: String) -> Bool {
+        commentCloserEnd(in: line[...], from: line.startIndex) != nil
     }
 
     /// Whether `text` starts with `<!--` (bytes).

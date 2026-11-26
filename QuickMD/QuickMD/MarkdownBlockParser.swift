@@ -107,6 +107,20 @@ struct MarkdownBlockParser: Sendable {
         // taken out of: kept as markers without text, so the block loop knows
         // the quote's paragraph they open (`DefinitionPlacement.definitionTaken`).
         var definitionLines = Set<Int>()
+        // Whether the source line `index` or a later one holds a `-->`: a
+        // comment open in an item (or a quote) then runs on to it instead
+        // of ending with its container (`CommentBlockReader.endsBefore`).
+        // Both passes ask it in source lines. The last line holding one is
+        // found once, when first asked, so any number of comments costs one
+        // scan (most documents never ask).
+        var lastCommentCloserLine: Int??
+        func commentCloserFollows(_ index: Int) -> Bool {
+            if lastCommentCloserLine == nil {
+                lastCommentCloserLine = .some(allLines.lastIndex(where: HTMLBlockSyntax.holdsCommentCloser))
+            }
+            guard let last = lastCommentCloserLine ?? nil else { return false }
+            return last >= index
+        }
         // Fenced code and `$$` blocks, read as the block loop reads them: a
         // definition inside one is that block's text (GitHub).
         var verbatim = VerbatimRegions()
@@ -209,9 +223,23 @@ struct MarkdownBlockParser: Sendable {
                 closeFootnote(ending: line)
             }
             let trimmed = Self.markerLine(line)
+            // A quote's comment that runs on past its group (`QuoteTip`,
+            // `DefinitionPlacement.continuesQuoteComment`): the line is its
+            // text, whatever it looks like — as the block loop's quote
+            // branch takes it.
+            placement.commentRunsOn = placement.inQuoteComment && commentCloserFollows(originalIndex)
+            if placement.continuesQuoteComment {
+                lines.append(line)
+                lineMap.append(originalIndex)
+                let quoteComment = placement.kept(line)
+                footnoteNumbering.note((quoteComment?.shown ?? quoteComment?.containerTail)
+                    .map { MarkdownRenderer.asParagraphLine(String($0)) } ?? "")
+                continue
+            }
             // A comment block open in an item ends before a line the item
-            // does not reach; that line is then read like any other.
-            verbatim.endComment(before: line)
+            // does not reach, unless a later line holds its `-->`; that line
+            // is then read like any other.
+            verbatim.endComment(before: line, closerFollows: { commentCloserFollows(originalIndex) })
             // Indented code under a list item, read as the block loop reads
             // it (`ListNesting.indentedCode`): its lines are code, a definition
             // in them too. Not inside a fence or `$$` block.
@@ -578,7 +606,8 @@ struct MarkdownBlockParser: Sendable {
             // is read as a container line.
             if let comment = HTMLBlockSyntax.commentBlock(in: lines, at: i,
                                                           contentColumn: Self.commentColumn(of: line, marker: trimmedLine,
-                                                                                            in: nesting)) {
+                                                                                            in: nesting),
+                                                          closerFollows: { commentCloserFollows(lineMap[$0]) }) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 let owner = nesting.block(startingAt: line)
                 hiddenStarts.append((position: blocks.count, owner: owner))
@@ -934,6 +963,17 @@ struct MarkdownBlockParser: Sendable {
                     i += 1
 
                     while i < lines.count {
+                        // The group's comment runs on past the group's end
+                        // when this line or a later one holds its `-->` (the
+                        // rule for items, `CommentBlockReader.endsBefore`):
+                        // any line is its text, read after the group's own
+                        // markers (`DefinitionPlacement` reads it so too).
+                        if tip.inComment, commentCloserFollows(lineMap[i]) {
+                            takeGroupLine(String(DefinitionPlacement.quoteContent(of: Self.markerLine(lines[i]),
+                                                                                   level: groupLevel)))
+                            i += 1
+                            continue
+                        }
                         let nextLine = Self.markerLine(lines[i])
                         guard nextLine.hasPrefix(">") else {
                             // No marker: a lazy continuation of the paragraph
@@ -2043,11 +2083,12 @@ struct MarkdownBlockParser: Sendable {
         var isOpen: Bool { fence != nil || mathCloses != nil || comment.isOpen }
 
         /// An open comment block ends before `line` when its item does not
-        /// reach the line (`CommentBlockReader.endsBefore`): the line is then
-        /// read afresh, and may open a block itself. Call before `isOpen` and
-        /// `contains` for every line.
-        mutating func endComment(before line: String) {
-            if fence == nil, mathCloses == nil { _ = comment.endsBefore(line) }
+        /// reach the line and no later line holds its `-->`
+        /// (`CommentBlockReader.endsBefore`): the line is then read afresh,
+        /// and may open a block itself. Call before `isOpen` and `contains`
+        /// for every line.
+        mutating func endComment(before line: String, closerFollows: () -> Bool) {
+            if fence == nil, mathCloses == nil { _ = comment.endsBefore(line, closerFollows: closerFollows) }
         }
 
         /// Whether the line `index` (`line`, `marker` its `markerLine`)
@@ -2296,6 +2337,17 @@ struct MarkdownBlockParser: Sendable {
         /// goes on lazily or starts a new group.
         private var quote: QuoteTip?
         private var quoteLevel = 0
+        /// Set by the pre-pass before each line, asked only while the quote
+        /// is in a comment: the line or a later one holds a `-->`, so the
+        /// comment runs on past the group's end (the block loop's rule).
+        var commentRunsOn = false
+
+        /// The quote group being read is inside a comment block.
+        var inQuoteComment: Bool { quote?.inComment == true }
+
+        /// The line is the text of the quote's comment, whatever it looks
+        /// like (`commentRunsOn`): no definition, no block, `kept` takes it.
+        var continuesQuoteComment: Bool { inQuoteComment && commentRunsOn }
 
         /// A line of a fenced code or `$$` block (`VerbatimRegions`).
         mutating func verbatim() {
@@ -2421,6 +2473,13 @@ struct MarkdownBlockParser: Sendable {
         /// text beside the comments, so only that counts for footnotes.
         @discardableResult
         mutating func kept(_ line: String) -> HTMLBlockSyntax.CommentBlockReader.Line? {
+            if continuesQuoteComment, var tip = quote {
+                let comment = tip.take(String(Self.quoteContent(of: MarkdownBlockParser.markerLine(line),
+                                                                level: quoteLevel)))
+                quote = tip
+                paragraphOpen = tip.endsInParagraph
+                return comment
+            }
             if MarkdownRenderer.isBlankLine(line) {
                 paragraphOpen = false
                 quote = nil
