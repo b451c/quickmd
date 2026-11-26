@@ -1,5 +1,6 @@
 import XCTest
 import CoreText
+import CryptoKit
 import SwiftUI
 
 /// Help ▸ Acknowledgements (spec T8, owner decision O9): ONE bundled Markdown
@@ -285,6 +286,75 @@ final class AcknowledgementsTests: XCTestCase {
         XCTAssertFalse(kept.isEmpty)
         for package in kept {
             XCTAssertTrue(isListed(package), "the bundle keeps the notice of \(package): not in the notices")
+        }
+    }
+
+    /// What each licence kind's text must contain: its own identifying line
+    /// and a length a little below the shortest real text of that kind in
+    /// the file (so a body cut to its first lines fails).
+    private static let licenceBodies: [(kind: String, phrases: [String], minimumLength: Int)] = [
+        ("MIT", ["Permission is hereby granted"], 900),
+        ("ISC", ["Permission to use, copy, modify"], 650),
+        ("BSD-3-Clause", ["Redistribution and use"], 1300),
+        ("Apache-2.0", ["Apache License", "TERMS AND CONDITIONS"], 10000),
+        ("MPL-2.0", ["Mozilla Public License"], 15000),
+        ("OFL-1.1", ["SIL OPEN FONT LICENSE"], 4000),
+    ]
+
+    /// The blocks of the notices file, pinned: when Mermaid (or what the
+    /// generator finds in it) changes, the file is regenerated and this
+    /// number with it.
+    private static let mermaidNoticeBlocks = 55
+
+    /// Every block of the notices carries a real licence text for the kind
+    /// its title names (a file of titles without texts fails), the number of
+    /// blocks is the generated one, and the file was generated for THIS
+    /// `mermaid.min.js`: the SHA-256 in its header is the bundled file's, so
+    /// a Mermaid update without regenerated notices fails here. The two
+    /// closing sections (link-only credits, the bundle's own legal block)
+    /// name no licence.
+    func testEveryMermaidNoticeBlockCarriesItsLicenceText() throws {
+        let bundle = try Data(contentsOf: Self.sources.appendingPathComponent("Resources/mermaid.min.js"))
+        let notices = try String(contentsOf: Self.sources.appendingPathComponent("Resources/\(Self.mermaidNoticesName)"),
+                                 encoding: .utf8)
+        let digest = SHA256.hash(data: bundle).map { String(format: "%02x", $0) }.joined()
+        let lines = notices.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        XCTAssertEqual(lines.dropFirst().first, "mermaid.min.js SHA-256: \(digest)",
+                       "the notices were generated for another mermaid.min.js: regenerate them")
+
+        let rule = String(repeating: "=", count: 72)
+        let rules = lines.indices.filter { lines[$0] == rule }
+        XCTAssertEqual(rules.count % 2, 0, "every block has a title between two rules")
+        XCTAssertEqual(rules.count / 2, Self.mermaidNoticeBlocks, "the number of blocks changed: regenerate and pin")
+        let unlicensed: Set<String> = ["Code credited in the sources only by a link to where it came from",
+                                       "Notices kept at the end of mermaid.min.js itself"]
+        for pair in stride(from: 0, to: rules.count - 1, by: 2) {
+            let titles = Array(lines[(rules[pair] + 1)..<rules[pair + 1]])
+            let end = pair + 2 < rules.count ? rules[pair + 2] : lines.count
+            let body = lines[(rules[pair + 1] + 1)..<end].joined(separator: "\n")
+            let title = titles.first ?? ""
+            XCTAssertFalse(titles.isEmpty, "a block without a title at line \(rules[pair] + 1)")
+            if unlicensed.contains(title) {
+                XCTAssertFalse(body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(title): empty")
+                continue
+            }
+            // The licence a title names: in its last parentheses, before an `[inside ...]`.
+            let specs = titles.compactMap { line -> String? in
+                let core = line.range(of: " [inside ").map { String(line[..<$0.lowerBound]) } ?? line
+                guard core.hasSuffix(")"), let open = core.range(of: " (", options: .backwards) else { return nil }
+                return String(core[open.upperBound...].dropLast())
+            }
+            let kinds = Self.licenceBodies.filter { kind in
+                specs.contains { $0.range(of: #"(?<![\w-])"# + NSRegularExpression.escapedPattern(for: kind.kind) + #"(?![\w-])"#,
+                                           options: .regularExpression) != nil }
+            }
+            XCTAssertFalse(kinds.isEmpty, "\(title): names no licence this test knows (\(specs))")
+            for kind in kinds {
+                for phrase in kind.phrases {
+                    XCTAssertTrue(body.contains(phrase), "\(title): no \(kind.kind) text (\"\(phrase)\" missing)")
+                }
+                XCTAssertGreaterThanOrEqual(body.count, kind.minimumLength, "\(title): its \(kind.kind) text is cut short")
+            }
         }
     }
 
