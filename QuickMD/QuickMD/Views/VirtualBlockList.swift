@@ -269,6 +269,15 @@ struct VirtualBlockList: NSViewRepresentable {
         return scrollView
     }
 
+    /// The list's size for SwiftUI, from AppKit's fitting size of the scroll
+    /// view's own geometry — never from an Auto Layout pass over every row
+    /// view in the table, which SwiftUI otherwise repeats each time a row view
+    /// enters or leaves it (`ListFitting`; T9).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        ListFitting.size(proposedWidth: proposal.width, proposedHeight: proposal.height,
+                         fitting: context.coordinator.fittingSize(of: nsView))
+    }
+
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         let coordinator = context.coordinator
         // Closures first: an install or a refresh below builds root views from
@@ -472,6 +481,14 @@ struct VirtualBlockList: NSViewRepresentable {
         /// before that would be lost — and the height table would never be
         /// measured, leaving a permanently blank document.
         private var isWired = false
+
+        /// AppKit's fitting size of the scroll view, asked again only when its
+        /// own geometry changes (`ListFitting`).
+        private var fitting = ListFitting.Cache()
+
+        func fittingSize(of scrollView: NSScrollView) -> CGSize {
+            fitting.fittingSize(for: ListFitting.Geometry(scrollView)) { scrollView.fittingSize }
+        }
 
         deinit {
             widthWork?.cancel()
