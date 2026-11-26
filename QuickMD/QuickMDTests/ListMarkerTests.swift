@@ -34,7 +34,7 @@ import AppKit
 /// a7a28e1, log kept with the review): `testAnItemOwningManyParagraphsIsReadOnce`
 /// (ratio 36), `testANumberedItemOutsideTheParagraphsItemIsTheNextItem`
 /// and the Source Edit tint case of `testAnUnderlineIndentedFourColumnsIsText`
-/// fail there.
+/// fail there; the quote lines of the numbered-item test fail on c83d91d.
 final class ListMarkerTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -467,9 +467,21 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("- a\n\n  b\n1. x"), ["• a", "b", "1. x"])
         // A bullet always could: <ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul>
         XCTAssertEqual(try rows("- a\n\n  b\n- c"), ["• a", "b", "• c"])
-        // Inside a quote (drawn as its lines): one quote, every line in it.
+        // Inside a quote, whose body is drawn as its lines, the same lines
+        // (the quote's joining reads the items of its own body):
         // <blockquote><ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul></blockquote>
-        XCTAssertEqual(try rows("> - a\n>\n>   b\n> - c\nlazy"), ["blockquote"])
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> - c\nlazy"), ["- a", "", "  b", "- c lazy"])
+        // <blockquote><ol><li><p>a</p><p>b</p></li><li><p>x</p></li></ol></blockquote>
+        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n> 2. x"), ["1. a", "", "   b", "2. x"])
+        // <blockquote><ul>…</ul><ol start="2"><li>x</li></ol></blockquote>
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 2. x"), ["- a", "", "  b", "2. x"])
+        // An empty item too (round 2 fixed it only outside quotes):
+        // <blockquote><ul>…</ul><ol><li></li></ol></blockquote>
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 1."), ["- a", "", "  b", "1."])
+        // <blockquote><ol><li><p>a</p><p>b<br>2. x</p></li></ol></blockquote>
+        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n>    2. x"), ["1. a", "", "   b 2. x"])
+        // <blockquote><p>para<br>2. x</p></blockquote>
+        XCTAssertEqual(try quoteLines("> para\n> 2. x"), ["para 2. x"])
         // Inside the item's column it is the paragraph's text:
         // <ol><li><p>a</p><p>b<br>2. x</p></li></ol>
         XCTAssertEqual(try rows("1. a\n\n   b\n   2. x"), ["1. a", "b 2. x"])
@@ -481,6 +493,21 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertFalse(try lastBlockDefinesX("1. a\n\n   b\n2. x\n--\n[x]: http://e.com\n\n[x]"))
         XCTAssertEqual(try rows("1. a\n\n   b\n2. x\n--\n[x]: http://e.com\n\n[x]").prefix(3),
                        ["1. a", "b", "2. x -- [x]: http://e.com"])
+    }
+
+    /// The lines a document's only quote shows (`quotedBodyLines`; a blank
+    /// line as "").
+    private func quoteLines(_ markdown: String) throws -> [String] {
+        let quotes = parse(markdown).compactMap { block -> String? in
+            if case .blockquote(let content, _) = block.content { return content }
+            return nil
+        }
+        let content = try XCTUnwrap(quotes.first, "no quote in \(markdown)")
+        XCTAssertEqual(quotes.count, 1, markdown)
+        return MarkdownRenderer.quotedBodyLines(content).map { line in
+            if case .text(let text) = line { return text }
+            return ""
+        }
     }
 
     /// The white space after a marker is drawn as spaces: a tab stands for

@@ -443,6 +443,13 @@ struct MarkdownRenderer: Sendable {
     /// cannot interrupt a paragraph (`emptyItemContinuesParagraph`): `text⏎1.`
     /// is one paragraph. `ListNesting.text` reads every line the same way —
     /// change both together.
+    ///
+    /// Which item a PLAIN paragraph is in comes from a `ListNesting` of these
+    /// lines: an item outside it that may not interrupt it is the next item
+    /// (`ListNesting.itemLeavesParagraph`: `1. a⏎⏎   b⏎2. x`). That is all
+    /// of it for a quote's or a footnote's body, which holds every line from
+    /// its first; a document's text run may start inside an item, and the
+    /// parser ends the run before such a line itself.
     static func joinSoftBreaksIndexed(_ lines: [String]) -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
@@ -458,9 +465,22 @@ struct MarkdownRenderer: Sendable {
         // The last joined line is an empty item and nothing came after it
         // yet: its content column.
         var emptyItemColumn: Int?
+        // The items of these lines, each line read as it is joined here.
+        var nesting = ListNesting()
 
         for (index, line) in lines.enumerated() {
             let kind = classify(line)
+            let markers = kind == .listItem ? itemMarkers(line) : []
+            let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
+            if kind != .structural {
+                _ = nesting.text(line, sourceLine: index, isRule: false, markers: markers)
+            } else if isBlankLine(line) {
+                nesting.blank()
+            } else if isThematicBreak(line) {
+                _ = nesting.text(line, sourceLine: index, isRule: true, markers: [])
+            } else {
+                nesting.block(startingAt: line)
+            }
             let awaitingText = emptyItemColumn
             emptyItemColumn = nil
             guard kind != .structural else {
@@ -482,15 +502,11 @@ struct MarkdownRenderer: Sendable {
                 joined[joined.count - 1].line += " " + continuationText(text)
                 inPlainParagraph = false
                 itemColumn = column
-            } else if kind == .listItem, let outer = listMarker(line) {
-                let markers = itemMarkers(line)
-                // A plain paragraph's item is not known here (it may have
-                // started before these lines): the parser ends the text run
-                // before an item outside it (`ListNesting
-                // .itemLeavesParagraph`), so here a plain paragraph takes
-                // every empty item and every item it may not be interrupted
-                // by.
-                let isText = outer.isEmpty
+            } else if kind == .listItem, let outer = markers.first {
+                // A plain paragraph takes every empty item and every item it
+                // may not be interrupted by, unless the line is outside the
+                // paragraph's item (`leavesParagraph`).
+                let isText = leavesParagraph ? false : outer.isEmpty
                     ? emptyItemContinuesParagraph(indent: outer.column, inParagraph: inParagraph,
                                                   ownerColumn: inPlainParagraph ? 0 : itemColumn)
                     // CommonMark: only a bullet or an ordered item numbered 1

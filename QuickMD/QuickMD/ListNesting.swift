@@ -101,15 +101,25 @@ struct ListNesting {
     /// (`emptyItemContinuesParagraph`). A line holding nested markers
     /// (`- - x`) opens one item per marker.
     mutating func text(_ line: String, sourceLine: Int) -> Owner? {
+        text(line, sourceLine: sourceLine, isRule: MarkdownRenderer.isThematicBreak(line),
+             markers: MarkdownRenderer.itemMarkers(line))
+    }
+
+    /// `text(_:sourceLine:)` for a caller that has read the line already
+    /// (`MarkdownRenderer.joinSoftBreaksIndexed`): whether it is a thematic
+    /// break, and its `itemMarkers` — both scan the whole line, and a line
+    /// can be as long as the document.
+    mutating func text(_ line: String, sourceLine: Int, isRule: Bool,
+                       markers readMarkers: @autoclosure () -> [ListMarker]) -> Owner? {
         let indent = MarkdownBlockParser.indentColumns(line)
         let awaiting = emptyItem
         emptyItem = nil
-        if MarkdownRenderer.isThematicBreak(line) {
+        if isRule {
             close(deeperThan: indent)
             paragraphOpen = false
             return nil
         }
-        let markers = MarkdownRenderer.itemMarkers(line)
+        let markers = readMarkers()
         if markers.isEmpty, let awaiting, indent >= awaiting.contentColumn {
             // The empty item's first text: its own paragraph.
             paragraphOpen = true
@@ -183,11 +193,11 @@ struct ListNesting {
     /// empty one, or one numbered other than 1) and that the open PLAIN
     /// paragraph's item does not reach (`- a⏎⏎  b⏎1.`, `1. a⏎⏎   b⏎2. x`):
     /// the line is outside that item, so the paragraph is not there to
-    /// interrupt and the line is the next item (GitHub), while
-    /// `MarkdownRenderer.joinSoftBreaksIndexed`, which does not see which
-    /// item a plain paragraph is in, would take it as the paragraph's text.
-    /// The block loop ends the text run before such a line, so the joining
-    /// starts afresh on it. Asks only.
+    /// interrupt and the line is the next item (GitHub). The block loop ends
+    /// the text run before such a line (the run's own joining,
+    /// `MarkdownRenderer.joinSoftBreaksIndexed`, sees only the items opened
+    /// in the run), and the joining asks it of the items it reads. Asks
+    /// only.
     func itemLeavesParagraph(_ line: String) -> Bool {
         guard paragraphOpen, plainParagraph, emptyItem == nil, paragraphItemColumn > 0,
               let marker = MarkdownRenderer.listMarker(line), marker.column < paragraphItemColumn else { return false }
