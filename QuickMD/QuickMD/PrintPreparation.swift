@@ -246,10 +246,9 @@ enum DiagramPictures {
 /// or the written PDF the diagrams render while the app stays usable, and a
 /// second Print (or Export) of the same window in that time starts nothing —
 /// it would put a second panel on the window, or a second save panel and a
-/// second render, when both finish. While the diagrams render it shows the
-/// window's `WaitingToast` again; otherwise (Export's save panel is up) it
-/// beeps. Other windows print and export freely. Keyed by window identity;
-/// nil = no document window.
+/// second render, when both finish. Instead it shows what the first waits
+/// for (`secondRequest`). Other windows print and export freely. Keyed by
+/// window identity; nil = no document window.
 struct PrintsInPreparation {
     private var windows: Set<ObjectIdentifier?> = []
 
@@ -260,6 +259,22 @@ struct PrintsInPreparation {
 
     mutating func end(_ window: ObjectIdentifier?) {
         windows.remove(window)
+    }
+
+    /// What a second Print / Export of a window does while its first runs:
+    /// it shows what the first is waiting for — Export's save panel (brought
+    /// forward), or "Preparing diagrams…" — and beeps only when neither is
+    /// up (the moment the PDF is generated, or the print panel waiting
+    /// behind a modal panel).
+    enum SecondRequest: Equatable {
+        case showSavePanel
+        case showWaitingToast
+        case beep
+    }
+
+    static func secondRequest(savePanelIsUp: Bool, waitingForDiagrams: Bool) -> SecondRequest {
+        if savePanelIsUp { return .showSavePanel }
+        return waitingForDiagrams ? .showWaitingToast : .beep
     }
 }
 

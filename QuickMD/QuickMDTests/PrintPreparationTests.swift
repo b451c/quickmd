@@ -348,6 +348,15 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(world.shown.last, true, "the second wait's own timer")
     }
 
+    func testASecondRequestShowsWhatTheFirstWaitsFor() {
+        XCTAssertEqual(PrintsInPreparation.secondRequest(savePanelIsUp: true, waitingForDiagrams: false),
+                       .showSavePanel, "Export's save panel comes forward")
+        XCTAssertEqual(PrintsInPreparation.secondRequest(savePanelIsUp: false, waitingForDiagrams: true),
+                       .showWaitingToast, "no beep while diagrams render")
+        XCTAssertEqual(PrintsInPreparation.secondRequest(savePanelIsUp: false, waitingForDiagrams: false), .beep,
+                       "nothing on screen to show")
+    }
+
     func testASecondRequestShowsTheToastAtOnceOnlyWhileWaiting() {
         let world = ToastWorld()
         XCTAssertFalse(world.toast.showNow(), "not waiting: the caller beeps")

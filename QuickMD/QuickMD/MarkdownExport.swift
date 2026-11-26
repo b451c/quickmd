@@ -736,6 +736,8 @@ class PDFExportManager {
     private static var exporting = PrintsInPreparation()
     /// The "Preparing diagrams…" toast of each export waiting for diagrams.
     private static var waitingToasts: [ObjectIdentifier?: WaitingToast] = [:]
+    /// The save panel of each export still choosing its file.
+    private static var savePanels: [ObjectIdentifier?: NSSavePanel] = [:]
 
     /// `context`: the focused window's live state (`ExportWindowContext`).
     /// The text is read again when the save panel closes — it can stay up
@@ -751,11 +753,16 @@ class PDFExportManager {
         }
         // One export per window at a time, as Print: from the command until
         // the PDF is written or the panel is cancelled. A second one shows
-        // the waiting toast again, or beeps while the save panel is up.
+        // what the first waits for (`PrintsInPreparation.secondRequest`).
         let target = ExportTarget(context: context)
         let key = target.key
         guard exporting.begin(key) else {
-            if waitingToasts[key]?.showNow() != true { NSSound.beep() }
+            switch PrintsInPreparation.secondRequest(savePanelIsUp: savePanels[key] != nil,
+                                                     waitingForDiagrams: waitingToasts[key]?.isWaiting == true) {
+            case .showSavePanel: savePanels[key]?.makeKeyAndOrderFront(nil)
+            case .showWaitingToast: waitingToasts[key]?.showNow()
+            case .beep: NSSound.beep()
+            }
             return
         }
 
@@ -764,11 +771,13 @@ class PDFExportManager {
         savePanel.nameFieldStringValue = "\(suggestedName).pdf"
         savePanel.title = "Export as PDF"
         savePanel.message = "Choose a location to save the PDF"
+        savePanels[key] = savePanel
 
         savePanel.begin { response in
             let url = response == .OK ? savePanel.url : nil
 
             Task { @MainActor in
+                savePanels[key] = nil
                 defer { exporting.end(key) }
                 guard let url else { return }
                 let toast = target.waitingToast()
@@ -992,7 +1001,11 @@ class PrintManager {
         let target = ExportTarget(context: context)
         let key = target.key
         guard preparing.begin(key) else {
-            if waitingToasts[key]?.showNow() != true { NSSound.beep() }
+            switch PrintsInPreparation.secondRequest(savePanelIsUp: false,
+                                                     waitingForDiagrams: waitingToasts[key]?.isWaiting == true) {
+            case .showWaitingToast: waitingToasts[key]?.showNow()
+            case .showSavePanel, .beep: NSSound.beep()
+            }
             return
         }
         let toast = target.waitingToast()

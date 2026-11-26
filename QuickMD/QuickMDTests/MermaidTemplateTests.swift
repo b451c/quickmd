@@ -5,8 +5,23 @@ import WebKit
 /// bundled `mermaid.min.js`, read from the source tree — the test target has
 /// no resources) in a real WKWebView, as both hosts load it. What it reports
 /// is what decides whether a snapshot may become a print picture
-/// (`BlockLayout.Mermaid.RenderReport`). WebKit renders in its own process:
-/// every wait is an upper bound for an event, never a measurement.
+/// (`BlockLayout.Mermaid.RenderReport`).
+///
+/// What these tests need from the machine (local Macs and CI's runner alike):
+/// - the source tree at the path the test was compiled from (`#filePath`):
+///   `QuickMD/Resources/mermaid-template.html` and `mermaid.min.js`;
+/// - WebKit able to start its web content process — any macOS user session;
+///   no network (the page loads only those two local files) and no screen;
+///   the page tests use a web view in no window;
+/// - for the offscreen-render tests only, a borderless NSWindow far off
+///   screen, as `OffscreenMermaidRender` uses in the app (WebKit paints and
+///   snapshots only a view in a window) — what other AppKit tests here need.
+///
+/// No test depends on speed: every wait is an upper bound for one event
+/// (`loadTimeout`, `stepTimeout`), never a measurement. When WebKit cannot
+/// load, or a step never answers, the test fails AT ONCE with the step's name
+/// and these needs (`continueAfterFailure = false`), instead of waiting step
+/// after step; a JavaScript or navigation error fails without waiting at all.
 @MainActor
 final class MermaidTemplateTests: XCTestCase {
 
@@ -14,14 +29,35 @@ final class MermaidTemplateTests: XCTestCase {
         .deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("QuickMD/Resources")
 
+    /// Upper bounds: the first load parses 3 MB of JavaScript on a possibly
+    /// slow runner; every other step is one render or one script.
+    static let loadTimeout: TimeInterval = 60
+    static let stepTimeout: TimeInterval = 30
+
+    static let needs = "Needs: WebKit's web content process (a macOS user session; no network, no screen) "
+        + "and read access to QuickMD/Resources (mermaid-template.html, mermaid.min.js) in the source tree."
+
     static let broken = "graph LR\n    A -->\n    this is not ((valid"
     static let flowchart = "graph LR\n    A[Open file] --> B{Has diagrams?}\n    B -->|yes| C[Render pictures]"
 
-    /// Records the page's height reports and its load.
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        continueAfterFailure = false
+        for file in ["mermaid-template.html", "mermaid.min.js"] {
+            let path = Self.resources.appendingPathComponent(file).path
+            XCTAssertTrue(FileManager.default.isReadableFile(atPath: path), "missing \(path). \(Self.needs)")
+        }
+    }
+
+    /// Records the page's height reports, its load and anything that went
+    /// wrong in WebKit.
     private final class Host: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         var reports: [Any] = []
         var onReport: (() -> Void)?
         var onLoad: (() -> Void)?
+        /// A navigation error or a crashed web content process.
+        var problem: String?
+        var onProblem: (() -> Void)?
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             reports.append(message.body)
@@ -31,11 +67,44 @@ final class MermaidTemplateTests: XCTestCase {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             onLoad?()
         }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            report("navigation failed: \(error.localizedDescription)")
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                     withError error: Error) {
+            report("navigation failed: \(error.localizedDescription)")
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            report("the web content process terminated")
+        }
+
+        private func report(_ text: String) {
+            problem = text
+            onProblem?()
+        }
     }
 
     private struct Page {
         let webView: WKWebView
         let host: Host
+    }
+
+    /// Waits for one step; anything but its event fails the test here, with
+    /// the step's name, what WebKit said, and what the test needs.
+    private func waitFor(_ expectation: XCTestExpectation, step: String, host: Host?, timeout: TimeInterval,
+                       file: StaticString = #filePath, line: UInt = #line) {
+        let result = XCTWaiter().wait(for: [expectation], timeout: timeout)
+        if let problem = host?.problem {
+            XCTFail("WebKit step \u{201C}\(step)\u{201D}: \(problem). \(Self.needs)", file: file, line: line)
+        }
+        guard result == .completed else {
+            XCTFail("WebKit step \u{201C}\(step)\u{201D} did not finish within \(Int(timeout)) s. \(Self.needs)",
+                    file: file, line: line)
+            return
+        }
     }
 
     private func load(width: CGFloat) -> Page {
@@ -44,41 +113,59 @@ final class MermaidTemplateTests: XCTestCase {
         config.userContentController.add(host, name: "mermaidHeight")
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: 600), configuration: config)
         webView.navigationDelegate = host
-        let loaded = expectation(description: "template loaded")
-        host.onLoad = { loaded.fulfill() }
-        webView.loadFileURL(Self.resources.appendingPathComponent("mermaid-template.html"),
-                            allowingReadAccessTo: Self.resources)
-        wait(for: [loaded], timeout: 30)
-        host.onLoad = nil
         addTeardownBlock {
             config.userContentController.removeScriptMessageHandler(forName: "mermaidHeight")
         }
-        return Page(webView: webView, host: host)
+        let loaded = XCTestExpectation(description: "template loaded")
+        loaded.assertForOverFulfill = false
+        host.onLoad = { loaded.fulfill() }
+        host.onProblem = { loaded.fulfill() }
+        webView.loadFileURL(Self.resources.appendingPathComponent("mermaid-template.html"),
+                            allowingReadAccessTo: Self.resources)
+        waitFor(loaded, step: "load mermaid-template.html", host: host, timeout: Self.loadTimeout)
+        host.onLoad = nil
+        let page = Page(webView: webView, host: host)
+        XCTAssertEqual(evaluate("typeof mermaid === 'object' && typeof renderDiagram === 'function'", on: page,
+                                step: "find mermaid.min.js on the page") as? Bool, true,
+                       "the page loaded without mermaid.min.js. \(Self.needs)")
+        return page
     }
 
     /// Runs `renderDiagram` as the inline host does and returns the first
     /// report it posts.
     private func render(_ source: String, on page: Page, scale: CGFloat = 1, fitWindow: Bool = false) -> Any? {
-        let reported = expectation(description: "height reported")
+        let reported = XCTestExpectation(description: "height reported")
+        reported.assertForOverFulfill = false
         let before = page.host.reports.count
         page.host.onReport = { if page.host.reports.count == before + 1 { reported.fulfill() } }
+        page.host.onProblem = { reported.fulfill() }
         let data = try! JSONSerialization.data(withJSONObject: source, options: [.fragmentsAllowed])
+        var scriptError: String?
         page.webView.evaluateJavaScript(
-            "renderDiagram(\(String(data: data, encoding: .utf8)!), false, \(scale), \(fitWindow));",
-            completionHandler: nil)
-        wait(for: [reported], timeout: 30)
+            "renderDiagram(\(String(data: data, encoding: .utf8)!), false, \(scale), \(fitWindow)); true") { _, error in
+            if let error {
+                scriptError = error.localizedDescription
+                reported.fulfill()
+            }
+        }
+        waitFor(reported, step: "render a diagram and report its height", host: page.host, timeout: Self.stepTimeout)
         page.host.onReport = nil
+        if let scriptError {
+            XCTFail("WebKit step \u{201C}render a diagram\u{201D}: JavaScript error \(scriptError). \(Self.needs)")
+        }
         return page.host.reports.count > before ? page.host.reports[before] : nil
     }
 
-    private func evaluate(_ script: String, on page: Page) -> Any? {
-        let done = expectation(description: "evaluated")
+    private func evaluate(_ script: String, on page: Page, step: String = "evaluate a script") -> Any? {
+        let done = XCTestExpectation(description: step)
+        done.assertForOverFulfill = false
         var result: Any?
+        page.host.onProblem = { done.fulfill() }
         page.webView.evaluateJavaScript(script) { value, _ in
             result = value
             done.fulfill()
         }
-        wait(for: [done], timeout: 30)
+        waitFor(done, step: step, host: page.host, timeout: Self.stepTimeout)
         return result
     }
 
@@ -164,11 +251,12 @@ final class MermaidTemplateTests: XCTestCase {
         let page = load(width: 819)
         let wide = render(Self.broken, on: page).flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
 
-        let reported = expectation(description: "height reported after the resize")
+        let reported = XCTestExpectation(description: "height reported after the resize")
         reported.assertForOverFulfill = false
         page.host.onReport = { reported.fulfill() }
         page.webView.setFrameSize(NSSize(width: 300, height: 600))
-        wait(for: [reported], timeout: 30)
+        waitFor(reported, step: "report the height again after a width change", host: page.host,
+              timeout: Self.stepTimeout)
         page.host.onReport = nil
 
         let narrow = page.host.reports.last.flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
@@ -199,10 +287,10 @@ final class MermaidTemplateTests: XCTestCase {
     private func offscreen(_ source: String, template: URL?) -> (outcome: DiagramPictures.Outcome?, freed: Bool) {
         weak var weakRender: OffscreenMermaidRender?
         var outcome: DiagramPictures.Outcome?
-        let finished = expectation(description: "offscreen render finished")
+        let finished = XCTestExpectation(description: "offscreen render finished")
         do {
             var render: OffscreenMermaidRender!
-            render = OffscreenMermaidRender(source: source, width: 532, timeout: 30,
+            render = OffscreenMermaidRender(source: source, width: 532, timeout: Self.stepTimeout,
                                             templateURL: template, resourcesURL: Self.resources) { result in
                 // The same capture as `MermaidPDFRenderer.renderOffscreen`.
                 _ = render
@@ -212,7 +300,8 @@ final class MermaidTemplateTests: XCTestCase {
             weakRender = render
             render.start()
         }
-        wait(for: [finished], timeout: 30)
+        waitFor(finished, step: "offscreen render of a diagram (needs an off-screen NSWindow)", host: nil,
+              timeout: Self.loadTimeout)
         // WebKit lets go of the message handler and the web view on its own
         // schedule: wait (bounded) until the render is gone, never a fixed sleep.
         let deadline = Date().addingTimeInterval(10)
