@@ -156,6 +156,11 @@ struct MarkdownView: View {
     /// on demand. A reference in @State on purpose: the coordinator fills it,
     /// nothing observes it, so scrolling never re-evaluates this body (E-D1).
     @State private var readingPosition = DocumentReadingPosition()
+    /// Go ▸ Back / Forward (⌘[ / ⌘]): this tab's jumps — Contents clicks and
+    /// in-document links — with where the reader was when they made each.
+    /// Kept across re-parses (the places are found again when used),
+    /// forgotten at close; never stored.
+    @State private var history = NavigationHistory()
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
@@ -298,7 +303,7 @@ struct MarkdownView: View {
             // Table of Contents sidebar
             if isToCVisible && !headings.isEmpty && !isReadingMode {
                 TableOfContentsView(headings: headings, onSelect: { targetId in
-                    selectHeading(targetId)
+                    selectHeading(targetId, isJump: true)
                 }, onCopy: { entry in
                     copySection(entry)
                 }, onCollapse: {
@@ -371,6 +376,11 @@ struct MarkdownView: View {
                         // half: not covered.
                         isCovered: graphicPreview != nil || (editSession.isActive && !isSideBySide),
                         readingPosition: readingPosition,
+                        // A place names the parse's row, by block id (the
+                        // rows the list leaves out are not counted).
+                        documentRow: { blockId, row in
+                            containers.documentRow(ofReportedBlock: blockId, listRow: row)
+                        },
                         column: documentColumn
                     )
                     .frame(maxWidth: .infinity)
@@ -755,6 +765,10 @@ struct MarkdownView: View {
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
         .focusedSceneValue(\.foldAllAction, { applyFoldAll($0) })
+        // Go ▸ Back / Forward (⌘[ / ⌘]): per tab, off while editing or
+        // while the picture preview covers the document.
+        .focusedSceneValue(\.navigationMenuState, navigationMenuState)
+        .focusedSceneValue(\.navigationAction, { navigate($0) })
         .focusedSceneValue(\.toggleSourceEditAction, { toggleSourceEdit() })
         .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
@@ -1461,14 +1475,68 @@ struct MarkdownView: View {
     /// effort until the next save (the headings come from the saved parse)
     /// and the hidden list stays where the reader was; side by side the
     /// headings are the preview's (the buffer's) and the preview scrolls too.
-    private func selectHeading(_ targetId: String, animated: Bool = true) {
+    /// `isJump`: the reader's own jump, which Go ▸ Back returns from (D8.1);
+    /// false for a cross-document open.
+    private func selectHeading(_ targetId: String, animated: Bool = true, isJump: Bool) {
         if editSession.isActive {
             if let entry = headings.first(where: { $0.id == targetId }) {
                 editSession.editor.scroll(toLine: entry.sourceLine)
             }
             guard isSideBySide else { return }
         }
+        if isJump { recordJump(to: targetId) }
         requestScroll(to: targetId, anchor: .top, animated: animated)
+    }
+
+    // MARK: - Go ▸ Back / Forward (v1.17 T2b)
+
+    /// A Contents click or an in-document link to `targetId`, about to
+    /// scroll: remembered with where the reader is NOW — the place is asked
+    /// for here, once, never per scroll (`NavigationHistory.recordJump`).
+    /// Nothing while Source Edit is active (Back is off then; the editor
+    /// scrolls, and side by side the preview shows unsaved text). A
+    /// ⌘-click, a click and the keyboard reach here alike: every one of them
+    /// is the same Contents action or the same link handler.
+    private func recordJump(to targetId: String) {
+        guard !editSession.isActive else { return }
+        history.recordJump(toBlock: targetId, in: cachedBlocks, from: readingPosition,
+                           fontScale: CGFloat(renderedFontScale))
+    }
+
+    /// What the Go menu may do in this tab now: off while Source Edit is
+    /// active and while the picture / diagram preview covers the document.
+    private var navigationMenuState: NavigationMenuState {
+        NavigationMenuState(history: history, isEditing: editSession.isActive, isCovered: graphicPreview != nil)
+    }
+
+    /// Go ▸ Back / Forward (⌘[ / ⌘]). Gated by the menu's own state (a stale
+    /// key equivalent does nothing). The place is found in the parse shown
+    /// now and gone to by an ordinary scroll request — animated, as the jump
+    /// was — so a folded section or a closed `<details>` holding it opens on
+    /// the way (`requestScroll`). Beeps when no entry in that direction can
+    /// be found any more (the history dropped them).
+    private func navigate(_ command: NavigationCommand) {
+        guard navigationMenuState.allows(command) else { return }
+        // The heights of the layout shown now: a place read at another zoom
+        // or width lands on the same line of its block. The space above a
+        // block is the list's: the shown pair (a fold before it changes the
+        // pair), the parse's pair for a block the landing reveals (it lands
+        // among its own neighbours again).
+        let table = measured.table
+        let measuredNow = table.count == cachedBlocks.count
+        let shown = containers.presentation
+        guard let landing = history.go(command, in: cachedBlocks, blockHeight: { row in
+                  measuredNow && row < table.heights.count ? table.heights[row] : nil
+              }, gapAbove: { row in
+                  guard measuredNow, row < table.count else { return nil }
+                  if let shown, let listRow = shown.shownRow(ofDocumentRow: row) { return shown.table.spacing(listRow) }
+                  return table.spacing(row)
+              }),
+              landing.row < cachedBlocks.count else {
+            NSSound.beep()
+            return
+        }
+        requestScroll(to: cachedBlocks[landing.row].id, anchor: .offset(landing.offset), animated: true)
     }
 
     /// The fragment of an `other.md#section` link that opened (or brought
@@ -1476,11 +1544,12 @@ struct MarkdownView: View {
     /// list has a height table for these blocks: a scroll request before that
     /// finds no row and is dropped, so a new window waits for its first
     /// layout (parse transaction or the first heights task). A freshly opened
-    /// window jumps without animation.
+    /// window jumps without animation. Not a jump of THIS window's reader:
+    /// Go ▸ Back has nothing to return to here.
     private func followCrossDocumentAnchor() {
         guard !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
               let fragment = CrossDocumentAnchors.shared.take(for: documentURL) else { return }
-        followAnchor(fragment, animated: false)
+        followAnchor(fragment, animated: false, isJump: false)
     }
 
     // MARK: - Block Rendering
@@ -2062,7 +2131,7 @@ struct MarkdownView: View {
         // In-document link (`#install`, #43). Never a file: it used to resolve
         // to the document's folder and open it in Finder.
         if let fragment = HeadingAnchors.inDocumentFragment(of: url) {
-            followAnchor(fragment)
+            followAnchor(fragment, isJump: true)
             return
         }
 
@@ -2103,7 +2172,7 @@ struct MarkdownView: View {
             // README.md) is the same jump as `#install`
             if let fragment = url.fragment(percentEncoded: false),
                finalURL.standardizedFileURL.path == documentURL.standardizedFileURL.path {
-                followAnchor(fragment)
+                followAnchor(fragment, isJump: true)
                 return
             }
         }
@@ -2201,14 +2270,16 @@ struct MarkdownView: View {
 
     /// Scrolls to the heading an in-document link names, as a ToC click does
     /// (`HeadingAnchors.target`: `#` and an unclaimed `#top` are the top); an
-    /// id no heading has beeps.
-    private func followAnchor(_ fragment: String, animated: Bool = true) {
+    /// id no heading has beeps. `isJump`: a link the reader clicked here (Go ▸
+    /// Back returns from it), not a cross-document open.
+    private func followAnchor(_ fragment: String, animated: Bool = true, isJump: Bool) {
         let renderer = MarkdownRenderer(theme: theme, fontScale: CGFloat(renderedFontScale))
         let headings = HeadingAnchors.headings(of: cachedBlocks, renderer: renderer)
         switch HeadingAnchors.target(forFragment: fragment, in: headings) {
         case .heading(let id):
-            selectHeading(id, animated: animated)
+            selectHeading(id, animated: animated, isJump: isJump)
         case .top where !cachedBlocks.isEmpty:
+            if isJump { recordJump(to: cachedBlocks[0].id) }
             requestScroll(to: cachedBlocks[0].id, anchor: .top, animated: animated)
         case .top, .none:
             NSSound.beep()
