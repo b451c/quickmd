@@ -166,13 +166,16 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// reads `$$…$$` again, as the formula it is (`SelectionRows`).
     let substitutesFormula: Bool
     /// Points from the column's leading edge to the text of the list item
-    /// that OWNS this block (`ListNesting`): a code block under a list item
-    /// is drawn where the item's text starts, not at the margin. 0 outside a
-    /// list. Set by the parser on `.codeBlock` rows only (a ```` ```mermaid ````
-    /// or ```` ```svg ```` fence and every other kind under an item stay at
-    /// the margin), in points at the parse's zoom (like every font size in
-    /// the rendered strings: zoom re-parses). The view pads and the measurer
-    /// narrows the block by `BlockLayout.ListInset` of it; print by
+    /// that OWNS this block (`ListNesting`): a block under a list item is
+    /// drawn where the item's text starts, not at the margin, as GitHub draws
+    /// it inside the `<li>`. 0 outside a list. Set by the parser alone
+    /// (`renderPendingRows`) on the kinds `MarkdownBlockParser.startsAtItemText`
+    /// names — code, pictures, picture rows, tables, quotes, alerts, `$$`,
+    /// svg, diagrams, a `<details>` summary row; a paragraph row carries its
+    /// item's x in its paragraph style instead — in points at the parse's
+    /// zoom (like every font size in the rendered strings: zoom re-parses).
+    /// The view pads and the measurer narrows the block by
+    /// `BlockLayout.ListInset` of it; print by
     /// `MarkdownRenderer.printedListIndent`.
     let listIndent: CGFloat
     /// The innermost HTML container (`<details>`, by `HTMLContainer.id`)

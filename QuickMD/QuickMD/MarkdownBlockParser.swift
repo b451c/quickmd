@@ -789,8 +789,8 @@ struct MarkdownBlockParser: Sendable {
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Paragraph text for the list nesting, as an image line
                     // always was (an item's paragraph; the picture or row is
-                    // drawn at the margin, like a lone image). Its other lines
-                    // continue that paragraph: nothing more to tell.
+                    // drawn at the item's text, like a lone image). Its other
+                    // lines continue that paragraph: nothing more to tell.
                     turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                     if images.count == 1, let image = images.first {
                         blocks.append(.image(index: blockIndex, url: image.url, alt: image.alt, width: image.width,
@@ -2821,10 +2821,20 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// Whether a block the list item owns is drawn at the item's text
-    /// (`MarkdownBlock.listIndent`, GitHub's blocks inside the `<li>`): a
-    /// code block. Every other kind under an item stays at the margin.
+    /// (`MarkdownBlock.listIndent`, GitHub's blocks inside the `<li>`): code,
+    /// pictures and rows of them, tables, quotes, alerts, display formulas,
+    /// svg pictures, diagrams and a `<details>` summary row (its control and
+    /// caption). Not a paragraph row — its paragraph style puts an owned
+    /// paragraph there already, a definition list keeps its own indent —
+    /// and not a heading.
     static func startsAtItemText(_ block: MarkdownBlock) -> Bool {
-        if case .codeBlock = block.content { return true }
-        return false
+        switch block.content {
+        case .codeBlock, .image, .imageRow, .table, .blockquote, .alert, .mathBlock, .svgImage, .mermaidDiagram:
+            return true
+        case .text:
+            return block.opensContainer != nil
+        case .heading:
+            return false
+        }
     }
 }

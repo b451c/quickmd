@@ -259,4 +259,156 @@ final class ListBlockColumnTests: XCTestCase {
         XCTAssertEqual(PrintImageLayout.displayWidth(imageWidth: 2000, requested: .fraction(0.5), column: 532), 250)
         XCTAssertEqual(PrintImageLayout.displayWidth(imageWidth: 2000, requested: nil), 500)
     }
+
+    // MARK: - Which blocks, which x
+
+    /// ```
+    /// - item
+    ///
+    ///   > quote            > [!NOTE] …        | a | b | …
+    ///   ![pic](pic.png)    ![a](a.png) ![b](b.png)
+    ///   $$ x^2 $$          ```svg …           ```mermaid …
+    ///   <details><summary>More</summary> hidden text </details>
+    /// - next
+    /// ```
+    /// GitHub: every one of them inside the first `<li>` — `<li><p>item</p>
+    /// <blockquote><p>quote</p></blockquote><blockquote><p>[!NOTE]<br>note
+    /// body</p></blockquote><table>…</table><p><img alt="pic"></p><p><img
+    /// alt="a"> <img alt="b"></p><p><math-renderer>$$x^2$$</math-renderer></p>
+    /// <div class="highlight highlight-text-xml-svg">…</div><div
+    /// class="highlight highlight-source-mermaid">…</div><details><summary>More
+    /// </summary><p>hidden text</p></details></li><li><p>next</p></li>` — so the
+    /// browser starts each at the `<li>`'s content edge. Here each carries
+    /// the item's text x; the paragraph inside the `<details>` hangs there as
+    /// any paragraph of the item. (GitHub draws no alert inside a list item,
+    /// only the quote; QuickMD keeps its alert, at the item's text too.) The
+    /// same blocks at the margin keep 0.
+    func testEveryBlockAnItemOwnsStartsAtTheItemsText() throws {
+        let body = """
+        > quote
+
+        > [!NOTE]
+        > note body
+
+        | a | b |
+        |---|---|
+        | 1 | 2 |
+
+        ![pic](pic.png)
+
+        ![a](a.png) ![b](b.png)
+
+        $$
+        x^2
+        $$
+
+        ```svg
+        <svg/>
+        ```
+
+        ```mermaid
+        graph TD; A-->B
+        ```
+
+        <details>
+        <summary>More</summary>
+
+        hidden text
+
+        </details>
+        """
+        let item = "- item\n\n" + body.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.isEmpty ? "" : "  " + $0 }.joined(separator: "\n") + "\n- next"
+        let blocks = parse(item)
+        XCTAssertEqual(kinds(blocks), ["text", "blockquote", "alert", "table", "image", "imagerow", "math", "svg",
+                                       "mermaid", "text", "text", "text"])
+        let itemX = try itemTextX(blocks[0])
+        XCTAssertGreaterThan(itemX, BlockLayout.Quote.leadingInset)
+        for block in blocks[1...8] { XCTAssertEqual(block.listIndent, itemX, accuracy: 0.01, block.id) }
+        let summary = blocks[9]
+        XCTAssertNotNil(summary.opensContainer)
+        XCTAssertEqual(summary.listIndent, itemX, accuracy: 0.01)
+        let hidden = try XCTUnwrap(paragraphs(blocks[10]).first)
+        XCTAssertEqual(hidden.text, "    hidden text")
+        XCTAssertEqual(try XCTUnwrap(hidden.style).headIndent, itemX, accuracy: 0.01)
+        XCTAssertEqual(blocks[10].listIndent, 0, "a paragraph row carries the x in its paragraph style")
+        XCTAssertEqual(try paragraphs(blocks[11]).first?.text, "• next")
+
+        // At the margin: the same blocks, no indent.
+        for block in parse("Intro.\n\n" + body) { XCTAssertEqual(block.listIndent, 0, block.id) }
+    }
+
+    /// Nested items (two and three levels), an ordered list whose widest
+    /// marker is "10. " (constraint 30: the block of item 8 starts where its
+    /// text does, under that hang) and a task item: each block starts at the
+    /// text of the item that OWNS it. GitHub: `<li><p>level one</p>
+    /// <blockquote>…</blockquote><ul><li><p>level two</p><blockquote>…</blockquote>
+    /// <ol><li><p>level three</p><blockquote>…`, `<ol start="8"><li><p>eight</p>
+    /// <table>…</table></li><li>…nine…</li><li>…ten…</li></ol>`, and
+    /// `<li><input type="checkbox"> task<p><img alt="pic"></p><p><math-renderer>…</p></li>`.
+    func testNestedOrderedAndTaskItemsGiveTheirBlocksTheirOwnText() throws {
+        let nested = parse("""
+        - level one
+
+          > quote one
+
+          - level two
+
+            > quote two
+
+            1. level three
+
+               > quote three
+        """)
+        XCTAssertEqual(kinds(nested), ["text", "blockquote", "text", "blockquote", "text", "blockquote"])
+        let xs = try [0, 2, 4].map { try XCTUnwrap(paragraphs(nested[$0]).last?.style).headIndent }
+        XCTAssertLessThan(xs[0], xs[1])
+        XCTAssertLessThan(xs[1], xs[2])
+        for (quote, x) in zip([1, 3, 5], xs) { XCTAssertEqual(nested[quote].listIndent, x, accuracy: 0.01) }
+
+        let table = "\n\n   | a | b |\n   |---|---|\n   | 1 | 2 |"
+        let ordered = parse("8. eight" + table + "\n\n9. nine\n10. ten")
+        XCTAssertEqual(kinds(ordered), ["text", "table", "text"])
+        let hang = try itemTextX(ordered[2])
+        XCTAssertEqual(try itemTextX(ordered[0]), hang, accuracy: 0.01)
+        XCTAssertEqual(ordered[1].listIndent, hang, accuracy: 0.01)
+        XCTAssertGreaterThan(hang, try itemTextX(parse("8. eight" + table)[0]),
+                             "the widest marker of the list, not the item's own")
+
+        let task = parse("- [ ] task\n\n  ![pic](pic.png)\n\n  $$\n  x\n  $$")
+        XCTAssertEqual(kinds(task), ["text", "image", "math"])
+        let taskX = try itemTextX(task[0])
+        for block in task.dropFirst() { XCTAssertEqual(block.listIndent, taskX, accuracy: 0.01, block.id) }
+    }
+
+    /// A picture on a line of the item's first paragraph (`- a⏎  ![i](x)`)
+    /// is the item's too (GitHub: `<li>a\n<img alt="i"></li>`): at its text.
+    func testAPictureInTheItemsFirstParagraphStartsAtItsText() throws {
+        let blocks = parse("- a\n  ![i](pic.png)\n- b")
+        XCTAssertEqual(kinds(blocks), ["text", "image", "text"])
+        XCTAssertEqual(blocks[1].listIndent, try itemTextX(blocks[0]), accuracy: 0.01)
+    }
+
+    /// Zoom: the indent of every kind is the item's text x at the parse's
+    /// zoom, as for code (`ListContentTests.testTheIndentFollowsTheItemAtEveryZoom`).
+    func testTheIndentFollowsTheItemAtEveryZoom() throws {
+        for scale: CGFloat in [1, 1.5, 2] {
+            let blocks = parse("- item\n\n  > quote\n\n  | a |\n  |---|\n  | 1 |", fontScale: scale)
+            let itemX = try itemTextX(blocks[0])
+            XCTAssertGreaterThan(itemX, 16 * scale)
+            for block in blocks.dropFirst() { XCTAssertEqual(block.listIndent, itemX, accuracy: 0.01, block.id) }
+        }
+    }
+
+    /// Print moves every owned block in by the item's PRINTED text x — the
+    /// marker characters alone, print has no gutter
+    /// (`MarkdownRenderer.printedListIndent`) — the same number for each kind.
+    func testEveryPrintedBlockUnderAnItemLinesUpWithThePrintedText() throws {
+        let blocks = MarkdownBlockParser(colorScheme: .light).parse("1. Step\n\n   > quote\n\n   | a |\n   |---|\n   | 1 |")
+        let prefix = ("1. " as NSString).size(withAttributes: [
+            .font: MarkdownTheme.exportTheme(for: .light).fonts.appKit(size: 14)]).width
+        for block in blocks.dropFirst() {
+            XCTAssertEqual(MarkdownRenderer.printedListIndent(block.listIndent), prefix, accuracy: 0.01, block.id)
+        }
+    }
 }

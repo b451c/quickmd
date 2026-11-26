@@ -360,9 +360,9 @@ final class ListContentTests: XCTestCase {
         XCTAssertFalse(shape(blocks).contains { $0.hasPrefix("C") }, "\(shape(blocks))")
     }
 
-    /// A picture, a table, a quote or a formula under an item stays at the
-    /// margin (only code is indented), but it is the item's: code after it
-    /// is still the item's code and the numbering goes on.
+    /// A picture, a table, a quote or a formula under an item is the item's:
+    /// it starts at the item's text (1.17, T4), code after it is still the
+    /// item's code and the numbering goes on.
     /// GitHub: all of them and every `<pre><code>code after …` inside the
     /// first `<li>`, then `<li><p>Next</p></li>`.
     func testOtherBlocksUnderAnItemKeepTheListGoing() throws {
@@ -394,17 +394,23 @@ final class ListContentTests: XCTestCase {
         let codes = blocks.filter { if case .codeBlock = $0.content { return true }; return false }
         XCTAssertEqual(codes.count, 4, "\(shape(blocks))")
         let itemX = try itemTextX(blocks[0])
-        for code in codes { XCTAssertEqual(code.listIndent, itemX, accuracy: 0.01) }
+        for block in blocks.dropFirst().dropLast() { XCTAssertEqual(block.listIndent, itemX, accuracy: 0.01, block.id) }
+        XCTAssertEqual(blocks.dropFirst().dropLast().map { $0.id.prefix(while: { $0 != "-" }) },
+                       ["image", "code", "table", "code", "blockquote", "code", "math", "code"])
         let next = try XCTUnwrap(blocks.last)
         XCTAssertEqual(try paragraphs(next).first?.text, "2. Next")
         XCTAssertEqual(try itemTextX(next), itemX, accuracy: 0.01)
     }
 
-    /// Only a code block is drawn at the item's text; a diagram fence under
-    /// an item is not indented (its views know nothing of an indent).
-    func testADiagramFenceUnderAnItemIsNotIndented() {
+    /// A diagram or svg fence under an item starts at the item's text, as a
+    /// code fence does (1.17, O10 (b); until 1.16 both stayed at the margin).
+    /// GitHub: `<li><p>item</p><div class="highlight highlight-source-mermaid">…</div>
+    /// <div class="highlight highlight-text-xml-svg">…</div></li>` (it draws them as code).
+    func testADiagramFenceUnderAnItemStartsAtTheItemText() throws {
         let blocks = parse("- item\n\n  ```mermaid\n  graph TD; A-->B\n  ```\n\n  ```svg\n  <svg/>\n  ```")
-        for block in blocks.dropFirst() { XCTAssertEqual(block.listIndent, 0, block.id) }
+        XCTAssertEqual(blocks.map(\.id), ["text-0", "mermaid-1", "svg-2"])
+        let itemX = try itemTextX(blocks[0])
+        for block in blocks.dropFirst() { XCTAssertEqual(block.listIndent, itemX, accuracy: 0.01, block.id) }
     }
 
     /// The code box never moves in more than half the column, in the

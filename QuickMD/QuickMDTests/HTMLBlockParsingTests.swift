@@ -302,29 +302,30 @@ final class HTMLBlockParsingTests: XCTestCase {
     // MARK: - S4: `<details>` inside a list item
 
     /// GitHub: `<ol><li>a <details><summary>S</summary><p>body</p></details></li><li>b</li></ol>`
-    /// — ONE list, b is item 2. The summary row and the body are item a's.
-    /// The summary row keeps the margin (its control and caption are the
-    /// view's: `BlockLayout.ContainerSummary`); only the numbering follows
-    /// the item. Where the summary and the container's rows sit under an
-    /// item is the later list-content task's (see the pin below).
+    /// — ONE list, b is item 2. The summary row and the body are item a's,
+    /// and both start at the item's text, as the `<details>` sits inside the
+    /// `<li>` (1.17, T4): the summary row carries the item's text x as its
+    /// `listIndent` (the view moves the control and the caption in by it,
+    /// `BlockLayout.ListInset`), its caption keeps no paragraph indent of
+    /// its own, and the body hangs at the same x as any paragraph of the item.
     func testDetailsInsideAnItemKeepTheListGoing() throws {
         let markdown = "1. a\n   <details>\n   <summary>S</summary>\n\n   body\n   </details>\n1. b"
         XCTAssertEqual(try markers(markdown), "1 2")
         let blocks = parse(markdown)
         let summary = try XCTUnwrap(blocks.first { $0.opensContainer != nil })
         XCTAssertEqual(plainText(summary), "S")
-        // KNOWN LIMITATION, pinned on purpose and NOT changed by the PR #66
-        // follow-ups: the summary row of a `<details>` an item owns stays at
-        // the margin, and the rows inside that container keep the placement
-        // they have today. Moving them to the item's text column (the view's
-        // control with them) belongs to the later task "block content under
-        // a list item starts at the item's text" (1.17 spec, T4), which
-        // updates this pin.
-        XCTAssertEqual(summary.listIndent, 0)
+        let itemX = try XCTUnwrap(paragraphs(blocks[0]).first?.style).headIndent
+        XCTAssertEqual(summary.listIndent, itemX, accuracy: 0.01)
         XCTAssertTrue(try paragraphs(summary).allSatisfy { ($0.style?.headIndent ?? 0) == 0 })
         let body = try XCTUnwrap(blocks.first { plainText($0) == "body" })
         XCTAssertEqual(container(body), 0)
-        XCTAssertGreaterThan(try XCTUnwrap(paragraphs(body).first?.style).headIndent, 0, "the body is the item's")
+        XCTAssertEqual(try XCTUnwrap(paragraphs(body).first?.style).headIndent, itemX, accuracy: 0.01,
+                       "the body is the item's")
+        // The summary row keeps its container fields with the indent.
+        XCTAssertEqual(summary.opensContainer?.id, container(body))
+        // At the margin a `<details>` is no item's: no indent.
+        let margin = parse("<details>\n<summary>S</summary>\n\nbody\n</details>")
+        XCTAssertEqual(try XCTUnwrap(margin.first { $0.opensContainer != nil }).listIndent, 0)
         // A default summary (no `<summary>`) and a one-line details too.
         XCTAssertEqual(try markers("1. a\n   <details>\n\n   body\n   </details>\n1. b"), "1 2")
         XCTAssertEqual(try markers("1. a\n   <details><summary>S</summary>body</details>\n1. b"), "1 2")
