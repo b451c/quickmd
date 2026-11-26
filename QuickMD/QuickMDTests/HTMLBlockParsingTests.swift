@@ -113,29 +113,42 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// <ol><li>Step
     ///  </li></ol>
     /// ```
-    /// QuickMD reads no top-level indented code, and four columns (or a
-    /// tab) start no comment block in either pass: the line is the item's
-    /// text, the definition below is taken (as before PR #66). Until the
-    /// fix the definitions pre-pass took the line for a comment the block
-    /// loop did not see, and dropped every definition after it.
+    /// For cmark the unclosed comment is item 1's and ends with the item:
+    /// item 2 and the definition follow. Both passes read it so
+    /// (`commentStart` past the item's content column, `CommentBlockReader
+    /// .endsBefore`): the comment is hidden, the definition taken. Until
+    /// 8212d34 the pre-pass took the line for a comment the block loop did
+    /// not see, and dropped every definition after it. Deviation kept:
+    /// GitHub's sanitizer then hides the rest of the page too.
     func testThePrePassAndTheBlockLoopAgreeOnACommentStart() {
-        for indent in ["    ", "\t", "  \t", "      "] {
+        for indent in ["   ", "    ", "\t", "  \t", "      "] {
             let blocks = parse("1. Step\n\(indent)<!-- TODO\n2. Step two\n\n[docs]: https://example.com\nSee [docs].")
             let last = try? XCTUnwrap(blocks.last)
             XCTAssertEqual(last.flatMap(plainText), "See docs.", "indent \(indent.debugDescription)")
             XCTAssertEqual(last.map(links)?["docs"], URL(string: "https://example.com"),
                            "indent \(indent.debugDescription)")
+            XCTAssertFalse(texts(blocks).contains { $0.contains("TODO") }, "indent \(indent.debugDescription)")
+            XCTAssertTrue(texts(blocks).contains { $0.contains("Step two") }, "indent \(indent.debugDescription)")
         }
     }
 
     func testACommentBlockStartsAfterAtMostThreeSpaces() {
         for line in ["<!--", " <!-- x", "   <!-- x -->", "<!-->"] {
             XCTAssertNotNil(HTMLBlockSyntax.commentStart(in: line), line)
-            XCTAssertTrue(MarkdownBlockParser.startsHTMLBlock(MarkdownBlockParser.markerLine(line)), line)
+            XCTAssertTrue(MarkdownBlockParser.startsHTMLBlock(line, marker: MarkdownBlockParser.markerLine(line)), line)
         }
         for line in ["    <!--", "\t<!--", " \t<!--", "<!-", "x <!--", "<!—"] {
             XCTAssertNil(HTMLBlockSyntax.commentStart(in: line), line)
         }
+        // The context-free test reads a comment on the LINE, not its marker
+        // (`<!-` and `<!—` stay loose kind-4 starts, as before).
+        for line in ["    <!--", "\t<!--", " \t<!-- x -->"] {
+            XCTAssertFalse(MarkdownBlockParser.startsHTMLBlock(line, marker: MarkdownBlockParser.markerLine(line)), line)
+        }
+        // Counted from the owning item's content column.
+        XCTAssertNotNil(HTMLBlockSyntax.commentStart(in: "    <!--", contentColumn: 2))
+        XCTAssertNotNil(HTMLBlockSyntax.commentStart(in: "\t <!--", contentColumn: 2))
+        XCTAssertNil(HTMLBlockSyntax.commentStart(in: "      <!--", contentColumn: 2))
         // Three spaces: both passes read the comment, so the definition in it
         // is not one (GitHub: `<p>See [a]</p>`).
         let blocks = parse("   <!--\n[a]: http://x\n-->\nSee [a]")
@@ -284,6 +297,9 @@ final class HTMLBlockParsingTests: XCTestCase {
         let blocks = parse(markdown)
         let summary = try XCTUnwrap(blocks.first { $0.opensContainer != nil })
         XCTAssertEqual(plainText(summary), "S")
+        // KNOWN LIMITATION, pinned until a later task changes it: the
+        // summary row stays at the margin (the summary will move to the
+        // item's text column; that needs the view's control to move too).
         XCTAssertEqual(summary.listIndent, 0)
         XCTAssertTrue(try paragraphs(summary).allSatisfy { ($0.style?.headIndent ?? 0) == 0 })
         let body = try XCTUnwrap(blocks.first { plainText($0) == "body" })
@@ -537,6 +553,133 @@ final class HTMLBlockParsingTests: XCTestCase {
             return { _ = renderer.renderInline(line) }
         }
         XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
+    // MARK: - Round 2: what follows a comment, and comments beside tags
+
+    /// GitHub: `one⏎⏎<!-- a --> <!-- b -->⏎⏎two` draws one and two only;
+    /// `<!-- x --><details>` opens a details.
+    func testCommentsAfterACommentDrawNothingAndATagAfterOneIsRead() {
+        let two = parse("one\n\n<!-- a --> <!-- b -->\n\ntwo")
+        XCTAssertEqual(texts(two), ["one", "two"])
+        XCTAssertEqual(two.count, 2, "no empty row")
+        for markdown in ["<!-- x --><details>\n<summary>S</summary>\n\nbody\n</details>\nafter",
+                         "<!--\nx\n--> <details>\n<summary>S</summary>\n\nbody\n</details>\nafter",
+                         "<!-- x --> <!-- y --><details><summary>S</summary>\n\nbody\n</details>\nafter"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(blocks.compactMap(plainText), ["S", "body", "after"], markdown)
+            XCTAssertEqual(opens(blocks.first)?.id, 0, markdown)
+            XCTAssertEqual(blocks.map(container), [nil, 0, nil], markdown)
+        }
+        // The caption after a comment is drawn, so its references count.
+        XCTAssertEqual(footnoteList(parse("<!-- x --><details><summary>S[^a]</summary>\n</details>\n\n[^a]: A")),
+                       ["1. A"])
+    }
+
+    /// `<!-- a --> t <!-- b⏎more⏎-->⏎after`: the second comment does not
+    /// close on its line, so it opens the block again, as a line start would
+    /// (GitHub's sanitizer drops everything after it; QuickMD ends it at the
+    /// next `-->`).
+    func testAnUnclosedCommentAfterTextOpensTheBlockAgain() {
+        XCTAssertEqual(texts(parse("<!-- a --> t <!-- b\nmore\n-->\nafter")), ["t", "after"])
+        XCTAssertEqual(texts(parse("<!-- a --> <!-- b\nmore\n--> after")), ["after"])
+        // A `<!--` in a code span is code, not an opener.
+        XCTAssertEqual(texts(parse("<!-- a --> use `<!--` here\nnext")), ["use <!-- here", "next"])
+    }
+
+    /// GitHub: `<details> <!-- note -->⏎<summary>X</summary>⏎⏎body⏎</details>
+    /// <!-- end -->` is caption X and the body, nothing else. A tag inside a
+    /// comment is no tag.
+    func testACommentBesideContainerTagsIsNothing() {
+        let blocks = parse("<details> <!-- note -->\n<summary>X</summary>\n\nbody\n</details> <!-- end -->")
+        XCTAssertEqual(blocks.compactMap(plainText), ["X", "body"])
+        XCTAssertEqual(blocks.count, 2)
+        XCTAssertEqual(opens(blocks.first)?.id, 0)
+        let hidden = parse("<details><!-- <summary>No</summary> -->\n<summary>Yes</summary>\n</details>")
+        XCTAssertEqual(hidden.compactMap(plainText), ["Yes"])
+        XCTAssertEqual(parse("<details><summary>A <!-- x --> B</summary>\n</details>").compactMap(plainText), ["A B"])
+    }
+
+    /// `- item⏎⏎    <!--⏎    old one⏎⏎    old two⏎    -->⏎⏎- next` → GitHub:
+    /// items "item" and "next", the comment hidden (four columns are two
+    /// past the item's content column). A definition inside it is none.
+    func testACommentIndentedUnderAnItemIsHidden() throws {
+        let blocks = parse("- item\n\n    <!--\n    old one\n\n    old two\n    -->\n\n- next")
+        XCTAssertFalse(texts(blocks).contains { $0.contains("old") }, "\(texts(blocks))")
+        XCTAssertEqual(try markers("- item\n\n    <!--\n    old one\n\n    old two\n    -->\n\n- next"), "• •")
+        let definition = parse("- item\n\n    <!--\n    [a]: http://x\n    -->\n\nSee [a]")
+        XCTAssertEqual(texts(definition).last, "See [a]")
+        XCTAssertTrue(links(try XCTUnwrap(definition.last)).isEmpty)
+        // Four columns past the content column: the item's indented code.
+        let code = parse("- a\n\n      <!-- x -->")
+        XCTAssertTrue(code.contains { if case .codeBlock(let text, _) = $0.content { return text == "<!-- x -->" }
+                                      return false })
+        // An unclosed one ends with its item (cmark), in both passes: the
+        // fence at the margin is code, its `[b]:` no definition, and the
+        // definition after it is taken. (GitHub's sanitizer then drops the
+        // rest of the page; see `testThePrePassAndTheBlockLoopAgreeOnACommentStart`.)
+        let fenced = parse("- item\n\n    <!-- open\n```\n[b]: http://y\n```\n\n[a]: http://x\nSee [a] [b]")
+        XCTAssertTrue(fenced.contains { if case .codeBlock(let text, _) = $0.content { return text == "[b]: http://y" }
+                                        return false })
+        XCTAssertEqual(texts(fenced).last, "See a [b]")
+        XCTAssertEqual(links(try XCTUnwrap(fenced.last)), ["a": URL(string: "http://x")!])
+    }
+
+    /// `> quoted⏎    <!-- note --> continued` → GitHub keeps "continued" in
+    /// the quote: four columns start no HTML block, so the line is lazy.
+    func testAFarIndentedCommentLineContinuesAQuoteLazily() throws {
+        let blocks = parse("> quoted\n    <!-- note --> continued")
+        XCTAssertEqual(blocks.count, 1)
+        guard case .blockquote(let content, _) = try XCTUnwrap(blocks.first).content else { return XCTFail() }
+        XCTAssertTrue(content.contains("continued"), content)
+    }
+
+    /// `> <!-- a⏎>⏎> b -->⏎> c` → GitHub: the quote shows "c" only. KNOWN
+    /// DEVIATION, pinned: a quote's body is read by the quote branch, and a
+    /// comment across its blank line shows its source (the pre-pass would
+    /// have to read quote comments too). A later task changes this pin.
+    func testAQuoteCommentAcrossABlankLineShowsItsSource() throws {
+        guard case .blockquote(let content, _) = try XCTUnwrap(parse("> <!-- a\n>\n> b -->\n> c").first).content else {
+            return XCTFail()
+        }
+        XCTAssertTrue(content.contains("<!-- a"), content)
+        // Without a blank line inside, the soft-joined comment is hidden.
+        guard case .blockquote(let joined, _) = try XCTUnwrap(parse("> <!-- a\n> b -->\n> c").first).content else {
+            return XCTFail()
+        }
+        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody(joined).characters)
+            .trimmingCharacters(in: .whitespacesAndNewlines), "c")
+    }
+
+    // MARK: - Round 2: heading ids, summary footnotes, container-line text in items
+
+    /// GitHub (`mode=markdown`): `## A <!-- x -->`, `## A`, `## A <!-- y -->`,
+    /// `## A  <!-- z --> B`, `## A B` → `a-`, `a`, `a--1`, `a---b`, `a-b`.
+    func testDuplicateHeadingIdsWithComments() {
+        let blocks = parse("## A <!-- x -->\n\n## A\n\n## A <!-- y -->\n\n## A  <!-- z --> B\n\n## A B")
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(HeadingAnchors.ids(for: HeadingAnchors.headings(of: blocks, renderer: renderer).map(\.text)),
+                       ["a-", "a", "a--1", "a---b", "a-b"])
+        XCTAssertEqual(ToCEntry.entries(of: blocks).prefix(3).map { $0.shownTitle(renderer: renderer) }, ["A", "A", "A"])
+    }
+
+    /// GitHub: `<summary><code>[^b]</code></summary>` then `Text[^a] and[^b]`
+    /// numbers a 1 and b 2: the pre-pass counts what the summary DRAWS.
+    func testASummaryCountsTheReferencesItDraws() {
+        let blocks = parse("<details>\n<summary><code>[^b]</code></summary>\n</details>\n\nText[^a] and[^b]\n\n"
+            + "[^a]: A\n[^b]: B")
+        XCTAssertEqual(footnoteList(blocks), ["1. A", "2. B"])
+        XCTAssertEqual(footnoteList(parse("<details>\n<summary>S[^b]</summary>\n</details>\n\nText[^a]\n\n"
+            + "[^a]: A\n[^b]: B")), ["1. B", "2. A"])
+    }
+
+    /// `- a⏎⏎  <details> text⏎      more` → GitHub: "text more" inside the
+    /// details in item a. The line's text opens a paragraph in the nesting
+    /// too, so "more" goes on with it instead of becoming indented code.
+    func testTextOnAContainerLineOpensAParagraphForTheNesting() {
+        let blocks = parse("- a\n\n  <details> text\n      more")
+        XCTAssertFalse(blocks.contains { if case .codeBlock = $0.content { return true } else { return false } })
+        XCTAssertTrue(texts(blocks).contains("text more"), "\(texts(blocks))")
     }
 
     // MARK: - Behaviours the PR claims

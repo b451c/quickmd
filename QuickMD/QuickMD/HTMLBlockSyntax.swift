@@ -107,11 +107,13 @@ enum HTMLBlockSyntax {
     /// follows it is ever swallowed into the caption. A blank line or a
     /// fence ends the look-ahead (GitHub's HTML block ends at the blank
     /// line; a fence is code, its `<details>` no tag). Without an end, the
-    /// summary is the rest of its own line.
-    static func containerLine(in lines: [String], at index: Int) -> (events: [ContainerEvent], end: Int)? {
-        let first = lines[index].drop(while: { $0 == " " || $0 == "\t" })
-        guard let tag = leadingTag(first),
-              containerTags[tag.name] != nil || (tag.name == summaryTag && !tag.isClosing) else { return nil }
+    /// summary is the rest of its own line. `firstLine`: read in place of
+    /// `lines[index]` (the rest of a comment's last line, `CommentBlockReader
+    /// .Line.containerTail`).
+    static func containerLine(in lines: [String], at index: Int,
+                              firstLine: Substring? = nil) -> (events: [ContainerEvent], end: Int)? {
+        let first = (firstLine ?? lines[index][...]).drop(while: { $0 == " " || $0 == "\t" })
+        guard startsContainerLine(first) else { return nil }
 
         var pieces = tags(in: first)
         var end = index + 1
@@ -333,13 +335,25 @@ enum HTMLBlockSyntax {
     }
 
     /// `text` cut into tags and the text between them. A `<` that does not
-    /// start a well-formed tag is text. Only called on container lines
-    /// (they start with a container tag), never on paragraph text.
+    /// start a well-formed tag is text. A complete HTML comment is nothing
+    /// (`skippingInlineComment`): a tag inside it is no tag, and a container
+    /// line holding only a comment beside its tags has no text
+    /// (`<details> <!-- note -->`). Only called on container lines (they
+    /// start with a container tag), never on paragraph text.
     static func tags(in text: Substring) -> [Piece] {
         var pieces: [Piece] = []
         var plain = ""
+        // Once a `<!--` finds no `-->`, none after it can.
+        var commentCloserMissing = false
         var i = text.startIndex
         while i < text.endIndex {
+            if text[i] == "<", !commentCloserMissing, opensComment(text[i...]) {
+                if let rest = skippingInlineComment(text[i...]) {
+                    i = rest.startIndex
+                    continue
+                }
+                commentCloserMissing = true
+            }
             if text[i] == "<", let (tag, next) = tag(in: text, at: i) {
                 if !plain.isEmpty { pieces.append(.text(plain)); plain = "" }
                 pieces.append(.tag(tag))
@@ -475,26 +489,48 @@ enum HTMLBlockSyntax {
 
     // MARK: Comments
 
-    /// The HTML comment block that starts on `lines[index]`: the line after
-    /// it, and the text after its `-->` (`CommentBlockReader.Line.last`).
-    /// Nil when no comment block starts there.
+    /// The HTML comment block that starts on `lines[index]`, or nil when no
+    /// comment block starts there. `contentColumn`: the content column of
+    /// the list item that owns the line (`ListNesting`), 0 outside a list.
     ///
     /// CommonMark HTML block kind 2: the line starts a comment block
     /// (`commentStart`); the block ends with the first line that contains
-    /// `-->` (the start line included: `<!-- note -->`, `<!-->`). A comment
-    /// that never closes runs to the end of the document, as it does on
-    /// GitHub.
-    static func commentBlock(in lines: [String], at index: Int) -> (end: Int, after: Substring?)? {
+    /// `-->` (the start line included: `<!-- note -->`, `<!-->`), or before
+    /// the first line its item does not reach (`CommentBlockReader
+    /// .endsBefore`). A comment that never closes otherwise runs to the end
+    /// of the document, as it does on GitHub.
+    static func commentBlock(in lines: [String], at index: Int, contentColumn: Int = 0) -> CommentBlock? {
         var reader = CommentBlockReader()
-        var next = index
-        while next < lines.count {
-            switch reader.read(lines[next]) {
-            case .none: return nil   // only the first line can say so
-            case .inside: next += 1
-            case .last(let after): return (next + 1, after)
-            }
+        guard let first = reader.read(lines[index], contentColumn: contentColumn) else { return nil }
+        var block = CommentBlock(end: index + 1, shown: [], containerTail: nil)
+        func take(_ line: CommentBlockReader.Line, at position: Int) {
+            if let shown = line.shown { block.shown.append((line: position, text: shown)) }
+            block.containerTail = line.containerTail
+            block.end = position + 1
         }
-        return (lines.count, nil)
+        take(first, at: index)
+        var next = index + 1
+        while reader.isOpen, next < lines.count {
+            // `read` returns nil only for a line the block does not reach.
+            guard !reader.endsBefore(lines[next]),
+                  let line = reader.read(lines[next], contentColumn: contentColumn) else { break }
+            take(line, at: next)
+            next += 1
+        }
+        if reader.isOpen { block.end = lines.count }
+        return block
+    }
+
+    /// A comment block as the block loop takes it (`commentBlock`).
+    struct CommentBlock {
+        /// The line after the block.
+        var end: Int
+        /// The text its lines show outside the comments (`CommentBlockReader
+        /// .Line.shown`), by line index, each a paragraph of its own.
+        var shown: [(line: Int, text: Substring)]
+        /// The block's last line goes on with a container line
+        /// (`CommentBlockReader.Line.containerTail`).
+        var containerTail: Substring?
     }
 
     /// A comment block read line by line: the ONE rule for what starts,
@@ -503,57 +539,161 @@ enum HTMLBlockSyntax {
     /// Two predicates once disagreed: the pre-pass took `    <!--` (four
     /// spaces) for a comment the block loop did not see, and swallowed every
     /// link definition after it.
+    ///
+    /// After a closing `-->` the rest of the line is read as GitHub's HTML
+    /// block holds it: complete comments and white space are nothing; a
+    /// `<!--` that does not close on the line opens the block again, as a
+    /// line start would (`<!-- a --> t <!-- b`); what is left is text to
+    /// show (`shown`), unless it starts with a container or summary tag,
+    /// which the block loop reads as a container line (`containerTail`).
     struct CommentBlockReader {
-        enum Line: Equatable {
-            /// No comment block is open and the line starts none.
-            case none
-            /// A line of the block (its first one too); the block goes on.
-            case inside
-            /// The block's last line: the one with `-->`. `after`: the text
-            /// after that `-->`, its leading white space dropped; nil when
-            /// there is none. GitHub shows it (it is part of the HTML block).
-            case last(after: Substring?)
+        /// What a line of a comment block holds besides its comments.
+        struct Line: Equatable {
+            /// Text outside the comments, drawn as a paragraph of its own
+            /// (complete comments inside it are hidden by the inline pass).
+            var shown: Substring?
+            /// The block ended on this line and the rest starts with a
+            /// container or summary tag (`<!-- x --><details>`).
+            var containerTail: Substring?
         }
 
         /// A comment block is open: the next line is its text or its end.
         private(set) var isOpen = false
+        /// The content column of the item that owns the open block.
+        private var column = 0
 
-        mutating func read(_ line: String) -> Line {
+        /// Whether the open block ends BEFORE `line`: a line that is not
+        /// blank and does not reach the owning item's content column closes
+        /// the item, and with it the HTML block (CommonMark: no laziness for
+        /// HTML blocks). Closes the block then.
+        mutating func endsBefore(_ line: String) -> Bool {
+            guard isOpen, column > 0, !MarkdownRenderer.isBlankLine(line),
+                  MarkdownBlockParser.indentColumns(line) < column else { return false }
+            isOpen = false
+            return true
+        }
+
+        /// The line as part of a comment block, or nil when it is none (no
+        /// block open, none starts). `contentColumn`: the content column of
+        /// the item that owns the line, for a block that starts on it.
+        /// Call `endsBefore` first for a line after an open block's.
+        mutating func read(_ line: String, contentColumn: Int) -> Line? {
             let from: String.Index
             if isOpen {
                 from = line.startIndex
             } else {
-                guard let start = HTMLBlockSyntax.commentStart(in: line) else { return .none }
+                guard let start = HTMLBlockSyntax.commentStart(in: line, contentColumn: contentColumn) else {
+                    return nil
+                }
+                column = contentColumn
                 // The closer may overlap the opener's dashes (`<!-->`, `<!--->`).
                 from = line.utf8.index(start, offsetBy: 2)
             }
             guard let end = HTMLBlockSyntax.commentCloserEnd(in: line[...], from: from) else {
                 isOpen = true
-                return .inside
+                return Line()
             }
+            return rest(line[end...])
+        }
+
+        /// The rest of a line after a `-->` that closed the block.
+        private mutating func rest(_ text: Substring) -> Line {
             isOpen = false
-            let after = line[end...].drop(while: { $0 == " " || $0 == "\t" })
-            return .last(after: after.isEmpty ? nil : after)
+            var rest = text.drop(while: { $0 == " " || $0 == "\t" })
+            while HTMLBlockSyntax.opensComment(rest) {
+                guard let after = HTMLBlockSyntax.skippingInlineComment(rest) else {
+                    isOpen = true   // opens again and goes on
+                    return Line()
+                }
+                rest = after.drop(while: { $0 == " " || $0 == "\t" })
+            }
+            if rest.isEmpty { return Line() }
+            if HTMLBlockSyntax.startsContainerLine(rest) { return Line(containerTail: rest) }
+            if let opener = HTMLBlockSyntax.unclosedCommentStart(in: rest) {
+                isOpen = true
+                var shown = rest[..<opener]
+                while let last = shown.last, last == " " || last == "\t" { shown = shown.dropLast() }
+                return Line(shown: shown.isEmpty ? nil : shown)
+            }
+            return Line(shown: rest)
         }
     }
 
     /// Where `<!--` starts on `line` when the line starts a comment block —
-    /// the ONE test, for every caller (`CommentBlockReader`,
-    /// `MarkdownBlockParser.startsHTMLBlock`, the block loop's summary
-    /// check): up to three leading spaces, then `<!--`. Four columns are
-    /// indented code in CommonMark, and so is a tab; such a line stays text
-    /// here (this parser reads no top-level indented code). A byte scan: a
-    /// line that does not start with `<` costs a few byte reads.
-    static func commentStart(in line: String) -> String.Index? {
+    /// the ONE test: at most three columns of indentation past
+    /// `contentColumn`, then `<!--`. The block loop and the definitions
+    /// pre-pass pass the content column of the item that owns the line
+    /// (`MarkdownBlockParser.itemColumn`), so `- item⏎⏎    <!--` is a
+    /// comment, as on GitHub; context-free callers (`MarkdownBlockParser
+    /// .startsHTMLBlock`: laziness, table and paragraph ends, footnote
+    /// bodies) pass 0 — they ask about the line as given. Four columns more
+    /// (a tab counts to the next multiple of 4) are indented code in
+    /// CommonMark; such a line stays text here. A byte scan: a line that
+    /// does not start with white space or `<` costs one byte read.
+    static func commentStart(in line: String, contentColumn: Int = 0) -> String.Index? {
         let utf8 = line.utf8
         var index = utf8.startIndex
-        var spaces = 0
-        while index < utf8.endIndex, utf8[index] == UInt8(ascii: " ") {
-            spaces += 1
-            guard spaces <= 3 else { return nil }
+        var columns = 0
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            if byte == UInt8(ascii: " ") {
+                columns += 1
+            } else if byte == UInt8(ascii: "\t") {
+                columns += 4 - columns % 4
+            } else {
+                break
+            }
+            guard columns <= contentColumn + 3 else { return nil }
             index = utf8.index(after: index)
         }
         return opensComment(line[index...]) ? index : nil
+    }
+
+    /// Whether `text` starts with a container tag or an opening `<summary>`
+    /// — what `containerLine` takes for a container line.
+    static func startsContainerLine(_ text: Substring) -> Bool {
+        guard let tag = leadingTag(text) else { return false }
+        return containerTags[tag.name] != nil || (tag.name == summaryTag && !tag.isClosing)
+    }
+
+    /// Where the first `<!--` of `text` that has no `-->` after it starts,
+    /// as the renderer's inline pass reads the text: formulas, escapes, code
+    /// spans and complete comments are passed over. Nil when there is none.
+    static func unclosedCommentStart(in text: Substring) -> String.Index? {
+        guard text.utf8.contains(UInt8(ascii: "<")) else { return nil }
+        let string = String(text)
+        let utf8 = string.utf8
+        let codeSpans = InlineSyntaxScanner.CodeSpanTable(string)
+        var formulas = InlineMathSegmenter.Cursor(string, codeSpans: codeSpans)
+        var index = string.startIndex
+        while index < string.endIndex {
+            let offset = utf8.distance(from: utf8.startIndex, to: index)
+            if !formulas.formulas.isEmpty, let formula = formulas.formula(at: offset) {
+                formulas.pass()
+                index = utf8.index(utf8.startIndex, offsetBy: formula.end)
+                continue
+            }
+            let byte = utf8[index]
+            let next = utf8.index(after: index)
+            if byte == UInt8(ascii: "\\"), next < string.endIndex, utf8[next] < 0x80,
+               MarkdownTheme.escapableChars.contains(Character(Unicode.Scalar(utf8[next]))) {
+                index = utf8.index(after: next)
+                continue
+            }
+            if byte == UInt8(ascii: "`") {
+                index = codeSpans.span(at: string[index...]).end
+                continue
+            }
+            if byte == UInt8(ascii: "<"), opensComment(string[index...]) {
+                guard let after = skippingInlineComment(string[index...]) else {
+                    return text.utf8.index(text.startIndex, offsetBy: offset)
+                }
+                index = after.startIndex
+                continue
+            }
+            index = next
+        }
+        return nil
     }
 
     /// Whether `text` starts with `<!--` (bytes).

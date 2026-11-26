@@ -292,7 +292,7 @@ struct FootnoteDefinitionBody {
         lines.append(text)
         let range = NSRange(marker.startIndex..., in: marker)
         let closesParagraph = MarkdownBlockParser.headerRegex.firstMatch(in: marker, range: range) != nil
-            || MarkdownRenderer.isThematicBreak(marker) || MarkdownBlockParser.startsHTMLBlock(marker)
+            || MarkdownRenderer.isThematicBreak(marker) || MarkdownBlockParser.startsHTMLBlock(text, marker: marker)
         paragraphOpen = !closesParagraph
         onlyDefinitions = false
         return .taken
