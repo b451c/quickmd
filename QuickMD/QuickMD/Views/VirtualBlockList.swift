@@ -1546,6 +1546,10 @@ struct VirtualBlockList: NSViewRepresentable {
         /// view does not rebuild them, so a highlight would simply be missing
         /// until they left the prepared area and came back.
         func refreshMaterializedRootViews() {
+            // First, and whatever is materialized: every cell built before
+            // this refresh shows the old drawing — the ones waiting in AppKit's
+            // reuse queue too (`RowCellReuse`).
+            cellReuse.refreshed()
             guard let tableView else { return }
             let area = tableView.preparedContentRect.union(tableView.visibleRect)
             let range = tableView.rows(in: area)
@@ -1554,9 +1558,30 @@ struct VirtualBlockList: NSViewRepresentable {
                 guard row >= 0, row < blocks.count else { continue }
                 guard let cell = tableView.view(atColumn: 0, row: row,
                                                 makeIfNecessary: false) as? BlockHostingCell else { continue }
-                cell.hostingView.rootView = rootView(for: row)
+                host(row, in: cell)
                 configureSelectionTint(cell, row: row)
             }
+        }
+
+        /// What every cell shows was built after which install and refresh
+        /// (`RowCellReuse`).
+        private var cellReuse = RowCellReuse()
+
+        #if DEBUG
+        /// Work counters for the T9 probe: root views assigned, and cells that
+        /// AppKit handed back for a question about the row they already showed.
+        static var rootViewAssignments = 0
+        static var rootViewsKept = 0
+        #endif
+
+        /// Gives `cell` a freshly built root view for `row` and records what it
+        /// now shows.
+        private func host(_ row: Int, in cell: BlockHostingCell) {
+            cell.hostingView.rootView = rootView(for: row)
+            cell.shownContent = cellReuse.content(row: row, generation: generation)
+            #if DEBUG
+            Self.rootViewAssignments += 1
+            #endif
         }
 
         // MARK: - NSTableViewDataSource / Delegate
@@ -1573,14 +1598,31 @@ struct VirtualBlockList: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?,
                        row: Int) -> NSView? {
             guard row >= 0, row < blocks.count else { return nil }
-            let root = rootView(for: row)
             if let cell = tableView.makeView(withIdentifier: BlockHostingCell.reuseIdentifier,
                                              owner: self) as? BlockHostingCell {
-                cell.hostingView.rootView = root
+                // A row AppKit builds for a question (an accessibility client
+                // asking about a row nobody sees) keeps the root view of a
+                // cell that already shows it; a row built for display is
+                // rebuilt, as always (`RowCellReuse`).
+                if RowCellReuse.needsRootView(
+                    shown: cell.shownContent, wanted: cellReuse.content(row: row, generation: generation),
+                    onDisplay: RowCellReuse.isOnDisplay(rowRect: tableView.rect(ofRow: row),
+                                                        visibleRect: tableView.visibleRect,
+                                                        preparedRect: tableView.preparedContentRect)) {
+                    host(row, in: cell)
+                } else {
+                    #if DEBUG
+                    Self.rootViewsKept += 1
+                    #endif
+                }
                 configureSelectionTint(cell, row: row)
                 return cell
             }
-            let cell = BlockHostingCell(rootView: root)
+            let cell = BlockHostingCell(rootView: rootView(for: row))
+            cell.shownContent = cellReuse.content(row: row, generation: generation)
+            #if DEBUG
+            Self.rootViewAssignments += 1
+            #endif
             configureSelectionTint(cell, row: row)
             return cell
         }
@@ -1921,6 +1963,9 @@ final class BlockHostingCell: NSTableCellView {
     let hostingView: NSHostingView<AnyView>
     /// Created on first use: most rows are never tinted.
     private var tintView: SelectionTintView?
+    /// The row, install and refresh `hostingView`'s root view was built for
+    /// (`RowCellReuse`); nil before the first.
+    var shownContent: RowCellReuse.Content?
 
     /// Whether the document selection covers this row and the row cannot draw
     /// the selection itself (atomic rows — S-D3 — and text rows with no text
