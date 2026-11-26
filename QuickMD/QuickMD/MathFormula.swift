@@ -409,6 +409,237 @@ enum MathColorNames {
     ]
 }
 
+// MARK: - Where a `$$` formula breaks into lines (v1.17)
+
+/// The owner's rule (2026-11-26, boards 3 and 4; round 6): a `$$` formula
+/// that does not fit its column even at half size breaks into lines by THIS
+/// rule — not the engine's own fitter, which broke between juxtaposed factors
+/// (`6a^2 | b^2`), split `A =` from its matrix and broke inside `aligned`
+/// cells:
+/// - only at the TOP level of the formula's list: never inside anything the
+///   parser keeps as one atom (a fraction, a radical, scripts — so never
+///   between a large operator and its limits —, `\left…\right`, a matrix /
+///   `aligned` / `cases` cell, a colour or `\boxed` group, an accent or a
+///   brace), nor inside a `{…}` group the parser flattens into the list: a
+///   bare one, or the argument of `\text{…}`, `\mathrm{…}` and the other
+///   font commands (`groupedAtoms`);
+/// - only AFTER a relation or a binary operator, by the engine's own atom
+///   types after TeX's rules 5 and 6 (`MTMathList.finalized`, so a unary
+///   minus is no break point), never at the formula's start or end, never
+///   before a relation, a closing delimiter or punctuation — and so never
+///   between juxtaposed factors, nor between a large operator and its
+///   operand. The operator stays at the end of its line (TeX's rule for
+///   breaking a formula in text);
+/// - lines are filled greedily to the wrap width, and end at the best
+///   break that fits (`lines`, `Rank`): after the last RELATION outside
+///   parentheses that leaves the line at least `preferredMinimumFill` full,
+///   else after the last binary operator outside parentheses that does,
+///   else after the last break that fits (inside parentheses: `(a + b)`
+///   written without `\left…\right` is atoms of their own, so the rule
+///   counts its depth). Why: a chain `a = b = c` reads best with each line
+///   starting a new member, as TeX displays are set, and a parenthesis
+///   held together — but not at the price of a line much shorter than the
+///   others.
+/// When one piece between two break points is wider than a line (a matrix,
+/// a wide fraction) or there is no break point, the formula does not break:
+/// `MathFormula.displayLayout` shrinks it to the column.
+///
+/// Main thread only, like the engine (it parses).
+enum MathLineBreaking {
+    /// A line ends at a preferred break (`Rank`) only when that leaves it at
+    /// least this full; else it is filled to its last break.
+    static let preferredMinimumFill: CGFloat = 1.0 / 3
+
+    /// How good a break is, best last: inside parentheses (`(a + b)` as
+    /// separate atoms), after a binary operator, after a relation.
+    enum Rank: Int, Comparable {
+        case insideParentheses, binary, relation
+        static func < (a: Rank, b: Rank) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    /// The rank of a break after each of `points` (`breakPoints`) in `atoms`.
+    static func ranks(of points: [Int], in atoms: [MTMathAtom]) -> [Rank] {
+        var depth = 0
+        var depthAt: [Int: Int] = [:]
+        let wanted = Set(points)
+        for (index, atom) in atoms.enumerated() {
+            if atom.type == .open { depth += 1 }
+            if atom.type == .close { depth = max(0, depth - 1) }
+            if wanted.contains(index) { depthAt[index] = depth }
+        }
+        return points.map { point in
+            if depthAt[point, default: 0] > 0 { return .insideParentheses }
+            return atoms[point].type == .relation ? .relation : .binary
+        }
+    }
+
+    /// The most `{…}` groups `groupedAtoms` parses to see whether they are
+    /// bare (each costs two parses of what comes before it; a script's
+    /// argument is not parsed); a formula with more does not break.
+    static let maximumGroups = 64
+
+    /// The indices of `atoms` (a formula's top-level list as the engine
+    /// typesets it: `MTMathList.finalized`) after which a line may end;
+    /// `grouped`: indices inside a bare group (`finalizedIndices`).
+    static func breakPoints(in atoms: [MTMathAtom], grouped: Set<Int> = []) -> [Int] {
+        func significant(_ atom: MTMathAtom) -> Bool { atom.type != .space && atom.type != .style }
+        guard let first = atoms.firstIndex(where: significant) else { return [] }
+        var points: [Int] = []
+        for index in atoms.indices where index > first {
+            let atom = atoms[index]
+            guard atom.type == .relation || atom.type == .binaryOperator,
+                  !grouped.contains(index),
+                  let next = atoms[(index + 1)...].first(where: significant)
+            else { continue }
+            switch next.type {
+            case .relation, .close, .punctuation: continue
+            default: points.append(index)
+            }
+        }
+        return points
+    }
+
+    /// The lines a formula of `count` pieces (the stretches between break
+    /// points) breaks into, as ranges of pieces, or nil when it cannot break
+    /// (one piece wider than a line, or a single piece). `width(range)` is
+    /// how wide the engine sets those pieces as one line (nil: it cannot), and
+    /// grows with the range; `ranks[i]`: the break after piece i (the last
+    /// piece's is not used). The first line is `wrapWidth` wide, the next
+    /// ones `indent` less. The last break that fits is found by doubling,
+    /// then halving: a few typesets per line, none longer than twice the
+    /// line, never one per piece. The line ends at the last break of the
+    /// best rank that fits and fills at least `preferredMinimumFill` of the
+    /// line, else at the last that fits.
+    static func lines(count: Int, ranks: [Rank], wrapWidth: CGFloat, indent: CGFloat,
+                      width: (ClosedRange<Int>) -> CGFloat?) -> [ClosedRange<Int>]? {
+        guard count > 1, ranks.count == count else { return nil }
+        var lines: [ClosedRange<Int>] = []
+        var start = 0
+        while start < count {
+            let limit = lines.isEmpty ? wrapWidth : wrapWidth - indent
+            // A piece wider than a line: the formula cannot break.
+            guard let first = width(start...start), first <= limit else { return nil }
+            var fits = start
+            var tooWide = count   // past the last piece: never measured
+            var step = 1
+            while fits + step < count {
+                guard let probe = width(start...(fits + step)) else { return nil }
+                if probe > limit {
+                    tooWide = fits + step
+                    break
+                }
+                fits += step
+                step *= 2
+            }
+            while tooWide - fits > 1 {
+                let middle = (fits + tooWide) / 2
+                guard let middleWidth = width(start...middle) else { return nil }
+                if middleWidth <= limit { fits = middle } else { tooWide = middle }
+            }
+            if fits == count - 1 {
+                lines.append(start...fits)
+                break
+            }
+            var end = fits
+            for rank in [Rank.relation, .binary] where ranks[end] < rank {
+                if let better = (start...fits).last(where: { ranks[$0] >= rank }),
+                   let betterWidth = width(start...better), betterWidth >= limit * preferredMinimumFill {
+                    end = better
+                    break
+                }
+            }
+            lines.append(start...end)
+            start = end + 1
+        }
+        return lines.count > 1 ? lines : nil
+    }
+
+    /// The top-level atoms of `latex` (prepared, `MathColorNames.prepare`;
+    /// indices in the list as parsed, before `finalized`) that lie inside a
+    /// `{…}` group the parser flattens into the list — a bare one, or a font
+    /// command's argument (`\text{…}`, `\mathrm{…}`) — but for each group's
+    /// last atom (a line may end after it); nil when there are more than
+    /// `maximumGroups` groups. The group's extent is found by parsing what
+    /// comes before it and what ends with it: the count of top-level atoms
+    /// grows by the group's own. A `{` whose content the parser keeps in one
+    /// atom (`\frac{…}`, `\sqrt{…}`, `\begin{…}`) leaves a prefix that does
+    /// not parse or a count that grows by one at most.
+    static func groupedAtoms(in latex: String) -> Set<Int>? {
+        let bytes = Array(latex.utf8)
+        var grouped = Set<Int>()
+        var depth = 0
+        var groups = 0
+        var index = 0
+        func topLevelCount(_ slice: ArraySlice<UInt8>) -> Int? {
+            var error: NSError?
+            guard let list = MTMathListBuilder.build(fromString: String(decoding: slice, as: UTF8.self), error: &error),
+                  error == nil else { return nil }
+            return list.atoms.count
+        }
+        while index < bytes.count {
+            switch bytes[index] {
+            case UInt8(ascii: "\\"):
+                index += 1   // an escaped brace is no group
+            case UInt8(ascii: "{"):
+                guard depth == 0, let close = closingBrace(bytes, from: index) else {
+                    depth += 1
+                    break
+                }
+                // A script's argument (`x_{12}`) is never a bare group: not parsed.
+                let previous = bytes[..<index].last { $0 != UInt8(ascii: " ") }
+                if previous != UInt8(ascii: "^"), previous != UInt8(ascii: "_") {
+                    groups += 1
+                    if groups > maximumGroups { return nil }
+                    if let before = topLevelCount(bytes[..<index]), let through = topLevelCount(bytes[...close]),
+                       through - before > 1 {
+                        grouped.formUnion(before..<(through - 1))
+                    }
+                }
+                index = close   // the group's inside is not the top level
+            case UInt8(ascii: "}"):
+                depth = max(0, depth - 1)
+            default:
+                break
+            }
+            index += 1
+        }
+        return grouped
+    }
+
+    /// `parsed` (indices of a list as parsed) as indices of its `finalized`
+    /// atoms, which fuse runs of digits into one atom (`fusedAtoms`): a
+    /// finalized atom is in when the last parsed atom it holds is.
+    static func finalizedIndices(_ parsed: Set<Int>, in atoms: [MTMathAtom]) -> Set<Int> {
+        guard !parsed.isEmpty else { return [] }
+        var found = Set<Int>()
+        var cursor = 0
+        for (index, atom) in atoms.enumerated() {
+            let holds = max(1, atom.fusedAtoms.count)
+            if parsed.contains(cursor + holds - 1) { found.insert(index) }
+            cursor += holds
+        }
+        return found
+    }
+
+    /// The `}` that closes the `{` at `start` (escaped braces skipped).
+    private static func closingBrace(_ bytes: [UInt8], from start: Int) -> Int? {
+        var depth = 0
+        var at = start
+        while at < bytes.count {
+            switch bytes[at] {
+            case UInt8(ascii: "\\"): at += 1
+            case UInt8(ascii: "{"): depth += 1
+            case UInt8(ascii: "}"):
+                depth -= 1
+                if depth == 0 { return at }
+            default: break
+            }
+            at += 1
+        }
+        return nil
+    }
+}
+
 // MARK: - One formula, typeset and drawn
 
 /// Every formula the app draws comes from here: inline attachments, `$$`
@@ -500,11 +731,19 @@ enum MathFormula {
         guard let display = MTTypesetter.createLineForMathList(
             list, font: MathFont.latinModernFont.mtfont(size: fontSize), style: style)
         else { return nil }
+        return placed(display, list: list, fontSize: fontSize, textColor: textColor, background: background,
+                      textAlignment: textAlignment)
+    }
 
+    /// `display` (of `list`) with the colour rule applied, placed in an image
+    /// of its own: the box is the engine's (MathImage's), grown where ink
+    /// lies outside it. One formula's line (`typeset`) or a broken formula's
+    /// stacked lines (`displayLayout`).
+    private static func placed(_ display: MTMathListDisplay, list: MTMathList, fontSize: CGFloat,
+                               textColor: NSColor, background: NSColor, textAlignment: MTTextAlignment) -> Typeset {
         applyColorRule(to: display, textColor: textColor, background: background)
         display.textColor = textColor
 
-        // The box: the engine's (MathImage's), grown where ink lies outside it.
         let box = drawnBox(of: display)
         let size = CGSize(width: ceil(box.width), height: ceil(box.height))
         let x: CGFloat
@@ -584,12 +823,136 @@ enum MathFormula {
         let fontSize: CGFloat
         let textColor: [CGFloat]
         let background: [CGFloat]
+        /// A broken layout's (`displayLayout`); 0 for the formula on one line.
+        var wrapWidth: CGFloat = 0
+        var indent: CGFloat = 0
 
         /// sRGB components, or the colour's description for one without them.
         static func components(_ color: NSColor) -> [CGFloat] {
             guard let srgb = color.usingColorSpace(.sRGB) else { return [-1, CGFloat(color.description.hashValue)] }
             return [srgb.redComponent, srgb.greenComponent, srgb.blueComponent, srgb.alphaComponent]
         }
+    }
+
+    // MARK: A `$$` formula in its column (v1.17)
+
+    /// What a `$$` block draws in a column `columnWidth` wide — THE one
+    /// layout of the view (`MathFormulaView`), the measurer
+    /// (`MathRendering.displaySize`) and print (`PrintableMath.displayImage`),
+    /// which `BlockLayout.Math.displayFrame` scales into the column:
+    /// - the formula on one line (`cachedDisplay`) when it fits at
+    ///   `BlockLayout.Math.minimumDisplayScale` or more, and with no column
+    ///   yet (0);
+    /// - else broken into lines (`MathLineBreaking`) at the column's wrap
+    ///   width (`BlockLayout.Math.wrapWidth`), each line typeset by the
+    ///   engine as a display-style list, stacked (`brokenLineSpacing`,
+    ///   `brokenLineGap`), the first at the left edge and the next ones
+    ///   `indent` ems further right;
+    /// - else (no break point, or one piece wider than a line: a matrix,
+    ///   `aligned`, a wide fraction) the one line, which `displayFrame`
+    ///   shrinks below the floor to the column.
+    /// So nothing is ever wider than the column. Broken layouts are kept per
+    /// wrap width (`brokenCacheLimit`): a resize typesets only when the column
+    /// crosses a `wrapBucket`, and never for a formula that fits.
+    static func displayLayout(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
+                              columnWidth: CGFloat,
+                              indent: CGFloat = BlockLayout.Math.continuationIndent) -> Typeset? {
+        guard let natural = cachedDisplay(latex, fontSize: fontSize, textColor: textColor, background: background)
+        else { return nil }
+        guard BlockLayout.Math.needsBreaking(formulaWidth: natural.size.width, columnWidth: columnWidth)
+        else { return natural }
+        let wrapWidth = BlockLayout.Math.wrapWidth(columnWidth: columnWidth)
+        let key = CacheKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
+                           background: CacheKey.components(background), wrapWidth: wrapWidth, indent: indent)
+        if let hit = brokenCache[key] { return hit.typeset ?? natural }
+        if brokenCache.count >= brokenCacheLimit { brokenCache.removeAll() }
+        let broken = brokenLines(of: natural.list, wholeWidth: natural.display.width, latex: latex,
+                                 fontSize: fontSize, textColor: textColor, background: background,
+                                 wrapWidth: wrapWidth, indent: indent * fontSize)
+        brokenCache[key] = CacheEntry(typeset: broken)
+        return broken ?? natural
+    }
+
+    /// The most broken layouts kept (one per formula, colour and wrap-width
+    /// bucket), dropped wholesale past it.
+    static let brokenCacheLimit = 256
+    private static var brokenCache: [CacheKey: CacheEntry] = [:]
+
+    #if DEBUG
+    /// Tests: how many broken layouts are kept.
+    static var brokenLayoutCountForTesting: Int { brokenCache.count }
+    #endif
+
+    /// `list` broken into lines `wrapWidth` wide (`MathLineBreaking`), placed
+    /// as one display, or nil when it cannot break there. `wholeWidth`: the
+    /// engine's width of the whole formula on one line (already typeset).
+    private static func brokenLines(of list: MTMathList, wholeWidth: CGFloat, latex: String, fontSize: CGFloat,
+                                    textColor: NSColor, background: NSColor, wrapWidth: CGFloat,
+                                    indent: CGFloat) -> Typeset? {
+        // The engine's own types (TeX's rules 5 and 6 applied, digits fused).
+        let atoms = list.finalized.atoms
+        guard let grouped = MathLineBreaking.groupedAtoms(in: MathColorNames.prepare(latex).latex) else { return nil }
+        let breaks = MathLineBreaking.breakPoints(in: atoms,
+                                                  grouped: MathLineBreaking.finalizedIndices(grouped, in: atoms))
+        guard !breaks.isEmpty else { return nil }
+        var pieces: [Range<Int>] = []
+        var start = 0
+        for end in breaks {
+            pieces.append(start..<(end + 1))
+            start = end + 1
+        }
+        pieces.append(start..<atoms.count)
+        let font = MathFont.latinModernFont.mtfont(size: fontSize)
+        // A line is measured by typesetting it: exact, and the lines chosen
+        // are the very displays measured (each span typeset once).
+        var measured: [ClosedRange<Int>: MTMathListDisplay] = [:]
+        func lineDisplay(_ range: ClosedRange<Int>) -> MTMathListDisplay? {
+            if let made = measured[range] { return made }
+            let span = pieces[range.lowerBound].lowerBound..<pieces[range.upperBound].upperBound
+            let made = line(atoms[span], continues: range.upperBound < pieces.count - 1, font: font)
+            measured[range] = made
+            return made
+        }
+        // The last piece ends the formula: its rank is never asked for.
+        let ranks = MathLineBreaking.ranks(of: breaks, in: atoms) + [.insideParentheses]
+        guard let lines = MathLineBreaking.lines(count: pieces.count, ranks: ranks, wrapWidth: wrapWidth,
+                                                 indent: indent, width: { range in
+            // The whole formula as one line is the one already typeset.
+            range == 0...(pieces.count - 1) ? wholeWidth : lineDisplay(range)?.width
+        })
+        else { return nil }
+        // Each line typeset by the engine, stacked from the top: baselines
+        // `brokenLineSpacing` apart, more when the ink of two lines would come
+        // closer than `brokenLineGap` (the limits of a sum).
+        var displays: [MTMathListDisplay] = []
+        var baseline: CGFloat = 0
+        var depthAbove: CGFloat = 0
+        for (number, range) in lines.enumerated() {
+            guard let display = lineDisplay(range) else { return nil }
+            let ink = drawnBox(of: display)
+            if number > 0 {
+                baseline -= max(BlockLayout.Math.brokenLineSpacing * fontSize,
+                                depthAbove + BlockLayout.Math.brokenLineGap * fontSize + max(ink.maxY, display.ascent))
+            }
+            display.position = CGPoint(x: number == 0 ? 0 : indent, y: baseline)
+            depthAbove = max(-ink.minY, display.descent)
+            displays.append(display)
+        }
+        let stacked = MTMathListDisplay(withDisplays: displays, range: NSMakeRange(0, atoms.count))
+        return placed(stacked, list: list, fontSize: fontSize, textColor: textColor, background: background,
+                      textAlignment: .left)
+    }
+
+    /// `atoms` typeset as one display-style line. A line that `continues`
+    /// ends at a break, after its operator: an empty atom follows it there
+    /// (TeX's `a + {}`), so the operator keeps the spacing it has inside the
+    /// formula (the engine makes a binary operator at a list's end unary).
+    private static func line(_ atoms: ArraySlice<MTMathAtom>, continues: Bool, font: MTFont?) -> MTMathListDisplay? {
+        #if DEBUG
+        typesetsForTesting += 1
+        #endif
+        let list = MTMathList(atoms: Array(atoms) + (continues ? [MTMathAtom(type: .ordinary, value: "")] : []))
+        return MTTypesetter.createLineForMathList(list, font: font, style: .display)
     }
 
     // MARK: Nothing drawn outside the image
@@ -746,20 +1109,22 @@ enum MathFormula {
 
 // MARK: - The `$$` block's formula on screen
 
-/// What a `$$` row shows (`MathBlockView`): the formula its height was
-/// measured from (`MathFormula.typeset`, the call behind
-/// `MathRendering.displaySize`), typeset ONCE per formula, colour and zoom,
-/// and drawn in the box `BlockLayout.Math.displayFrame` gives it — scaled
-/// down when the column is narrower than the formula. Vector at every scale:
-/// `draw` draws the display tree itself into the view's context under a
-/// scale transform, nothing is rasterised before the scale, so it is as
-/// sharp on Retina at 60 % as at 100 %. A new width only redraws.
+/// What a `$$` row shows (`MathBlockView`): the formula's layout in its
+/// column (`MathFormula.displayLayout`, the call behind
+/// `MathRendering.displaySize`: one line, or broken into lines past the
+/// half-size floor), typeset ONCE per formula, colour, zoom and wrap-width
+/// bucket, and drawn in the box `BlockLayout.Math.displayFrame` gives it —
+/// scaled down when the column is narrower. Vector at every scale: `draw`
+/// draws the display tree itself into the view's context under a scale
+/// transform, nothing is rasterised before the scale, so it is as sharp on
+/// Retina at 60 % as at 100 %. A new width only redraws (or, past the floor,
+/// takes the layout kept for its bucket).
 ///
 /// Until 1.17 this was `MTMathUILabel`, which typesets again at its frame's
 /// width on every layout: the measured row (typeset at width 0) and the drawn
 /// formula could differ, and it could not apply `MathColorRule`.
 final class MathFormulaView: NSView {
-    /// The formula at its natural size (nil: nothing to draw).
+    /// The formula on one line (nil: nothing to draw).
     private(set) var typeset: MathFormula.Typeset?
     private var shown: (latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor)?
 
@@ -775,12 +1140,21 @@ final class MathFormulaView: NSView {
         needsDisplay = true
     }
 
-    /// The formula's natural size (what `MathRendering.displaySize` measures).
+    /// The formula's natural size on one line.
     var naturalSize: CGSize { typeset?.size ?? .zero }
+
+    /// What the view draws in a column `columnWidth` wide (the measurer's
+    /// very layout).
+    func layout(inColumn columnWidth: CGFloat) -> MathFormula.Typeset? {
+        guard let shown else { return nil }
+        return MathFormula.displayLayout(shown.latex, fontSize: shown.fontSize, textColor: shown.textColor,
+                                         background: shown.background, columnWidth: columnWidth)
+    }
 
     /// The view's size in a column `columnWidth` wide (`displayFrame`).
     func size(inColumn columnWidth: CGFloat) -> CGSize {
-        BlockLayout.Math.displayFrame(formula: naturalSize, columnWidth: columnWidth).size
+        BlockLayout.Math.displayFrame(formula: layout(inColumn: columnWidth)?.size ?? .zero,
+                                      columnWidth: columnWidth).size
     }
 
     override var intrinsicContentSize: NSSize { naturalSize }
@@ -791,17 +1165,18 @@ final class MathFormulaView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let typeset, typeset.size.width > 0,
+        // The view is the formula's box in its column (`size(inColumn:)`):
+        // exactly the column whenever the layout is scaled, so the same
+        // layout comes back for the view's own width; a formula at its
+        // natural size is one line at any column it fits.
+        guard let layout = layout(inColumn: bounds.width), layout.size.width > 0,
               let context = NSGraphicsContext.current?.cgContext else { return }
-        // The view is the formula's box (`size(inColumn:)`): its width is the
-        // scaled width, so the same rule on it gives the same scale; at the
-        // floor the box is wider than the column and its parent centres it.
-        let scale = BlockLayout.Math.displayScale(formulaWidth: typeset.size.width, columnWidth: bounds.width)
+        let scale = min(1, bounds.width / layout.size.width)
         context.saveGState()
-        context.translateBy(x: (bounds.width - typeset.size.width * scale) / 2,
-                            y: (bounds.height - typeset.size.height * scale) / 2)
+        context.translateBy(x: (bounds.width - layout.size.width * scale) / 2,
+                            y: (bounds.height - layout.size.height * scale) / 2)
         context.scaleBy(x: scale, y: scale)
-        typeset.display.draw(context)
+        layout.display.draw(context)
         context.restoreGState()
     }
 
@@ -828,9 +1203,11 @@ extension MathRendering {
     /// image its row was measured from. Lives here rather than in
     /// `BlockHeightMeasurer.swift`, so that file stays free of the engine.
     ///
-    /// `displaySize` is that formula's natural size (`ceil` of its box at
-    /// maxWidth 0), `displayHeight` its height: what `MathBlockView` draws,
-    /// scaled into the column by `BlockLayout.Math.displayFrame`.
+    /// `displaySize` is the size of that formula's layout in the column
+    /// (`MathFormula.displayLayout`: its natural size on one line, or its
+    /// lines past the half-size floor), `displayHeight` its natural height:
+    /// what `MathBlockView` draws, scaled into the column by
+    /// `BlockLayout.Math.displayFrame`.
     static let swiftMath = MathRendering(
         inlineImage: { latex, theme, fontSize in
             inlineFormula(latex, fontSize: fontSize, color: NSColor(theme.textColor), ground: MathGround.page(theme))
@@ -856,8 +1233,10 @@ extension MathRendering {
         inlineImageInColor: { latex, theme, fontSize, color, ground in
             inlineFormula(latex, fontSize: fontSize, color: color, ground: ground)
         },
-        displaySize: { latex, theme, fontScale in
-            displayFormula(latex, fontSize: BlockLayout.Math.fontSize * fontScale, theme: theme)?.image.size ?? .zero
+        displaySize: { latex, theme, fontScale, columnWidth in
+            MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize * fontScale,
+                                      textColor: NSColor(theme.textColor), background: MathGround.page(theme),
+                                      columnWidth: columnWidth)?.size ?? .zero
         }
     )
 

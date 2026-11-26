@@ -982,10 +982,14 @@ class PrintManager {
 /// text baseline. Print is black on white paper (`background`), so an
 /// author's white prints black (`MathColorRule`).
 enum PrintableMath {
+    /// A display formula's image, as laid out for a column `columnWidth`
+    /// wide (`MathFormula.displayLayout`, the screen's rule: one line, or
+    /// broken past the half-size floor; 0: one line).
     static func displayImage(_ latex: String, textColor: NSColor = .black,
-                             background: NSColor = .white) -> NSImage? {
-        MathFormula.cachedDisplay(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
-                                  background: background).map { MathFormula.rendered($0).image }
+                             background: NSColor = .white, columnWidth: CGFloat = 0) -> NSImage? {
+        MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
+                                  background: background, columnWidth: columnWidth)
+            .map { MathFormula.rendered($0).image }
     }
 
     /// `color`: a formula that is link text prints in the link's colour
@@ -1108,23 +1112,23 @@ struct PrintableQuotedFormula: View {
 }
 
 /// Display math for print / PDF (see `PrintableMath`). Falls back to the
-/// LaTeX source in monospace when SwiftMath cannot typeset it. Placed by the
-/// screen's rule against the printed column (`BlockLayout.Math.displayFrame`):
-/// scaled down to fit, never below half size; centred, never wrapped; what
-/// is still wider than the column is cut at it, equally on both sides, as on
-/// screen — never drawn into the page margin.
+/// LaTeX source in monospace when SwiftMath cannot typeset it. Laid out and
+/// placed by the screen's rule against the printed column
+/// (`MathFormula.displayLayout`, `BlockLayout.Math.displayFrame`): scaled
+/// down to fit, to half size at most; past that broken into lines, or shrunk
+/// to the column when it cannot break; centred — never wider than the
+/// column, so never drawn into the page margin and never cut.
 struct PrintableMathBlockView: View {
     let latex: String
 
     var body: some View {
         Group {
-            if let image = PrintableMath.displayImage(latex) {
+            if let image = PrintableMath.displayImage(latex, columnWidth: PrintableMath.columnWidth) {
                 let box = BlockLayout.Math.displayFrame(formula: image.size, columnWidth: PrintableMath.columnWidth)
                 Image(nsImage: image)
                     .resizable()
                     .frame(width: box.width, height: image.size.height * box.width / max(image.size.width, 1))
                     .frame(width: PrintableMath.columnWidth, height: box.height)
-                    .clipped()
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))

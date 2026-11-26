@@ -1482,34 +1482,45 @@ final class MathEngineTests: XCTestCase {
                       width: CGFloat(maxX - minX + 1) * unit, height: CGFloat(maxY - minY + 1) * unit)
     }
 
-    /// The rule alone: a formula that fits is not scaled; a wider one is
-    /// scaled to the column, never below half size; the box is centred and
-    /// as tall as the scaled formula, rounded up to a whole point.
-    func testADisplayFormulaIsScaledToItsColumnNeverBelowHalf() {
+    /// The rule alone: a layout that fits is not scaled; a wider one is
+    /// scaled to the column — never wider than it (owner, board 3: nothing
+    /// is cut); the box is centred and as tall as the scaled layout, rounded
+    /// up to a whole point. A formula breaks only when even half size would
+    /// not fit (`needsBreaking`), at a wrap width that stays the same within
+    /// a 32 pt bucket of column.
+    func testADisplayFormulaIsScaledToItsColumnAndNeverWiderThanIt() {
         let formula = CGSize(width: 401, height: 37)
         var previous: CGFloat = 0
         for column: CGFloat in [100, 150, 200, 200.5, 201, 250, 300, 380, 400, 400.5, 401, 402, 600, 2000] {
             let scale = BlockLayout.Math.displayScale(formulaWidth: formula.width, columnWidth: column)
             let box = BlockLayout.Math.displayFrame(formula: formula, columnWidth: column)
             XCTAssertLessThanOrEqual(scale, 1, "\(column)")
-            XCTAssertGreaterThanOrEqual(scale, BlockLayout.Math.minimumDisplayScale, "\(column)")
             XCTAssertGreaterThanOrEqual(scale, previous, "\(column): a wider column never shrinks it")
             previous = scale
+            XCTAssertLessThanOrEqual(box.width, column, "\(column): never wider than the column")
             if column >= formula.width {
                 XCTAssertEqual(scale, 1, "\(column): fits")
                 XCTAssertEqual(box.size, formula, "\(column): untouched")
-            } else if column >= formula.width * BlockLayout.Math.minimumDisplayScale {
-                XCTAssertEqual(box.width, column, accuracy: 0.0001, "\(column): as wide as the column")
             } else {
-                XCTAssertEqual(scale, BlockLayout.Math.minimumDisplayScale, "\(column): the floor")
-                XCTAssertGreaterThan(box.width, column, "\(column): wider than the column")
+                XCTAssertEqual(box.width, column, "\(column): exactly the column (the view reads it back)")
             }
-            XCTAssertEqual(box.midX, column / 2, accuracy: 0.0001, "\(column): centred, overflowing equally")
+            XCTAssertEqual(BlockLayout.Math.needsBreaking(formulaWidth: formula.width, columnWidth: column),
+                           column < formula.width * BlockLayout.Math.minimumDisplayScale, "\(column)")
+            XCTAssertEqual(box.midX, column / 2, accuracy: 0.0001, "\(column): centred")
             XCTAssertGreaterThanOrEqual(box.height, formula.height * scale - 0.001, "\(column)")
             XCTAssertLessThan(box.height, formula.height * scale + 1, "\(column)")
             XCTAssertEqual(box.height, box.height.rounded(.up), "\(column): whole points")
         }
         XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: 401, columnWidth: 0), 1, "no column yet")
+        XCTAssertFalse(BlockLayout.Math.needsBreaking(formulaWidth: 4000, columnWidth: 0), "no column yet")
+        // The wrap width: whole buckets of column at half size, at least one.
+        let bucket = BlockLayout.Math.wrapBucket
+        for column: CGFloat in [10, 31, 32, 33, 300, 319.5, 320, 610, 836] {
+            let wrap = BlockLayout.Math.wrapWidth(columnWidth: column)
+            let bucketed = max(bucket, (column / bucket).rounded(.down) * bucket)
+            XCTAssertEqual(wrap, bucketed / BlockLayout.Math.minimumDisplayScale, "\(column)")
+            XCTAssertEqual(wrap, BlockLayout.Math.wrapWidth(columnWidth: bucketed + bucket - 0.5), "\(column): one bucket")
+        }
     }
 
     /// ONE rule for a `$$` formula (`BlockLayout.Math.displayFrame`): the
@@ -1543,15 +1554,23 @@ final class MathEngineTests: XCTestCase {
                     let box = view.size(inColumn: column)
                     let label = "\(latex) ×\(fontScale) in \(column) of \(w)"
                     XCTAssertEqual(row - chrome, box.height, accuracy: 0.0001, "\(label): measured = drawn")
-                    let scale = BlockLayout.Math.displayScale(formulaWidth: w, columnWidth: column)
-                    XCTAssertEqual(box.width, w * scale, accuracy: 0.0001, label)
-                    // Drawn into its box: inside it, the natural ink scaled.
+                    XCTAssertLessThanOrEqual(box.width, column, "\(label): never wider than the column")
+                    guard let layout = view.layout(inColumn: column) else { XCTFail(label); continue }
+                    let scale = BlockLayout.Math.displayScale(formulaWidth: layout.size.width, columnWidth: column)
+                    XCTAssertEqual(box.width, layout.size.width * scale, accuracy: 0.0001, label)
+                    // The view finds the same layout from its own width.
+                    XCTAssertTrue(view.layout(inColumn: box.width)?.display === layout.display, "\(label): one layout")
                     view.frame = CGRect(origin: .zero, size: box)
                     guard let ink = Self.inkBox(Self.drawn(view)) else { XCTFail(label); continue }
                     XCTAssertTrue(CGRect(origin: .zero, size: box).insetBy(dx: -0.01, dy: -0.01).contains(ink),
                                   "\(label): \(ink) inside \(box)")
-                    XCTAssertEqual(ink.width, naturalInk.width * scale, accuracy: 1.01, "\(label): scaled ink width")
-                    XCTAssertEqual(ink.height, naturalInk.height * scale, accuracy: 1.01, "\(label): scaled ink height")
+                    // The layout's own ink (one line: the natural ink), scaled.
+                    let layoutInk = layout.display === typeset ? naturalInk : Self.inkBox(Self.bitmap(layout.size) {
+                        MathFormula.rendered(layout).image.draw(in: NSRect(origin: .zero, size: layout.size))
+                    })
+                    XCTAssertEqual(ink.width, (layoutInk?.width ?? 0) * scale, accuracy: 1.01, "\(label): scaled ink width")
+                    XCTAssertEqual(ink.height, (layoutInk?.height ?? 0) * scale, accuracy: 1.01,
+                                   "\(label): scaled ink height")
                     // A new width never typesets again.
                     view.show(latex, fontSize: BlockLayout.Math.fontSize * fontScale,
                               textColor: NSColor(theme.textColor), background: NSColor(theme.backgroundColor))
@@ -1607,6 +1626,307 @@ final class MathEngineTests: XCTestCase {
             XCTAssertLessThanOrEqual(difference.largest, 1.0 / 255 + 0.0001,
                                      "\(latex): the same pixels (\(difference.pixels) differ)")
         }
+    }
+
+    // MARK: - v1.17: a `$$` too wide even at half size breaks into lines (owner, board 3, round 6)
+
+    /// The top-level atoms of `latex` with a "|" after every break point
+    /// (`MathLineBreaking`): a nucleus, or "□" for an atom that holds lists.
+    private static func breaks(_ latex: String) -> String {
+        guard let list = MathFormula.parse(latex) else { return "no parse" }
+        let atoms = list.finalized.atoms
+        let grouped = MathLineBreaking.groupedAtoms(in: MathColorNames.prepare(latex).latex) ?? []
+        let points = Set(MathLineBreaking.breakPoints(
+            in: atoms, grouped: MathLineBreaking.finalizedIndices(grouped, in: atoms)))
+        return atoms.indices.map { index in
+            let atom = atoms[index]
+            let shown = atom.type == .space || atom.type == .style ? ""
+                : (atom.nucleus.isEmpty ? "□" : atom.nucleus.trimmingCharacters(in: .whitespaces))
+            return shown + (points.contains(index) ? "|" : "")
+        }.joined()
+    }
+
+    /// A line breaks only after a relation or a binary operator of the
+    /// formula's own top level, by the engine's types after TeX's rules 5
+    /// and 6 — each place the rule forbids is checked here.
+    func testABreakFallsOnlyAfterATopLevelRelationOrBinaryOperator() {
+        let cases: [(String, String)] = [
+            (#"a + b = c"#, "a+|b=|c"),
+            // Never inside a fraction, a radical, scripts, \left…\right, a
+            // cell, a colour or \boxed group, an accent.
+            (#"\frac{a+b}{c+d} + e"#, "□+|e"),
+            (#"\sqrt{a+b} = e"#, "□=|e"),
+            (#"x^{a+b} + e_{c=d}"#, "x+|e"),
+            (#"\left( a + b \right) + e"#, "□+|e"),
+            (#"\begin{matrix} a+b & c = d \end{matrix} + e"#, "□+|e"),
+            (#"\begin{aligned} a &= b + c \\ d &= e \end{aligned}"#, "□"),
+            (#"\begin{cases} a + b & x = 0 \\ c & x \ne 0 \end{cases}"#, "□"),
+            (#"\textcolor{red}{a+b} + \boxed{c = d} + \hat{e}"#, "□+|□+|\u{0302}"),
+            // Never inside a bare group or a \text / \mathrm run (the parser
+            // flattens both into the list).
+            (#"{a+b} + e = {c = d}"#, "a+b+|e=|c=d"),
+            (#"x \alpha {a+b} = e"#, "xαa+b=|e"),
+            (#"\text{a + b} + \mathrm{c = d} = e"#, "a+b+|c=d=|e"),
+            // Never between juxtaposed factors; a unary minus is no break.
+            (#"6a^2b^2 + c"#, "6ab+|c"),
+            (#"a = -b - c"#, "a=|−b−|c"),
+            // Never between a large operator and its limits or operand.
+            (#"\sum_{i=1}^{n} a_i + \int_0^1 f = g"#, "∑a+|∫f=|g"),
+            // Never at the start or the end, before a relation, a closing
+            // delimiter or punctuation.
+            (#"= a + b ="#, "=a+|b="),
+            (#"a \le = b"#, "a≤=|b"),
+            (#"(a =) , b =, c"#, "(a=),b=,c"),
+            // Spaces and style changes are not atoms (TeX's).
+            (#"a \quad + \, b"#, "a+|b"),
+        ]
+        for (latex, expected) in cases {
+            XCTAssertEqual(Self.breaks(latex), expected, latex)
+        }
+        // Digits fused into one number keep their group: `12 + {3 + 4}`.
+        XCTAssertEqual(Self.breaks(#"12 + {3 + 4} = 7"#), "12+|3+4=|7")
+        // Past `maximumGroups` bare groups a formula does not break.
+        XCTAssertNil(MathLineBreaking.groupedAtoms(
+            in: (0...MathLineBreaking.maximumGroups).map { _ in "{a}+" }.joined() + "b"))
+    }
+
+    /// The lines, as a pure rule over the pieces' widths: filled greedily to
+    /// the wrap width (continuation lines `indent` narrower); a line ends at
+    /// the last relation that fits when that fills a third of the line, else
+    /// at the last break outside parentheses that does, else at the last
+    /// break that fits; a piece wider than a line or a single piece: no
+    /// breaking. Each line costs a few measurements by doubling and halving,
+    /// none longer than twice the line — never one per piece.
+    func testLinesAreFilledGreedilyAndEndAtTheBestBreak() {
+        typealias Rank = MathLineBreaking.Rank
+        func run(_ widths: [CGFloat], _ ranks: [Rank], wrap: CGFloat,
+                 indent: CGFloat = 0) -> (lines: [ClosedRange<Int>]?, calls: Int, longest: Int) {
+            var calls = 0
+            var longest = 0
+            let lines = MathLineBreaking.lines(count: widths.count, ranks: ranks, wrapWidth: wrap,
+                                               indent: indent) { range in
+                calls += 1
+                longest = max(longest, range.count)
+                return widths[range].reduce(0, +)
+            }
+            return (lines, calls, longest)
+        }
+        let tens = [CGFloat](repeating: 10, count: 10)
+        let binary = [Rank](repeating: .binary, count: 10)
+        XCTAssertEqual(run(tens, binary, wrap: 35).lines, [0...2, 3...5, 6...8, 9...9])
+        XCTAssertEqual(run(tens, binary, wrap: 35, indent: 10).lines, [0...2, 3...4, 5...6, 7...8, 9...9])
+        // A relation that leaves the line a third full ends it.
+        var relation = binary
+        relation[1] = .relation
+        XCTAssertEqual(run(tens, relation, wrap: 35).lines?.first, 0...1)
+        // One that would leave it less than a third full does not.
+        relation = binary
+        relation[0] = .relation
+        XCTAssertEqual(run(tens, relation, wrap: 35).lines?.first, 0...2)
+        // A break outside parentheses wins over a later one inside them…
+        var parenthesised = binary
+        parenthesised[2] = .insideParentheses
+        XCTAssertEqual(run(tens, parenthesised, wrap: 35).lines?.first, 0...1)
+        // … and when every break is inside, the last that fits.
+        XCTAssertEqual(run(tens, [Rank](repeating: .insideParentheses, count: 10), wrap: 35).lines,
+                       [0...2, 3...5, 6...8, 9...9])
+        // No breaking: a piece wider than a line, a single piece, or all fits.
+        XCTAssertNil(run([10, 40, 10], [.binary, .binary, .binary], wrap: 35).lines)
+        XCTAssertNil(run([10], [.binary], wrap: 35).lines)
+        XCTAssertNil(run([10, 10], [.binary, .binary], wrap: 35).lines)
+        // Cost: 1 000 pieces, 10 lines of 100.
+        let many = run([CGFloat](repeating: 1, count: 1000), [Rank](repeating: .binary, count: 1000), wrap: 100)
+        XCTAssertEqual(many.lines?.count, 10)
+        XCTAssertLessThan(many.calls, 10 * 20, "a few measurements per line, never one per piece")
+        XCTAssertLessThanOrEqual(many.longest, 2 * 100 + 1, "never more than twice a line at once")
+    }
+
+    /// The five formulas of the W3 board (the window run's 26-term sum, a
+    /// chain of `=`, a 3 × 16 matrix, an `aligned` of two long lines, a
+    /// fraction of 30 terms over 30).
+    private static var wideBoard: [String] {
+        let sum = (1...26).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{26} a_i"#
+        let chain = #"(a+b)^4 = (a+b)^2 (a+b)^2 = (a^2 + 2ab + b^2)(a^2 + 2ab + b^2) = a^4 + 2a^3 b + a^2 b^2 + 2a^3 b + 4a^2 b^2 + 2ab^3 + a^2 b^2 + 2ab^3 + b^4 = a^4 + 4a^3 b + 6a^2 b^2 + 4ab^3 + b^4"#
+        let row = { (i: Int) in (1...16).map { "a_{\(i),\($0)} x_{\($0)}" }.joined(separator: " & ") }
+        let matrix = #"A = \begin{pmatrix} "# + (1...3).map(row).joined(separator: #" \\ "#) + #" \end{pmatrix}"#
+        let line = { (f: String, c: String) in
+            "\(f)(x) &= " + (1...20).map { "\(c)_{\($0)} x^{\($0)}" }.joined(separator: " + ")
+        }
+        let aligned = #"\begin{aligned} "# + [line("f", "a"), line("g", "b")].joined(separator: #" \\ "#)
+            + #" \end{aligned}"#
+        let fraction = #"\frac{"# + (1...30).map { "a_{\($0)}" }.joined(separator: " + ") + "}{"
+            + (1...30).map { "b_{\($0)}" }.joined(separator: " + ") + "}"
+        return [sum, chain, matrix, aligned, fraction]
+    }
+
+    /// Past the floor a formula that can break is broken: every line within
+    /// the wrap width (so the block is at least about half size), the block
+    /// scaled to exactly the column, the first line at the left, the others
+    /// a quad in, the operator at the end of its line, the ink of each line
+    /// clear of the next (the limits of the sum), nothing lost or repeated,
+    /// and no line ending inside parentheses when a relation could end it.
+    @MainActor
+    func testAFormulaTooWideAtHalfSizeBreaksIntoLines() {
+        let fontSize = BlockLayout.Math.fontSize
+        for latex in Self.wideBoard.prefix(2) {
+            guard let natural = MathFormula.cachedDisplay(latex, fontSize: fontSize, textColor: .black,
+                                                          background: .white) else { XCTFail(latex); continue }
+            for column: CGFloat in [610, 450, 285, 270] {
+                let label = "\(latex.prefix(30)) in \(column)"
+                guard let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black,
+                                                             background: .white, columnWidth: column)
+                else { XCTFail(label); continue }
+                XCTAssertFalse(layout.display === natural.display, "\(label): broken")
+                let lines = layout.display.subDisplays.compactMap { $0 as? MTMathListDisplay }
+                XCTAssertEqual(lines.count, layout.display.subDisplays.count, label)
+                XCTAssertGreaterThan(lines.count, 1, label)
+                let wrap = BlockLayout.Math.wrapWidth(columnWidth: column)
+                let box = BlockLayout.Math.displayFrame(formula: layout.size, columnWidth: column)
+                XCTAssertEqual(box.width, column, "\(label): the column, exactly")
+                let scale = BlockLayout.Math.displayScale(formulaWidth: layout.size.width, columnWidth: column)
+                XCTAssertGreaterThanOrEqual(scale, column / (wrap + 2), "\(label): the widest line fits the wrap")
+                XCTAssertLessThanOrEqual(scale, 1, label)
+                XCTAssertEqual(Self.text(of: layout.display), Self.text(of: natural.display),
+                               "\(label): every atom once, in order")
+                for (number, line) in lines.enumerated() {
+                    let indent = number == 0 ? 0 : BlockLayout.Math.continuationIndent * fontSize
+                    XCTAssertEqual(line.position.x, indent, "\(label) line \(number): its x")
+                    XCTAssertLessThanOrEqual(line.position.x + line.width, wrap + 0.01, "\(label) line \(number)")
+                    if number < lines.count - 1 {
+                        XCTAssertTrue(["+", "=", "−"].contains(String(Self.text(of: line).last ?? " ")),
+                                      "\(label) line \(number) ends at an operator: \(Self.text(of: line))")
+                        // The ink of this line and the next keep the gap.
+                        let above = MathFormula.drawnBox(of: line).offsetBy(dx: 0, dy: line.position.y)
+                        let next = lines[number + 1]
+                        let below = MathFormula.drawnBox(of: next).offsetBy(dx: 0, dy: next.position.y)
+                        XCTAssertGreaterThanOrEqual(above.minY - below.maxY,
+                                                    BlockLayout.Math.brokenLineGap * fontSize - 0.01,
+                                                    "\(label) lines \(number), \(number + 1): clear")
+                        XCTAssertGreaterThanOrEqual(line.position.y - next.position.y,
+                                                    BlockLayout.Math.brokenLineSpacing * fontSize - 0.01, label)
+                    }
+                }
+                // The chain: every line but the last ends at a `=` while one fits.
+                if latex.hasPrefix("(a+b)^4"), column < 400 {
+                    XCTAssertEqual(Self.text(of: lines[0]).filter { $0 == "(" }.count,
+                                   Self.text(of: lines[0]).filter { $0 == ")" }.count,
+                                   "\(label): no line ends inside parentheses")
+                    XCTAssertEqual(Self.text(of: lines[0]).last, "=", label)
+                }
+            }
+        }
+    }
+
+    /// What cannot break shrinks below the floor to the column, keeping its
+    /// own layout: a matrix after `A =` (the matrix alone is wider than a
+    /// line), `aligned`, a wide fraction, a run of `\text`, a formula without
+    /// a break point. Nothing is ever wider than the column.
+    @MainActor
+    func testAFormulaThatCannotBreakShrinksToTheColumn() {
+        let fontSize = BlockLayout.Math.fontSize
+        let unbreakable = Array(Self.wideBoard.suffix(3)) + [
+            #"\text{"# + String(repeating: "a long sentence of words ", count: 8) + "}",
+            String(repeating: "x y z ", count: 60),
+        ]
+        for latex in unbreakable {
+            guard let natural = MathFormula.cachedDisplay(latex, fontSize: fontSize, textColor: .black,
+                                                          background: .white) else { XCTFail(latex); continue }
+            for column: CGFloat in [610, 285, 120] {
+                let label = "\(latex.prefix(30)) in \(column)"
+                XCTAssertTrue(BlockLayout.Math.needsBreaking(formulaWidth: natural.size.width, columnWidth: column),
+                              "\(label): past the floor")
+                let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black,
+                                                       background: .white, columnWidth: column)
+                XCTAssertTrue(layout?.display === natural.display, "\(label): its own layout")
+                let box = BlockLayout.Math.displayFrame(formula: natural.size, columnWidth: column)
+                XCTAssertEqual(box.width, column, "\(label): shrunk to the column")
+                XCTAssertLessThan(BlockLayout.Math.displayScale(formulaWidth: natural.size.width, columnWidth: column),
+                                  BlockLayout.Math.minimumDisplayScale, "\(label): below the floor")
+            }
+        }
+    }
+
+    /// One layout for the row, the view and print, at every width: the
+    /// measurer's height is the view's box, the view draws the layout of its
+    /// own width, print (`PrintableMath.displayImage`, compiled only) asks the
+    /// same function with the printed column; the accessibility label stays
+    /// the whole LaTeX.
+    @MainActor
+    func testABrokenFormulaIsMeasuredAsItIsDrawnAndPrinted() {
+        let theme = Self.lightTheme
+        let chrome = 2 * BlockLayout.Math.verticalPadding + 2 * BlockLayout.Document.mathOuterVerticalPadding
+        for latex in Self.wideBoard {
+            let view = MathFormulaView()
+            view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
+                      background: NSColor(theme.backgroundColor))
+            XCTAssertEqual(view.accessibilityLabel(), latex)
+            for column: CGFloat in [900, 610, 532, 450, 300, 285, 270, 200] {
+                let block = MarkdownBlock(id: "m", content: .mathBlock(latex: latex), sourceLine: 0)
+                let row = BlockHeightMeasurer.measure(blocks: [block], theme: theme, fontScale: 1,
+                                                      contentWidth: column, math: .swiftMath).table.heights[0]
+                let box = view.size(inColumn: column)
+                let label = "\(latex.prefix(30)) in \(column)"
+                XCTAssertEqual(row - chrome, box.height, accuracy: 0.0001, "\(label): measured = drawn")
+                XCTAssertLessThanOrEqual(box.width, column, label)
+                XCTAssertTrue(view.layout(inColumn: box.width)?.display === view.layout(inColumn: column)?.display,
+                              "\(label): the view's own width gives the same layout")
+                let printed = MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
+                                                        background: .white, columnWidth: column)
+                XCTAssertLessThanOrEqual(BlockLayout.Math.displayFrame(formula: printed?.size ?? .zero,
+                                                                       columnWidth: column).width, column, label)
+            }
+        }
+    }
+
+    /// A width change typesets nothing for a formula that fits (on one line
+    /// at any scale down to half), and for a broken one only when the column
+    /// crosses a `wrapBucket`; the view at the measurer's width typesets
+    /// nothing more. Broken layouts are bounded. Work counters, no clock.
+    @MainActor
+    func testAResizeTypesetsOnlyWhenTheBucketChanges() {
+        let theme = Self.lightTheme
+        let id = UUID().uuidString.prefix(8)
+        // A document of ordinary formulas, some scaled at narrow widths.
+        let ordinary = (0..<40).map { index in
+            MarkdownBlock(id: "o\(index)", content: .mathBlock(latex: #"\frac{a_{\#(index)}}{b} + \sqrt{x} = \text{\#(id)}"#
+                + (index % 4 == 0 ? String(repeating: " + c", count: 10) : "")), sourceLine: index)
+        }
+        _ = BlockHeightMeasurer.measure(blocks: ordinary, theme: theme, fontScale: 1, contentWidth: 700, math: .swiftMath)
+        var before = MathFormula.typesetsForTesting
+        for column in stride(from: CGFloat(690), through: 300, by: -7) {
+            _ = BlockHeightMeasurer.measure(blocks: ordinary, theme: theme, fontScale: 1, contentWidth: column,
+                                            math: .swiftMath)
+        }
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "formulas that fit: no typeset per width")
+        // A broken one: per bucket, not per point.
+        let wide = MarkdownBlock(id: "w", content: .mathBlock(latex: Self.wideBoard[0] + " + \\text{\(id)}"),
+                                 sourceLine: 0)
+        _ = BlockHeightMeasurer.measure(blocks: [wide], theme: theme, fontScale: 1, contentWidth: 288, math: .swiftMath)
+        before = MathFormula.typesetsForTesting
+        for column in stride(from: CGFloat(288), through: 319.5, by: 0.5) {
+            _ = BlockHeightMeasurer.measure(blocks: [wide], theme: theme, fontScale: 1, contentWidth: column,
+                                            math: .swiftMath)
+        }
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "within a bucket: no typeset")
+        _ = BlockHeightMeasurer.measure(blocks: [wide], theme: theme, fontScale: 1, contentWidth: 320, math: .swiftMath)
+        let perBucket = MathFormula.typesetsForTesting - before
+        XCTAssertGreaterThan(perBucket, 0, "a new bucket breaks anew")
+        XCTAssertLessThan(perBucket, 60, "a few typesets per line, not one per piece (27 pieces)")
+        before = MathFormula.typesetsForTesting
+        let view = MathFormulaView()
+        if case .mathBlock(let latex) = wide.content {
+            view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
+                      background: NSColor(theme.backgroundColor))
+        }
+        _ = view.size(inColumn: 320)
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "the view takes the measurer's layout")
+        // Bounded: more broken layouts than the limit (one per font size).
+        let short = (1...20).map { "a_{\($0)}" }.joined(separator: " + ")
+        for step in 0..<(MathFormula.brokenCacheLimit + 8) {
+            _ = MathFormula.displayLayout(short, fontSize: 10 + CGFloat(step) / 100, textColor: .black,
+                                          background: .white, columnWidth: 60)
+        }
+        XCTAssertLessThanOrEqual(MathFormula.brokenLayoutCountForTesting, MathFormula.brokenCacheLimit)
     }
 
     // MARK: - v1.17: a hostile formula cannot hang the window
