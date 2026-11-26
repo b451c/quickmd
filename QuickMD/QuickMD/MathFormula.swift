@@ -10,15 +10,20 @@ import AppKit
 /// invisible, which is drawn in the formula's own colour instead: black and
 /// near-black on a dark theme, white and near-white on a light one.
 ///
-/// "Near" is a contrast rule against what the colour is drawn on: the
-/// theme's background role (the page, print's white paper), or the box an
-/// author's `\colorbox` paints. Below `minimumContrast` the colour reads as
-/// the page itself. Black on every dark theme QuickMD ships is 1.27–1.68 : 1
-/// against its background, white on every light one 1.00–1.08 : 1; near-black
-/// up to about #444 and near-white down to about #CCC fall below too, as do
-/// the lightest pure colours on a light page (yellow 1.03, cyan 1.20, lime
-/// 1.31 on Auto). Colours an author picks to be seen stay: red 4.1, pure blue
-/// 1.93 on Auto dark, orange 1.89 on Auto light.
+/// "Near" is a contrast rule against what the colour is really drawn on
+/// (`MathGround`: the page, a table's header band, an alert's tint, print's
+/// white paper), or the box an author's `\colorbox` paints. Below
+/// `minimumContrast` the colour does not read there. The number is WCAG 2's
+/// minimum for graphics and large text, 3 : 1 (v1.17 round 4: at 1.75 black
+/// stayed black on Dracula's header band, 2.29 : 1). Black on every dark
+/// ground QuickMD ships is 1.27–2.29 : 1, white on every light one
+/// 1.00–1.25 : 1, so both are always replaced. The price, on the shipped
+/// themes: pure blue (1.07–1.93) and xcolor's `purple` (1.43–2.59) are
+/// replaced on every dark ground, `orange` (#FF8000, 2.01–2.52) and `green`
+/// (#00FF00) on every light one, red on the dark header bands of Dracula,
+/// Gruvbox and Nord and on Nord's alerts (2.29–2.95); red stays on every
+/// page (3.12 and up) — no single number keeps pure blue on a dark page and
+/// still replaces black on Dracula's header band.
 ///
 /// Text on a `\colorbox` is held to the same rule against the BOX: a white
 /// box on a dark theme would otherwise carry the theme's light text. It
@@ -35,7 +40,7 @@ import AppKit
 enum MathColorRule {
     /// The least contrast (WCAG 2 ratio, 1…21) at which a written colour is
     /// drawn as written. See the type's comment for what falls below it.
-    static let minimumContrast: CGFloat = 1.75
+    static let minimumContrast: CGFloat = 3
 
     /// THE rule: `written` as it is drawn on `background` in a formula whose
     /// own colour is `textColor`.

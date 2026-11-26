@@ -459,14 +459,14 @@ final class MathEngineTests: XCTestCase {
 
     /// Pixels of `image` drawn on `background` that read against it
     /// (`MathColorRule.contrast` ≥ 3 : 1): what a reader can see.
-    private static func visiblePixels(_ image: NSImage?, on background: NSColor) -> Int {
+    private static func visiblePixels(_ image: NSImage?, on background: NSColor, above: CGFloat = 3) -> Int {
         guard let image, image.size.width > 0, image.size.height > 0 else { return 0 }
         let rep = bitmap(image.size, background: background) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
         var count = 0
         for y in 0..<rep.pixelsHigh {
             for x in 0..<rep.pixelsWide {
                 if let pixel = rep.colorAt(x: x, y: y),
-                   (MathColorRule.contrast(pixel, on: background) ?? 0) >= 3 { count += 1 }
+                   (MathColorRule.contrast(pixel, on: background) ?? 0) >= above { count += 1 }
             }
         }
         return count
@@ -893,12 +893,25 @@ final class MathEngineTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(MathColorRule.contrast(text, on: background) ?? 0, MathColorRule.minimumContrast,
                                         "\(theme.name): its own text reads")
         }
-        // Colours picked to be seen stay, even the faint ones: pure blue on
-        // Auto dark, orange on Auto light.
+        // Black on EVERY dark ground, white on every light one: the page, the
+        // table's header band, every alert's tint (at 1.75 : 1 black stayed
+        // black on Dracula's header band, 2.29 : 1).
+        for theme in themes {
+            let text = NSColor(theme.textColor), page = MathGround.page(theme)
+            let grounds = [page, MathGround.tableHeader(theme, page: page)]
+                + AlertKind.allCases.map { MathGround.alert($0, theme: theme, page: page) }
+            for ground in grounds {
+                XCTAssertTrue(MathColorRule.drawnColor(theme.isDark ? black : white, on: ground, textColor: text) === text,
+                              "\(theme.name): \(ground)")
+            }
+        }
+        // The price of WCAG's 3 : 1 for graphics and large text (round 4): the
+        // faint pure colours are replaced too — pure blue on Auto dark
+        // (1.93 : 1), CSS orange on Auto light (1.89 : 1).
         let dark = Self.darkTheme, light = Self.lightTheme
         let blue = NSColor(red: 0, green: 0, blue: 1, alpha: 1), orange = NSColor(red: 1, green: 0.647, blue: 0, alpha: 1)
-        XCTAssertTrue(MathColorRule.drawnColor(blue, on: NSColor(dark.backgroundColor), textColor: .white) === blue)
-        XCTAssertTrue(MathColorRule.drawnColor(orange, on: NSColor(light.backgroundColor), textColor: .black) === orange)
+        XCTAssertTrue(MathColorRule.drawnColor(blue, on: NSColor(dark.backgroundColor), textColor: white) === white)
+        XCTAssertTrue(MathColorRule.drawnColor(orange, on: NSColor(light.backgroundColor), textColor: black) === black)
         // On a box whose colour the text colour does not read on: black or white, whichever reads.
         let yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
         XCTAssertTrue(Self.same(MathColorRule.drawnColor(.white, on: yellow, textColor: .white), .black))
@@ -939,23 +952,31 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The rule judges against what a formula is REALLY drawn on
-    /// (`MathGround`): Auto light's `#BBBBBB` reads on the page (1.84 : 1) and
-    /// stays as written there — in a paragraph, a quote, a table's body — but
-    /// not on a table's header band (1.53 : 1) or an alert's tint, where it
-    /// is drawn in the text colour. Through the measurer, as the app builds
-    /// the rows.
+    /// (`MathGround`): on Auto light the lightest grey that still reads on
+    /// the page stays as written there — in a paragraph, a quote, a table's
+    /// body — but not on a table's header band or an alert's tint (both
+    /// darker), where it is drawn in the text colour. Through the measurer,
+    /// as the app builds the rows. The grey is found from the rule's own
+    /// number, so the test holds for any `minimumContrast`.
     @MainActor
     func testTheColourRuleJudgesAgainstTheGroundOfEachTextKind() {
         let theme = Self.lightTheme
-        let grey = NSColor(srgbRed: 0xBB / 255.0, green: 0xBB / 255.0, blue: 0xBB / 255.0, alpha: 1)
         let page = MathGround.page(theme), header = MathGround.tableHeader(theme)
-        XCTAssertGreaterThanOrEqual(MathColorRule.contrast(grey, on: page) ?? 0, MathColorRule.minimumContrast)
+        func greyLevel(_ level: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(level) / 255, green: CGFloat(level) / 255, blue: CGFloat(level) / 255, alpha: 1)
+        }
+        guard let level = (0...255).last(where: {
+            (MathColorRule.contrast(greyLevel($0), on: page) ?? 0) >= MathColorRule.minimumContrast
+        }) else { return XCTFail("no grey reads on the page") }
+        let grey = greyLevel(level), hex = String(format: "#%02X%02X%02X", level, level, level)
         XCTAssertLessThan(MathColorRule.contrast(grey, on: header) ?? 9, MathColorRule.minimumContrast)
-        let formula = #"$\textcolor{#BBBBBB}{x}$"#
+        // A pixel stronger than the grey itself can be on the page: the text colour.
+        let strongerThanGrey = (MathColorRule.contrast(grey, on: page) ?? 3) * 1.25
+        let formula = "$\\textcolor{\(hex)}{x}$"
         let markdown = [
             "Text \(formula) here.", "",
             "> Quote \(formula) here.", "",
-            "> [!CAUTION]", "> Alert \(formula) here.", ">", "> $$\\textcolor{#BBBBBB}{y}$$", "",
+            "> [!CAUTION]", "> Alert \(formula) here.", ">", "> $$\\textcolor{\(hex)}{y}$$", "",
             "| A \(formula) | B |", "|---|---|", "| \(formula) | c |",
         ].joined(separator: "\n")
         let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
@@ -975,7 +996,8 @@ final class MathEngineTests: XCTestCase {
             switch block.content {
             case .text, .blockquote:
                 for image in images(measured.converted[block.id]) {
-                    XCTAssertEqual(Self.visiblePixels(image, on: page), 0, "\(block.content): as written on the page")
+                    XCTAssertEqual(Self.visiblePixels(image, on: page, above: strongerThanGrey), 0,
+                                   "\(block.content): as written on the page")
                     checked += 1
                 }
             case .alert(let kind, _):
@@ -984,7 +1006,8 @@ final class MathEngineTests: XCTestCase {
                 let found = images(measured.converted[block.id])
                 XCTAssertEqual(found.count, 2, "inline and display")
                 for image in found {
-                    XCTAssertGreaterThan(Self.visiblePixels(image, on: ground), 0, "alert: the text colour")
+                    XCTAssertGreaterThan(Self.visiblePixels(image, on: ground, above: strongerThanGrey), 0,
+                                         "alert: the text colour")
                     checked += 1
                 }
             case .table:
@@ -992,8 +1015,10 @@ final class MathEngineTests: XCTestCase {
                 let found = images(table.string)
                 XCTAssertEqual(found.count, 2)
                 if found.count == 2 {
-                    XCTAssertGreaterThan(Self.visiblePixels(found[0], on: header), 0, "header band: the text colour")
-                    XCTAssertEqual(Self.visiblePixels(found[1], on: page), 0, "body cell: as written")
+                    XCTAssertGreaterThan(Self.visiblePixels(found[0], on: header, above: strongerThanGrey), 0,
+                                         "header band: the text colour")
+                    XCTAssertEqual(Self.visiblePixels(found[1], on: page, above: strongerThanGrey), 0,
+                                   "body cell: as written")
                     checked += 2
                 }
             default:
