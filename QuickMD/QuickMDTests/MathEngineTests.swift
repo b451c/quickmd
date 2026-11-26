@@ -2129,10 +2129,18 @@ final class MathEngineTests: XCTestCase {
         ranks[14] = .binary
         XCTAssertEqual(lines(twenty, ranks, wrap: 90), [0...13, 14...19], "70 wide, 40 % past the narrowest")
         XCTAssertEqual(lines(twenty, [Rank](repeating: .insideParentheses, count: 20), wrap: 90), [0...9, 10...19])
-        // No breaking: a piece wider than a line, a single piece, or all fits.
-        XCTAssertNil(lines([10, 40, 10], wrap: 35))
+        // A piece wider than a line widens the lines to it (B2).
+        XCTAssertEqual(lines([10, 40, 10], wrap: 35), [0...0, 1...1, 2...2])
+        XCTAssertEqual(lines([40, 10, 10, 10], wrap: 35, indent: 5), [0...0, 1...3])
+        // No breaking: a single piece, all fits, or breaking saves less
+        // than a continuation line's indent (the widest piece, indented, is
+        // within it of the whole: 50 − 55, 60 − 55), at any wrap width.
         XCTAssertNil(lines([10], wrap: 35))
         XCTAssertNil(lines([10, 10], wrap: 35))
+        XCTAssertNil(lines([10, 40], wrap: 35, indent: 15))
+        XCTAssertNil(lines([20, 40], wrap: 35, indent: 15))
+        XCTAssertNil(lines([20, 40], wrap: 20, indent: 15))
+        XCTAssertEqual(lines([40, 40], wrap: 35, indent: 15), [0...0, 1...1], "saves 25")
         // Past `maximumBalancedPieces`: the filled lines.
         let many = [CGFloat](repeating: 1, count: MathLineBreaking.maximumBalancedPieces + 1) + [0.5]
         XCTAssertEqual(lines(many, wrap: 100), filled(many, wrap: 100))
@@ -2326,9 +2334,10 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// What cannot break shrinks below the floor to the column, keeping its
-    /// own layout: a matrix after `A =` (the matrix alone is wider than a
-    /// line), `aligned`, a wide fraction, a run of `\text`, a formula without
-    /// a break point. Nothing is ever wider than the column.
+    /// own layout: a matrix after `A =` (broken before `=`, the matrix's
+    /// line would be as wide as all of it), `aligned`, a wide fraction, a
+    /// run of `\text`, a formula without a break point. Nothing is ever
+    /// wider than the column.
     @MainActor
     func testAFormulaThatCannotBreakShrinksToTheColumn() {
         let fontSize = BlockLayout.Math.fontSize
@@ -3007,59 +3016,80 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// F7 (owner, board 1 of round 9: D, continuous, f = 0.7): a `$$`
-    /// formula's type never shrinks when the column widens. Every 1 pt from
-    /// 250 to 900 pt, as the view draws it (box width over layout width ×
-    /// 20 pt): non-decreasing; while broken exactly 14 pt (0.7 × 20, the body
-    /// text), so a 32 pt bucket edge, where only the lines may change, never
-    /// steps the type; and the row height changes only where the line count
-    /// does. The board's sum and chain and three of its probe formulas (a
-    /// long run of text with integrals, a spaced relation, a matrix next to
-    /// `cases`). Control: the rule of rounds 6–9, a broken formula that grows
-    /// to fill its column (the type jumped down by up to 9 pt as the window
-    /// widened).
+    /// formula's type never shrinks when the column widens, and never jumps.
+    /// Every 1 pt, as the view draws it (`lastDrawForTesting`):
+    /// non-decreasing; continuous (at most 0.2 pt × zoom per point of
+    /// column); while broken exactly 0.7 × the formula's size (the body
+    /// text) — unless one piece between break points is wider than the
+    /// column at 0.7: then the whole formula is drawn so that piece fits
+    /// (round 10, B2), one size for the formula; and the row height changes
+    /// only where the line count or that size does. The board's sum and
+    /// chain, three of its probe formulas, and the review's B2 probes (a
+    /// formula with a wide `\left(…\right)^2`, a sum beside a 24-entry
+    /// matrix) at 100 %, and at 200 % / 300 % the probes the review named.
+    /// Control: the rule of rounds 6–9 (a broken formula grows to fill its
+    /// column) drops as the window widens; before B2 a piece wider than the
+    /// wrap put the whole formula on one shrunk line (6.2 → 14 pt jumps).
     @MainActor
     func testAWideFormulasTypeNeverShrinksAsTheColumnWidens() {
-        let fontSize = BlockLayout.Math.fontSize, floorType = fontSize * BlockLayout.Math.minimumDisplayScale
         let probes = [
             #"\(\text{Check convergence on }[0,+\infty)\text{: for }x^{p}\text{ with }p>-1\text{, }\int_{0}^{1} x^{p} dx\text{ converges, but }\int_{1}^{+\infty} x^{p} dx\text{ diverges. Here, }p=\frac{1}{16}>-1\text{, so the integral from 1 to }+\infty\text{ diverges.}\)"#,
             #"x = 1 \quad \text{and} \quad y = 2 \qquad a - b \qquad \int\!\!\!\int f(x,y)\,dx\,dy"#,
             #"\begin{pmatrix} -1 & 2 \\ 3 & -4 \end{pmatrix} \qquad |x| = \begin{cases} -x & x < 0 \\ x & x \ge 0 \end{cases}"#,
         ]
-        var brokenColumns = 0
-        for latex in Array(Self.wideBoard.prefix(2)) + probes {
+        let wideParenthesis = "E = \\left(" + (1...14).map { "a_{\($0)}" }.joined(separator: " + ") + "\\right)^2 + "
+            + (1...8).map { "b_{\($0)}" }.joined(separator: " + ")
+        let besideMatrix = Self.wideBoard[0] + #" + \begin{pmatrix} "# + (1...24).map { "m_{\($0)}" }.joined(separator: " & ")
+            + #" \end{pmatrix}"#
+        var runs: [(latex: String, fontSize: CGFloat, columns: ClosedRange<Int>)] =
+            (Array(Self.wideBoard.prefix(2)) + probes + [wideParenthesis, besideMatrix]).map { ($0, 20, 250...900) }
+        runs += [(wideParenthesis, 40, 250...900), (Self.wideBoard[1], 60, 150...400)]
+        var brokenColumns = 0, widened = 0
+        for run in runs {
+            let floorType = run.fontSize * BlockLayout.Math.minimumDisplayScale
             let view = MathFormulaView()
-            var previous: (type: CGFloat, lines: Int, height: CGFloat)?
-            for step in 0...650 {
-                let column = CGFloat(250 + step)
-                let label = "\(latex.prefix(30)) at \(Int(column))"
-                view.show(latex, fontSize: fontSize, textColor: .black, background: .white, columnWidth: column)
+            var previous: (type: CGFloat, lines: Int, height: CGFloat, scale: CGFloat)?
+            for column in run.columns.map({ CGFloat($0) }) {
+                let label = "\(run.latex.prefix(24)) ×\(run.fontSize / 20) at \(Int(column))"
+                view.show(run.latex, fontSize: run.fontSize, textColor: .black, background: .white, columnWidth: column)
                 guard let drawn = view.drawn, drawn.layout.size.width > 0 else { XCTFail(label); continue }
+                view.frame = CGRect(origin: .zero, size: drawn.box.size)
+                _ = Self.drawn(view)
+                guard let drew = view.lastDrawForTesting else { XCTFail(label); continue }
                 let layout = drawn.layout, box = drawn.box.size
-                let type = fontSize * drawn.scale
-                XCTAssertEqual(box.width, min(column, layout.size.width * drawn.scale), accuracy: 0.0001, label)
+                let type = run.fontSize * drew.scale
+                XCTAssertEqual(drew.lineCount, layout.lineCount, label)
                 XCTAssertLessThanOrEqual(box.width, column + 0.0001, label)
                 if layout.lineCount > 1 {
                     brokenColumns += 1
-                    XCTAssertEqual(type, floorType, "\(label): broken, exactly the body text's size")
+                    if layout.size.width * BlockLayout.Math.minimumDisplayScale > column {
+                        // A piece wider than the column at 0.7: the formula fits it.
+                        widened += 1
+                        XCTAssertEqual(drew.scale, column / layout.size.width, accuracy: 0.000_001, "\(label): the widest fits")
+                    } else {
+                        XCTAssertEqual(type, floorType, "\(label): broken, exactly the body text's size")
+                    }
                 }
                 if let previous {
                     XCTAssertGreaterThanOrEqual(type, previous.type, "\(label): a wider column never shrinks it")
-                    if previous.lines > 1, layout.lineCount == previous.lines {
+                    XCTAssertLessThanOrEqual(abs(type - previous.type), 0.2 * run.fontSize / 20, "\(label): no jump")
+                    if previous.lines > 1, layout.lineCount == previous.lines, drew.scale == previous.scale {
                         XCTAssertEqual(box.height, previous.height, "\(label): same lines, same height")
                     }
                 }
-                previous = (type, layout.lineCount, box.height)
+                previous = (type, layout.lineCount, box.height, drew.scale)
             }
         }
         XCTAssertGreaterThan(brokenColumns, 1000, "the range exercises broken layouts")
+        XCTAssertGreaterThan(widened, 50, "the range exercises pieces wider than the column at 0.7")
         // Control: the broken formula scaled to fill its column, as rounds 6–9 drew it.
         var drops = 0
         for latex in Self.wideBoard.prefix(2) {
             var previous: CGFloat?
             for column in stride(from: CGFloat(250), through: 900, by: 1) {
-                guard let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black,
+                guard let layout = MathFormula.displayLayout(latex, fontSize: 20, textColor: .black,
                                                              background: .white, columnWidth: column) else { continue }
-                let filled = fontSize * min(1, column / layout.size.width)
+                let filled = 20 * min(1, column / layout.size.width)
                 if let previous, filled < previous - 0.5 { drops += 1 }
                 previous = filled
             }
@@ -3073,21 +3103,34 @@ final class MathEngineTests: XCTestCase {
     /// lines filled 137.1 of a 137.14 pt wrap and the box rounded up to 138:
     /// at a 96 pt column it was drawn at 13.91 pt (14 at 95), and at 300 % at
     /// 288 pt 41.94 (42 at 287). The board's formulas, every 1 pt, at 100,
-    /// 200 and 300 %. Control: the lines filled to the wrap width itself.
+    /// 200 and 300 %. A column where one piece, drawn alone, is wider than
+    /// the wrap width is B2's (the formula shrinks until that piece fits:
+    /// `testAWideFormulasTypeNeverShrinksAsTheColumnWidens`). Control: the
+    /// lines filled to the wrap width itself.
     @MainActor
     func testABrokenFormulaIsDrawnAtExactlyTheFloor() {
         let probes = [
             #"\int_0^1 x^2\,dx + \int_0^1 x^3\,dx + \int_0^1 x^4\,dx + \int_0^1 x^5\,dx = \frac{1}{3} + \frac{1}{4} + \frac{1}{5} + \frac{1}{6}"#,
             #"f(x) = x^{2} + x^{3} + x^{4} + x^{5} + x^{6} + x^{7} + x^{8} + x^{9} + x^{10} + x^{11} + x^{12}"#,
         ]
-        var broken = 0
+        var broken = 0, widened = 0
         for latex in Array(Self.wideBoard.prefix(2)) + probes {
             for zoom: CGFloat in [1, 2, 3] {
                 let fontSize = BlockLayout.Math.fontSize * zoom
+                guard let pieces = MathFormula.breakAnalysis(latex, fontSize: fontSize) else { XCTFail(latex); continue }
+                // The widest piece drawn on a line of its own (indented after the first).
+                let indent = BlockLayout.Math.continuationIndent * fontSize
+                let widestPiece = pieces.widths.indices.map {
+                    $0 == 0 ? pieces.widths[0] : pieces.widths[$0] - pieces.leads[$0] + indent
+                }.max()! + pieces.leftOverhang + pieces.rightOverhang
                 for column in stride(from: CGFloat(60) * zoom, through: 900, by: 1) {
                     guard let block = MathFormula.displayBlock(latex, fontSize: fontSize, textColor: .black,
                                                                background: .white, columnWidth: column),
                           block.layout.lineCount > 1 else { continue }
+                    guard widestPiece <= BlockLayout.Math.wrapWidth(columnWidth: column).rounded(.down) else {
+                        widened += 1
+                        continue
+                    }
                     broken += 1
                     let scale = BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width, isBroken: true,
                                                               columnWidth: column)
@@ -3099,6 +3142,7 @@ final class MathEngineTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(broken, 5000, "the range exercises broken layouts")
+        XCTAssertLessThan(widened, broken / 10, "few columns are B2's")
         // The reviewer's columns.
         for (fontSize, column) in [(CGFloat(20), CGFloat(96)), (60, 288)] {
             let block = MathFormula.displayBlock(Self.wideBoard[1], fontSize: fontSize, textColor: .black,

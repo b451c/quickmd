@@ -1146,8 +1146,21 @@ enum MathLineBreaking {
 
     /// The lines a formula of `widths.count` pieces (the stretches between
     /// break points, each starting with its operator but the first) breaks
-    /// into, as ranges of pieces, or nil when it cannot break (one piece
-    /// wider than a line, a single piece, or all of it on one line).
+    /// into, as ranges of pieces, or nil when it does not break (a single
+    /// piece, all of it on one line, or breaking would save less than the
+    /// `indent` a continuation line costs).
+    /// - A piece wider than the wrap width widens it (round 10, B2): the
+    ///   lines are filled to the widest piece, and the scale
+    ///   (`BlockLayout.Math.displayScale`) shrinks the whole formula until
+    ///   that piece fits its column — one type size for the formula, never
+    ///   the whole of it on one shrunk line (`E=\left(a_1+…\right)^2+b_1+…`
+    ///   at 400 pt was one line at 7.9 pt, at 500 pt two lines at 14).
+    /// - Whether it breaks at all does not depend on the wrap width: only
+    ///   when its widest piece, on a line of its own, is at least `indent`
+    ///   narrower than the formula on one line. `A = \begin{pmatrix}…`
+    ///   broken before `=` puts `A` alone on a line and the matrix's line is
+    ///   as wide as all of it: it stays one line at every column (so no
+    ///   column breaks it and the next one does not).
     /// - `widths[k]`: piece k typeset alone — a later piece as a continuation
     ///   line, with the space before its operator, `leads[k]`, which a line
     ///   starting with it does not draw; `joins[k]`: what piece k − 1 adds
@@ -1195,6 +1208,10 @@ enum MathLineBreaking {
             }
             return lines
         }
+        let widest = (0..<count).map { extent($0, $0) }.max() ?? 0
+        guard extent(0, count - 1) - widest >= indent else { return nil }
+        // A piece no line can hold widens the lines to it.
+        let wrapWidth = max(wrapWidth, widest)
         guard let greedy = filled(wrapWidth), greedy.count > 1 else { return nil }
         guard count <= maximumBalancedPieces else { return greedy }
         /// What a choice of lines costs, compared in this order: its breaks
@@ -1717,9 +1734,12 @@ enum MathFormula {
     ///   engine as a display-style list, stacked (`brokenLineSpacing`,
     ///   `brokenLineGap`), the first at the left edge and the next ones with
     ///   their operator `indent` ems further right;
-    /// - else (no break point, or one piece wider than a line: a matrix,
-    ///   `aligned`, a wide fraction) the one line, which `displayFrame`
-    ///   shrinks below the floor to the column.
+    ///   A piece wider than a line widens the lines to it, and
+    ///   `displayFrame` shrinks the whole broken formula until it fits
+    ///   (round 10, B2);
+    /// - else (no break point — `aligned`, a wide fraction —, or breaking
+    ///   would not make it narrower: a matrix after `A =`) the one line,
+    ///   which `displayFrame` shrinks below the floor to the column.
     /// So nothing is ever wider than the column. Broken layouts are kept per
     /// wrap width (`brokenCacheLimit`), the measured pieces per formula
     /// (`breakCacheLimit`): a resize typesets only when the column crosses a
