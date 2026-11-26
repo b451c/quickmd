@@ -723,20 +723,8 @@ class PDFExportManager {
             guard response == .OK, let url = savePanel.url else { return }
 
             Task { @MainActor in
-                // Pre-render Mermaid diagrams (cached inline snapshot or
-                // offscreen WebView). Whatever fails within the time budget
-                // keeps the styled-code fallback — export never stalls on it.
-                let blocks = MarkdownBlockParser(colorScheme: .light).parse(documentText)
-                let mermaidSources = blocks.compactMap { block -> String? in
-                    if case .mermaidDiagram(let source) = block.content { return source }
-                    return nil
-                }
-                let mermaidImages = await MermaidPDFRenderer.renderAll(
-                    sources: mermaidSources, width: contentWidth)
-
-                guard let pdfData = Self.generateMultiPagePDF(blocks: blocks,
-                                                              mermaidImages: mermaidImages,
-                                                              documentURL: documentURL) else {
+                let document = await Self.prepare(documentText: documentText)
+                guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
                     Self.showError("Failed to generate PDF")
                     return
                 }
@@ -761,26 +749,31 @@ class PDFExportManager {
         let yOffset: CGFloat
     }
 
-    static func generateMultiPagePDF(documentText: String, documentURL: URL? = nil) -> Data? {
-        generateMultiPagePDF(blocks: MarkdownBlockParser(colorScheme: .light).parse(documentText),
-                             documentURL: documentURL)
+    /// The blocks and diagram pictures for Print AND Export as PDF — one path
+    /// (`PrintPreparation`), so both draw the same diagrams. Diagrams come
+    /// from the cached inline snapshot or an offscreen web view; whatever
+    /// fails within the time budget keeps the styled-code fallback, so
+    /// neither command stalls on it.
+    static func prepare(documentText: String) async -> PrintableDocument {
+        await PrintPreparation.prepare(documentText: documentText) { sources in
+            await MermaidPDFRenderer.renderAll(sources: sources, width: contentWidth)
+        }
     }
 
     /// `documentURL` is the base for relative image paths (nil = untitled).
-    static func generateMultiPagePDF(blocks: [MarkdownBlock],
-                                     mermaidImages: [String: NSImage] = [:],
-                                     documentURL: URL? = nil) -> Data? {
+    static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
         // The 2000 px image tier serves this export's two render passes only.
         defer { ImageLoader.clearPrintCache() }
-        guard !blocks.isEmpty else {
+        guard !document.blocks.isEmpty else {
             logger.error("No blocks parsed from document")
             return nil
         }
+        let mermaidImages = document.diagramImages
 
         // A display formula SwiftMath cannot typeset prints as the same
         // ```latex code block the screen shows (MarkdownView's parse task makes
         // the identical substitution). Main actor: the engine is main-only.
-        let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: blocks)
+        let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: document.blocks)
 
         // Measure each block's size in points
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
@@ -810,14 +803,8 @@ class PDFExportManager {
         // of the PRINTED views, at 1.0 zoom — print never follows the window's.
         let printRenderer = MarkdownRenderer(colorScheme: .light)
         let rhythm = measuredBlocks.map { measured in
-            let isPicture: Bool
-            if case .mermaidDiagram(let source) = measured.block.content {
-                isPicture = mermaidImages[source] != nil
-            } else {
-                isPicture = false
-            }
-            return PrintRhythm.row(for: measured.block, renderer: printRenderer, width: contentWidth,
-                                   diagramIsPicture: isPicture)
+            PrintRhythm.row(for: measured.block, renderer: printRenderer, width: contentWidth,
+                            diagramIsPicture: document.diagramImage(for: measured.block) != nil)
         }
         let spacing = BlockLayout.Spacing.column(rhythm, fontScale: 1)
 
@@ -911,12 +898,45 @@ import PDFKit
 @MainActor
 class PrintManager {
 
+    /// Windows whose print is being prepared.
+    private static var preparing = PrintsInPreparation()
+
+    /// The same blocks and diagram pictures as Export as PDF
+    /// (`PDFExportManager.prepare`), then PDFKit's print panel on the window
+    /// the command came from. The panel appears once the diagrams are ready:
+    /// a diagram a light window already showed at 100 % is a cached
+    /// snapshot, any other renders offscreen (`MermaidPDFRenderer`: at most
+    /// 8 s per diagram, 20 s per document). Meanwhile the app stays usable
+    /// and nothing changes on screen, as with Export after its save panel; a
+    /// second Print of the same window beeps (`PrintsInPreparation`). No
+    /// panel if that window closed meanwhile, or if its document entered
+    /// Source Edit (Print is off while editing; the panel would land on the
+    /// editor and its prompts).
     static func printDocument(documentText: String, documentURL: URL? = nil) {
         guard !documentText.isEmpty else { return }
+        let window = NSApp.keyWindow
+        let key = window.map(ObjectIdentifier.init)
+        guard preparing.begin(key) else {
+            NSSound.beep()
+            return
+        }
+        let closeWatch = WindowCloseWatch(window)
+        // True only if ANOTHER window edits this file: the command is off
+        // while the focused one does. Only a session that starts meanwhile
+        // drops the panel.
+        let wasEditing = SandboxAccessManager.shared.isEditing(documentURL)
+        Task { @MainActor in
+            let document = await PDFExportManager.prepare(documentText: documentText)
+            preparing.end(key)
+            guard !closeWatch.didClose,
+                  wasEditing || !SandboxAccessManager.shared.isEditing(documentURL) else { return }
+            present(document, documentURL: documentURL, on: window)
+        }
+    }
 
+    private static func present(_ document: PrintableDocument, documentURL: URL?, on window: NSWindow?) {
         // Use the same multi-page PDF generation as export
-        guard let pdfData = PDFExportManager.generateMultiPagePDF(documentText: documentText,
-                                                                  documentURL: documentURL) else {
+        guard let pdfData = PDFExportManager.generateMultiPagePDF(document, documentURL: documentURL) else {
             showError("Failed to render document for printing")
             return
         }
@@ -948,7 +968,9 @@ class PrintManager {
 
         printOperation.showsPrintPanel = true
         printOperation.showsProgressPanel = true
-        if let window = NSApp.keyWindow {
+        // The window ⌘P came from, not whichever is key now: the reader may
+        // have switched windows while the diagrams rendered.
+        if let window {
             printOperation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
         } else {
             printOperation.run()
@@ -962,6 +984,24 @@ class PrintManager {
         alert.alertStyle = .warning
         alert.addButton(withTitle: "OK")
         alert.runModal()
+    }
+}
+
+/// Notes that a window closed while its print was being prepared, so no
+/// panel is begun on it. Selector-based: the observation ends with the
+/// object, and nothing crosses an actor (`willClose` posts on main).
+private final class WindowCloseWatch: NSObject {
+    private(set) var didClose = false
+
+    init(_ window: NSWindow?) {
+        super.init()
+        guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)),
+                                               name: NSWindow.willCloseNotification, object: window)
+    }
+
+    @objc private func windowWillClose(_ notification: Notification) {
+        didClose = true
     }
 }
 
