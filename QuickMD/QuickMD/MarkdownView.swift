@@ -161,6 +161,17 @@ struct MarkdownView: View {
     /// Kept across re-parses (the places are found again when used),
     /// forgotten at close; never stored.
     @State private var history = NavigationHistory()
+    /// The place this document was left at last time (T2c), waiting for
+    /// the first height table in a VISIBLE window; nil once it is applied or
+    /// dropped (a cross-document `#fragment`, a Source Edit landing, the
+    /// reader already moved) — and for a document never read before.
+    @State private var pendingReopen: ReadingPlaces.Entry?
+    /// Looked up once per window: a tab shown again must not bring an old
+    /// place back over where the reader is now.
+    @State private var reopenLookedUp = false
+    /// The file's size and modification date when `currentText` was read
+    /// from it: a saved place belongs to THAT text.
+    @State private var loadedStamp: FileStamp?
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
@@ -788,6 +799,9 @@ struct MarkdownView: View {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
             editSession.environment.documentURL = url
+            // The same text under its new name (a later save is stored
+            // under the new path).
+            if let url { loadedStamp = FileStamp.of(url) }
             startWatching(url)
             if fileMissing {
                 withAnimation(.easeInOut(duration: 0.2)) { fileMissing = false }
@@ -798,8 +812,53 @@ struct MarkdownView: View {
         }
     }
 
-    var body: some View {
+    /// `sourceEditStack` plus the moments a reader leaves the document, when
+    /// its place is stored for the next opening (T2c, D9.3), and the moment
+    /// a background tab is shown, when a place still pending is put back
+    /// (D9.4). Each is one notification: nothing runs per scroll, nothing on
+    /// a timer. One more split for the type-checker's budget. `@MainActor`:
+    /// a save asks the recent list (constraints, older SDK).
+    @MainActor
+    private var rememberingStack: some View {
         sourceEditStack
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            // Another tab selected, another window or app in front.
+            guard let window = note.object as? NSWindow, window === hostWindow else { return }
+            saveReadingPlace()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            guard let window = note.object as? NSWindow, window === hostWindow else { return }
+            saveReadingPlace()
+        }
+        // Automatic termination is on: a quit alone is not a reliable moment.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            saveReadingPlace()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willHideNotification)) { _ in
+            saveReadingPlace()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            saveReadingPlace()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            // A tab restored in the background is shown now.
+            guard pendingReopen != nil, let window = note.object as? NSWindow, window === hostWindow else { return }
+            applyPendingReopen()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            // Shown without becoming key (opened behind the front window).
+            guard pendingReopen != nil, let window = note.object as? NSWindow, window === hostWindow else { return }
+            applyPendingReopen()
+        }
+        // The window is known only after the first layout: a place whose
+        // table landed before that is put back now.
+        .onChange(of: hostWindow != nil) { known in
+            if known { applyPendingReopen() }
+        }
+    }
+
+    var body: some View {
+        rememberingStack
         .environment(\.openURL, OpenURLAction { url in
             handleLinkActivation(url)
             return .handled
@@ -966,10 +1025,15 @@ struct MarkdownView: View {
             // left before the re-parse arrived): requested in the transaction
             // that installs the blocks, so it wins over the list's own anchor
             // restore and resolves against the new ids.
+            var landed = false
             if let target = landing.blocksInstalled(blocks) {
                 requestScroll(to: target, anchor: .top, animated: false)
+                landed = true
             }
-            followCrossDocumentAnchor()
+            if followCrossDocumentAnchor() { landed = true }
+            // Where the reader stopped last time — unless one of the two above
+            // decided where this document shows (they win, D9.2).
+            applyPendingReopen(overruled: landed)
             // The find bar's matches index the PREVIOUS parse's blocks: count
             // again over these (and the measured strings just installed).
             rerunSearchAfterReparse()
@@ -1027,13 +1091,15 @@ struct MarkdownView: View {
                                rhythm: measured.rhythm, fontScale: scale)
             if firstTableForParse {
                 rerunSearchAfterReparse()
-                followCrossDocumentAnchor()
+                applyPendingReopen(overruled: followCrossDocumentAnchor())
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CrossDocumentAnchors.requested)) { note in
             // `other.md#section` clicked in another window while this one shows other.md.
             guard let documentURL, note.object as? String == CrossDocumentAnchors.key(for: documentURL) else { return }
-            followCrossDocumentAnchor()
+            // The link decides where this document shows: a remembered place
+            // still waiting (a background tab) is dropped (D9.2).
+            if followCrossDocumentAnchor() { applyPendingReopen(overruled: true) }
         }
         .onChange(of: searchText) { newValue in
             searchDebounce?.cancel()
@@ -1061,6 +1127,8 @@ struct MarkdownView: View {
                 // Menu / "Clear list" stay cleared.
                 RecentDocumentsStore.shared.noteOpened(url, window: editAccessToken)
             }
+            // Where this document was left last time (once per window).
+            lookUpReadingPlace()
             startWatching(documentURL)
             // NSEvent.addLocalMonitorForEvents is GLOBAL for the app process —
             // every visible MarkdownView (one per open tab) registers its own
@@ -1220,9 +1288,15 @@ struct MarkdownView: View {
             }
             return .ownedBySession
         }
+        // The file's stamp BEFORE its bytes: a write in between leaves an
+        // older stamp, which only makes a later reopen look the place up by
+        // its fingerprint (never a newer stamp over older text).
+        let stamp = FileStamp.of(url)
         // Only the read can fail: decoding falls back to Latin-1.
         guard let data = try? Data(contentsOf: url),
               let decoded = MarkdownDocument.decode(data) else { return .unreadable }
+        // A place saved from now on belongs to this text.
+        loadedStamp = stamp
         let text = MarkdownDocument.normalizeLineEndings(decoded)
         let changed = text != currentText
         if changed {
@@ -1278,6 +1352,9 @@ struct MarkdownView: View {
             renderedText: { currentText },
             commitText: { text in
                 if !SourceEditSession.isSameText(text, currentText) { currentText = text }
+                // The rendered text is the disk's again (a save, a disk
+                // change taken in): its stamp, for the place saved later.
+                if let url = documentURL { loadedStamp = FileStamp.of(url) }
                 // The preview compares the buffer with the saved text: a new
                 // saved text (Save, an external change) can end it or start it.
                 previewScheduler.flush()
@@ -1537,11 +1614,81 @@ struct MarkdownView: View {
     /// finds no row and is dropped, so a new window waits for its first
     /// layout (parse transaction or the first heights task). A freshly opened
     /// window jumps without animation. Not a jump of THIS window's reader:
-    /// Go ▸ Back has nothing to return to here.
-    private func followCrossDocumentAnchor() {
+    /// Go ▸ Back has nothing to return to here. True when a fragment was
+    /// taken (it wins over the place the reader stopped at, D9.2).
+    @discardableResult
+    private func followCrossDocumentAnchor() -> Bool {
         guard !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
-              let fragment = CrossDocumentAnchors.shared.take(for: documentURL) else { return }
+              let fragment = CrossDocumentAnchors.shared.take(for: documentURL) else { return false }
         followAnchor(fragment, animated: false, isJump: false)
+        return true
+    }
+
+    // MARK: - Reopen where the reader stopped (v1.17 T2c)
+
+    /// Once per window, at its first appearance: the place this document
+    /// was left at (one dictionary read; nothing for a file never read
+    /// before or never remembered) and the stamp of its file.
+    private func lookUpReadingPlace() {
+        guard !reopenLookedUp, let url = documentURL else { return }
+        reopenLookedUp = true
+        loadedStamp = FileStamp.of(url)
+        pendingReopen = ReadingPlacesStore.shared.entry(for: url)
+    }
+
+    /// Puts the reader back at the remembered place (D9.4), at the first
+    /// moment it can: the parse transaction or the first height table
+    /// landed, the window became known or key (a background tab restored at
+    /// launch is shown). `ReadingPlaces.reopenStep` decides: dropped when a
+    /// cross-document `#fragment` or a Source Edit landing decided where the
+    /// document shows (`overruled`), while editing, or once the reader has
+    /// moved; applied when the FIRST height table is in and the window is
+    /// VISIBLE — one resolve, one scroll request, not animated. No match in
+    /// the file as it is now: the document stays at the top.
+    private func applyPendingReopen(overruled: Bool = false) {
+        guard let entry = pendingReopen else { return }
+        let isReady = !cachedBlocks.isEmpty && measured.table.count == cachedBlocks.count
+            && hostWindow?.isVisible == true
+        // Asked only when everything else would apply it: one capture.
+        let step = ReadingPlaces.reopenStep(overruled: overruled, isEditing: editSession.isActive, isReady: isReady,
+                                            readerMoved: { readingPosition.place().map { !ReadingPlaces.isAtTheVeryTop($0) } ?? false })
+        switch step {
+        case .wait: return
+        case .drop:
+            pendingReopen = nil
+            return
+        case .apply:
+            pendingReopen = nil
+        }
+        var work = 0
+        guard let found = ReadingPlaces.resolve(entry, in: cachedBlocks, stamp: loadedStamp, work: &work),
+              found.row < cachedBlocks.count else { return }
+        let heights = measured.table.heights
+        let height = found.row < heights.count ? heights[found.row] : 0
+        requestScroll(to: cachedBlocks[found.row].id,
+                      anchor: .offset(ReadingPlaces.offset(of: entry, inBlockOfHeight: height)), animated: false)
+    }
+
+    /// The reader leaves the document (D9.3: the window resigns key — a tab
+    /// deselected too —, the app resigns active or hides, the window closes,
+    /// the app terminates): its place is read from the list NOW and stored
+    /// for the next opening, written only when it changed. Only from a
+    /// visible, laid-out list showing the saved text (`place()` is nil
+    /// otherwise), never while Source Edit is active (the list is not what
+    /// the reader is reading then) and never before a remembered place was
+    /// put back (the top the document opened at is not where they stopped).
+    /// A document still open after a clear or its row's remove remembers
+    /// nothing until it is opened again — the recent list's own rule.
+    /// `@MainActor`: it asks the recent list (constraints, older SDK).
+    @MainActor
+    private func saveReadingPlace() {
+        guard let url = documentURL, let stamp = loadedStamp,
+              pendingReopen == nil, !editSession.isActive,
+              !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
+              installedText == currentText,
+              RecentDocumentsStore.shared.keepsReadingPlace(of: url),
+              let place = readingPosition.place() else { return }
+        ReadingPlacesStore.shared.save(place, for: url, stamp: stamp)
     }
 
     // MARK: - Block Rendering
