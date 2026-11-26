@@ -8,9 +8,11 @@ import AppKit
 ///
 /// Negative controls (each checked by breaking the code on purpose and
 /// seeing the named test fail):
-/// - `presentation` rebuilt per read → `testThePresentationIsBuiltOncePerChangeNeverPerRead`;
+/// - a height report rebuilding the presentation → `testThePresentationIsBuiltOncePerChangeNeverPerRead`;
 /// - the update rule ignoring the row ids → `testATogglePairWithTheSameCountReinstalls`;
 /// - keys made of the positional id → `testTheReadersChoiceFollowsItsCaptionAcrossAContainerAddedAbove`;
+/// - no carry for an edited caption → `testEditingACaptionKeepsTheReadersChoice`;
+/// - a report mapped through the current rows → `testAReportFindsItsBlockByIdAcrossAToggle`;
 /// - a selection always cleared on a toggle → `testASelectionIsCarriedAcrossAToggleAbove`;
 /// - the per-body (quadratic) container tagging → `testTenThousandNestedDetailsCostLinearTime`;
 /// - an unrounded control column → `testTheCaptionWrapsAtTheColumnLessAWholePointControl`.
@@ -168,6 +170,24 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertEqual(after.prefix(2).map(\.id), before.prefix(2).map(\.id))
     }
 
+    /// A height report measured in the rows the list showed before a toggle
+    /// and delivered after it still finds its block.
+    func testAReportFindsItsBlockByIdAcrossAToggle() {
+        let blocks = parse(Self.oneSection)
+        var state = DocumentContainers()
+        installed(blocks, into: &state)
+        let before = state.presentation?.blocks ?? []
+        XCTAssertEqual(plainText(before[2]), "middle")
+        state.toggle(0)
+        XCTAssertEqual(state.presentation?.documentRow(2), 2, "the current rows name another block there")
+        XCTAssertEqual(state.documentRow(ofReportedBlock: before[2].id, listRow: 2), 3, "middle's parse row")
+        XCTAssertEqual(state.documentRow(ofReportedBlock: "no-such-block", listRow: 2), -1)
+        var plain = DocumentContainers()
+        installed(parse("a\n\nb"), into: &plain)
+        XCTAssertEqual(plain.documentRow(ofReportedBlock: "anything", listRow: 1), 1,
+                       "without containers the list's row is the parse's")
+    }
+
     func testAHiddenAnchorMovesToTheSummaryThatHidesIt() {
         let blocks = parse("<details open>\n<summary>O</summary>\n\nx\n\n<details open>\n<summary>I</summary>\n\ny\n</details>\n</details>\n\nz")
         var state = DocumentContainers()
@@ -206,6 +226,29 @@ final class ContainerPresentationTests: XCTestCase {
         installed(parse("<details>\n<summary>A</summary>\n\na\n</details>"), version: 2, into: &state)
         installed(two, version: 3, into: &state)
         XCTAssertEqual(shownTexts(state), ["A", "B"], "B's choice went with B: it is back at its default")
+    }
+
+    /// Side by side, letter by letter, or an editor's save: the section the
+    /// reader opened stays open while its caption is edited.
+    func testEditingACaptionKeepsTheReadersChoice() {
+        func document(_ caption: String) -> String {
+            "intro\n\n<details>\n<summary>\(caption)</summary>\n\nbody\n</details>\n\n<details>\n<summary>Other</summary>\n\no\n</details>"
+        }
+        var state = DocumentContainers()
+        installed(parse(document("Install")), into: &state)
+        state.toggle(0)
+        XCTAssertEqual(shownTexts(state), ["intro", "Install", "body", "Other"])
+        var version = 1
+        for caption in ["Install s", "Install st", "Install ste", "Install step", "Install steps", "Steps"] {
+            version += 1
+            installed(parse(document(caption)), version: version, into: &state)
+            XCTAssertEqual(shownTexts(state), ["intro", caption, "body", "Other"], "while typing \"\(caption)\"")
+        }
+        // An insertion above still follows the key, not the position.
+        version += 1
+        installed(parse("<details>\n<summary>New</summary>\n\nn\n</details>\n\n" + document("Steps")),
+                  version: version, into: &state)
+        XCTAssertEqual(shownTexts(state), ["New", "intro", "Steps", "body", "Other"])
     }
 
     func testKeysAreCaptionsWithOrdinalsAndIdsStayPositional() {

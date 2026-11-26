@@ -160,9 +160,13 @@ struct DocumentContainers {
     private(set) var containers: [HTMLContainer] = []
     /// The parse's row of each container's summary, by container id.
     private var summaryRows: [Int] = []
+    /// The parse's row of every block, by block id — only for a document
+    /// with containers (`documentRow(ofReportedBlock:listRow:)`).
+    private var rowById: [String: Int] = [:]
     /// The reader's choices, by `HTMLContainer.key`: open (true) or closed.
     /// A container the reader never toggled follows its tag. Only keys of
-    /// the installed parse are kept, so this never outgrows the document.
+    /// the installed parse are kept, so this never outgrows the document
+    /// (`carriedChoices`).
     private var chosen: [String: Bool] = [:]
     private var source: Source?
     /// The parse the containers were read from.
@@ -200,15 +204,28 @@ struct DocumentContainers {
         return summaryRows[container.id]
     }
 
+    /// The parse's row of a block the list reported a height for, which the
+    /// list named by its own row `listRow`. By block id, never through the
+    /// current presentation: a report measured before a toggle can arrive
+    /// after it, and its row then names another block (the report was
+    /// dropped, the row showed its estimate for a frame). -1 when the block
+    /// is not in this parse; `listRow` itself for a document without
+    /// containers (the list shows the parse's rows).
+    func documentRow(ofReportedBlock id: String, listRow: Int) -> Int {
+        guard !containers.isEmpty else { return listRow }
+        return rowById[id] ?? -1
+    }
+
     /// A parse landed (new `contentVersion`), or the same parse was measured
     /// again (same version, new table). Reads the containers once per
-    /// parse; the reader's choices whose key the new parse does not have are
-    /// dropped. `table` / `rhythm` are `blocks`' measurement (may be
-    /// unmeasured), `fontScale` the parse's.
+    /// parse and carries the reader's choices over to it (`carriedChoices`).
+    /// `table` / `rhythm` are `blocks`' measurement (may be unmeasured),
+    /// `fontScale` the parse's.
     mutating func install(blocks: [MarkdownBlock], contentVersion: Int, table: BlockHeightTable,
                           rhythm: [BlockLayout.Spacing.Row], fontScale: CGFloat) {
         if contentVersion != self.contentVersion {
             self.contentVersion = contentVersion
+            let previous = containers
             containers = []
             summaryRows = []
             for row in blocks.indices {
@@ -216,10 +233,12 @@ struct DocumentContainers {
                 containers.append(container)
                 summaryRows.append(row)
             }
-            if !chosen.isEmpty {
-                let keys = Set(containers.map(\.key))
-                chosen = chosen.filter { keys.contains($0.key) }
+            rowById = [:]
+            if !containers.isEmpty {
+                rowById.reserveCapacity(blocks.count)
+                for row in blocks.indices { rowById[blocks[row].id] = row }
             }
+            if !chosen.isEmpty { chosen = Self.carriedChoices(chosen, from: previous, to: containers) }
         }
         guard !containers.isEmpty else {
             source = nil
@@ -333,6 +352,44 @@ struct DocumentContainers {
     private static func isInHiddenBody(_ block: MarkdownBlock, bodyHidden: [Bool]) -> Bool {
         guard let id = block.container, id >= 0, id < bodyHidden.count else { return false }
         return bodyHidden[id]
+    }
+
+    /// The reader's choices (`chosen`, by key) carried from the `previous`
+    /// parse's containers to the `current` one's.
+    ///
+    /// - A key both parses have keeps its choice: a container added or
+    ///   removed elsewhere renumbers the others but not their keys.
+    /// - A caption edited in place changes its key at every keystroke. A
+    ///   container whose key the previous parse did not have takes over the
+    ///   choice of the previous container at its POSITION (same id) if that
+    ///   one's key has vanished — so typing "Install" into "Install steps"
+    ///   side by side, or an editor's save, does not snap the section shut.
+    /// - Every other choice is dropped: the state never outgrows the
+    ///   document.
+    ///
+    /// Linear in the containers. The limit, accepted: equal captions are
+    /// told apart only by their ordinal, so with three "Answer" sections,
+    /// the third open, and a fourth inserted above the first, the key of
+    /// the old third now names the old second, which opens instead.
+    static func carriedChoices(_ chosen: [String: Bool], from previous: [HTMLContainer],
+                               to current: [HTMLContainer]) -> [String: Bool] {
+        guard !chosen.isEmpty else { return [:] }
+        let currentKeys = Set(current.map(\.key))
+        var previousKeyById: [Int: String] = [:]
+        previousKeyById.reserveCapacity(previous.count)
+        for container in previous { previousKeyById[container.id] = container.key }
+        let previousKeys = Set(previousKeyById.values)
+        var carried: [String: Bool] = [:]
+        for container in current {
+            if let choice = chosen[container.key] {
+                carried[container.key] = choice
+            } else if !previousKeys.contains(container.key),
+                      let before = previousKeyById[container.id], !currentKeys.contains(before),
+                      let choice = chosen[before] {
+                carried[container.key] = choice
+            }
+        }
+        return carried
     }
 }
 

@@ -340,8 +340,10 @@ struct MarkdownView: View {
                         layoutStyle: isReadingMode ? .reading(fontScale: CGFloat(renderedFontScale)) : .standard,
                         contentWidth: $contentWidth,
                         onHeightReport: { blockId, row, height in
+                            // By block id: a report measured before a toggle
+                            // may arrive after it (`documentRow(ofReportedBlock:)`).
                             applyHeightReport(blockId: blockId,
-                                              row: containers.presentation?.documentRow(row) ?? row,
+                                              row: containers.documentRow(ofReportedBlock: blockId, listRow: row),
                                               height: height)
                         },
                         content: { block in AnyView(hostedBlockView(for: block)) },
