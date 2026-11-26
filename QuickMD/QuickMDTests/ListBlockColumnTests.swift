@@ -114,6 +114,9 @@ final class ListBlockColumnTests: XCTestCase {
         let blocks = movedIn(parse(markdown), by: bulletTextX)
         guard case .mermaidDiagram(let source) = try XCTUnwrap(blocks.first { $0.id.hasPrefix("mermaid") }).content
         else { return XCTFail("no diagram") }
+        // Process-wide: put back what was there when done (constraint 28).
+        let previous = MermaidGeometryStore.geometry(source: source, isDark: theme.isDark)
+        defer { MermaidGeometryStore.restoreForTesting(previous, source: source, isDark: theme.isDark) }
         MermaidGeometryStore.set(.init(naturalWidth: 800, naturalHeight: 400, overhead: 0),
                                  source: source, isDark: theme.isDark)
         let sizes: [NSString: CGSize] = ["wide.png": CGSize(width: 1000, height: 500),
