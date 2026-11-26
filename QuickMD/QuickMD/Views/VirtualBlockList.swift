@@ -763,50 +763,44 @@ struct VirtualBlockList: NSViewRepresentable {
         private func restore(_ anchor: CapturedAnchor, previousCount: Int,
                              previousBlocks: [MarkdownBlock] = [], rows: BlockListUpdate.Rows = .sameRows) {
             guard let tableView, !blocks.isEmpty else { return }
-            var row = anchor.row
-            var offset = anchor.offsetFromBlockTop
             #if DEBUG
-            var matchedBy = "index"
+            var contentMatch = "signature"
             #endif
-            if rows == .otherRows, let carried = BlockListUpdate.carriedAnchor(
-                fromRow: anchor.row,
+            // The decision is `BlockListUpdate.restoredAnchor` (tested): a
+            // toggle (`.otherRows`) follows the block — the reader stays
+            // exactly where they were, the rows above a toggled summary do
+            // not move, and a block now hidden hands over to the summary
+            // that hides it — never the index.
+            let restored = BlockListUpdate.restoredAnchor(
+                row: anchor.row, offset: anchor.offsetFromBlockTop, rows: rows,
+                previousCount: previousCount, newCount: blocks.count,
                 previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
-                newRow: { self.rowForBlockId[$0] }) {
-                // A toggle: the same parse, other rows. The block is the
-                // identity (a row index or a signature could name another
-                // block): the reader stays exactly where they were, and the
-                // rows above a toggled summary do not move. If the block is
-                // now hidden, the summary that hides it goes to the top.
-                row = carried.row
-                if !carried.isSameBlock { offset = 0 }
-                #if DEBUG
-                matchedBy = carried.isSameBlock ? "block id" : "hiding summary"
-                #endif
-            } else if previousCount != blocks.count || row >= blocks.count {
-                // The document changed shape (auto-reload inserted or removed
-                // blocks), so the row index means nothing on its own.
-                //
-                // `sourceLine` alone is not enough either: inserting a few lines
-                // above the viewport shifts every following line, so "the first
-                // block starting at or after the old line" lands on the block
-                // BEFORE the one we were on (observed as a one-block drift on
-                // auto-reload). What the reader was looking at is the block's
-                // CONTENT, so that is the identity we match on, and `sourceLine`
-                // is only the fallback for a block that was itself edited.
-                if let matched = nearestSignatureMatch(anchor.signature, near: anchor.row) {
-                    row = matched
+                newRow: { self.rowForBlockId[$0] },
+                byContent: {
+                    // The document changed shape (auto-reload inserted or
+                    // removed blocks), so the row index means nothing on its own.
+                    //
+                    // `sourceLine` alone is not enough either: inserting a few
+                    // lines above the viewport shifts every following line, so
+                    // "the first block starting at or after the old line" lands
+                    // on the block BEFORE the one we were on (observed as a
+                    // one-block drift on auto-reload). What the reader was
+                    // looking at is the block's CONTENT, so that is the identity
+                    // we match on, and `sourceLine` is only the fallback for a
+                    // block that was itself edited.
+                    if let matched = self.nearestSignatureMatch(anchor.signature, near: anchor.row) {
+                        return matched
+                    }
                     #if DEBUG
-                    matchedBy = "signature"
+                    contentMatch = "sourceLine"
                     #endif
-                } else {
-                    row = blocks.firstIndex { $0.sourceLine >= anchor.sourceLine } ?? (blocks.count - 1)
-                    #if DEBUG
-                    matchedBy = "sourceLine"
-                    #endif
-                }
-            }
+                    return self.blocks.firstIndex { $0.sourceLine >= anchor.sourceLine } ?? (self.blocks.count - 1)
+                })
+            let row = restored.row
+            let offset = restored.offset
             guard row >= 0, row < tableView.numberOfRows else { return }
             #if DEBUG
+            let matchedBy = restored.match == .content ? contentMatch : String(describing: restored.match)
             listLog.debug("restoreAnchor: by \(matchedBy, privacy: .public), row \(anchor.row) → \(row), offset=\(offset, format: .fixed(precision: 1))")
             #endif
             place(row: row, offset: offset, animated: false)
@@ -2157,21 +2151,23 @@ final class SelectionController: NSObject {
         blocks = newBlocks
         rowForBlockId = newRows
         contentVersion = newVersion
-        if sameParse, rows == .sameRows, previousBlocks.count == newBlocks.count { return }
-        // Row numbers (or the strings) changed: lengths are per row.
-        lengthCache = [:]
-        guard let previous = selection else { return }
-        if sameParse, rows == .otherRows {
-            selection = previous.carried(
-                previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
-                newRow: { newRows[$0] })
-        } else {
-            selection = nil
+        // The decision is `DocumentSelection.afterInstall` (tested).
+        switch DocumentSelection.afterInstall(
+            selection, sameParse: sameParse, rows: rows, sameCount: previousBlocks.count == newBlocks.count,
+            previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
+            newRow: { newRows[$0] }) {
+        case .unchanged:
+            return
+        case .replaced(let next):
+            // Row numbers (or the strings) changed: lengths are per row.
+            lengthCache = [:]
+            guard selection != nil else { return }
+            selection = next
+            // Text views only: the cells' tints are reconfigured by the
+            // `reloadData` that follows (the table's row geometry is still the
+            // old one at this point, so it is not asked about rows here).
+            refreshTextViews()
         }
-        // Text views only: the cells' tints are reconfigured by the
-        // `reloadData` that follows (the table's row geometry is still the old
-        // one at this point, so it is not asked about rows here).
-        refreshTextViews()
     }
 
     /// A press on a row's own control that starts no selection (the

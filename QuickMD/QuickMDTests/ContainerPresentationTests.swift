@@ -13,10 +13,16 @@ import AppKit
 /// - keys made of the positional id → `testTheReadersChoiceFollowsItsCaptionAcrossAContainerAddedAbove`;
 /// - no carry for an edited caption → `testEditingACaptionKeepsTheReadersChoice`;
 /// - a report mapped through the current rows → `testAReportFindsItsBlockByIdAcrossAToggle`;
+/// - `restoredAnchor` without its `.otherRows` branch → `testTheAnchorDecisionOfAnInstall`;
+/// - `afterInstall` without its `.otherRows` branch → `testTheSelectionDecisionOfAnInstall`;
 /// - a selection always cleared on a toggle → `testASelectionIsCarriedAcrossAToggleAbove`;
 /// - the per-body (quadratic) container tagging → `testTenThousandNestedDetailsCostLinearTime`;
 /// - an unrounded control column → `testTheCaptionWrapsAtTheColumnLessAWholePointControl`;
 /// - the label from the rendered characters → `testTheControlIsLabelledWithTheCaptionsTextNotItsFormulaSource`.
+///
+/// Not reachable from here: `MarkdownView` (not in the test target) reading
+/// `DocumentContainers.presentation` instead of building one per body, and
+/// the coordinator / selection controller CALLING the tested decisions.
 final class ContainerPresentationTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -189,6 +195,32 @@ final class ContainerPresentationTests: XCTestCase {
                        "without containers the list's row is the parse's")
     }
 
+    /// `Coordinator.restore`'s decision: a toggle follows the block, never
+    /// the index (a toggle pair keeps the count with other rows).
+    func testTheAnchorDecisionOfAnInstall() {
+        let before = ["intro", "summary A", "summary B", "b"]
+        let after = ["intro", "summary A", "a", "summary B"]
+        let rows = Dictionary(uniqueKeysWithValues: after.enumerated().map { ($1, $0) })
+        func restored(_ row: Int, _ kind: BlockListUpdate.Rows, newCount: Int = 4)
+            -> (row: Int, offset: CGFloat, match: BlockListUpdate.AnchorMatch) {
+            BlockListUpdate.restoredAnchor(row: row, offset: 5, rows: kind, previousCount: 4, newCount: newCount,
+                                           previousId: { before.indices.contains($0) ? before[$0] : nil },
+                                           newRow: { rows[$0] }, byContent: { 1 })
+        }
+        let sameBlock = restored(2, .otherRows)
+        XCTAssertEqual([sameBlock.row], [3], "summary B moved down one row")
+        XCTAssertEqual(sameBlock.offset, 5)
+        XCTAssertEqual(sameBlock.match, .blockId)
+        let hidden = restored(3, .otherRows)
+        XCTAssertEqual([hidden.row], [3], "b is hidden: summary B, which hides it")
+        XCTAssertEqual(hidden.offset, 0)
+        XCTAssertEqual(hidden.match, .hidingSummary)
+        XCTAssertEqual(restored(2, .sameRows).match, .index)
+        XCTAssertEqual(restored(2, .sameRows).row, 2)
+        XCTAssertEqual(restored(2, .newContent, newCount: 6).match, .content)
+        XCTAssertEqual(restored(2, .newContent, newCount: 6).row, 1)
+    }
+
     func testAHiddenAnchorMovesToTheSummaryThatHidesIt() {
         let blocks = parse("<details open>\n<summary>O</summary>\n\nx\n\n<details open>\n<summary>I</summary>\n\ny\n</details>\n</details>\n\nz")
         var state = DocumentContainers()
@@ -287,6 +319,31 @@ final class ContainerPresentationTests: XCTestCase {
         // The point a click on the caption parked.
         let parked = DocumentSelection(collapsedAt: SelectionPoint(row: 1, offset: 0))
         XCTAssertEqual(parked.carried(previousId: { before[$0].id }, newRow: { rows[$0] }), parked)
+    }
+
+    /// `SelectionController.install`'s decision.
+    func testTheSelectionDecisionOfAnInstall() {
+        let selection = DocumentSelection(anchor: SelectionPoint(row: 1, offset: 0),
+                                          focus: SelectionPoint(row: 1, offset: 2))
+        let before = ["a", "b", "c"]
+        let rows = ["a": 0, "x": 1, "b": 2, "c": 3]
+        func decide(sameParse: Bool, _ kind: BlockListUpdate.Rows, sameCount: Bool = false,
+                    _ current: DocumentSelection? = selection) -> DocumentSelection.AfterInstall {
+            DocumentSelection.afterInstall(current, sameParse: sameParse, rows: kind, sameCount: sameCount,
+                                           previousId: { before.indices.contains($0) ? before[$0] : nil },
+                                           newRow: { rows[$0] })
+        }
+        XCTAssertEqual(decide(sameParse: true, .sameRows, sameCount: true), .unchanged, "a width-only reinstall")
+        XCTAssertEqual(decide(sameParse: true, .otherRows),
+                       .replaced(DocumentSelection(anchor: SelectionPoint(row: 2, offset: 0),
+                                                   focus: SelectionPoint(row: 2, offset: 2))),
+                       "a toggle carries it to b's new row")
+        XCTAssertEqual(decide(sameParse: true, .otherRows, sameCount: true),
+                       .replaced(DocumentSelection(anchor: SelectionPoint(row: 2, offset: 0),
+                                                   focus: SelectionPoint(row: 2, offset: 2))),
+                       "also when the count stayed")
+        XCTAssertEqual(decide(sameParse: false, .newContent, sameCount: true), .replaced(nil), "a new parse")
+        XCTAssertEqual(decide(sameParse: true, .otherRows, nil), .replaced(nil), "nothing to carry: lengths go")
     }
 
     func testASelectionPartlyHiddenByAToggleIsCleared() {

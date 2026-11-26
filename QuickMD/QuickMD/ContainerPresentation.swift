@@ -478,4 +478,37 @@ enum BlockListUpdate: Equatable {
         }
         return nil
     }
+
+    /// How `restoredAnchor` found the reader's row again.
+    enum AnchorMatch: Equatable {
+        /// The same row index: the rows did not change shape.
+        case index
+        /// A toggle: the same block.
+        case blockId
+        /// A toggle hid the block: the summary that hides it, at its top.
+        case hidingSummary
+        /// Another parse, another shape: `byContent` (signature, then
+        /// source line).
+        case content
+    }
+
+    /// Where an install puts the reader captured at `row` of the previous
+    /// rows, `offset` below its block's top — the decision
+    /// `VirtualBlockList.Coordinator.restore` applies.
+    ///
+    /// `.otherRows` (a toggle, same parse) follows the BLOCK
+    /// (`carriedAnchor`), never the index: a pair of toggles can keep the
+    /// count with other rows. Otherwise, as before toggles existed: the same
+    /// index while the shape holds, else `byContent()` (the nearest content
+    /// signature, then the source line).
+    static func restoredAnchor(row: Int, offset: CGFloat, rows: Rows, previousCount: Int, newCount: Int,
+                               previousId: (Int) -> String?, newRow: (String) -> Int?,
+                               byContent: () -> Int) -> (row: Int, offset: CGFloat, match: AnchorMatch) {
+        if rows == .otherRows,
+           let carried = carriedAnchor(fromRow: row, previousId: previousId, newRow: newRow) {
+            return carried.isSameBlock ? (carried.row, offset, .blockId) : (carried.row, 0, .hidingSummary)
+        }
+        if previousCount != newCount || row >= newCount { return (byContent(), offset, .content) }
+        return (row, offset, .index)
+    }
 }
