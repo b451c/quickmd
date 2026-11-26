@@ -99,7 +99,7 @@ final class RecentNotePolicy: @unchecked Sendable {
 /// the argument and calls the ORIGINAL implementation only when it answers
 /// true.
 ///
-/// Used for exactly two methods of `NSDocumentController`, AppKit's funnels
+/// Used for exactly three methods of `NSDocumentController`, AppKit's funnels
 /// for the recent list (`RecentDocumentsStore.Environment.appKit`):
 /// - `noteNewRecentDocument:`, the documented customisation point for keeping
 ///   documents off the list ("subclasses might override this method"): every
@@ -108,7 +108,13 @@ final class RecentNotePolicy: @unchecked Sendable {
 /// - `clearRecentDocuments:`, every clear of the system list, AppKit's own
 ///   Clear Menu included (macOS 13 to 26, where the system's Open Recent is
 ///   healthy and never reaches our code) — `before` runs the store's clear
-///   and answers true.
+///   and answers true;
+/// - `openDocumentWithContentsOfURL:display:completionHandler:`, the funnel
+///   of every explicit open (an Apple event from Finder, `open`, the Dock or
+///   our `DocumentOpener`; File ▸ Open…), observed AFTER it through
+///   `installAlreadyOpenObserver`: AppKit notes nothing for a document that
+///   was already open (measured), so this is the only sign that the reader
+///   opened it again.
 ///
 /// SwiftUI creates the shared controller (its own subclass), so a subclass of
 /// ours is not possible. Public runtime API only (App Store). Nothing else of
@@ -151,6 +157,56 @@ enum ObjCMethodGate {
         method_setImplementation(method, imp_implementationWithBlock(unsafeBitCast(replacement, to: AnyObject.self)))
         installed.insert(method)
         return true
+    }
+
+    private typealias OpenOriginal = @convention(c) (AnyObject, Selector, AnyObject?, ObjCBool, AnyObject?) -> Void
+    private typealias OpenReplacement = @convention(block) (AnyObject, AnyObject?, ObjCBool, AnyObject?) -> Void
+    private typealias OpenCompletion = @convention(block) (AnyObject?, ObjCBool, AnyObject?) -> Void
+
+    /// Observes one Objective-C method of the shape
+    /// `- (void)name:(id)url display:(BOOL)flag completionHandler:(void (^)(id document, BOOL wasAlreadyOpen, id error))handler`
+    /// (AppKit's `openDocumentWithContentsOfURL:display:completionHandler:`,
+    /// documented as overridable). The original always runs, with the same
+    /// receiver, URL and flag; only its completion handler is wrapped:
+    /// `alreadyOpen` gets the document when the original reports
+    /// `wasAlreadyOpen`, then the original handler runs with the same three
+    /// values. Nothing is decided here and nothing is vetoed. Same rules as
+    /// `install`: the class in `cls`'s chain that implements it, replaced
+    /// once (true also for an earlier install), false and unchanged for a
+    /// missing method or another shape. The handler's own signature is not in
+    /// the type encoding (`@?`): the selector names AppKit's method.
+    @discardableResult
+    static func installAlreadyOpenObserver(_ selector: Selector, on cls: AnyClass,
+                                           alreadyOpen: @escaping (AnyObject) -> Void) -> Bool {
+        guard let method = class_getInstanceMethod(cls, selector),
+              hasOpenShape(method) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !installed.contains(method) else { return true }
+        let original = unsafeBitCast(method_getImplementation(method), to: OpenOriginal.self)
+        let replacement: OpenReplacement = { receiver, url, display, completion in
+            guard let completion else {
+                original(receiver, selector, url, display, nil)
+                return
+            }
+            let handler = unsafeBitCast(completion, to: OpenCompletion.self)
+            let observed: OpenCompletion = { document, wasAlreadyOpen, error in
+                if wasAlreadyOpen.boolValue, let document { alreadyOpen(document) }
+                handler(document, wasAlreadyOpen, error)
+            }
+            original(receiver, selector, url, display, unsafeBitCast(observed, to: AnyObject.self))
+        }
+        method_setImplementation(method, imp_implementationWithBlock(unsafeBitCast(replacement, to: AnyObject.self)))
+        installed.insert(method)
+        return true
+    }
+
+    /// `v@:@B@?` (BOOL is `B` on arm64, `c` on x86_64) once the frame offsets
+    /// are taken out (`v36@0:8@16B24@?28`, measured on macOS 27).
+    private static func hasOpenShape(_ method: Method) -> Bool {
+        guard let encoding = method_getTypeEncoding(method) else { return false }
+        let shape = String(cString: encoding).filter { !$0.isNumber }
+        return shape == "v@:@B@?" || shape == "v@:@c@?"
     }
 
     /// `v@:@` once the frame offsets are taken out (`v24@0:8@16`).

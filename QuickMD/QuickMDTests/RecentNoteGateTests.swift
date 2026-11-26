@@ -130,6 +130,50 @@ final class RecentNoteGateTests: XCTestCase {
         XCTAssertEqual(target.received.count, 1)
     }
 
+    // MARK: - The open funnel observer
+
+    func testTheOpenObserverSeesOnlyAlreadyOpenDocumentsAndChangesNothingElse() throws {
+        let target = GateTargetOpen()
+        let document = NSObject()
+        target.open["/a"] = document
+        var observed: [AnyObject] = []
+        XCTAssertTrue(ObjCMethodGate.installAlreadyOpenObserver(#selector(GateTargetOpen.openThing(_:display:completionHandler:)),
+                                                                on: try XCTUnwrap(object_getClass(target))) { observed.append($0) })
+        var completions: [(AnyObject?, Bool)] = []
+        target.openThing(NSURL(fileURLWithPath: "/a"), display: true) { document, wasAlreadyOpen, _ in completions.append((document, wasAlreadyOpen)) }
+        target.openThing(NSURL(fileURLWithPath: "/new"), display: false) { document, wasAlreadyOpen, _ in completions.append((document, wasAlreadyOpen)) }
+        XCTAssertEqual(target.calls.map(\.0), ["/a", "/new"], "the original ran for both, once each")
+        XCTAssertEqual(target.calls.map(\.1), [true, false], "with the caller's flag")
+        XCTAssertEqual(completions.count, 2, "the caller's completion ran once each")
+        XCTAssertTrue(completions[0].0 === document)
+        XCTAssertEqual(completions.map(\.1), [true, false], "with the original's values")
+        XCTAssertEqual(observed.count, 1)
+        XCTAssertTrue(observed.first === document, "only the already open one")
+    }
+
+    func testTheOpenObserverIsInstalledOnce() throws {
+        let target = GateTargetOpenTwice()
+        target.open["/a"] = NSObject()
+        let cls: AnyClass = try XCTUnwrap(object_getClass(target))
+        let selector = #selector(GateTargetOpenTwice.openThing(_:display:completionHandler:))
+        var first = 0
+        var second = 0
+        XCTAssertTrue(ObjCMethodGate.installAlreadyOpenObserver(selector, on: cls) { _ in first += 1 })
+        XCTAssertTrue(ObjCMethodGate.installAlreadyOpenObserver(selector, on: cls) { _ in second += 1 })
+        target.openThing(NSURL(fileURLWithPath: "/a"), display: true) { _, _, _ in }
+        XCTAssertEqual(first, 1, "not wrapped twice")
+        XCTAssertEqual(second, 0)
+        XCTAssertEqual(target.calls.count, 1)
+    }
+
+    func testTheOpenObserverRefusesAnotherShape() throws {
+        let target = GateTargetD()
+        let cls: AnyClass = try XCTUnwrap(object_getClass(target))
+        XCTAssertFalse(ObjCMethodGate.installAlreadyOpenObserver(#selector(GateTargetD.count(_:)), on: cls) { _ in })
+        XCTAssertFalse(ObjCMethodGate.installAlreadyOpenObserver(NSSelectorFromString("noSuchMethod:display:completionHandler:"), on: cls) { _ in })
+        XCTAssertEqual(target.count(3), 3)
+    }
+
     func testAMissingMethodOrAnotherShapeIsReportedAndChangesNothing() throws {
         let target = GateTargetD()
         let cls: AnyClass = try XCTUnwrap(object_getClass(target))
@@ -144,6 +188,38 @@ final class RecentNoteGateTests: XCTestCase {
 }
 
 // One class per test: a replaced implementation stays for the process.
+
+/// The open funnel's shape (`openDocumentWithContentsOfURL:display:completionHandler:`):
+/// reports `alreadyOpen` for the URLs in `open`, through its completion.
+/// Two classes with their OWN method each (a subclass would share it).
+private class GateTargetOpen: NSObject {
+    var open: [String: NSObject] = [:]
+    var calls: [(String, Bool)] = []
+    @objc dynamic func openThing(_ url: NSURL, display: Bool,
+                                 completionHandler: @escaping (AnyObject?, Bool, Error?) -> Void) {
+        openForTesting(url, display, open, &calls, completionHandler)
+    }
+}
+
+private class GateTargetOpenTwice: NSObject {
+    var open: [String: NSObject] = [:]
+    var calls: [(String, Bool)] = []
+    @objc dynamic func openThing(_ url: NSURL, display: Bool,
+                                 completionHandler: @escaping (AnyObject?, Bool, Error?) -> Void) {
+        openForTesting(url, display, open, &calls, completionHandler)
+    }
+}
+
+private func openForTesting(_ url: NSURL, _ display: Bool, _ open: [String: NSObject], _ calls: inout [(String, Bool)],
+                            _ completionHandler: (AnyObject?, Bool, Error?) -> Void) {
+    let path = url.path ?? ""
+    calls.append((path, display))
+    if let document = open[path] {
+        completionHandler(document, true, nil)
+    } else {
+        completionHandler(NSObject(), false, nil)
+    }
+}
 
 private class GateTargetA: NSObject {
     var received: [AnyObject?] = []

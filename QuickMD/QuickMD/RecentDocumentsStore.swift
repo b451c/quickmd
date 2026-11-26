@@ -61,12 +61,15 @@ final class RecentDocumentsStore: ObservableObject {
         var openDocuments: @MainActor () -> [AnyObject]
         /// The file an open document shows (`NSDocument.fileURL`).
         var fileURL: @MainActor (AnyObject) -> URL?
-        /// Puts the two steps in front of AppKit's funnels: `allowsNote`
-        /// before every `noteNewRecentDocument:`, `willClear` before every
-        /// `clearRecentDocuments:`. Each false = that gate is not installed
+        /// Puts the three steps on AppKit's funnels: `allowsNote` before
+        /// every `noteNewRecentDocument:`, `willClear` before every
+        /// `clearRecentDocuments:`, `openedAgain` with the document whenever
+        /// `openDocumentWithContentsOfURL:display:completionHandler:` reports
+        /// it was already open. Each false = that gate is not installed
         /// (AppKit behaves as before 1.17 there).
         var installGates: @MainActor (_ allowsNote: @escaping (AnyObject?) -> Bool,
-                                      _ willClear: @escaping @MainActor () -> Void) -> Gates
+                                      _ willClear: @escaping @MainActor () -> Void,
+                                      _ openedAgain: @escaping @MainActor (AnyObject) -> Void) -> Gates
         /// Where the removed rows' keys are kept (`removedKeysDefaultsKey`).
         var defaults: UserDefaults
         /// Resolves the file's canonical path (symlinks and `..` resolved
@@ -113,6 +116,7 @@ final class RecentDocumentsStore: ObservableObject {
     struct Gates: Equatable {
         var notes: Bool
         var clears: Bool
+        var opens: Bool
     }
 
     /// The app's store, created at its first use: a document view's body or
@@ -306,7 +310,24 @@ final class RecentDocumentsStore: ObservableObject {
         let policy = notePolicy
         gates = environment.installGates(
             { policy.allowsNote(for: $0) },
-            { [weak self] in self?.systemListWillClear() })
+            { [weak self] in self?.systemListWillClear() },
+            { [weak self] in self?.documentOpenedAgain($0) })
+    }
+
+    /// AppKit opened a document that was ALREADY open: its open funnel
+    /// (`openDocumentWithContentsOfURL:display:completionHandler:`) reported
+    /// `documentWasAlreadyOpen` for it. Every explicit open passes there —
+    /// Finder, `open`, the Dock, File ▸ Open…, the system's own Open Recent,
+    /// our `DocumentOpener` (through LaunchServices) — and AppKit notes
+    /// nothing for such a document (measured, macOS 27), so this is the
+    /// reader opening it again. A document a clear or a remove refused is
+    /// released and listed, exactly as `noteOpenedAgain` does, but matched by
+    /// IDENTITY: no path, no file touched. A document that is not refused
+    /// changes nothing (as before 1.17: AppKit only selects its tab).
+    func documentOpenedAgain(_ document: AnyObject) {
+        guard !notePolicy.allowsNote(for: document), let fileURL = environment.fileURL(document) else { return }
+        let url = Self.entryURL(fileURL)
+        reopen([document], as: url, keys: knownKeys(url))
     }
 
     /// A document window shows `url`. Registers it the FIRST time this window
@@ -331,8 +352,10 @@ final class RecentDocumentsStore: ObservableObject {
     /// document needs nothing here (AppKit notes it, its view registers). An
     /// ALREADY open one only has its tab selected: no note, no new view. If
     /// a clear or a remove refused it, this explicit open counts as an
-    /// opening: released, and listed on both lists. (The same open from
-    /// Finder or `open` never reaches our code: a recorded limit.)
+    /// opening: released, and listed on both lists. With the open gate in
+    /// place `documentOpenedAgain` has already done that by identity (our
+    /// open passes AppKit's open funnel too) and this finds nothing; it stays
+    /// for a process where that gate could not be installed.
     ///
     /// The open documents are matched by the keys their windows resolved
     /// when they opened (`knownKeys`: no file touched). Only when that finds
@@ -650,13 +673,15 @@ extension RecentDocumentsStore.Environment {
             clearSystem: { NSDocumentController.shared.clearRecentDocuments(nil) },
             openDocuments: { NSDocumentController.shared.documents },
             fileURL: { ($0 as? NSDocument)?.fileURL },
-            installGates: { allowsNote, willClear in
+            installGates: { allowsNote, willClear, openedAgain in
                 // On the class that implements each method, found from the
-                // controller's own class (today NSDocumentController itself:
-                // SwiftUI's PlatformDocumentController overrides neither).
+                // controller's own class (for the two recent-list methods
+                // NSDocumentController itself: SwiftUI's
+                // PlatformDocumentController overrides neither; the open
+                // funnel is observed wherever the chain implements it).
                 guard let controllerClass = object_getClass(NSDocumentController.shared) else {
                     recentsLog.error("Recent list gates not installed: no document controller class")
-                    return .init(notes: false, clears: false)
+                    return .init(notes: false, clears: false, opens: false)
                 }
                 let notes = ObjCMethodGate.install(
                     #selector(NSDocumentController.noteNewRecentDocument(_:)),
@@ -673,14 +698,27 @@ extension RecentDocumentsStore.Environment {
                         }
                         return true
                     }
+                let opens = ObjCMethodGate.installAlreadyOpenObserver(
+                    #selector(NSDocumentController.openDocument(withContentsOf:display:completionHandler:)),
+                    on: controllerClass) { document in
+                        // AppKit completes an open on the main thread.
+                        if Thread.isMainThread {
+                            MainActor.assumeIsolated { openedAgain(document) }
+                        } else {
+                            Task { @MainActor in openedAgain(document) }
+                        }
+                    }
                 // Cold path, once per process: Release logs it too.
+                if !opens {
+                    recentsLog.error("Recent list open gate not installed: openDocumentWithContentsOfURL:display:completionHandler: not found or of another shape; a removed or cleared open document opened again from outside is not listed")
+                }
                 if !notes {
                     recentsLog.error("Recent list note gate not installed: noteNewRecentDocument: not found or of another shape; documents open at a clear are listed again when they close")
                 }
                 if !clears {
                     recentsLog.error("Recent list clear gate not installed: clearRecentDocuments: not found or of another shape; the system's own Clear Menu does not clear the sidebar")
                 }
-                return .init(notes: notes, clears: clears)
+                return .init(notes: notes, clears: clears, opens: opens)
             },
             defaults: .standard,
             resolveCanonicalPath: { url, done in

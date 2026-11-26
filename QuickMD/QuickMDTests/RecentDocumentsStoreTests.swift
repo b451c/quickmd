@@ -35,9 +35,10 @@ final class RecentDocumentsStoreTests: XCTestCase {
         var open: [FakeDocument] = []
         var openReads = 0
         var gateInstalls = 0
-        var gatesAnswer = RecentDocumentsStore.Gates(notes: true, clears: true)
+        var gatesAnswer = RecentDocumentsStore.Gates(notes: true, clears: true, opens: true)
         var noteGate: ((AnyObject?) -> Bool)?
         var clearGate: (@MainActor () -> Void)?
+        var openGate: (@MainActor (AnyObject) -> Void)?
         /// The test's own defaults (`TemporaryDefaults`), never the real ones.
         let defaults: UserDefaults
         /// Canonical paths by path (a symlink's target, the volume's letter
@@ -72,10 +73,11 @@ final class RecentDocumentsStoreTests: XCTestCase {
                 clearSystem: { [unowned self] in appKitClears() },
                 openDocuments: { [unowned self] in openReads += 1; return open },
                 fileURL: { ($0 as? FakeDocument)?.url },
-                installGates: { [unowned self] allowsNote, willClear in
+                installGates: { [unowned self] allowsNote, willClear, openedAgain in
                     gateInstalls += 1
                     if gatesAnswer.notes { noteGate = allowsNote }
                     if gatesAnswer.clears { clearGate = willClear }
+                    if gatesAnswer.opens { openGate = openedAgain }
                     return gatesAnswer
                 },
                 defaults: defaults,
@@ -102,6 +104,14 @@ final class RecentDocumentsStoreTests: XCTestCase {
             clearGate?()
             clears += 1
             urls.removeAll()
+        }
+
+        /// The reader opens a document that is ALREADY open (Finder, `open`,
+        /// the Dock, File ▸ Open…, our DocumentOpener): AppKit selects its tab
+        /// and notes NOTHING (measured); its open funnel reports
+        /// `documentWasAlreadyOpen` to the open gate.
+        func appKitOpensAgain(_ document: FakeDocument) {
+            openGate?(document)
         }
 
         /// A document opens: AppKit adds and notes it.
@@ -342,7 +352,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         store.installGates()
         store.installGates()
         XCTAssertEqual(system.gateInstalls, 1)
-        XCTAssertEqual(store.gates, .init(notes: true, clears: true))
+        XCTAssertEqual(store.gates, .init(notes: true, clears: true, opens: true))
         // Before anything is refused the note gate lets everything through.
         let a = system.openDocument(doc("a"))
         system.close(a)
@@ -415,13 +425,13 @@ final class RecentDocumentsStoreTests: XCTestCase {
     }
 
     func testFailedGatesStillClearBothListsWithOneRunOfThePolicy() {
-        system.gatesAnswer = .init(notes: false, clears: false)
+        system.gatesAnswer = .init(notes: false, clears: false, opens: false)
         system.urls = [doc("a")]
         let store = makeStore()
         _ = system.openDocument(doc("a"))
         let reads = system.openReads
         store.clear()
-        XCTAssertEqual(store.gates, .init(notes: false, clears: false))
+        XCTAssertEqual(store.gates, .init(notes: false, clears: false, opens: false))
         XCTAssertEqual(store.documents, [])
         XCTAssertEqual(system.urls, [])
         XCTAssertEqual(store.clearsHandled, 1)
@@ -803,6 +813,57 @@ final class RecentDocumentsStoreTests: XCTestCase {
         environment.clear()
         XCTAssertEqual(store.clearsHandled, 1, "Clear Menu is the store's clear")
         XCTAssertEqual(store.removedKeyCount, 0)
+    }
+
+    // MARK: - An open document opened again from outside (review K1)
+
+    /// The window case: listed, removed (the tab stays open), then opened
+    /// again by a double-click in Finder / `open` / the Dock / File ▸ Open….
+    func testAnOpenFromOutsideOfARemovedOpenDocumentListsItAgain() {
+        system.urls = [doc("other")]
+        let store = makeStore()
+        let via = system.openDocument(doc("via"))
+        let window = UUID()
+        store.noteOpened(doc("via"), window: window)
+        store.remove(doc("via"))
+        XCTAssertEqual(store.documents, [doc("other")])
+        let reads = system.canonicalReads
+        system.appKitOpensAgain(via)
+        XCTAssertEqual(store.documents, [doc("via"), doc("other")], "listed at once")
+        XCTAssertEqual(store.removedKeyCount, 0)
+        XCTAssertTrue(store.shownSystemRecents().contains(doc("via")))
+        XCTAssertTrue(store.notePolicy.allowsNote(for: via), "released")
+        XCTAssertEqual(system.canonicalReads, reads, "by identity: no path resolved")
+        store.documentMoved(window: window, to: doc("via2"))
+        XCTAssertEqual(store.documents.first, doc("via2"), "the row is its window's")
+        system.close(via)
+        XCTAssertEqual(system.urls.first, doc("via"), "its close is noted again")
+    }
+
+    func testAnOpenFromOutsideOfAClearedOpenDocumentListsItAgain() {
+        let store = makeStore()
+        let a = system.openDocument(doc("a"))
+        store.noteOpened(doc("a"), window: UUID())
+        let b = system.openDocument(doc("b"))
+        store.noteOpened(doc("b"), window: UUID())
+        store.clear()
+        system.appKitOpensAgain(a)
+        XCTAssertEqual(store.documents, [doc("a")])
+        XCTAssertEqual(system.urls, [doc("a")])
+        XCTAssertFalse(store.notePolicy.allowsNote(for: b), "only the one opened")
+        system.close(b)
+        XCTAssertEqual(system.urls, [doc("a")], "b stays off")
+    }
+
+    func testAnOpenFromOutsideOfADocumentThatIsNotRefusedChangesNothing() {
+        let store = makeStore()
+        let a = system.openDocument(doc("a"))
+        store.noteOpened(doc("a"), window: UUID())
+        store.noteOpened(doc("b"), window: UUID())
+        let noted = system.noted
+        system.appKitOpensAgain(a)
+        XCTAssertEqual(store.documents, [doc("b"), doc("a")], "as before 1.17: AppKit only selects its tab")
+        XCTAssertEqual(system.noted, noted)
     }
 
     // MARK: - Two spellings of one file (review N1): the canonical path, resolved off the main thread
