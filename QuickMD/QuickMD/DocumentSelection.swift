@@ -133,6 +133,54 @@ struct DocumentSelection: Equatable {
         if focus > unit.end { return DocumentSelection(anchor: unit.start, focus: focus) }
         return DocumentSelection(anchor: unit.start, focus: unit.end)
     }
+
+    /// This selection in another row list of the SAME parse — a `<details>`
+    /// was toggled (`BlockListUpdate.Rows.otherRows`) — or nil when part of
+    /// it is no longer shown.
+    ///
+    /// `previousId` names the block of an old row, `newRow` finds a block's
+    /// row in the new list. Every row from the first to the last the
+    /// selection touches must still be shown; then anchor and focus move to
+    /// their blocks' new rows with their offsets unchanged (same parse, same
+    /// strings). Rows that appear between them (a section opened inside the
+    /// selection) become part of it, as in a browser. An empty selection
+    /// (the point a click parked) is carried the same way.
+    func carried(previousId: (Int) -> String?, newRow: (String) -> Int?) -> DocumentSelection? {
+        let (start, end) = normalized
+        guard start.row >= 0, start.row <= end.row else { return nil }
+        for row in start.row...end.row {
+            guard let id = previousId(row), newRow(id) != nil else { return nil }
+        }
+        guard let anchorId = previousId(anchor.row), let anchorRow = newRow(anchorId),
+              let focusId = previousId(focus.row), let focusRow = newRow(focusId) else { return nil }
+        return DocumentSelection(anchor: SelectionPoint(row: anchorRow, offset: anchor.offset),
+                                 focus: SelectionPoint(row: focusRow, offset: focus.offset))
+    }
+
+    /// What a list install does to the document selection — the decision
+    /// `SelectionController.install` applies.
+    enum AfterInstall: Equatable {
+        /// The same rows (a width-only reinstall, S-D11): the selection and
+        /// the per-row string lengths hold.
+        case unchanged
+        /// The rows changed: per-row lengths are dropped, and the selection
+        /// becomes this (nil: cleared).
+        case replaced(DocumentSelection?)
+    }
+
+    /// - A new parse (`sameParse` false) clears it: its offsets point into
+    ///   the old strings.
+    /// - The same rows of the same parse keep it.
+    /// - Other rows of the same parse (a `<details>` toggled,
+    ///   `.otherRows`) carry it by block id (`carried`), or clear it when
+    ///   part of it is no longer shown.
+    static func afterInstall(_ selection: DocumentSelection?, sameParse: Bool, rows: BlockListUpdate.Rows,
+                             sameCount: Bool, previousId: (Int) -> String?,
+                             newRow: (String) -> Int?) -> AfterInstall {
+        if sameParse, rows == .sameRows, sameCount { return .unchanged }
+        guard sameParse, rows == .otherRows, let selection else { return .replaced(nil) }
+        return .replaced(selection.carried(previousId: previousId, newRow: newRow))
+    }
 }
 
 // MARK: - Autoscroll at the screen edge

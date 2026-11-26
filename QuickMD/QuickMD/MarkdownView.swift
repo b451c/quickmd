@@ -33,18 +33,13 @@ struct MarkdownView: View {
     /// What the `fileMissing` banner says (gone, or there but unreadable).
     @State private var fileProblem: FileWatcher.Problem = .missing
     @State private var cachedBlocks: [MarkdownBlock] = []
-    /// Some block of `cachedBlocks` opens an HTML container (`<details>`):
-    /// only then is the list handed a `ContainerPresentation`.
-    @State private var documentHasContainers = false
-    /// The containers (`HTMLContainer.id`) the reader toggled away from
-    /// their default (`<details open>` or not). Positional ids, like block
-    /// ids: kept across a re-parse, so a reload or a keystroke side by side
-    /// does not close what the reader opened.
-    @State private var containerToggles = Set<Int>()
-    /// Bumped on every toggle: the list redraws its rows even when the
-    /// toggle showed or hid none (an empty `<details>`), so the disclosure
-    /// control turns.
-    @State private var containerToggleVersion = 0
+    /// The `<details>` of `cachedBlocks`: the reader's open / closed choices
+    /// (by caption key, so a reload or a keystroke side by side does not
+    /// close what the reader opened, even with a container added above) and
+    /// the rows the list shows (`RowPresentation`, built once per
+    /// parse, measurement or toggle — never per body evaluation). Nothing
+    /// for a document without containers.
+    @State private var containers = DocumentContainers()
     /// Incremented on every successful parse. Text blocks use it to invalidate
     /// their NSAttributedString caches — a font-size-only change leaves the
     /// characters identical, so nothing cheaper detects it reliably.
@@ -336,14 +331,15 @@ struct MarkdownView: View {
                     // `measured.table`, one layout path for every document size,
                     // nothing estimated — see VirtualBlockList.swift.
                     // Closed `<details>` leave their blocks out of the list
-                    // (`ContainerPresentation`); rows it reports are mapped
-                    // back to the parse's.
-                    let shown = shownContainers
+                    // (`RowPresentation`, already built — reading it
+                    // costs nothing); rows it reports are mapped back to the
+                    // parse's.
+                    let shown = containers.presentation
                     VirtualBlockList(
                         blocks: shown?.blocks ?? cachedBlocks,
                         table: shown?.table ?? measured.table,
                         contentVersion: contentVersion,
-                        rowStateVersion: containerToggleVersion,
+                        rowStateVersion: containers.version,
                         searchText: searchText,
                         focusedBlockId: focusedBlockId,
                         focusedOccInBlock: focusedOccInBlock,
@@ -351,7 +347,11 @@ struct MarkdownView: View {
                         layoutStyle: isReadingMode ? .reading(fontScale: CGFloat(renderedFontScale)) : .standard,
                         contentWidth: $contentWidth,
                         onHeightReport: { blockId, row, height in
-                            applyHeightReport(blockId: blockId, row: shown?.documentRow(row) ?? row, height: height)
+                            // By block id: a report measured before a toggle
+                            // may arrive after it (`documentRow(ofReportedBlock:)`).
+                            applyHeightReport(blockId: blockId,
+                                              row: containers.documentRow(ofReportedBlock: blockId, listRow: row),
+                                              height: height)
                         },
                         content: { block in AnyView(hostedBlockView(for: block)) },
                         selectableText: { block, version in
@@ -915,7 +915,6 @@ struct MarkdownView: View {
             let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: parsed.blocks)
             heightCache.removeAll()  // new content/theme — stale heights would mis-seed diagrams
             cachedBlocks = blocks
-            documentHasContainers = blocks.contains { $0.opensContainer != nil }
             renderedFontScale = Double(scale)
             contentVersion += 1
             // The column this parse was measured at, in the same transaction
@@ -933,6 +932,10 @@ struct MarkdownView: View {
                                                       theme: currentTheme, fontScale: scale,
                                                       contentWidth: width, math: .swiftMath)
                 : .empty
+            // Before anything below can ask to reveal a block (landing,
+            // cross-document anchor): the containers of THESE blocks.
+            containers.install(blocks: blocks, contentVersion: contentVersion, table: measured.table,
+                               rhythm: measured.rhythm, fontScale: scale)
             headings = ToCEntry.entries(of: blocks)
             // A landing that waited for THIS parse (Source Edit saved, then
             // left before the re-parse arrived): requested in the transaction
@@ -995,6 +998,8 @@ struct MarkdownView: View {
                                                           math: .swiftMath,
                                                           reusing: reusableStrings,
                                                           reusingTables: reusableTables)
+            containers.install(blocks: blocks, contentVersion: version, table: measured.table,
+                               rhythm: measured.rhythm, fontScale: scale)
             if firstTableForParse {
                 rerunSearchAfterReparse()
                 followCrossDocumentAnchor()
@@ -1524,22 +1529,34 @@ struct MarkdownView: View {
                     toggleToolTip: block.opensContainer.map { container in
                         { url in
                             HTMLBlockSyntax.toggledContainer(url) == container.id
-                                ? ContainerDisclosureControl.toolTip(isOpen: isContainerOpen(container)) : nil
+                                ? ContainerDisclosureControl.toolTip(isOpen: containers.isOpen(container)) : nil
                         }
                     }
                 )
                 if let container = block.opensContainer {
-                    // A `<details>` summary: the control, then the caption
-                    // beside it (`BlockLayout.ContainerSummary`, the width
-                    // the measurer wrapped it at). A click on the caption
-                    // toggles too, through its link.
-                    HStack(alignment: .top, spacing: 0) {
-                        ContainerDisclosureControl(isOpen: isContainerOpen(container), theme: theme,
-                                                   fontScale: scale) {
-                            toggleContainer(container.id)
+                    // A `<details>` summary: the caption padded by the
+                    // control's column — the width the measurer wrapped it
+                    // at, from the same function — and the control laid OVER
+                    // that column. An overlay, not an HStack sibling: an
+                    // HStack re-negotiates a representable's width every
+                    // pass (constraints, "Scroll freeze" rule 4), and an
+                    // overlay cannot make the row taller than measured. A
+                    // click on the caption toggles too, through its link.
+                    let column = BlockLayout.ContainerSummary.controlColumnWidth(
+                        contentWidth: measured.table.contentWidth, fontScale: scale)
+                    text
+                        .padding(.leading, column)
+                        .overlay(alignment: .topLeading) {
+                            ContainerDisclosureControl(
+                                isOpen: containers.isOpen(container),
+                                caption: DocumentContainers.spokenCaption(
+                                    shown: measured.converted[block.id], rendered: attributedString,
+                                    fallback: MarkdownBlockParser.defaultSummary(of: container.kind)),
+                                theme: theme, fontScale: scale, width: column,
+                                firstLineInkTop: summaryFirstLineInkTop(block, container)) {
+                                toggleContainer(container.id)
+                            }
                         }
-                        text
-                    }
                 } else {
                     text
                 }
@@ -1636,33 +1653,28 @@ struct MarkdownView: View {
 
     // MARK: - HTML containers (`<details>`)
 
-    /// What the list shows when the document has containers; nil when it
-    /// has none (every block shown, nothing to map).
-    private var shownContainers: ContainerPresentation? {
-        guard documentHasContainers else { return nil }
-        return ContainerPresentation(blocks: cachedBlocks, table: measured.table, rhythm: measured.rhythm,
-                                     fontScale: CGFloat(renderedFontScale), isOpen: isContainerOpen)
-    }
-
-    private func isContainerOpen(_ container: HTMLContainer) -> Bool {
-        container.kind.isOpenByDefault != containerToggles.contains(container.id)
-    }
-
+    /// Opens or closes container `id` of the current parse (its control, its
+    /// caption's link): the presentation is rebuilt once, here, and the list
+    /// reinstalls its rows or redraws them (`BlockListUpdate`).
     private func toggleContainer(_ id: Int) {
-        if containerToggles.remove(id) == nil { containerToggles.insert(id) }
-        containerToggleVersion += 1
+        containers.toggle(id)
     }
 
-    /// Opens every closed container block `blockId` is inside.
+    /// Opens every closed container block `blockId` is inside (its
+    /// innermost one and up its parents).
     private func revealContainers(of blockId: String) {
-        guard documentHasContainers,
-              let block = cachedBlocks.first(where: { $0.id == blockId }), !block.containers.isEmpty else { return }
-        let around = Set(block.containers)
-        for summary in cachedBlocks {
-            guard let container = summary.opensContainer, around.contains(container.id),
-                  !isContainerOpen(container) else { continue }
-            toggleContainer(container.id)
-        }
+        containers.reveal(blockId: blockId)
+    }
+
+    /// Where the measured caption's first-line capitals start, from its row's
+    /// rhythm input (`BlockLayout.ContainerSummary.controlCentreY`) — nil
+    /// while `block` is not this parse's summary row or not measured yet.
+    private func summaryFirstLineInkTop(_ block: MarkdownBlock, _ container: HTMLContainer) -> CGFloat? {
+        guard let row = containers.summaryRow(of: container), row < cachedBlocks.count,
+              cachedBlocks[row].id == block.id, row < measured.rhythm.count,
+              measured.table.count == cachedBlocks.count,
+              measured.rhythm[row].role == .text else { return nil }
+        return measured.rhythm[row].edges.inkAbove
     }
 
     // MARK: - Search Helpers
@@ -1896,6 +1908,8 @@ struct MarkdownView: View {
         guard row < table.heights.count, abs(table.heights[row] - height) >= 0.5 else { return }
         // The block's height only: its space above stays as measured.
         measured = measured.replacingHeight(height, at: row)
+        // The list's rows follow without being rebuilt.
+        containers.replaceHeight(height, atDocumentRow: row)
     }
 
     /// Recompute focusedBlockId and focusedOccInBlock from currentMatchIndex
@@ -2232,49 +2246,82 @@ struct SystemColorSchemeReader: NSViewRepresentable {
 
 /// The control of a `<details>` summary row: a filled triangle (GitHub's
 /// disclosure marker) in its own column left of the caption
-/// (`BlockLayout.ContainerSummary.controlWidth`), centred on the first
-/// line, pointing right when closed and down when open.
+/// (`BlockLayout.ContainerSummary.controlColumnWidth`), beside the caption's
+/// first line (`controlCentreY`), pointing right when closed and down when
+/// open. Every number comes from `BlockLayout.ContainerSummary`.
 ///
 /// No text view lies under it, so it is no part of the text. The click, the
 /// cursor and the tooltip belong to an AppKit view over the triangle
 /// (`DisclosureHitArea`): as the view under the pointer it receives the
 /// cursor updates, which the cell's hosting view would otherwise answer
 /// with the arrow.
+///
+/// Accessibility: one button, labelled with the caption's text as the
+/// caption view shows it (`DocumentContainers.spokenCaption`: formulas left
+/// out, never their `$…$` source), valued "expanded" / "collapsed"; its
+/// action toggles. VoiceOver then reads the caption's text view as well —
+/// the button, then the text, as for any linked text beside its control.
 struct ContainerDisclosureControl: View {
     let isOpen: Bool
+    /// The accessibility label (`DocumentContainers.spokenCaption`).
+    let caption: String
     let theme: MarkdownTheme
     let fontScale: CGFloat
+    /// The control's column, `BlockLayout.ContainerSummary.controlColumnWidth`.
+    let width: CGFloat
+    /// See `BlockLayout.ContainerSummary.controlCentreY`.
+    let firstLineInkTop: CGFloat?
     let toggle: () -> Void
 
     /// What a click does: the control's tooltip and the caption's.
     static func toolTip(isOpen: Bool) -> String { isOpen ? "Collapse" : "Expand" }
 
+    private typealias Metrics = BlockLayout.ContainerSummary
+
     var body: some View {
+        // The font is resolved through the fonts' cache, the line box once
+        // per font and size (`plainLine`): nothing is laid out per body.
         let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * fontScale)
-        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        let lineHeight = Metrics.plainLine(font).height
+        let centre = Metrics.controlCentreY(firstLineInkTop: firstLineInkTop, font: font)
         Image(systemName: "arrowtriangle.right.fill")
-            .font(.system(size: 9 * fontScale))
+            .font(.system(size: Metrics.glyphSize(fontScale: fontScale)))
             .foregroundColor(theme.textColor)
             .rotationEffect(.degrees(isOpen ? 90 : 0))
-            .frame(width: BlockLayout.ContainerSummary.controlWidth(fontScale: fontScale), height: lineHeight)
+            // A first line's box tall, centred where the caption's first
+            // line puts it.
+            .frame(width: width, height: lineHeight)
             .overlay(DisclosureHitArea(toolTip: Self.toolTip(isOpen: isOpen), action: toggle))
+            .padding(.top, max(0, centre - lineHeight / 2))
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(Self.toolTip(isOpen: isOpen))
+            .accessibilityLabel(caption)
+            .accessibilityValue(isOpen ? "expanded" : "collapsed")
             .accessibilityAction { toggle() }
     }
 }
 
 /// A transparent AppKit view that is clicked (`action` on a mouse-up inside
 /// it), shows the pointing hand while the pointer is over it, and has a
-/// tooltip.
+/// tooltip. A press on it gives the document the keyboard, as a press
+/// anywhere else in a row does, but starts no selection. A Control-click or
+/// a right click opens the DOCUMENT's context menu, as anywhere else in the
+/// document (`SelectionController.contextMenu`: Copy and Select All — Look
+/// Up only over a word, never over the triangle), and toggles nothing.
 struct DisclosureHitArea: NSViewRepresentable {
     let toolTip: String
     let action: () -> Void
 
     final class HitView: NSView {
         var action: () -> Void = {}
+        /// The row's document selection (`BlockSelectionContext`, from the
+        /// cell's environment): who takes the keyboard on a press, and whose
+        /// context menu a Control-click or right click opens.
+        weak var selectionController: SelectionController?
         private var tracking: NSTrackingArea?
+        /// The press was a Control-click: its menu was shown, its mouse-up
+        /// toggles nothing.
+        private var pressShowedMenu = false
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -2288,13 +2335,37 @@ struct DisclosureHitArea: NSViewRepresentable {
         override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
         // A click in a background window acts at once, like a link.
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        // Taken here, so the list starts no selection from it.
-        override func mouseDown(with event: NSEvent) {}
+        // Taken here, so the list starts no selection from it (and keeps the
+        // one it has). The document becomes first responder all the same: a
+        // press in the triangle with the find field focused left ⌘C and the
+        // arrow keys in the field.
+        override func mouseDown(with event: NSEvent) {
+            selectionController?.takeFocusForClick()
+            pressShowedMenu = event.modifierFlags.contains(.control)
+            if pressShowedMenu { showContextMenu(for: event) }
+        }
         override func mouseUp(with event: NSEvent) {
+            guard !pressShowedMenu else {
+                pressShowedMenu = false
+                return
+            }
             guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
             action()
             // The rows may be re-laid out under the pointer: keep the hand.
             NSCursor.pointingHand.set()
+        }
+        override func rightMouseDown(with event: NSEvent) {
+            guard selectionController != nil else { return super.rightMouseDown(with: event) }
+            showContextMenu(for: event)
+        }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            selectionController?.contextMenu(for: event) ?? super.menu(for: event)
+        }
+        /// The document's menu, as `SelectionController.mouseDown` shows it
+        /// for a Control-click in a row.
+        private func showContextMenu(for event: NSEvent) {
+            guard let selectionController else { return }
+            NSMenu.popUpContextMenu(selectionController.contextMenu(for: event), with: event, for: self)
         }
     }
 
@@ -2302,11 +2373,13 @@ struct DisclosureHitArea: NSViewRepresentable {
         let view = HitView()
         view.action = action
         view.toolTip = toolTip
+        view.selectionController = context.environment.blockSelection?.controller
         return view
     }
 
     func updateNSView(_ view: HitView, context: Context) {
         view.action = action
+        view.selectionController = context.environment.blockSelection?.controller
         if view.toolTip != toolTip { view.toolTip = toolTip }
     }
 }

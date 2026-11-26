@@ -175,20 +175,25 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// narrows the code by `BlockLayout.Code.leadingInset` of it; print by
     /// `MarkdownRenderer.printedListIndent`.
     let listIndent: CGFloat
-    /// The HTML containers (`<details>`, `HTMLContainer`) this block is
-    /// inside, by `HTMLContainer.id`, outermost first. Empty outside any —
-    /// every block of a document without one. Whether the block is shown
-    /// is the view's decision (`ContainerPresentation`): the parser keeps
-    /// every block, open or not, so search, copy and print see them all.
-    let containers: [Int]
+    /// The innermost HTML container (`<details>`, by `HTMLContainer.id`)
+    /// this block is inside; nil outside any — every block of a document
+    /// without one. The containers around that one are its `parent` chain.
+    /// Only the innermost is stored: a block deep inside nested containers
+    /// costs one number, not its ancestors (10 000 unclosed `<details>` made
+    /// a whole chain per block quadratic). Whether the block is shown is the
+    /// view's decision (`DocumentContainers.hiddenRows`, `RowPresentation`):
+    /// the parser keeps every block, open or not, so search, copy and print
+    /// see them all.
+    let container: Int?
     /// The container this row is the header of: a `<details>`'s summary
     /// row (a `.text` block), which shows or hides the container's blocks.
-    /// The row itself is inside the ENCLOSING containers only.
+    /// The row itself is inside the ENCLOSING container only: its
+    /// `container` is this one's `parent`.
     let opensContainer: HTMLContainer?
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
          isFrontMatter: Bool = false, substitutesFormula: Bool = false, listIndent: CGFloat = 0,
-         containers: [Int] = [], opensContainer: HTMLContainer? = nil) {
+         container: Int? = nil, opensContainer: HTMLContainer? = nil) {
         self.id = id
         self.content = content
         self.sourceLine = sourceLine
@@ -196,7 +201,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         self.isFrontMatter = isFrontMatter
         self.substitutesFormula = substitutesFormula
         self.listIndent = listIndent
-        self.containers = containers
+        self.container = container
         self.opensContainer = opensContainer
     }
 
@@ -204,21 +209,24 @@ struct MarkdownBlock: Identifiable, Sendable {
     func withListIndent(_ indent: CGFloat) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: indent,
-                      containers: containers, opensContainer: opensContainer)
+                      container: container, opensContainer: opensContainer)
     }
 
-    /// This block inside the containers `ids` (outermost first).
-    func inContainers(_ ids: [Int]) -> MarkdownBlock {
-        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
+    /// This block inside the container `id` (its innermost one).
+    func inContainer(_ id: Int) -> MarkdownBlock {
+        MarkdownBlock(id: self.id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      containers: ids, opensContainer: opensContainer)
+                      container: id, opensContainer: opensContainer)
     }
 
-    /// This block with another content, everything else kept.
+    /// This block with another content, everything else kept — a formula
+    /// shown as its source (`MathRendering.substitutingUntypesettableMath`)
+    /// stays where the formula was: in its `<details>`, under its list item,
+    /// joined to its row as parsed.
     func replacingContent(_ content: BlockContent, substitutesFormula: Bool) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      containers: containers, opensContainer: opensContainer)
+                      container: container, opensContainer: opensContainer)
     }
 
     /// A cheap content fingerprint of the block, to find the scroll anchor
@@ -352,7 +360,9 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: "svg-\(index)", content: .svgImage(source: source), sourceLine: sourceLine)
     }
     /// The header row of an HTML container (`<details>`'s `<summary>`):
-    /// text, drawn with the disclosure control in its leading indent.
+    /// text, drawn with the disclosure control BESIDE it, in a column of its
+    /// own left of the caption (`BlockLayout.ContainerSummary`) — never in
+    /// the text.
     static func containerSummary(index: Int, _ attributed: AttributedString, container: HTMLContainer,
                                  sourceLine: Int) -> MarkdownBlock {
         let text = MarkdownBlock.text(index: index, attributed, sourceLine: sourceLine)
