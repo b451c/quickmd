@@ -600,6 +600,15 @@ final class ListMarkerTests: XCTestCase {
         let spans = SourceTint.spans(for: parse(text as String), lineStarts: SourceEditSupport.lineStarts(in: text),
                                      in: text)
         XCTAssertEqual(spans.map { text.substring(with: $0.range) }, ["foo\n    --\nbar\n--"])
+        // …and what the parser reads under an item's later paragraph: the
+        // underline 3 columns past the item's content (round 3: the tint
+        // stopped at "  b").
+        let inItem = "- a\n\n  b\n     --\nnext" as NSString
+        let blocks = parse(inItem as String)
+        XCTAssertEqual(try rows(inItem as String), ["• a", "H2:b", "next"])
+        let tinted = SourceTint.spans(for: blocks, lineStarts: SourceEditSupport.lineStarts(in: inItem), in: inItem)
+            .filter { $0.kind == .heading }
+        XCTAssertEqual(tinted.map { inItem.substring(with: $0.range) }, ["  b\n     --"])
     }
 
     /// After an empty item a paragraph starts afresh, so an underline makes
