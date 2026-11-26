@@ -579,6 +579,60 @@ enum HTMLBlockSyntax {
         return nil
     }
 
+    /// The `-->` searches of one text, remembered (the renderer's inline
+    /// pass: its comments and the image check `commentCrossesBracket`). A
+    /// search that starts inside the stretch an earlier one crossed gets
+    /// that answer without scanning again, and "no `-->` after here" holds
+    /// for every later start, so searches made left to right stay linear.
+    struct CommentCloserCache {
+        private var from: String.Index?
+        /// The end of the closer found from `from`; nil: none after `from`.
+        private var end: String.Index?
+
+        /// `commentCloserEnd(in: text, from: start)`; `text` is always the
+        /// same whole text.
+        mutating func closerEnd(in text: Substring, from start: String.Index) -> String.Index? {
+            if let from, start >= from {
+                guard let end else { return nil }
+                if start <= text.utf8.index(end, offsetBy: -3) { return end }
+            }
+            let found = HTMLBlockSyntax.commentCloserEnd(in: text, from: start)
+            from = start
+            end = found
+            return found
+        }
+    }
+
+    /// Whether a comment that opens inside `text[start..<close]` (a
+    /// bracket's text; `close` is its `]`) closes AFTER the `]`: raw HTML
+    /// binds tighter than brackets (CommonMark), so that `]` closes
+    /// nothing — `![a <!-- x](y) -->z` is no picture (GitHub: "![a z").
+    /// Code spans inside are passed over (`codeSpans`, the line's table).
+    static func commentCrossesBracket(in text: Substring, from start: String.Index, to close: String.Index,
+                                      codeSpans: InlineSyntaxScanner.CodeSpanTable,
+                                      closers: inout CommentCloserCache) -> Bool {
+        let whole = text.base[...]
+        let utf8 = whole.utf8
+        var index = start
+        while index < close {
+            let byte = utf8[index]
+            if byte == UInt8(ascii: "`") {
+                index = codeSpans.span(at: whole[index...]).end
+                continue
+            }
+            if byte == UInt8(ascii: "<"), opensComment(whole[index...]) {
+                guard let end = closers.closerEnd(in: whole, from: utf8.index(index, offsetBy: 2)) else {
+                    return false   // no `-->` after it: literal text
+                }
+                if end > close { return true }
+                index = end
+                continue
+            }
+            index = utf8.index(after: index)
+        }
+        return false
+    }
+
     /// The text after an inline HTML comment at the start of `text`, or nil
     /// when `text` does not start with a complete one.
     ///

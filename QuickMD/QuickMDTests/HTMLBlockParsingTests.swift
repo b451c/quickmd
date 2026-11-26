@@ -498,6 +498,47 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(parse("<details><summary>\(deep)</summary>\n</details>").first.flatMap(plainText), "y z")
     }
 
+    // MARK: - Round 2: brackets inside inline comments (references, images)
+
+    /// `X <!-- [ --> b][r]` with `[r]: http://example.com` → GitHub "X  b]" + a
+    /// link "r", in a heading, a quote and a table cell: the `[` inside the
+    /// comment opens nothing in `ReferenceLinks` either.
+    func testReferenceInliningSkipsComments() throws {
+        let blocks = parse("## A <!-- [ --> b][r]\n\n> Q <!-- [ --> b][r]\n\n| C <!-- [ --> b][r] | x |\n|---|---|\n\n"
+            + "[r]: http://example.com")
+        let renderer = MarkdownRenderer(theme: theme)
+        var shown: [AttributedString] = []
+        for block in blocks {
+            switch block.content {
+            case .heading(let level, let title, _): shown.append(renderer.renderHeader(title, level: level))
+            case .blockquote(let content, _): shown.append(renderer.renderQuotedBody(content))
+            case .table(let headers, _, _, _): shown.append(renderer.renderInline(headers[0]))
+            default: break
+            }
+        }
+        XCTAssertEqual(shown.map { String($0.characters).trimmingCharacters(in: .whitespacesAndNewlines) },
+                       ["A b]r", "Q b]r", "C b]r"])
+        for text in shown {
+            let link = text.runs.first { String(text[$0.range].characters) == "r" }?.link
+            XCTAssertEqual(link, URL(string: "http://example.com"))
+        }
+    }
+
+    /// `![a <!-- x](y) -->z` → GitHub "![a z": the comment binds tighter than
+    /// the image's brackets. One inside the alt keeps the picture.
+    func testAnImageWhoseAltACommentCrossesIsNoImage() {
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(String(renderer.renderInline("![a <!-- x](y) -->z").characters), "![a z")
+        XCTAssertTrue(String(renderer.renderInline("![a <!-- x --> b](y)").characters).hasPrefix("[Image"))
+        XCTAssertTrue(String(renderer.renderInline("![`<!--`](y) -->").characters).hasPrefix("[Image"),
+                      "a `<!--` in a code span opens nothing")
+        let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+            let line = String(repeating: "![<!--](y)", count: n) + "-->"
+            return { _ = renderer.renderInline(line) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
     // MARK: - Behaviours the PR claims
 
     /// CRLF documents are normalized once (`MarkdownDocument

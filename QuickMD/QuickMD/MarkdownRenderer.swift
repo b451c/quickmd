@@ -1170,8 +1170,8 @@ struct MarkdownRenderer: Sendable {
         // (`escapesDisabled`) is front matter, which has no math.
         var formulas = escapesDisabled || formulasDisabled ? InlineMathSegmenter.Cursor()
             : InlineMathSegmenter.Cursor(text, codeSpans: parse.codeSpans, entities: !entitiesLiteral)
-        // An inline comment found no `-->` (see the `<` case).
-        var commentCloserMissing = false
+        // Every `-->` search of the line (the `<` case, images): linear.
+        var commentClosers = HTMLBlockSyntax.CommentCloserCache()
 
         while let byte = remaining.utf8.first {
             var plainLimit = remaining.endIndex
@@ -1208,7 +1208,8 @@ struct MarkdownRenderer: Sendable {
                 remaining = text[end...]
                 continue
             case UInt8(ascii: "!"):
-                if let (attr, rest) = tryParseImage(&remaining, pairs: parse.pairs) {
+                if let (attr, rest) = tryParseImage(&remaining, pairs: parse.pairs, codeSpans: parse.codeSpans,
+                                                    closers: &commentClosers) {
                     parse.append(.atom(attr, .imagePlaceholder))
                     remaining = rest
                     continue
@@ -1233,11 +1234,14 @@ struct MarkdownRenderer: Sendable {
                 }
                 continue
             case UInt8(ascii: "<"):
-                // An HTML comment is drawn as nothing (GitHub). Once one
-                // finds no `-->`, no later `<!--` of the line can either:
-                // they are not searched again (no quadratic run of `<!--`).
-                if !commentCloserMissing, HTMLBlockSyntax.opensComment(remaining) {
-                    if var rest = HTMLBlockSyntax.skippingInlineComment(remaining) {
+                // An HTML comment is drawn as nothing (GitHub). The `-->`
+                // searches go through `commentClosers`: once one finds no
+                // `-->`, no later `<!--` of the line is searched again (no
+                // quadratic run of `<!--`).
+                if HTMLBlockSyntax.opensComment(remaining) {
+                    if let end = commentClosers.closerEnd(in: text[...],
+                                                          from: utf8.index(remaining.startIndex, offsetBy: 2)) {
+                        var rest = text[end...]
                         // As a browser shows it: `a <!-- x --> b` reads
                         // "a b" (one space), and a comment at either end of
                         // the text leaves no space there (`## Install
@@ -1257,7 +1261,6 @@ struct MarkdownRenderer: Sendable {
                         remaining = rest
                         continue
                     }
-                    commentCloserMissing = true
                 }
                 if let (attr, rest) = tryParseAngleAutolink(remaining) {
                     parse.append(.atom(attr, .body))
@@ -1705,11 +1708,23 @@ struct MarkdownRenderer: Sendable {
     /// grammar as standalone image blocks (`InlineSyntaxScanner`): inline
     /// destinations with titles / `<…>`, and reference images through the
     /// document's definitions.
-    private func tryParseImage(_ remaining: inout Substring,
-                               pairs: InlineSyntaxScanner.PairTable) -> (AttributedString, Substring)? {
+    /// `closers` / `codeSpans`: the line's (`renderInlineFormatting`). A
+    /// comment that opens in the alt text and closes after its `]` makes it
+    /// no picture (`HTMLBlockSyntax.commentCrossesBracket`): the `!` and `[`
+    /// are then read as text and a bracket, and the comment as a comment.
+    private func tryParseImage(_ remaining: inout Substring, pairs: InlineSyntaxScanner.PairTable,
+                               codeSpans: InlineSyntaxScanner.CodeSpanTable,
+                               closers: inout HTMLBlockSyntax.CommentCloserCache) -> (AttributedString, Substring)? {
         guard remaining.hasPrefix("!["),
               let image = InlineSyntaxScanner.image(atStartOf: remaining, references: referenceDefinitions,
                                                     pairs: pairs) else { return nil }
+        let utf8 = remaining.utf8
+        if image.alt.utf8.contains(UInt8(ascii: "<")),
+           HTMLBlockSyntax.commentCrossesBracket(in: remaining, from: utf8.index(remaining.startIndex, offsetBy: 2),
+                                                 to: utf8.index(remaining.startIndex, offsetBy: 2 + image.alt.utf8.count),
+                                                 codeSpans: codeSpans, closers: &closers) {
+            return nil
+        }
 
         var attr = AttributedString(image.alt.isEmpty ? "[Image]" : "[Image: \(decodedText(image.alt))]")
         attr.setDualFont(size: scaled(14), italic: true, fonts: theme.fonts)
