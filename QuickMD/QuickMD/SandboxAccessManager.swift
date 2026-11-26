@@ -66,48 +66,38 @@ final class SandboxAccessManager {
 
     /// Try to restore a previously saved bookmark for the given directory.
     /// Returns `true` if access was successfully restored. Through the
-    /// broker (`FolderAccessBroker.restore`), which forgets a useless
-    /// bookmark in its list.
+    /// broker (`FolderAccessBroker.restore`), which forgets a bookmark that
+    /// failed, for this session.
     @discardableResult
     func restoreAccess(for directoryURL: URL) -> Bool {
         broker.restore(directoryURL)
     }
 
-    /// The effect behind `FolderAccessBroker.restore`: resolve the saved
-    /// bookmark and start access with it. A bookmark that no longer resolves,
-    /// or resolves but does not start access, is useless either way: its
-    /// defaults entry is removed here (the broker drops it from its list).
+    /// The effect behind `FolderAccessBroker.restore`: the defaults and the
+    /// security-scoped calls for `FolderAccessBroker.restoreBookmark`, which
+    /// decides (an unresolvable bookmark is deleted, a stale one re-saved,
+    /// one whose access does not start kept).
     private func startAccessThroughBookmark(of directoryURL: URL) -> FolderAccessBroker.RestoreOutcome {
         let key = Self.bookmarkKey(for: directoryURL)
-        guard let bookmarkData = UserDefaults.standard.data(forKey: key) else {
-            return .notSaved
-        }
-
-        do {
-            var isStale = false
-            let url = try URL(
-                resolvingBookmarkData: bookmarkData,
-                options: .withSecurityScope,
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            )
-
-            if isStale {
-                // Bookmark is stale — re-save it
+        return FolderAccessBroker.restoreBookmark(
+            UserDefaults.standard.data(forKey: key),
+            resolve: { data in
+                var isStale = false
+                let url = try URL(resolvingBookmarkData: data, options: .withSecurityScope,
+                                  relativeTo: nil, bookmarkDataIsStale: &isStale)
+                return (url, isStale)
+            },
+            refresh: { url in
                 if let newData = try? url.bookmarkData(options: .withSecurityScope) {
                     UserDefaults.standard.set(newData, forKey: key)
                 }
-            }
-
-            if url.startAccessingSecurityScopedResource() {
+            },
+            start: { url in
+                guard url.startAccessingSecurityScopedResource() else { return false }
                 activeAccessURLs.append(url)
-                return .restored
-            }
-        } catch {
-            // Resolution failed: falls through to the removal.
-        }
-        UserDefaults.standard.removeObject(forKey: key)
-        return .unusable
+                return true
+            },
+            delete: { UserDefaults.standard.removeObject(forKey: key) })
     }
 
     /// Access for a local picture (`file`) the sandbox would not read:

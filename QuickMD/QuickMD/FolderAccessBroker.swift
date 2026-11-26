@@ -45,10 +45,12 @@ final class FolderAccessBroker {
         var isSandboxed: Bool
         /// Folders with a saved security-scoped bookmark, as the defaults
         /// hold them. Read ONCE: from then on the broker keeps the list
-        /// (`savedFolders`): a save adds to it, a useless bookmark leaves it.
+        /// (`savedFolders`): a save adds to it, a bookmark that failed
+        /// (`restore`) leaves it.
         var savedFolders: () -> [URL]
-        /// Starts access through the saved bookmark of `folder`; a useless
-        /// bookmark is removed from the defaults (`RestoreOutcome.unusable`).
+        /// Starts access through the saved bookmark of `folder`
+        /// (`restoreBookmark`: an unresolvable bookmark is deleted from the
+        /// defaults, one that does not start is kept).
         var restore: (URL) -> RestoreOutcome
         /// Waits until asking is appropriate (the app is active).
         var waitUntilReady: () async -> Void
@@ -67,24 +69,59 @@ final class FolderAccessBroker {
         case ask(folder: URL)
     }
 
-    /// What restoring a saved bookmark did (`Environment.restore`).
+    /// What restoring a saved bookmark did (`Environment.restore`,
+    /// `restoreBookmark`).
     enum RestoreOutcome: Equatable {
         /// Access started through the bookmark.
         case restored
         /// No bookmark is saved under the folder's key.
         case notSaved
-        /// A bookmark is saved but useless: it no longer resolves, or it
-        /// resolves and the sandbox does not start access with it. The effect
-        /// removed it from the defaults; `restore` forgets it.
-        case unusable
+        /// The bookmark no longer resolves: deleted from the defaults, as in
+        /// 1.16. `restore` forgets it in memory too.
+        case unresolvable
+        /// The bookmark resolves but access does not start: KEPT in the
+        /// defaults (a passing failure must not lose a working grant for
+        /// good); `restore` forgets it for this session only.
+        case notStarted
+    }
+
+    /// One restore of a saved bookmark, its effects injected
+    /// (`SandboxAccessManager` passes the defaults and the security-scoped
+    /// URL calls; tests pass fakes):
+    /// - no bookmark data: `.notSaved`;
+    /// - resolution throws: the bookmark is deleted (`delete`),
+    ///   `.unresolvable`. As in 1.16. Measured (macOS 27, a folder on a
+    ///   disk image): resolution mounts a volume it can find by itself, even
+    ///   with the image moved (then `isStale`); it throws ("The file doesn't
+    ///   exist", NSCocoaErrorDomain 4) only when the volume cannot be found
+    ///   at all — so a folder on a disk that is not connected loses its
+    ///   bookmark, as it did in 1.16;
+    /// - resolved but stale: re-saved (`refresh`) before access starts, as
+    ///   in 1.16;
+    /// - resolved, access does not start: `.notStarted`, nothing deleted.
+    static func restoreBookmark(_ data: Data?,
+                                resolve: (Data) throws -> (url: URL, isStale: Bool),
+                                refresh: (URL) -> Void,
+                                start: (URL) -> Bool,
+                                delete: () -> Void) -> RestoreOutcome {
+        guard let data else { return .notSaved }
+        let resolved: (url: URL, isStale: Bool)
+        do {
+            resolved = try resolve(data)
+        } catch {
+            delete()
+            return .unresolvable
+        }
+        if resolved.isStale { refresh(resolved.url) }
+        return start(resolved.url) ? .restored : .notStarted
     }
 
     private let environment: Environment
     private(set) var grantedFolders: [String] = []
     /// Folders with a saved bookmark in this session: the defaults' list,
     /// read once, plus every folder this broker saved, minus every bookmark
-    /// that proved useless (`restore`). `SandboxAccessManager.saveGrant`
-    /// reads it too.
+    /// whose restore failed this session (`restore`).
+    /// `SandboxAccessManager.saveGrant` reads it too.
     private(set) lazy var savedFolders: [URL] = environment.savedFolders()
     private(set) var declinedFolders: Set<String> = []
     /// The panel being shown (or about to be): requests wait for it.
@@ -143,9 +180,8 @@ final class FolderAccessBroker {
         return saved.contains { bookmarkKeyPath($0) == key } && active.contains { canonicalPath($0) == path }
     }
 
-    /// The saved folders without `stale`, whose bookmark is useless (the
-    /// restore effect removed its defaults entry; `restore` keeps the
-    /// in-memory list in step through this). Matched by the
+    /// The saved folders without `stale`, whose restore failed (`restore`
+    /// keeps the in-memory list in step through this). Matched by the
     /// bookmark key (`bookmarkKeyPath`), the key it was saved and looked up
     /// under: another spelling of the same folder has its own bookmark and
     /// stays. Why: a stale key left in memory made the folder look saved —
@@ -174,11 +210,12 @@ final class FolderAccessBroker {
     /// Starts access through `folder`'s saved bookmark. Every restore goes
     /// through here: the decisions below and
     /// `SandboxAccessManager.restoreAccess` (File ▸ Open Folder's
-    /// remembered folder). A useless bookmark — it no longer resolves (spec
-    /// T5d), or it resolves and access does not start — is forgotten HERE as
-    /// well as in the defaults: left in the list it made the folder look
-    /// saved, so choosing it again wrote no new bookmark and it was gone at
-    /// the next launch.
+    /// remembered folder). A bookmark that failed is forgotten HERE, for
+    /// this session: one that no longer resolves (spec T5d; also deleted
+    /// from the defaults, `restoreBookmark`) and one that resolves but does
+    /// not start access (kept in the defaults, so the next launch tries it
+    /// again). Left in the list it made the folder look saved, so choosing
+    /// it again wrote no new bookmark.
     @discardableResult
     func restore(_ folder: URL) -> Bool {
         switch environment.restore(folder) {
@@ -186,7 +223,7 @@ final class FolderAccessBroker {
             return true
         case .notSaved:
             return false
-        case .unusable:
+        case .unresolvable, .notStarted:
             savedFolders = Self.savedFolders(savedFolders, forgetting: folder)
             return false
         }
