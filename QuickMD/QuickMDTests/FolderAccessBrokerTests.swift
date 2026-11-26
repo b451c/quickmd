@@ -22,11 +22,16 @@ final class FolderAccessBrokerTests: XCTestCase {
         var holdPanels = false
     }
 
-    private func broker(_ world: World, sandboxed: Bool = true) -> FolderAccessBroker {
+    /// `restore`: what restoring a saved bookmark does (default: it works).
+    private func broker(_ world: World, sandboxed: Bool = true,
+                        restore: ((URL) -> Bool)? = nil) -> FolderAccessBroker {
         FolderAccessBroker(environment: .init(
             isSandboxed: sandboxed,
             savedFolders: { world.saved },
-            restore: { folder in world.restored.append(folder); return true },
+            restore: { folder in
+                world.restored.append(folder)
+                return restore?(folder) ?? true
+            },
             waitUntilReady: {
                 guard world.holdPanels else { return }
                 await withCheckedContinuation { world.gates.append($0) }
@@ -332,6 +337,58 @@ final class FolderAccessBrokerTests: XCTestCase {
         _ = await next.requestAccess(forFileAt: file("docs/a.png"), documentURL: document, explicit: false)
         XCTAssertTrue(next.registerUserChosenFolder(alias))
         XCTAssertTrue(later.saves.isEmpty, "already under its key from the earlier launch")
+    }
+
+    /// A bookmark that no longer resolves (spec T5d): `restoreAccess`'s
+    /// catch drops the folder from the in-memory saved list as well as from
+    /// the defaults (`savedFolders(_:forgetting:)`, by bookmark key only).
+    /// Sequence: Y (a second spelling of X) is remembered from an earlier
+    /// launch but its bookmark is stale; a picture under X tries Y, fails,
+    /// and X is granted through the panel; then Y is chosen in Open Folder.
+    /// Y must be saved again under its own key, or the remembered folder has
+    /// no bookmark at the next launch. With the stale key left in memory the
+    /// registration returned early (negative control: `forgetting` returning
+    /// the list unchanged fails here).
+    func testAStaleBookmarkIsForgottenSoItsFolderChosenAgainIsSaved() async throws {
+        let alias = file("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file("docs"))
+        let world = World()
+        world.saved = [alias]
+        world.answer = { $0 }
+        let access = broker(world, restore: { folder in
+            // As `SandboxAccessManager.restoreAccess` when resolution throws.
+            world.saved = FolderAccessBroker.savedFolders(world.saved, forgetting: folder)
+            return false
+        })
+        let granted = await access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
+                                                 explicit: false)
+        XCTAssertTrue(granted)
+        XCTAssertEqual(world.restored.map(FolderAccessBroker.bookmarkKeyPath), [FolderAccessBroker.bookmarkKeyPath(alias)],
+                       "the stale bookmark was tried")
+        XCTAssertTrue(world.saved.isEmpty, "and forgotten in memory")
+        XCTAssertTrue(access.registerUserChosenFolder(alias))
+        XCTAssertEqual(world.saves.map(FolderAccessBroker.bookmarkKeyPath),
+                       [FolderAccessBroker.bookmarkKeyPath(file("docs")), FolderAccessBroker.bookmarkKeyPath(alias)],
+                       "the chosen spelling is saved again under the key a restore looks up")
+    }
+
+    /// The list edit itself: only the stale key goes (its `..` spelling is
+    /// the same key); another spelling of the same folder and other folders
+    /// stay; the manager's save guard then saves the folder again.
+    func testForgettingAStaleBookmarkDropsOnlyItsOwnKey() throws {
+        let docs = file("docs"), alias = file("alias"), images = file("docs/images")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: docs)
+        let saved = [docs, alias, images]
+        XCTAssertEqual(FolderAccessBroker.savedFolders(saved, forgetting: alias), [docs, images])
+        XCTAssertEqual(FolderAccessBroker.savedFolders(saved, forgetting: file("docs/badges/..")), [alias, images],
+                       "`..` standardizes to the same key")
+        XCTAssertEqual(FolderAccessBroker.savedFolders(saved, forgetting: file("elsewhere")), saved)
+        let resolved = URL(fileURLWithPath: FolderAccessBroker.canonicalPath(docs))
+        XCTAssertTrue(FolderAccessBroker.isActiveGrant(alias, saved: saved, active: [resolved]),
+                      "while the stale key is listed, saving it again would be skipped")
+        XCTAssertFalse(FolderAccessBroker.isActiveGrant(alias, saved: FolderAccessBroker.savedFolders(saved, forgetting: alias),
+                                                        active: [resolved]),
+                       "once forgotten it is saved again")
     }
 
     /// Unsandboxed (GitHub/Homebrew) the chooser's folder is only a path:

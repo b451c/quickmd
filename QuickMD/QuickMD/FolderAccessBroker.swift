@@ -125,6 +125,19 @@ final class FolderAccessBroker {
         return saved.contains { bookmarkKeyPath($0) == key } && active.contains { canonicalPath($0) == path }
     }
 
+    /// The saved folders without `stale`, whose bookmark no longer resolves
+    /// (`SandboxAccessManager.restoreAccess` removes its defaults entry and
+    /// keeps its in-memory list in step through this). Matched by the
+    /// bookmark key (`bookmarkKeyPath`), the key it was saved and looked up
+    /// under: another spelling of the same folder has its own bookmark and
+    /// stays. Why: a stale key left in memory made the folder look saved —
+    /// `registerUserChosenFolder` and `isActiveGrant` returned early, no new
+    /// bookmark was written, and the folder was forgotten at relaunch.
+    nonisolated static func savedFolders(_ saved: [URL], forgetting stale: URL) -> [URL] {
+        let key = bookmarkKeyPath(stale)
+        return saved.filter { bookmarkKeyPath($0) != key }
+    }
+
     /// `folder` is `path` or one of its ancestors.
     nonisolated static func covers(_ folder: String, _ path: String) -> Bool {
         folder == "/" || path == folder || path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")

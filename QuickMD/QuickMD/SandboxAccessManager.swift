@@ -91,8 +91,11 @@ final class SandboxAccessManager {
                 return true
             }
         } catch {
-            // Bookmark resolution failed — remove the stale entry
+            // Bookmark resolution failed — remove the stale entry, from the
+            // defaults AND from the in-memory list (`savedFolders(_:forgetting:)`):
+            // left in memory it made a later choice of the folder look saved.
             UserDefaults.standard.removeObject(forKey: key)
+            savedFolders = FolderAccessBroker.savedFolders(savedFolders, forgetting: directoryURL)
         }
 
         return false
