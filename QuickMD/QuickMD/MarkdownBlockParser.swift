@@ -192,8 +192,11 @@ struct MarkdownBlockParser: Sendable {
         // block opens at that line, in the line's item (as the block loop's
         // `takeContainerLine` reads it).
         var commentOpensAt: (line: Int, column: Int)?
-        @discardableResult
-        func noteContainerLine(at index: Int, line: String, firstLine: Substring? = nil) -> Bool {
+        // A container line, read as the block loop reads it: what it draws
+        // is noted, the nesting is told as `takeContainerLine` tells its own
+        // (`ListNesting.containerLine`), and a comment its text leaves open
+        // opens where that one does. False when `line` is none.
+        func readContainerLine(at index: Int, line: String, firstLine: Substring? = nil) -> Bool {
             guard let html = HTMLBlockSyntax.containerLine(in: allLines, at: index, firstLine: firstLine) else {
                 return false
             }
@@ -206,6 +209,7 @@ struct MarkdownBlockParser: Sendable {
                 }
             }
             containerLinesNotedUntil = html.end
+            definitionNesting.containerLine(line, sourceLine: index, endsInText: html.endsInText)
             if html.opensComment {
                 commentOpensAt = (html.end, definitionNesting.contentColumn(owning: line))
             }
@@ -285,8 +289,9 @@ struct MarkdownBlockParser: Sendable {
                     // as the block loop reads it (`commentBlock`).
                     let kept = String(line.prefix(while: { $0 == " " || $0 == "\t" })) + tail
                     placement.kept(kept)
-                    noteContainerLine(at: originalIndex, line: kept, firstLine: tail)
-                    definitionNesting.read(kept, sourceLine: originalIndex)
+                    if !readContainerLine(at: originalIndex, line: kept, firstLine: tail) {
+                        definitionNesting.read(kept, sourceLine: originalIndex)
+                    }
                     continue
                 }
                 placement.verbatim()
@@ -343,13 +348,16 @@ struct MarkdownBlockParser: Sendable {
                     // beside the comments is drawn (a paragraph of its own).
                     footnoteNumbering.note((quoteComment.shown ?? quoteComment.containerTail)
                         .map { MarkdownRenderer.asParagraphLine(String($0)) } ?? "")
+                    definitionNesting.read(line, sourceLine: originalIndex)
                 } else if originalIndex < containerLinesNotedUntil {
-                    // A line of a summary an earlier container line took.
+                    // A line of a summary an earlier container line took: the
+                    // block loop reads it with that line and tells the
+                    // nesting nothing, so neither does this pass.
                     footnoteNumbering.note("")
-                } else if !noteContainerLine(at: originalIndex, line: line) {
+                } else if !readContainerLine(at: originalIndex, line: line) {
                     footnoteNumbering.keep(line)
+                    definitionNesting.read(line, sourceLine: originalIndex)
                 }
-                definitionNesting.read(line, sourceLine: originalIndex)
             }
         }
         closeFootnote(ending: nil)
@@ -475,8 +483,11 @@ struct MarkdownBlockParser: Sendable {
                 // The item the line is in owns what it draws (constraint 21):
                 // the summary row of a container it opens (`containerOwners`),
                 // its text, and — when it draws nothing here — the place it
-                // takes in the ordered-list walk (`hiddenStarts`).
-                let owner = nesting.block(startingAt: line)
+                // takes in the ordered-list walk (`hiddenStarts`). A line
+                // that ends in text leaves a paragraph open for the nesting
+                // (`- a⏎⏎  <details> text⏎      more`: "more" is no code) —
+                // as the pre-pass tells its own (`ListNesting.containerLine`).
+                let owner = nesting.containerLine(line, sourceLine: sourceLine, endsInText: html.endsInText)
                 hiddenStarts.append((position: blocks.count, owner: owner))
                 // Text on a container line is HTML content: paragraph TEXT,
                 // never a heading, rule or list item (`asParagraphLine`).
@@ -514,13 +525,6 @@ struct MarkdownBlockParser: Sendable {
                 }
                 if let owner {
                     for id in firstOpened..<containerCount { containerOwners[id] = owner }
-                }
-                // The line ends in text (each other event flushes the
-                // buffer): a paragraph is open, so the nesting must know it
-                // too — the next line goes on with it, and an indented one is
-                // no code (`- a⏎⏎  <details> text⏎      more`).
-                if let last = textBuffer.last, last.originalIndex == sourceLine {
-                    _ = nesting.text(line, sourceLine: sourceLine)
                 }
                 guard html.opensComment else { return html.end }
                 // The comment is the line's item's, as one starting a line

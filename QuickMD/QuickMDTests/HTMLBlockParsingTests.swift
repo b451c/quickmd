@@ -925,6 +925,24 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(footnoteList(cited), ["1. B", "2. A"])
     }
 
+    /// Both passes tell their list nesting the same about a container line
+    /// (`ListNesting.containerLine`), so they agree on the item a later
+    /// comment counts from. Two inputs that split them before: a lazy line
+    /// after a container line that ends in text (the block loop kept item a
+    /// open, the pre-pass closed it), and the lines a multi-line summary
+    /// takes (only the pre-pass read them). Then `    <!--` was item a's
+    /// comment for the block loop (hidden, with its `[^n]`) and text for the
+    /// pre-pass (which counted `[^n]` first): the numbers no longer
+    /// followed what is drawn.
+    func testBothPassesReadAContainerLineAlikeForTheNesting() {
+        let comment = "\n\n    <!--\n\n    [^n]\n    -->\n\nText[^m] and[^n]\n\n[^m]: M\n[^n]: N"
+        for start in ["- a\n\n  <details> text\nlazy", "- a\n\n  <details><summary>S\nline two\n  </summary>"] {
+            let blocks = parse(start + comment)
+            XCTAssertFalse(texts(blocks).contains { $0.contains("[^n]") || $0.contains("<!--") }, start)
+            XCTAssertEqual(footnoteList(blocks), ["1. M", "2. N"], start)
+        }
+    }
+
     // MARK: - Round 2: heading ids, summary footnotes, container-line text in items
 
     /// GitHub (`mode=markdown`): `## A <!-- x -->`, `## A`, `## A <!-- y -->`,

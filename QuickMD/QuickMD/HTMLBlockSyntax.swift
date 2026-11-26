@@ -190,6 +190,15 @@ enum HTMLBlockSyntax {
         /// Its text ends in a `<!--` with no `-->` after it: that comment
         /// goes on from `end` (`openCommentBlock`).
         let opensComment: Bool
+
+        /// Its last event is text: the line ends in paragraph text. The ONE
+        /// answer both passes give the list nesting
+        /// (`ListNesting.containerLine`) — decided by the line alone, never
+        /// by what the block loop's buffer holds.
+        var endsInText: Bool {
+            if case .text = events.last { return true }
+            return false
+        }
     }
 
     /// Whether a summary starts on the line: what `containerLine` would read

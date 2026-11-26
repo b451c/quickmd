@@ -92,6 +92,19 @@ struct ListNesting {
         }
     }
 
+    /// A container line (`HTMLBlockSyntax.containerLine`), read the same
+    /// way by the block loop and the definitions pre-pass: a block starts on
+    /// it, and when its text ends the line (`ContainerLine.endsInText`) a
+    /// paragraph is open after it, which the next line goes on with (lazily
+    /// too) and under which an indented line is no code. Returns the item it
+    /// belongs to.
+    @discardableResult
+    mutating func containerLine(_ line: String, sourceLine: Int, endsInText: Bool) -> Int? {
+        let owner = block(startingAt: line)
+        if endsInText { _ = text(line, sourceLine: sourceLine) }
+        return owner
+    }
+
     /// A non-text block (fenced code, `$$`, heading, picture, table, quote,
     /// definition list) starting on `line`. Returns the item it belongs to.
     @discardableResult
