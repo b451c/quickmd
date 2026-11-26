@@ -403,14 +403,13 @@ struct MarkdownBlockParser: Sendable {
         // `imageParagraph` is not tried again before this line (see there).
         var imageParagraphSkip = 0
         // Which list item owns what (`ListNesting`): the item line (original
-        // index) of a paragraph's first line, and of a code block (by its
-        // position in `blocks`). `renderPendingRows` lines them up with it.
+        // index) of a paragraph's first line, of a thematic break kept as
+        // text, and of EVERY block an item owns (code, diagrams, pictures,
+        // tables, quotes, math, headings; by position in `blocks`).
+        // `renderPendingRows` lines them up with the item's text and keeps
+        // the ordered lists going past them (`ListOwners`).
         var nesting = ListNesting()
         var paragraphOwners: [Int: Int] = [:]
-        var blockOwners: [Int: Int] = [:]
-        // For the ordered-list runs (`ListOwners.rules` / `.everyBlock`): the
-        // item that owns a thematic break kept as text, and EVERY block an
-        // item owns (code, diagrams, pictures, tables, quotes, math, headings).
         var ruleOwners: [Int: Int] = [:]
         var everyBlockOwner: [Int: Int] = [:]
         // Block starts that draw no row there (an HTML comment, a container
@@ -623,7 +622,6 @@ struct MarkdownBlockParser: Sendable {
                     j += 1
                 }
                 codeLines.removeLast(j - end)
-                blockOwners[blocks.count] = code.owner
                 blocks.append(.codeBlock(index: blockIndex, code: codeLines.joined(separator: "\n"), language: "",
                                          sourceLine: sourceLine))
                 blockIndex += 1
@@ -635,8 +633,7 @@ struct MarkdownBlockParser: Sendable {
             if let opening = Self.fenceOpening(trimmedLine) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 // A fence indented under a list item is that item's.
-                let owner = nesting.block(startingAt: line)
-                turnOwner = (owner, blocks.count)
+                turnOwner = (nesting.block(startingAt: line), blocks.count)
                 let fenceLength = opening.length
                 // CommonMark: a fence indented N columns drops up to N columns
                 // of indentation from each of its lines (a fence under a list
@@ -666,9 +663,6 @@ struct MarkdownBlockParser: Sendable {
                 } else if language.lowercased() == "svg" {
                     blocks.append(.svgImage(index: blockIndex, source: codeContent, sourceLine: sourceLine))
                 } else {
-                    // Only a code block is drawn at the item's text; a diagram
-                    // or a picture under an item stays at the margin.
-                    if let owner { blockOwners[blocks.count] = owner }
                     blocks.append(.codeBlock(index: blockIndex, code: codeContent, language: language, sourceLine: sourceLine))
                 }
                 blockIndex += 1
@@ -1240,9 +1234,8 @@ struct MarkdownBlockParser: Sendable {
             }
         }
         renderPendingRows(pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
-                          owners: ListOwners(paragraphs: paragraphOwners, blocks: blockOwners,
-                                             rules: ruleOwners, everyBlock: everyBlockOwner,
-                                             hidden: hiddenStarts))
+                          owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners,
+                                             everyBlock: everyBlockOwner, hidden: hiddenStarts))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
 
@@ -2715,16 +2708,15 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// What `ListNesting` found, by original line: the item line that owns a
-    /// paragraph starting on a line, and the item line that owns the code
-    /// block at a position in the block list.
+    /// paragraph starting on a line, a rule, and every block at a position
+    /// in the block list.
     struct ListOwners {
         let paragraphs: [Int: Int]
-        let blocks: [Int: Int]
         /// A thematic break (kept in a text row) inside an item, by line.
         var rules: [Int: Int] = [:]
-        /// EVERY block an item owns, by position (`blocks` holds only the
-        /// code blocks, which are drawn at the item's text): what keeps an
-        /// ordered list going past a picture, a table or a quote under it.
+        /// EVERY block an item owns, by position: what keeps an ordered
+        /// list going past a picture, a table or a quote under it, and what
+        /// draws such a block at the item's text (`startsAtItemText`).
         var everyBlock: [Int: Int] = [:]
         /// Block starts that draw no row (an HTML comment, a container tag
         /// line), in order: they stand BEFORE the block at `position` and
@@ -2761,8 +2753,9 @@ struct MarkdownBlockParser: Sendable {
     ///
     /// The same pass lines a list item's own blocks up with the item's text
     /// (`owners`, from `ListNesting`): a paragraph of the item hangs where the
-    /// item's text starts, a code block is indented to it — both known only
-    /// now, once the item's hang (its list's widest marker) is.
+    /// item's text starts, a block of a kind `startsAtItemText` takes that x
+    /// as its `listIndent` — known only now, once the item's hang (its
+    /// list's widest marker) is.
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
                                    owners: ListOwners) {
@@ -2821,9 +2814,17 @@ struct MarkdownBlockParser: Sendable {
                                                          itemColumns: columns),
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }
-        for (position, owner) in owners.blocks {
+        for (position, owner) in owners.everyBlock where Self.startsAtItemText(blocks[position]) {
             guard let column = column(ofItem: owner) else { continue }
             blocks[position] = blocks[position].withListIndent(column.textIndent)
         }
+    }
+
+    /// Whether a block the list item owns is drawn at the item's text
+    /// (`MarkdownBlock.listIndent`, GitHub's blocks inside the `<li>`): a
+    /// code block. Every other kind under an item stays at the margin.
+    static func startsAtItemText(_ block: MarkdownBlock) -> Bool {
+        if case .codeBlock = block.content { return true }
+        return false
     }
 }

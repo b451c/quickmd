@@ -239,14 +239,21 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// the export font, plus the cell's horizontal paddings); nil for `.grid`.
     private let keyColumnWidth: CGFloat?
 
+    /// The printed column the table is laid out in (see `init`).
+    private let column: CGFloat
+
     /// The printed cells' horizontal padding (each side).
     private static let horizontalPadding: CGFloat = 8
 
-    init(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle) {
+    /// `column`: the printed column the table is in — the page's, or less
+    /// under the list item that owns it (`printedListIndent`).
+    init(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle,
+         column: CGFloat = PrintableMath.columnWidth) {
         self.headers = headers
         self.rows = rows
         self.alignments = alignments
         self.style = style
+        self.column = column
         let renderer = MarkdownRenderer(colorScheme: .light)
         self.renderer = renderer
         self.columnCount = max(headers.count, alignments.count, rows.map(\.count).max() ?? 0)
@@ -295,7 +302,7 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// column, less the 1 pt dividers and 2 × 8 padding.
     private var printedCellWidth: CGFloat {
         let columns = CGFloat(max(1, columnCount))
-        return max(1, (PrintableMath.columnWidth - (columns - 1)) / columns - 16)
+        return max(1, (column - (columns - 1)) / columns - 16)
     }
 
     private var gridBody: some View {
@@ -403,10 +410,13 @@ struct PrintableImageView: View {
     /// False in an image row (`PrintableImageRowView`): its pictures have no
     /// caption, as on screen.
     var showsCaption = true
+    /// The printed column the picture is in: the page's, or less under the
+    /// list item that owns it (`PrintImageLayout.displayWidth`).
+    var column: CGFloat = PrintableMath.columnWidth
 
-    /// Page column cap. The D4 rule applies as on screen: an image is never
-    /// drawn wider than its own width, so icons stay icon-sized.
-    private static let maxWidth = PrintImageLayout.maxWidth
+    /// The D4 rule applies as on screen (`PrintImageLayout.displayWidth`, the
+    /// page cap, the column): an image is never drawn wider than its own
+    /// width, so icons stay icon-sized.
     private static let maxHeight = PrintImageLayout.maxHeight
 
     var body: some View {
@@ -416,7 +426,9 @@ struct PrintableImageView: View {
                 Image(nsImage: nsImage)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: Self.displayWidth(for: nsImage, requested: width), maxHeight: Self.maxHeight)
+                    .frame(maxWidth: PrintImageLayout.displayWidth(imageWidth: nsImage.size.width, requested: width,
+                                                                   column: column),
+                           maxHeight: Self.maxHeight)
             } else {
                 HStack {
                     Image(systemName: "photo")
@@ -438,12 +450,6 @@ struct PrintableImageView: View {
                     .italic()
             }
         }
-    }
-
-    /// Same rule as `ImageBlockView.displayWidth`, with the page cap and no
-    /// zoom: a requested `<img width>` wins over the image's own width.
-    private static func displayWidth(for image: NSImage, requested: ImageWidth?) -> CGFloat {
-        PrintImageLayout.displayWidth(imageWidth: image.size.width, requested: requested)
     }
 
     /// Local files first get the folder's SAVED bookmark restored, silently:
@@ -469,13 +475,15 @@ struct PrintableImageView: View {
 struct PrintableImageRowView: View {
     let images: [RowImage]
     var documentURL: URL? = nil
+    /// As `PrintableImageView.column`.
+    var column: CGFloat = PrintableMath.columnWidth
 
     var body: some View {
         ImageFlowLayout(separators: images.map(\.separator), fontScale: 1) {
             ForEach(images.indices, id: \.self) { index in
                 // The row's `<img width>` too, as the screen and a lone image honour it.
                 PrintableImageView(url: images[index].url, alt: images[index].alt, width: images[index].width,
-                                   documentURL: documentURL, showsCaption: false)
+                                   documentURL: documentURL, showsCaption: false, column: column)
             }
         }
     }
@@ -513,6 +521,11 @@ struct MarkdownPrintableBlockView: View {
     private let theme = MarkdownTheme.exportTheme(for: .light)
     private let renderer = MarkdownRenderer(colorScheme: .light)
 
+    /// A block its list item owns starts at the item's printed text
+    /// (`printedListIndent`): the block is padded by it and its widths —
+    /// formula fit, picture cap — come from the narrower column.
+    private var listIndent: CGFloat { MarkdownRenderer.printedListIndent(block.listIndent) }
+
     var body: some View {
         Group {
             switch block.content {
@@ -537,25 +550,25 @@ struct MarkdownPrintableBlockView: View {
                 }
 
             case .table(let headers, let rows, let alignments, let style):
-                PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style)
+                PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style,
+                                   column: PrintableMath.columnWidth - listIndent)
 
             case .codeBlock(let code, let language):
                 PrintableCodeBlockView(code: code, language: language)
-                    // Print draws item text through SwiftUI `Text`, without
-                    // the on-screen gutter: the code lines up with it there.
-                    .padding(.leading, MarkdownRenderer.printedListIndent(block.listIndent))
 
             case .image(let url, let alt, let width, _):
-                PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL)
+                PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL,
+                                   column: PrintableMath.columnWidth - listIndent)
 
             case .imageRow(let images):
-                PrintableImageRowView(images: images, documentURL: documentURL)
+                PrintableImageRowView(images: images, documentURL: documentURL,
+                                      column: PrintableMath.columnWidth - listIndent)
 
             case .blockquote(let content, let level):
-                PrintableBlockquoteView(content: content, level: level)
+                PrintableBlockquoteView(content: content, level: level, listIndent: listIndent)
 
             case .alert(let kind, let content):
-                PrintableAlertView(kind: kind, content: content)
+                PrintableAlertView(kind: kind, content: content, listIndent: listIndent)
 
             case .heading(let level, let title, _):
                 // Formulas typeset at the heading's size, as on screen (v1.15).
@@ -582,6 +595,9 @@ struct MarkdownPrintableBlockView: View {
                 PrintableSVGView(source: source)
             }
         }
+        // Print draws item text through SwiftUI `Text`, without the
+        // on-screen gutter: the block lines up with that text there.
+        .padding(.leading, listIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.white)
     }
@@ -613,6 +629,10 @@ struct PrintableSVGView: View {
 struct PrintableBlockquoteView: View {
     let content: String
     let level: Int
+    /// The printed indent of the list item that owns the quote
+    /// (`printedListIndent`): the block is padded by it, the body is that
+    /// much narrower.
+    var listIndent: CGFloat = 0
     private let renderer = MarkdownRenderer(colorScheme: .light)
 
     var body: some View {
@@ -636,11 +656,14 @@ struct PrintableBlockquoteView: View {
                         Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                     case .text(let text):
                         PrintableMath.text(from: renderer.renderInline(text),
-                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: level))
+                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
+                                                                                     listIndent: listIndent))
                             .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                             .foregroundColor(Color(white: 0.3))
                     case .displayMath(let latex):
-                        PrintableQuotedFormula(latex: latex, maxWidth: PrintableQuotedFormula.bodyWidth(level: level),
+                        PrintableQuotedFormula(latex: latex,
+                                               maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
+                                                                                         listIndent: listIndent),
                                                followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
                     }
                 }
@@ -659,6 +682,8 @@ struct PrintableBlockquoteView: View {
 struct PrintableAlertView: View {
     let kind: AlertKind
     let content: String
+    /// As `PrintableBlockquoteView.listIndent`.
+    var listIndent: CGFloat = 0
     private let renderer = MarkdownRenderer(colorScheme: .light)
 
     private var accent: Color { kind.accentColor(isDark: false) }
@@ -682,11 +707,12 @@ struct PrintableAlertView: View {
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
                     PrintableMath.text(from: renderer.renderInline(text),
-                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0))
+                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent))
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(Color(white: 0.2))
                 case .displayMath(let latex):
-                    PrintableQuotedFormula(latex: latex, maxWidth: PrintableQuotedFormula.bodyWidth(level: 0),
+                    PrintableQuotedFormula(latex: latex,
+                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
                                            followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
                 }
             }
@@ -1272,9 +1298,10 @@ struct PrintableQuotedFormula: View {
     var followsDisplay = false
 
     /// A quote's (or alert's, level 0) body width in print: the column less
-    /// the box's 2 × 12 padding and 3 + 8 per level bar.
-    static func bodyWidth(level: Int) -> CGFloat {
-        PrintableMath.columnWidth - 24 - CGFloat(level) * 11
+    /// the box's 2 × 12 padding and 3 + 8 per level bar, and less the
+    /// printed indent of the list item that owns the block.
+    static func bodyWidth(level: Int, listIndent: CGFloat = 0) -> CGFloat {
+        PrintableMath.columnWidth - listIndent - 24 - CGFloat(level) * 11
     }
 
     var body: some View {

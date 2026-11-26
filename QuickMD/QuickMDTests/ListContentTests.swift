@@ -417,14 +417,14 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape([code]).first, "C>:code")
         let width: CGFloat = 200
         XCTAssertGreaterThan(code.listIndent, width / 2)
-        XCTAssertEqual(BlockLayout.Code.leadingInset(listIndent: code.listIndent, contentWidth: width), width / 2)
+        XCTAssertEqual(BlockLayout.ListInset.leading(listIndent: code.listIndent, contentWidth: width), width / 2)
         XCTAssertEqual(BlockLayout.Code.textWidth(contentWidth: width, listIndent: code.listIndent),
                        width / 2 - 2 * BlockLayout.Code.horizontalPadding)
         // The row is measured at that width: as a flat block at half the column.
         let flat = code.withListIndent(0)
         XCTAssertEqual(measure([code], width: width).table.heights[0],
                        measure([flat], width: width / 2).table.heights[0])
-        XCTAssertEqual(BlockLayout.Code.leadingInset(listIndent: 30, contentWidth: width), 30)
+        XCTAssertEqual(BlockLayout.ListInset.leading(listIndent: 30, contentWidth: width), 30)
     }
 
     /// Print has no list gutter (SwiftUI `Text` ignores the paragraph

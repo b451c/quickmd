@@ -172,7 +172,7 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// or ```` ```svg ```` fence and every other kind under an item stay at
     /// the margin), in points at the parse's zoom (like every font size in
     /// the rendered strings: zoom re-parses). The view pads and the measurer
-    /// narrows the code by `BlockLayout.Code.leadingInset` of it; print by
+    /// narrows the block by `BlockLayout.ListInset` of it; print by
     /// `MarkdownRenderer.printedListIndent`.
     let listIndent: CGFloat
     /// The innermost HTML container (`<details>`, by `HTMLContainer.id`)

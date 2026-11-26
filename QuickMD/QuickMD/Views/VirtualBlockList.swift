@@ -1495,6 +1495,9 @@ struct VirtualBlockList: NSViewRepresentable {
         private func configureSelectionTint(_ cell: BlockHostingCell, row: Int) {
             cell.selectionTintColumnCap = cellColumnCap
             cell.spacingAbove = table.spacing(row)
+            cell.selectionTintLeadingInset = row >= 0 && row < blocks.count
+                ? BlockLayout.ListInset.leading(listIndent: blocks[row].listIndent, contentWidth: table.contentWidth)
+                : 0
             cell.isSelectionTinted = selection.wantsTint(row: row)
         }
 
@@ -1916,6 +1919,13 @@ final class BlockHostingCell: NSTableCellView {
         didSet { if spacingAbove != oldValue { needsLayout = true } }
     }
 
+    /// How far the block is moved in under the list item that owns it
+    /// (`BlockLayout.ListInset`, what `MarkdownView.blockView` pads it by):
+    /// the tint starts where the block does, not at the column's margin.
+    var selectionTintLeadingInset: CGFloat = 0 {
+        didSet { if selectionTintLeadingInset != oldValue { needsLayout = true } }
+    }
+
     init(rootView: AnyView) {
         hostingView = NSHostingView(rootView: rootView)
         super.init(frame: .zero)
@@ -1942,8 +1952,9 @@ final class BlockHostingCell: NSTableCellView {
             var block = RowGeometry.contentRect(rowRect: NSRect(origin: .zero, size: bounds.size),
                                                 spacingAbove: spacingAbove)
             if !isFlipped { block.origin.y = 0 }
-            tintView.frame = NSRect(x: (bounds.width - width) / 2, y: block.minY,
-                                    width: width, height: block.height)
+            let inset = min(selectionTintLeadingInset, width)
+            tintView.frame = NSRect(x: (bounds.width - width) / 2 + inset, y: block.minY,
+                                    width: width - inset, height: block.height)
         }
     }
 

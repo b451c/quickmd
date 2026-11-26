@@ -1507,6 +1507,18 @@ struct MarkdownView: View {
         #endif
         let focusedOcc = (block.id == focusedBlockId) ? focusedOccInBlock : nil
         let scale = CGFloat(renderedFontScale)
+        // A block its list item owns starts at the item's text: the row is
+        // padded by `listInset` (`BlockLayout.ListInset`), and a view that
+        // sizes itself to the column (a picture, a diagram, the summary's
+        // control) gets the column the measurer measured it in — both from
+        // the width the installed table was measured at, never the live
+        // width, which runs ahead of the table while it is re-measured. A
+        // block at the margin (every block outside a list) keeps the live
+        // width it always had.
+        let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent,
+                                                      contentWidth: measured.table.contentWidth)
+        let measuredColumn = measured.table.contentWidth - listInset
+        let column = listInset > 0 ? measuredColumn : contentWidth
         let view = Group {
             switch block.content {
             case .text(let attributedString):
@@ -1542,17 +1554,17 @@ struct MarkdownView: View {
                     // pass (constraints, "Scroll freeze" rule 4), and an
                     // overlay cannot make the row taller than measured. A
                     // click on the caption toggles too, through its link.
-                    let column = BlockLayout.ContainerSummary.controlColumnWidth(
-                        contentWidth: measured.table.contentWidth, fontScale: scale)
+                    let control = BlockLayout.ContainerSummary.controlColumnWidth(
+                        contentWidth: measuredColumn, fontScale: scale)
                     text
-                        .padding(.leading, column)
+                        .padding(.leading, control)
                         .overlay(alignment: .topLeading) {
                             ContainerDisclosureControl(
                                 isOpen: containers.isOpen(container),
                                 caption: DocumentContainers.spokenCaption(
                                     shown: measured.converted[block.id], rendered: attributedString,
                                     fallback: MarkdownBlockParser.defaultSummary(of: container.kind)),
-                                theme: theme, fontScale: scale, width: column,
+                                theme: theme, fontScale: scale, width: control,
                                 firstLineInkTop: summaryFirstLineInkTop(block, container)) {
                                 toggleContainer(container.id)
                             }
@@ -1576,27 +1588,23 @@ struct MarkdownView: View {
                 CodeBlockView(code: code, language: language, theme: theme,
                               fontScale: scale, searchText: searchText, focusedOccurrence: focusedOcc,
                               onCopy: { copyToClipboard($0) })
-                    // Under a list item: at the item's text (the measurer
-                    // narrows the code by the same amount, same width).
-                    .padding(.leading, BlockLayout.Code.leadingInset(listIndent: block.listIndent,
-                                                                     contentWidth: measured.table.contentWidth))
                     .padding(.vertical, Metrics.codeOuterVerticalPadding)
 
             case .image(let url, let alt, let width, let link):
                 ImageBlockView(url: url, alt: alt, width: width, link: link, theme: theme, documentURL: documentURL,
-                               fontScale: scale, contentWidth: contentWidth, heightCache: heightCache,
+                               fontScale: scale, contentWidth: column, heightCache: heightCache,
                                onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .imageRow(let images):
                 ImageRowView(images: images, theme: theme, documentURL: documentURL, fontScale: scale,
-                             contentWidth: contentWidth, heightCache: heightCache,
+                             contentWidth: column, heightCache: heightCache,
                              onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .blockquote(let content, let level):
-                BlockquoteView(blockId: block.id, content: content, level: level, theme: theme,
-                               fontScale: scale, contentVersion: contentVersion,
+                BlockquoteView(blockId: block.id, content: content, level: level, listInset: listInset,
+                               theme: theme, fontScale: scale, contentVersion: contentVersion,
                                searchText: searchText, focusedOccurrence: focusedOcc,
                                preconverted: measured.converted[block.id],
                                onLink: { handleLinkActivation($0) })
@@ -1634,20 +1642,21 @@ struct MarkdownView: View {
 
             case .svgImage(let source):
                 SVGBlockView(source: source, theme: theme, fontScale: scale,
-                             contentWidth: contentWidth, onEnlarge: presentGraphicPreview)
+                             contentWidth: column, onEnlarge: presentGraphicPreview)
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .mermaidDiagram(let source):
                 MermaidBlockView(blockId: block.id, source: source, theme: theme,
                                  heightCache: heightCache, fontScale: scale,
-                                 contentWidth: contentWidth,
+                                 contentWidth: column,
                                  onEnlarge: presentGraphicPreview)
-                    .id("\(block.id)|\(scale)|\(contentWidth)|\(theme.isDark)")
+                    .id("\(block.id)|\(scale)|\(column)|\(theme.isDark)")
                     .padding(.vertical, Metrics.mermaidOuterVerticalPadding)
             }
         }
 
         view
+            .padding(.leading, listInset)
             .id(block.id)
     }
 

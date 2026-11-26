@@ -909,8 +909,8 @@ struct MarkdownRenderer: Sendable {
     /// `MarkdownBlock.listIndent` for print/PDF, which parses at 1.0 and
     /// draws text through SwiftUI `Text`: that ignores the paragraph style,
     /// so there is no list gutter and an item's text starts after its
-    /// marker characters alone. A code block under the item lines up with
-    /// that text by leaving the gutter out.
+    /// marker characters alone. A block under the item (every kind with a
+    /// `listIndent`) lines up with that text by leaving the gutter out.
     static func printedListIndent(_ listIndent: CGFloat) -> CGFloat {
         max(0, listIndent - listGutter)
     }
