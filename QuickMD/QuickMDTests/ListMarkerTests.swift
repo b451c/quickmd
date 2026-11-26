@@ -30,7 +30,11 @@ import AppKit
 /// Round 2 of the review (run on 2ab9dd9, 2026-11-26): the eight tests it
 /// added and the changed pins of
 /// `testAMarkerAtTheStartOfAnItemsTextIsANestedList` fail there, and so
-/// does the oracle (a tab after a marker was drawn raw).
+/// does the oracle (a tab after a marker was drawn raw). Round 3 (run on
+/// a7a28e1, log kept with the review): `testAnItemOwningManyParagraphsIsReadOnce`
+/// (ratio 36), `testANumberedItemOutsideTheParagraphsItemIsTheNextItem`
+/// and the Source Edit tint case of `testAnUnderlineIndentedFourColumnsIsText`
+/// fail there.
 final class ListMarkerTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -835,7 +839,7 @@ final class ListMarkerTests: XCTestCase {
     /// with paragraphs and a code block: one layout each.
     func testAnItemOwningManyParagraphsIsReadOnce() {
         let parser = MarkdownBlockParser(theme: theme)
-        let owned = CostScaling.compare(small: 200, limit: 24) { n in
+        let owned = CostScaling.compare(small: 500, limit: 24) { n in
             let markdown = String(repeating: "- ", count: n) + "x\n" + String(repeating: "\n  p\n", count: n)
             return { _ = parser.parse(markdown) }
         }
