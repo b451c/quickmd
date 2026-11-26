@@ -1108,15 +1108,22 @@ struct PrintableQuotedFormula: View {
 }
 
 /// Display math for print / PDF (see `PrintableMath`). Falls back to the
-/// LaTeX source in monospace when SwiftMath cannot typeset it.
+/// LaTeX source in monospace when SwiftMath cannot typeset it. Placed by the
+/// screen's rule against the printed column (`BlockLayout.Math.displayFrame`):
+/// centred, never wrapped; what is wider than the column is cut at it,
+/// equally on both sides, as on screen — never drawn into the page margin.
 struct PrintableMathBlockView: View {
     let latex: String
 
     var body: some View {
         Group {
             if let image = PrintableMath.displayImage(latex) {
+                let box = BlockLayout.Math.displayFrame(formula: image.size, columnWidth: PrintableMath.columnWidth)
                 Image(nsImage: image)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .resizable()
+                    .frame(width: box.width, height: image.size.height * box.width / max(image.size.width, 1))
+                    .frame(width: PrintableMath.columnWidth, height: box.height)
+                    .clipped()
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))
