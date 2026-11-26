@@ -123,31 +123,58 @@ enum PrintPreparation {
     /// prepared last is presented.
     static let maximumPreparations = 3
 
-    /// The panel never appears sooner than this after the reader's last key
-    /// press: typing in the window (its find field, say) when the pages are
-    /// ready must not end on a Return that prints. The ⌘P press itself delays
-    /// a job that is ready at once by at most this.
+    /// The panel never appears sooner than this after a key press the
+    /// reader made while the job ran (`next`): typing in the window (its find
+    /// field, say) when the pages are ready must not end on a Return that
+    /// prints.
     static let typingQuiet: TimeInterval = 0.75
+
+    /// A key press this soon after the command or the window's return is the
+    /// one that caused it (⌘P, ⌘Tab, ⌘`), not typing: the two clocks (the
+    /// event's, the job's) and the hop to the job's task differ by a little.
+    static let typingTolerance: TimeInterval = 0.15
+
+    /// The typing pauses of a job end after this in total, and the panel
+    /// appears: a held key, a tool posting keys or a system that keeps
+    /// answering 0 must not hold it until the job is dropped.
+    static let maximumTypingPause: TimeInterval = 10
 
     /// Pages that waited longer than this for their window are dropped (and
     /// the window's slot freed): a print panel popping up an hour later is
     /// worse than pressing ⌘P again — instant then, from the cache.
     static let maximumWaitForWindow: TimeInterval = 5 * 60
 
-    /// The decision when a preparation ends (`preparations` done so far,
-    /// `secondsSinceReady` since the last one ended) or the window changes
-    /// while the panel waits.
-    static func next(prepared text: String, preparations: Int, secondsSinceReady: TimeInterval,
+    /// The job's own times (`preparePrint`'s clock), in seconds.
+    struct JobTimes: Equatable {
+        /// Since the pages to present were ready (the last preparation ended).
+        var sinceReady: TimeInterval = 0
+        /// Since the later of the command and the window's last return (the
+        /// wake that ended a wait for it). A key press before that is not
+        /// the reader typing.
+        var sinceStartOrReturn: TimeInterval = .infinity
+        /// The typing pauses so far, in total.
+        var typingPaused: TimeInterval = 0
+    }
+
+    /// The decision when a preparation ends (`preparations` done so far) or
+    /// the loop wakes (the window changed, a typing pause ended).
+    static func next(prepared text: String, preparations: Int, times: JobTimes,
                      window: WindowState) -> Next {
         if window.isClosed || window.isEditing { return .drop }
-        if secondsSinceReady > maximumWaitForWindow { return .drop }
+        if times.sinceReady > maximumWaitForWindow { return .drop }
         if let current = window.currentText, !SourceEditSession.isSameText(current, text),
            preparations < maximumPreparations {
             return .prepareAgain(current)
         }
         if !window.isReadersWindow { return .wait }
-        if window.secondsSinceKeyPress < typingQuiet {
-            return .pauseForTyping(max(typingQuiet - max(window.secondsSinceKeyPress, 0), 0.05))
+        // Typing: a key press made after the command / the window's return
+        // (beyond the tolerance), less than `typingQuiet` ago — and only
+        // until the pauses reach their cap.
+        let keyAge = max(window.secondsSinceKeyPress, 0)
+        let typedSince = keyAge < times.sinceStartOrReturn - typingTolerance
+        let pauseLeft = maximumTypingPause - times.typingPaused
+        if typedSince, keyAge < typingQuiet, pauseLeft > 0 {
+            return .pauseForTyping(min(max(typingQuiet - keyAge, 0.05), pauseLeft))
         }
         return .present
     }
@@ -166,28 +193,32 @@ enum PrintPreparation {
     /// panel can be shown — the document — or nil (dropped). `waitForWindow`
     /// waits for the window to change (it becomes key, a sheet ends, it
     /// closes), `pause` for a number of seconds (the reader typing); both
-    /// return at once when the task is cancelled (the window closed). `now`
-    /// is the clock the pages' age is read from — only when the loop wakes,
-    /// never through a timer. `toast` ("Preparing diagrams…") is up while
-    /// diagrams render — not while the panel waits, and never after the
-    /// result.
+    /// return at once when the task is cancelled (the window closed). `now`:
+    /// seconds on a clock that only moves forward (`monotonicSeconds`), read
+    /// only when the loop wakes, never through a timer. `toast` ("Preparing
+    /// diagrams…") is up while diagrams render — not while the panel waits,
+    /// and never after the result.
     @MainActor
     static func preparePrint(text: String,
                              window: @MainActor () -> WindowState,
                              toast: WaitingToast? = nil,
-                             now: @MainActor () -> Date,
+                             now: @MainActor () -> TimeInterval,
                              prepare: @MainActor (String) async -> PrintableDocument,
                              waitForWindow: @MainActor () async -> Void,
                              pause: @MainActor (TimeInterval) async -> Void) async -> PrintableDocument? {
         defer { toast?.end() }
+        let started = now()
         var text = text
         toast?.begin()
         var document = await prepare(text)
         var ready = now()
+        var startOrReturn = started
+        var typingPaused: TimeInterval = 0
         var preparations = 1
         while !Task.isCancelled {
-            switch next(prepared: text, preparations: preparations,
-                        secondsSinceReady: now().timeIntervalSince(ready), window: window()) {
+            let times = JobTimes(sinceReady: now() - ready, sinceStartOrReturn: now() - startOrReturn,
+                                 typingPaused: typingPaused)
+            switch next(prepared: text, preparations: preparations, times: times, window: window()) {
             case .present:
                 return document
             case .drop:
@@ -201,12 +232,25 @@ enum PrintPreparation {
             case .wait:
                 toast?.end()
                 await waitForWindow()
+                // The window may be the reader's again: the key press that
+                // brought it back (⌘Tab, ⌘`) came before this.
+                startOrReturn = now()
             case .pauseForTyping(let seconds):
                 toast?.end()
                 await pause(seconds)
+                typingPaused += seconds
             }
         }
         return nil
+    }
+
+    private static let clockOrigin = ContinuousClock.now
+
+    /// Seconds on a clock that keeps counting while the Mac sleeps and that
+    /// no change of the system time moves (`ContinuousClock`).
+    static func monotonicSeconds() -> TimeInterval {
+        let elapsed = clockOrigin.duration(to: .now)
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
     }
 
     /// Seconds since the last key press in the login session — read, never

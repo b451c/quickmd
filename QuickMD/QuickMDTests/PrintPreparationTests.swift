@@ -200,8 +200,8 @@ final class PrintPreparationTests: XCTestCase {
 
     func testWhatPrintDoesWhenItsPagesAreReady() {
         func next(_ state: State, preparations: Int = 1, waited: TimeInterval = 0) -> PrintPreparation.Next {
-            PrintPreparation.next(prepared: "# A", preparations: preparations, secondsSinceReady: waited,
-                                  window: state)
+            PrintPreparation.next(prepared: "# A", preparations: preparations,
+                                  times: .init(sinceReady: waited), window: state)
         }
         XCTAssertEqual(next(State(currentText: "# A")), .present)
 
@@ -217,7 +217,7 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(next(State(currentText: "# C"), preparations: 2), .prepareAgain("# C"))
         XCTAssertEqual(next(State(currentText: "# D"), preparations: 3), .present)
         // Only a real difference: UTF-16, not Swift's canonical equality.
-        XCTAssertEqual(PrintPreparation.next(prepared: "e\u{301}", preparations: 1, secondsSinceReady: 0,
+        XCTAssertEqual(PrintPreparation.next(prepared: "e\u{301}", preparations: 1, times: .init(),
                                              window: State(currentText: "\u{E9}")), .prepareAgain("\u{E9}"))
         XCTAssertEqual(next(State(currentText: nil)), .present, "an unknown text is not a change")
         XCTAssertEqual(next(State(currentText: "# B", isKey: false)), .prepareAgain("# B"),
@@ -229,7 +229,7 @@ final class PrintPreparationTests: XCTestCase {
     /// made key through accessibility — with nothing in front of it.
     func testThePanelWaitsUntilTheWindowIsTheReaders() {
         func next(_ state: State) -> PrintPreparation.Next {
-            PrintPreparation.next(prepared: "# A", preparations: 1, secondsSinceReady: 0, window: state)
+            PrintPreparation.next(prepared: "# A", preparations: 1, times: .init(), window: state)
         }
         XCTAssertEqual(next(State(currentText: "# A", isKey: false)), .wait,
                        "another window, app or tab is in front, or it is minimised")
@@ -243,25 +243,57 @@ final class PrintPreparationTests: XCTestCase {
 
     /// The review of 1.17: ⌘P, then typing in the same window (its find
     /// field) when the pages were ready — the panel opened and the next
-    /// Return printed. It waits for a pause in the typing.
+    /// Return printed. It waits for a pause in the typing; "typing" is a key
+    /// press made after the command or the window's return.
     func testThePanelWaitsForAPauseInTheTyping() {
-        func next(typedAgo seconds: TimeInterval) -> PrintPreparation.Next {
-            PrintPreparation.next(prepared: "# A", preparations: 1, secondsSinceReady: 0,
+        func next(typedAgo seconds: TimeInterval, since startOrReturn: TimeInterval = 5,
+                  paused: TimeInterval = 0) -> PrintPreparation.Next {
+            PrintPreparation.next(prepared: "# A", preparations: 1,
+                                  times: .init(sinceStartOrReturn: startOrReturn, typingPaused: paused),
                                   window: State(currentText: "# A", secondsSinceKeyPress: seconds))
         }
         XCTAssertEqual(PrintPreparation.typingQuiet, 0.75)
-        XCTAssertEqual(next(typedAgo: 0.25), .pauseForTyping(0.5), "until 0.75 s after the last key press")
-        XCTAssertEqual(next(typedAgo: 0), .pauseForTyping(PrintPreparation.typingQuiet),
-                       "the ⌘P press itself delays a ready job by at most that")
+        XCTAssertEqual(next(typedAgo: 0.25), .pauseForTyping(0.5),
+                       "typing after the command: until 0.75 s after the last key press")
         XCTAssertEqual(next(typedAgo: 0.75), .present)
+        XCTAssertEqual(next(typedAgo: 2, since: 10), .present,
+                       "typing that stopped 2 s before the pages were ready")
         XCTAssertEqual(next(typedAgo: .infinity), .present)
+    }
+
+    /// The delta review of 1.17: every ⌘P waited 0.75 s, also with no
+    /// diagrams — its own key press counted as typing; so did ⌘Tab / ⌘` back
+    /// to the window. A key press before the command or the return, or
+    /// within `typingTolerance` after it, is the one that caused it.
+    func testTheKeyPressThatStartedOrBroughtBackThePrintIsNoTyping() {
+        func next(typedAgo seconds: TimeInterval, since startOrReturn: TimeInterval) -> PrintPreparation.Next {
+            PrintPreparation.next(prepared: "# A", preparations: 1, times: .init(sinceStartOrReturn: startOrReturn),
+                                  window: State(currentText: "# A", secondsSinceKeyPress: seconds))
+        }
+        XCTAssertEqual(PrintPreparation.typingTolerance, 0.15)
+        XCTAssertEqual(next(typedAgo: 0.02, since: 0.01), .present, "⌘P, pages ready at once: printed at once")
+        XCTAssertEqual(next(typedAgo: 0.1, since: 0.2), .present, "within the tolerance after the command")
+        XCTAssertEqual(next(typedAgo: 0.1, since: 0.3), .pauseForTyping(0.65), "beyond it: typing")
+    }
+
+    /// A held key, a tool posting keys, a system answering 0: the pauses end
+    /// after `maximumTypingPause` in all, and the panel appears.
+    func testTheTypingPausesAreCapped() {
+        func next(paused: TimeInterval) -> PrintPreparation.Next {
+            PrintPreparation.next(prepared: "# A", preparations: 1,
+                                  times: .init(sinceStartOrReturn: 60, typingPaused: paused),
+                                  window: State(currentText: "# A", secondsSinceKeyPress: 0))
+        }
+        XCTAssertEqual(PrintPreparation.maximumTypingPause, 10)
+        XCTAssertEqual(next(paused: 9.5), .pauseForTyping(0.5), "never past the cap")
+        XCTAssertEqual(next(paused: 10), .present)
     }
 
     /// The review of 1.17: a panel popping up an hour after ⌘P is worse
     /// than pressing it again (instant then, from the cache).
     func testPagesThatWaitedTooLongForTheirWindowAreDropped() {
         func next(waited: TimeInterval) -> PrintPreparation.Next {
-            PrintPreparation.next(prepared: "# A", preparations: 1, secondsSinceReady: waited,
+            PrintPreparation.next(prepared: "# A", preparations: 1, times: .init(sinceReady: waited),
                                   window: State(currentText: "# A"))
         }
         XCTAssertEqual(PrintPreparation.maximumWaitForWindow, 5 * 60)
@@ -291,7 +323,10 @@ final class PrintPreparationTests: XCTestCase {
         var waits = 0
         /// Pauses for the reader's typing, in seconds; each advances `clock`.
         var pauses: [TimeInterval] = []
-        var clock = Date(timeIntervalSinceReferenceDate: 0)
+        /// Seconds, as the monotonic clock of the app.
+        var clock: TimeInterval = 0
+        /// What a preparation costs on `clock` (diagrams rendering).
+        var preparationCost: TimeInterval = 0
         /// Runs at every wait for the window (it changes, the task is cancelled).
         var onWait: () -> Void = {}
 
@@ -306,6 +341,7 @@ final class PrintPreparationTests: XCTestCase {
                 now: { self.clock },
                 prepare: { text in
                     beforeEachPreparation()
+                    self.clock += self.preparationCost
                     self.prepared.append(text)
                     return await PrintPreparation.prepare(documentText: text) { _ in [:] }
                 },
@@ -346,12 +382,50 @@ final class PrintPreparationTests: XCTestCase {
         let job = Job([State(currentText: "# A", secondsSinceKeyPress: 0.2),
                        State(currentText: "# A", secondsSinceKeyPress: 0.1),
                        State(currentText: "# A", secondsSinceKeyPress: 0.9)])
+        job.preparationCost = 3   // the reader typed while diagrams rendered
         let document = await job.run(text: "# A")
         XCTAssertNotNil(document)
         XCTAssertEqual(job.pauses.count, 2)
         XCTAssertEqual(job.pauses[0], 0.55, accuracy: 1e-9)
         XCTAssertEqual(job.pauses[1], 0.65, accuracy: 1e-9)
         XCTAssertEqual(job.waits, 0, "a pause, not a wait for window events: typing posts none")
+    }
+
+    func testADocumentReadyAtOncePrintsAtOnce() async {
+        // ⌘P pressed 0.05 s before the job looked; no diagrams to render.
+        let job = Job([State(currentText: "# A", secondsSinceKeyPress: 0.05)])
+        let document = await job.run(text: "# A")
+        XCTAssertNotNil(document)
+        XCTAssertEqual(job.pauses, [], "no pause for the command's own key press")
+    }
+
+    func testAReadyJobPresentsAtOnceWhenTheReaderComesBackByKeyboard() async {
+        // ⌘P, then another app; 60 s later ⌘Tab back: the key press is just
+        // before the window became key again.
+        let job = Job([State(currentText: "# A", isKey: false),
+                       State(currentText: "# A", secondsSinceKeyPress: 0.08)])
+        job.preparationCost = 3
+        job.onWait = { [unowned job] in job.clock += 60 }
+        let document = await job.run(text: "# A")
+        XCTAssertNotNil(document)
+        XCTAssertEqual(job.waits, 1)
+        XCTAssertEqual(job.pauses, [], "⌘Tab is not typing")
+    }
+
+    func testAKeyThatNeverStopsHoldsThePanelTenSecondsAtMost() async {
+        let job = Job([State(currentText: "# A", secondsSinceKeyPress: 0)])
+        job.preparationCost = 3
+        let document = await job.run(text: "# A")
+        XCTAssertNotNil(document, "then presented")
+        XCTAssertEqual(job.pauses.reduce(0, +), PrintPreparation.maximumTypingPause, accuracy: 1e-9)
+    }
+
+    /// The job's clock only moves forward and counts on through a sleep:
+    /// a change of the system time does not age the pages.
+    func testTheJobClockIsMonotonic() {
+        let first = PrintPreparation.monotonicSeconds()
+        let second = PrintPreparation.monotonicSeconds()
+        XCTAssertGreaterThanOrEqual(second, first)
     }
 
     func testAPrintThatWaitedTooLongForItsWindowIsDroppedWhenTheWaitWakes() async {
@@ -472,8 +546,9 @@ final class PrintPreparationTests: XCTestCase {
 
     func testTheToastIsUpWhileDiagramsRenderNotWhileThePanelWaits() async {
         let world = ToastWorld()
-        let job = Job([State(currentText: "# A", isKey: false), State(currentText: "# A", secondsSinceKeyPress: 0),
+        let job = Job([State(currentText: "# A", secondsSinceKeyPress: 0), State(currentText: "# A", isKey: false),
                        State(currentText: "# A")])
+        job.preparationCost = 3   // typed while diagrams rendered
         job.onWait = { [unowned world] in
             XCTAssertEqual(world.shown.last, false, "the wait for the window shows no toast")
         }

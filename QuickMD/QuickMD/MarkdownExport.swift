@@ -964,9 +964,12 @@ class PrintManager {
     /// visible, not its group's selected tab; a sheet, an app-modal panel, a
     /// menu) → the job WAITS until it is (`WindowWake`: window events, never a
     /// timer), never taking the keyboard; the reader typing (a key press
-    /// less than `typingQuiet` ago) → a short pause first, so the panel never
-    /// lands under a Return meant for something else; pages that waited more
-    /// than `maximumWaitForWindow` → dropped when the wait wakes. Closing the
+    /// made after the command or the window's return, less than
+    /// `typingQuiet` ago; at most `maximumTypingPause` in all) → a short
+    /// pause first, so the panel never lands under a Return meant for
+    /// something else — the ⌘P press itself never counts, so a document
+    /// without diagrams prints at once; pages that waited more than
+    /// `maximumWaitForWindow` → dropped when the wait wakes. Closing the
     /// window cancels the job: no more offscreen renders, no panel.
     ///
     /// One print per window (`PrintsInPreparation`) from ⌘P until the print
@@ -997,7 +1000,8 @@ class PrintManager {
         waitingToasts[key] = toast
         let job = Task { @MainActor in
             let document = await PrintPreparation.preparePrint(
-                text: documentText, window: { target.state() }, toast: toast, now: { Date() },
+                text: documentText, window: { target.state() }, toast: toast,
+                now: { PrintPreparation.monotonicSeconds() },
                 prepare: { await PDFExportManager.prepare(documentText: $0) },
                 waitForWindow: { await WindowWake.wait(for: target.window) },
                 // A cancelled sleep returns at once; the loop then ends (it
