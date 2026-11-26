@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 
-// MARK: - Places (v1.17 T2a)
+// MARK: - Places (v1.17 T2a) and Go ▸ Back / Forward (T2b)
 //
 // A PLACE is where a reader is in a document, in terms that outlive the
 // parse it was read from: the block at the top of the content area and how
@@ -151,4 +151,141 @@ enum AnchorResolver {
         }
         return nil
     }
+}
+
+// MARK: - Go ▸ Back / Forward
+
+/// What a Go menu command asks for (one focused action for both items).
+enum NavigationCommand: Equatable {
+    case back
+    case forward
+}
+
+/// Go ▸ Back / Forward of one tab: the reader's jumps, oldest first.
+///
+/// A JUMP is a Contents click or an in-document link — to a heading or to
+/// the top (later also a footnote reference and its back-link): what takes
+/// the reader somewhere they did not scroll to. Not a jump: search (Find
+/// never adds history, as in Safari), the landing after Source Edit, a
+/// cross-document open, zoom, the list's own anchor restore, scrolling of
+/// any kind.
+///
+/// Each entry keeps where the reader WAS when they jumped (`from`: the
+/// block and the offset inside it) and where the jump took them (`to`: the
+/// target's top). Back lands on `from` — where the reader was, not the top
+/// of that block — and Forward on `to`, as the jump did. Otherwise as in a
+/// browser: a new jump after Back cuts the entries ahead; at most
+/// `capacity` are kept, the oldest go first; a jump to the block the reader
+/// is on adds nothing.
+///
+/// Kept across a re-parse: a place is found again by `AnchorResolver` at the
+/// moment of Back or Forward, in the parse installed then. An entry whose
+/// place cannot be found any more is dropped on the way — the command goes
+/// on to the next entry in its direction — and never landed on somewhere
+/// else. Per tab (`MarkdownView` holds one in `@State`), forgotten at close.
+struct NavigationHistory: Equatable {
+    struct Jump: Equatable {
+        var from: NavigationPlace
+        var to: NavigationPlace
+    }
+
+    /// Where Back or Forward lands: the parse's row and the offset below
+    /// its block's top.
+    struct Landing: Equatable {
+        let row: Int
+        let offset: CGFloat
+    }
+
+    static let capacity = 50
+
+    private(set) var jumps: [Jump] = []
+    /// `jumps[..<cursor]` are behind the reader (Back), `jumps[cursor...]`
+    /// ahead (Forward).
+    private(set) var cursor = 0
+
+    var canGoBack: Bool { cursor > 0 }
+    var canGoForward: Bool { cursor < jumps.count }
+
+    /// A jump from `origin` to `target`. False — nothing recorded, nothing
+    /// cut — when both are the same block.
+    @discardableResult
+    mutating func record(from origin: NavigationPlace, to target: NavigationPlace) -> Bool {
+        guard !origin.isSameBlock(as: target) else { return false }
+        jumps.removeSubrange(cursor...)
+        jumps.append(Jump(from: origin, to: target))
+        if jumps.count > Self.capacity { jumps.removeFirst(jumps.count - Self.capacity) }
+        cursor = jumps.count
+        return true
+    }
+
+    /// A jump to the top of block `targetId` of `blocks` (the installed
+    /// parse), from where `position` says the reader is. The place is asked
+    /// for once, and only for a target this parse has; nil (a window that is
+    /// not laid out has no place) records nothing.
+    @discardableResult
+    mutating func recordJump(toBlock targetId: String, in blocks: [MarkdownBlock],
+                             from position: DocumentReadingPosition) -> Bool {
+        guard let row = blocks.firstIndex(where: { $0.id == targetId }),
+              let origin = position.place() else { return false }
+        return record(from: origin, to: NavigationPlace(block: blocks[row], row: row))
+    }
+
+    /// Back or Forward in `blocks` (the installed parse): where to land, or
+    /// nil when no entry in that direction can be found any more (those
+    /// that cannot are dropped on the way).
+    mutating func go(_ command: NavigationCommand, in blocks: [MarkdownBlock]) -> Landing? {
+        switch command {
+        case .back:
+            while cursor > 0 {
+                let index = cursor - 1
+                cursor = index
+                guard let found = AnchorResolver.resolve(jumps[index].from, in: blocks) else {
+                    jumps.remove(at: index)
+                    continue
+                }
+                jumps[index].from = jumps[index].from.withRowHint(found.row)
+                return Landing(row: found.row, offset: jumps[index].from.offset)
+            }
+        case .forward:
+            while cursor < jumps.count {
+                let index = cursor
+                guard let found = AnchorResolver.resolve(jumps[index].to, in: blocks) else {
+                    jumps.remove(at: index)
+                    continue
+                }
+                jumps[index].to = jumps[index].to.withRowHint(found.row)
+                cursor = index + 1
+                return Landing(row: found.row, offset: jumps[index].to.offset)
+            }
+        }
+        return nil
+    }
+}
+
+/// Go ▸ Back / Forward as the focused document's menu sees them — pure, so
+/// the rules are tested without a menu. Non-optional and `Equatable` for
+/// the same reason as `SourceEditMenuState`.
+///
+/// Both off while Source Edit is active, side by side included, with the
+/// history kept for when it ends: the editor has the keyboard (⌘[ / ⌘]
+/// reach it), and a Back that moved only the preview half would part it
+/// from the editor's text. Jumps made meanwhile are not recorded either
+/// (`MarkdownView.recordJump`).
+struct NavigationMenuState: Equatable {
+    let canGoBack: Bool
+    let canGoForward: Bool
+
+    init(history: NavigationHistory, isEditing: Bool) {
+        canGoBack = !isEditing && history.canGoBack
+        canGoForward = !isEditing && history.canGoForward
+    }
+
+    func allows(_ command: NavigationCommand) -> Bool {
+        switch command {
+        case .back: return canGoBack
+        case .forward: return canGoForward
+        }
+    }
+
+    static let off = NavigationMenuState(history: NavigationHistory(), isEditing: false)
 }

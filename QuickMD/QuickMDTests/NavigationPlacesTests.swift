@@ -1,25 +1,41 @@
 import XCTest
 import AppKit
 
-/// Places (`NavigationPlaces.swift`, v1.17 T2a): the one rule that finds a
-/// place again (`AnchorResolver`, shared with the list's anchor restore),
-/// and the proof that the Release build observes no scrolling — a place is
-/// read when asked, never kept up to date.
+/// Places and Go ▸ Back / Forward (`NavigationPlaces.swift`, v1.17 T2a/T2b):
+/// the one rule that finds a place again (`AnchorResolver`, shared with the
+/// list's anchor restore), the history of one tab's jumps
+/// (`NavigationHistory`: push, back, forward, cut, cap, the same-block rule,
+/// what survives a re-parse), the menu state, and the proof that a place is
+/// asked for only when a jump is recorded — never per scroll.
 ///
 /// Negative controls (each checked by breaking the code on purpose and
 /// seeing the named test fail):
+/// - Back landing on the top of the block it left (offset 0) →
+///   `testBackLandsWhereTheReaderWasAndForwardWhereTheJumpWent`;
+/// - Forward landing where the reader was before Back (a browser's saved
+///   position, not the jump's target) → the same test;
+/// - no cut after Back → `testANewJumpAfterBackCutsTheJumpsAhead`;
+/// - the cap keeping the OLDEST jumps → `testTheNewestFiftyJumpsAreKept`;
+/// - no same-block rule → `testAJumpToTheBlockTheReaderIsOnAddsNothing`;
+/// - an unresolvable place landed on the last block (the list's own fallback)
+///   instead of dropped → `testAPlaceTheDocumentNoLongerHasIsDroppedNotLandedElsewhere`;
 /// - the first row with the content instead of the nearest →
-///   `testTheNearestRowWithTheContentWinsOverTheFirst`,
-///   `testTheResolverAnswersAsTheListsRuleDid`;
+///   `testTheNearestRowWithTheContentWinsOverTheFirst`;
 /// - the hint not looked at first (the scan from row 0) →
 ///   `testTheHintIsOneLookWhateverTheDocumentsSize`;
 /// - a scan that does not stop once no row can be nearer →
 ///   `testTheScanStopsOnceNoRowCanBeNearer`;
+/// - the place asked for before the target is known to be in the parse →
+///   `testThePlaceIsAskedForOncePerJumpAndNeverOtherwise`;
+/// - Back left on while Source Edit is active side by side →
+///   `testBackAndForwardAreOffWhileSourceEditIsActive`;
 /// - a `boundsDidChangeNotification` observer outside `#if DEBUG` →
 ///   `testTheReleaseBuildObservesNoScrolling`.
 ///
-/// What only the window shows (no view is in the test target): the
-/// coordinator reading the place from its geometry.
+/// What only the window shows (no view is in the test target): the menu and
+/// its keys with native tabs open (⇧⌘[ / ⇧⌘] stay AppKit's tab switching), a
+/// non-US layout, the glide, the coordinator reading the place from its
+/// geometry.
 final class NavigationPlacesTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -82,11 +98,179 @@ final class NavigationPlacesTests: XCTestCase {
 
         The last paragraph of the reference.
         """
+
     func testTheFixtureIsOneRowPerBlock() {
         XCTAssertEqual(parse(document).map(label),
                        ["Guide", "Intro paragraph.", "Install", "Step one of the install.", Self.rule, "Use",
                         "Same words.", Self.rule, "Same words.", "Reference", "The last paragraph of the reference."])
     }
+
+    // MARK: - Back and Forward
+
+    func testBackLandsWhereTheReaderWasAndForwardWhereTheJumpWent() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        XCTAssertFalse(history.canGoBack)
+        XCTAssertFalse(history.canGoForward)
+        XCTAssertTrue(history.record(from: place("Step one of the install.", in: blocks, offset: 37),
+                                     to: place("Reference", in: blocks)))
+        XCTAssertTrue(history.canGoBack)
+        XCTAssertFalse(history.canGoForward)
+
+        // Back: the block the reader was reading AND how far into it.
+        XCTAssertEqual(history.go(.back, in: blocks),
+                       .init(row: row("Step one of the install.", in: blocks), offset: 37))
+        XCTAssertFalse(history.canGoBack)
+        XCTAssertTrue(history.canGoForward)
+        // Forward: the jump's target, at its top, as the jump put it.
+        XCTAssertEqual(history.go(.forward, in: blocks), .init(row: row("Reference", in: blocks), offset: 0))
+        XCTAssertTrue(history.canGoBack)
+        XCTAssertFalse(history.canGoForward)
+    }
+
+    func testBackAndForwardWalkTheJumpsInOrder() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        // Guide → Install; scrolled on to Step one → Use; scrolled to the
+        // second "Same words." → Reference.
+        history.record(from: place("Guide", in: blocks, offset: 3), to: place("Install", in: blocks))
+        history.record(from: place("Step one of the install.", in: blocks, offset: 5), to: place("Use", in: blocks))
+        let secondSame = rows("Same words.", in: blocks)[1]
+        history.record(from: NavigationPlace(block: blocks[secondSame], row: secondSame, offset: 8),
+                       to: place("Reference", in: blocks))
+
+        XCTAssertEqual(history.go(.back, in: blocks), .init(row: secondSame, offset: 8))
+        XCTAssertEqual(history.go(.back, in: blocks), .init(row: row("Step one of the install.", in: blocks), offset: 5))
+        XCTAssertEqual(history.go(.back, in: blocks), .init(row: row("Guide", in: blocks), offset: 3))
+        XCTAssertNil(history.go(.back, in: blocks))
+        XCTAssertEqual(history.jumps.count, 3, "an end reached drops nothing")
+
+        XCTAssertEqual(history.go(.forward, in: blocks), .init(row: row("Install", in: blocks), offset: 0))
+        XCTAssertEqual(history.go(.forward, in: blocks), .init(row: row("Use", in: blocks), offset: 0))
+        XCTAssertEqual(history.go(.forward, in: blocks), .init(row: row("Reference", in: blocks), offset: 0))
+        XCTAssertNil(history.go(.forward, in: blocks))
+        XCTAssertEqual(history.jumps.count, 3)
+    }
+
+    func testANewJumpAfterBackCutsTheJumpsAhead() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        history.record(from: place("Guide", in: blocks), to: place("Install", in: blocks))
+        history.record(from: place("Install", in: blocks), to: place("Use", in: blocks))
+        history.record(from: place("Use", in: blocks), to: place("Reference", in: blocks))
+        _ = history.go(.back, in: blocks)
+        _ = history.go(.back, in: blocks)
+        XCTAssertTrue(history.canGoForward)
+
+        // Back at Install, the reader clicks Reference: the two jumps that
+        // were ahead are gone, as in a browser.
+        XCTAssertTrue(history.record(from: place("Install", in: blocks, offset: 2), to: place("Reference", in: blocks)))
+        XCTAssertFalse(history.canGoForward)
+        XCTAssertEqual(history.jumps.map(\.to.rowHint), [row("Install", in: blocks), row("Reference", in: blocks)])
+        XCTAssertEqual(history.go(.back, in: blocks), .init(row: row("Install", in: blocks), offset: 2))
+        XCTAssertEqual(history.go(.back, in: blocks), .init(row: row("Guide", in: blocks), offset: 0))
+        XCTAssertNil(history.go(.back, in: blocks))
+    }
+
+    func testTheNewestFiftyJumpsAreKept() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        let from = row("Intro paragraph.", in: blocks)
+        // 60 jumps from the intro (offset = which jump) to the reference.
+        for jump in 0..<60 {
+            history.record(from: NavigationPlace(block: blocks[from], row: from, offset: CGFloat(jump)),
+                           to: place("Reference", in: blocks))
+        }
+        XCTAssertEqual(NavigationHistory.capacity, 50)
+        XCTAssertEqual(history.jumps.count, 50)
+        var offsets: [CGFloat] = []
+        while let landing = history.go(.back, in: blocks) { offsets.append(landing.offset) }
+        XCTAssertEqual(offsets, (10..<60).reversed().map { CGFloat($0) }, "the ten oldest went")
+    }
+
+    func testAJumpToTheBlockTheReaderIsOnAddsNothing() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        // Reading the Install section's heading (the content top in the space
+        // above it, or inside it) and clicking Install in Contents.
+        XCTAssertFalse(history.record(from: place("Install", in: blocks, offset: -12), to: place("Install", in: blocks)))
+        XCTAssertFalse(history.record(from: place("Install", in: blocks, offset: 30), to: place("Install", in: blocks)))
+        XCTAssertEqual(history, NavigationHistory())
+
+        history.record(from: place("Guide", in: blocks), to: place("Install", in: blocks))
+        history.record(from: place("Install", in: blocks), to: place("Use", in: blocks))
+        _ = history.go(.back, in: blocks)
+        // Back at Install, Install clicked again: nothing recorded, so the
+        // jump ahead is not cut either.
+        let before = history
+        XCTAssertFalse(history.record(from: place("Install", in: blocks), to: place("Install", in: blocks)))
+        XCTAssertEqual(history, before)
+        XCTAssertTrue(history.canGoForward)
+    }
+
+    // MARK: - Across a re-parse
+
+    func testAPlaceIsFoundAgainAfterTheFileChanged() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        history.record(from: place("Step one of the install.", in: blocks, offset: 12), to: place("Reference", in: blocks))
+
+        // Two paragraphs added at the top (saved in another editor): every
+        // block moved two rows down.
+        let changed = parse("New first paragraph.\n\nAnother one.\n\n" + document)
+        XCTAssertEqual(row("Step one of the install.", in: changed), row("Step one of the install.", in: blocks) + 2)
+        XCTAssertEqual(history.go(.back, in: changed), .init(row: row("Step one of the install.", in: changed), offset: 12))
+        XCTAssertEqual(history.go(.forward, in: changed), .init(row: row("Reference", in: changed), offset: 0))
+        // Found once, the next lookup starts at the new row.
+        XCTAssertEqual(history.jumps[0].from.rowHint, row("Step one of the install.", in: changed))
+        XCTAssertEqual(AnchorResolver.resolve(history.jumps[0].from, in: changed)?.match, .hint)
+    }
+
+    func testAPlaceIsFoundAtOnceAfterAZoomOrATheme() {
+        let blocks = parse(document)
+        let from = place("Same words.", in: blocks, offset: 4)
+        for reparsed in [parse(document, fontScale: 1.5), parse(document, theme: MarkdownTheme.cached(for: .dark))] {
+            XCTAssertEqual(AnchorResolver.resolve(from, in: reparsed), .init(row: from.rowHint, match: .hint))
+            var history = NavigationHistory()
+            history.record(from: from, to: place("Reference", in: blocks))
+            XCTAssertEqual(history.go(.back, in: reparsed), .init(row: from.rowHint, offset: 4))
+        }
+    }
+
+    func testAnEditedBlockIsFoundByItsLine() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        history.record(from: place("Step one of the install.", in: blocks, offset: 9), to: place("Reference", in: blocks))
+        // The paragraph itself was reworded: its content is new, its line is not.
+        let edited = parse(document.replacingOccurrences(of: "Step one of the install.", with: "First, install it."))
+        XCTAssertEqual(AnchorResolver.resolve(history.jumps[0].from, in: edited)?.match, .sourceLine)
+        XCTAssertEqual(history.go(.back, in: edited), .init(row: row("First, install it.", in: edited), offset: 9))
+    }
+
+    func testAPlaceTheDocumentNoLongerHasIsDroppedNotLandedElsewhere() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        history.record(from: place("Intro paragraph.", in: blocks, offset: 1), to: place("Install", in: blocks))
+        history.record(from: place("The last paragraph of the reference.", in: blocks, offset: 6),
+                       to: place("Guide", in: blocks))
+
+        // The file was cut down to its first lines: the reader's place at the
+        // end is nowhere — neither its content nor a block at or after its
+        // line. Back drops that jump and goes on to the one before it.
+        let cut = parse("# Guide\n\nIntro paragraph.")
+        XCTAssertNil(AnchorResolver.resolve(history.jumps[1].from, in: cut))
+        XCTAssertEqual(history.go(.back, in: cut), .init(row: row("Intro paragraph.", in: cut), offset: 1))
+        XCTAssertEqual(history.jumps.count, 1)
+        // Forward: Install is gone too — dropped, nothing to land on.
+        XCTAssertNil(history.go(.forward, in: cut))
+        XCTAssertEqual(history.jumps.count, 0)
+        XCTAssertFalse(history.canGoBack)
+        XCTAssertFalse(history.canGoForward)
+        // An empty document has no place at all.
+        XCTAssertNil(AnchorResolver.resolve(place("Guide", in: blocks), in: []))
+    }
+
+    // MARK: - The resolver
 
     func testTheNearestRowWithTheContentWinsOverTheFirst() {
         let blocks = parse(document)
@@ -181,6 +365,76 @@ final class NavigationPlacesTests: XCTestCase {
         XCTAssertLessThanOrEqual(costs[0], 40 + 2 * 5 + 2)
     }
 
+    // MARK: - The menu
+
+    func testBackAndForwardAreOffWhileSourceEditIsActive() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        history.record(from: place("Guide", in: blocks), to: place("Install", in: blocks))
+        history.record(from: place("Install", in: blocks), to: place("Use", in: blocks))
+        _ = history.go(.back, in: blocks)
+
+        let reading = NavigationMenuState(history: history, isEditing: false)
+        XCTAssertEqual(reading, NavigationMenuState(history: history, isEditing: false))
+        XCTAssertTrue(reading.canGoBack)
+        XCTAssertTrue(reading.canGoForward)
+        XCTAssertTrue(reading.allows(.back))
+        XCTAssertTrue(reading.allows(.forward))
+        // Editing (the editor alone or side by side — one flag): both off,
+        // and the history is still there for when the editing ends.
+        let editing = NavigationMenuState(history: history, isEditing: true)
+        XCTAssertFalse(editing.canGoBack)
+        XCTAssertFalse(editing.canGoForward)
+        XCTAssertFalse(editing.allows(.back))
+        XCTAssertFalse(editing.allows(.forward))
+        XCTAssertEqual(history.jumps.count, 2)
+        XCTAssertFalse(NavigationMenuState.off.canGoBack)
+        XCTAssertFalse(NavigationMenuState.off.canGoForward)
+    }
+
+    // MARK: - Nothing per scroll
+
+    /// The reader's place is read from the list's geometry only when a jump
+    /// is recorded: once per jump, and only for a target the parse has.
+    /// Menu validation (every body pass), Back, Forward and a re-parse never
+    /// ask — the list publishes nothing while the reader scrolls.
+    func testThePlaceIsAskedForOncePerJumpAndNeverOtherwise() {
+        var blocks = parse(document)
+        let position = DocumentReadingPosition()
+        var provided = 0
+        var reading = place("Intro paragraph.", in: blocks, offset: 3)
+        position.placeProvider = {
+            provided += 1
+            return reading
+        }
+        var history = NavigationHistory()
+        for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false) }
+        XCTAssertEqual(position.placesAsked, 0)
+
+        XCTAssertTrue(history.recordJump(toBlock: blocks[row("Install", in: blocks)].id, in: blocks, from: position))
+        reading = place("Step one of the install.", in: blocks, offset: 7)
+        XCTAssertTrue(history.recordJump(toBlock: blocks[row("Reference", in: blocks)].id, in: blocks, from: position))
+        XCTAssertEqual(position.placesAsked, 2)
+        // A target this parse does not have: not even asked.
+        XCTAssertFalse(history.recordJump(toBlock: "heading-9999", in: blocks, from: position))
+        XCTAssertEqual(position.placesAsked, 2)
+
+        for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false) }
+        _ = history.go(.back, in: blocks)
+        blocks = parse("Added.\n\n" + document, fontScale: 1.25)
+        _ = history.go(.back, in: blocks)
+        _ = history.go(.forward, in: blocks)
+        XCTAssertEqual(position.placesAsked, 2)
+        XCTAssertEqual(provided, 2)
+
+        // A window that is not laid out has no place: nothing recorded.
+        position.placeProvider = { nil }
+        let before = history
+        XCTAssertFalse(history.recordJump(toBlock: blocks[row("Use", in: blocks)].id, in: blocks, from: position))
+        XCTAssertEqual(history, before)
+        XCTAssertEqual(position.placesAsked, 3)
+    }
+
     /// Release builds observe no clip-view change — no observer of the clip's
     /// bounds or of live scrolling outside `#if DEBUG` in any app source — so
     /// nothing can run per scroll frame. A place is read when asked
@@ -223,5 +477,37 @@ final class NavigationPlacesTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(debugOnlyHits, 0, "the DEBUG clip log is still found (the scan reads the right files)")
+    }
+
+    // MARK: - With hidden rows
+
+    /// A place names the PARSE's row, never the list's: the list leaves a
+    /// folded section out. Back into it hands the parse's block to the one
+    /// choke point that reveals (`requestScroll` → `DocumentContainers.reveal`),
+    /// which unfolds the section.
+    func testBackIntoAFoldedSectionUnfoldsIt() throws {
+        let blocks = parse(document)
+        var state = DocumentContainers()
+        let table = BlockHeightTable(heights: blocks.map { _ in 20 }, kinds: blocks.map { _ in .exact },
+                                     contentWidth: 500, spacingAbove: blocks.indices.map { $0 == 0 ? 0 : 7 })
+        state.install(blocks: blocks, contentVersion: 1, table: table, rhythm: [], fontScale: 1)
+
+        var history = NavigationHistory()
+        history.record(from: place("Step one of the install.", in: blocks, offset: 11), to: place("Reference", in: blocks))
+        state.toggleFold(blockId: blocks[row("Install", in: blocks)].id)
+        let shown = try XCTUnwrap(state.presentation)
+        XCTAssertFalse(shown.blocks.map(label).contains("Step one of the install."))
+        // The coordinator's mapping of a list row: "Use" sits higher in the
+        // list than in the parse while Install is folded.
+        let useInList = try XCTUnwrap(shown.blocks.firstIndex { self.label($0) == "Use" })
+        XCTAssertLessThan(useInList, row("Use", in: blocks))
+        XCTAssertEqual(state.documentRow(ofReportedBlock: blocks[row("Use", in: blocks)].id, listRow: useInList),
+                       row("Use", in: blocks))
+
+        let landing = try XCTUnwrap(history.go(.back, in: blocks))
+        XCTAssertEqual(landing, .init(row: row("Step one of the install.", in: blocks), offset: 11))
+        XCTAssertTrue(state.reveal(blockId: blocks[landing.row].id))
+        XCTAssertTrue((state.presentation?.blocks ?? blocks).map(label).contains("Step one of the install."))
+        XCTAssertFalse(state.isFolded(blockId: blocks[row("Install", in: blocks)].id))
     }
 }
