@@ -151,6 +151,12 @@ struct MarkdownRenderer: Sendable {
     /// True only for a heading's id text (`headingAnchorText`): no formula
     /// atoms, the inline pass alone, as GitHub's id reads it.
     private var formulasDisabled = false
+    /// True only for a heading's id text (`headingAnchorText`): an inline
+    /// HTML comment leaves the spaces around it, as in GitHub's id
+    /// (`## Install <!-- old --> guide` is `install--guide`, `## Install
+    /// <!-- old -->` is `install-`). Everywhere else a comment collapses
+    /// them as a browser does (`renderInlineFormatting`).
+    private var commentSpacesKept = false
 
     /// `text` with its character references decoded, unless `entitiesLiteral`.
     private func decodedText(_ text: String) -> String {
@@ -221,8 +227,14 @@ struct MarkdownRenderer: Sendable {
     /// the text that toggles the container (`HTMLBlockSyntax.toggleURL`): a
     /// click on the caption opens or closes it, as in a browser. A link of
     /// the caption's own keeps its destination.
+    ///
+    /// INLINE text only (the inline pass, never `renderLine`): a summary is
+    /// phrasing content, so `# Title`, `- x`, `- [ ] x`, `1. x`, `---` and
+    /// `> x` draw their characters — no heading, bullet, task box, rule or
+    /// list indent — while bold, code, links and formulas still work.
     func renderContainerSummary(_ markdown: String, container: Int) -> AttributedString {
-        var text = render(Self.asParagraphText(markdown))
+        var text = renderInlineFormatting(markdown)
+        text.append(AttributedString("\n"))
         let toggle = HTMLBlockSyntax.toggleURL(for: container)
         for (link, range) in text.runs[\.link] where link == nil {
             text[range].link = toggle
@@ -459,6 +471,27 @@ struct MarkdownRenderer: Sendable {
         line.replacingOccurrences(of: #"^([ \t]*[0-9]{1,9})([.)])"#, with: "$1\\\\$2", options: .regularExpression)
     }
 
+    /// `text` as one line of paragraph TEXT whatever it starts with — for
+    /// text that is HTML content in the source and reaches the text rows
+    /// (the rest of a comment block's last line, text beside `<details>`
+    /// tags, a `<summary>` outside a container): every reader of a text row
+    /// (`flushTextBuffer`, `joinSoftBreaks`, `renderLine`) would otherwise
+    /// make `# x` a heading, `---` a rule, `- x` or `1. x` an item. Leading
+    /// white space is dropped (HTML shows none); a block marker's first
+    /// character is backslash-escaped, so it is drawn as itself.
+    static func asParagraphLine(_ text: String) -> String {
+        let line = String(text.drop(while: { $0 == " " || $0 == "\t" }))
+        guard let first = line.utf8.first else { return line }
+        switch classify(line) {
+        case .paragraph:
+            return line
+        case .listItem where first >= UInt8(ascii: "0") && first <= UInt8(ascii: "9"):
+            return asParagraphText(line)
+        case .listItem, .structural:
+            return "\\" + line
+        }
+    }
+
     /// Whether this item line may interrupt a paragraph (CommonMark): a
     /// bullet or task item, or an ordered item numbered 1 (`1.` or `1)`) —
     /// and not an empty one. Any other item line after paragraph text
@@ -599,10 +632,12 @@ struct MarkdownRenderer: Sendable {
     /// Formulas are NOT atoms here (`formulasDisabled`): GitHub finds math
     /// after its inline pass and takes the id from that pass's text, so
     /// `# $(a)_n + x_{i}$` is `an--xi` there although QuickMD shows (and
-    /// Contents lists) the formula.
+    /// Contents lists) the formula. An inline HTML comment is no text, but
+    /// the spaces around it stay (`commentSpacesKept`), as in GitHub's id.
     func headingAnchorText(_ title: String) -> String {
         var githubText = self
         githubText.formulasDisabled = true
+        githubText.commentSpacesKept = true
         let attributed = githubText.renderInlineFormatting(title)
         var text = ""
         for run in attributed.runs {
@@ -1135,8 +1170,8 @@ struct MarkdownRenderer: Sendable {
         // (`escapesDisabled`) is front matter, which has no math.
         var formulas = escapesDisabled || formulasDisabled ? InlineMathSegmenter.Cursor()
             : InlineMathSegmenter.Cursor(text, codeSpans: parse.codeSpans, entities: !entitiesLiteral)
-        // An inline comment found no `-->` (see the `<` case).
-        var commentCloserMissing = false
+        // Every `-->` search of the line (the `<` case, images): linear.
+        var commentClosers = HTMLBlockSyntax.CommentCloserCache()
 
         while let byte = remaining.utf8.first {
             var plainLimit = remaining.endIndex
@@ -1173,7 +1208,8 @@ struct MarkdownRenderer: Sendable {
                 remaining = text[end...]
                 continue
             case UInt8(ascii: "!"):
-                if let (attr, rest) = tryParseImage(&remaining, pairs: parse.pairs) {
+                if let (attr, rest) = tryParseImage(&remaining, pairs: parse.pairs, codeSpans: parse.codeSpans,
+                                                    closers: &commentClosers) {
                     parse.append(.atom(attr, .imagePlaceholder))
                     remaining = rest
                     continue
@@ -1198,21 +1234,33 @@ struct MarkdownRenderer: Sendable {
                 }
                 continue
             case UInt8(ascii: "<"):
-                // An HTML comment is drawn as nothing (GitHub). Once one
-                // finds no `-->`, no later `<!--` of the line can either:
-                // they are not searched again (no quadratic run of `<!--`).
-                if !commentCloserMissing, remaining.hasPrefix("<!--") {
-                    if var rest = HTMLBlockSyntax.skippingInlineComment(remaining) {
-                        // `a <!-- x --> b` reads "a b", one space, as a
-                        // browser collapses it.
-                        if remaining.startIndex > text.startIndex,
-                           text[text.index(before: remaining.startIndex)] == " " {
-                            rest = rest.drop(while: { $0 == " " })
+                // An HTML comment is drawn as nothing (GitHub). The `-->`
+                // searches go through `commentClosers`: once one finds no
+                // `-->`, no later `<!--` of the line is searched again (no
+                // quadratic run of `<!--`).
+                if HTMLBlockSyntax.opensComment(remaining) {
+                    if let end = commentClosers.closerEnd(in: text[...],
+                                                          from: utf8.index(remaining.startIndex, offsetBy: 2)) {
+                        var rest = text[end...]
+                        // As a browser shows it: `a <!-- x --> b` reads
+                        // "a b" (one space), and a comment at either end of
+                        // the text leaves no space there (`## Install
+                        // <!-- old -->` is "Install" in the heading and the
+                        // Contents). A heading's id keeps every space
+                        // (`commentSpacesKept`), as GitHub's does.
+                        if !commentSpacesKept {
+                            let atStart = remaining.startIndex == text.startIndex
+                            if atStart || utf8[utf8.index(before: remaining.startIndex)] == UInt8(ascii: " ") {
+                                rest = rest.drop(while: { $0 == " " })
+                            }
+                            if rest.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                                parse.dropTrailingSpaces()
+                                rest = rest[rest.endIndex...]
+                            }
                         }
                         remaining = rest
                         continue
                     }
-                    commentCloserMissing = true
                 }
                 if let (attr, rest) = tryParseAngleAutolink(remaining) {
                     parse.append(.atom(attr, .body))
@@ -1329,6 +1377,18 @@ struct MarkdownRenderer: Sendable {
             guard let range = plain else { return }
             nodes.append(.text(text[range]))
             plain = nil
+        }
+
+        /// The pending text loses its trailing spaces: an HTML comment ends
+        /// the line (a browser shows no space before it there).
+        mutating func dropTrailingSpaces() {
+            guard var range = plain else { return }
+            let utf8 = text.utf8
+            while range.lowerBound < range.upperBound,
+                  utf8[utf8.index(before: range.upperBound)] == UInt8(ascii: " ") {
+                range = range.lowerBound..<utf8.index(before: range.upperBound)
+            }
+            plain = range.isEmpty ? nil : range
         }
 
         /// `range` of the source as text (it continues the pending stretch).
@@ -1648,11 +1708,23 @@ struct MarkdownRenderer: Sendable {
     /// grammar as standalone image blocks (`InlineSyntaxScanner`): inline
     /// destinations with titles / `<…>`, and reference images through the
     /// document's definitions.
-    private func tryParseImage(_ remaining: inout Substring,
-                               pairs: InlineSyntaxScanner.PairTable) -> (AttributedString, Substring)? {
+    /// `closers` / `codeSpans`: the line's (`renderInlineFormatting`). A
+    /// comment that opens in the alt text and closes after its `]` makes it
+    /// no picture (`HTMLBlockSyntax.commentCrossesBracket`): the `!` and `[`
+    /// are then read as text and a bracket, and the comment as a comment.
+    private func tryParseImage(_ remaining: inout Substring, pairs: InlineSyntaxScanner.PairTable,
+                               codeSpans: InlineSyntaxScanner.CodeSpanTable,
+                               closers: inout HTMLBlockSyntax.CommentCloserCache) -> (AttributedString, Substring)? {
         guard remaining.hasPrefix("!["),
               let image = InlineSyntaxScanner.image(atStartOf: remaining, references: referenceDefinitions,
                                                     pairs: pairs) else { return nil }
+        let utf8 = remaining.utf8
+        if image.alt.utf8.contains(UInt8(ascii: "<")),
+           HTMLBlockSyntax.commentCrossesBracket(in: remaining, from: utf8.index(remaining.startIndex, offsetBy: 2),
+                                                 to: utf8.index(remaining.startIndex, offsetBy: 2 + image.alt.utf8.count),
+                                                 codeSpans: codeSpans, closers: &closers) {
+            return nil
+        }
 
         var attr = AttributedString(image.alt.isEmpty ? "[Image]" : "[Image: \(decodedText(image.alt))]")
         attr.setDualFont(size: scaled(14), italic: true, fonts: theme.fonts)

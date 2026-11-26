@@ -1,0 +1,744 @@
+import XCTest
+import SwiftUI
+import AppKit
+
+/// HTML comments and `<details>` / `<summary>` as the PARSER and the
+/// renderer read them (PR #66 follow-up): one rule for what starts a comment
+/// block, the text after a comment's `-->`, ordered lists across comments
+/// and `<details>`, footnote references in comments, heading titles and ids,
+/// summaries as inline text, and linear scans. Expected output comes from
+/// GitHub's renderer (`gh api markdown -f mode=gfm`, ids with
+/// `mode=markdown`); the relevant HTML is quoted at each test. Deliberate
+/// deviations are named where they are pinned.
+final class HTMLBlockParsingTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    private func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(markdown)
+    }
+
+    private func plainText(_ block: MarkdownBlock) -> String? {
+        if case .text(let attr) = block.content {
+            return String(attr.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    private func texts(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.compactMap(plainText)
+    }
+
+    private func headingCount(_ blocks: [MarkdownBlock]) -> Int {
+        blocks.filter { if case .heading = $0.content { return true } else { return false } }.count
+    }
+
+    /// The links of a text block: text of each linked run → its URL.
+    private func links(_ block: MarkdownBlock) -> [String: URL] {
+        guard case .text(let attr) = block.content else { return [:] }
+        var links: [String: URL] = [:]
+        for run in attr.runs { if let link = run.link { links[String(attr[run.range].characters)] = link } }
+        return links
+    }
+
+    /// Each paragraph of a text block: its text and its NSParagraphStyle.
+    private func paragraphs(_ block: MarkdownBlock) throws -> [(text: String, style: NSParagraphStyle?)] {
+        guard case .text(let attributed) = block.content else { return [] }
+        let string = try NSAttributedString(attributed, including: \.appKit)
+        var result: [(String, NSParagraphStyle?)] = []
+        let text = string.string as NSString
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) {
+            paragraph, range, _, _ in
+            result.append((paragraph ?? "",
+                           string.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle))
+        }
+        return result
+    }
+
+    /// The innermost container `block` is inside (nil: none). The one place
+    /// these tests read the container representation (`MarkdownBlock`).
+    private func container(_ block: MarkdownBlock) -> Int? {
+        block.container
+    }
+
+    /// Every container `block` is inside, outermost first: its innermost one
+    /// and that one's parents (`HTMLContainer.parent`), read from `blocks`'
+    /// summary rows.
+    private func containerChain(_ block: MarkdownBlock, in blocks: [MarkdownBlock]) -> [Int] {
+        var parents: [Int: Int?] = [:]
+        for summary in blocks { if let opened = summary.opensContainer { parents[opened.id] = opened.parent } }
+        var chain: [Int] = []
+        var next = block.container
+        while let id = next {
+            chain.append(id)
+            next = parents[id] ?? nil
+        }
+        return chain.reversed()
+    }
+
+    /// The container `block` is the summary row of: its id and kind.
+    private func opens(_ block: MarkdownBlock?) -> (id: Int, isOpenByDefault: Bool)? {
+        block?.opensContainer.map { ($0.id, $0.kind.isOpenByDefault) }
+    }
+
+    /// The font traits of the run of `block` whose text is `text`.
+    private func traits(of text: String, in block: MarkdownBlock) throws -> NSFontDescriptor.SymbolicTraits? {
+        guard case .text(let attributed) = block.content else { return nil }
+        let string = try NSAttributedString(attributed, including: \.appKit)
+        var found: NSFontDescriptor.SymbolicTraits?
+        string.enumerateAttribute(.font, in: NSRange(location: 0, length: string.length)) { value, range, stop in
+            if (string.string as NSString).substring(with: range) == text, let font = value as? NSFont {
+                found = font.fontDescriptor.symbolicTraits
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    /// The drawn list markers in order, nesting in brackets (as
+    /// `ListContentTests.markers`): `1 2 1` is items 1 and 2, then a new
+    /// list's 1.
+    private func markers(_ markdown: String) throws -> String {
+        var out: [String] = []
+        for block in parse(markdown) {
+            for paragraph in try paragraphs(block) where paragraph.style != nil {
+                let rest = paragraph.text.drop(while: { $0 == " " })
+                if let first = rest.first, "•☐☑".contains(first) {
+                    out.append(String(first))
+                } else if let dot = rest.firstIndex(of: "."), !rest[..<dot].isEmpty,
+                          rest[..<dot].allSatisfy(\.isNumber), rest[dot...].hasPrefix(". ") {
+                    out.append(String(rest[..<dot]))
+                }
+            }
+        }
+        return out.joined(separator: " ")
+    }
+
+    /// The footnote list's entries ("1. text"), empty without one.
+    private func footnoteList(_ blocks: [MarkdownBlock]) -> [String] {
+        guard let last = blocks.last, let text = plainText(last), text.hasPrefix("─") else { return [] }
+        return text.components(separatedBy: "\n").dropFirst().filter { !$0.isEmpty }
+    }
+
+    // MARK: - S1: one rule for "this line starts a comment block"
+
+    /// GitHub (its sanitizer drops everything after an unclosed comment, so
+    /// it shows only "Step"):
+    /// ```
+    /// <ol><li>Step
+    ///  </li></ol>
+    /// ```
+    /// For cmark the unclosed comment is item 1's and ends with the item:
+    /// item 2 and the definition follow. Both passes read it so
+    /// (`commentStart` past the item's content column, `CommentBlockReader
+    /// .endsBefore`): the comment is hidden, the definition taken. Until
+    /// 8212d34 the pre-pass took the line for a comment the block loop did
+    /// not see, and dropped every definition after it. Deviation kept:
+    /// GitHub's sanitizer then hides the rest of the page too.
+    func testThePrePassAndTheBlockLoopAgreeOnACommentStart() {
+        for indent in ["   ", "    ", "\t", "  \t", "      "] {
+            let blocks = parse("1. Step\n\(indent)<!-- TODO\n2. Step two\n\n[docs]: https://example.com\nSee [docs].")
+            let last = try? XCTUnwrap(blocks.last)
+            XCTAssertEqual(last.flatMap(plainText), "See docs.", "indent \(indent.debugDescription)")
+            XCTAssertEqual(last.map(links)?["docs"], URL(string: "https://example.com"),
+                           "indent \(indent.debugDescription)")
+            XCTAssertFalse(texts(blocks).contains { $0.contains("TODO") }, "indent \(indent.debugDescription)")
+            XCTAssertTrue(texts(blocks).contains { $0.contains("Step two") }, "indent \(indent.debugDescription)")
+        }
+    }
+
+    func testACommentBlockStartsAfterAtMostThreeSpaces() {
+        for line in ["<!--", " <!-- x", "   <!-- x -->", "<!-->"] {
+            XCTAssertNotNil(HTMLBlockSyntax.commentStart(in: line), line)
+            XCTAssertTrue(MarkdownBlockParser.startsHTMLBlock(line, marker: MarkdownBlockParser.markerLine(line)), line)
+        }
+        for line in ["    <!--", "\t<!--", " \t<!--", "<!-", "x <!--", "<!—"] {
+            XCTAssertNil(HTMLBlockSyntax.commentStart(in: line), line)
+        }
+        // The context-free test reads a comment on the LINE, not its marker
+        // (`<!-` and `<!—` stay loose kind-4 starts, as before).
+        for line in ["    <!--", "\t<!--", " \t<!-- x -->"] {
+            XCTAssertFalse(MarkdownBlockParser.startsHTMLBlock(line, marker: MarkdownBlockParser.markerLine(line)), line)
+        }
+        // Counted from the owning item's content column.
+        XCTAssertNotNil(HTMLBlockSyntax.commentStart(in: "    <!--", contentColumn: 2))
+        XCTAssertNotNil(HTMLBlockSyntax.commentStart(in: "\t <!--", contentColumn: 2))
+        XCTAssertNil(HTMLBlockSyntax.commentStart(in: "      <!--", contentColumn: 2))
+        // Three spaces: both passes read the comment, so the definition in it
+        // is not one (GitHub: `<p>See [a]</p>`).
+        let blocks = parse("   <!--\n[a]: http://x\n-->\nSee [a]")
+        XCTAssertEqual(texts(blocks), ["See [a]"])
+        XCTAssertTrue(links(blocks[0]).isEmpty)
+    }
+
+    /// `<!--⏎[a]: http://x⏎-->⏎See [a]` → GitHub `<p>See [a]</p>`.
+    func testADefinitionInsideACommentBlockIsNotTaken() {
+        let blocks = parse("<!--\n[a]: http://x\n-->\nSee [a]")
+        XCTAssertEqual(texts(blocks), ["See [a]"])
+        XCTAssertTrue(links(blocks[0]).isEmpty)
+    }
+
+    // MARK: - S2: the text after a comment block's `-->`
+
+    /// GitHub: `<!-- TODO --> Remember to run setup.` shows " Remember to run
+    /// setup." and `<!-- a⏎--> visible` shows " visible" (the rest of the
+    /// HTML block's last line). Deviation kept on purpose: GitHub shows it
+    /// as raw HTML (literal `**`); QuickMD draws it as paragraph text, with
+    /// inline Markdown, but never as a block (`# x` stays "# x").
+    func testTextAfterACommentBlockIsShown() {
+        XCTAssertEqual(texts(parse("<!-- TODO --> Remember to run setup.")), ["Remember to run setup."])
+        XCTAssertEqual(texts(parse("<!-- a\n--> visible")), ["visible"])
+        XCTAssertEqual(texts(parse("<!-- a\nb\n-->visible")), ["visible"])
+        XCTAssertEqual(texts(parse("before\n\n<!-- c --> after")), ["before", "after"])
+        // The HTML block ends with that line: `<!-- c --> a⏎b` is " a" then `<p>b</p>`.
+        XCTAssertEqual(texts(parse("<!-- c --> a\nb")), ["a", "b"])
+        // Only spaces after it: nothing to show.
+        XCTAssertEqual(texts(parse("<!-- c -->   \nb")), ["b"])
+    }
+
+    func testTextAfterACommentIsNeverABlock() {
+        for (rest, shown) in [("# x", "# x"), ("- x", "- x"), ("- [ ] x", "- [ ] x"), ("1. x", "1. x"),
+                              ("---", "---"), ("* * *", "* * *"), ("+ x", "+ x")] {
+            let blocks = parse("<!-- c --> \(rest)")
+            XCTAssertEqual(texts(blocks), [shown], rest)
+            XCTAssertEqual(headingCount(blocks), 0, rest)
+            guard let first = blocks.first else { continue }
+            XCTAssertTrue(try paragraphs(first).allSatisfy { $0.style == nil }, "\(rest): no list or rule style")
+        }
+    }
+
+    /// The text after `-->` is drawn, so its references count, numbered as
+    /// drawn: `<!-- c --> see[^a]` lists note a as 1.
+    func testTextAfterACommentNumbersItsFootnotes() {
+        let blocks = parse("<!-- c --> see[^a]\n\ntext[^b]\n\n[^a]: first\n[^b]: second")
+        XCTAssertEqual(footnoteList(blocks), ["1. first", "2. second"])
+    }
+
+    // MARK: - S2/S3: the text after `-->` inside an item
+
+    /// The text after `-->` of a comment inside an item is the item's: drawn
+    /// at its text, and the list goes on (GitHub: " more" inside the `<li>`).
+    func testTextAfterACommentInsideAnItemIsTheItems() throws {
+        let markdown = "1. a\n   <!-- c --> more\n1. b"
+        XCTAssertEqual(try markers(markdown), "1 2")
+        let blocks = parse(markdown)
+        let more = try XCTUnwrap(blocks.first { plainText($0) == "more" })
+        let style = try XCTUnwrap(paragraphs(more).first?.style)
+        XCTAssertGreaterThan(style.headIndent, 0, "drawn at the item's text")
+    }
+
+    // MARK: - S8: the comment scan is linear
+
+    /// One line of n `<!--x-->` renders in time linear in n. The closer
+    /// search is a byte scan (`HTMLBlockSyntax.commentCloserEnd`); a
+    /// Foundation `range(of:)` on the rest of the line copied it per comment.
+    func testManyCommentsOnOneLineRenderInLinearTime() {
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(String(renderer.renderInline(String(repeating: "<!--x-->", count: 100_000) + "end").characters),
+                       "end")
+        let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+            let line = String(repeating: "<!--x-->", count: n) + "end"
+            return { _ = renderer.renderInline(line) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
+    func testManyCommentsAreScannedForReferencesInLinearTime() {
+        let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+            let line = String(repeating: "<!--x-->", count: n) + "[^a]"
+            return { _ = FootnoteReferenceScan.labels(in: line, defined: ["a"]) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
+    // MARK: - S5: footnote references inside comments
+
+    /// `Intro <!-- [^b] --> text[^a]` with both defined → GitHub lists only a,
+    /// as 1. A reference in a comment block cites nothing either; one in a
+    /// closed `<details>` does (its blocks are drawn when opened, printed,
+    /// searched).
+    func testAFootnoteReferenceInACommentCitesNothing() {
+        let inline = parse("Intro <!-- [^b] --> text[^a]\n\n[^a]: A\n[^b]: B")
+        XCTAssertEqual(footnoteList(inline), ["1. A"])
+        XCTAssertEqual(texts(inline).first, "Intro text\u{00B9}")
+        XCTAssertEqual(footnoteList(parse("<!--\nsee[^b]\n-->\ntext[^a]\n\n[^a]: A\n[^b]: B")), ["1. A"])
+        XCTAssertEqual(footnoteList(parse("x <!-- a\nb [^b] --> y[^a]\n\n[^a]: A\n[^b]: B")), ["1. A"])
+        XCTAssertEqual(footnoteList(parse("<details>\n<summary>S</summary>\n\nsee[^a]\n</details>\n\n[^a]: A")),
+                       ["1. A"])
+    }
+
+    func testTheReferenceScanSkipsCommentsAsTheRendererDoes() {
+        let defined: Set<String> = ["a", "b"]
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "x <!-- [^b] --> [^a]", defined: defined), ["a"])
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "<!---->[^b]", defined: defined), ["b"])
+        // Unclosed: literal text, its reference counts (and is drawn).
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "<!-- [^b] [^a]", defined: defined), ["b", "a"])
+        // In a code span the comment is code.
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "`<!--` [^a] `-->`", defined: defined), ["a"])
+    }
+
+    // MARK: - S3: comments and ordered lists
+
+    /// `1. a⏎1. b⏎<!-- -->⏎1. c` → GitHub `<ol><li>a</li><li>b</li></ol>` +
+    /// `<ol><li>c</li></ol>`: the comment at the margin ends the list.
+    func testACommentAtTheMarginEndsAnOrderedList() throws {
+        XCTAssertEqual(try markers("1. a\n1. b\n<!-- -->\n1. c"), "1 2 1")
+        // Two columns do not reach "1. "'s content: GitHub draws two lists.
+        XCTAssertEqual(try markers("1. a\n  <!-- x -->\n1. b"), "1 1")
+        // A multi-line one too.
+        XCTAssertEqual(try markers("1. a\n<!--\nnote\n-->\n1. b"), "1 1")
+    }
+
+    /// `1. a⏎   <!-- x -->⏎1. b` → GitHub one `<ol>` (a, b): the comment is
+    /// item a's. So is a loose one (`<p>a</p>` … `<p>b</p>`, one list), and
+    /// one under `10.` at four columns (`<ol start="10">`, a and b).
+    func testACommentInsideAnItemKeepsTheListGoing() throws {
+        XCTAssertEqual(try markers("1. a\n   <!-- x -->\n1. b"), "1 2")
+        XCTAssertEqual(try markers("1. a\n\n   <!-- x -->\n\n1. b"), "1 2")
+        XCTAssertEqual(try markers("10. a\n    <!-- x -->\n11. b"), "10 11")
+        XCTAssertEqual(try markers("1. a\n   <!--\n   note\n   -->\n1. b"), "1 2")
+    }
+
+    // MARK: - S4: `<details>` inside a list item
+
+    /// GitHub: `<ol><li>a <details><summary>S</summary><p>body</p></details></li><li>b</li></ol>`
+    /// — ONE list, b is item 2. The summary row and the body are item a's.
+    /// The summary row keeps the margin (its control and caption are the
+    /// view's: `BlockLayout.ContainerSummary`); only the numbering follows
+    /// the item.
+    func testDetailsInsideAnItemKeepTheListGoing() throws {
+        let markdown = "1. a\n   <details>\n   <summary>S</summary>\n\n   body\n   </details>\n1. b"
+        XCTAssertEqual(try markers(markdown), "1 2")
+        let blocks = parse(markdown)
+        let summary = try XCTUnwrap(blocks.first { $0.opensContainer != nil })
+        XCTAssertEqual(plainText(summary), "S")
+        // KNOWN LIMITATION, pinned until a later task changes it: the
+        // summary row stays at the margin (the summary will move to the
+        // item's text column; that needs the view's control to move too).
+        XCTAssertEqual(summary.listIndent, 0)
+        XCTAssertTrue(try paragraphs(summary).allSatisfy { ($0.style?.headIndent ?? 0) == 0 })
+        let body = try XCTUnwrap(blocks.first { plainText($0) == "body" })
+        XCTAssertEqual(container(body), 0)
+        XCTAssertGreaterThan(try XCTUnwrap(paragraphs(body).first?.style).headIndent, 0, "the body is the item's")
+        // A default summary (no `<summary>`) and a one-line details too.
+        XCTAssertEqual(try markers("1. a\n   <details>\n\n   body\n   </details>\n1. b"), "1 2")
+        XCTAssertEqual(try markers("1. a\n   <details><summary>S</summary>body</details>\n1. b"), "1 2")
+    }
+
+    /// At the margin a `<details>` ends the list (GitHub: two `<ol>`), and so
+    /// does a stray `</details>` (GitHub: `<ol><li>a</li></ol>`, then the
+    /// HTML block, which takes "1. b" as its raw text).
+    func testDetailsAtTheMarginEndAnOrderedList() throws {
+        XCTAssertEqual(try markers("1. a\n<details>\n<summary>S</summary>\n\nbody\n</details>\n1. b"), "1 1")
+        XCTAssertEqual(try markers("1. a\n</details>\n1. b"), "1 1")
+    }
+
+    // MARK: - S6: headings with an inline comment
+
+    /// GitHub (`mode=markdown`): `## Install <!-- old -->` → `<h2>Install </h2>`,
+    /// id `install-`; `## Install <!-- old --> guide` → id `install--guide`;
+    /// `## <!-- y --> B` → id `-b`. The shown title and the Contents read as a
+    /// browser shows them: "Install", "Install guide", "B".
+    func testAHeadingsCommentIsNeitherShownNorListed() {
+        let markdown = "## Install <!-- old -->\n\n## Install <!-- old --> guide\n\n## <!-- y --> B"
+        let blocks = parse(markdown)
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(ToCEntry.entries(of: blocks).map { $0.shownTitle(renderer: renderer) },
+                       ["Install", "Install guide", "B"])
+        XCTAssertEqual(HeadingAnchors.ids(for: HeadingAnchors.headings(of: blocks, renderer: renderer).map(\.text)),
+                       ["install-", "install--guide", "-b"])
+    }
+
+    /// `| a <!-- x --> | b |` → GitHub `<td>a </td>`: the cell shows "a".
+    func testATableCellsCommentIsNotShown() throws {
+        let blocks = parse("| a <!-- x --> | b |\n|---|---|\n| <!-- y --> c | d |")
+        guard case .table(let headers, let rows, _, _) = try XCTUnwrap(blocks.first).content else {
+            return XCTFail("no table")
+        }
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(headers.map { String(renderer.renderInline($0).characters) }, ["a", "b"])
+        XCTAssertEqual(rows[0].map { String(renderer.renderInline($0).characters) }, ["c", "d"])
+    }
+
+    func testAnInlineCommentLeavesOneSpaceBetweenWordsAndNoneAtTheEnds() {
+        let renderer = MarkdownRenderer(theme: theme)
+        func shown(_ text: String) -> String { String(renderer.renderInline(text).characters) }
+        XCTAssertEqual(shown("a <!-- x --> b"), "a b")
+        XCTAssertEqual(shown("a <!-- x --> <!-- y --> b"), "a b")
+        XCTAssertEqual(shown("a<!-- x -->b"), "ab")
+        XCTAssertEqual(shown("a <!-- x -->"), "a")
+        XCTAssertEqual(shown("<!-- x --> b"), "b")
+        XCTAssertEqual(shown("**a** <!-- x -->"), "a")
+        XCTAssertEqual(shown("`a` <!-- x -->"), "a")
+        XCTAssertEqual(shown("a <!-- x"), "a <!-- x")
+    }
+
+    // MARK: - S9 and N9: a summary is inline text
+
+    /// GitHub: `<summary># Title</summary>` shows "# Title" (a summary is
+    /// phrasing content). Every block marker is drawn as its characters:
+    /// no heading, bullet, task box, rule, quote or list indent.
+    func testASummaryIsInlineTextOnly() throws {
+        for caption in ["# Title", "- x", "- [ ] x", "1. x", "---", "> x", "* * *"] {
+            let blocks = parse("<details>\n<summary>\(caption)</summary>\n</details>")
+            XCTAssertEqual(blocks.count, 1, caption)
+            let summary = try XCTUnwrap(blocks.first, caption)
+            XCTAssertEqual(plainText(summary), caption)
+            XCTAssertNotNil(summary.opensContainer)
+            XCTAssertTrue(try paragraphs(summary).allSatisfy { ($0.style?.headIndent ?? 0) == 0 }, caption)
+        }
+    }
+
+    func testASummaryKeepsInlineFormatting() throws {
+        let blocks = parse("<details>\n<summary>**b** `c` [l](https://example.com) $x$</summary>\n</details>")
+        let summary = try XCTUnwrap(blocks.first)
+        guard case .text(let attr) = summary.content else { return XCTFail() }
+        XCTAssertEqual(plainText(summary), "b c l $x$")
+        XCTAssertEqual(try traits(of: "b", in: summary)?.contains(.bold), true)
+        XCTAssertEqual(try traits(of: "c", in: summary)?.contains(.monoSpace), true)
+        XCTAssertEqual(links(summary)["l"], URL(string: "https://example.com"))
+        XCTAssertTrue(InlineMathSegmenter.hasMath(attr), "the formula is a formula")
+    }
+
+    /// A `<summary>` outside any container, and text beside container tags,
+    /// are paragraph TEXT: never a heading or a list item.
+    func testStraySummaryAndContainerLineTextStayParagraphText() throws {
+        for caption in ["# T", "- x", "1. x", "---"] {
+            let blocks = parse("<summary>\(caption)</summary>")
+            XCTAssertEqual(texts(blocks), [caption], caption)
+            XCTAssertEqual(headingCount(blocks), 0, caption)
+            let first = try XCTUnwrap(blocks.first, caption)
+            XCTAssertNil(first.opensContainer)
+            XCTAssertTrue(try paragraphs(first).allSatisfy { $0.style == nil }, caption)
+        }
+        let body = parse("<details><summary>S</summary># not a heading</details>")
+        XCTAssertEqual(texts(body), ["S", "# not a heading"])
+        XCTAssertEqual(headingCount(body), 0)
+    }
+
+    // MARK: - N1: a container tag ends an open summary
+
+    /// `<details>⏎<summary>First⏎Body⏎</details>⏎<details>⏎<summary>B</summary>`
+    /// is one HTML block on GitHub, so the browser reads it: `</details>`
+    /// closes the open summary (HTML "in body": pop to the details), whose
+    /// text is "First Body"; the second details is its own, captioned "B".
+    func testAContainerTagEndsAnOpenSummary() {
+        let blocks = parse("<details>\n<summary>First\nBody\n</details>\n<details>\n<summary>B</summary>")
+        XCTAssertEqual(blocks.compactMap { $0.opensContainer?.id }, [0, 1])
+        XCTAssertEqual(blocks.filter { $0.opensContainer != nil }.compactMap(plainText), ["First Body", "B"])
+        // An opening tag ends it too: the inner details is the outer one's content.
+        let nested = parse("<details>\n<summary>A\n<details>\n<summary>B</summary>\n\nx\n</details>\n</details>")
+        XCTAssertEqual(nested.map { containerChain($0, in: nested) }, [[], [0], [0, 1]],
+                       "the text is inside both the outer and the inner container")
+        XCTAssertEqual(nested.compactMap(plainText), ["A", "B", "x"])
+        // On one line.
+        XCTAssertEqual(parse("<details><summary>T</details>\nafter").compactMap(plainText), ["T", "after"])
+    }
+
+    func testAnUnclosedSummaryIsTheRestOfItsLine() {
+        // Neither `</summary>` nor a container tag within the look-ahead.
+        let blocks = parse("<details>\n<summary>Title\n\nbody one\n\nbody two")
+        XCTAssertEqual(blocks.compactMap(plainText), ["Title", "body one", "body two"])
+        XCTAssertEqual(blocks.map(container), [nil, 0, 0])
+    }
+
+    // MARK: - N2: the tag lexer is linear
+
+    /// `<details>` followed by 100 000 `<a b="` on one line, and lines whose
+    /// quoted values never close: the lexer stays linear (it already was at
+    /// 57974da; this pins it).
+    func testTheTagLexerIsLinearOnUnclosedQuotes() {
+        for unit in ["<a b=\"", "<a b='x", "<a b=\"x\" c='"] {
+            XCTAssertNotNil(HTMLBlockSyntax.containerLine(in: ["<details>" + String(repeating: unit, count: 100_000)],
+                                                          at: 0))
+            let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+                let lines = ["<details>" + String(repeating: unit, count: n)]
+                return { _ = HTMLBlockSyntax.containerLine(in: lines, at: 0) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(unit): \(cost.description)")
+        }
+    }
+
+    // MARK: - N3: `<b>`, `<i>`, `<code>` in a summary
+
+    func testSummaryInlineTagsKeepTheirMarkersTight() throws {
+        func caption(_ inner: String) -> String? {
+            parse("<details>\n<summary>\(inner)</summary>\n</details>").first.flatMap(plainText)
+        }
+        XCTAssertEqual(caption("<b> x </b>"), "x")
+        XCTAssertEqual(caption("a<b> x </b>b"), "a x b")
+        XCTAssertEqual(caption("<i> y </i>"), "y")
+        XCTAssertEqual(caption("<b> </b>z"), "z")
+        XCTAssertEqual(caption("<code>a`b</code>"), "a`b")
+        XCTAssertEqual(caption("<code>`x`</code>"), "`x`")
+        XCTAssertEqual(caption("<code><b>c</b></code>"), "c")
+        XCTAssertEqual(caption("<b>open"), "open")
+        XCTAssertEqual(caption("stray</b> text"), "stray text")
+        XCTAssertEqual(caption("<b><i>both</i></b>"), "both")
+
+        let summary = try XCTUnwrap(parse("<details>\n<summary><b> x </b> and <code>a`b</code></summary>\n</details>").first)
+        XCTAssertEqual(try traits(of: "x", in: summary)?.contains(.bold), true)
+        XCTAssertEqual(try traits(of: "a`b", in: summary)?.contains(.monoSpace), true, "one code span")
+    }
+
+    // MARK: - N4: a comment before the summary
+
+    /// A browser takes the `<summary>` after a comment as the caption.
+    func testACommentBeforeTheSummaryKeepsTheCaption() {
+        let blocks = parse("<details>\n<!-- c -->\n<summary>X</summary>\n\nbody\n</details>")
+        XCTAssertEqual(blocks.compactMap(plainText), ["X", "body"])
+        XCTAssertEqual(blocks.map(container), [nil, 0])
+        XCTAssertEqual(blocks.first?.opensContainer?.id, 0)
+        let multiLine = parse("<details>\n<!--\nnote\n-->\n<summary>X</summary>\n</details>")
+        XCTAssertEqual(multiLine.compactMap(plainText), ["X"])
+    }
+
+    // MARK: - Round 2: the summary look-ahead and summary cost
+
+    /// GitHub's HTML block ends at the blank line: `<summary>Usage⏎⏎```html
+    /// ⏎<details>⏎```⏎</details>⏎rest` captions "Usage", the fence is code in
+    /// the body (57974da read it so; the look-ahead had swallowed it).
+    func testTheSummaryLookAheadStopsAtABlankLineOrAFence() {
+        for markdown in ["<details>\n<summary>Usage\n\n```html\n<details>\n```\n</details>\nrest",
+                         "<details>\n<summary>Usage\n```html\n<details>\n```\n</details>\nrest"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(blocks.filter { $0.opensContainer != nil }.compactMap(plainText), ["Usage"], markdown)
+            XCTAssertTrue(blocks.contains { if case .codeBlock(let code, _) = $0.content { return code == "<details>" }
+                                            return false }, markdown)
+            XCTAssertEqual(blocks.last.flatMap(plainText), "rest", markdown)
+            XCTAssertEqual(blocks.last.flatMap(container), nil, markdown)
+        }
+        let blocks = parse("<details>\n<summary>Title\n\npara\n\n- a\n</details>")
+        XCTAssertEqual(blocks.compactMap(plainText), ["Title", "para", "• a"])
+        XCTAssertEqual(blocks.map(container), [nil, 0, 0])
+    }
+
+    /// 100 000 nested `<b>` in a summary: linear (`summaryNestingLimit`).
+    func testDeeplyNestedSummaryTagsAreLinear() {
+        XCTAssertEqual(parse("<details><summary>" + String(repeating: "<b>", count: 100_000) + "x</summary>")
+            .first.flatMap(plainText), "x")
+        for close in [false, true] {
+            let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+                let line = "<details><summary>" + String(repeating: "<b>", count: n) + "x"
+                    + (close ? String(repeating: "</b>", count: n) : "") + "</summary>"
+                return { _ = HTMLBlockSyntax.containerLine(in: [line], at: 0) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+        }
+        // Past the limit no markers, closers absorbed: still bold, one span.
+        let deep = String(repeating: "<b>", count: 40) + "y" + String(repeating: "</b>", count: 40) + " z"
+        XCTAssertEqual(parse("<details><summary>\(deep)</summary>\n</details>").first.flatMap(plainText), "y z")
+    }
+
+    // MARK: - Round 2: brackets inside inline comments (references, images)
+
+    /// `X <!-- [ --> b][r]` with `[r]: http://example.com` → GitHub "X  b]" + a
+    /// link "r", in a heading, a quote and a table cell: the `[` inside the
+    /// comment opens nothing in `ReferenceLinks` either.
+    func testReferenceInliningSkipsComments() throws {
+        let blocks = parse("## A <!-- [ --> b][r]\n\n> Q <!-- [ --> b][r]\n\n| C <!-- [ --> b][r] | x |\n|---|---|\n\n"
+            + "[r]: http://example.com")
+        let renderer = MarkdownRenderer(theme: theme)
+        var shown: [AttributedString] = []
+        for block in blocks {
+            switch block.content {
+            case .heading(let level, let title, _): shown.append(renderer.renderHeader(title, level: level))
+            case .blockquote(let content, _): shown.append(renderer.renderQuotedBody(content))
+            case .table(let headers, _, _, _): shown.append(renderer.renderInline(headers[0]))
+            default: break
+            }
+        }
+        XCTAssertEqual(shown.map { String($0.characters).trimmingCharacters(in: .whitespacesAndNewlines) },
+                       ["A b]r", "Q b]r", "C b]r"])
+        for text in shown {
+            let link = text.runs.first { String(text[$0.range].characters) == "r" }?.link
+            XCTAssertEqual(link, URL(string: "http://example.com"))
+        }
+    }
+
+    /// `![a <!-- x](y) -->z` → GitHub "![a z": the comment binds tighter than
+    /// the image's brackets. One inside the alt keeps the picture.
+    func testAnImageWhoseAltACommentCrossesIsNoImage() {
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(String(renderer.renderInline("![a <!-- x](y) -->z").characters), "![a z")
+        XCTAssertTrue(String(renderer.renderInline("![a <!-- x --> b](y)").characters).hasPrefix("[Image"))
+        XCTAssertTrue(String(renderer.renderInline("![`<!--`](y) -->").characters).hasPrefix("[Image"),
+                      "a `<!--` in a code span opens nothing")
+        let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+            let line = String(repeating: "![<!--](y)", count: n) + "-->"
+            return { _ = renderer.renderInline(line) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
+    // MARK: - Round 2: what follows a comment, and comments beside tags
+
+    /// GitHub: `one⏎⏎<!-- a --> <!-- b -->⏎⏎two` draws one and two only;
+    /// `<!-- x --><details>` opens a details.
+    func testCommentsAfterACommentDrawNothingAndATagAfterOneIsRead() {
+        let two = parse("one\n\n<!-- a --> <!-- b -->\n\ntwo")
+        XCTAssertEqual(texts(two), ["one", "two"])
+        XCTAssertEqual(two.count, 2, "no empty row")
+        for markdown in ["<!-- x --><details>\n<summary>S</summary>\n\nbody\n</details>\nafter",
+                         "<!--\nx\n--> <details>\n<summary>S</summary>\n\nbody\n</details>\nafter",
+                         "<!-- x --> <!-- y --><details><summary>S</summary>\n\nbody\n</details>\nafter"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(blocks.compactMap(plainText), ["S", "body", "after"], markdown)
+            XCTAssertEqual(opens(blocks.first)?.id, 0, markdown)
+            XCTAssertEqual(blocks.map(container), [nil, 0, nil], markdown)
+        }
+        // The caption after a comment is drawn, so its references count.
+        XCTAssertEqual(footnoteList(parse("<!-- x --><details><summary>S[^a]</summary>\n</details>\n\n[^a]: A")),
+                       ["1. A"])
+    }
+
+    /// `<!-- a --> t <!-- b⏎more⏎-->⏎after`: the second comment does not
+    /// close on its line, so it opens the block again, as a line start would
+    /// (GitHub's sanitizer drops everything after it; QuickMD ends it at the
+    /// next `-->`).
+    func testAnUnclosedCommentAfterTextOpensTheBlockAgain() {
+        XCTAssertEqual(texts(parse("<!-- a --> t <!-- b\nmore\n-->\nafter")), ["t", "after"])
+        XCTAssertEqual(texts(parse("<!-- a --> <!-- b\nmore\n--> after")), ["after"])
+        // A `<!--` in a code span is code, not an opener.
+        XCTAssertEqual(texts(parse("<!-- a --> use `<!--` here\nnext")), ["use <!-- here", "next"])
+    }
+
+    /// GitHub: `<details> <!-- note -->⏎<summary>X</summary>⏎⏎body⏎</details>
+    /// <!-- end -->` is caption X and the body, nothing else. A tag inside a
+    /// comment is no tag.
+    func testACommentBesideContainerTagsIsNothing() {
+        let blocks = parse("<details> <!-- note -->\n<summary>X</summary>\n\nbody\n</details> <!-- end -->")
+        XCTAssertEqual(blocks.compactMap(plainText), ["X", "body"])
+        XCTAssertEqual(blocks.count, 2)
+        XCTAssertEqual(opens(blocks.first)?.id, 0)
+        let hidden = parse("<details><!-- <summary>No</summary> -->\n<summary>Yes</summary>\n</details>")
+        XCTAssertEqual(hidden.compactMap(plainText), ["Yes"])
+        XCTAssertEqual(parse("<details><summary>A <!-- x --> B</summary>\n</details>").compactMap(plainText), ["A B"])
+    }
+
+    /// `- item⏎⏎    <!--⏎    old one⏎⏎    old two⏎    -->⏎⏎- next` → GitHub:
+    /// items "item" and "next", the comment hidden (four columns are two
+    /// past the item's content column). A definition inside it is none.
+    func testACommentIndentedUnderAnItemIsHidden() throws {
+        let blocks = parse("- item\n\n    <!--\n    old one\n\n    old two\n    -->\n\n- next")
+        XCTAssertFalse(texts(blocks).contains { $0.contains("old") }, "\(texts(blocks))")
+        XCTAssertEqual(try markers("- item\n\n    <!--\n    old one\n\n    old two\n    -->\n\n- next"), "• •")
+        let definition = parse("- item\n\n    <!--\n    [a]: http://x\n    -->\n\nSee [a]")
+        XCTAssertEqual(texts(definition).last, "See [a]")
+        XCTAssertTrue(links(try XCTUnwrap(definition.last)).isEmpty)
+        // Four columns past the content column: the item's indented code.
+        let code = parse("- a\n\n      <!-- x -->")
+        XCTAssertTrue(code.contains { if case .codeBlock(let text, _) = $0.content { return text == "<!-- x -->" }
+                                      return false })
+        // An unclosed one ends with its item (cmark), in both passes: the
+        // fence at the margin is code, its `[b]:` no definition, and the
+        // definition after it is taken. (GitHub's sanitizer then drops the
+        // rest of the page; see `testThePrePassAndTheBlockLoopAgreeOnACommentStart`.)
+        let fenced = parse("- item\n\n    <!-- open\n```\n[b]: http://y\n```\n\n[a]: http://x\nSee [a] [b]")
+        XCTAssertTrue(fenced.contains { if case .codeBlock(let text, _) = $0.content { return text == "[b]: http://y" }
+                                        return false })
+        XCTAssertEqual(texts(fenced).last, "See a [b]")
+        XCTAssertEqual(links(try XCTUnwrap(fenced.last)), ["a": URL(string: "http://x")!])
+    }
+
+    /// `> quoted⏎    <!-- note --> continued` → GitHub keeps "continued" in
+    /// the quote: four columns start no HTML block, so the line is lazy.
+    func testAFarIndentedCommentLineContinuesAQuoteLazily() throws {
+        let blocks = parse("> quoted\n    <!-- note --> continued")
+        XCTAssertEqual(blocks.count, 1)
+        guard case .blockquote(let content, _) = try XCTUnwrap(blocks.first).content else { return XCTFail() }
+        XCTAssertTrue(content.contains("continued"), content)
+    }
+
+    /// `> <!-- a⏎>⏎> b -->⏎> c` → GitHub: the quote shows "c" only. KNOWN
+    /// DEVIATION, pinned: a quote's body is read by the quote branch, and a
+    /// comment across its blank line shows its source (the pre-pass would
+    /// have to read quote comments too). A later task changes this pin.
+    func testAQuoteCommentAcrossABlankLineShowsItsSource() throws {
+        guard case .blockquote(let content, _) = try XCTUnwrap(parse("> <!-- a\n>\n> b -->\n> c").first).content else {
+            return XCTFail()
+        }
+        XCTAssertTrue(content.contains("<!-- a"), content)
+        // Without a blank line inside, the soft-joined comment is hidden.
+        guard case .blockquote(let joined, _) = try XCTUnwrap(parse("> <!-- a\n> b -->\n> c").first).content else {
+            return XCTFail()
+        }
+        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody(joined).characters)
+            .trimmingCharacters(in: .whitespacesAndNewlines), "c")
+    }
+
+    // MARK: - Round 2: heading ids, summary footnotes, container-line text in items
+
+    /// GitHub (`mode=markdown`): `## A <!-- x -->`, `## A`, `## A <!-- y -->`,
+    /// `## A  <!-- z --> B`, `## A B` → `a-`, `a`, `a--1`, `a---b`, `a-b`.
+    func testDuplicateHeadingIdsWithComments() {
+        let blocks = parse("## A <!-- x -->\n\n## A\n\n## A <!-- y -->\n\n## A  <!-- z --> B\n\n## A B")
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(HeadingAnchors.ids(for: HeadingAnchors.headings(of: blocks, renderer: renderer).map(\.text)),
+                       ["a-", "a", "a--1", "a---b", "a-b"])
+        XCTAssertEqual(ToCEntry.entries(of: blocks).prefix(3).map { $0.shownTitle(renderer: renderer) }, ["A", "A", "A"])
+    }
+
+    /// GitHub: `<summary><code>[^b]</code></summary>` then `Text[^a] and[^b]`
+    /// numbers a 1 and b 2: the pre-pass counts what the summary DRAWS.
+    func testASummaryCountsTheReferencesItDraws() {
+        let blocks = parse("<details>\n<summary><code>[^b]</code></summary>\n</details>\n\nText[^a] and[^b]\n\n"
+            + "[^a]: A\n[^b]: B")
+        XCTAssertEqual(footnoteList(blocks), ["1. A", "2. B"])
+        XCTAssertEqual(footnoteList(parse("<details>\n<summary>S[^b]</summary>\n</details>\n\nText[^a]\n\n"
+            + "[^a]: A\n[^b]: B")), ["1. B", "2. A"])
+    }
+
+    /// `- a⏎⏎  <details> text⏎      more` → GitHub: "text more" inside the
+    /// details in item a. The line's text opens a paragraph in the nesting
+    /// too, so "more" goes on with it instead of becoming indented code.
+    func testTextOnAContainerLineOpensAParagraphForTheNesting() {
+        let blocks = parse("- a\n\n  <details> text\n      more")
+        XCTAssertFalse(blocks.contains { if case .codeBlock = $0.content { return true } else { return false } })
+        XCTAssertTrue(texts(blocks).contains("text more"), "\(texts(blocks))")
+    }
+
+    // MARK: - Behaviours the PR claims
+
+    /// CRLF documents are normalized once (`MarkdownDocument
+    /// .normalizeLineEndings`) and then read as LF.
+    func testCRLFCommentsAndDetails() {
+        let crlf = "a\r\n\r\n<!-- c\r\n-->\r\n\r\n<details>\r\n<summary>S</summary>\r\n\r\nbody\r\n</details>\r\n\r\nz <!-- x --> w\r\n"
+        let blocks = parse(MarkdownDocument.normalizeLineEndings(crlf))
+        XCTAssertEqual(blocks.compactMap(plainText), ["a", "S", "body", "z w"])
+        XCTAssertEqual(blocks.map(container), [nil, nil, 0, nil])
+    }
+
+    /// GitHub: `<DETAILS OPEN>` and `<details class="x" open>` are open
+    /// (`<details open="">`).
+    func testOpenAttributeSpellings() {
+        for markdown in ["<DETAILS OPEN>\n<summary>S</summary>\n\nbody\n</DETAILS>",
+                         "<details class=\"x\" open>\n<summary>S</summary>\n</details>"] {
+            let summary = opens(parse(markdown).first)
+            XCTAssertEqual(summary?.id, 0, markdown)
+            XCTAssertEqual(summary?.isOpenByDefault, true, markdown)
+        }
+    }
+
+    /// The PR reads a container tag after any spaces or tabs, as this parser
+    /// reads a fence. Deviation kept: GitHub makes a top-level tab (four
+    /// columns) indented code (`<pre><code>&lt;details&gt;`); QuickMD reads
+    /// no top-level indented code.
+    func testTabsBeforeTheTag() {
+        XCTAssertNotNil(parse("\t<details>\n<summary>S</summary>\n</details>").first?.opensContainer)
+        XCTAssertNotNil(parse("  \t<details>\n\t<summary>S</summary>\n</details>").first?.opensContainer)
+    }
+
+    /// GitHub: `<detailsfoo>` is another element (no details; the
+    /// `<summary>` under it is a stray one, "S" as text); `<details/>` is
+    /// `<details>` (an HTML parser ignores `/>` on a non-void element).
+    func testDetailsLookalikes() {
+        let foo = parse("<detailsfoo>\n<summary>S</summary>\n\nbody\n</detailsfoo>")
+        XCTAssertTrue(foo.allSatisfy { $0.opensContainer == nil && container($0) == nil })
+        XCTAssertTrue(texts(foo).contains("S"))
+        let selfClosing = parse("<details/>\n<summary>S</summary>\n\nbody\n</details>")
+        XCTAssertEqual(opens(selfClosing.first)?.id, 0)
+        XCTAssertEqual(opens(selfClosing.first)?.isOpenByDefault, false)
+        XCTAssertEqual(selfClosing.map(container), [nil, 0])
+    }
+}
