@@ -63,6 +63,13 @@ struct ReadingPlaces: Equatable {
 
     /// Documents remembered at most; the least recently read goes first.
     static let capacity = 200
+    /// The largest line or row a stored place may name: a Markdown file of
+    /// more lines (at least 20 MB of bare newlines) is not a document
+    /// anyone reads here; past it an entry is foreign or corrupt.
+    static let maxLine = 10_000_000
+    /// The longest stored key, in UTF-8 bytes (`PATH_MAX` is 1 024 on
+    /// macOS; room for any canonical path, not for garbage).
+    static let maxPathBytes = 4_096
     /// How far from its row a stored block is looked for when the file
     /// changed (D9.2): further away it is another block that reads the same.
     static let searchDistance = 50
@@ -77,7 +84,7 @@ struct ReadingPlaces: Equatable {
     var entries: [Entry] { order.compactMap { byPath[$0] } }
 
     init(entries: [Entry] = []) {
-        for entry in entries where byPath[entry.path] == nil && order.count < Self.capacity {
+        for entry in entries where Self.isValid(entry) && byPath[entry.path] == nil && order.count < Self.capacity {
             order.append(entry.path)
             byPath[entry.path] = entry
         }
@@ -137,8 +144,9 @@ struct ReadingPlaces: Equatable {
     static func saving(_ place: NavigationPlace, path: String) -> Saving {
         if isAtTheVeryTop(place) { return .forget }
         guard let fraction = place.fraction, fraction.isFinite else { return .keep }
+        // Past the last row's bottom (the list's bottom inset) is its end.
         return .remember(Entry(path: path, line: place.sourceLine, fingerprint: fingerprint(signature: place.signature),
-                               fraction: Double(fraction), row: place.rowHint))
+                               fraction: Double(min(max(fraction, -1), 1)), row: place.rowHint))
     }
 
     /// Saves `place`; true when anything changed (and must be written). An
@@ -154,9 +162,10 @@ struct ReadingPlaces: Equatable {
     }
 
     /// `entry` as the most recently read; true when it changed anything.
+    /// An entry that could not be read back (`isValid`) is never stored.
     @discardableResult
     mutating func remember(_ entry: Entry) -> Bool {
-        guard byPath[entry.path] != entry else { return false }
+        guard Self.isValid(entry), byPath[entry.path] != entry else { return false }
         if byPath[entry.path] != nil { order.removeAll { $0 == entry.path } }
         order.insert(entry.path, at: 0)
         byPath[entry.path] = entry
@@ -272,16 +281,35 @@ struct ReadingPlaces: Equatable {
         try? JSONEncoder().encode(entries)
     }
 
-    /// The entries in `data`; anything that is not exactly that (garbage, a
-    /// field missing or of another type, another shape) is an EMPTY store —
-    /// the places are a convenience, never a reason to fail. Duplicated
-    /// paths keep their first (most recent) entry; past `capacity` the rest
-    /// is dropped.
+    /// Whether a stored entry can be used as it is (review C3): a key that
+    /// is an absolute path of sane length, a line and a row from 0 to
+    /// `maxLine`, a finite fraction from -1 to 1. Anything else is foreign
+    /// or corrupt and is DROPPED, never repaired.
+    static func isValid(_ entry: Entry) -> Bool {
+        entry.path.hasPrefix("/") && entry.path.utf8.count <= maxPathBytes
+            && (0...maxLine).contains(entry.line) && (0...maxLine).contains(entry.row)
+            && entry.fraction.isFinite && (-1...1).contains(entry.fraction)
+    }
+
+    /// One element of the stored array: an entry, or nothing when it is not
+    /// one (a field missing or of another type, not an object at all).
+    private struct StoredElement: Decodable {
+        let entry: Entry?
+        init(from decoder: Decoder) throws {
+            entry = try? Entry(from: decoder)
+        }
+    }
+
+    /// The entries in `data`. Not a JSON array at all (garbage, another
+    /// shape): an EMPTY store — the places are a convenience, never a
+    /// reason to fail. In the array, every element that is not a valid
+    /// entry (`isValid`) is dropped and the rest kept. Duplicated paths keep
+    /// their first (most recent) entry; past `capacity` the rest is dropped.
     static func decoded(from data: Data?) -> ReadingPlaces {
-        guard let data, let entries = try? JSONDecoder().decode([Entry].self, from: data) else {
+        guard let data, let elements = try? JSONDecoder().decode([StoredElement].self, from: data) else {
             return ReadingPlaces()
         }
-        return ReadingPlaces(entries: entries)
+        return ReadingPlaces(entries: elements.compactMap(\.entry))
     }
 }
 

@@ -189,22 +189,24 @@ enum AnchorResolver {
         var best: Int?
         var bestDistance = Int.max
         // The rows step 3 may look at: all, or the window around the hint
-        // (empty when the hint is that far outside the document).
+        // (empty when the hint is that far outside the document). Saturating
+        // arithmetic: a hint can come from stored data (review C3: a
+        // foreign `Int.max` trapped on every opening of that document).
         var first = 0
         var last = blocks.count - 1
         if let maxDistance {
-            first = max(first, rowHint - maxDistance)
-            last = min(last, rowHint + maxDistance)
+            first = max(first, saturating(rowHint, plus: -maxDistance))
+            last = min(last, saturating(rowHint, plus: maxDistance))
         }
         for index in stride(from: first, through: last, by: 1) {
             // Past the hint, the distance only grows: nothing left can win.
-            if index > rowHint, index - rowHint >= bestDistance { break }
+            if index > rowHint, distance(index, rowHint) >= bestDistance { break }
             // Already compared above.
             if index == rowHint { continue }
             let block = blocks[index]
             work += 1
             guard matches(block) else { continue }
-            let distance = abs(index - rowHint)
+            let distance = distance(index, rowHint)
             if distance < bestDistance {
                 best = index
                 bestDistance = distance
@@ -215,6 +217,21 @@ enum AnchorResolver {
             return Resolution(row: row, match: .sourceLine)
         }
         return nil
+    }
+
+    /// `a + b`, held at `Int.min` / `Int.max` instead of trapping.
+    private static func saturating(_ a: Int, plus b: Int) -> Int {
+        let (sum, overflow) = a.addingReportingOverflow(b)
+        guard overflow else { return sum }
+        return b > 0 ? Int.max : Int.min
+    }
+
+    /// `|a - b|`, held at `Int.max` instead of trapping.
+    private static func distance(_ a: Int, _ b: Int) -> Int {
+        let (difference, overflow) = a.subtractingReportingOverflow(b)
+        guard !overflow else { return Int.max }
+        let magnitude = difference.magnitude
+        return magnitude > UInt(Int.max) ? Int.max : Int(magnitude)
     }
 }
 

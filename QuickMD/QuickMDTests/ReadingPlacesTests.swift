@@ -35,6 +35,9 @@ import AppKit
 ///   recent list's suite, the place stored through a link surviving a
 ///   remove by the real path);
 /// - a rename keeping the old name's entry → `testARenameMovesThePlaceToTheNewKey`;
+/// - no validation at decode, or the ±50 window without saturating
+///   arithmetic → `testAForeignOrCorruptEntryIsDroppedAndNothingTraps`
+///   (the latter traps the test process, as it trapped the app);
 /// - a place above a block stored or restored as a share of the BLOCK →
 ///   `testAPlaceInTheSpaceAboveABlockIsStoredAsAShareOfThatSpace`.
 final class ReadingPlacesTests: XCTestCase {
@@ -191,6 +194,71 @@ final class ReadingPlacesTests: XCTestCase {
         let blocks = parse(paragraphs(5).joined(separator: "\n\n"))
         places.save(place(2, in: blocks), for: url("a"), key: key(url("a")))
         XCTAssertEqual(ReadingPlaces.decoded(from: suite.defaults.data(forKey: ReadingPlacesStore.defaultsKey)).count, 1)
+    }
+
+    /// A foreign or corrupt entry is DROPPED at decode, never repaired, and
+    /// the good ones beside it are kept (review C3): a row or a line of
+    /// `Int.max` / `Int.min` / below 0, a fraction that is not a finite
+    /// number from -1 to 1, a wrong type, an empty, relative or 1 MB path,
+    /// a missing fingerprint, an element that is not an object. Before, a
+    /// stored `Int.max` row decoded and the ±50 window overflowed: the app
+    /// trapped on every opening of that document until a clear.
+    func testAForeignOrCorruptEntryIsDroppedAndNothingTraps() throws {
+        func element(path: String = "/a.md", line: String = "4", fingerprint: String? = "7",
+                     fraction: String = "0.5", row: String = "2") -> String {
+            var fields = ["\"path\": \"\(path)\"", "\"line\": \(line)", "\"fraction\": \(fraction)", "\"row\": \(row)"]
+            if let fingerprint { fields.append("\"fingerprint\": \(fingerprint)") }
+            return "{" + fields.joined(separator: ", ") + "}"
+        }
+        let longPath = "/" + String(repeating: "a", count: 1_048_576)
+        let bad = [
+            element(path: "/bad1.md", row: "\(Int.max)"), element(path: "/bad2.md", row: "\(Int.min)"),
+            element(path: "/bad3.md", row: "-1"), element(path: "/bad4.md", line: "\(Int.max)"),
+            element(path: "/bad5.md", line: "-3"), element(path: "/bad6.md", line: "\(ReadingPlaces.maxLine + 1)"),
+            element(path: "/bad7.md", fraction: "\"NaN\""), element(path: "/bad8.md", fraction: "\"infinity\""),
+            element(path: "/bad9.md", fraction: "1.5"), element(path: "/bad10.md", fraction: "-1.01"),
+            element(path: "/bad11.md", line: "\"four\""), element(path: "/bad12.md", fingerprint: nil),
+            element(path: "/bad13.md", fingerprint: "\"seven\""), element(path: "/bad14.md", fingerprint: "1e30"),
+            element(path: ""), element(path: "relative.md"), element(path: longPath),
+            "42", "null", "\"text\"", "[]",
+        ]
+        let good = element(path: "/good.md")
+        let json = "[" + ([good] + bad + [element(path: "/good2.md", row: "\(ReadingPlaces.maxLine)")]).joined(separator: ", ") + "]"
+        let places = ReadingPlaces.decoded(from: Data(json.utf8))
+        XCTAssertEqual(places.entries.map(\.path), ["/good.md", "/good2.md"])
+
+        // A number no Double holds: the whole text is not JSON we can read —
+        // an empty store, no trap.
+        let huge = ReadingPlaces.decoded(from: Data(("[" + element(fraction: "1e400") + "]").utf8))
+        XCTAssertTrue(huge.entries.allSatisfy { $0.fraction.isFinite && abs($0.fraction) <= 1 })
+
+        // Through the store, from the defaults: the corrupt entry is not
+        // there; its document opens at the top.
+        suite.defaults.set(Data(("[" + element(path: "/bad1.md", row: "\(Int.max)") + "]").utf8),
+                           forKey: ReadingPlacesStore.defaultsKey)
+        XCTAssertNil(store().entry(for: URL(fileURLWithPath: "/bad1.md"), key: "/bad1.md"))
+
+        // The resolver itself never traps on a hint at either end of Int.
+        let blocks = parse(paragraphs(60).joined(separator: "\n\n"))
+        for hint in [Int.max, Int.min, Int.max - 10, Int.min + 10] {
+            for window in [nil, ReadingPlaces.searchDistance] as [Int?] {
+                var work = 0
+                let found = AnchorResolver.resolve(rowHint: hint, sourceLine: 10, in: blocks, sameRows: false,
+                                                   maxDistance: window, work: &work, matches: { _ in true })
+                XCTAssertNotNil(found)
+            }
+        }
+
+        // An entry that could not be read back is never stored either.
+        var fresh = ReadingPlaces()
+        XCTAssertFalse(fresh.remember(.init(path: "/x.md", line: -1, fingerprint: 1, fraction: 0.5, row: 0)))
+        XCTAssertFalse(fresh.remember(.init(path: "/x.md", line: 1, fingerprint: 1, fraction: .nan, row: 0)))
+        XCTAssertEqual(fresh.count, 0)
+        // A place past the last row's bottom is stored as the block's end.
+        let saved = ReadingPlaces.saving(NavigationPlace(block: blocks[59], row: 59, offset: 300, blockHeight: 20),
+                                         path: "/x.md")
+        guard case .remember(let entry) = saved else { return XCTFail("a place below the last block is a place") }
+        XCTAssertEqual(entry.fraction, 1)
     }
 
     /// Stored data that holds a path twice keeps its first (most recent)
