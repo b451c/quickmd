@@ -305,16 +305,21 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// — ONE list, b is item 2. The summary row and the body are item a's.
     /// The summary row keeps the margin (its control and caption are the
     /// view's: `BlockLayout.ContainerSummary`); only the numbering follows
-    /// the item.
+    /// the item. Where the summary and the container's rows sit under an
+    /// item is the later list-content task's (see the pin below).
     func testDetailsInsideAnItemKeepTheListGoing() throws {
         let markdown = "1. a\n   <details>\n   <summary>S</summary>\n\n   body\n   </details>\n1. b"
         XCTAssertEqual(try markers(markdown), "1 2")
         let blocks = parse(markdown)
         let summary = try XCTUnwrap(blocks.first { $0.opensContainer != nil })
         XCTAssertEqual(plainText(summary), "S")
-        // KNOWN LIMITATION, pinned until a later task changes it: the
-        // summary row stays at the margin (the summary will move to the
-        // item's text column; that needs the view's control to move too).
+        // KNOWN LIMITATION, pinned on purpose and NOT changed by the PR #66
+        // follow-ups: the summary row of a `<details>` an item owns stays at
+        // the margin, and the rows inside that container keep the placement
+        // they have today. Moving them to the item's text column (the view's
+        // control with them) belongs to the later task "block content under
+        // a list item starts at the item's text" (1.17 spec, T4), which
+        // updates this pin.
         XCTAssertEqual(summary.listIndent, 0)
         XCTAssertTrue(try paragraphs(summary).allSatisfy { ($0.style?.headIndent ?? 0) == 0 })
         let body = try XCTUnwrap(blocks.first { plainText($0) == "body" })
