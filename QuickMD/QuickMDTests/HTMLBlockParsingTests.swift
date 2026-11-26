@@ -602,6 +602,35 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
     }
 
+    /// `standaloneImages` reads a line through ONE pair table, as
+    /// `imageOnlyLine` does: each image's alt was scanned to the line's end
+    /// for a `-->` when it held an unclosed `<!--`, so `intro⏎` + 100 000
+    /// `![<!--](x)` was quadratic (round 5). Every path that asks it: the
+    /// image-line branch, a paragraph's line, quote laziness, the
+    /// definition-list term check, and the scanner itself.
+    func testImageLinesWithUnclosedCommentsInTheirAltsAreLinear() {
+        let parser = MarkdownBlockParser(theme: theme)
+        func images(_ n: Int) -> String { String(repeating: "![<!--](x)", count: n) }
+        let paths: [(name: String, markdown: (Int) -> String)] = [
+            ("image line", { images($0) }), ("after a paragraph", { "intro\n" + images($0) }),
+            ("quote laziness", { "> a\n" + images($0) }), ("term check", { images($0) + "\n: definition" }),
+        ]
+        for path in paths {
+            let cost = CostScaling.compare(small: 2_000, limit: 24) { n in
+                let markdown = path.markdown(n)
+                return { _ = parser.parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(path.name): \(cost.description)")
+        }
+        let direct = CostScaling.compare(small: 12_500, limit: 24) { n in
+            let line = images(n)
+            return { _ = InlineSyntaxScanner.standaloneImages(in: line[...], references: [:]) }
+        }
+        XCTAssertLessThanOrEqual(direct.ratio, 24, direct.description)
+        XCTAssertEqual(InlineSyntaxScanner.standaloneImages(in: images(3)[...], references: [:])?.map(\.alt),
+                       ["<!--", "<!--", "<!--"])
+    }
+
     // MARK: - Round 2: what follows a comment, and comments beside tags
 
     /// GitHub: `one⏎⏎<!-- a --> <!-- b -->⏎⏎two` draws one and two only;

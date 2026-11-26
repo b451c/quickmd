@@ -142,11 +142,11 @@ enum InlineSyntaxScanner {
 
     /// For `text` starting with `[`: the index of the `]` that closes it.
     /// Nested brackets count (`[a [b] c]`), backslash-escaped ones (`\[`, `\]`)
-    /// do not. Nil when the bracket is never closed. `pairs` (the table of the
-    /// text `text` is a suffix of) turns the scan into a lookup.
-    static func closingBracket(in text: Substring, pairs: PairTable? = nil) -> String.Index? {
+    /// do not. Nil when the bracket is never closed. `pairs`: the table of the
+    /// text `text` is a suffix of — the ONE bracket matcher (`PairTable`).
+    static func closingBracket(in text: Substring, pairs: PairTable) -> String.Index? {
         guard text.utf8.first == UInt8(ascii: "[") else { return nil }
-        let lookup = pairs?.lookup(for: text)
+        let lookup = pairs.lookup(for: text)
         guard let offset = withBytes(text, { matchBracket($0, open: 0, lookup) }) else { return nil }
         return text.utf8.index(text.startIndex, offsetBy: offset)
     }
@@ -281,9 +281,9 @@ enum InlineSyntaxScanner {
     /// definition). Reference ids are looked up lowercased, as links do.
     /// An undefined `[ref]` / `[]` is NOT an image (CommonMark).
     static func image(atStartOf text: Substring, references: [String: String],
-                      pairs: PairTable? = nil) -> ImageSyntax? {
+                      pairs: PairTable) -> ImageSyntax? {
         guard text.utf8.starts(with: "![".utf8) else { return nil }
-        let lookup = pairs?.lookup(for: text)
+        let lookup = pairs.lookup(for: text)
         guard let found = withBytes(text, { scanImage($0, from: 0, references: references, lookup) }) else { return nil }
         return ImageSyntax(alt: found.alt, url: found.url,
                            end: text.utf8.index(text.startIndex, offsetBy: found.end))
@@ -307,6 +307,12 @@ enum InlineSyntaxScanner {
         // buffer access (which may have to copy a bridged string).
         guard trimmed.utf8.starts(with: "![".utf8) else { return nil }
 
+        // One pair table for the line, as `imageOnlyLine` builds one: every
+        // image's `]` and `)` are looked up. A scan per image ran to the
+        // line's end when an alt held an unclosed `<!--` (quadratic on
+        // `intro⏎` + 100 000 `![<!--](x)`, round 5); the table reads it once.
+        // Its text is the trimmed line, so offsets are the same.
+        let lookup = Lookup(table: PairTable(String(trimmed)), base: 0)
         guard let found = withBytes(trimmed, { bytes -> [(alt: String, url: String, end: Int)]? in
             var images: [(alt: String, url: String, end: Int)] = []
             var i = 0
@@ -314,7 +320,7 @@ enum InlineSyntaxScanner {
                 // HTML `<img>` lines are a separate form (`HTMLImageSyntax`,
                 // checked by the parser right after this one); the two are
                 // not mixed on one line.
-                guard let image = scanImage(bytes, from: i, references: references, nil) else { return nil }
+                guard let image = scanImage(bytes, from: i, references: references, lookup) else { return nil }
                 images.append(image)
                 i = skipWhitespace(bytes, from: image.end)
             }
@@ -638,42 +644,11 @@ enum InlineSyntaxScanner {
 
     // MARK: Scanners
 
-    /// `]` closing the `[` at `open`, by bracket depth, escapes skipped —
-    /// or the pair table's answer when there is one.
-    private static func matchBracket(_ bytes: Bytes, open: Int, _ lookup: Lookup?) -> Int? {
-        if let lookup { return lookup.closingBracket(open).flatMap { $0 < bytes.count ? $0 : nil } }
-        var depth = 0
-        var i = open
-        var codeSpans = CodeSpanScanner()
-        var comments = InlineCommentScanner()
-        /// Built on the first inner `](` only: a depth scan per `](` that
-        /// never closes went to the end of the line each time (quadratic on
-        /// `![x` + `[a](` × N, review round 7).
-        var parens: [Int: Int]?
-        while i < bytes.count {
-            if isEscape(bytes, at: i, before: bytes.count) { i += 2; continue }
-            if bytes[i] == backtick, let end = codeSpans.end(bytes, at: i) { i = end; continue }
-            // Raw HTML outranks brackets, as in `PairTable.build`.
-            if bytes[i] == lessThan, let end = comments.end(bytes, at: i) { i = end; continue }
-            switch bytes[i] {
-            case UInt8(ascii: "["): depth += 1
-            case UInt8(ascii: "]"):
-                depth -= 1
-                if depth == 0 { return i }
-                // An inner link's destination is not scanned for code spans
-                // (see `PairTable.build`).
-                if i + 1 < bytes.count, bytes[i + 1] == UInt8(ascii: "(") {
-                    if parens == nil { parens = pairParens(bytes) }
-                    if let close = parens?[i + 1] {
-                        i = close + 1
-                        continue
-                    }
-                }
-            default: break
-            }
-            i += 1
-        }
-        return nil
+    /// `]` closing the `[` at `open`: the pair table's answer
+    /// (`PairTable.build`, the one bracket matcher — escapes, code spans,
+    /// inline comments and autolinks skipped).
+    private static func matchBracket(_ bytes: Bytes, open: Int, _ lookup: Lookup) -> Int? {
+        lookup.closingBracket(open).flatMap { $0 < bytes.count ? $0 : nil }
     }
 
     /// A reference label `[ref]` at `open`: the first unescaped `]`. An
@@ -940,7 +915,7 @@ enum InlineSyntaxScanner {
 
     /// An image starting at `start` (`![`), see `image(atStartOf:references:)`.
     private static func scanImage(_ bytes: Bytes, from start: Int, references: [String: String],
-                                  _ lookup: Lookup?) -> (alt: String, url: String, end: Int)? {
+                                  _ lookup: Lookup) -> (alt: String, url: String, end: Int)? {
         guard start + 1 < bytes.count,
               bytes[start] == UInt8(ascii: "!"), bytes[start + 1] == UInt8(ascii: "["),
               let close = matchBracket(bytes, open: start + 1, lookup) else { return nil }
