@@ -100,7 +100,7 @@ enum MathFormula {
         /// Its `alignmentRect` is `Typeset.alignment`: what a line of text
         /// centres on its cap height (`FittingMathAttachment`).
         let image: NSImage
-        let ascent: CGFloat
+        /// Below the baseline (print sits the image on the baseline by it).
         let descent: CGFloat
     }
 
@@ -125,7 +125,7 @@ enum MathFormula {
             return true
         }
         image.alignmentRect = typeset.alignment
-        return Rendered(image: image, ascent: typeset.ascent, descent: typeset.descent)
+        return Rendered(image: image, descent: typeset.descent)
     }
 
     /// A formula typeset, coloured and placed for its image.
@@ -135,9 +135,8 @@ enum MathFormula {
         /// Positioned in an image of `size` (its origin is the image's).
         let display: MTMathListDisplay
         let size: CGSize
-        /// Above and below the baseline: the engine's, or more where ink lies
-        /// outside its box (`drawnBox`).
-        let ascent: CGFloat
+        /// Below the baseline: the engine's depth, or more where ink lies
+        /// below its box (`drawnBox`).
         let descent: CGFloat
         /// The box a line of text places the formula by, in the image's
         /// coordinates: from the formula's baseline down by the ENGINE's
@@ -190,8 +189,7 @@ enum MathFormula {
         let engineBottom = display.position.y - display.descent
         let alignment = CGRect(x: 0, y: engineBottom, width: size.width,
                                height: max(display.ascent + display.descent, fontSize / 2))
-        return Typeset(list: list, display: display, size: size, ascent: box.maxY, descent: -box.minY,
-                       alignment: alignment)
+        return Typeset(list: list, display: display, size: size, descent: -box.minY, alignment: alignment)
     }
 
     #if DEBUG
