@@ -947,8 +947,9 @@ struct MathRendering {
 
 /// The colour a formula of each text kind is drawn on: what `MathColorRule`
 /// judges the colours an author wrote against. The page is not always it —
-/// Auto light's `#BBBBBB` reads on the page (1.84 : 1) but not on a table's
-/// header band (1.53 : 1). The ONE place that knows each kind's background:
+/// Auto light's header band and alert tints are darker than its page, so a
+/// grey that reads on the page at 4.5 : 1 is below it there and is drawn
+/// darker. The ONE place that knows each kind's background:
 /// the converters take it as `ground` (nil = the page), and the view, the
 /// measurer, selection and print of that kind all pass it.
 enum MathGround {

@@ -681,7 +681,7 @@ final class MathEngineTests: XCTestCase {
     func testColourCommandsDrawTheirArgumentInTheirColour() {
         let theme = Self.lightTheme
         let text = NSColor(theme.textColor), background = NSColor(theme.backgroundColor)
-        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
+        let red = MathColorRule.drawnColor(NSColor(red: 1, green: 0, blue: 0, alpha: 1), on: background, textColor: text)
         func runs(_ latex: String) -> [(text: String, color: NSColor?)] {
             Self.runs(of: MathFormula.typeset(latex, fontSize: 20, textColor: text, background: background)?.display)
         }
@@ -875,83 +875,153 @@ final class MathEngineTests: XCTestCase {
 
     // MARK: - v1.17: the colour rule (owner 2026-11-26)
 
-    /// Black and near-black on a dark theme, white and near-white on a light
-    /// one, are drawn in the formula's colour on EVERY ground; the author's
-    /// colours stay unless they really vanish (the two tiers, round 5).
-    func testAnInvisibleColourIsDrawnInTheTextColour() {
-        let black = NSColor(red: 0, green: 0, blue: 0, alpha: 1), white = NSColor(red: 1, green: 1, blue: 1, alpha: 1)
-        let nearBlack = NSColor(red: 0.2, green: 0.2, blue: 0.2, alpha: 1)       // #333333
-        let nearWhite = NSColor(red: 0.933, green: 0.933, blue: 0.933, alpha: 1) // #EEEEEE
-        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
+    /// Every built-in theme (Auto light and dark included) with each ground
+    /// a formula is drawn on: the page, the table's header band, every
+    /// alert's tint.
+    private static var everyGround: [(theme: MarkdownTheme, name: String, ground: NSColor)] {
         let themes = MarkdownTheme.allBuiltInThemes + [MarkdownTheme.cached(for: .dark)]
-        XCTAssertEqual(Set(themes.map(\.isDark)), [true, false])
-        for theme in themes {
-            let text = NSColor(theme.textColor), background = NSColor(theme.backgroundColor)
-            func drawn(_ color: NSColor) -> NSColor { MathColorRule.drawnColor(color, on: background, textColor: text) }
-            let invisible = theme.isDark ? [black, nearBlack] : [white, nearWhite]
-            let visible = theme.isDark ? [white, red] : [black, red]
-            for color in invisible { XCTAssertTrue(drawn(color) === text, "\(theme.name): \(color)") }
-            for color in visible { XCTAssertTrue(drawn(color) === color, "\(theme.name): \(color)") }
-            XCTAssertGreaterThanOrEqual(MathColorRule.contrast(text, on: background) ?? 0,
-                                        MathColorRule.minimumContrast(for: text),
-                                        "\(theme.name): its own text reads")
+        return themes.flatMap { theme -> [(theme: MarkdownTheme, name: String, ground: NSColor)] in
+            let page = MathGround.page(theme)
+            let label = "\(theme.name)\(theme.isDark ? " dark" : "")"
+            return [(theme, "\(label) page", page), (theme, "\(label) header", MathGround.tableHeader(theme, page: page))]
+                + AlertKind.allCases.map { (theme, "\(label) \($0.rawValue)", MathGround.alert($0, theme: theme, page: page)) }
         }
-        // Black on EVERY dark ground, white on every light one: the page, the
-        // table's header band, every alert's tint (at 1.75 : 1 black stayed
-        // black on Dracula's header band, 2.29 : 1).
-        for theme in themes {
-            let text = NSColor(theme.textColor), page = MathGround.page(theme)
-            let grounds = [page, MathGround.tableHeader(theme, page: page)]
-                + AlertKind.allCases.map { MathGround.alert($0, theme: theme, page: page) }
-            for ground in grounds {
-                XCTAssertTrue(MathColorRule.drawnColor(theme.isDark ? black : white, on: ground, textColor: text) === text,
-                              "\(theme.name): \(ground)")
+    }
+
+    private static func srgb(_ hex: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+
+    /// F6 (owner, board 2): an author's colour below 4.5 : 1 against what it
+    /// is drawn on keeps its hue and only moves in lightness (OKLCH), exactly
+    /// to 4.5 : 1, lighter on a dark ground and darker on a light one; one at
+    /// 4.5 or more is drawn as written. A grid of 6 × 6 × 6 sRGB colours on
+    /// every ground of every theme. Roles and relations only: the contrast
+    /// reached, the identity, the direction, the hue (where the colour has
+    /// one and sRGB can hold it). Control: the round-7 rule (3 : 1 for greys,
+    /// 1.75 : 1 for colours, the text colour below) leaves blue at 1.93 on
+    /// Auto dark's page.
+    func testAColourBelowTheContrastMovesInLightnessOnly() {
+        let levels = [0x00, 0x33, 0x66, 0x99, 0xCC, 0xFF]
+        let grid = levels.flatMap { r in levels.flatMap { g in levels.map { b in Self.srgb(r << 16 | g << 8 | b) } } }
+        for (theme, name, ground) in Self.everyGround {
+            let text = NSColor(theme.textColor)
+            let dark = (MathColorRule.contrast(.white, on: ground) ?? 0) > (MathColorRule.contrast(.black, on: ground) ?? 0)
+            for written in grid {
+                let drawn = MathColorRule.drawnColor(written, on: ground, textColor: text)
+                let before = MathColorRule.contrast(written, on: ground) ?? 0
+                let label = "\(name): \(written)"
+                if before >= MathColorRule.minimumContrast {
+                    XCTAssertTrue(drawn === written, "\(label): as written")
+                    continue
+                }
+                if drawn === text { continue }   // the pure cases (their own test)
+                XCTAssertEqual(MathColorRule.contrast(drawn, on: ground) ?? 0, MathColorRule.minimumContrast,
+                               accuracy: 0.01, "\(label): exactly 4.5")
+                let from = MathColorRule.OKLCH(written), to = MathColorRule.OKLCH(drawn)
+                XCTAssertEqual(to.lightness > from.lightness, dark, "\(label): lighter on a dark ground, darker on a light one")
+                if from.chroma > 0.03, to.chroma > 0.03 {
+                    let turn = abs(remainder(to.hue - from.hue, 2 * .pi))
+                    XCTAssertLessThan(turn, 0.02, "\(label): the hue kept")
+                    XCTAssertLessThanOrEqual(to.chroma, from.chroma + 0.002, "\(label): no chroma added")
+                }
+                if from.chroma <= 0.0001 { XCTAssertLessThan(to.chroma, 0.0001, "\(label): a grey stays grey") }
             }
         }
-        // Colours picked to be seen stay, even faint ones (below 3 : 1): pure
-        // blue on Auto dark, CSS orange on Auto light — while a GREY that
-        // reads exactly as faintly there is replaced. One number could not do
-        // both (round 4 replaced the blue; 1.75 for all kept black on
-        // Dracula's header band).
-        let dark = Self.darkTheme, light = Self.lightTheme
-        let blue = NSColor(red: 0, green: 0, blue: 1, alpha: 1), orange = NSColor(red: 1, green: 0.647, blue: 0, alpha: 1)
-        for (colour, theme, text) in [(blue, dark, white), (orange, light, black)] {
-            let page = NSColor(theme.backgroundColor)
-            let faint = MathColorRule.contrast(colour, on: page) ?? 0
-            XCTAssertLessThan(faint, MathColorRule.neutralMinimumContrast, "\(theme.name): a faint colour")
-            XCTAssertTrue(MathColorRule.drawnColor(colour, on: page, textColor: text) === colour, "\(theme.name)")
-            // The grey whose contrast on that page is nearest the colour's.
-            let grey = (0...255).map { NSColor(srgbRed: CGFloat($0) / 255, green: CGFloat($0) / 255,
-                                               blue: CGFloat($0) / 255, alpha: 1) }
-                .min { abs((MathColorRule.contrast($0, on: page) ?? 99) - faint)
-                    < abs((MathColorRule.contrast($1, on: page) ?? 99) - faint) }!
-            XCTAssertEqual(MathColorRule.contrast(grey, on: page) ?? 0, faint, accuracy: 0.05)
-            XCTAssertTrue(MathColorRule.drawnColor(grey, on: page, textColor: text) === text, "\(theme.name): a grey")
+        // The board's case: pure blue on Auto dark's page.
+        let page = MathGround.page(Self.darkTheme), blue = Self.srgb(0x0000FF)
+        XCTAssertLessThan(MathColorRule.contrast(blue, on: page) ?? 9, 2)
+        let lighter = MathColorRule.drawnColor(blue, on: page, textColor: NSColor(Self.darkTheme.textColor))
+        XCTAssertEqual(MathColorRule.contrast(lighter, on: page) ?? 0, 4.5, accuracy: 0.01)
+        XCTAssertGreaterThan(MathColorRule.OKLCH(lighter).lightness, MathColorRule.OKLCH(blue).lightness)
+    }
+
+    /// F6: PURE black on a dark ground and PURE white on a light one are the
+    /// formula's own colour (the author's ink on the other theme), on every
+    /// ground; a near-black or near-white is a colour like the others (moved
+    /// to 4.5 : 1, still a grey); black on a light ground and white on a dark
+    /// one are drawn as written. The formula's own colour on a box it does
+    /// not read on is black or white, whichever reads.
+    func testPureBlackOnDarkAndPureWhiteOnLightAreTheFormulasColour() {
+        let black = Self.srgb(0x000000), white = Self.srgb(0xFFFFFF)
+        for (theme, name, ground) in Self.everyGround {
+            let text = NSColor(theme.textColor)
+            XCTAssertGreaterThanOrEqual(MathColorRule.contrast(text, on: ground) ?? 0, MathColorRule.formulaInkMinimumContrast,
+                                        "\(name): its own text reads")
+            let (gone, kept) = theme.isDark ? (black, white) : (white, black)
+            XCTAssertTrue(MathColorRule.drawnColor(gone, on: ground, textColor: text) === text, "\(name): the text colour")
+            XCTAssertTrue(MathColorRule.drawnColor(kept, on: ground, textColor: text) === kept, "\(name): as written")
+            let near = theme.isDark ? Self.srgb(0x1A1A1A) : Self.srgb(0xF0F0F0)
+            let moved = MathColorRule.drawnColor(near, on: ground, textColor: text)
+            XCTAssertFalse(moved === text, "\(name): a near one is not the pure one")
+            XCTAssertEqual(MathColorRule.contrast(moved, on: ground) ?? 0, 4.5, accuracy: 0.01, name)
+            XCTAssertLessThan(MathColorRule.OKLCH(moved).chroma, 0.0001, "\(name): still a grey")
         }
-        // Which written colours count as black, white or grey.
-        func srgb(_ hex: Int) -> NSColor {
-            NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
-                    blue: CGFloat(hex & 255) / 255, alpha: 1)
+        // The formula's own colour on an author's box.
+        let yellow = Self.srgb(0xFFFF00), navy = Self.srgb(0x000066)
+        XCTAssertTrue(Self.same(MathColorRule.formulaInk(.white, on: yellow), .black))
+        XCTAssertTrue(Self.same(MathColorRule.formulaInk(black, on: navy), .white))
+        XCTAssertTrue(MathColorRule.formulaInk(black, on: yellow) === black)
+        // Pure black on a dark box in a light theme: the text colour does not read there either.
+        XCTAssertTrue(Self.same(MathColorRule.drawnColor(black, on: navy, textColor: black), .white))
+    }
+
+    /// F6: the drawn colour is monotone and continuous in the written
+    /// lightness — for a hue and chroma on a ground, every lightness below
+    /// the one that reads is drawn AT it, every one above as written — so
+    /// two shades an author tells apart never swap, and no step of the
+    /// written colour makes a jump. One step of written lightness (1/400)
+    /// moves the drawn one by at most that.
+    func testTheDrawnColourIsMonotoneAndContinuousInTheWrittenLightness() {
+        let grounds = [("Auto dark page", MathGround.page(Self.darkTheme), true),
+                       ("Auto light page", MathGround.page(Self.lightTheme), false)]
+        for (name, ground, dark) in grounds {
+            for (hue, chroma) in [(0.5, 0.10), (2.0, 0.08), (4.2, 0.12), (5.5, 0.05), (1.0, 0.0)] {
+                var previous: Double?
+                for step in 1..<400 {
+                    let lightness = Double(step) / 400
+                    let written = MathColorRule.OKLCH(lightness: lightness, chroma: chroma, hue: hue).color(lightness: lightness)
+                    // Only the shades sRGB holds at this chroma (one family).
+                    guard abs(MathColorRule.OKLCH(written).chroma - chroma) < 0.002 else { previous = nil; continue }
+                    let drawn = MathColorRule.OKLCH(MathColorRule.drawnColor(written, on: ground, textColor: .gray)).lightness
+                    let shown = MathColorRule.OKLCH(written).lightness
+                    if let previous {
+                        XCTAssertGreaterThanOrEqual(drawn, previous - 0.0005, "\(name) h \(hue) c \(chroma): monotone")
+                        XCTAssertLessThanOrEqual(drawn - previous, 1.0 / 400 + 0.003, "\(name) h \(hue): continuous")
+                    }
+                    if dark { XCTAssertGreaterThanOrEqual(drawn, shown - 0.0005) } else { XCTAssertLessThanOrEqual(drawn, shown + 0.0005) }
+                    previous = drawn
+                }
+            }
         }
-        // Black, white and the greys need (nearly) 3 : 1, colours 1.75 : 1,
-        // muted ones in between (round 7: a function of chroma).
-        for hex in [0x000000, 0xFFFFFF, 0x808080, 0xBBBBBB, 0xA9A9A9, 0x221E1F, 0x949698, 0x708090, 0x93A1A1] {
-            XCTAssertGreaterThanOrEqual(MathColorRule.minimumContrast(for: srgb(hex)), 2.4,
-                                        String(format: "#%06X is a grey", hex))
+    }
+
+    /// F6: the rule runs once per (written colour, ground, formula colour)
+    /// and is kept: the key carries the ground (the same colour on the page
+    /// and on a header band is two decisions with two results), and a
+    /// document of 5 000 formulas in two colours on one ground pays two
+    /// decisions, not one per formula (work counter).
+    func testTheColourRuleRunsOncePerColourAndGround() {
+        let theme = Self.darkTheme
+        let text = NSColor(theme.textColor), page = MathGround.page(theme), header = MathGround.tableHeader(theme)
+        let purple = Self.srgb(0x800080)
+        let before = MathColorRule.evaluationsForTesting
+        let onPage = MathColorRule.drawnColor(purple, on: page, textColor: text)
+        let onHeader = MathColorRule.drawnColor(purple, on: header, textColor: text)
+        _ = MathColorRule.drawnColor(purple, on: page, textColor: text)
+        XCTAssertLessThanOrEqual(MathColorRule.evaluationsForTesting - before, 2, "kept per colour and ground")
+        XCTAssertFalse(Self.same(onPage, onHeader), "the ground is in the key")
+        XCTAssertEqual(MathColorRule.contrast(onHeader, on: header) ?? 0, 4.5, accuracy: 0.01)
+        // 5 000 formulas: two decisions at most, whatever the cache held before.
+        let start = MathColorRule.evaluationsForTesting
+        for index in 0..<5000 {
+            let latex = index.isMultiple(of: 2) ? #"\textcolor{purple}{x_{\#(index)}}"# : #"\color{blue} y_{\#(index)}"#
+            _ = MathFormula.render(latex, fontSize: 14, textColor: text, background: page, labelMode: .text,
+                                   textAlignment: .left)
         }
-        for hex in [0xFF0000, 0x0000FF, 0x000080, 0x800080, 0xFFA500] {
-            XCTAssertEqual(MathColorRule.minimumContrast(for: srgb(hex)), MathColorRule.colourMinimumContrast,
-                           String(format: "#%06X is a colour", hex))
-        }
-        for hex in [0x5F9EA0, 0xBC8F8F] {
-            let need = MathColorRule.minimumContrast(for: srgb(hex))
-            XCTAssertTrue(need > MathColorRule.colourMinimumContrast && need < 2.3, String(format: "#%06X: %.2f", hex, need))
-        }
-        // On a box whose colour the text colour does not read on: black or white, whichever reads.
-        let yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
-        XCTAssertTrue(Self.same(MathColorRule.drawnColor(.white, on: yellow, textColor: .white), .black))
-        XCTAssertTrue(Self.same(MathColorRule.drawnColor(black, on: NSColor(red: 0, green: 0, blue: 0.4, alpha: 1),
-                                                         textColor: black), .white))
+        XCTAssertLessThanOrEqual(MathColorRule.evaluationsForTesting - start, 2, "not one per formula")
+        XCTAssertLessThanOrEqual(MathColorRule.drawnCacheCountForTesting, MathColorRule.drawnCacheLimit)
     }
 
     /// The rule on every path that typesets: the renderer every path calls,
@@ -966,7 +1036,9 @@ final class MathEngineTests: XCTestCase {
         let runs = Self.runs(of: MathFormula.typeset(#"{\color{#000000} x} + \textcolor{#FF0000}{y}"#, fontSize: 20,
                                                      textColor: darkText, background: darkBackground)?.display)
         XCTAssertTrue(Self.same(runs.first { $0.text == "x" }?.color, darkText), "\(runs)")
-        XCTAssertTrue(Self.same(runs.first { $0.text == "y" }?.color, NSColor(red: 1, green: 0, blue: 0, alpha: 1)))
+        let red = MathColorRule.drawnColor(NSColor(red: 1, green: 0, blue: 0, alpha: 1), on: darkBackground,
+                                           textColor: darkText)
+        XCTAssertTrue(Self.same(runs.first { $0.text == "y" }?.color, red))
         // Each closure of the seam: what is drawn reads on the theme's page.
         let engine = MathRendering.swiftMath
         XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImage(blackX, dark, 14), on: darkBackground), 0, "inline")
@@ -987,12 +1059,12 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The rule judges against what a formula is REALLY drawn on
-    /// (`MathGround`): on Auto light the lightest grey that still reads on
-    /// the page stays as written there — in a paragraph, a quote, a table's
-    /// body — but not on a table's header band or an alert's tint (both
-    /// darker), where it is drawn in the text colour. Through the measurer,
-    /// as the app builds the rows. The grey is found from the rule's own
-    /// number for greys, so the test holds for any `neutralMinimumContrast`.
+    /// (`MathGround`): on Auto light the lightest grey that reads on the
+    /// page (`minimumContrast`) stays as written there — in a paragraph, a
+    /// quote, a table's body — but on a table's header band or an alert's
+    /// tint (both darker) it is drawn darker, at exactly 4.5 : 1 against
+    /// THAT ground. Through the measurer, as the app builds the rows; read
+    /// from the pixels (the strongest contrast a glyph reaches).
     @MainActor
     func testTheColourRuleJudgesAgainstTheGroundOfEachTextKind() {
         let theme = Self.lightTheme
@@ -1001,13 +1073,22 @@ final class MathEngineTests: XCTestCase {
             NSColor(srgbRed: CGFloat(level) / 255, green: CGFloat(level) / 255, blue: CGFloat(level) / 255, alpha: 1)
         }
         guard let level = (0...255).last(where: {
-            (MathColorRule.contrast(greyLevel($0), on: page) ?? 0) >= MathColorRule.neutralMinimumContrast
+            (MathColorRule.contrast(greyLevel($0), on: page) ?? 0) >= MathColorRule.minimumContrast
         }) else { return XCTFail("no grey reads on the page") }
         let grey = greyLevel(level), hex = String(format: "#%02X%02X%02X", level, level, level)
-        XCTAssertEqual(MathColorRule.minimumContrast(for: grey), MathColorRule.neutralMinimumContrast)
-        XCTAssertLessThan(MathColorRule.contrast(grey, on: header) ?? 9, MathColorRule.neutralMinimumContrast)
-        // A pixel stronger than the grey itself can be on the page: the text colour.
-        let strongerThanGrey = (MathColorRule.contrast(grey, on: page) ?? 3) * 1.25
+        let asWritten = MathColorRule.contrast(grey, on: page) ?? 0
+        XCTAssertLessThan(MathColorRule.contrast(grey, on: header) ?? 9, MathColorRule.minimumContrast)
+        /// The strongest contrast any pixel of `image` has on `ground`.
+        func strongest(_ image: NSImage, on ground: NSColor) -> CGFloat {
+            let rep = Self.bitmap(image.size, background: ground) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
+            var most: CGFloat = 1
+            for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide {
+                    if let pixel = rep.colorAt(x: x, y: y) { most = max(most, MathColorRule.contrast(pixel, on: ground) ?? 1) }
+                }
+            }
+            return most
+        }
         let formula = "$\\textcolor{\(hex)}{x}$"
         let markdown = [
             "Text \(formula) here.", "",
@@ -1032,18 +1113,16 @@ final class MathEngineTests: XCTestCase {
             switch block.content {
             case .text, .blockquote:
                 for image in images(measured.converted[block.id]) {
-                    XCTAssertEqual(Self.visiblePixels(image, on: page, above: strongerThanGrey), 0,
-                                   "\(block.content): as written on the page")
+                    XCTAssertEqual(strongest(image, on: page), asWritten, accuracy: 0.05, "\(block.content): as written")
                     checked += 1
                 }
             case .alert(let kind, _):
                 let ground = MathGround.alert(kind, theme: theme)
-                XCTAssertLessThan(MathColorRule.contrast(grey, on: ground) ?? 9, MathColorRule.neutralMinimumContrast)
+                XCTAssertLessThan(MathColorRule.contrast(grey, on: ground) ?? 9, MathColorRule.minimumContrast)
                 let found = images(measured.converted[block.id])
                 XCTAssertEqual(found.count, 2, "inline and display")
                 for image in found {
-                    XCTAssertGreaterThan(Self.visiblePixels(image, on: ground, above: strongerThanGrey), 0,
-                                         "alert: the text colour")
+                    XCTAssertEqual(strongest(image, on: ground), 4.5, accuracy: 0.05, "alert: 4.5 against the tint")
                     checked += 1
                 }
             case .table:
@@ -1051,10 +1130,8 @@ final class MathEngineTests: XCTestCase {
                 let found = images(table.string)
                 XCTAssertEqual(found.count, 2)
                 if found.count == 2 {
-                    XCTAssertGreaterThan(Self.visiblePixels(found[0], on: header, above: strongerThanGrey), 0,
-                                         "header band: the text colour")
-                    XCTAssertEqual(Self.visiblePixels(found[1], on: page, above: strongerThanGrey), 0,
-                                   "body cell: as written")
+                    XCTAssertEqual(strongest(found[0], on: header), 4.5, accuracy: 0.05, "header band: 4.5 against it")
+                    XCTAssertEqual(strongest(found[1], on: page), asWritten, accuracy: 0.05, "body cell: as written")
                     checked += 2
                 }
             default:
@@ -1106,7 +1183,9 @@ final class MathEngineTests: XCTestCase {
         }
         // In a table cell.
         let cell = runs(#"\begin{matrix} \textcolor{red}{x} & y \end{matrix}"#)
-        XCTAssertTrue(Self.same(cell.first { $0.text == "x" }?.color, NSColor(red: 1, green: 0, blue: 0, alpha: 1)))
+        let red = MathColorRule.drawnColor(NSColor(red: 1, green: 0, blue: 0, alpha: 1),
+                                           on: NSColor(theme.backgroundColor), textColor: text)
+        XCTAssertTrue(Self.same(cell.first { $0.text == "x" }?.color, red))
         // Unknown: the content in the text colour.
         XCTAssertNil(MathColorNames.hex(for: "notacolour"))
         let unknown = runs(#"\textcolor{notacolour}{x}"#)
@@ -1194,6 +1273,12 @@ final class MathEngineTests: XCTestCase {
 
     // MARK: - v1.17: colour review (round 7)
 
+    /// `colour` as the colour rule draws it on the light theme's page (red,
+    /// at 3.8 : 1 there, a darker red; blue as written).
+    private static func drawnOnTheLightPage(_ colour: NSColor) -> NSColor {
+        MathColorRule.drawnColor(colour, on: NSColor(lightTheme.backgroundColor), textColor: NSColor(lightTheme.textColor))
+    }
+
     /// The glyph runs of `latex` typeset in the light theme, each with its colour.
     private func colouredRuns(_ latex: String, file: StaticString = #filePath,
                               line: UInt = #line) -> [(text: String, color: NSColor?)] {
@@ -1228,7 +1313,8 @@ final class MathEngineTests: XCTestCase {
     /// space. Each case below is (formula, drawn in the colour, drawn in the
     /// text colour); the control at the end shows the one-argument reading.
     func testAColourSwitchColoursTheRestOfItsGroup() {
-        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1), blue = NSColor(red: 0, green: 0, blue: 1, alpha: 1)
+        let red = Self.drawnOnTheLightPage(NSColor(red: 1, green: 0, blue: 0, alpha: 1))
+        let blue = Self.drawnOnTheLightPage(NSColor(red: 0, green: 0, blue: 1, alpha: 1))
         let cases: [(String, String, String)] = [
             (#"{\color{red}Red}"#, "Red", ""),
             (#"{\color{red} a+b=c} + d"#, "a+b=c", "+d"),
@@ -1299,7 +1385,8 @@ final class MathEngineTests: XCTestCase {
         let engineOnly = MTTypesetter.createLineForMathList(oneArgument, font: font, style: .display)
         engineOnly?.textColor = .black
         let runs = Self.runs(of: engineOnly)
-        XCTAssertEqual(runs.filter { Self.same($0.color, red) }.map(\.text).joined(), "R")
+        // (the engine alone applies no colour rule: the colour as written)
+        XCTAssertEqual(runs.filter { Self.same($0.color, NSColor(red: 1, green: 0, blue: 0, alpha: 1)) }.map(\.text).joined(), "R")
     }
 
     /// P2: the switch must not change the spacing of what follows it. The
@@ -1378,49 +1465,6 @@ final class MathEngineTests: XCTestCase {
             }
             XCTAssertLessThan(result.ratio, 24, "\(chain): \(result)")
         }
-    }
-
-    /// P4: the contrast a written colour needs is ONE continuous function of
-    /// its chroma (`MathColorRule.minimumContrast(for:)`): 3 : 1 for black,
-    /// white and greys, falling linearly to 1.75 : 1 at chroma 0.30 and
-    /// beyond. Rounds 5–6 had a step at 0.15 that split twins: #6B6B8F
-    /// (0.141) replaced on Dracula's page at 2.80 : 1, #6B6B92 (0.153) kept
-    /// at 2.81 : 1. Control: that step, applied to the same twins, splits them.
-    func testTheContrastAColourNeedsFallsWithItsChroma() {
-        func srgb(_ hex: Int) -> NSColor {
-            NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
-                    blue: CGFloat(hex & 255) / 255, alpha: 1)
-        }
-        let need = { (hex: Int) in MathColorRule.minimumContrast(for: srgb(hex)) }
-        for hex in [0x000000, 0xFFFFFF, 0x808080, 0xBBBBBB] { XCTAssertEqual(need(hex), 3, accuracy: 0.0001) }
-        for hex in [0xFF0000, 0x0000FF, 0x008000, 0xFFA500, 0xFFFF00, 0x800080, 0x000080] {
-            XCTAssertEqual(need(hex), 1.75, accuracy: 0.0001, String(format: "#%06X", hex))
-        }
-        XCTAssertEqual(need(0x6B6B8F), 3 - 1.25 * (36.0 / 255) / 0.30, accuracy: 0.0001)
-        // Continuous and falling: one step of chroma (1/255) moves it by at most its slope.
-        let slope = (MathColorRule.neutralMinimumContrast - MathColorRule.colourMinimumContrast) / MathColorRule.fullChroma
-        var previous = need(0x606060)
-        for blue in 0x61...0xFF {
-            let next = need(0x606000 + blue)
-            XCTAssertLessThanOrEqual(next, previous + 0.0001)
-            XCTAssertLessThanOrEqual(previous - next, slope / 255 + 0.0001)
-            previous = next
-        }
-        // The twins on Dracula's page: both kept now.
-        guard let dracula = MarkdownTheme.allBuiltInThemes.first(where: { $0.name == "Dracula" }) else {
-            return XCTFail("Dracula")
-        }
-        let page = MathGround.page(dracula), text = NSColor(dracula.textColor)
-        let twins = [srgb(0x6B6B8F), srgb(0x6B6B92)]
-        XCTAssertEqual(MathColorRule.contrast(twins[0], on: page) ?? 0, 2.80, accuracy: 0.01)
-        XCTAssertEqual(MathColorRule.contrast(twins[1], on: page) ?? 0, 2.81, accuracy: 0.01)
-        for twin in twins { XCTAssertTrue(MathColorRule.drawnColor(twin, on: page, textColor: text) === twin) }
-        // Control: the old step (3 below chroma 0.15, else 1.75) splits them.
-        let stepped = twins.map { twin -> Bool in
-            let need: CGFloat = (MathColorRule.chroma(twin) ?? 1) < 0.15 ? 3 : 1.75
-            return (MathColorRule.contrast(twin, on: page) ?? 0) >= need
-        }
-        XCTAssertEqual(stepped, [false, true])
     }
 
     // MARK: - v1.17: measured is drawn (taller inline fractions, new spacing)
@@ -2184,7 +2228,7 @@ final class MathEngineTests: XCTestCase {
     @MainActor
     func testABreakFallsInsideATopLevelColourRun() {
         let fontSize = BlockLayout.Math.fontSize
-        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
+        let red = MathColorRule.drawnColor(NSColor(red: 1, green: 0, blue: 0, alpha: 1), on: .white, textColor: .black)
         let terms = (1...26).map { "a_{\($0)}" }.joined(separator: " + ")
         func layoutRuns(_ latex: String, _ column: CGFloat) -> [[(text: String, color: NSColor?)]] {
             guard let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black,
@@ -2660,7 +2704,7 @@ final class MathEngineTests: XCTestCase {
     /// reading). Control: the round-7 pass writes `x^\color{red}{2 + y}` and
     /// `x\color{red}{^2 + y}`.
     func testAColourSwitchNextToAScriptKeepsTheScriptsBase() {
-        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
+        let red = Self.drawnOnTheLightPage(NSColor(red: 1, green: 0, blue: 0, alpha: 1))
         XCTAssertEqual(MathColorNames.prepare(#"x^\color{red}2 + y"#).latex, #"x^\color{red}{2} + y"#)
         XCTAssertEqual(MathColorNames.prepare(#"x^\color{red}{ab} + y"#).latex, #"x^\color{red}{ab} + y"#)
         XCTAssertEqual(MathColorNames.prepare(#"x_\color{red}\alpha + y"#).latex, #"x_\color{red}{\alpha} + y"#)

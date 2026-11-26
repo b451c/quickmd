@@ -4,99 +4,216 @@ import AppKit
 
 /// What colour a formula's author asked for is drawn in.
 ///
-/// The owner's rule (2026-11-26, on the engine board; its numbers rounds 5
-/// and 7): colours written in a formula (`\color`, `\textcolor`,
-/// `\colorbox`; a name, a model or `#RRGGBB`, see `MathColorNames`) are
-/// drawn as written — EXCEPT black on a dark theme and white on a light one
-/// (and the greys near them), which are drawn in the formula's own colour.
-/// The author's other colours are honoured; only one that really vanishes
-/// is replaced.
+/// The owner's rule (2026-11-26, board 2 of round 8, candidate C with its
+/// exception): a colour written in a formula (`\color`, `\textcolor`,
+/// `\colorbox`'s content; a name, a model or `#RRGGBB`, see
+/// `MathColorNames`) is drawn as written when its contrast (WCAG 2) against
+/// what it is drawn on is `minimumContrast` (4.5 : 1, WCAG AA for text) or
+/// more. Below that it keeps its hue and its chroma (as much as sRGB holds)
+/// and only its LIGHTNESS moves, in OKLCH, exactly as far as 4.5 : 1 —
+/// lighter on a dark ground, darker on a light one (`adjusted`) —: pure blue
+/// on Auto dark's page becomes a lighter blue, yellow on white an olive, CSS
+/// green and purple on dark grounds lighter greens and purples; greys go the
+/// same way (#333333 on a dark page becomes the grey that reads at 4.5).
+/// Two exceptions: PURE black on a dark ground and PURE white on a light
+/// one are the formula's own colour (`formulaInk`) — the author's "ink" on
+/// the other theme. Why OKLCH: its lightness is perceptual and its hue does
+/// not drift when the lightness moves (in CIELAB a blue made lighter turns
+/// purple). Until board 2 the rule kept a colour down to 3 : 1 (greys) or
+/// 1.75 : 1 (colours) and replaced it with the text colour below: pure blue
+/// on Auto dark's page stayed at 1.93 : 1, hard to read.
 ///
-/// A contrast rule (WCAG 2) against what the colour is really drawn on
-/// (`MathGround`: the page, a table's header band, an alert's tint, print's
-/// white paper) or the box an author's `\colorbox` paints. How much
-/// contrast a written colour needs falls with its CHROMA (sRGB: the largest
-/// component minus the smallest, 0…1), in one place,
-/// `minimumContrast(for:)`: `neutralMinimumContrast` (WCAG's 3 : 1 for
-/// graphics and large text) for black, white and greys (chroma 0), falling
-/// linearly to `colourMinimumContrast` (1.75 : 1) at `fullChroma` (0.30) and
-/// beyond. Why a slope and not a step: rounds 5 and 6 had two tiers split at
-/// chroma 0.15, and twins fell on either side — #6B6B8F (0.141) was
-/// replaced on Dracula's page at 2.80 : 1 while #6B6B92 (0.153) stayed at
-/// 2.81 : 1; now they need 2.41 and 2.36 and both stay.
-/// - Black on every dark ground QuickMD ships is 1.27–2.29 : 1 (Dracula's
-///   header band the highest), white on every light one 1.00–1.25 : 1:
-///   always replaced. `#808080` goes on the dark header bands of Dracula,
-///   Gruvbox and Nord and on Nord's alerts (2.32–2.99); `#BBBBBB` on every
-///   light ground (1.53–1.92).
-/// - Every named colour has chroma 0.50 or more (CSS `green` and `purple`
-///   0.50, `red`, `blue`, `orange`, `yellow` 1.0), so it needs 1.75. Gone:
-///   yellow on every light ground (1.00–1.17), CSS `purple` on every dark
-///   ground but Auto dark's page (1.03–1.65), pure blue on every dark ground
-///   but Auto dark's page and alert tints (1.07–1.75), CSS `orange` on the
-///   header bands and most alert tints of Auto light and Solarized Light
-///   (1.57–1.75). Kept: red everywhere (2.29 and up), CSS `green` everywhere
-///   (1.78 and up), `orange` on every light page (1.83 and up), pure blue
-///   on Auto dark's page (1.93). (The slope left this table of ten colours
-///   on every built-in ground exactly as the two tiers had it.)
-/// One number cannot do both: pure blue on a dark page (at most 1.93) sits
-/// below black on Dracula's header band (2.29). (Round 4 used 3 for every
-/// colour; 1.75 for every colour left black on that band.)
+/// "What it is drawn on" is the formula's ground (`MathGround`: the page, a
+/// table's header band, an alert's tint; print: white paper) or the box an
+/// author's `\colorbox` / `\fcolorbox` paints: ink on a box is judged
+/// against the box. Boxes themselves are drawn as written, never adjusted.
+/// The formula's own colour on a box it does not read on is black or white,
+/// whichever reads better (`formulaInk`).
 ///
-/// Text on a `\colorbox` is held to the same rule against the BOX: a white
-/// box on a dark theme would otherwise carry the theme's light text. It
-/// takes the formula's colour when that reads on the box, else black or
-/// white, whichever reads better. The box itself is drawn as written: a box
-/// the colour of the page hides nothing.
-///
-/// A colour nothing reads gives no colour, so its argument is drawn in the
-/// formula's colour — the content is never dropped.
-///
+/// One pure function, deterministic (fixed bisections), computed once per
+/// (written colour, ground, formula colour) and kept (`drawnCache`): a
+/// document of thousands of formulas in a few colours pays it a few times.
+/// Used on the main thread, as the formula caches (`MathFormula.cache`).
 /// Compiled into the app and the test target; every path that typesets
 /// (`MathFormula.render`) goes through `drawnColor`.
 enum MathColorRule {
-    /// The contrast black, white and greys (chroma 0) need to be drawn as written.
-    static let neutralMinimumContrast: CGFloat = 3
-    /// The contrast a colour of chroma `fullChroma` or more needs.
-    static let colourMinimumContrast: CGFloat = 1.75
-    /// The chroma from which a colour needs only `colourMinimumContrast`:
-    /// 0.30 (77 of 255). Below it the need rises linearly to
-    /// `neutralMinimumContrast` at 0: the slate greys (0.125–0.133) need
-    /// about 2.45, `rosybrown` (0.18) 2.27, `cadetblue` (0.25) 1.94.
-    static let fullChroma: CGFloat = 0.30
+    /// The contrast an author's colour is drawn with at least: 4.5 : 1.
+    static let minimumContrast: CGFloat = 4.5
 
-    /// sRGB chroma of `color` (the largest component minus the smallest,
-    /// 0…1), or nil when it has no sRGB value.
-    static func chroma(_ color: NSColor) -> CGFloat? {
-        guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
-        let components = [srgb.redComponent, srgb.greenComponent, srgb.blueComponent]
-        return (components.max() ?? 0) - (components.min() ?? 0)
+    /// The contrast at which the formula's own colour still counts as
+    /// reading on a box (WCAG's 3 : 1 for large text; every built-in theme's
+    /// text colour has 3.6 : 1 or more on each of its grounds, Solarized
+    /// Light's header band the lowest). The formula's own colour is the
+    /// theme's choice and is never moved; only the author's colours are.
+    static let formulaInkMinimumContrast: CGFloat = 3
+
+    /// THE rule: `written` as it is drawn on `ground` in a formula whose own
+    /// colour is `textColor`. A colour with no sRGB value (a pattern) is left
+    /// alone.
+    static func drawnColor(_ written: NSColor, on ground: NSColor, textColor: NSColor) -> NSColor {
+        guard let key = DrawnKey(written: written, ground: ground, textColor: textColor) else { return written }
+        if let kept = drawnCache[key] { return kept.color(written: written, textColor: textColor) }
+        if drawnCache.count >= drawnCacheLimit { drawnCache.removeAll() }
+        #if DEBUG
+        evaluationsForTesting += 1
+        #endif
+        let made = decide(written, on: ground, textColor: textColor)
+        drawnCache[key] = made
+        return made.color(written: written, textColor: textColor)
     }
 
-    /// THE function of the rule: the least contrast (WCAG 2 ratio, 1…21) at
-    /// which `written` is drawn as written — `neutralMinimumContrast` at
-    /// chroma 0, falling linearly to `colourMinimumContrast` at `fullChroma`
-    /// and beyond. A colour with no sRGB value cannot be judged
-    /// (`contrast` gives nil) and is left alone.
-    static func minimumContrast(for written: NSColor) -> CGFloat {
-        let share = min(1, max(0, (chroma(written) ?? fullChroma) / fullChroma))
-        return neutralMinimumContrast - (neutralMinimumContrast - colourMinimumContrast) * share
-    }
-
-    /// THE rule: `written` as it is drawn on `background` in a formula whose
-    /// own colour is `textColor`.
-    /// - `written` reads on `background` (or cannot be judged): `written`.
-    /// - It does not: `textColor`, when that reads there (always, on a
-    ///   theme's own background) — else black or white, whichever contrasts
-    ///   more with `background` (text on an author's box).
-    static func drawnColor(_ written: NSColor, on background: NSColor, textColor: NSColor) -> NSColor {
-        guard let ratio = contrast(written, on: background), ratio < minimumContrast(for: written) else { return written }
-        if let text = contrast(textColor, on: background), text < minimumContrast(for: textColor) {
-            let onBlack = contrast(.black, on: background) ?? 0
-            let onWhite = contrast(.white, on: background) ?? 0
-            return onBlack >= onWhite ? .black : .white
+    /// What the rule decided for one (colour, ground, formula colour).
+    private enum Drawn {
+        /// `formulaInk(nil)`: the formula's own colour; else black or white.
+        case asWritten, formulaInk(NSColor?), adjusted(NSColor)
+        /// As written and the formula's own colour come back as the very
+        /// objects (`===`: the tree walk leaves such a display alone).
+        func color(written: NSColor, textColor: NSColor) -> NSColor {
+            switch self {
+            case .asWritten: return written
+            case .formulaInk(let ink): return ink ?? textColor
+            case .adjusted(let color): return color
+            }
         }
-        return textColor
+    }
+
+    private static func decide(_ written: NSColor, on ground: NSColor, textColor: NSColor) -> Drawn {
+        guard let ratio = contrast(written, on: ground), ratio < minimumContrast,
+              let srgb = written.usingColorSpace(.sRGB), let back = ground.usingColorSpace(.sRGB) else { return .asWritten }
+        let groundIsDark = (contrast(.white, on: back) ?? 0) > (contrast(.black, on: back) ?? 0)
+        let components = [srgb.redComponent, srgb.greenComponent, srgb.blueComponent]
+        if srgb.alphaComponent >= 1, components.allSatisfy({ $0 <= 0 }) && groundIsDark
+            || components.allSatisfy({ $0 >= 1 }) && !groundIsDark {
+            let ink = formulaInk(textColor, on: back)
+            return .formulaInk(ink === textColor ? nil : ink)
+        }
+        return .adjusted(adjusted(srgb, on: back, lighter: groundIsDark))
+    }
+
+    /// The formula's own colour on `ground`: `textColor` when it reads there
+    /// (`formulaInkMinimumContrast`), else black or white, whichever reads
+    /// better (text on an author's box).
+    static func formulaInk(_ textColor: NSColor, on ground: NSColor) -> NSColor {
+        if let ratio = contrast(textColor, on: ground), ratio >= formulaInkMinimumContrast { return textColor }
+        return (contrast(.black, on: ground) ?? 0) >= (contrast(.white, on: ground) ?? 0) ? .black : .white
+    }
+
+    /// `written` (sRGB) with its OKLCH lightness moved only as far as
+    /// `minimumContrast` against `ground` needs: lighter on a dark ground,
+    /// darker on a light one — the other way when that end cannot reach it
+    /// (a mid-tone box); black or white when neither can. Hue kept, chroma
+    /// kept unless sRGB cannot hold it at that lightness (then the most it
+    /// can, same lightness and hue). Two fixed bisections: deterministic.
+    static func adjusted(_ written: NSColor, on ground: NSColor, lighter: Bool) -> NSColor {
+        let start = OKLCH(written)
+        func reaches(_ lightness: Double) -> Bool {
+            (contrast(start.color(lightness: lightness), on: ground) ?? 0) >= minimumContrast
+        }
+        var lighter = lighter
+        if !reaches(lighter ? 1 : 0) { lighter.toggle() }
+        guard reaches(lighter ? 1 : 0) else {
+            return (contrast(.black, on: ground) ?? 0) >= (contrast(.white, on: ground) ?? 0) ? .black : .white
+        }
+        var fails = start.lightness, holds = lighter ? 1.0 : 0.0
+        for _ in 0..<lightnessBisections {
+            let middle = (fails + holds) / 2
+            if reaches(middle) { holds = middle } else { fails = middle }
+        }
+        return start.color(lightness: holds)
+    }
+
+    /// Halvings of the lightness search: 32, far below a step of 8-bit sRGB.
+    static let lightnessBisections = 32
+
+    /// An sRGB colour in OKLCH (Björn Ottosson's OKLab, polar).
+    struct OKLCH {
+        let lightness: Double, chroma: Double, hue: Double
+
+        init(lightness: Double, chroma: Double, hue: Double) {
+            self.lightness = lightness
+            self.chroma = chroma
+            self.hue = hue
+        }
+
+        init(_ color: NSColor) {
+            let srgb = color.usingColorSpace(.sRGB) ?? .black
+            func linear(_ v: CGFloat) -> Double {
+                let v = Double(min(1, max(0, v)))
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            let r = linear(srgb.redComponent), g = linear(srgb.greenComponent), b = linear(srgb.blueComponent)
+            let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+            let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+            let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+            let a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+            let bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+            lightness = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+            chroma = (a * a + bb * bb).squareRoot()
+            hue = atan2(bb, a)
+        }
+
+        /// Linear sRGB of this hue at `lightness` and `chroma` (may lie outside 0…1).
+        private func linearRGB(lightness: Double, chroma: Double) -> (Double, Double, Double) {
+            let a = chroma * cos(hue), b = chroma * sin(hue)
+            let l = pow(lightness + 0.3963377774 * a + 0.2158037573 * b, 3)
+            let m = pow(lightness - 0.1055613458 * a - 0.0638541728 * b, 3)
+            let s = pow(lightness - 0.0894841775 * a - 1.2914855480 * b, 3)
+            return (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+        }
+
+        /// This hue at `lightness`, with as much of this chroma as sRGB holds there.
+        func color(lightness: Double) -> NSColor {
+            func inGamut(_ chroma: Double) -> Bool {
+                let (r, g, b) = linearRGB(lightness: lightness, chroma: chroma)
+                let e = 1e-9
+                return r >= -e && r <= 1 + e && g >= -e && g <= 1 + e && b >= -e && b <= 1 + e
+            }
+            var held = chroma
+            if !inGamut(held) {
+                var low = 0.0, high = chroma
+                for _ in 0..<32 {
+                    let middle = (low + high) / 2
+                    if inGamut(middle) { low = middle } else { high = middle }
+                }
+                held = low
+            }
+            let (r, g, b) = linearRGB(lightness: lightness, chroma: held)
+            func encoded(_ v: Double) -> CGFloat {
+                let v = min(1, max(0, v))
+                return CGFloat(v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055)
+            }
+            return NSColor(srgbRed: encoded(r), green: encoded(g), blue: encoded(b), alpha: 1)
+        }
+    }
+
+    /// The decisions made, by (written colour, ground, formula colour) at
+    /// 16 bits a channel; at most `drawnCacheLimit`, dropped wholesale.
+    private static var drawnCache: [DrawnKey: Drawn] = [:]
+    static let drawnCacheLimit = 1024
+
+    #if DEBUG
+    /// Tests: decisions computed (cache misses), a work counter.
+    static var evaluationsForTesting = 0
+    /// Tests: how many decisions are kept.
+    static var drawnCacheCountForTesting: Int { drawnCache.count }
+    #endif
+
+    private struct DrawnKey: Hashable {
+        /// Each colour's sRGB channels and alpha, 16 bits each.
+        let written: UInt64, ground: UInt64, textColor: UInt64
+        init?(written: NSColor, ground: NSColor, textColor: NSColor) {
+            func channels(_ color: NSColor) -> UInt64? {
+                guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
+                return [srgb.redComponent, srgb.greenComponent, srgb.blueComponent, srgb.alphaComponent]
+                    .reduce(UInt64(0)) { $0 << 16 | UInt64((min(1, max(0, $1)) * 65535).rounded()) }
+            }
+            guard let w = channels(written), let g = channels(ground), let t = channels(textColor) else { return nil }
+            self.written = w
+            self.ground = g
+            self.textColor = t
+        }
     }
 
     /// The WCAG 2 contrast ratio of `color` drawn on `background` (a
@@ -1843,28 +1960,37 @@ enum MathFormula {
     /// counts only when its parent is a list (`MTMathListDisplay.textColor`);
     /// every other parent gives its children its own colour. A
     /// `localBackgroundColor` (a `\colorbox`) is what everything inside it is
-    /// drawn on.
+    /// drawn on: an author's colour inherited into a box is judged again,
+    /// as WRITTEN, against the box; the formula's own colour there is
+    /// `MathColorRule.formulaInk`. The box itself is never changed.
     static func applyColorRule(to root: MTMathListDisplay, textColor: NSColor, background: NSColor) {
-        visit(root, inherited: textColor, on: background, textColor: textColor, parentIsList: false)
+        visit(root, written: nil, on: background, textColor: textColor, parentIsList: false)
     }
 
-    private static func visit(_ display: MTDisplay, inherited: NSColor, on background: NSColor,
+    /// `written`: the author's colour this display inherits, as written
+    /// (nil: the formula's own colour).
+    private static func visit(_ display: MTDisplay, written inherited: NSColor?, on background: NSColor,
                               textColor: NSColor, parentIsList: Bool) {
         let under = display.localBackgroundColor ?? background
-        var color = inherited
+        var written = inherited
         if parentIsList {
-            if let written = display.localTextColor {
-                color = MathColorRule.drawnColor(written, on: under, textColor: textColor)
-                if color !== written { display.localTextColor = color }
+            if let own = display.localTextColor {
+                written = own
+                let color = MathColorRule.drawnColor(own, on: under, textColor: textColor)
+                if color !== own { display.localTextColor = color }
             } else if display.localBackgroundColor != nil {
                 // Text on an author's box with no colour of its own.
-                color = MathColorRule.drawnColor(inherited, on: under, textColor: textColor)
-                if color !== inherited { display.localTextColor = color }
+                if let written {
+                    display.localTextColor = MathColorRule.drawnColor(written, on: under, textColor: textColor)
+                } else {
+                    let ink = MathColorRule.formulaInk(textColor, on: under)
+                    if ink !== textColor { display.localTextColor = ink }
+                }
             }
         }
         let isList = display is MTMathListDisplay
         for child in children(of: display) {
-            visit(child, inherited: color, on: under, textColor: textColor, parentIsList: isList)
+            visit(child, written: written, on: under, textColor: textColor, parentIsList: isList)
         }
     }
 
