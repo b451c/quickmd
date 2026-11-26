@@ -43,10 +43,23 @@ final class RecentDocumentsStoreTests: XCTestCase {
         /// Canonical paths by path (a symlink's target, the volume's letter
         /// case); a path not in it cannot be read. No real file is touched.
         var canonical: [String: String] = [:]
+        /// Resolutions asked for (the app's would each read one path, off
+        /// the main thread).
         var canonicalReads = 0
+        /// Asked, not answered yet: answered only by `resolvePending()`, so
+        /// a test decides when "later" is (no clock, no queue).
+        private var pending: [(URL, @MainActor (String?) -> Void)] = []
 
         init(defaults: UserDefaults) {
             self.defaults = defaults
+        }
+
+        /// Answers every resolution asked so far, in the order asked.
+        func resolvePending() {
+            while !pending.isEmpty {
+                let (url, done) = pending.removeFirst()
+                done(canonical[url.path])
+            }
         }
 
         var environment: RecentDocumentsStore.Environment {
@@ -66,7 +79,10 @@ final class RecentDocumentsStoreTests: XCTestCase {
                     return gatesAnswer
                 },
                 defaults: defaults,
-                canonicalPath: { [unowned self] url in canonicalReads += 1; return canonical[url.path] })
+                resolveCanonicalPath: { [unowned self] url, done in
+                    canonicalReads += 1
+                    pending.append((url, done))
+                })
         }
 
         private func put(_ url: URL) {
@@ -496,8 +512,11 @@ final class RecentDocumentsStoreTests: XCTestCase {
         _ = system.openDocument(doc("b"))
         store.clear()
         // A sidebar row / Open Recent entry / link for a: AppKit only
-        // selects its tab.
-        store.noteOpenedAgain(URL(fileURLWithPath: "/RecentDocumentsStoreTests/sub/../a.md", isDirectory: false))
+        // selects its tab. A link's `..` is matched by its resolved path.
+        let link = URL(fileURLWithPath: "/RecentDocumentsStoreTests/sub/../a.md", isDirectory: false)
+        system.canonical[link.path] = doc("a").path
+        store.noteOpenedAgain(link)
+        system.resolvePending()
         XCTAssertEqual(store.documents, [doc("a")])
         XCTAssertEqual(system.urls, [doc("a")])
         XCTAssertEqual(store.notePolicy.refusedCount, 1, "b stays refused")
@@ -784,7 +803,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.removedKeyCount, 0)
     }
 
-    // MARK: - Two spellings of one file (review N1): the canonical path at a reader's action
+    // MARK: - Two spellings of one file (review N1): the canonical path, resolved off the main thread
 
     /// `/RDST/link` is a symlink of the reader's to `/RDST/real` (in the fake:
     /// a canonical-path table; nothing exists on disk).
@@ -808,21 +827,53 @@ final class RecentDocumentsStoreTests: XCTestCase {
         system.urls = [real("x"), doc("y")]
         let store = makeStore()
         store.noteOpened(link("x"), window: UUID())
+        system.resolvePending()
         XCTAssertEqual(store.documents, [link("x"), doc("y")], "the opening's canonical spelling replaces the seeded row")
+        let reads = system.canonicalReads
         store.remove(link("x"))
+        XCTAssertEqual(system.canonicalReads, reads, "an open file's spellings are known: no read at the click")
         XCTAssertEqual(store.documents, [doc("y")], "both rows go")
         XCTAssertEqual(store.shownSystemRecents(), [doc("y")])
         XCTAssertEqual(makeStore().documents, [doc("y")], "hidden after a relaunch")
     }
 
-    func testARowRemovedInAnotherLetterCaseHidesAppKitsEntry() {
+    func testARowRemovedInAnotherLetterCaseHidesAppKitsEntryOnceResolved() {
+        let upper = URL(fileURLWithPath: "/RecentDocumentsStoreTests/Notes.MD", isDirectory: false)
+        let onDisk = URL(fileURLWithPath: "/RecentDocumentsStoreTests/notes.md", isDirectory: false)
+        system.canonical[upper.path] = onDisk.path
+        system.urls = [onDisk, upper]
+        let store = makeStore()
+        store.remove(upper)
+        // At once, without touching the file: the clicked spelling.
+        XCTAssertEqual(store.shownSystemRecents(), [onDisk])
+        system.resolvePending()
+        XCTAssertEqual(store.shownSystemRecents(), [])
+    }
+
+    func testALateAnswerAfterTheFileWasOpenedAgainAddsNothing() {
         let upper = URL(fileURLWithPath: "/RecentDocumentsStoreTests/Notes.MD", isDirectory: false)
         let onDisk = URL(fileURLWithPath: "/RecentDocumentsStoreTests/notes.md", isDirectory: false)
         system.canonical[upper.path] = onDisk.path
         system.urls = [onDisk]
         let store = makeStore()
         store.remove(upper)
-        XCTAssertEqual(store.shownSystemRecents(), [])
+        store.noteOpened(upper, window: UUID())
+        system.resolvePending()
+        XCTAssertEqual(store.removedKeyCount, 0)
+        XCTAssertTrue(store.shownSystemRecents().contains(onDisk))
+    }
+
+    func testAnOpeningInTheOtherSpellingBeforeTheAnswerWins() {
+        let upper = URL(fileURLWithPath: "/RecentDocumentsStoreTests/Notes.MD", isDirectory: false)
+        let onDisk = URL(fileURLWithPath: "/RecentDocumentsStoreTests/notes.md", isDirectory: false)
+        system.canonical[upper.path] = onDisk.path
+        system.urls = [onDisk]
+        let store = makeStore()
+        store.remove(upper)
+        store.noteOpened(onDisk, window: UUID())
+        system.resolvePending()
+        XCTAssertEqual(store.documents.first, onDisk)
+        XCTAssertTrue(store.shownSystemRecents().contains(onDisk), "the late answer does not hide what was opened")
     }
 
     func testReopeningThroughTheOtherSpellingShowsTheEntryAgain() {
@@ -830,8 +881,10 @@ final class RecentDocumentsStoreTests: XCTestCase {
         system.urls = [real("x")]
         let store = makeStore()
         store.remove(real("x"))
+        system.resolvePending()
         XCTAssertEqual(store.shownSystemRecents(), [])
         store.noteOpened(link("x"), window: UUID())
+        system.resolvePending()
         XCTAssertEqual(store.removedKeyCount, 0)
         XCTAssertTrue(store.shownSystemRecents().contains(real("x")))
     }
@@ -841,8 +894,10 @@ final class RecentDocumentsStoreTests: XCTestCase {
         let store = makeStore()
         let x = system.openDocument(real("x"))
         store.noteOpened(real("x"), window: UUID())
+        system.resolvePending()
         store.clear()
         store.noteOpenedAgain(link("x"))
+        system.resolvePending()
         XCTAssertEqual(store.notePolicy.refusedCount, 0)
         XCTAssertEqual(store.documents.count, 1)
         system.close(x)
@@ -854,10 +909,86 @@ final class RecentDocumentsStoreTests: XCTestCase {
         let store = makeStore()
         _ = system.openDocument(link("x"))
         store.noteOpened(link("x"), window: UUID())
+        system.resolvePending()
         store.clear()
+        let reads = system.canonicalReads
         store.noteOpenedAgain(real("x"))
-        XCTAssertEqual(store.notePolicy.refusedCount, 0, "the document's own spelling is resolved too")
+        XCTAssertEqual(system.canonicalReads, reads, "matched by the keys its window resolved")
+        XCTAssertEqual(store.notePolicy.refusedCount, 0, "the document's own spelling counts too")
         XCTAssertEqual(store.documents.count, 1)
+    }
+
+    /// Review H1: a click resolves at most the clicked URL, never every open
+    /// document (one of them may sit on a share that went away).
+    func testAClickWithManyOpenDocumentsReadsAtMostOnePath() {
+        let store = makeStore()
+        for index in 0..<5 {
+            _ = system.openDocument(doc("o\(index)"))
+            store.noteOpened(doc("o\(index)"), window: UUID())
+        }
+        system.resolvePending()
+        var reads = system.canonicalReads
+        XCTAssertEqual(reads, 5, "one per opening")
+        store.remove(doc("z"))
+        XCTAssertEqual(system.canonicalReads, reads + 1, "a file that is not open: the clicked URL only")
+        reads = system.canonicalReads
+        store.remove(doc("o1"))
+        XCTAssertEqual(system.canonicalReads, reads, "an open file: known")
+        store.clear()
+        reads = system.canonicalReads
+        store.noteOpenedAgain(doc("o2"))
+        XCTAssertEqual(system.canonicalReads, reads)
+        XCTAssertTrue(store.documents.contains(doc("o2")))
+        store.noteOpenedAgain(doc("q"))
+        XCTAssertLessThanOrEqual(system.canonicalReads, reads + 1)
+    }
+
+    func testAMoveToAnotherSpellingOfTheSameNameResolvesAgain() {
+        let tmp = URL(fileURLWithPath: "/tmp/RecentDocumentsStoreTests/link/x.md", isDirectory: false)
+        let privateTmp = URL(fileURLWithPath: "/private/tmp/RecentDocumentsStoreTests/link/x.md", isDirectory: false)
+        system.canonical[tmp.path] = real("x").path
+        system.canonical[privateTmp.path] = real("x").path
+        let store = makeStore()
+        let window = UUID()
+        _ = system.openDocument(tmp)
+        store.noteOpened(tmp, window: window)
+        system.resolvePending()
+        store.documentMoved(window: window, to: privateTmp)
+        system.resolvePending()
+        let reads = system.canonicalReads
+        store.remove(tmp)
+        XCTAssertEqual(system.canonicalReads, reads, "the window's canonical key is known again")
+        XCTAssertEqual(store.removedKeyCount, 2, "both spellings at once")
+    }
+
+    func testAnExplicitOpenWithNothingRefusedReadsNothing() {
+        let store = makeStore()
+        store.noteOpenedAgain(doc("x"))
+        XCTAssertEqual(system.canonicalReads, 0)
+    }
+
+    /// Review N2 (H3): a link's target that still has `..` names, across a
+    /// symlinked folder, another file than its lexical form. It is never
+    /// keyed as written: only its resolved spelling counts.
+    func testALinkTargetWithDotDotIsMatchedOnlyByItsResolvedPath() {
+        let decoy = doc("x")  // what `link/../x.md` reads as text
+        let target = real("x")  // what it is on disk
+        let dotdot = URL(fileURLWithPath: "/RecentDocumentsStoreTests/link/../x.md", isDirectory: false)
+        XCTAssertTrue(RecentDocumentsStore.hasParentSegment(dotdot))
+        system.canonical[dotdot.path] = target.path
+        let store = makeStore()
+        let decoyDocument = system.openDocument(decoy)
+        store.noteOpened(decoy, window: UUID())
+        let targetDocument = system.openDocument(target)
+        store.noteOpened(target, window: UUID())
+        system.resolvePending()
+        store.clear()
+        store.noteOpenedAgain(dotdot)
+        XCTAssertEqual(store.notePolicy.refusedCount, 2, "nothing released by the text of the path")
+        system.resolvePending()
+        XCTAssertFalse(store.notePolicy.allowsNote(for: decoyDocument), "the decoy stays refused")
+        XCTAssertTrue(store.notePolicy.allowsNote(for: targetDocument))
+        XCTAssertEqual(store.documents.map(\.lastPathComponent), ["x.md"])
     }
 
     func testTheFilterTheMenuAndTheSeedNeverTouchAFile() {
@@ -865,8 +996,9 @@ final class RecentDocumentsStoreTests: XCTestCase {
         system.urls = [real("x"), doc("y")]
         let store = makeStore()
         store.remove(link("x"))
+        system.resolvePending()
         let reads = system.canonicalReads
-        XCTAssertGreaterThan(reads, 0, "the remove click reads the canonical path")
+        XCTAssertGreaterThan(reads, 0, "the remove click resolves the canonical path")
         _ = store.shownSystemRecents()
         let menu = OpenRecentMenu(mainMenu: { nil },
                                   environment: store.openRecentMenuEnvironment(open: { _, _ in }, reportFailure: { _ in }))
@@ -880,7 +1012,78 @@ final class RecentDocumentsStoreTests: XCTestCase {
         system.urls = [doc("x")]
         let store = makeStore()
         store.remove(doc("x"))
+        system.resolvePending()
         XCTAssertEqual(store.removedKeyCount, 1)
         XCTAssertEqual(store.shownSystemRecents(), [])
+    }
+
+    // MARK: - Each window owns its row (review N1 of the delta, H2)
+
+    func testAReplacedDocumentFollowingItsFileToTheTrashLeavesTheOtherWindowsRowAlone() {
+        let store = makeStore()
+        let a = UUID()
+        let b = UUID()
+        store.noteOpened(doc("x"), window: a)
+        store.noteOpened(doc("y"), window: b)
+        // Finder "Replace": a's x is moved onto y; b's y is replaced and
+        // follows its file to the Trash.
+        store.documentMoved(window: a, to: doc("y"))
+        XCTAssertEqual(store.documents, [doc("y")])
+        store.documentMoved(window: b, to: URL(fileURLWithPath: "/RecentDocumentsStoreTests/.Trash/y.md", isDirectory: false))
+        XCTAssertEqual(store.documents, [doc("y")], "the row is a's: b's move renames nothing")
+        store.documentMoved(window: a, to: doc("y2"))
+        XCTAssertEqual(store.documents, [doc("y2")], "a's row still follows a")
+    }
+
+    func testAnExplicitReopenGivesTheRowToTheWindowThatShowsTheFileNow() {
+        let store = makeStore()
+        let renamed = UUID()
+        let closed = UUID()
+        store.noteOpened(doc("z"), window: renamed)
+        store.noteOpened(doc("y"), window: closed)  // then closed: its token stays
+        store.documentMoved(window: renamed, to: doc("y"))
+        _ = system.openDocument(doc("y"))  // the renamed window's document
+        store.clear()
+        store.noteOpenedAgain(doc("y"))
+        XCTAssertEqual(store.documents, [doc("y")])
+        store.documentMoved(window: renamed, to: doc("y3"))
+        XCTAssertEqual(store.documents, [doc("y3")], "not the closed window's older token of that name")
+    }
+
+    // MARK: - fileKey is pure text (H4)
+
+    /// By construction `fileKey` uses the path text only. Proven on what a
+    /// file-system call would answer differently: `..` across a REAL
+    /// symlinked folder (the file system resolves it to the link's target,
+    /// the text does not), a file before and after it is deleted (the
+    /// "/private" rule of `standardizedFileURL`), and paths on a volume and
+    /// under a folder that do not exist.
+    func testTheFileKeyIsPureText() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("RecentDocumentsStoreTests-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root.appendingPathComponent("real/inner"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: root.appendingPathComponent("link"),
+                                  withDestinationURL: root.appendingPathComponent("real/inner"))
+        let file = root.appendingPathComponent("real/x.md")
+        try Data("x".utf8).write(to: file)
+        let dotdot = URL(fileURLWithPath: root.path + "/link/../x.md", isDirectory: false)
+        XCTAssertEqual(dotdot.standardizedFileURL.lastPathComponent, "x.md")
+        XCTAssertEqual(RecentDocumentsStore.fileKey(dotdot),
+                       RecentDocumentsStore.fileKey(path: root.path + "/x.md"),
+                       "`..` removed from the text, not resolved on disk (which gives real/x.md)")
+
+        let otherSpelling = file.path.hasPrefix("/private/")
+            ? String(file.path.dropFirst("/private".count)) : "/private" + file.path
+        let whileItExists = RecentDocumentsStore.fileKey(file)
+        XCTAssertEqual(RecentDocumentsStore.fileKey(path: otherSpelling), whileItExists)
+        try fm.removeItem(at: file)
+        XCTAssertEqual(RecentDocumentsStore.fileKey(file), whileItExists)
+        XCTAssertEqual(RecentDocumentsStore.fileKey(path: otherSpelling), whileItExists)
+
+        let volume = "/Volumes/QuickMD-unreachable-\(UUID().uuidString)"
+        XCTAssertEqual(RecentDocumentsStore.fileKey(path: volume + "/notes/./a/../b.md"), volume + "/notes/b.md")
+        XCTAssertEqual(RecentDocumentsStore.fileKey(path: "/private/tmp/" + volume.dropFirst(9) + "/missing/c.md"),
+                       "/tmp/" + volume.dropFirst(9) + "/missing/c.md")
     }
 }
