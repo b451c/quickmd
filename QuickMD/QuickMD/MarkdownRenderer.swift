@@ -472,9 +472,14 @@ struct MarkdownRenderer: Sendable {
                 itemColumn = column
             } else if kind == .listItem, let outer = listMarker(line) {
                 let markers = itemMarkers(line)
+                // A plain paragraph's item is not known here (it may have
+                // started before these lines): the parser ends the text run
+                // before an empty item outside it (`ListNesting
+                // .emptyItemLeavesParagraph`), so here a plain paragraph
+                // takes every empty item it meets.
                 let isText = outer.isEmpty
                     ? emptyItemContinuesParagraph(indent: outer.column, inParagraph: inParagraph,
-                                                  plainParagraph: inPlainParagraph, itemColumn: itemColumn)
+                                                  ownerColumn: inPlainParagraph ? 0 : itemColumn)
                     // CommonMark: only a bullet or an ordered item numbered 1
                     // may interrupt a paragraph. `1984. A year` after
                     // paragraph text is more of that text — drawn, copied and
@@ -519,15 +524,15 @@ struct MarkdownRenderer: Sendable {
 
     /// Whether an EMPTY item line (`ListMarker.isEmpty`), indented `indent`
     /// columns, is text of the open paragraph rather than an item
-    /// (CommonMark: an empty item cannot interrupt a paragraph). A plain
-    /// paragraph takes it always (`text⏎1.` is "text 1."); an item's own
-    /// paragraph only when the line reaches that item's content column
-    /// (`- a⏎  1.` is "a 1."), while a line short of it is the next item
-    /// (`- a⏎-`: two items, GitHub). The one rule for `joinSoftBreaksIndexed`
-    /// and `ListNesting.text`.
-    static func emptyItemContinuesParagraph(indent: Int, inParagraph: Bool, plainParagraph: Bool,
-                                            itemColumn: Int) -> Bool {
-        inParagraph && (plainParagraph || indent >= itemColumn)
+    /// (CommonMark: an empty item cannot interrupt a paragraph). Only a
+    /// paragraph the line is INSIDE can be interrupted: the line must reach
+    /// the content column of the item the paragraph is in (`ownerColumn`;
+    /// 0 outside lists, so `text⏎1.` is "text 1."). `- a⏎  1.` is "a 1.";
+    /// short of it, the line is the next item — `- a⏎-` two items, and so
+    /// is `- a⏎⏎  b⏎1.` after the item's later paragraph (GitHub). The one
+    /// rule for `joinSoftBreaksIndexed` and `ListNesting.text`.
+    static func emptyItemContinuesParagraph(indent: Int, inParagraph: Bool, ownerColumn: Int) -> Bool {
+        inParagraph && indent >= ownerColumn
     }
 
     private enum LineKind {
@@ -799,7 +804,38 @@ struct MarkdownRenderer: Sendable {
             }
         }
         let start = markers.last?.textStart ?? end
-        return DrawnItem(glyphs: glyphs, text: start < end ? String(line[start..<end]) : "", task: nil)
+        return DrawnItem(glyphs: glyphs, text: start < end ? expandingLeadingTabs(line, from: start, to: end) : "",
+                         task: nil)
+    }
+
+    /// `line[start..<end]` (an item's drawn text) with the tabs in its
+    /// leading white space turned into the spaces they stand for (tab stops
+    /// every 4 columns, counted from the line's start, CommonMark): a raw tab
+    /// would jump to the text view's own tab stop (`-⇥⇥x`, `- ⇥x`). Spaces
+    /// stay as they were (`-   x` draws its spaces, as it always did).
+    private static func expandingLeadingTabs(_ line: String, from start: String.Index,
+                                             to end: String.Index) -> String {
+        let bytes = line.utf8
+        let space = UInt8(ascii: " "), tab = UInt8(ascii: "\t")
+        var index = start
+        var hasTab = false
+        while index < end, bytes[index] == space || bytes[index] == tab {
+            if bytes[index] == tab { hasTab = true }
+            bytes.formIndex(after: &index)
+        }
+        guard hasTab else { return String(line[start..<end]) }
+        var column = 0
+        var position = bytes.startIndex
+        while position < start {
+            column += bytes[position] == tab ? 4 - column % 4 : 1
+            bytes.formIndex(after: &position)
+        }
+        var spaces = 0
+        while position < index {
+            spaces += bytes[position] == tab ? 4 - (column + spaces) % 4 : 1
+            bytes.formIndex(after: &position)
+        }
+        return String(repeating: " ", count: spaces) + line[index..<end]
     }
 
     /// A task item's box after a bullet `marker` (`- [ ] text`, `* [x] text`:

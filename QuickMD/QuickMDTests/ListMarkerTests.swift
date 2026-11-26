@@ -180,6 +180,20 @@ final class ListMarkerTests: XCTestCase {
         }
     }
 
+    /// `text` (what the pre-1.17 readers drew after the marker of `line`)
+    /// with the tabs in its leading white space as the spaces they stand for
+    /// (columns counted from the line's start): the one change made to the
+    /// drawn text since (`testATabAfterAMarkerIsDrawnAsSpaces`).
+    private static func leadingTabsExpanded(_ text: String, in line: String) -> String {
+        let white = text.prefix(while: { $0 == " " || $0 == "\t" })
+        guard white.contains("\t") else { return text }
+        var column = 0
+        for character in line.prefix(line.count - text.count) { column += character == "\t" ? 4 - column % 4 : 1 }
+        var spaces = 0
+        for character in white { spaces += character == "\t" ? 4 - (column + spaces) % 4 : 1 }
+        return String(repeating: " ", count: spaces) + text.dropFirst(white.count)
+    }
+
     /// What the reader reads as an item that the pre-1.17 readers did not:
     /// a lone marker (an empty item) and a bullet followed by a tab
     /// (`-⇥x`: GitHub `<ul><li>x</li></ul>`, `-⇥` an empty item).
@@ -226,7 +240,7 @@ final class ListMarkerTests: XCTestCase {
             checked += 1
             let drawn = MarkdownRenderer.drawnItem(line, markers: [marker])
             let old = Pre117.drawn(line)
-            XCTAssertEqual(drawn.text, old?.text, s.debugDescription)
+            XCTAssertEqual(drawn.text, old.map { Self.leadingTabsExpanded($0.text, in: line) }, s.debugDescription)
             XCTAssertEqual(drawn.task, old?.task, s.debugDescription)
             if case .ordered(let number, let delimiter) = marker.kind {
                 XCTAssertEqual(number, Pre117.number(line)?.0, s.debugDescription)
@@ -407,12 +421,44 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertFalse(MarkdownRenderer.canInterruptParagraph("- "))
     }
 
-    /// Known deviations kept (QuickMD's line model): a paragraph that is an
-    /// item's LATER one is read as plain text, so an empty item at the
-    /// margin under it stays its text.
+    /// An empty item can interrupt no paragraph it is INSIDE: under an
+    /// item's later paragraph, a marker short of that item's content column
+    /// is outside it and the next item (round 2: it was the paragraph's
+    /// text, "para 1.").
+    func testAnEmptyItemOutsideTheParagraphsItemIsTheNextItem() throws {
+        // <ul><li><p>a</p><p>para</p></li></ul><ol><li></li></ol>
+        XCTAssertEqual(try rows("- a\n\n  para\n1."), ["• a", "para", "1."])
+        XCTAssertEqual(try markers("- a\n\n  para\n1."), "• 1")
+        // <ol><li><p>a</p><p>b</p></li><li></li><li><p>c</p></li></ol>
+        XCTAssertEqual(try markers("1. a\n\n   b\n2.\n3. c"), "1 2 3")
+        // After a lazy line too: <ul><li><p>a</p><p>b<br>c</p></li></ul><ol><li></li></ol>
+        XCTAssertEqual(try rows("- a\n\n  b\nc\n1."), ["• a", "b c", "1."])
+        // Inside the item's column it is the paragraph's text:
+        // <ul><li><p>a</p><p>b<br>1.</p></li></ul>
+        XCTAssertEqual(try rows("- a\n\n  b\n  1."), ["• a", "b 1."])
+        // At the top level a paragraph takes it, as before: <p>text<br>1.</p>
+        XCTAssertEqual(try rows("text\n1."), ["text 1."])
+    }
+
+    /// The white space after a marker is drawn as spaces: a tab stands for
+    /// the columns up to its tab stop (GitHub: `-⇥⇥x` is an item whose
+    /// content is the indented code "  x"; QuickMD draws the text with its
+    /// indent, as `-      x` always was). A raw tab jumped to the text
+    /// view's own tab stop.
+    func testATabAfterAMarkerIsDrawnAsSpaces() throws {
+        for (markdown, drawn) in [("-\t\tx", "•     x"), ("- \tx", "•   x"), ("1.\t\tx", "1.     x")] {
+            let text = try rows(markdown).joined()
+            XCTAssertFalse(text.contains("\t"), markdown.debugDescription)
+            XCTAssertEqual(text, drawn, markdown.debugDescription)
+        }
+    }
+
+    /// Known deviations kept (QuickMD's line model): an empty item followed
+    /// by an item line indented to it stays two lines, the second one
+    /// level deeper (GitHub nests it INSIDE the empty item,
+    /// `<ul><li><ul><li>x</li></ul></li></ul>`).
     func testKnownDeviationsOfEmptyItems() throws {
-        // GitHub `<ul><li><p>a</p><p>para</p></li></ul><ol><li></li></ol>`.
-        XCTAssertEqual(try rows("- a\n\n  para\n1."), ["• a", "para 1."])
+        XCTAssertEqual(try rows("-\n  - x"), ["• | • x"])
     }
 
     // MARK: - Setext headings with one or two dashes

@@ -1216,6 +1216,12 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
 
+            if nesting.emptyItemLeavesParagraph(line) {
+                // An empty item outside the open paragraph's item (`- a⏎⏎  b⏎1.`):
+                // the next item, so the text run ends here and the joining
+                // reads it afresh (`joinSoftBreaksIndexed` cannot tell).
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+            }
             if Self.isBlank(line) {
                 nesting.blank()
             } else if let owner = nesting.text(line, sourceLine: sourceLine) {

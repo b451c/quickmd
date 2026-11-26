@@ -42,9 +42,10 @@ struct ListNesting {
     private var plainParagraph = false
     /// The item the open paragraph belongs to.
     private var paragraphOwner: Int?
-    /// The content column of the item whose OWN paragraph is open: what an
-    /// empty item line is measured by (`MarkdownRenderer
-    /// .emptyItemContinuesParagraph`).
+    /// The content column of the item the open paragraph is in — the item
+    /// whose own paragraph it is, or the item a plain paragraph's first
+    /// line reached (0: no item): what an empty item line is measured by
+    /// (`MarkdownRenderer.emptyItemContinuesParagraph`).
     private var paragraphItemColumn = 0
     /// The last item opened is EMPTY (`-`, `1.`) and nothing has come after
     /// it yet: its content column and line. Its first text is the next line
@@ -97,8 +98,7 @@ struct ListNesting {
         if let outer = markers.first {
             isItem = outer.isEmpty
                 ? !MarkdownRenderer.emptyItemContinuesParagraph(indent: indent, inParagraph: paragraphOpen,
-                                                                plainParagraph: plainParagraph,
-                                                                itemColumn: paragraphItemColumn)
+                                                                ownerColumn: paragraphItemColumn)
                 : !(paragraphOpen && plainParagraph && !MarkdownRenderer.canInterruptParagraph(line))
         } else {
             isItem = false
@@ -122,7 +122,21 @@ struct ListNesting {
         paragraphOpen = true
         plainParagraph = true
         paragraphOwner = items.last?.sourceLine
+        paragraphItemColumn = items.last?.contentColumn ?? 0
         return paragraphOwner
+    }
+
+    /// Whether `line` is an EMPTY item that the open PLAIN paragraph's item
+    /// does not reach (`- a⏎⏎  b⏎1.`): the line is outside that item, so
+    /// the paragraph is not there to interrupt and the line is the next
+    /// item (GitHub), while `MarkdownRenderer.joinSoftBreaksIndexed`, which
+    /// does not see which item a plain paragraph is in, would take it as
+    /// the paragraph's text. The block loop ends the text run before such a
+    /// line, so the joining starts afresh on it. Asks only.
+    func emptyItemLeavesParagraph(_ line: String) -> Bool {
+        guard paragraphOpen, plainParagraph, emptyItem == nil, paragraphItemColumn > 0,
+              let marker = MarkdownRenderer.listMarker(line), marker.isEmpty else { return false }
+        return marker.column < paragraphItemColumn
     }
 
     /// Any line of the document, classified by itself: blank, an item or
