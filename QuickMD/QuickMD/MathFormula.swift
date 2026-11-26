@@ -1156,11 +1156,12 @@ enum MathLineBreaking {
     ///   the whole of it on one shrunk line (`E=\left(a_1+…\right)^2+b_1+…`
     ///   at 400 pt was one line at 7.9 pt, at 500 pt two lines at 14).
     /// - Whether it breaks at all does not depend on the wrap width: only
-    ///   when its widest piece, on a line of its own, is at least `indent`
-    ///   narrower than the formula on one line. `A = \begin{pmatrix}…`
-    ///   broken before `=` puts `A` alone on a line and the matrix's line is
-    ///   as wide as all of it: it stays one line at every column (so no
-    ///   column breaks it and the next one does not).
+    ///   when its narrowest widest line (`narrowestLine`) is at least
+    ///   `indent` narrower than the formula on one line.
+    ///   `A = \begin{pmatrix}…` broken before `=` would put `A` alone on a
+    ///   line and the matrix's line would be as wide as all of it: it stays
+    ///   one line at every column (so no column breaks it and the next one
+    ///   does not).
     /// - `widths[k]`: piece k typeset alone — a later piece as a continuation
     ///   line, with the space before its operator, `leads[k]`, which a line
     ///   starting with it does not draw; `joins[k]`: what piece k − 1 adds
@@ -1180,17 +1181,16 @@ enum MathLineBreaking {
                       wrapWidth: CGFloat, indent: CGFloat) -> [ClosedRange<Int>]? {
         let count = widths.count
         guard count > 1, leads.count == count, joins.count == count, ranks.count == count else { return nil }
-        // sums[k]: pieces 0..<k with their joins (the first piece has none).
-        var sums = [CGFloat](repeating: 0, count: count + 1)
-        for piece in 0..<count { sums[piece + 1] = sums[piece] + widths[piece] + (piece > 0 ? joins[piece] : 0) }
-        func extent(_ first: Int, _ last: Int) -> CGFloat {
-            sums[last + 1] - sums[first] - (first > 0 ? joins[first] + leads[first] - indent : 0)
-        }
+        let extent = lineExtent(widths: widths, leads: leads, joins: joins, indent: indent)
         func step() {
             #if DEBUG
             partitionStepsForTesting += 1
             #endif
         }
+        let narrowestWidest = narrowestLine(widths: widths, leads: leads, joins: joins, indent: indent)
+        guard extent(0, count - 1) - narrowestWidest >= indent else { return nil }
+        // A piece no line can hold widens the lines to it.
+        let wrapWidth = max(wrapWidth, narrowestWidest)
         /// The fewest lines no wider than `bound`, each filled; nil: a piece is wider.
         func filled(_ bound: CGFloat) -> [ClosedRange<Int>]? {
             var lines: [ClosedRange<Int>] = []
@@ -1208,10 +1208,6 @@ enum MathLineBreaking {
             }
             return lines
         }
-        let widest = (0..<count).map { extent($0, $0) }.max() ?? 0
-        guard extent(0, count - 1) - widest >= indent else { return nil }
-        // A piece no line can hold widens the lines to it.
-        let wrapWidth = max(wrapWidth, widest)
         guard let greedy = filled(wrapWidth), greedy.count > 1 else { return nil }
         guard count <= maximumBalancedPieces else { return greedy }
         /// What a choice of lines costs, compared in this order: its breaks
@@ -1320,6 +1316,38 @@ enum MathLineBreaking {
             return 3
         default:
             return 1
+        }
+    }
+
+    /// The narrowest the widest line of a broken formula can be (pieces as in
+    /// `lines`): its widest piece on a line of its own (indented, after the
+    /// first) — or, when breaking off what comes before that piece would
+    /// save less than a continuation line's `indent`, the piece with what
+    /// comes before it on the first line. Round 10: broken at the width of
+    /// `= \left(…\right)^2`, `E = \left(a_1+…\right)^2 + b_1 + …` put `E` alone
+    /// on its first line — `E =` is about as wide as the indent, so the
+    /// first line with `E` came out 0.6 pt wider than the indented piece.
+    static func narrowestLine(widths: [CGFloat], leads: [CGFloat], joins: [CGFloat], indent: CGFloat) -> CGFloat {
+        guard !widths.isEmpty, leads.count == widths.count, joins.count == widths.count else { return 0 }
+        let extent = lineExtent(widths: widths, leads: leads, joins: joins, indent: indent)
+        let widest = widths.indices.max { extent($0, $0) < extent($1, $1) } ?? 0
+        let alone = extent(widest, widest), head = extent(0, widest)
+        return head - alone < indent ? max(head, alone) : alone
+    }
+
+    /// The width of a line of pieces `first…last` (as in `lines`): Σ widths
+    /// and the joins between them, less the first piece's lead and plus
+    /// `indent` on a continuation line. One arithmetic for every caller — a
+    /// bound made from it holds the pieces it was made from exactly (round
+    /// 10: computed another way, a widened wrap came out an ulp narrower
+    /// than its own piece and the formula did not break).
+    static func lineExtent(widths: [CGFloat], leads: [CGFloat], joins: [CGFloat],
+                           indent: CGFloat) -> (Int, Int) -> CGFloat {
+        // sums[k]: pieces 0..<k with their joins (the first piece has none).
+        var sums = [CGFloat](repeating: 0, count: widths.count + 1)
+        for piece in widths.indices { sums[piece + 1] = sums[piece] + widths[piece] + (piece > 0 ? joins[piece] : 0) }
+        return { first, last in
+            sums[last + 1] - sums[first] - (first > 0 ? joins[first] + leads[first] - indent : 0)
         }
     }
 

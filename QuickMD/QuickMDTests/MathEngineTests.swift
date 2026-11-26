@@ -2141,6 +2141,11 @@ final class MathEngineTests: XCTestCase {
         XCTAssertNil(lines([20, 40], wrap: 35, indent: 15))
         XCTAssertNil(lines([20, 40], wrap: 20, indent: 15))
         XCTAssertEqual(lines([40, 40], wrap: 35, indent: 15), [0...0, 1...1], "saves 25")
+        // What comes before the widest piece shares its line when breaking it
+        // off would save less than the indent (72 − 70): never a lone head.
+        XCTAssertEqual(lines([22, 50, 10, 10, 10], wrap: 30, indent: 20), [0...1, 2...4])
+        XCTAssertEqual(MathLineBreaking.narrowestLine(widths: [22, 50, 10, 10, 10], leads: [0, 0, 0, 0, 0],
+                                                      joins: [0, 0, 0, 0, 0], indent: 20), 72)
         // Past `maximumBalancedPieces`: the filled lines.
         let many = [CGFloat](repeating: 1, count: MathLineBreaking.maximumBalancedPieces + 1) + [0.5]
         XCTAssertEqual(lines(many, wrap: 100), filled(many, wrap: 100))
@@ -3082,6 +3087,9 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(brokenColumns, 1000, "the range exercises broken layouts")
         XCTAssertGreaterThan(widened, 50, "the range exercises pieces wider than the column at 0.7")
+        // `E` shares the first line with `= \left(…\right)^2` (round 10: it stood alone).
+        XCTAssertEqual(MathFormula.displayLayout(wideParenthesis, fontSize: 20, textColor: .black, background: .white,
+                                                 columnWidth: 400)?.lineCount, 2, "E = (…)², then the b's")
         // Control: the broken formula scaled to fill its column, as rounds 6–9 drew it.
         var drops = 0
         for latex in Self.wideBoard.prefix(2) {
@@ -3118,11 +3126,10 @@ final class MathEngineTests: XCTestCase {
             for zoom: CGFloat in [1, 2, 3] {
                 let fontSize = BlockLayout.Math.fontSize * zoom
                 guard let pieces = MathFormula.breakAnalysis(latex, fontSize: fontSize) else { XCTFail(latex); continue }
-                // The widest piece drawn on a line of its own (indented after the first).
-                let indent = BlockLayout.Math.continuationIndent * fontSize
-                let widestPiece = pieces.widths.indices.map {
-                    $0 == 0 ? pieces.widths[0] : pieces.widths[$0] - pieces.leads[$0] + indent
-                }.max()! + pieces.leftOverhang + pieces.rightOverhang
+                // The narrowest widest line, as drawn.
+                let widestPiece = MathLineBreaking.narrowestLine(
+                    widths: pieces.widths, leads: pieces.leads, joins: pieces.joins,
+                    indent: BlockLayout.Math.continuationIndent * fontSize) + pieces.leftOverhang + pieces.rightOverhang
                 for column in stride(from: CGFloat(60) * zoom, through: 900, by: 1) {
                     guard let block = MathFormula.displayBlock(latex, fontSize: fontSize, textColor: .black,
                                                                background: .white, columnWidth: column),
