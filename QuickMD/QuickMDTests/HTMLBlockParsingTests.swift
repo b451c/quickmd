@@ -882,6 +882,23 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertTrue(links(try XCTUnwrap(defined.last)).isEmpty)
     }
 
+    /// A container line after a comment's `-->` is read where the comment
+    /// ends, by both passes alike — never as the next line's indented code.
+    /// GitHub: `- a⏎  <!--⏎          --> <details>⏎  <summary>S</summary>⏎⏎
+    /// body⏎  </details>` → item a holding a details "S" with "body".
+    func testAContainerLineAfterACommentsCloserIsReadThere() throws {
+        let blocks = parse("- a\n  <!--\n          --> <details>\n  <summary>S</summary>\n\n  body\n  </details>")
+        XCTAssertFalse(blocks.contains { if case .codeBlock = $0.content { return true } else { return false } })
+        XCTAssertEqual(blocks.filter { $0.opensContainer != nil }.compactMap(plainText), ["S"])
+        XCTAssertEqual(try markers("- a\n  <!--\n          --> <details>\n  <summary>S</summary>\n\n  body\n  </details>"),
+                       "•")
+        // The pre-pass counted the summary's reference; the block loop draws it.
+        let cited = parse("- a\n  <!--\n          --> <details><summary>S[^b]</summary>\n  </details>\n\nText[^a]\n\n"
+            + "[^a]: A\n[^b]: B")
+        XCTAssertFalse(cited.contains { if case .codeBlock = $0.content { return true } else { return false } })
+        XCTAssertEqual(footnoteList(cited), ["1. B", "2. A"])
+    }
+
     // MARK: - Round 2: heading ids, summary footnotes, container-line text in items
 
     /// GitHub (`mode=markdown`): `## A <!-- x -->`, `## A`, `## A <!-- y -->`,

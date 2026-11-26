@@ -724,15 +724,18 @@ struct MarkdownBlockParser: Sendable {
                     continue
                 }
                 // `<!-- x --><details>`: the rest of the comment's last line,
-                // at that line's indentation, is a container line. A later
-                // line is read in the next turn; this one below, in this turn
-                // (a turn consumes at least one line).
+                // at that line's indentation, is a container line — read in
+                // THIS turn, never by the next turn's branches (as indented
+                // code: `- a⏎  <!--⏎          --> <details>`), as the
+                // pre-pass reads it (`VerbatimRegions.commentLine`).
                 let last = comment.end - 1
                 lines[last] = String(lines[last].prefix(while: { $0 == " " || $0 == "\t" })) + tail
-                if last > i {
-                    i = last
-                    continue
+                if let html = HTMLBlockSyntax.containerLine(in: lines, at: last) {
+                    i = takeContainerLine(html, at: last)
+                } else {
+                    i = comment.end
                 }
+                continue
             }
 
             // A container line (`takeContainerLine`).
