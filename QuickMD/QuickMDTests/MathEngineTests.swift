@@ -875,7 +875,8 @@ final class MathEngineTests: XCTestCase {
     // MARK: - v1.17: the colour rule (owner 2026-11-26)
 
     /// Black and near-black on a dark theme, white and near-white on a light
-    /// one, are drawn in the formula's colour; every other colour as written.
+    /// one, are drawn in the formula's colour on EVERY ground; the author's
+    /// colours stay unless they really vanish (the two tiers, round 5).
     func testAnInvisibleColourIsDrawnInTheTextColour() {
         let black = NSColor(red: 0, green: 0, blue: 0, alpha: 1), white = NSColor(red: 1, green: 1, blue: 1, alpha: 1)
         let nearBlack = NSColor(red: 0.2, green: 0.2, blue: 0.2, alpha: 1)       // #333333
@@ -890,7 +891,8 @@ final class MathEngineTests: XCTestCase {
             let visible = theme.isDark ? [white, red] : [black, red]
             for color in invisible { XCTAssertTrue(drawn(color) === text, "\(theme.name): \(color)") }
             for color in visible { XCTAssertTrue(drawn(color) === color, "\(theme.name): \(color)") }
-            XCTAssertGreaterThanOrEqual(MathColorRule.contrast(text, on: background) ?? 0, MathColorRule.minimumContrast,
+            XCTAssertGreaterThanOrEqual(MathColorRule.contrast(text, on: background) ?? 0,
+                                        MathColorRule.minimumContrast(for: text),
                                         "\(theme.name): its own text reads")
         }
         // Black on EVERY dark ground, white on every light one: the page, the
@@ -905,13 +907,37 @@ final class MathEngineTests: XCTestCase {
                               "\(theme.name): \(ground)")
             }
         }
-        // The price of WCAG's 3 : 1 for graphics and large text (round 4): the
-        // faint pure colours are replaced too — pure blue on Auto dark
-        // (1.93 : 1), CSS orange on Auto light (1.89 : 1).
+        // Colours picked to be seen stay, even faint ones (below 3 : 1): pure
+        // blue on Auto dark, CSS orange on Auto light — while a GREY that
+        // reads exactly as faintly there is replaced. One number could not do
+        // both (round 4 replaced the blue; 1.75 for all kept black on
+        // Dracula's header band).
         let dark = Self.darkTheme, light = Self.lightTheme
         let blue = NSColor(red: 0, green: 0, blue: 1, alpha: 1), orange = NSColor(red: 1, green: 0.647, blue: 0, alpha: 1)
-        XCTAssertTrue(MathColorRule.drawnColor(blue, on: NSColor(dark.backgroundColor), textColor: white) === white)
-        XCTAssertTrue(MathColorRule.drawnColor(orange, on: NSColor(light.backgroundColor), textColor: black) === black)
+        for (colour, theme, text) in [(blue, dark, white), (orange, light, black)] {
+            let page = NSColor(theme.backgroundColor)
+            let faint = MathColorRule.contrast(colour, on: page) ?? 0
+            XCTAssertLessThan(faint, MathColorRule.neutralMinimumContrast, "\(theme.name): a faint colour")
+            XCTAssertTrue(MathColorRule.drawnColor(colour, on: page, textColor: text) === colour, "\(theme.name)")
+            // The grey whose contrast on that page is nearest the colour's.
+            let grey = (0...255).map { NSColor(srgbRed: CGFloat($0) / 255, green: CGFloat($0) / 255,
+                                               blue: CGFloat($0) / 255, alpha: 1) }
+                .min { abs((MathColorRule.contrast($0, on: page) ?? 99) - faint)
+                    < abs((MathColorRule.contrast($1, on: page) ?? 99) - faint) }!
+            XCTAssertEqual(MathColorRule.contrast(grey, on: page) ?? 0, faint, accuracy: 0.05)
+            XCTAssertTrue(MathColorRule.drawnColor(grey, on: page, textColor: text) === text, "\(theme.name): a grey")
+        }
+        // Which written colours count as black, white or grey.
+        func srgb(_ hex: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                    blue: CGFloat(hex & 255) / 255, alpha: 1)
+        }
+        for hex in [0x000000, 0xFFFFFF, 0x808080, 0xBBBBBB, 0xA9A9A9, 0x221E1F, 0x949698, 0x708090, 0x93A1A1] {
+            XCTAssertTrue(MathColorRule.isAchromatic(srgb(hex)), String(format: "#%06X is a grey", hex))
+        }
+        for hex in [0xFF0000, 0x0000FF, 0x000080, 0x800080, 0xFFA500, 0x5F9EA0, 0xBC8F8F] {
+            XCTAssertFalse(MathColorRule.isAchromatic(srgb(hex)), String(format: "#%06X is a colour", hex))
+        }
         // On a box whose colour the text colour does not read on: black or white, whichever reads.
         let yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
         XCTAssertTrue(Self.same(MathColorRule.drawnColor(.white, on: yellow, textColor: .white), .black))
@@ -957,7 +983,7 @@ final class MathEngineTests: XCTestCase {
     /// body — but not on a table's header band or an alert's tint (both
     /// darker), where it is drawn in the text colour. Through the measurer,
     /// as the app builds the rows. The grey is found from the rule's own
-    /// number, so the test holds for any `minimumContrast`.
+    /// number for greys, so the test holds for any `neutralMinimumContrast`.
     @MainActor
     func testTheColourRuleJudgesAgainstTheGroundOfEachTextKind() {
         let theme = Self.lightTheme
@@ -966,10 +992,11 @@ final class MathEngineTests: XCTestCase {
             NSColor(srgbRed: CGFloat(level) / 255, green: CGFloat(level) / 255, blue: CGFloat(level) / 255, alpha: 1)
         }
         guard let level = (0...255).last(where: {
-            (MathColorRule.contrast(greyLevel($0), on: page) ?? 0) >= MathColorRule.minimumContrast
+            (MathColorRule.contrast(greyLevel($0), on: page) ?? 0) >= MathColorRule.neutralMinimumContrast
         }) else { return XCTFail("no grey reads on the page") }
         let grey = greyLevel(level), hex = String(format: "#%02X%02X%02X", level, level, level)
-        XCTAssertLessThan(MathColorRule.contrast(grey, on: header) ?? 9, MathColorRule.minimumContrast)
+        XCTAssertTrue(MathColorRule.isAchromatic(grey))
+        XCTAssertLessThan(MathColorRule.contrast(grey, on: header) ?? 9, MathColorRule.neutralMinimumContrast)
         // A pixel stronger than the grey itself can be on the page: the text colour.
         let strongerThanGrey = (MathColorRule.contrast(grey, on: page) ?? 3) * 1.25
         let formula = "$\\textcolor{\(hex)}{x}$"
@@ -1002,7 +1029,7 @@ final class MathEngineTests: XCTestCase {
                 }
             case .alert(let kind, _):
                 let ground = MathGround.alert(kind, theme: theme)
-                XCTAssertLessThan(MathColorRule.contrast(grey, on: ground) ?? 9, MathColorRule.minimumContrast)
+                XCTAssertLessThan(MathColorRule.contrast(grey, on: ground) ?? 9, MathColorRule.neutralMinimumContrast)
                 let found = images(measured.converted[block.id])
                 XCTAssertEqual(found.count, 2, "inline and display")
                 for image in found {
@@ -1029,11 +1056,12 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// A colour named the way authors write it is drawn as that colour —
-    /// exactly as its `#RRGGBB` is: xcolor's base names (LaTeX's values),
-    /// the capitalised `dvipsnames` and CSS's names (as GitHub's MathJax
-    /// draws them), `#RGB`; in `\color`, `\textcolor` and `\colorbox`, in
-    /// scripts and cells too. An unknown name draws its argument in the text
-    /// colour; the colour rule still holds for a named colour.
+    /// exactly as its `#RRGGBB` is, with the value GitHub's MathJax draws:
+    /// CSS's names in any case (`green` = #008000, not xcolor's #00FF00), the
+    /// capitalised `dvipsnames` exactly (`Green` = #00A64F), `#RGB`; in
+    /// `\color`, `\textcolor` and `\colorbox`, in scripts and cells too. An
+    /// unknown name draws its argument in the text colour; the colour rule
+    /// still holds for a named colour.
     func testANamedColourIsDrawnAsItsHexValue() {
         let theme = Self.lightTheme
         let text = NSColor(theme.textColor)
@@ -1047,8 +1075,9 @@ final class MathEngineTests: XCTestCase {
                 .first { $0.localBackgroundColor != nil }?.localBackgroundColor
         }
         let pairs: [(String, String)] = [
-            ("red", "#FF0000"), ("blue", "#0000FF"), ("purple", "#BF0040"), ("teal", "#008080"),
-            ("Red", "#ED1B23"), ("ForestGreen", "#009B55"), ("navy", "#000080"), ("DarkRed", "#8B0000"),
+            ("red", "#FF0000"), ("green", "#008000"), ("orange", "#FFA500"), ("purple", "#800080"),
+            ("gray", "#808080"), ("teal", "#008080"), ("GREEN", "#008000"), ("DarkRed", "#8B0000"),
+            ("Red", "#ED1B23"), ("Green", "#00A64F"), ("ForestGreen", "#009B55"), ("navy", "#000080"),
             ("#F00", "#FF0000"), ("#c06", "#CC0066"), ("#1a5fb4", "#1A5FB4"),
         ]
         for (name, hex) in pairs {
@@ -1076,6 +1105,58 @@ final class MathEngineTests: XCTestCase {
         XCTAssertTrue(unknown.allSatisfy { Self.same($0.color, text) })
         // The rule holds: white on a light page is drawn in the text colour.
         XCTAssertTrue(runs(#"\textcolor{white}{x}"#).allSatisfy { Self.same($0.color, text) })
+    }
+
+    /// A colour written with a model (`\color[rgb]{…}`, also `RGB`, `gray`,
+    /// `HTML`, `named`) or defined in the formula (`\definecolor`) is drawn
+    /// as that colour; one we do not read (another model, a value out of
+    /// range, an xcolor expression) never costs the formula: its argument is
+    /// drawn in the text colour. Until round 5 the parser refused all of them
+    /// and the whole formula showed its source.
+    func testAColourModelIsReadOrItsArgumentIsKept() {
+        let theme = Self.lightTheme
+        let text = NSColor(theme.textColor), background = NSColor(theme.backgroundColor)
+        func runs(_ latex: String) -> [(text: String, color: NSColor?)] {
+            Self.runs(of: MathFormula.typeset(latex, fontSize: 20, textColor: text, background: background)?.display)
+        }
+        func box(_ latex: String) -> NSColor? {
+            Self.all(MTDisplay.self, in: MathFormula.typeset(latex, fontSize: 20, textColor: text,
+                                                             background: background)?.display)
+                .first { $0.localBackgroundColor != nil }?.localBackgroundColor
+        }
+        func colour(of latex: String) -> NSColor? { runs(latex).first { $0.text == "x" }?.color }
+        let read: [(String, String)] = [
+            (#"\textcolor[rgb]{1,0,0}{x}"#, "#FF0000"), (#"\textcolor[rgb]{ 0, .5 ,1 }{x}"#, "#007FFF"),
+            (#"\textcolor[RGB]{0,128,0}{x}"#, "#008000"), (#"\textcolor[HTML]{1a5fb4}{x}"#, "#1A5FB4"),
+            (#"\textcolor[gray]{0.25}{x}"#, "#3F3F3F"), (#"\textcolor[named]{navy}{x}"#, "#000080"),
+            (#"\color[rgb]{0,0,1}{x}"#, "#0000FF"), (#"a + \textcolor { #c06 } {x}"#, "#CC0066"),
+            (#"\definecolor{brand}{RGB}{26,95,180} a + \textcolor{brand}{x}"#, "#1A5FB4"),
+            (#"\definecolor{my-red}{rgb}{0.8,0,0} \textcolor{my-red}{x}"#, "#CC0000"),
+        ]
+        for (latex, hex) in read {
+            guard let written = colour(of: #"\textcolor{\#(hex)}{x}"#) else { XCTFail(hex); continue }
+            XCTAssertTrue(Self.same(colour(of: latex), written), "\(latex): \(String(describing: colour(of: latex)))")
+            XCTAssertFalse(Self.same(colour(of: latex), text), "\(latex): not the text colour")
+        }
+        guard let yellow = box(#"\colorbox{#FFFF00}{x}"#) else { return XCTFail("colorbox") }
+        XCTAssertTrue(Self.same(box(#"\colorbox[rgb]{1,1,0}{x}"#), yellow))
+        // Not read: the argument is drawn, in the text colour; the formula
+        // typesets and draws (never its source).
+        for latex in [#"a + \textcolor[cmyk]{0,1,1,0}{x}"#, #"a + \textcolor[rgb]{2,0,0}{x}"#,
+                      #"a + \textcolor[RGB]{1,2}{x}"#, #"a + \textcolor{red!50}{x}"#,
+                      #"\definecolor{c}{cmyk}{0,1,1,0} a + \textcolor{c}{x}"#, #"a + \color[HTML]{12345}{x}"#] {
+            XCTAssertEqual(runs(latex).map(\.text).joined(), "a+x", latex)
+            XCTAssertTrue(Self.same(colour(of: latex), text), latex)
+            XCTAssertTrue(MathInk.typesetsToSomething(latex), latex)
+            XCTAssertNotNil(MathFormula.parse(latex), latex)
+        }
+        // What is not a colour command is left alone: a row break before the
+        // letters "color", a command that only starts with them.
+        XCTAssertEqual(MathColorNames.prepare("x^2").latex, "x^2")
+        XCTAssertFalse(MathColorNames.prepare("x^2").mentionsColor)
+        XCTAssertEqual(MathColorNames.prepare(#"a \\color b"#).latex, #"a \\color b"#)
+        XCTAssertEqual(MathColorNames.prepare(#"\colorful{x} \textcolor{red}{y}"#).latex, #"\colorful{x} \textcolor{red}{y}"#)
+        XCTAssertEqual(MathColorNames.prepare(#"\textcolor[rgb]{1,0,0}{x} ü"#).latex, #"\textcolor{#FF0000}{x} ü"#)
     }
 
     /// Text on an author's box follows the rule against the BOX: a white box

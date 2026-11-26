@@ -107,8 +107,7 @@ enum MathInk {
     /// must not typeset twice): a size, and something to draw in it.
     static func drawsSomething(_ latex: String, image: NSImage) -> Bool {
         guard image.size.width > 0, image.size.height > 0 else { return false }
-        var error: NSError?
-        return draws(MTMathListBuilder.build(fromString: latex, error: &error))
+        return draws(MathFormula.parse(latex))
     }
 
     /// Whether any atom of the list draws.
