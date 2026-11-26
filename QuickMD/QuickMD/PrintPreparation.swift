@@ -90,7 +90,9 @@ enum PrintPreparation {
         var hasSheet = false
         /// An app-modal panel is up, or a menu or drag is being tracked.
         var isAppBusy = false
-        /// Seconds since the reader's last key press, in any app.
+        /// Seconds since the last key press delivered to THIS window
+        /// (`KeyPressRecorder`): keys typed in other apps or windows never
+        /// count; synthetic ones do.
         var secondsSinceKeyPress: TimeInterval = .infinity
 
         /// The print panel may appear: the reader sees this window and it is
@@ -251,13 +253,6 @@ enum PrintPreparation {
     static func monotonicSeconds() -> TimeInterval {
         let elapsed = clockOrigin.duration(to: .now)
         return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-    }
-
-    /// Seconds since the last key press in the login session — read, never
-    /// monitored (constraint 10): no event tap, no permission, works in the
-    /// App Sandbox.
-    static func secondsSinceLastKeyPress() -> TimeInterval {
-        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
     }
 
     /// The document window a command belongs to: the focused scene's own
@@ -638,4 +633,75 @@ struct WaitingToastJobs: Equatable {
     static func text(transient: String?, waiting: WaitingToastJobs) -> String? {
         transient ?? (waiting.isEmpty ? nil : WaitingToast.text)
     }
+}
+
+/// When each window last got a key press — Print's "the reader is typing"
+/// (`WindowState.secondsSinceKeyPress`). ONE timestamp-only local key-down
+/// monitor per process (`install`, from the first document view, before that
+/// view's own ⌘G / Esc monitor: monitors run in the order they were added
+/// and one that consumes a key hides it from the later ones). It returns
+/// every event untouched, consumes nothing, changes no state and decides
+/// nothing — so constraint 10's ban (monitors that toggle per-tab state for
+/// every tab) does not apply. The system-wide key-down age
+/// (`CGEventSource.secondsSinceLastEventType`) was tried first: in the GUI it
+/// did not follow keys typed into the window (a sawtooth of its own) and it
+/// counts every app's keys.
+///
+/// Windows are held weakly and forgotten when they close. Main thread only
+/// (key events and `willClose` arrive there).
+final class KeyPressRecorder: NSObject {
+    static let shared = KeyPressRecorder()
+
+    private let now: () -> TimeInterval
+    private let times = NSMapTable<NSWindow, NSNumber>.weakToStrongObjects()
+    private var monitor: Any?
+
+    /// `now`: seconds on the job's monotonic clock (`monotonicSeconds`).
+    init(now: @escaping () -> TimeInterval = PrintPreparation.monotonicSeconds) {
+        self.now = now
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)),
+                                               name: NSWindow.willCloseNotification, object: nil)
+    }
+
+    /// Adds the monitor once; again: nothing.
+    func install() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handle(event) ?? event
+        }
+    }
+
+    /// The monitor's whole work: a time stamp for the event's window, and
+    /// the event itself back, untouched.
+    func handle(_ event: NSEvent) -> NSEvent {
+        if let window = event.window { record(window) }
+        return event
+    }
+
+    func record(_ window: NSWindow) {
+        times.setObject(NSNumber(value: now()), forKey: window)
+    }
+
+    /// Seconds since `window` last got a key press; infinity if never (or
+    /// no window).
+    func secondsSinceKeyPress(in window: NSWindow?) -> TimeInterval {
+        guard let window, let time = times.object(forKey: window) else { return .infinity }
+        return now() - time.doubleValue
+    }
+
+    @objc private func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        times.removeObject(forKey: window)
+    }
+
+    #if DEBUG
+    /// Unit tests only.
+    var monitorForTesting: Any? { monitor }
+
+    func removeMonitorForTesting() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+    #endif
 }

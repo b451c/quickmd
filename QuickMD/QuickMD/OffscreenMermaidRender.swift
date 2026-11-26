@@ -53,14 +53,7 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
         webView.navigationDelegate = self
         self.webView = webView
 
-        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: 600),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        // Not a window of the app for VoiceOver and other accessibility
-        // clients: it is out of sight and gone in a moment, and an untitled
-        // window in the app's list (AXWindows) is noise or worse — a script
-        // that picks "the" window may pick this one.
-        window.setAccessibilityElement(false)
+        let window = OffscreenRenderWindow(width: width)
         window.contentView = webView
         window.orderBack(nil)
         self.window = window
@@ -188,4 +181,35 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
 @MainActor
 private final class InFlightRender {
     var render: OffscreenMermaidRender?
+}
+
+/// The offscreen render's window: far off every display, and no window of
+/// the app for the reader, VoiceOver or a script. With only
+/// `setAccessibilityElement(false)` AppKit put the web view in its place in
+/// the app's accessibility windows (AXWindows: an untitled AXGroup >
+/// AXGroup > AXScrollArea — the 1.17 GUI check); answering no role and no
+/// children takes the whole tree out. Never key or main (it would take the
+/// keyboard), not in the Window menu, ⌘` or Mission Control
+/// (`.ignoresCycle`, `.transient`), clicks pass through. Ordered in (WebKit
+/// paints and snapshots only a view in a window on screen), at
+/// (-20000, -20000).
+final class OffscreenRenderWindow: NSWindow {
+    init(width: CGFloat) {
+        super.init(contentRect: NSRect(x: -20000, y: -20000, width: width, height: 600),
+                   styleMask: [.borderless], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isExcludedFromWindowsMenu = true
+        collectionBehavior = [.transient, .ignoresCycle]
+        ignoresMouseEvents = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not coded") }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityRole() -> NSAccessibility.Role? { nil }
+    override func accessibilityChildren() -> [Any]? { [] }
 }

@@ -1099,10 +1099,14 @@ struct ExportTarget {
     let window: NSWindow?
     let context: ExportWindowContext?
     private let closeWatch: WindowCloseWatch
-    private let secondsSinceKeyPress: () -> TimeInterval
+    private let secondsSinceKeyPress: (NSWindow?) -> TimeInterval
 
+    /// `secondsSinceKeyPress`: since the last key press delivered to the
+    /// window (`KeyPressRecorder`).
     init(context: ExportWindowContext?,
-         secondsSinceKeyPress: @escaping () -> TimeInterval = PrintPreparation.secondsSinceLastKeyPress) {
+         secondsSinceKeyPress: @escaping (NSWindow?) -> TimeInterval = {
+             KeyPressRecorder.shared.secondsSinceKeyPress(in: $0)
+         }) {
         // The focused scene's own window; else the main or key window if it
         // is a document window — never a panel that happens to be key.
         let window = PrintPreparation.documentWindow(focused: context?.window(), main: NSApp.mainWindow,
@@ -1140,7 +1144,7 @@ struct ExportTarget {
     /// The window now: closed, editing (its own session — not a path
     /// lookup, which a rename would fool), its text, whether the reader sees
     /// it and may type into it — the decision is `WindowState.isReadersWindow`
-    /// — and how long ago they last pressed a key. We never make it key.
+    /// — and how long ago a key press reached it. We never make it key.
     func state() -> PrintPreparation.WindowState {
         let isClosed = closeWatch.didClose
         return PrintPreparation.WindowState(
@@ -1153,7 +1157,7 @@ struct ExportTarget {
                 ?? true,
             hasSheet: window?.attachedSheet != nil,
             isAppBusy: NSApp.modalWindow != nil || RunLoop.main.currentMode == .eventTracking,
-            secondsSinceKeyPress: secondsSinceKeyPress())
+            secondsSinceKeyPress: secondsSinceKeyPress(window))
     }
 }
 

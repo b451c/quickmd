@@ -684,6 +684,80 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertFalse(dropped.isHeld)
     }
 
+    // MARK: When a key last reached the window
+
+    /// The GUI check of 1.17: the system-wide key-down age did not follow
+    /// keys typed into the window. The recorder keeps, per window, when a key
+    /// press was delivered to it — keys in other windows never count.
+    func testTheRecorderKeepsTheLastKeyPressOfEachWindow() {
+        var clock: TimeInterval = 100
+        let recorder = KeyPressRecorder(now: { clock })
+        let window = offscreenWindow(), other = offscreenWindow()
+        XCTAssertEqual(recorder.secondsSinceKeyPress(in: window), .infinity, "never typed into")
+        XCTAssertEqual(recorder.secondsSinceKeyPress(in: nil), .infinity)
+        recorder.record(window)
+        clock += 2
+        recorder.record(other)
+        clock += 0.5
+        XCTAssertEqual(recorder.secondsSinceKeyPress(in: window), 2.5)
+        XCTAssertEqual(recorder.secondsSinceKeyPress(in: other), 0.5, "another window's key is its own")
+        recorder.record(window)
+        XCTAssertEqual(recorder.secondsSinceKeyPress(in: window), 0, "the last one counts")
+    }
+
+    /// The monitor only stamps: the event goes on untouched, to its window.
+    func testTheMonitorReturnsTheEventUntouchedAndStampsItsWindow() throws {
+        var clock: TimeInterval = 7
+        let recorder = KeyPressRecorder(now: { clock })
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 40, height: 40),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        XCTAssertTrue(event.window === window, "precondition: the event is addressed to the window")
+        XCTAssertTrue(recorder.handle(event) === event)
+        clock += 0.3
+        XCTAssertEqual(recorder.secondsSinceKeyPress(in: window), 0.3, accuracy: 1e-9)
+
+        recorder.install()
+        let monitor = recorder.monitorForTesting
+        recorder.install()
+        XCTAssertNotNil(monitor)
+        XCTAssertTrue((recorder.monitorForTesting as AnyObject) === (monitor as AnyObject), "one monitor")
+        recorder.removeMonitorForTesting()
+        withExtendedLifetime(window) {}
+    }
+
+    /// Nothing of a closed window stays: its time is forgotten when it
+    /// closes, and the window itself is never held.
+    func testTheRecorderKeepsNothingOfAClosedWindow() {
+        let recorder = KeyPressRecorder(now: { 1 })
+        let window = offscreenWindow()
+        recorder.record(window)
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+        XCTAssertEqual(recorder.secondsSinceKeyPress(in: window), .infinity)
+
+        weak var released: NSWindow?
+        autoreleasepool {
+            let gone = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: [.borderless],
+                                backing: .buffered, defer: true)
+            gone.isReleasedWhenClosed = false
+            recorder.record(gone)
+            released = gone
+        }
+        XCTAssertNil(released, "the recorder does not keep a window alive")
+    }
+
+    /// The recorder's clock is the job's: monotonic.
+    func testTheRecorderReadsTheMonotonicClock() {
+        let recorder = KeyPressRecorder()
+        let window = offscreenWindow()
+        recorder.record(window)
+        XCTAssertGreaterThanOrEqual(recorder.secondsSinceKeyPress(in: window), 0)
+        XCTAssertLessThan(recorder.secondsSinceKeyPress(in: window), .infinity)
+    }
+
     /// Closing the window ends its Print job (`PrintManager` cancels the task
     /// and frees the slot there): once, and only for that window.
     func testClosingTheWindowEndsItsJobOnce() {

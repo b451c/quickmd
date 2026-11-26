@@ -401,24 +401,45 @@ final class MermaidTemplateTests: XCTestCase {
 
     // MARK: Accessibility
 
-    private static func isAccessibilityWindow(_ window: NSWindow) -> Bool {
-        (NSApplication.shared.accessibilityChildren() ?? []).contains { ($0 as AnyObject) === window }
-            || (NSApplication.shared.accessibilityWindows() ?? []).contains { ($0 as AnyObject) === window }
+    /// Whether anything of `window` — the window itself or a view in it —
+    /// is among the windows the app hands accessibility clients (AXWindows is
+    /// built from these: checked against an outside AX client, see below).
+    private static func appListsAnything(of window: NSWindow) -> Bool {
+        let app = NSApplication.shared
+        let elements = (app.accessibilityChildren() ?? []) + (app.accessibilityWindows() ?? [])
+        return elements.contains { element in
+            if let listed = element as? NSWindow { return listed === window }
+            if let view = element as? NSView { return view.window === window }
+            return false
+        }
     }
 
-    /// The GUI check of 1.17: while a diagram rendered for print, the app's
-    /// accessibility window list (AXWindows) had an extra untitled window.
-    /// What the app hands accessibility clients is its accessibility
-    /// children; the offscreen window is not one of them.
+    private func borderlessWindowWithWebView(accessibilityOff: Bool) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 532, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        if accessibilityOff { window.setAccessibilityElement(false) }
+        window.contentView = WKWebView(frame: NSRect(x: 0, y: 0, width: 532, height: 200))
+        window.orderBack(nil)
+        addTeardownBlock {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+        return window
+    }
+
+    /// The GUI checks of 1.17: while a diagram rendered for print, the app's
+    /// AXWindows had an extra untitled entry — first the window itself, then
+    /// (with only `setAccessibilityElement(false)`) its web view in the
+    /// window's place, an AXGroup > AXGroup > AXScrollArea. The render's
+    /// window leaves nothing in the list. (Outside AX client on a probe app:
+    /// a plain window 1 entry, the flag alone 1 — the web view —, this
+    /// window 0.)
     func testTheOffscreenWindowIsNoWindowOfTheAppForAccessibility() {
-        // The check sees windows here: a plain borderless window, off screen
-        // like the render's, is in the list.
-        let plain = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 100, height: 100),
-                             styleMask: [.borderless], backing: .buffered, defer: false)
-        plain.isReleasedWhenClosed = false
-        plain.orderBack(nil)
-        XCTAssertTrue(Self.isAccessibilityWindow(plain), "control: an ordinary window is listed")
-        plain.orderOut(nil)
+        XCTAssertTrue(Self.appListsAnything(of: borderlessWindowWithWebView(accessibilityOff: false)),
+                      "control: an ordinary window is listed")
+        XCTAssertTrue(Self.appListsAnything(of: borderlessWindowWithWebView(accessibilityOff: true)),
+                      "control: with the flag alone its web view is listed in its place")
 
         let render = OffscreenMermaidRender(source: Self.flowchart, width: 532, timeout: Self.offscreenRenderTimeout,
                                             templateURL: Self.resources.appendingPathComponent("mermaid-template.html"),
@@ -427,6 +448,12 @@ final class MermaidTemplateTests: XCTestCase {
         defer { render.cancel() }
         guard let window = render.windowForTesting else { return XCTFail("the render has no window") }
         XCTAssertTrue(window.isVisible, "still ordered in: WebKit paints only a view in a window on screen")
-        XCTAssertFalse(Self.isAccessibilityWindow(window))
+        XCTAssertFalse(Self.appListsAnything(of: window))
+        XCTAssertFalse(window.canBecomeKey)
+        XCTAssertFalse(window.canBecomeMain)
+        XCTAssertTrue(window.isExcludedFromWindowsMenu)
+        XCTAssertTrue(window.collectionBehavior.isSuperset(of: [.transient, .ignoresCycle]),
+                      "not in Mission Control, not in ⌘` cycling")
+        XCTAssertFalse(NSScreen.screens.contains { $0.frame.intersects(window.frame) }, "on no display")
     }
 }

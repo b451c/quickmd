@@ -1044,6 +1044,10 @@ struct MarkdownView: View {
             // consumes it. ⌘⇧R itself is a menu shortcut, routed through
             // `@FocusedValue` like ⌘F/⌘⇧T/⌘⇧D — a monitor would toggle every
             // open tab at once.
+            // Print's typing pause reads when a key last reached this window:
+            // the recorder's one timestamp-only monitor goes in before the
+            // first view's own, so it sees the ⌘G / Esc this one consumes.
+            KeyPressRecorder.shared.install()
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 // Every tab installs one of these monitors and ALL of them see
                 // every keypress. Per-view state alone is not enough to make
