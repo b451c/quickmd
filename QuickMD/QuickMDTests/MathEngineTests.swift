@@ -929,6 +929,18 @@ final class MathEngineTests: XCTestCase {
                 if from.chroma <= 0.0001 { XCTAssertLessThan(to.chroma, 0.0001, "\(label): a grey stays grey") }
             }
         }
+        // The direction is the GROUND's, also where both ends would reach 4.5 (a mid-grey box, which
+        // white reads on a little better than black): a colour darker than that box still goes lighter.
+        let greys = (0...255).map { Self.srgb($0 << 16 | $0 << 8 | $0) }
+        guard let box = greys.first(where: {
+            let white = MathColorRule.contrast(.white, on: $0) ?? 0, black = MathColorRule.contrast(.black, on: $0) ?? 0
+            return white >= MathColorRule.minimumContrast && black >= MathColorRule.minimumContrast && white > black
+        }) else { return XCTFail("a grey both ends read on") }
+        let darker = greys.filter { MathColorRule.OKLCH($0).lightness < MathColorRule.OKLCH(box).lightness - 0.05 }.last!
+        let fromDarker = MathColorRule.drawnColor(darker, on: box, textColor: .white)
+        XCTAssertGreaterThan(MathColorRule.OKLCH(fromDarker).lightness, MathColorRule.OKLCH(box).lightness,
+                             "on a box white reads on better: lighter, even from below")
+        XCTAssertEqual(MathColorRule.contrast(fromDarker, on: box) ?? 0, 4.5, accuracy: 0.01)
         // The board's case: pure blue on Auto dark's page.
         let page = MathGround.page(Self.darkTheme), blue = Self.srgb(0x0000FF)
         XCTAssertLessThan(MathColorRule.contrast(blue, on: page) ?? 9, 2)
