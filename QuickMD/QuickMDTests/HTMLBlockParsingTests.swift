@@ -461,6 +461,43 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(multiLine.compactMap(plainText), ["X"])
     }
 
+    // MARK: - Round 2: the summary look-ahead and summary cost
+
+    /// GitHub's HTML block ends at the blank line: `<summary>Usage⏎⏎```html
+    /// ⏎<details>⏎```⏎</details>⏎rest` captions "Usage", the fence is code in
+    /// the body (57974da read it so; the look-ahead had swallowed it).
+    func testTheSummaryLookAheadStopsAtABlankLineOrAFence() {
+        for markdown in ["<details>\n<summary>Usage\n\n```html\n<details>\n```\n</details>\nrest",
+                         "<details>\n<summary>Usage\n```html\n<details>\n```\n</details>\nrest"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(blocks.filter { $0.opensContainer != nil }.compactMap(plainText), ["Usage"], markdown)
+            XCTAssertTrue(blocks.contains { if case .codeBlock(let code, _) = $0.content { return code == "<details>" }
+                                            return false }, markdown)
+            XCTAssertEqual(blocks.last.flatMap(plainText), "rest", markdown)
+            XCTAssertEqual(blocks.last.flatMap(container), nil, markdown)
+        }
+        let blocks = parse("<details>\n<summary>Title\n\npara\n\n- a\n</details>")
+        XCTAssertEqual(blocks.compactMap(plainText), ["Title", "para", "• a"])
+        XCTAssertEqual(blocks.map(container), [nil, 0, 0])
+    }
+
+    /// 100 000 nested `<b>` in a summary: linear (`summaryNestingLimit`).
+    func testDeeplyNestedSummaryTagsAreLinear() {
+        XCTAssertEqual(parse("<details><summary>" + String(repeating: "<b>", count: 100_000) + "x</summary>")
+            .first.flatMap(plainText), "x")
+        for close in [false, true] {
+            let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+                let line = "<details><summary>" + String(repeating: "<b>", count: n) + "x"
+                    + (close ? String(repeating: "</b>", count: n) : "") + "</summary>"
+                return { _ = HTMLBlockSyntax.containerLine(in: [line], at: 0) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+        }
+        // Past the limit no markers, closers absorbed: still bold, one span.
+        let deep = String(repeating: "<b>", count: 40) + "y" + String(repeating: "</b>", count: 40) + " z"
+        XCTAssertEqual(parse("<details><summary>\(deep)</summary>\n</details>").first.flatMap(plainText), "y z")
+    }
+
     // MARK: - Behaviours the PR claims
 
     /// CRLF documents are normalized once (`MarkdownDocument

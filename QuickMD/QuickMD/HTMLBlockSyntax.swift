@@ -90,6 +90,10 @@ enum HTMLBlockSyntax {
     /// `<summary>` never makes a scan run to the end of the document.
     private static let summaryLineLimit = 10
 
+    /// Inline elements (`<b>`, `<i>`, `<code>`, …) open at once in a summary
+    /// that still get markers (`summaryText`).
+    private static let summaryNestingLimit = 16
+
     /// The container line starting at `lines[index]` — its events and the
     /// line after it — or nil when the line is not one.
     ///
@@ -100,7 +104,9 @@ enum HTMLBlockSyntax {
     /// ends it (at most `summaryLineLimit`): the line with `</summary>`, or
     /// one with a container tag — a container tag ends an open summary
     /// (`events`), as `</details>` does in a browser, so neither it nor what
-    /// follows it is ever swallowed into the caption. With neither, the
+    /// follows it is ever swallowed into the caption. A blank line or a
+    /// fence ends the look-ahead (GitHub's HTML block ends at the blank
+    /// line; a fence is code, its `<details>` no tag). Without an end, the
     /// summary is the rest of its own line.
     static func containerLine(in lines: [String], at index: Int) -> (events: [ContainerEvent], end: Int)? {
         let first = lines[index].drop(while: { $0 == " " || $0 == "\t" })
@@ -112,8 +118,11 @@ enum HTMLBlockSyntax {
         if leavesSummaryOpen(pieces) {
             var next = index + 1
             while next < lines.count, next <= index + summaryLineLimit {
+                let line = lines[next]
+                if MarkdownRenderer.isBlankLine(line)
+                    || MarkdownBlockParser.fenceOpening(MarkdownBlockParser.markerLine(line)) != nil { break }
                 // A line without `<` holds no tag: not lexed.
-                if lines[next].utf8.contains(UInt8(ascii: "<")), endsSummary(tags(in: lines[next][...])) {
+                if line.utf8.contains(UInt8(ascii: "<")), endsSummary(tags(in: line[...])) {
                     // Lexed again as one text: a tag may run over a line break.
                     let text = ([String(first)] + lines[(index + 1)...next]).joined(separator: "\n")
                     pieces = tags(in: text[...])
@@ -180,7 +189,9 @@ enum HTMLBlockSyntax {
         }
         var pending = ""
         for piece in pieces {
-            if let caption = summary {
+            // Never bound to a local while open: a copy of the array would
+            // make every append below copy it (quadratic on 100 000 tags).
+            if summary != nil {
                 guard case .tag(let tag) = piece, tag.name == summaryTag || containerTags[tag.name] != nil else {
                     summary!.append(piece)
                     continue
@@ -193,7 +204,7 @@ enum HTMLBlockSyntax {
                     summary!.append(piece)
                     continue
                 }
-                events.append(.summary(summaryText(caption)))
+                events.append(.summary(summaryText(summary!)))
                 summary = nil
                 if tag.name == summaryTag { continue }
             }
@@ -240,13 +251,22 @@ enum HTMLBlockSyntax {
     /// no markers. A closing tag closes the elements opened after its own
     /// (a browser does); a stray one is dropped; elements still open at the
     /// end are closed there.
+    ///
+    /// Linear: at most `summaryNestingLimit` elements are open at once
+    /// (deeper ones add no markers, their closing tags are absorbed), so the
+    /// stack searches and the copy of an element's text into its parent are
+    /// bounded — 100 000 nested `<b>` were quadratic.
     static func summaryText(_ pieces: [Piece]) -> String {
         // The open elements, innermost last: name and the text written
         // inside it so far. The bottom entry is the caption itself.
         var open: [(name: String, text: String)] = [("", "")]
-        func inCode() -> Bool { open.contains { $0.name == "code" } }
+        var inCode = false
+        // Opening tags past the limit or inside `<code>`, by name: their
+        // closing tags close nothing.
+        var ignored: [String: Int] = [:]
         func closeInnermost() {
             let element = open.removeLast()
+            if element.name == "code" { inCode = false }
             open[open.count - 1].text += wrapped(element.text, in: element.name)
         }
         for piece in pieces {
@@ -257,7 +277,14 @@ enum HTMLBlockSyntax {
                 switch tag.name {
                 case "b", "strong", "i", "em", "code":
                     if !tag.isClosing {
-                        if !inCode() { open.append((tag.name, "")) }
+                        if inCode || open.count > summaryNestingLimit {
+                            ignored[tag.name, default: 0] += 1
+                        } else {
+                            open.append((tag.name, ""))
+                            if tag.name == "code" { inCode = true }
+                        }
+                    } else if let count = ignored[tag.name], count > 0 {
+                        ignored[tag.name] = count - 1
                     } else if let at = open.lastIndex(where: { $0.name == tag.name }), at > 0 {
                         while open.count > at { closeInnermost() }
                     }
