@@ -486,9 +486,10 @@ struct MarkdownRenderer: Sendable {
                 let markers = itemMarkers(line)
                 // A plain paragraph's item is not known here (it may have
                 // started before these lines): the parser ends the text run
-                // before an empty item outside it (`ListNesting
-                // .emptyItemLeavesParagraph`), so here a plain paragraph
-                // takes every empty item it meets.
+                // before an item outside it (`ListNesting
+                // .itemLeavesParagraph`), so here a plain paragraph takes
+                // every empty item and every item it may not be interrupted
+                // by.
                 let isText = outer.isEmpty
                     ? emptyItemContinuesParagraph(indent: outer.column, inParagraph: inParagraph,
                                                   ownerColumn: inPlainParagraph ? 0 : itemColumn)

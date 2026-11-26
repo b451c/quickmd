@@ -445,6 +445,40 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("text\n1."), ["text 1."])
     }
 
+    /// The same for an item numbered other than 1 (round 3): it may not
+    /// interrupt a paragraph it is inside, but at the margin under an
+    /// item's later paragraph it is outside that item, so it is the next
+    /// item — of the same list, which counts on, or of a new one, which
+    /// starts at its own number (`orderedMarkers`). 1.16 drew "b 2. x".
+    func testANumberedItemOutsideTheParagraphsItemIsTheNextItem() throws {
+        // <ol><li><p>a</p><p>b</p></li><li><p>x</p></li></ol>
+        XCTAssertEqual(try rows("1. a\n\n   b\n2. x"), ["1. a", "b", "2. x"])
+        XCTAssertEqual(try markers("1. a\n\n   b\n2. x"), "1 2")
+        // After a lazy line too: <ol><li><p>a</p><p>b<br>c</p></li><li><p>x</p></li></ol>
+        XCTAssertEqual(try rows("1. a\n\n   b\nc\n2. x"), ["1. a", "b c", "2. x"])
+        // <ul><li><p>a</p><p>b</p></li></ul><ol start="2"><li>x</li></ol>
+        XCTAssertEqual(try rows("- a\n\n  b\n2. x"), ["• a", "b", "2. x"])
+        XCTAssertEqual(try markers("- a\n\n  b\n2. x"), "• 2")
+        // <ul>…</ul><ol><li>x</li></ol>
+        XCTAssertEqual(try rows("- a\n\n  b\n1. x"), ["• a", "b", "1. x"])
+        // A bullet always could: <ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul>
+        XCTAssertEqual(try rows("- a\n\n  b\n- c"), ["• a", "b", "• c"])
+        // Inside a quote (drawn as its lines): one quote, every line in it.
+        // <blockquote><ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul></blockquote>
+        XCTAssertEqual(try rows("> - a\n>\n>   b\n> - c\nlazy"), ["blockquote"])
+        // Inside the item's column it is the paragraph's text:
+        // <ol><li><p>a</p><p>b<br>2. x</p></li></ol>
+        XCTAssertEqual(try rows("1. a\n\n   b\n   2. x"), ["1. a", "b 2. x"])
+        // At the top level too, as in 1.16: <p>para<br>2. x</p>
+        XCTAssertEqual(try rows("para\n2. x"), ["para 2. x"])
+        // The definitions pre-pass reads `2. x` as an item as well: the lines
+        // after it are its text (<li><p>x<br>--<br>[x]: …</p></li>, `[x]`
+        // undefined).
+        XCTAssertFalse(try lastBlockDefinesX("1. a\n\n   b\n2. x\n--\n[x]: http://e.com\n\n[x]"))
+        XCTAssertEqual(try rows("1. a\n\n   b\n2. x\n--\n[x]: http://e.com\n\n[x]").prefix(3),
+                       ["1. a", "b", "2. x -- [x]: http://e.com"])
+    }
+
     /// The white space after a marker is drawn as spaces: a tab stands for
     /// the columns up to its tab stop (GitHub: `-⇥⇥x` is an item whose
     /// content is the indented code "  x"; QuickMD draws the text with its

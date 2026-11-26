@@ -124,7 +124,10 @@ struct ListNesting {
             isItem = outer.isEmpty
                 ? !MarkdownRenderer.emptyItemContinuesParagraph(indent: indent, inParagraph: paragraphOpen,
                                                                 ownerColumn: paragraphItemColumn)
-                : !(paragraphOpen && plainParagraph && !MarkdownRenderer.canInterruptParagraph(line))
+                // Only a bullet or an item numbered 1 may interrupt a plain
+                // paragraph — one the line is inside (`itemLeavesParagraph`).
+                : !(paragraphOpen && plainParagraph && indent >= paragraphItemColumn
+                    && !MarkdownRenderer.canInterruptParagraph(line))
         } else {
             isItem = false
         }
@@ -176,17 +179,19 @@ struct ListNesting {
     /// pre-pass asks before it reads the line).
     var openParagraphColumn: Int { paragraphOpen ? paragraphItemColumn : 0 }
 
-    /// Whether `line` is an EMPTY item that the open PLAIN paragraph's item
-    /// does not reach (`- a⏎⏎  b⏎1.`): the line is outside that item, so
-    /// the paragraph is not there to interrupt and the line is the next
-    /// item (GitHub), while `MarkdownRenderer.joinSoftBreaksIndexed`, which
-    /// does not see which item a plain paragraph is in, would take it as
-    /// the paragraph's text. The block loop ends the text run before such a
-    /// line, so the joining starts afresh on it. Asks only.
-    func emptyItemLeavesParagraph(_ line: String) -> Bool {
+    /// Whether `line` is an item that may not interrupt a paragraph (an
+    /// empty one, or one numbered other than 1) and that the open PLAIN
+    /// paragraph's item does not reach (`- a⏎⏎  b⏎1.`, `1. a⏎⏎   b⏎2. x`):
+    /// the line is outside that item, so the paragraph is not there to
+    /// interrupt and the line is the next item (GitHub), while
+    /// `MarkdownRenderer.joinSoftBreaksIndexed`, which does not see which
+    /// item a plain paragraph is in, would take it as the paragraph's text.
+    /// The block loop ends the text run before such a line, so the joining
+    /// starts afresh on it. Asks only.
+    func itemLeavesParagraph(_ line: String) -> Bool {
         guard paragraphOpen, plainParagraph, emptyItem == nil, paragraphItemColumn > 0,
-              let marker = MarkdownRenderer.listMarker(line), marker.isEmpty else { return false }
-        return marker.column < paragraphItemColumn
+              let marker = MarkdownRenderer.listMarker(line), marker.column < paragraphItemColumn else { return false }
+        return !MarkdownRenderer.canInterruptParagraph(line)
     }
 
     /// Any line of the document, classified by itself: blank, an item or

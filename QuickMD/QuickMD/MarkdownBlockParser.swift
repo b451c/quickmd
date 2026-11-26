@@ -1222,10 +1222,11 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
 
-            if nesting.emptyItemLeavesParagraph(line) {
-                // An empty item outside the open paragraph's item (`- a⏎⏎  b⏎1.`):
-                // the next item, so the text run ends here and the joining
-                // reads it afresh (`joinSoftBreaksIndexed` cannot tell).
+            if nesting.itemLeavesParagraph(line) {
+                // An item outside the open paragraph's item (`- a⏎⏎  b⏎1.`,
+                // `1. a⏎⏎   b⏎2. x`): the next item, so the text run ends here
+                // and the joining reads it afresh (`joinSoftBreaksIndexed`
+                // cannot tell).
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
             }
             if Self.isBlank(line) {
@@ -2762,7 +2763,12 @@ struct MarkdownBlockParser: Sendable {
                 return nil
             }
             if !paragraphOpen { itemParagraph = false }
-            if MarkdownRenderer.isListItem(line), !paragraphOpen || MarkdownRenderer.canInterruptParagraph(line) {
+            // An item opens its own paragraph where it may interrupt the open
+            // one, or where it is outside the open paragraph's item
+            // (`ListNesting.itemLeavesParagraph`: `1. a⏎⏎   b⏎2. x`).
+            if MarkdownRenderer.isListItem(line),
+               !paragraphOpen || MarkdownRenderer.canInterruptParagraph(line)
+                || MarkdownBlockParser.indentColumns(line) < ownerColumn {
                 itemParagraph = true
             }
             paragraphOpen = true
