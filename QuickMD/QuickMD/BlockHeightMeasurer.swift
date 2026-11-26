@@ -635,6 +635,25 @@ enum BlockLayout {
         /// header), until `measureMathRows` replaces it on the main actor. The
         /// same 100 pt an unloaded image starts at.
         static let placeholderHeight: CGFloat = 100
+
+        /// Where a `$$` formula's image goes in a column `columnWidth` wide —
+        /// ONE rule for the view (`MathFormulaView`) and the measurer, as the
+        /// inline formulas have `FittingMathAttachment` (v1.17). The image is
+        /// the one `displayHeight` measures (`MathRendering.displayFormula`,
+        /// typeset at maxWidth 0: never wrapped), at its natural size,
+        /// centred; the row is as tall as the image at every width. A formula
+        /// wider than the column overflows both sides equally: the reader sees
+        /// its middle, and what lies beyond the window is cut off (as 1.16
+        /// showed a formula with no place to break).
+        ///
+        /// Why not the engine's own line breaking: until 1.17 the view
+        /// (`MTMathUILabel`) typeset at its frame's width while the measurer
+        /// typeset at 0. A frame rounded a fraction of a point narrower than
+        /// the formula broke its last atoms onto a second line below the
+        /// measured row, under the next block.
+        static func displayFrame(formula size: CGSize, columnWidth: CGFloat) -> CGRect {
+            CGRect(x: (columnWidth - size.width) / 2, y: 0, width: size.width, height: size.height)
+        }
     }
 
     // MARK: Mermaid
@@ -756,10 +775,11 @@ struct MathRendering {
     /// colour, or nil when the LaTeX does not typeset (the caller then falls
     /// back to an italic literal).
     let inlineImage: (_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat) -> NSImage?
-    /// Height `MTMathUILabel` will take for a display-math block.
+    /// Height of the formula a `$$` block draws (`BlockLayout.Math.displayFrame`:
+    /// its image, never wrapped, as tall at every width).
     let displayHeight: (_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat) -> CGFloat
     /// False when the engine cannot typeset this display formula at all (an
-    /// unsupported command such as `\not\le`). `MTMathUILabel` would draw an
+    /// unsupported command such as `\not\le`). The `$$` view would draw an
     /// empty row for it, so `substitutingUntypesettableMath` shows the source
     /// instead. Defaults to "always typesets" so stubs keep their old behaviour.
     var typesets: (_ latex: String) -> Bool = { _ in true }

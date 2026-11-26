@@ -314,6 +314,54 @@ enum MathFormula {
     ]
 }
 
+// MARK: - The `$$` block's formula on screen
+
+/// What a `$$` row shows (`MathBlockView`): the image its height was
+/// measured from (`MathRendering.displayFormula`, the same call
+/// `displayHeight` makes), drawn whole where `BlockLayout.Math.displayFrame`
+/// puts it. Vector: the image's drawing handler runs in the view's context,
+/// so it is sharp at any backing scale.
+///
+/// Until 1.17 this was `MTMathUILabel`, which typesets again at its frame's
+/// width on every layout: the measured row (typeset at width 0) and the drawn
+/// formula could differ, and it could not apply `MathColorRule`.
+final class MathFormulaView: NSView {
+    private(set) var rendered: MathFormula.Rendered?
+    private var shown: (latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor)?
+
+    /// Typesets only when something it depends on changed (a SwiftUI update
+    /// of the row calls this with the same values).
+    func show(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor) {
+        if let shown, shown.latex == latex, shown.fontSize == fontSize,
+           Self.same(shown.textColor, textColor), Self.same(shown.background, background) { return }
+        shown = (latex, fontSize, textColor, background)
+        rendered = MathFormula.render(latex, fontSize: fontSize, textColor: textColor, background: background)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    /// The formula's size in a column `columnWidth` wide.
+    func size(inColumn columnWidth: CGFloat) -> CGSize {
+        guard let image = rendered?.image else { return .zero }
+        return BlockLayout.Math.displayFrame(formula: image.size, columnWidth: columnWidth).size
+    }
+
+    override var intrinsicContentSize: NSSize { rendered?.image.size ?? .zero }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image = rendered?.image else { return }
+        // The view is the formula's own size (`size(inColumn:)`); the
+        // overflow past a narrow column is the view's frame, centred by
+        // its parent — never a second layout.
+        image.draw(in: BlockLayout.Math.displayFrame(formula: image.size, columnWidth: bounds.width)
+            .offsetBy(dx: 0, dy: (bounds.height - image.size.height) / 2))
+    }
+
+    private static func same(_ a: NSColor, _ b: NSColor) -> Bool {
+        a == b || (a.usingColorSpace(.sRGB).map { $0 == b.usingColorSpace(.sRGB) } ?? false)
+    }
+}
+
 // MARK: - Math Engine Seam
 
 extension MathRendering {

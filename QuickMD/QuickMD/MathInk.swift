@@ -6,7 +6,7 @@ import AppKit
 /// spacing or style changes (`\,`, `\quad`, `\displaystyle`), empty groups
 /// (`{}`, `\mathrm{}`, `{}^{}_{}`), an accent, a line or a brace over nothing
 /// (`\hat{}`, `\overline{}`, `\overbrace{}`), `\left. \right.`, a colour or a
-/// coloured box around nothing. `MTMathUILabel` and `MathImage` then draw an
+/// coloured box around nothing. The `$$` view and `MathImage` then draw an
 /// empty row, which the display path replaces with the LaTeX source
 /// (`substitutingUntypesettableMath`, screen and print) and the inline paths
 /// with the italic literal.

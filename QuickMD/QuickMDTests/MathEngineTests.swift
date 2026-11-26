@@ -1066,4 +1066,79 @@ final class MathEngineTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - v1.17: a `$$` formula wider than its column
+
+    /// Too wide for a 300 pt column (the board's fixtures: test-math-delimiters.md
+    /// F, I, J and upstream's two multiline cases), and two that fit.
+    private static let tooWide = [
+        #"\left(2x+1\right)^2 + \left[ab\right] + \left|12ab\right| + \left(\left(12ab\right)\right)"#,
+        #"\begin{pmatrix} -1 & 2 \\ 3 & -4 \end{pmatrix} \qquad |x| = \begin{cases} -x & x < 0 \\ x & x \ge 0 \end{cases}"#,
+        #"x = 1 \quad \text{and} \quad y = 2 \qquad a - b \qquad \int\!\!\!\int f(x,y)\,dx\,dy"#,
+        #"\(\text{What would you like to do with the expression }\sum_{-1/x}^{+1/x} \int_{-\infty}^{+\infty} \sqrt[16]{x}\,dx\text{?}\)"#,
+        #"\(\text{Note that }x^{1/16}\text{ is not real for negative }x\text{, so the integral over any interval containing negative values is not defined in the real numbers.}\)"#,
+        #"\frac{20}{x + y} = 12"#, #"\sum_{i=1}^{n} x_i^2"#,
+    ]
+
+    /// ONE rule for a `$$` formula (`BlockLayout.Math.displayFrame`): the
+    /// view draws the very image the measurer measured, whole, at its natural
+    /// size, centred, at every column width — never a second layout. Until
+    /// 1.17 the view (`MTMathUILabel`) typeset again at its frame's width:
+    /// three of these broke onto a second line below the measured row at
+    /// 300 pt (the control at the end shows the old view still would).
+    @MainActor
+    func testADisplayFormulaIsDrawnAsMeasuredAtEveryWidth() {
+        let theme = Self.lightTheme
+        for latex in Self.tooWide {
+            let measured = MathRendering.swiftMath.displayHeight(latex, theme, 1)
+            guard let image = MathRendering.displayFormula(latex, fontSize: 20, theme: theme)?.image else {
+                XCTFail(latex); continue
+            }
+            XCTAssertEqual(measured, image.size.height, latex)
+            let view = MathFormulaView()
+            view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
+                      background: NSColor(theme.backgroundColor))
+            for column: CGFloat in [200, 300, 600, 1400] {
+                let size = view.size(inColumn: column)
+                XCTAssertEqual(size, image.size, "\(latex) at \(column): natural size")
+                XCTAssertEqual(size.height, measured, "\(latex) at \(column): as tall as measured")
+                let frame = BlockLayout.Math.displayFrame(formula: image.size, columnWidth: column)
+                XCTAssertEqual(frame.midX, column / 2, accuracy: 0.001, "\(latex) at \(column): centred")
+            }
+            // Drawn whole: the view at its size shows what the image holds.
+            view.frame = CGRect(origin: .zero, size: image.size)
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { XCTFail(latex); continue }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let shown = NSImage(size: image.size)
+            shown.addRepresentation(rep)
+            XCTAssertEqual(Self.ink(shown) > 0, true, latex)
+            XCTAssertEqual(Double(Self.ink(shown)), Double(Self.ink(image)), accuracy: Double(Self.ink(image)) * 0.02,
+                           "\(latex): the view draws the whole formula")
+        }
+        // Control: the 1.16 view, framed at a 300 pt column and the height
+        // the measurer gave it, typesets some of these onto more lines.
+        var wrapped = 0
+        for latex in Self.tooWide {
+            let label = MTMathUILabel()
+            label.fontSize = 20
+            label.textAlignment = .center
+            label.latex = latex
+            let measured = label.intrinsicContentSize.height
+            label.frame = CGRect(x: 0, y: 0, width: 300, height: measured)
+            label.layout()
+            if let laidOut = label.displayList, laidOut.ascent + laidOut.descent > measured + 0.5 { wrapped += 1 }
+        }
+        XCTAssertGreaterThan(wrapped, 0, "the fixtures exercise the old view's second line")
+    }
+
+    /// The colour rule reaches the `$$` view too: an author's black on a dark
+    /// theme is drawn in the text colour.
+    @MainActor
+    func testTheDisplayViewDrawsWithTheColourRule() {
+        let theme = Self.darkTheme
+        let view = MathFormulaView()
+        view.show(#"\textcolor{#000000}{x = 2}"#, fontSize: 20, textColor: NSColor(theme.textColor),
+                  background: NSColor(theme.backgroundColor))
+        XCTAssertGreaterThan(Self.visiblePixels(view.rendered?.image, on: NSColor(theme.backgroundColor)), 0)
+    }
 }

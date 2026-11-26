@@ -2,8 +2,11 @@ import SwiftUI
 
 // MARK: - Math Block View
 
-/// Renders display math ($$...$$) using SwiftMath's MTMathUILabel.
-/// The label is wrapped via NSViewRepresentable for SwiftUI integration.
+/// Renders display math ($$...$$): the formula image its row was measured
+/// from, at its natural size, centred (`BlockLayout.Math.displayFrame`, the
+/// one rule for a `$$` formula in its column — never wrapped), in the
+/// theme's text colour with the colours an author wrote judged against the
+/// theme's background (`MathColorRule`).
 struct MathBlockView: View {
     let latex: String
     let theme: MarkdownTheme
@@ -14,8 +17,9 @@ struct MathBlockView: View {
     typealias Metrics = BlockLayout.Math
 
     var body: some View {
-        MathLabelView(latex: latex, fontSize: Metrics.fontSize * fontScale,
-                      textColor: NSColor(theme.textColor))
+        MathFormulaRepresentable(latex: latex, fontSize: Metrics.fontSize * fontScale,
+                                 textColor: NSColor(theme.textColor),
+                                 background: NSColor(theme.backgroundColor))
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.vertical, Metrics.verticalPadding)
     }
@@ -23,25 +27,26 @@ struct MathBlockView: View {
 
 // MARK: - NSViewRepresentable Wrapper
 
-/// Wraps MTMathUILabel for use in SwiftUI.
-/// MTMathUILabel renders LaTeX via Core Graphics — native, fast, offline.
-private struct MathLabelView: NSViewRepresentable {
+/// Hosts `MathFormulaView` (MathFormula.swift, where the tests reach it).
+/// Its size is the formula's at any proposal: wider than the column, the
+/// enclosing frame centres it and it overflows both sides.
+private struct MathFormulaRepresentable: NSViewRepresentable {
     let latex: String
     let fontSize: CGFloat
     let textColor: NSColor
+    let background: NSColor
 
-    func makeNSView(context: Context) -> MTMathUILabel {
-        let label = MTMathUILabel()
-        label.latex = latex
-        label.fontSize = fontSize
-        label.textColor = textColor
-        label.textAlignment = .center
-        return label
+    func makeNSView(context: Context) -> MathFormulaView {
+        let view = MathFormulaView()
+        view.show(latex, fontSize: fontSize, textColor: textColor, background: background)
+        return view
     }
 
-    func updateNSView(_ label: MTMathUILabel, context: Context) {
-        label.latex = latex
-        label.fontSize = fontSize
-        label.textColor = textColor
+    func updateNSView(_ view: MathFormulaView, context: Context) {
+        view.show(latex, fontSize: fontSize, textColor: textColor, background: background)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView view: MathFormulaView, context: Context) -> CGSize? {
+        view.size(inColumn: proposal.width ?? view.intrinsicContentSize.width)
     }
 }
