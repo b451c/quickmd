@@ -7,6 +7,11 @@
   body { background: transparent; overflow: hidden; }
   #output { display: flex; justify-content: center; }
   #output svg { max-width: 100%; height: auto; }
+  /* Mermaid's error text (a diagram that did not render): the whole box
+     wide, left-aligned, every line wrapped inside it -- centred and unwrapped
+     it ran out of the box on both sides. Colour, font and size: inline below. */
+  #output pre { width: 100%; min-width: 0; text-align: left;
+                white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -97,6 +102,9 @@
     }).catch(function(err) {
       container.innerHTML = '<pre style="color:#e55;font-size:12px;padding:8px;">' +
         err.message.replace(/</g, '&lt;') + '</pre>';
+      // The text wraps, so its height follows the width: report again when
+      // the view's width changes (the row follows the report).
+      resizeDiagram = function() { reportHeight(false); };
       reportHeight(false);
     });
   }

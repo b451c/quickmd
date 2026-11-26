@@ -58,13 +58,14 @@ final class MermaidTemplateTests: XCTestCase {
 
     /// Runs `renderDiagram` as the inline host does and returns the first
     /// report it posts.
-    private func render(_ source: String, on page: Page, scale: CGFloat = 1) -> Any? {
+    private func render(_ source: String, on page: Page, scale: CGFloat = 1, fitWindow: Bool = false) -> Any? {
         let reported = expectation(description: "height reported")
         let before = page.host.reports.count
         page.host.onReport = { if page.host.reports.count == before + 1 { reported.fulfill() } }
         let data = try! JSONSerialization.data(withJSONObject: source, options: [.fragmentsAllowed])
-        page.webView.evaluateJavaScript("renderDiagram(\(String(data: data, encoding: .utf8)!), false, \(scale));",
-                                        completionHandler: nil)
+        page.webView.evaluateJavaScript(
+            "renderDiagram(\(String(data: data, encoding: .utf8)!), false, \(scale), \(fitWindow));",
+            completionHandler: nil)
         wait(for: [reported], timeout: 30)
         page.host.onReport = nil
         return page.host.reports.count > before ? page.host.reports[before] : nil
@@ -100,5 +101,93 @@ final class MermaidTemplateTests: XCTestCase {
         XCTAssertEqual(report?.rendered, true, "\(String(describing: body))")
         XCTAssertGreaterThan(report?.height ?? 0, 10)
         XCTAssertEqual(evaluate("document.querySelector('#output svg') !== null", on: page) as? Bool, true)
+    }
+
+    // MARK: The error text of a broken diagram
+
+    /// Mermaid's error text as the page lays it out, in CSS px: its box, how
+    /// far its longest line runs past the box, and the page's width.
+    private struct ErrorLayout {
+        let left: Double, right: Double, bottom: Double, overflow: Double, viewport: Double
+    }
+
+    private func errorLayout(on page: Page) -> ErrorLayout? {
+        let value = evaluate("""
+            (function() {
+              var pre = document.querySelector('#output pre');
+              if (!pre) return null;
+              var box = pre.getBoundingClientRect();
+              return [box.left, box.right, box.bottom, pre.scrollWidth - pre.clientWidth, window.innerWidth];
+            })()
+            """, on: page) as? [NSNumber]
+        guard let numbers = value?.map(\.doubleValue), numbers.count == 5 else { return nil }
+        return ErrorLayout(left: numbers[0], right: numbers[1], bottom: numbers[2], overflow: numbers[3],
+                           viewport: numbers[4])
+    }
+
+    private func assertReadable(_ layout: ErrorLayout?, reported: Double?, _ context: String,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        guard let layout, let reported else {
+            return XCTFail("no error text or no report — \(context)", file: file, line: line)
+        }
+        XCTAssertGreaterThanOrEqual(layout.left, 0, "starts inside the box (was cut on the left) — \(context)",
+                                    file: file, line: line)
+        XCTAssertLessThanOrEqual(layout.right, layout.viewport + 0.5, "ends inside the box — \(context)",
+                                 file: file, line: line)
+        XCTAssertLessThanOrEqual(layout.overflow, 0, "every line wraps inside the box — \(context)",
+                                 file: file, line: line)
+        XCTAssertGreaterThanOrEqual(reported, layout.bottom - 0.5,
+                                    "the reported height (the row's) covers all of it — \(context)",
+                                    file: file, line: line)
+    }
+
+    /// The broken diagram of the 1.17 GUI test showed "ror on line 3:" and
+    /// a last line running out of the box: the error text did not wrap and
+    /// was centred in a box narrower than it. Widths: a narrow side-by-side
+    /// column, the print column, a usual window; zooms 50 %, 100 %, 175 %.
+    func testTheErrorTextWrapsInsideTheBoxAtEveryWidthAndZoom() {
+        for width in [300.0, 532, 819] {
+            let page = load(width: width)
+            for scale in [0.5, 1, 1.75] {
+                let report = render(Self.broken, on: page, scale: scale)
+                    .flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
+                XCTAssertEqual(report?.rendered, false)
+                assertReadable(errorLayout(on: page), reported: report?.height, "width \(width), zoom \(scale)")
+            }
+        }
+    }
+
+    /// The text wraps, so its height follows the box's width: a box that
+    /// changes width after the render reports the new height (the row
+    /// follows the report).
+    func testAWidthChangeReportsTheErrorTextsNewHeight() {
+        let page = load(width: 819)
+        let wide = render(Self.broken, on: page).flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
+
+        let reported = expectation(description: "height reported after the resize")
+        reported.assertForOverFulfill = false
+        page.host.onReport = { reported.fulfill() }
+        page.webView.setFrameSize(NSSize(width: 300, height: 600))
+        wait(for: [reported], timeout: 30)
+        page.host.onReport = nil
+
+        let narrow = page.host.reports.last.flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
+        XCTAssertEqual(narrow?.rendered, false)
+        XCTAssertGreaterThan(narrow?.height ?? 0, wide?.height ?? .infinity, "more lines in a narrower box")
+        assertReadable(errorLayout(on: page), reported: narrow?.height, "after 819 → 300")
+    }
+
+    /// The enlarged-diagram viewer hosts the same page, fitted to its window
+    /// and with its own scrolling (`ZoomableMermaidWebView`).
+    func testTheErrorTextWrapsInTheViewerToo() {
+        let page = load(width: 640)
+        _ = evaluate("""
+            var s = document.createElement('style');
+            s.textContent = 'body{overflow:auto !important;} #output svg{max-width:none !important;}';
+            document.head.appendChild(s); true
+            """, on: page)
+        let report = render(Self.broken, on: page, fitWindow: true)
+            .flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
+        assertReadable(errorLayout(on: page), reported: report?.height, "viewer")
     }
 }
