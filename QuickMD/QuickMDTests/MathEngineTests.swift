@@ -1080,40 +1080,124 @@ final class MathEngineTests: XCTestCase {
         #"\frac{20}{x + y} = 12"#, #"\sum_{i=1}^{n} x_i^2"#,
     ]
 
+    /// What `view` draws at its size, on white, at 2×.
+    @MainActor
+    private static func drawn(_ view: MathFormulaView) -> NSBitmapImageRep {
+        bitmap(view.bounds.size) { view.draw(view.bounds) }
+    }
+
+    /// How many pixels of two same-size bitmaps differ, and by how much at
+    /// most (one channel, 0…1).
+    private static func difference(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> (pixels: Int, largest: CGFloat) {
+        guard a.pixelsWide == b.pixelsWide, a.pixelsHigh == b.pixelsHigh else { return (Int.max, 1) }
+        var pixels = 0
+        var largest: CGFloat = 0
+        for y in 0..<a.pixelsHigh {
+            for x in 0..<a.pixelsWide {
+                guard let p = a.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                      let q = b.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let d = max(abs(p.redComponent - q.redComponent), abs(p.greenComponent - q.greenComponent),
+                            abs(p.blueComponent - q.blueComponent), abs(p.alphaComponent - q.alphaComponent))
+                if d > 0 { pixels += 1; largest = max(largest, d) }
+            }
+        }
+        return (pixels, largest)
+    }
+
+    /// The rows and columns of `rep` holding anything not white, in points
+    /// from the bottom left (nil: nothing drawn).
+    private static func inkBox(_ rep: NSBitmapImageRep) -> CGRect? {
+        var minX = Int.max, minY = Int.max, maxX = Int.min, maxY = Int.min
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                      min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.95 else { continue }
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard minX <= maxX else { return nil }
+        let unit = rep.size.width / CGFloat(rep.pixelsWide)
+        // colorAt counts rows from the top.
+        return CGRect(x: CGFloat(minX) * unit, y: rep.size.height - CGFloat(maxY + 1) * unit,
+                      width: CGFloat(maxX - minX + 1) * unit, height: CGFloat(maxY - minY + 1) * unit)
+    }
+
+    /// The rule alone: a formula that fits is not scaled; a wider one is
+    /// scaled to the column, never below half size; the box is centred and
+    /// as tall as the scaled formula, rounded up to a whole point.
+    func testADisplayFormulaIsScaledToItsColumnNeverBelowHalf() {
+        let formula = CGSize(width: 401, height: 37)
+        var previous: CGFloat = 0
+        for column: CGFloat in [100, 150, 200, 200.5, 201, 250, 300, 380, 400, 400.5, 401, 402, 600, 2000] {
+            let scale = BlockLayout.Math.displayScale(formulaWidth: formula.width, columnWidth: column)
+            let box = BlockLayout.Math.displayFrame(formula: formula, columnWidth: column)
+            XCTAssertLessThanOrEqual(scale, 1, "\(column)")
+            XCTAssertGreaterThanOrEqual(scale, BlockLayout.Math.minimumDisplayScale, "\(column)")
+            XCTAssertGreaterThanOrEqual(scale, previous, "\(column): a wider column never shrinks it")
+            previous = scale
+            if column >= formula.width {
+                XCTAssertEqual(scale, 1, "\(column): fits")
+                XCTAssertEqual(box.size, formula, "\(column): untouched")
+            } else if column >= formula.width * BlockLayout.Math.minimumDisplayScale {
+                XCTAssertEqual(box.width, column, accuracy: 0.0001, "\(column): as wide as the column")
+            } else {
+                XCTAssertEqual(scale, BlockLayout.Math.minimumDisplayScale, "\(column): the floor")
+                XCTAssertGreaterThan(box.width, column, "\(column): wider than the column")
+            }
+            XCTAssertEqual(box.midX, column / 2, accuracy: 0.0001, "\(column): centred, overflowing equally")
+            XCTAssertGreaterThanOrEqual(box.height, formula.height * scale - 0.001, "\(column)")
+            XCTAssertLessThan(box.height, formula.height * scale + 1, "\(column)")
+            XCTAssertEqual(box.height, box.height.rounded(.up), "\(column): whole points")
+        }
+        XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: 401, columnWidth: 0), 1, "no column yet")
+    }
+
     /// ONE rule for a `$$` formula (`BlockLayout.Math.displayFrame`): the
-    /// view draws the very image the measurer measured, whole, at its natural
-    /// size, centred, at every column width — never a second layout. Until
-    /// 1.17 the view (`MTMathUILabel`) typeset again at its frame's width:
-    /// three of these broke onto a second line below the measured row at
-    /// 300 pt (the control at the end shows the old view still would).
+    /// measurer's row and the view's box agree at every column width around
+    /// the formula's natural width and below the floor, at two zooms; the
+    /// view draws the formula scaled into that box, whole and filling it
+    /// (its ink is the natural ink times the scale). Until 1.17 the view
+    /// (`MTMathUILabel`) typeset again at its frame's width: three of these
+    /// broke onto a second line below the measured row at 300 pt (the control
+    /// at the end shows the old view still would).
     @MainActor
     func testADisplayFormulaIsDrawnAsMeasuredAtEveryWidth() {
         let theme = Self.lightTheme
+        let chrome = 2 * BlockLayout.Math.verticalPadding + 2 * BlockLayout.Document.mathOuterVerticalPadding
         for latex in Self.tooWide {
-            let measured = MathRendering.swiftMath.displayHeight(latex, theme, 1)
-            guard let image = MathRendering.displayFormula(latex, fontSize: 20, theme: theme)?.image else {
-                XCTFail(latex); continue
+            for fontScale: CGFloat in [1, 1.5] {
+                let view = MathFormulaView()
+                view.show(latex, fontSize: BlockLayout.Math.fontSize * fontScale, textColor: NSColor(theme.textColor),
+                          background: NSColor(theme.backgroundColor))
+                let natural = view.naturalSize
+                XCTAssertGreaterThan(natural.width, 0, latex)
+                view.frame = CGRect(origin: .zero, size: natural)
+                guard let naturalInk = Self.inkBox(Self.drawn(view)) else { XCTFail(latex); continue }
+                let typeset = view.typeset?.display
+                let w = natural.width
+                for column in [w * 1.5, w + 1, w, w - 0.5, w - 1, w * 0.9, w * 0.75, w * 0.6, w * 0.5 + 1, w * 0.5,
+                               w * 0.4, w * 0.25] {
+                    let block = MarkdownBlock(id: "m", content: .mathBlock(latex: latex), sourceLine: 0)
+                    let row = BlockHeightMeasurer.measure(blocks: [block], theme: theme, fontScale: fontScale,
+                                                          contentWidth: column, math: .swiftMath).table.heights[0]
+                    let box = view.size(inColumn: column)
+                    let label = "\(latex) ×\(fontScale) in \(column) of \(w)"
+                    XCTAssertEqual(row - chrome, box.height, accuracy: 0.0001, "\(label): measured = drawn")
+                    let scale = BlockLayout.Math.displayScale(formulaWidth: w, columnWidth: column)
+                    XCTAssertEqual(box.width, w * scale, accuracy: 0.0001, label)
+                    // Drawn into its box: inside it, the natural ink scaled.
+                    view.frame = CGRect(origin: .zero, size: box)
+                    guard let ink = Self.inkBox(Self.drawn(view)) else { XCTFail(label); continue }
+                    XCTAssertTrue(CGRect(origin: .zero, size: box).insetBy(dx: -0.01, dy: -0.01).contains(ink),
+                                  "\(label): \(ink) inside \(box)")
+                    XCTAssertEqual(ink.width, naturalInk.width * scale, accuracy: 1.01, "\(label): scaled ink width")
+                    XCTAssertEqual(ink.height, naturalInk.height * scale, accuracy: 1.01, "\(label): scaled ink height")
+                    // A new width never typesets again.
+                    view.show(latex, fontSize: BlockLayout.Math.fontSize * fontScale,
+                              textColor: NSColor(theme.textColor), background: NSColor(theme.backgroundColor))
+                    XCTAssertTrue(view.typeset?.display === typeset, "\(label): typeset once")
+                }
             }
-            XCTAssertEqual(measured, image.size.height, latex)
-            let view = MathFormulaView()
-            view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
-                      background: NSColor(theme.backgroundColor))
-            for column: CGFloat in [200, 300, 600, 1400] {
-                let size = view.size(inColumn: column)
-                XCTAssertEqual(size, image.size, "\(latex) at \(column): natural size")
-                XCTAssertEqual(size.height, measured, "\(latex) at \(column): as tall as measured")
-                let frame = BlockLayout.Math.displayFrame(formula: image.size, columnWidth: column)
-                XCTAssertEqual(frame.midX, column / 2, accuracy: 0.001, "\(latex) at \(column): centred")
-            }
-            // Drawn whole: the view at its size shows what the image holds.
-            view.frame = CGRect(origin: .zero, size: image.size)
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { XCTFail(latex); continue }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            let shown = NSImage(size: image.size)
-            shown.addRepresentation(rep)
-            XCTAssertEqual(Self.ink(shown) > 0, true, latex)
-            XCTAssertEqual(Double(Self.ink(shown)), Double(Self.ink(image)), accuracy: Double(Self.ink(image)) * 0.02,
-                           "\(latex): the view draws the whole formula")
         }
         // Control: the 1.16 view, framed at a 300 pt column and the height
         // the measurer gave it, typesets some of these onto more lines.
@@ -1131,6 +1215,40 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(wrapped, 0, "the fixtures exercise the old view's second line")
     }
 
+    /// A formula narrower than its column is untouched: scale exactly 1, the
+    /// row as tall as its image, and the view draws the image the inline and
+    /// print paths get (`MathFormula.render`), pixel for pixel.
+    @MainActor
+    func testADisplayFormulaThatFitsIsUntouched() {
+        let theme = Self.lightTheme
+        for latex in [#"\frac{20}{x + y} = 12"#, #"\sum_{i=1}^{n} x_i^2"#, #"\sqrt[3]{x} + \vec{a}"#,
+                      #"\begin{dcases} x & x > 0 \\ -x & x \le 0 \end{dcases}"#] {
+            guard let image = MathRendering.displayFormula(latex, fontSize: 20, theme: theme)?.image else {
+                XCTFail(latex); continue
+            }
+            for column in [image.size.width, image.size.width + 0.5, 600, 1400] {
+                XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: image.size.width, columnWidth: column), 1)
+                XCTAssertEqual(MathRendering.swiftMath.displayFormulaHeight(latex, theme: theme, fontScale: 1,
+                                                                            columnWidth: column),
+                               image.size.height, "\(latex) in \(column)")
+            }
+            let view = MathFormulaView()
+            view.show(latex, fontSize: 20, textColor: NSColor(theme.textColor),
+                      background: NSColor(theme.backgroundColor))
+            let box = view.size(inColumn: 600)
+            XCTAssertEqual(box, image.size, latex)
+            view.frame = CGRect(origin: .zero, size: box)
+            let fromView = Self.drawn(view)
+            let fromImage = Self.bitmap(image.size) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
+            let difference = Self.difference(fromView, fromImage)
+            // Drawn straight vs through the image's drawing handler: the
+            // same pixels, but for an antialiasing rounding of one level in
+            // 255 on a few edge pixels.
+            XCTAssertLessThanOrEqual(difference.largest, 1.0 / 255 + 0.0001,
+                                     "\(latex): the same pixels (\(difference.pixels) differ)")
+        }
+    }
+
     /// The colour rule reaches the `$$` view too: an author's black on a dark
     /// theme is drawn in the text colour.
     @MainActor
@@ -1139,6 +1257,10 @@ final class MathEngineTests: XCTestCase {
         let view = MathFormulaView()
         view.show(#"\textcolor{#000000}{x = 2}"#, fontSize: 20, textColor: NSColor(theme.textColor),
                   background: NSColor(theme.backgroundColor))
-        XCTAssertGreaterThan(Self.visiblePixels(view.rendered?.image, on: NSColor(theme.backgroundColor)), 0)
+        view.frame = CGRect(origin: .zero, size: view.naturalSize)
+        let background = NSColor(theme.backgroundColor)
+        let shown = NSImage(size: view.naturalSize)
+        shown.addRepresentation(Self.bitmap(view.naturalSize, background: background) { view.draw(view.bounds) })
+        XCTAssertGreaterThan(Self.visiblePixels(shown, on: background), 0)
     }
 }

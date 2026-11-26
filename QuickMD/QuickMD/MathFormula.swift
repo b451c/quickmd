@@ -316,17 +316,21 @@ enum MathFormula {
 
 // MARK: - The `$$` block's formula on screen
 
-/// What a `$$` row shows (`MathBlockView`): the image its height was
-/// measured from (`MathRendering.displayFormula`, the same call
-/// `displayHeight` makes), drawn whole where `BlockLayout.Math.displayFrame`
-/// puts it. Vector: the image's drawing handler runs in the view's context,
-/// so it is sharp at any backing scale.
+/// What a `$$` row shows (`MathBlockView`): the formula its height was
+/// measured from (`MathFormula.typeset`, the call behind
+/// `MathRendering.displaySize`), typeset ONCE per formula, colour and zoom,
+/// and drawn in the box `BlockLayout.Math.displayFrame` gives it — scaled
+/// down when the column is narrower than the formula. Vector at every scale:
+/// `draw` draws the display tree itself into the view's context under a
+/// scale transform, nothing is rasterised before the scale, so it is as
+/// sharp on Retina at 60 % as at 100 %. A new width only redraws.
 ///
 /// Until 1.17 this was `MTMathUILabel`, which typesets again at its frame's
 /// width on every layout: the measured row (typeset at width 0) and the drawn
 /// formula could differ, and it could not apply `MathColorRule`.
 final class MathFormulaView: NSView {
-    private(set) var rendered: MathFormula.Rendered?
+    /// The formula at its natural size (nil: nothing to draw).
+    private(set) var typeset: MathFormula.Typeset?
     private var shown: (latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor)?
 
     /// Typesets only when something it depends on changed (a SwiftUI update
@@ -335,26 +339,39 @@ final class MathFormulaView: NSView {
         if let shown, shown.latex == latex, shown.fontSize == fontSize,
            Self.same(shown.textColor, textColor), Self.same(shown.background, background) { return }
         shown = (latex, fontSize, textColor, background)
-        rendered = MathFormula.render(latex, fontSize: fontSize, textColor: textColor, background: background)
+        typeset = MathFormula.typeset(latex, fontSize: fontSize, textColor: textColor, background: background)
         invalidateIntrinsicContentSize()
         needsDisplay = true
     }
 
-    /// The formula's size in a column `columnWidth` wide.
+    /// The formula's natural size (what `MathRendering.displaySize` measures).
+    var naturalSize: CGSize { typeset?.size ?? .zero }
+
+    /// The view's size in a column `columnWidth` wide (`displayFrame`).
     func size(inColumn columnWidth: CGFloat) -> CGSize {
-        guard let image = rendered?.image else { return .zero }
-        return BlockLayout.Math.displayFrame(formula: image.size, columnWidth: columnWidth).size
+        BlockLayout.Math.displayFrame(formula: naturalSize, columnWidth: columnWidth).size
     }
 
-    override var intrinsicContentSize: NSSize { rendered?.image.size ?? .zero }
+    override var intrinsicContentSize: NSSize { naturalSize }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsDisplay = true
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let image = rendered?.image else { return }
-        // The view is the formula's own size (`size(inColumn:)`); the
-        // overflow past a narrow column is the view's frame, centred by
-        // its parent — never a second layout.
-        image.draw(in: BlockLayout.Math.displayFrame(formula: image.size, columnWidth: bounds.width)
-            .offsetBy(dx: 0, dy: (bounds.height - image.size.height) / 2))
+        guard let typeset, typeset.size.width > 0,
+              let context = NSGraphicsContext.current?.cgContext else { return }
+        // The view is the formula's box (`size(inColumn:)`): its width is the
+        // scaled width, so the same rule on it gives the same scale; at the
+        // floor the box is wider than the column and its parent centres it.
+        let scale = BlockLayout.Math.displayScale(formulaWidth: typeset.size.width, columnWidth: bounds.width)
+        context.saveGState()
+        context.translateBy(x: (bounds.width - typeset.size.width * scale) / 2,
+                            y: (bounds.height - typeset.size.height * scale) / 2)
+        context.scaleBy(x: scale, y: scale)
+        typeset.display.draw(context)
+        context.restoreGState()
     }
 
     private static func same(_ a: NSColor, _ b: NSColor) -> Bool {
@@ -371,8 +388,9 @@ extension MathRendering {
     /// image its row was measured from. Lives here rather than in
     /// `BlockHeightMeasurer.swift`, so that file stays free of the engine.
     ///
-    /// `displayHeight` is the height of that image (`ceil` of ascent +
-    /// descent at maxWidth 0): exactly what `MathBlockView` draws.
+    /// `displaySize` is that formula's natural size (`ceil` of its box at
+    /// maxWidth 0), `displayHeight` its height: what `MathBlockView` draws,
+    /// scaled into the column by `BlockLayout.Math.displayFrame`.
     static let swiftMath = MathRendering(
         inlineImage: { latex, theme, fontSize in
             inlineFormula(latex, fontSize: fontSize, color: NSColor(theme.textColor), theme: theme)
@@ -396,6 +414,9 @@ extension MathRendering {
         // A formula that is link text, in the link's colour (v1.16).
         inlineImageInColor: { latex, theme, fontSize, color in
             inlineFormula(latex, fontSize: fontSize, color: color, theme: theme)
+        },
+        displaySize: { latex, theme, fontScale in
+            displayFormula(latex, fontSize: BlockLayout.Math.fontSize * fontScale, theme: theme)?.image.size ?? .zero
         }
     )
 

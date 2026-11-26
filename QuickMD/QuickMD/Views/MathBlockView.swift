@@ -2,11 +2,11 @@ import SwiftUI
 
 // MARK: - Math Block View
 
-/// Renders display math ($$...$$): the formula image its row was measured
-/// from, at its natural size, centred (`BlockLayout.Math.displayFrame`, the
-/// one rule for a `$$` formula in its column — never wrapped), in the
-/// theme's text colour with the colours an author wrote judged against the
-/// theme's background (`MathColorRule`).
+/// Renders display math ($$...$$): the formula its row was measured from,
+/// scaled down to the column when it is wider, centred
+/// (`BlockLayout.Math.displayFrame`, the one rule for a `$$` formula in its
+/// column — never wrapped), in the theme's text colour with the colours an
+/// author wrote judged against the theme's background (`MathColorRule`).
 struct MathBlockView: View {
     let latex: String
     let theme: MarkdownTheme
@@ -28,8 +28,10 @@ struct MathBlockView: View {
 // MARK: - NSViewRepresentable Wrapper
 
 /// Hosts `MathFormulaView` (MathFormula.swift, where the tests reach it).
-/// Its size is the formula's at any proposal: wider than the column, the
-/// enclosing frame centres it and it overflows both sides.
+/// Its size is the formula's box in the proposed column
+/// (`MathFormulaView.size(inColumn:)`); below the scale floor it is wider
+/// than the column, and the enclosing frame centres it: it overflows both
+/// sides.
 private struct MathFormulaRepresentable: NSViewRepresentable {
     let latex: String
     let fontSize: CGFloat

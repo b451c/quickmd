@@ -636,23 +636,47 @@ enum BlockLayout {
         /// same 100 pt an unloaded image starts at.
         static let placeholderHeight: CGFloat = 100
 
-        /// Where a `$$` formula's image goes in a column `columnWidth` wide —
-        /// ONE rule for the view (`MathFormulaView`) and the measurer, as the
-        /// inline formulas have `FittingMathAttachment` (v1.17). The image is
-        /// the one `displayHeight` measures (`MathRendering.displayFormula`,
-        /// typeset at maxWidth 0: never wrapped), at its natural size,
-        /// centred; the row is as tall as the image at every width. A formula
-        /// wider than the column overflows both sides equally: the reader sees
-        /// its middle, and what lies beyond the window is cut off (as 1.16
-        /// showed a formula with no place to break).
+        /// The least a `$$` formula is scaled to fit its column — the inline
+        /// formulas' floor too (`FittingMathAttachment`). Below it a formula
+        /// stays at this scale and overflows the column on both sides.
+        static let minimumDisplayScale: CGFloat = 0.5
+
+        /// How a `$$` formula `formulaWidth` wide at its natural size is
+        /// scaled in a column `columnWidth` wide: 1 when it fits, else down to
+        /// the column, never below `minimumDisplayScale`. A column of 0 (not
+        /// laid out yet) scales nothing.
+        static func displayScale(formulaWidth: CGFloat, columnWidth: CGFloat) -> CGFloat {
+            guard columnWidth > 0, formulaWidth > columnWidth else { return 1 }
+            return max(minimumDisplayScale, columnWidth / formulaWidth)
+        }
+
+        /// Where a `$$` formula goes in a column `columnWidth` wide — ONE rule
+        /// for the view (`MathFormulaView`), the measurer
+        /// (`MathRendering.displayFormulaHeight`) and print
+        /// (`PrintableMathBlockView`, against the printed column), as the
+        /// inline formulas have `FittingMathAttachment` (v1.17). `size` is the
+        /// formula's natural size (`MathRendering.displayFormula`, typeset
+        /// ONCE at maxWidth 0: never wrapped); the box is that size times
+        /// `displayScale`, centred. Its height, rounded up to a whole point, is
+        /// the row's: a formula that fits keeps its image's size exactly. A
+        /// formula wider than twice the column overflows both sides equally
+        /// at half size: the reader sees its middle, the rest is cut off at
+        /// the window (1.16 did that at full size).
         ///
-        /// Why not the engine's own line breaking: until 1.17 the view
-        /// (`MTMathUILabel`) typeset at its frame's width while the measurer
-        /// typeset at 0. A frame rounded a fraction of a point narrower than
-        /// the formula broke its last atoms onto a second line below the
-        /// measured row, under the next block.
+        /// Why scale and not the engine's own line breaking: until 1.17 the
+        /// view (`MTMathUILabel`) typeset at its frame's width while the
+        /// measurer typeset at 0. A frame rounded a fraction of a point
+        /// narrower than the formula broke its last atoms onto a second line
+        /// below the measured row, under the next block. A scale needs no
+        /// second typesetting: a width change, Reading Mode's column or a
+        /// sidebar only scales the drawing.
         static func displayFrame(formula size: CGSize, columnWidth: CGFloat) -> CGRect {
-            CGRect(x: (columnWidth - size.width) / 2, y: 0, width: size.width, height: size.height)
+            let scale = displayScale(formulaWidth: size.width, columnWidth: columnWidth)
+            // The 0.001 keeps a product like 13.0000001 from adding a point.
+            let box = scale < 1
+                ? CGSize(width: size.width * scale, height: ceil(size.height * scale - 0.001))
+                : size
+            return CGRect(x: (columnWidth - box.width) / 2, y: 0, width: box.width, height: box.height)
         }
     }
 
@@ -775,8 +799,10 @@ struct MathRendering {
     /// colour, or nil when the LaTeX does not typeset (the caller then falls
     /// back to an italic literal).
     let inlineImage: (_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat) -> NSImage?
-    /// Height of the formula a `$$` block draws (`BlockLayout.Math.displayFrame`:
-    /// its image, never wrapped, as tall at every width).
+    /// Height of the formula a `$$` block draws at its natural size. Rows ask
+    /// `displayFormulaHeight`, which scales it into the column when the
+    /// engine also gives `displaySize`; a stub without it is as tall at every
+    /// width.
     let displayHeight: (_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat) -> CGFloat
     /// False when the engine cannot typeset this display formula at all (an
     /// unsupported command such as `\not\le`). The `$$` view would draw an
@@ -797,6 +823,19 @@ struct MathRendering {
     /// attachment character matters there).
     var inlineImageInColor: ((_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat,
                               _ color: NSColor) -> NSImage?)?
+    /// The natural size of the formula a `$$` block draws (v1.17): what
+    /// `BlockLayout.Math.displayFrame` scales into the column. nil (stubs) =
+    /// `displayHeight` at every width.
+    var displaySize: ((_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat) -> CGSize)?
+
+    /// The height of a `$$` block's formula in a column `columnWidth` wide:
+    /// `BlockLayout.Math.displayFrame`, the rule `MathFormulaView` draws by.
+    func displayFormulaHeight(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
+                              columnWidth: CGFloat) -> CGFloat {
+        guard let displaySize else { return displayHeight(latex, theme, fontScale) }
+        return BlockLayout.Math.displayFrame(formula: displaySize(latex, theme, fontScale),
+                                             columnWidth: columnWidth).height
+    }
 
     /// The image an inline formula is drawn with: in `color` when it is link
     /// text (`inlineImageInColor`), else in the theme's text colour.
@@ -2136,7 +2175,8 @@ enum BlockHeightMeasurer {
 
             case .mathBlock(let latex):
                 if let math {
-                    heights.append(math.displayHeight(latex, theme, fontScale) + mathChrome)
+                    heights.append(math.displayFormulaHeight(latex, theme: theme, fontScale: fontScale,
+                                                             columnWidth: contentWidth) + mathChrome)
                 } else {
                     mathPendingRows.append(heights.count)
                     heights.append(BlockLayout.Math.placeholderHeight + mathChrome)
@@ -2413,7 +2453,10 @@ enum BlockHeightMeasurer {
                     + 2 * BlockLayout.Document.tableOuterVerticalPadding
 
             case .mathBlock(let latex):
-                heights[index] = math.displayHeight(latex, theme, fontScale)
+                // At this width: the formula is typeset again (its natural
+                // size), the scale is arithmetic (`Math.displayFrame`).
+                heights[index] = math.displayFormulaHeight(latex, theme: theme, fontScale: fontScale,
+                                                           columnWidth: contentWidth)
                     + 2 * BlockLayout.Math.verticalPadding
                     + 2 * BlockLayout.Document.mathOuterVerticalPadding
 
