@@ -943,6 +943,32 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
     }
 
+    // MARK: - Round 4: an alert after blank quote lines
+
+    /// GitHub (`gh api markdown`, 2026-11-26): blank quote lines before the
+    /// marker do not prevent an alert — `>⏎> [!NOTE]⏎> body`, two of them,
+    /// `> ` and `>   ` with white space, and a blank line after the marker
+    /// (`>⏎> [!NOTE]⏎>⏎> body`) are all a note "body"; a nested quote after
+    /// the marker is its body too. The marker alone stays a plain quote
+    /// (`>⏎> [!NOTE]`, `>⏎> [!NOTE]⏎>`). The blank lines draw nothing.
+    func testAnAlertMarkerAfterBlankQuoteLines() throws {
+        for markdown in [">\n> [!NOTE]\n> body", ">\n>\n> [!NOTE]\n> body", "> \n> [!NOTE]\n> body",
+                         ">   \n> [!NOTE]\n> body", ">\n> [!NOTE]\n>\n> body", "> [!NOTE]\n>\n>\n> body"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(quotes(blocks), ["note body"], markdown.debugDescription)
+            guard case .alert(_, let body) = try XCTUnwrap(blocks.first).content else { continue }
+            XCTAssertEqual(body, "body", "no blank line before or after the body: \(markdown.debugDescription)")
+        }
+        XCTAssertEqual(quotes(parse(">\n> [!NOTE]")), ["> [!NOTE]"])
+        XCTAssertEqual(quotes(parse(">\n> [!NOTE]\n>")), ["> [!NOTE]"])
+        let nested = parse(">\n> [!NOTE]\n> > nested")
+        guard case .alert(let kind, _) = try XCTUnwrap(nested.first).content else { return XCTFail("\(quotes(nested))") }
+        XCTAssertEqual(kind, .note)
+        XCTAssertEqual(quotes(parse(">\n> [!TIP]\n> body\n\n> [!WARNING]\n> w")), ["tip body", "warning w"])
+        // After a leading comment and a blank quote line too (GitHub: a note).
+        XCTAssertEqual(quotes(parse("> <!-- x -->\n>\n> [!NOTE]\n> body")), ["note body"])
+    }
+
     // MARK: - Round 2: heading ids, summary footnotes, container-line text in items
 
     /// GitHub (`mode=markdown`): `## A <!-- x -->`, `## A`, `## A <!-- y -->`,

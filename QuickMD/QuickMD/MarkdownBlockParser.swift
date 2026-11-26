@@ -988,9 +988,8 @@ struct MarkdownBlockParser: Sendable {
                     // `asParagraphLine`); a blank line stands for the rest,
                     // so the comment still ends the paragraph before it
                     // (GitHub: `> a⏎> <!-- x⏎>⏎> y -->⏎> b` is two paragraphs).
-                    // A comment the group starts with leaves no blank: the
-                    // alert marker may follow it (GitHub: `> <!-- x -->⏎>
-                    // [!NOTE]⏎> body` is a note).
+                    // Before the alert marker such a blank counts for nothing
+                    // (GitHub: `> <!-- x -->⏎> [!NOTE]⏎> body` is a note).
                     func takeGroupLine(_ content: String) {
                         groupSourceLine = groupSourceLine ?? lineMap[i]
                         guard let comment = tip.take(content) else {
@@ -998,7 +997,7 @@ struct MarkdownBlockParser: Sendable {
                             return
                         }
                         runHadComment = true
-                        if !groupLines.isEmpty { groupLines.append("") }
+                        groupLines.append("")
                         // A container tag shows as text, as on any quote line.
                         if let shown = comment.shown ?? comment.containerTail {
                             groupLines.append(MarkdownRenderer.asParagraphLine(String(shown)))
@@ -1100,9 +1099,14 @@ struct MarkdownBlockParser: Sendable {
                         // — and that has a body (GitHub): text after the marker,
                         // or a nested quote right after it, even an empty one.
                         // The marker alone (blank lines, definitions taken out)
-                        // is a plain quote "[!NOTE]".
-                        let alertKind = groupLevel == 1 ? AlertKind(markerLine: groupLines[0]) : nil
-                        let rawBody = groupLines.dropFirst().joined(separator: "\n")
+                        // is a plain quote "[!NOTE]". Blank quote lines before
+                        // the marker do not count (GitHub: `>⏎> [!NOTE]⏎> body`,
+                        // any number of them, `> ` with white space too, and
+                        // what a leading comment leaves) and are not drawn:
+                        // the body starts after the marker, no empty row.
+                        let markerAt = groupLines.firstIndex { !MarkdownRenderer.isBlankLine($0) } ?? 0
+                        let alertKind = groupLevel == 1 ? AlertKind(markerLine: groupLines[markerAt]) : nil
+                        let rawBody = groupLines[(markerAt + 1)...].joined(separator: "\n")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         let nestedQuoteFollows = i < lines.count && Self.markerLine(lines[i]).hasPrefix(">")
                         if let kind = alertKind, !rawBody.isEmpty || nestedQuoteFollows {
