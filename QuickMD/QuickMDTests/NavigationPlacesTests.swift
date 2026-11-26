@@ -32,6 +32,8 @@ import SwiftUI
 ///   by Back / Forward → `testThePlaceIsAskedOnlyByRecordingAJump`;
 /// - Back left on while Source Edit is active side by side →
 ///   `testBackAndForwardAreOffWhileSourceEditIsActive`;
+/// - Back left on under the picture preview →
+///   `testBackAndForwardAreOffWhileThePreviewCoversTheDocument`;
 /// - the place provider held strongly, or a closure carrying the view's
 ///   `documentRow` into the handle (cac1107) →
 ///   `testTheDocumentsStateGoesWhenItsWindowGoes`.
@@ -474,15 +476,15 @@ final class NavigationPlacesTests: XCTestCase {
         history.record(from: place("Install", in: blocks), to: place("Use", in: blocks))
         _ = history.go(.back, in: blocks)
 
-        let reading = NavigationMenuState(history: history, isEditing: false)
-        XCTAssertEqual(reading, NavigationMenuState(history: history, isEditing: false))
+        let reading = NavigationMenuState(history: history, isEditing: false, isCovered: false)
+        XCTAssertEqual(reading, NavigationMenuState(history: history, isEditing: false, isCovered: false))
         XCTAssertTrue(reading.canGoBack)
         XCTAssertTrue(reading.canGoForward)
         XCTAssertTrue(reading.allows(.back))
         XCTAssertTrue(reading.allows(.forward))
         // Editing (the editor alone or side by side — one flag): both off,
         // and the history is still there for when the editing ends.
-        let editing = NavigationMenuState(history: history, isEditing: true)
+        let editing = NavigationMenuState(history: history, isEditing: true, isCovered: false)
         XCTAssertFalse(editing.canGoBack)
         XCTAssertFalse(editing.canGoForward)
         XCTAssertFalse(editing.allows(.back))
@@ -490,6 +492,30 @@ final class NavigationPlacesTests: XCTestCase {
         XCTAssertEqual(history.jumps.count, 2)
         XCTAssertFalse(NavigationMenuState.off.canGoBack)
         XCTAssertFalse(NavigationMenuState.off.canGoForward)
+    }
+
+    /// The picture / diagram preview covers the whole document: Back would
+    /// scroll what the reader cannot see. Off while it is up (editing or
+    /// not), on again when it closes — the history untouched.
+    func testBackAndForwardAreOffWhileThePreviewCoversTheDocument() {
+        let blocks = parse(document)
+        var history = NavigationHistory()
+        history.record(from: place("Guide", in: blocks), to: place("Install", in: blocks))
+        history.record(from: place("Install", in: blocks), to: place("Use", in: blocks))
+        _ = history.go(.back, in: blocks)
+        let before = history
+
+        for isEditing in [false, true] {
+            let covered = NavigationMenuState(history: history, isEditing: isEditing, isCovered: true)
+            XCTAssertFalse(covered.canGoBack)
+            XCTAssertFalse(covered.canGoForward)
+            XCTAssertFalse(covered.allows(.back))
+            XCTAssertFalse(covered.allows(.forward))
+        }
+        XCTAssertEqual(history, before)
+        let closed = NavigationMenuState(history: history, isEditing: false, isCovered: false)
+        XCTAssertTrue(closed.canGoBack)
+        XCTAssertTrue(closed.canGoForward)
     }
 
     // MARK: - Nothing per scroll
@@ -509,7 +535,7 @@ final class NavigationPlacesTests: XCTestCase {
         let list = FakeList(place("Intro paragraph.", in: blocks, offset: 3))
         position.placeProvider = list
         var history = NavigationHistory()
-        for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false) }
+        for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false, isCovered: false) }
         XCTAssertEqual(position.placesAsked, 0)
 
         XCTAssertTrue(history.recordJump(toBlock: blocks[row("Install", in: blocks)].id, in: blocks, from: position))
@@ -520,7 +546,7 @@ final class NavigationPlacesTests: XCTestCase {
         XCTAssertFalse(history.recordJump(toBlock: "heading-9999", in: blocks, from: position))
         XCTAssertEqual(position.placesAsked, 2)
 
-        for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false) }
+        for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false, isCovered: false) }
         _ = history.go(.back, in: blocks)
         blocks = parse("Added.\n\n" + document, fontScale: 1.25)
         _ = history.go(.back, in: blocks)

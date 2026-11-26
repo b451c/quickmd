@@ -765,9 +765,9 @@ struct MarkdownView: View {
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
         .focusedSceneValue(\.foldAllAction, { applyFoldAll($0) })
-        // Go ▸ Back / Forward (⌘[ / ⌘]): per tab, off while editing.
-        .focusedSceneValue(\.navigationMenuState,
-                           NavigationMenuState(history: history, isEditing: editSession.isActive))
+        // Go ▸ Back / Forward (⌘[ / ⌘]): per tab, off while editing or
+        // while the picture preview covers the document.
+        .focusedSceneValue(\.navigationMenuState, navigationMenuState)
         .focusedSceneValue(\.navigationAction, { navigate($0) })
         .focusedSceneValue(\.toggleSourceEditAction, { toggleSourceEdit() })
         .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
@@ -1502,6 +1502,12 @@ struct MarkdownView: View {
         history.recordJump(toBlock: targetId, in: cachedBlocks, from: readingPosition)
     }
 
+    /// What the Go menu may do in this tab now: off while Source Edit is
+    /// active and while the picture / diagram preview covers the document.
+    private var navigationMenuState: NavigationMenuState {
+        NavigationMenuState(history: history, isEditing: editSession.isActive, isCovered: graphicPreview != nil)
+    }
+
     /// Go ▸ Back / Forward (⌘[ / ⌘]). Gated by the menu's own state (a stale
     /// key equivalent does nothing). The place is found in the parse shown
     /// now and gone to by an ordinary scroll request — animated, as the jump
@@ -1509,7 +1515,7 @@ struct MarkdownView: View {
     /// the way (`requestScroll`). Beeps when no entry in that direction can
     /// be found any more (the history dropped them).
     private func navigate(_ command: NavigationCommand) {
-        guard NavigationMenuState(history: history, isEditing: editSession.isActive).allows(command) else { return }
+        guard navigationMenuState.allows(command) else { return }
         // The heights of the layout shown now: a place read at another zoom
         // or width lands on the same line of its block.
         let table = measured.table

@@ -300,13 +300,20 @@ struct NavigationHistory: Equatable {
 /// reach it), and a Back that moved only the preview half would part it
 /// from the editor's text. Jumps made meanwhile are not recorded either
 /// (`MarkdownView.recordJump`).
+///
+/// Both off, too, while something covers the whole document
+/// (`isCovered`: the picture / diagram preview, the one full-window cover
+/// besides the editor): a Back would scroll a document the reader cannot
+/// see. No jump can be made under it (the document is disabled), and the
+/// history is kept.
 struct NavigationMenuState: Equatable {
     let canGoBack: Bool
     let canGoForward: Bool
 
-    init(history: NavigationHistory, isEditing: Bool) {
-        canGoBack = !isEditing && history.canGoBack
-        canGoForward = !isEditing && history.canGoForward
+    init(history: NavigationHistory, isEditing: Bool, isCovered: Bool) {
+        let listShows = !isEditing && !isCovered
+        canGoBack = listShows && history.canGoBack
+        canGoForward = listShows && history.canGoForward
     }
 
     func allows(_ command: NavigationCommand) -> Bool {
@@ -316,5 +323,5 @@ struct NavigationMenuState: Equatable {
         }
     }
 
-    static let off = NavigationMenuState(history: NavigationHistory(), isEditing: false)
+    static let off = NavigationMenuState(history: NavigationHistory(), isEditing: false, isCovered: false)
 }
