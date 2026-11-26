@@ -19,7 +19,11 @@ import ObjectiveC
 /// them is refused for as long as that instance lives — its close, a rename,
 /// anything AppKit notes for it. A NEW instance of the same file (closed and
 /// opened again, a restored window at the next launch) is an opening and is
-/// noted.
+/// noted. So is an explicit open through our own code of the same, still
+/// open instance (`release`, from `RecentDocumentsStore.noteOpenedAgain`):
+/// AppKit only selects its tab and notes nothing. The same open from Finder
+/// or `open` cannot be seen by us (no call reaches our code): that document
+/// stays off until it is closed and opened again (a recorded limit).
 ///
 /// Identity, held weakly: never the URL (a document renamed while open is
 /// still the same document), never a strong reference (a refused document
@@ -50,8 +54,22 @@ final class RecentNotePolicy: @unchecked Sendable {
         }
     }
 
+    /// Lets these documents be noted again: the reader opened one of them
+    /// explicitly (an open of an already-open document creates no new
+    /// instance, so it would stay refused otherwise).
+    func release(_ documents: [AnyObject]) {
+        lock.lock()
+        defer { lock.unlock() }
+        refused.removeAll { entry in
+            guard let object = entry.object else { return true }
+            return documents.contains { $0 === object }
+        }
+    }
+
     /// False for a document refused while it is alive; true for anything
     /// else (nil included: nothing to judge, AppKit's behaviour stands).
+    /// Before any refusal this is a lock and an empty scan, so the gate is a
+    /// pass-through for readers who never clear.
     func allowsNote(for document: AnyObject?) -> Bool {
         guard let document else { return true }
         lock.lock()
@@ -67,18 +85,27 @@ final class RecentNotePolicy: @unchecked Sendable {
     }
 }
 
-/// Puts a yes / no question in front of one Objective-C method of the shape
+/// Puts a step in front of one Objective-C method of the shape
 /// `- (void)name:(id)argument`, without subclassing: the method's
-/// implementation is replaced at runtime by a block that asks `allows` and
-/// calls the ORIGINAL implementation only when it answers yes.
+/// implementation is replaced at runtime by a block that calls `before` with
+/// the argument and calls the ORIGINAL implementation only when it answers
+/// true.
 ///
-/// Used for exactly one method, `-[NSDocumentController
-/// noteNewRecentDocument:]` — AppKit's documented customisation point for
-/// keeping documents off the recent list ("subclasses might override this
-/// method"). SwiftUI creates the shared controller (its own subclass), so a
-/// subclass of ours is not possible. Public runtime API only (App Store).
-/// Nothing else of AppKit is replaced; `noteNewRecentDocumentURL:` (our own
-/// registrations, the Open Recent repair) stays untouched.
+/// Used for exactly two methods of `NSDocumentController`, AppKit's funnels
+/// for the recent list (`RecentDocumentsStore.Environment.appKit`):
+/// - `noteNewRecentDocument:`, the documented customisation point for keeping
+///   documents off the list ("subclasses might override this method"): every
+///   note AppKit makes by itself (open, close, quit, restore) — `before` asks
+///   `RecentNotePolicy`;
+/// - `clearRecentDocuments:`, every clear of the system list, AppKit's own
+///   Clear Menu included (macOS 13 to 26, where the system's Open Recent is
+///   healthy and never reaches our code) — `before` runs the store's clear
+///   and answers true.
+///
+/// SwiftUI creates the shared controller (its own subclass), so a subclass of
+/// ours is not possible. Public runtime API only (App Store). Nothing else of
+/// AppKit is replaced; `noteNewRecentDocumentURL:` (our own registrations,
+/// the rebuild after a remove, the Open Recent repair) stays untouched.
 enum ObjCMethodGate {
     private typealias Original = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
     private typealias Replacement = @convention(block) (AnyObject, AnyObject?) -> Void
@@ -94,12 +121,12 @@ enum ObjCMethodGate {
     /// of that class and of its subclasses that do not override it.
     ///
     /// Returns true when the gate is in place, now or from an earlier call
-    /// (that call's `allows` stays: the method is replaced once). False, and
+    /// (that call's `before` stays: the method is replaced once). False, and
     /// nothing changed, when no class in the chain implements `selector` or
     /// its shape is not `- (void)name:(id)argument`.
     @discardableResult
     static func install(_ selector: Selector, on cls: AnyClass,
-                        allows: @escaping (AnyObject?) -> Bool) -> Bool {
+                        before: @escaping (AnyObject?) -> Bool) -> Bool {
         guard let method = class_getInstanceMethod(cls, selector),
               hasVoidObjectShape(method) else { return false }
         lock.lock()
@@ -107,7 +134,7 @@ enum ObjCMethodGate {
         guard !installed.contains(method) else { return true }
         let original = unsafeBitCast(method_getImplementation(method), to: Original.self)
         let replacement: Replacement = { receiver, argument in
-            if allows(argument) {
+            if before(argument) {
                 original(receiver, selector, argument)
             }
         }

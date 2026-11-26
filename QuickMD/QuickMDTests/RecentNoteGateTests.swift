@@ -34,6 +34,17 @@ final class RecentNoteGateTests: XCTestCase {
         XCTAssertFalse(policy.allowsNote(for: b))
     }
 
+    func testAReleasedDocumentIsAllowedAgainAndTheOthersStayRefused() {
+        let policy = RecentNotePolicy()
+        let a = FakeDocument()
+        let b = FakeDocument()
+        policy.refuse([a, b])
+        policy.release([a])
+        XCTAssertTrue(policy.allowsNote(for: a))
+        XCTAssertFalse(policy.allowsNote(for: b))
+        XCTAssertEqual(policy.refusedCount, 1)
+    }
+
     /// The set holds its documents WEAKLY and by identity: a refused document
     /// still goes away, and a new object that the allocator puts at the very
     /// address of the dead one is a new document (allowed). A set of
@@ -85,6 +96,20 @@ final class RecentNoteGateTests: XCTestCase {
         XCTAssertEqual(target.received.count, 2)
         XCTAssertTrue(target.received.first! === allowed)
         XCTAssertNil(target.received.last!)
+    }
+
+    /// The clear gate's shape: a step with side effects that always lets the
+    /// original run, and runs BEFORE it (the store's clear policy reads the
+    /// open documents, then AppKit empties its list).
+    func testTheStepRunsBeforeTheOriginal() throws {
+        let target = GateTargetE()
+        XCTAssertTrue(ObjCMethodGate.install(#selector(GateTargetE.take(_:)),
+                                             on: try XCTUnwrap(object_getClass(target))) { _ in
+            target.events.append("before")
+            return true
+        })
+        target.take(nil)
+        XCTAssertEqual(target.events, ["before", "original"])
     }
 
     func testTheGateIsPutOnTheClassThatImplementsTheMethod() throws {
@@ -148,6 +173,11 @@ private final class GateTargetBSub: GateTargetB {}
 private class GateTargetC: NSObject {
     var received: [AnyObject?] = []
     @objc dynamic func take(_ thing: AnyObject?) { received.append(thing) }
+}
+
+private class GateTargetE: NSObject {
+    var events: [String] = []
+    @objc dynamic func take(_ thing: AnyObject?) { events.append("original") }
 }
 
 private class GateTargetD: NSObject {

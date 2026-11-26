@@ -214,13 +214,16 @@ struct RecentDocumentsSidebar: View {
 
 // MARK: - Opening
 
-/// The ONE way a sidebar row (folder file or recent document) or Open Folder
-/// opens a file: in QuickMD itself, as Finder would — a tab, or a window with
-/// "Open documents in separate windows" on; an already open document gets
-/// its tab selected. A failure is reported (`onFailure`, on the main queue,
-/// with the Local links wording) instead of the pre-1.16 debug-only
-/// assertion: the sandbox may have dropped a recent file's access, a listed
-/// file may have been removed a moment ago.
+/// The ONE way a sidebar row (folder file or recent document), Open Folder,
+/// the Open Recent repair or a local Markdown link opens a file: in QuickMD
+/// itself, as Finder would — a tab, or a window with "Open documents in
+/// separate windows" on; an already open document gets its tab selected. A
+/// failure is reported (`onFailure`, on the main queue, with the Local links
+/// wording) instead of the pre-1.16 debug-only assertion: the sandbox may
+/// have dropped a recent file's access, a listed file may have been removed
+/// a moment ago. A success tells the recent list (`noteOpenedAgain`): an
+/// already open document that a clear or a remove took off the lists is
+/// listed again, because the reader opened it.
 enum DocumentOpener {
     static func open(_ url: URL, onFailure: @escaping (String) -> Void) {
         let config = NSWorkspace.OpenConfiguration()
@@ -230,7 +233,10 @@ enum DocumentOpener {
             withApplicationAt: Bundle.main.bundleURL,
             configuration: config,
             completionHandler: { _, error in
-                guard error != nil else { return }
+                guard error != nil else {
+                    Task { @MainActor in RecentDocumentsStore.shared.noteOpenedAgain(url) }
+                    return
+                }
                 let message = LocalLinkOpening.message(for: .openFailed, name: url.lastPathComponent)
                 DispatchQueue.main.async { onFailure(message) }
             }

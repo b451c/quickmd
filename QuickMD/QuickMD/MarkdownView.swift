@@ -749,9 +749,14 @@ struct MarkdownView: View {
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
         .focusedSceneValue(\.discardSourceChangesAction, { editSession.discardChanges() })
         // A document can be moved or renamed while open: the session's URL
-        // and the watcher follow the view's (both set on appear too). A
-        // "file missing" from the old path no longer applies.
-        .onChange(of: documentURL) { url in
+        // and the watcher follow the view's (both set on appear too), and so
+        // does its row in the recent list. A "file missing" from the old path
+        // no longer applies. The capture list holds the PREVIOUS value (the
+        // macOS 13 form passes only the new one).
+        .onChange(of: documentURL) { [documentURL] url in
+            if let old = documentURL, let url {
+                RecentDocumentsStore.shared.documentMoved(from: old, to: url)
+            }
             editSession.environment.documentURL = url
             startWatching(url)
             if fileMissing {
@@ -2048,11 +2053,10 @@ struct MarkdownView: View {
             if let fragment = CrossDocumentAnchors.fragment(of: url) {
                 CrossDocumentAnchors.shared.request(fragment, for: finalURL)
             }
-            // Force open with our own app
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.open([finalURL], withApplicationAt: Bundle.main.bundleURL, configuration: config) { _, error in
-                reportFailure(error)
+            // Force open with our own app, through the one open path (it also
+            // tells the recent list about an already open document).
+            DocumentOpener.open(finalURL) { _ in
+                showToast(LocalLinkOpening.message(for: .openFailed, name: name))
             }
         } else {
             // Open in the default application for that file type — after a

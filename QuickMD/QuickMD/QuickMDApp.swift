@@ -242,9 +242,12 @@ extension QuickMDAppDelegate {
     /// test target compiles that file but not the live dependencies above.
     /// Not earlier than this: SwiftUI installs its document controller in
     /// its own `applicationWillFinishLaunching`.
+    /// The recent list's gates go in here too, before any reader's action can
+    /// clear (`RecentDocumentsStore.installGates`).
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         OpenRecentMenu.shared.install()
+        RecentDocumentsStore.shared.installGates()
     }
 }
 
