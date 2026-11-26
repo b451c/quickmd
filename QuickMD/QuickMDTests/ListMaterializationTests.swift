@@ -110,12 +110,26 @@ final class ListMaterializationTests: XCTestCase {
 
     /// The scroller style changes while the app runs (a mouse plugged in or
     /// unplugged, "Show scroll bars" in System Settings): AppKit sets every
-    /// scroll view's `scrollerStyle` — as here — and its fitting size follows
-    /// only when the scroll view is laid out again and the clip view takes or
-    /// gives back the scroller's column. In every state of both switches the
-    /// cache answers what AppKit answers at that moment, never an older size:
-    /// a stale minimum is a window that cannot shrink to its real minimum.
-    func testAScrollerStyleChangeAtRunTimeIsNeverServedStale() {
+    /// scroll view's `scrollerStyle` — as here. Outside a window (this
+    /// fixture) the fitting size follows only when the scroll view is laid out
+    /// again and the clip view takes or gives back the scroller's column; in a
+    /// window AppKit re-tiles inside the setter (macOS 27.2), so this is the
+    /// state that shows the clip view's frame must be in the key. In every
+    /// state of both switches the cache answers what AppKit answers at that
+    /// moment, never an older size: a stale minimum is a window that cannot
+    /// shrink to its real minimum.
+    /// Where AppKit answers the same for both styles there is nothing stale to
+    /// serve, and the test skips (CI runs an older macOS than the one these
+    /// numbers were measured on).
+    func testAScrollerStyleChangeAtRunTimeIsNeverServedStale() throws {
+        func laidOutFitting(_ style: NSScroller.Style) -> CGSize {
+            let scrollView = Self.listScrollView(style: style, rows: 0)
+            scrollView.layoutSubtreeIfNeeded()
+            return scrollView.fittingSize
+        }
+        guard laidOutFitting(.legacy) != laidOutFitting(.overlay) else {
+            throw XCTSkip("AppKit answers the same fitting size for legacy and overlay scrollers on this macOS: no stale answer to catch")
+        }
         let scrollView = Self.listScrollView(style: .legacy, rows: 20)
         var cache = ListFitting.Cache()
         func check(_ state: String, file: StaticString = #filePath, line: UInt = #line) -> CGSize {
@@ -133,7 +147,7 @@ final class ListMaterializationTests: XCTestCase {
         _ = check("legacy set, not laid out yet")
         scrollView.layoutSubtreeIfNeeded()
         XCTAssertEqual(check("legacy again, laid out"), legacy)
-        XCTAssertNotEqual(legacy, overlay, "the switch changes AppKit's answer (a legacy scroller takes room)")
+        XCTAssertNotEqual(legacy, overlay, "the switch reached this scroll view (the precondition held for fresh ones)")
     }
 
     /// The scroll view's own frame: AppKit reads it apart from the subviews —
@@ -192,31 +206,44 @@ final class ListMaterializationTests: XCTestCase {
 
     /// The same comparison across a scroller style change while hosted: both
     /// lists switch legacy → overlay → legacy (as AppKit switches every scroll
-    /// view), are laid out, and SwiftUI gets the same sizes from both after
-    /// each switch — and the minimum it derives is AppKit's answer at that
-    /// moment (beside a 120 pt sibling), so SwiftUI did ask the list again and
-    /// was not served the size from before the switch.
+    /// view), are laid out, and after each switch the answering list gives
+    /// what SwiftUI's own sizing of the same content gives — every proposal
+    /// and the window's minimum — so SwiftUI did ask it again.
+    ///
+    /// This does not pin the clip view's frame in the key, and cannot: in a
+    /// window AppKit re-tiles inside the `scrollerStyle` setter (macOS 27.2,
+    /// T9 probe: the clip view takes or gives back the scroller's column at
+    /// once, nothing left needing layout), so a hosted list never shows the
+    /// new style with the old clip frame. The pin is
+    /// `testAScrollerStyleChangeAtRunTimeIsNeverServedStale`, on a scroll view
+    /// outside a window, where AppKit defers that tiling to the next layout.
     @MainActor
     func testAfterAScrollerStyleChangeSwiftUIGetsTheSameSizes() {
         let proposals: [CGSize] = [.zero, CGSize(width: 10, height: 10), CGSize(width: 500, height: 300)]
-        func sizes(answering: Bool) -> [String] {
+        func sizes(answering: Bool) -> [(state: String, sizes: String, minimum: CGSize)] {
             let list: AnyView = answering ? AnyView(AnsweringList(style: .legacy)) : AnyView(DefaultList(style: .legacy))
             let root = AnyView(HStack(spacing: 0) { list; Color.clear.frame(width: 120) })
             let (controller, window) = Self.host(root)
             defer { window.contentView = nil; window.close() }
-            guard let scrollView = Self.scrollView(in: controller.view) else { return ["no scroll view"] }
-            var out: [String] = []
+            guard let scrollView = Self.scrollView(in: controller.view) else { return [("no scroll view", "", .zero)] }
+            func measure(_ state: String) -> (state: String, sizes: String, minimum: CGSize) {
+                (state, proposals.map { "\(controller.sizeThatFits(in: $0))" }.joined(separator: " "),
+                 controller.view.fittingSize)
+            }
+            var out: [(state: String, sizes: String, minimum: CGSize)] = []
             for style in [NSScroller.Style.legacy, .overlay, .legacy] {
                 scrollView.scrollerStyle = style
                 Self.settle(window)
-                XCTAssertEqual(controller.view.fittingSize.width, scrollView.fittingSize.width + 120,
-                               "style \(style.rawValue), answering \(answering): the window's minimum follows AppKit's answer now")
-                out.append("\(style.rawValue): " + proposals.map { "\(controller.sizeThatFits(in: $0))" }
-                    .joined(separator: " ") + " fitting \(controller.view.fittingSize)")
+                out.append(measure("style \(style.rawValue), laid out"))
             }
             return out
         }
-        XCTAssertEqual(sizes(answering: true), sizes(answering: false))
+        let answering = sizes(answering: true), reference = sizes(answering: false)
+        XCTAssertEqual(answering.map(\.state), reference.map(\.state))
+        for (mine, own) in zip(answering, reference) {
+            XCTAssertEqual(mine.minimum, own.minimum, "\(mine.state): the window's minimum is SwiftUI's own")
+            XCTAssertEqual(mine.sizes, own.sizes, "\(mine.state): the sizes for every proposal are SwiftUI's own")
+        }
     }
 
     // MARK: - Fixtures

@@ -49,13 +49,15 @@ enum ListFitting {
     /// scroller.
     ///
     /// Two parts are shown to matter (`ListMaterializationTests`):
-    /// - the clip view's frame: a scroller style change at run time (legacy ⇄
-    ///   overlay, e.g. a mouse plugged in, or "Show scroll bars" in System
-    ///   Settings) sets `scrollerStyle` first, and AppKit still answers the old
-    ///   size until the scroll view is laid out again and the clip view takes
-    ///   or gives back the scroller's column — keyed by the style alone, the
-    ///   cache would keep that stale answer, and the window could not shrink
-    ///   to its real minimum;
+    /// - the clip view's frame: on a scroller style change at run time (legacy
+    ///   ⇄ overlay, e.g. a mouse plugged in, or "Show scroll bars" in System
+    ///   Settings) AppKit's answer follows the clip view taking or giving back
+    ///   the scroller's column, not the style. In a window AppKit re-tiles
+    ///   inside the `scrollerStyle` setter (macOS 27.2), outside one only at
+    ///   the next layout — keyed by the style alone, the cache would keep the
+    ///   answer from before that layout, and a window could not shrink to its
+    ///   real minimum. In the key it costs nothing (it changes only with the
+    ///   frame or the style) and does not depend on when AppKit tiles;
     /// - the frame: AppKit reads it apart from the subviews (with the clip view
     ///   and the scroller held where they were, 600 pt wide answers 17 and
     ///   300 pt 0). A resize moves the subviews at once, so in the app the
