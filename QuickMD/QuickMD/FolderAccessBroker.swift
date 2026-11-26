@@ -43,10 +43,13 @@ import Foundation
 final class FolderAccessBroker {
     struct Environment {
         var isSandboxed: Bool
-        /// Folders with a saved security-scoped bookmark.
+        /// Folders with a saved security-scoped bookmark, as the defaults
+        /// hold them. Read ONCE: from then on the broker keeps the list
+        /// (`savedFolders`): a save adds to it, a useless bookmark leaves it.
         var savedFolders: () -> [URL]
-        /// Starts access through the saved bookmark of `folder`.
-        var restore: (URL) -> Bool
+        /// Starts access through the saved bookmark of `folder`; a useless
+        /// bookmark is removed from the defaults (`RestoreOutcome.unusable`).
+        var restore: (URL) -> RestoreOutcome
         /// Waits until asking is appropriate (the app is active).
         var waitUntilReady: () async -> Void
         /// The panel, opened at the folder; the folder the reader granted,
@@ -64,10 +67,25 @@ final class FolderAccessBroker {
         case ask(folder: URL)
     }
 
+    /// What restoring a saved bookmark did (`Environment.restore`).
+    enum RestoreOutcome: Equatable {
+        /// Access started through the bookmark.
+        case restored
+        /// No bookmark is saved under the folder's key.
+        case notSaved
+        /// A bookmark is saved but useless: it no longer resolves, or it
+        /// resolves and the sandbox does not start access with it. The effect
+        /// removed it from the defaults; `restore` forgets it.
+        case unusable
+    }
+
     private let environment: Environment
     private(set) var grantedFolders: [String] = []
-    /// Bookmark keys (`bookmarkKeyPath`) this broker saved in this session.
-    private var savedKeyPaths: Set<String> = []
+    /// Folders with a saved bookmark in this session: the defaults' list,
+    /// read once, plus every folder this broker saved, minus every bookmark
+    /// that proved useless (`restore`). `SandboxAccessManager.saveGrant`
+    /// reads it too.
+    private(set) lazy var savedFolders: [URL] = environment.savedFolders()
     private(set) var declinedFolders: Set<String> = []
     /// The panel being shown (or about to be): requests wait for it.
     private var pending: Task<Void, Never>?
@@ -125,9 +143,9 @@ final class FolderAccessBroker {
         return saved.contains { bookmarkKeyPath($0) == key } && active.contains { canonicalPath($0) == path }
     }
 
-    /// The saved folders without `stale`, whose bookmark no longer resolves
-    /// (`SandboxAccessManager.restoreAccess` removes its defaults entry and
-    /// keeps its in-memory list in step through this). Matched by the
+    /// The saved folders without `stale`, whose bookmark is useless (the
+    /// restore effect removed its defaults entry; `restore` keeps the
+    /// in-memory list in step through this). Matched by the
     /// bookmark key (`bookmarkKeyPath`), the key it was saved and looked up
     /// under: another spelling of the same folder has its own bookmark and
     /// stays. Why: a stale key left in memory made the folder look saved —
@@ -153,6 +171,33 @@ final class FolderAccessBroker {
 
     // MARK: Decisions
 
+    /// Starts access through `folder`'s saved bookmark. Every restore goes
+    /// through here: the decisions below and
+    /// `SandboxAccessManager.restoreAccess` (File ▸ Open Folder's
+    /// remembered folder). A useless bookmark — it no longer resolves (spec
+    /// T5d), or it resolves and access does not start — is forgotten HERE as
+    /// well as in the defaults: left in the list it made the folder look
+    /// saved, so choosing it again wrote no new bookmark and it was gone at
+    /// the next launch.
+    @discardableResult
+    func restore(_ folder: URL) -> Bool {
+        switch environment.restore(folder) {
+        case .restored:
+            return true
+        case .notSaved:
+            return false
+        case .unusable:
+            savedFolders = Self.savedFolders(savedFolders, forgetting: folder)
+            return false
+        }
+    }
+
+    /// `folder` was saved: listed once, by its bookmark key.
+    private func rememberSaved(_ folder: URL) {
+        let key = Self.bookmarkKeyPath(folder)
+        if !savedFolders.contains(where: { Self.bookmarkKeyPath($0) == key }) { savedFolders.append(folder) }
+    }
+
     /// Without asking: access is there (granted, or restored from a saved
     /// bookmark that covers the file), declined, or to be asked for.
     /// `explicit` (a Grant button) ignores an earlier decline.
@@ -160,8 +205,8 @@ final class FolderAccessBroker {
         guard environment.isSandboxed else { return .declined }
         let path = Self.canonicalPath(file)
         if grantedFolders.contains(where: { Self.covers($0, path) }) { return .granted }
-        for folder in environment.savedFolders() where Self.covers(Self.canonicalPath(folder), path) {
-            if environment.restore(folder) {
+        for folder in savedFolders where Self.covers(Self.canonicalPath(folder), path) {
+            if restore(folder) {
                 grantedFolders.append(Self.canonicalPath(folder))
                 return .granted
             }
@@ -187,12 +232,11 @@ final class FolderAccessBroker {
         // access start. A different spelling of a granted folder is saved
         // (its own key), or Open Folder's remembered path would find no
         // bookmark at relaunch.
-        if grantedFolders.contains(granted),
-           savedKeyPaths.contains(key) || environment.savedFolders().contains(where: { Self.bookmarkKeyPath($0) == key }) {
+        if grantedFolders.contains(granted), savedFolders.contains(where: { Self.bookmarkKeyPath($0) == key }) {
             return true
         }
         guard environment.save(folder) else { return false }
-        savedKeyPaths.insert(key)
+        rememberSaved(folder)
         if !grantedFolders.contains(granted) { grantedFolders.append(granted) }
         declinedFolders = declinedFolders.filter { !Self.covers(granted, $0) }
         environment.didGrant(folder)
@@ -236,7 +280,7 @@ final class FolderAccessBroker {
                 declinedFolders.insert(Self.canonicalPath(folder))
                 return
             }
-            savedKeyPaths.insert(Self.bookmarkKeyPath(chosen))
+            rememberSaved(chosen)
             let granted = Self.canonicalPath(chosen)
             grantedFolders.append(granted)
             declinedFolders = declinedFolders.filter { !Self.covers(granted, $0) }

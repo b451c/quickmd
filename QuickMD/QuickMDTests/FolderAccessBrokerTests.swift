@@ -24,13 +24,13 @@ final class FolderAccessBrokerTests: XCTestCase {
 
     /// `restore`: what restoring a saved bookmark does (default: it works).
     private func broker(_ world: World, sandboxed: Bool = true,
-                        restore: ((URL) -> Bool)? = nil) -> FolderAccessBroker {
+                        restore: ((URL) -> FolderAccessBroker.RestoreOutcome)? = nil) -> FolderAccessBroker {
         FolderAccessBroker(environment: .init(
             isSandboxed: sandboxed,
             savedFolders: { world.saved },
             restore: { folder in
                 world.restored.append(folder)
-                return restore?(folder) ?? true
+                return restore?(folder) ?? .restored
             },
             waitUntilReady: {
                 guard world.holdPanels else { return }
@@ -339,37 +339,61 @@ final class FolderAccessBrokerTests: XCTestCase {
         XCTAssertTrue(later.saves.isEmpty, "already under its key from the earlier launch")
     }
 
-    /// A bookmark that no longer resolves (spec T5d): `restoreAccess`'s
-    /// catch drops the folder from the in-memory saved list as well as from
-    /// the defaults (`savedFolders(_:forgetting:)`, by bookmark key only).
+    /// A useless bookmark (spec T5d): it no longer resolves, or it resolves
+    /// and access does not start — `SandboxAccessManager` reports both as
+    /// `.unusable` after removing the defaults entry, and the BROKER forgets
+    /// it in its list (`restore`; `savedFolders(_:forgetting:)`, by bookmark
+    /// key only). The fake reports the outcome and forgets nothing itself.
     /// Sequence: Y (a second spelling of X) is remembered from an earlier
-    /// launch but its bookmark is stale; a picture under X tries Y, fails,
+    /// launch but its bookmark is useless; a picture under X tries Y, fails,
     /// and X is granted through the panel; then Y is chosen in Open Folder.
     /// Y must be saved again under its own key, or the remembered folder has
-    /// no bookmark at the next launch. With the stale key left in memory the
-    /// registration returned early (negative control: `forgetting` returning
-    /// the list unchanged fails here).
-    func testAStaleBookmarkIsForgottenSoItsFolderChosenAgainIsSaved() async throws {
+    /// no bookmark at the next launch. With the useless key left in the list
+    /// the registration returned early (negative control: the forgetting
+    /// line in `restore` removed fails here).
+    func testAUselessBookmarkIsForgottenSoItsFolderChosenAgainIsSaved() async throws {
         let alias = file("alias")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file("docs"))
         let world = World()
         world.saved = [alias]
         world.answer = { $0 }
-        let access = broker(world, restore: { folder in
-            // As `SandboxAccessManager.restoreAccess` when resolution throws.
-            world.saved = FolderAccessBroker.savedFolders(world.saved, forgetting: folder)
-            return false
-        })
+        let access = broker(world, restore: { _ in .unusable })
         let granted = await access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
                                                  explicit: false)
         XCTAssertTrue(granted)
         XCTAssertEqual(world.restored.map(FolderAccessBroker.bookmarkKeyPath), [FolderAccessBroker.bookmarkKeyPath(alias)],
-                       "the stale bookmark was tried")
-        XCTAssertTrue(world.saved.isEmpty, "and forgotten in memory")
+                       "the useless bookmark was tried")
+        XCTAssertEqual(access.savedFolders.map(FolderAccessBroker.bookmarkKeyPath), [FolderAccessBroker.bookmarkKeyPath(file("docs"))],
+                       "forgotten; the folder granted through the panel is listed")
         XCTAssertTrue(access.registerUserChosenFolder(alias))
         XCTAssertEqual(world.saves.map(FolderAccessBroker.bookmarkKeyPath),
                        [FolderAccessBroker.bookmarkKeyPath(file("docs")), FolderAccessBroker.bookmarkKeyPath(alias)],
                        "the chosen spelling is saved again under the key a restore looks up")
+        XCTAssertEqual(Set(access.savedFolders.map(FolderAccessBroker.bookmarkKeyPath)),
+                       [FolderAccessBroker.bookmarkKeyPath(file("docs")), FolderAccessBroker.bookmarkKeyPath(alias)])
+    }
+
+    /// File ▸ Open Folder's remembered folder is restored through the broker
+    /// too (`SandboxAccessManager.restoreAccess` → `restore`): a useless
+    /// bookmark there is forgotten the same way, and the folder chosen again
+    /// is saved. A bookmark that works, or none at all, changes nothing in
+    /// the list.
+    func testRestoringARememberedFolderForgetsAUselessBookmark() throws {
+        let docs = file("docs"), elsewhere = file("elsewhere")
+        let world = World()
+        world.saved = [docs, elsewhere]
+        var outcome = FolderAccessBroker.RestoreOutcome.restored
+        let access = broker(world, restore: { _ in outcome })
+        XCTAssertTrue(access.restore(docs))
+        outcome = .notSaved
+        XCTAssertFalse(access.restore(file("docs/images")))
+        XCTAssertEqual(access.savedFolders, [docs, elsewhere], "a working or missing bookmark leaves the list")
+        outcome = .unusable
+        XCTAssertFalse(access.restore(docs))
+        XCTAssertEqual(access.savedFolders, [elsewhere], "only the useless one goes")
+        XCTAssertTrue(access.registerUserChosenFolder(docs))
+        XCTAssertEqual(world.saves, [docs], "chosen again: saved again")
+        XCTAssertEqual(access.savedFolders, [elsewhere, docs])
     }
 
     /// The list edit itself: only the stale key goes (its `..` spelling is

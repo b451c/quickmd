@@ -33,16 +33,19 @@ final class SandboxAccessManager {
     /// Directories currently being accessed (need to stop on cleanup)
     private var activeAccessURLs: [URL] = []
 
-    /// Folders with a saved bookmark, read from the defaults once.
-    private lazy var savedFolders: [URL] = UserDefaults.standard.dictionaryRepresentation().keys
-        .filter { $0.hasPrefix(Self.bookmarkKeyPrefix) }
-        .map { URL(fileURLWithPath: String($0.dropFirst(Self.bookmarkKeyPrefix.count)), isDirectory: true) }
+    /// Folders with a saved bookmark in the defaults. The broker reads this
+    /// once and keeps its own list from then on (`broker.savedFolders`).
+    private static func bookmarkedFolders() -> [URL] {
+        UserDefaults.standard.dictionaryRepresentation().keys
+            .filter { $0.hasPrefix(bookmarkKeyPrefix) }
+            .map { URL(fileURLWithPath: String($0.dropFirst(bookmarkKeyPrefix.count)), isDirectory: true) }
+    }
 
     /// The decisions (see `FolderAccessBroker`), with this manager's effects.
     private(set) lazy var broker = FolderAccessBroker(environment: .init(
         isSandboxed: Self.isSandboxed,
-        savedFolders: { [unowned self] in self.savedFolders },
-        restore: { [unowned self] in self.restoreAccess(for: $0) },
+        savedFolders: { Self.bookmarkedFolders() },
+        restore: { [unowned self] in self.startAccessThroughBookmark(of: $0) },
         waitUntilReady: { await Self.waitUntilAppIsActive() },
         prompt: { [unowned self] in self.promptForFolder(at: $0) },
         save: { [unowned self] in self.saveGrant($0) },
@@ -62,12 +65,22 @@ final class SandboxAccessManager {
     // MARK: - Public API
 
     /// Try to restore a previously saved bookmark for the given directory.
-    /// Returns `true` if access was successfully restored.
+    /// Returns `true` if access was successfully restored. Through the
+    /// broker (`FolderAccessBroker.restore`), which forgets a useless
+    /// bookmark in its list.
     @discardableResult
     func restoreAccess(for directoryURL: URL) -> Bool {
+        broker.restore(directoryURL)
+    }
+
+    /// The effect behind `FolderAccessBroker.restore`: resolve the saved
+    /// bookmark and start access with it. A bookmark that no longer resolves,
+    /// or resolves but does not start access, is useless either way: its
+    /// defaults entry is removed here (the broker drops it from its list).
+    private func startAccessThroughBookmark(of directoryURL: URL) -> FolderAccessBroker.RestoreOutcome {
         let key = Self.bookmarkKey(for: directoryURL)
         guard let bookmarkData = UserDefaults.standard.data(forKey: key) else {
-            return false
+            return .notSaved
         }
 
         do {
@@ -88,17 +101,13 @@ final class SandboxAccessManager {
 
             if url.startAccessingSecurityScopedResource() {
                 activeAccessURLs.append(url)
-                return true
+                return .restored
             }
         } catch {
-            // Bookmark resolution failed — remove the stale entry, from the
-            // defaults AND from the in-memory list (`savedFolders(_:forgetting:)`):
-            // left in memory it made a later choice of the folder look saved.
-            UserDefaults.standard.removeObject(forKey: key)
-            savedFolders = FolderAccessBroker.savedFolders(savedFolders, forgetting: directoryURL)
+            // Resolution failed: falls through to the removal.
         }
-
-        return false
+        UserDefaults.standard.removeObject(forKey: key)
+        return .unusable
     }
 
     /// Access for a local picture (`file`) the sandbox would not read:
@@ -171,19 +180,15 @@ final class SandboxAccessManager {
     /// then: it was either created this session or resolved by
     /// `restoreAccess`, which re-saves a stale one. A saved folder that is
     /// not active gets a fresh bookmark (that IS the refresh) and its access
-    /// started, without a second entry in `savedFolders`.
+    /// started; the broker lists a saved folder once (`savedFolders`).
     private func saveGrant(_ selectedURL: URL) -> Bool {
-        if FolderAccessBroker.isActiveGrant(selectedURL, saved: savedFolders, active: activeAccessURLs) {
+        if FolderAccessBroker.isActiveGrant(selectedURL, saved: broker.savedFolders, active: activeAccessURLs) {
             return true
         }
         do {
             let bookmarkData = try selectedURL.bookmarkData(options: .withSecurityScope)
             let key = Self.bookmarkKey(for: selectedURL)
             UserDefaults.standard.set(bookmarkData, forKey: key)
-            let keyPath = FolderAccessBroker.bookmarkKeyPath(selectedURL)
-            if !savedFolders.contains(where: { FolderAccessBroker.bookmarkKeyPath($0) == keyPath }) {
-                savedFolders.append(selectedURL)
-            }
             if selectedURL.startAccessingSecurityScopedResource() {
                 activeAccessURLs.append(selectedURL)
                 return true
