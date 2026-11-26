@@ -542,9 +542,10 @@ final class AcknowledgementsTests: XCTestCase {
                      "Fake.app/Contents/../Contents/Resources/A.md", "Link.app/Contents/Resources/New.md"] {
             XCTAssertTrue(BundledDocuments.contains(at(path), inBundleAt: bundle), "\(path) is inside the bundle")
         }
-        // As text, `res/../Info.plist` is `Info.plist` beside the bundle: the
-        // disk says `Fake.app/Contents/Info.plist`.
-        XCTAssertFalse(BundledDocuments.lexicalPath(at("res/../Info.plist").path).contains("Fake.app"))
+        // Folded as text, `res/../Info.plist` would be `Info.plist` beside the
+        // bundle; the disk says `Fake.app/Contents/Info.plist`. So the text
+        // keeps `..` as written.
+        XCTAssertTrue(BundledDocuments.lexicalPath(at("res/../Info.plist").path).hasSuffix("/res/../Info.plist"))
         for path in ["Other.md", "Fake.app/Contents/Resources/../../../Other.md", "res/../../../Other.md", "Missing/A.md"] {
             XCTAssertFalse(BundledDocuments.contains(at(path), inBundleAt: bundle), "\(path) is outside the bundle")
         }
@@ -607,6 +608,39 @@ final class AcknowledgementsTests: XCTestCase {
         XCTAssertFalse(ask("Other.md"))
         XCTAssertFalse(ask("Other.md"))
         XCTAssertEqual(resolves, 2, "one resolve per path")
+    }
+
+    /// One open of an ordinary document asks up to three times: AppKit's
+    /// note (the document's URL), the window (the same URL) and
+    /// `RecentDocumentsStore.register` (its `entryURL`: `.` dropped,
+    /// `/private/var` written `/var`). With the other spellings the system may
+    /// report (either Unicode form, a `/private` one) it is still ONE disk
+    /// resolution: the remembered answer is keyed by the same text rule. A
+    /// `..` spelling is its own key (only the disk can fold it).
+    func testOneOpenOfADocumentResolvesItOnce() throws {
+        let (folder, bundle) = try makeFakeBundle()
+        let name = "Cafe\u{301} notes.md"
+        let file = folder.appendingPathComponent(name)
+        try Data("x".utf8).write(to: file)
+        let location = BundledDocuments.Location(bundle)
+        let memo = BundledDocuments.Memo()
+        var resolves = 0
+        func ask(_ url: URL) -> Bool {
+            BundledDocuments.contains(url, in: location, memo: memo) { url in
+                resolves += 1
+                return BundledDocuments.canonicalPath(of: url)
+            }
+        }
+        let opened = URL(fileURLWithPath: folder.path + "/" + name.precomposedStringWithCanonicalMapping)
+        let spellings = [opened, opened, RecentDocumentsStore.entryURL(opened),
+                         URL(fileURLWithPath: "/private" + RecentDocumentsStore.entryURL(opened).path),
+                         URL(fileURLWithPath: folder.path + "/./" + name.decomposedStringWithCanonicalMapping)]
+        for spelling in spellings {
+            XCTAssertFalse(ask(spelling), "\(spelling.path) is an ordinary document")
+        }
+        XCTAssertEqual(resolves, 1, "one disk resolution for one open, in every spelling")
+        XCTAssertFalse(ask(folder.appendingPathComponent("Fake.app/../" + name)))
+        XCTAssertEqual(resolves, 2, "a `..` spelling is resolved on its own")
     }
 
     /// The text step is exact only because the app's bundle has no symbolic

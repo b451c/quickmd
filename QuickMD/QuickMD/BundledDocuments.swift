@@ -35,11 +35,16 @@ import Foundation
 ///    (`Location`). A file that is not there takes its folder's canonical
 ///    path plus its name.
 ///
-/// The disk answer is remembered per path (`Memo`, bounded): one resolve per
-/// document, at its first question (AppKit's note as it opens, while the file
-/// was just read, or the window's appearance). Later questions — the close
-/// note, the menu, a re-open — are a lookup, so the main thread never touches
-/// a network volume again for it, even one that went away meanwhile.
+/// The disk answer is remembered per path (`Memo`, bounded), keyed by its
+/// `lexicalPath`, so AppKit's spelling and the recent store's (`entryURL`)
+/// are one entry: ONE resolve per document, at its first question (AppKit's
+/// note as it opens, while the file was just read, or the window's
+/// appearance). Later questions — the window, `RecentDocumentsStore.register`,
+/// the close note, a re-open — are a lookup, so the main thread never touches
+/// a network volume again for it, even one that went away meanwhile. Left as
+/// it is: the answer lasts the session, so a path that later becomes another
+/// file (a bundle file replaced by an ordinary one at the same path, or the
+/// reverse) keeps its first answer until the app quits.
 enum BundledDocuments {
     /// Help ▸ Acknowledgements: `Resources/Acknowledgements.md` in the source
     /// tree, `Contents/Resources/Acknowledgements.md` in the app.
@@ -95,7 +100,7 @@ enum BundledDocuments {
         guard let url, url.isFileURL else { return false }
         if isTextuallyInside(url, bundle) { return true }
         guard let bundlePath = bundle.canonicalPath, bundlePath != "/" else { return false }
-        return memo.answer(for: bundlePath + "\u{0}" + url.path) {
+        return memo.answer(for: bundlePath + "\u{0}" + lexicalPath(url.path)) {
             resolve(url).map { isInside($0, bundlePath) } ?? false
         }
     }
@@ -130,23 +135,16 @@ enum BundledDocuments {
     }
 
     /// A path as text, so two spellings of one place compare equal without
-    /// touching the disk: empty and `.` segments dropped, `..` takes the
-    /// previous segment back, the three `/private` links (`/private/tmp`,
-    /// `/private/var`, `/private/etc`) written as `/tmp`, `/var`, `/etc` (a
-    /// translocated app lives under `/private/var`, AppKit may report either
-    /// form), decomposed Unicode (NFD).
+    /// touching the disk — the rule of `RecentDocumentsStore.fileKey`: empty
+    /// and `.` segments dropped, `..` KEPT as written (after a symlink it
+    /// names another place than its lexical parent; only the disk can fold
+    /// it), the three `/private` links (`/private/tmp`, `/private/var`,
+    /// `/private/etc`) written as `/tmp`, `/var`, `/etc` (a translocated app
+    /// lives under `/private/var`, AppKit may report either form), decomposed
+    /// Unicode (NFD). Because it is the store's rule, the recent store's
+    /// spelling of a document (`entryURL`) and AppKit's share one `Memo` entry.
     static func lexicalPath(_ text: String) -> String {
-        var segments: [Substring] = []
-        for segment in text.split(separator: "/", omittingEmptySubsequences: true) {
-            switch segment {
-            case ".":
-                continue
-            case "..":
-                if !segments.isEmpty { segments.removeLast() }
-            default:
-                segments.append(segment)
-            }
-        }
+        let segments = text.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
         var path = "/" + segments.joined(separator: "/")
         for link in ["/tmp", "/var", "/etc"] {
             let target = "/private" + link
