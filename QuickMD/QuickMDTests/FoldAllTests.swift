@@ -11,6 +11,12 @@ import AppKit
 /// - headings inside `<details>` counted → `testHeadingsInsideDetailsNeitherCountNorFold`;
 /// - the shallowest level that occurs at all, not more than once →
 ///   `testASingleTitleKeepsItsH2sInSight`;
+/// - the shallowest repeated level before one with three foldable sections
+///   (round 3's rule) → `testTheLevelWithThreeFoldableSectionsComesFirst`;
+/// - a repeated level of empty sections that does not fall through →
+///   `testOneHeadingFoldsItsOwnSectionAndEmptyRepeatsFallThrough`;
+/// - Fold All left on once everything it folds is folded →
+///   `testFoldAllIsOffOnceEverythingItFoldsIsFolded`;
 /// - Fold All dropping the reader's folds → `testTheReadersDeeperFoldsAreKeptAndUnfoldAllClearsEverything`;
 /// - a rebuild per section → `testFoldAllOnFiveThousandHeadingsIsOnePassAndOneRebuild`;
 /// - the hiding row kept where it was although it was above the window
@@ -99,10 +105,42 @@ final class FoldAllTests: XCTestCase {
         }), "the pure form names the same sections")
     }
 
-    /// Several H1s: the H1s are the outline; text before the first stays.
+    /// Several H1s with little under them: the H1s are the outline; text
+    /// before the first stays.
     func testSeveralTopLevelHeadingsFoldAtTheirLevel() {
         XCTAssertEqual(afterFoldAll("before\n\n# One\n\none\n\n## Sub\n\nsub\n\n# Two\n\ntwo"),
-                       ["before", "One", "Two"])
+                       ["before", "One", "Two"], "two H1s, one H2: the repeated level")
+        XCTAssertEqual(afterFoldAll("# One\n\none\n\n# Two\n\ntwo"), ["One", "Two"], "only two H1s")
+        XCTAssertEqual(afterFoldAll("# One\n\n1\n\n# Two\n\n2\n\n# Three\n\n3\n\n## a\n\na\n\n## b\n\nb\n\n## c\n\nc"),
+                       ["One", "Two", "Three"], "three foldable H1s come before three H2s")
+    }
+
+    /// The shallowest level with at least three foldable sections comes
+    /// first, so a second H1 (a README's second title, a document in two
+    /// parts, a setext heading) no longer collapses the document to two
+    /// rows. Shapes of `real-micromatch-readme.md` (270 rows to 2 under
+    /// round 3's rule) and `test-v1.1-features.md` (41 to 2).
+    func testTheLevelWithThreeFoldableSectionsComesFirst() {
+        // Two H1s, many H2s under them (micromatch: "# micromatch",
+        // "# Sponsors").
+        XCTAssertEqual(afterFoldAll("# Lib\n\nintro\n\n## Install\n\ni\n\n# Sponsors\n\nthanks\n\n## Quickstart\n\nq\n\n## API\n\napi\n\n### .match\n\nm"),
+                       ["Lib", "intro", "Install", "Sponsors", "thanks", "Quickstart", "API"])
+        // Two parts with five H2s each.
+        var parts = ""
+        for part in 1...2 {
+            parts += "# Part \(part)\n\n"
+            for item in 1...5 { parts += "## \(part).\(item)\n\ntext\n\n" }
+        }
+        XCTAssertEqual(afterFoldAll(parts), ["Part 1", "1.1", "1.2", "1.3", "1.4", "1.5",
+                                             "Part 2", "2.1", "2.2", "2.3", "2.4", "2.5"])
+        // A setext H1 inside the document (test-v1.1-features.md).
+        XCTAssertEqual(afterFoldAll("# Tests\n\n## 1\n\none\n\n## 2\n\ntwo\n\nSetext\n===\n\nafter\n\n## 3\n\nthree"),
+                       ["Tests", "1", "2", "Setext", "after", "3"])
+        // One H1 and two H2s: no level has three, the H2s repeat.
+        XCTAssertEqual(afterFoldAll("# T\n\nintro\n\n## A\n\na\n\n## B\n\nb"), ["T", "intro", "A", "B"])
+        // Empty sections do not count toward the three.
+        XCTAssertEqual(afterFoldAll("# One\n\n1\n\n# Two\n\n2\n\n## a\n\na\n\n## b\n\nb\n\n## c\n\n## d"),
+                       ["One", "Two"])
     }
 
     /// A document of H3s only folds the H3s.
@@ -111,18 +149,20 @@ final class FoldAllTests: XCTestCase {
     }
 
     /// No level occurs twice: the shallowest level whose section holds
-    /// something folds (one heading: its own section). A heading with
-    /// nothing under it leaves nothing to fold: the command is off.
-    func testOneHeadingFoldsItsOwnSectionAndNoneLeavesTheCommandOff() {
+    /// something folds (one heading: its own section). A repeated level of
+    /// empty sections falls through to it too. A heading with nothing under
+    /// it leaves nothing to fold: the command is off.
+    func testOneHeadingFoldsItsOwnSectionAndEmptyRepeatsFallThrough() {
         XCTAssertEqual(afterFoldAll("intro\n\n## Only\n\ntext\n\n### Deeper\n\nmore"), ["intro", "Only"])
         let bare = parse("intro\n\n## Only")
         XCTAssertFalse(installed(bare).folds.canFoldAll)
         XCTAssertTrue(HeadingFolds.foldAllKeys(of: bare).isEmpty)
         XCTAssertFalse(installed(parse("no headings at all")).folds.canFoldAll)
-        // The repeated level's sections are all empty: nothing to fold, even
-        // though the title above them holds them (folding it would hide
-        // what the document holds).
-        XCTAssertFalse(installed(parse("# Title\n\n## A\n\n## B")).folds.canFoldAll)
+        // The repeated level's sections are all empty: it falls through to
+        // the title, the one section that holds something.
+        let emptyRepeats = parse("# Title\n\ntext\n\n## A\n\n## B")
+        XCTAssertTrue(installed(emptyRepeats).folds.canFoldAll)
+        XCTAssertEqual(afterFoldAll("# Title\n\ntext\n\n## A\n\n## B"), ["Title"])
     }
 
     /// Headings inside a `<details>` neither count for the level nor fold:
@@ -272,6 +312,38 @@ final class FoldAllTests: XCTestCase {
         XCTAssertFalse(state.folds.hasFolds)
         state.apply(.foldAll)
         XCTAssertTrue(state.folds.hasFolds)
+    }
+
+    /// Fold All is off once every section it folds is folded — by Fold All
+    /// or one by one by hand — and on again as soon as one of them opens
+    /// (by hand, through a reveal, by Unfold All). Kept across a re-parse.
+    func testFoldAllIsOffOnceEverythingItFoldsIsFolded() {
+        let blocks = parse("# T\n\n## A\n\na\n\n## B\n\nb\n\n## C\n\nc")
+        var state = installed(blocks)
+        func menu() -> FoldMenuState {
+            FoldMenuState(canFoldAll: state.folds.canFoldAll, hasFolds: state.folds.hasFolds,
+                          isEditing: false, isSideBySide: false)
+        }
+        XCTAssertEqual(menu(), FoldMenuState(canFoldAll: true, hasFolds: false, isEditing: false, isSideBySide: false))
+        state.apply(.foldAll)
+        XCTAssertFalse(menu().canFoldAll, "nothing left to fold")
+        XCTAssertTrue(menu().canUnfoldAll)
+        state.toggleFold(blockId: headingId(blocks, "B"))
+        XCTAssertTrue(menu().canFoldAll, "B is open again")
+        state.toggleFold(blockId: headingId(blocks, "B"))
+        XCTAssertFalse(menu().canFoldAll, "folded by hand, the last one")
+        XCTAssertTrue(state.reveal(blockId: blocks.first { label($0) == "c" }!.id))
+        XCTAssertTrue(menu().canFoldAll, "a reveal opened C")
+        state.apply(.foldAll)
+        let edited = parse("# T\n\nnew\n\n## A\n\na\n\n## B\n\nb\n\n## C\n\nc")
+        state.install(blocks: edited, contentVersion: 2, table: table(edited.count), rhythm: [], fontScale: 1)
+        XCTAssertFalse(menu().canFoldAll, "the folds carried over: still nothing to fold")
+        state.apply(.unfoldAll)
+        XCTAssertTrue(menu().canFoldAll)
+        XCTAssertFalse(menu().canUnfoldAll)
+        // Folding the title by hand hides the H2s but folds none of them.
+        state.toggleFold(blockId: headingId(edited, "T"))
+        XCTAssertTrue(menu().canFoldAll)
     }
 
     // MARK: - Cost
