@@ -2802,6 +2802,44 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(differing(printAlone, printAfter, lastRows: Int(image.size.height * 2) + 8), 0,
                        "print: the same ink after a text")
     }
+
+    /// The `$$` view draws the layout it was sized for, the measurer's.
+    /// Under the half-size floor a broken formula is never narrower than its
+    /// column's wrap bucket, so the view could read its column back from its
+    /// own width; under a higher floor (the board's B or E: 0.7) a broken
+    /// formula can fit its column unscaled and be narrower than it — laid
+    /// out again for that narrower width it got other lines than its row
+    /// was measured with (round 8's board, the 60 % polynomial). Control:
+    /// the formula's layout for the view's own width differs.
+    @MainActor
+    func testTheDisplayViewDrawsTheLayoutItWasSizedFor() {
+        BlockLayout.Math.minimumDisplayScaleForTesting = 0.7
+        defer { BlockLayout.Math.minimumDisplayScaleForTesting = nil }
+        let column: CGFloat = 610
+        var checked = 0
+        for terms in 8...24 {
+            let latex = "p(x) = c_{0} + " + (1...terms).map { "c_{\($0)} x^{\($0)}" }.joined(separator: " + ")
+            let view = MathFormulaView()
+            view.show(latex, fontSize: 20, textColor: .black, background: .white)
+            let box = view.size(inColumn: column)
+            view.frame = CGRect(origin: .zero, size: box)
+            guard let measured = MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
+                                                           columnWidth: column),
+                  measured.display !== view.typeset?.display, box.width < column - 1,
+                  MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
+                                            columnWidth: box.width)?.display !== measured.display
+            else { continue }
+            checked += 1
+            XCTAssertEqual(view.drawingColumn, column, "\(terms) terms")
+            XCTAssertTrue(view.drawingLayout?.display === measured.display, "\(terms) terms: the measurer's lines")
+            // SwiftUI may ask for other sizes first: the frame decides.
+            _ = view.size(inColumn: 300)
+            _ = view.size(inColumn: column)
+            _ = view.size(inColumn: 1200)
+            XCTAssertTrue(view.drawingLayout?.display === measured.display, "\(terms) terms, after other sizes")
+        }
+        XCTAssertGreaterThan(checked, 0, "a broken formula narrower than its column at 0.7")
+    }
 }
 
 /// A view that paints itself white (a row's background, a board's ground).

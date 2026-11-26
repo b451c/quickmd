@@ -1920,6 +1920,10 @@ final class MathFormulaView: NSView {
     /// The formula on one line (nil: nothing to draw).
     private(set) var typeset: MathFormula.Typeset?
     private var shown: (latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor)?
+    /// The columns the view was last sized for (`size(inColumn:)`) and the
+    /// width of the box each gave: SwiftUI may ask for several sizes before
+    /// it sets the frame, so a few are kept (`drawingColumn`).
+    private var sizedColumns: [(boxWidth: CGFloat, column: CGFloat)] = []
 
     /// Typesets only when something it depends on changed (a SwiftUI update
     /// of the row calls this with the same values).
@@ -1927,6 +1931,7 @@ final class MathFormulaView: NSView {
         if let shown, shown.latex == latex, shown.fontSize == fontSize,
            Self.same(shown.textColor, textColor), Self.same(shown.background, background) { return }
         shown = (latex, fontSize, textColor, background)
+        sizedColumns.removeAll()
         // The measurer's very formula (`MathRendering.displayFormula`).
         typeset = MathFormula.cachedDisplay(latex, fontSize: fontSize, textColor: textColor, background: background)
         invalidateIntrinsicContentSize()
@@ -1946,9 +1951,29 @@ final class MathFormulaView: NSView {
 
     /// The view's size in a column `columnWidth` wide (`displayFrame`).
     func size(inColumn columnWidth: CGFloat) -> CGSize {
-        BlockLayout.Math.displayFrame(formula: layout(inColumn: columnWidth)?.size ?? .zero,
-                                      columnWidth: columnWidth).size
+        let box = BlockLayout.Math.displayFrame(formula: layout(inColumn: columnWidth)?.size ?? .zero,
+                                                columnWidth: columnWidth).size
+        sizedColumns.removeAll { $0.column == columnWidth }
+        sizedColumns.append((box.width, columnWidth))
+        if sizedColumns.count > 4 { sizedColumns.removeFirst() }
+        return box
     }
+
+    /// The column the view draws for: the one its width was sized from
+    /// (`sizedColumns`, the latest that gave this width), else its width.
+    /// A box is the column whenever its formula is scaled, but a broken
+    /// formula that fits unscaled is narrower than its column — the view
+    /// must not lay it out again for its own, narrower width (another wrap
+    /// bucket: other lines than the row was measured with, drawn past its
+    /// box). Under the half-size floor a broken layout is never narrower
+    /// than its column's bucket; a higher floor (the board's B or E) makes
+    /// it so.
+    var drawingColumn: CGFloat {
+        sizedColumns.last { abs($0.boxWidth - bounds.width) < 0.5 }?.column ?? bounds.width
+    }
+
+    /// What `draw` draws: the layout for `drawingColumn`.
+    var drawingLayout: MathFormula.Typeset? { layout(inColumn: drawingColumn) }
 
     override var intrinsicContentSize: NSSize { naturalSize }
 
@@ -1959,10 +1984,8 @@ final class MathFormulaView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         // The view is the formula's box in its column (`size(inColumn:)`):
-        // exactly the column whenever the layout is scaled, so the same
-        // layout comes back for the view's own width; a formula at its
-        // natural size is one line at any column it fits.
-        guard let layout = layout(inColumn: bounds.width), layout.size.width > 0,
+        // the layout it was sized from (`drawingColumn`), scaled to the box.
+        guard let layout = drawingLayout, layout.size.width > 0,
               let context = NSGraphicsContext.current?.cgContext else { return }
         let scale = min(1, bounds.width / layout.size.width)
         context.saveGState()

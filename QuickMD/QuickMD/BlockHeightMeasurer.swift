@@ -646,11 +646,26 @@ enum BlockLayout {
         /// 2026-11-26: nothing is ever cut).
         static let minimumDisplayScale: CGFloat = 0.5
 
+        #if DEBUG
+        /// Tests: another one-line floor (a candidate of the owner's board on
+        /// when a formula breaks), set and restored by the test.
+        static var minimumDisplayScaleForTesting: CGFloat?
+        #endif
+
+        /// The one-line floor in force: `minimumDisplayScale` (in Debug, the
+        /// test's when one is set).
+        static var oneLineFloor: CGFloat {
+            #if DEBUG
+            if let floor = minimumDisplayScaleForTesting { return floor }
+            #endif
+            return minimumDisplayScale
+        }
+
         /// Whether a `$$` formula `formulaWidth` wide at its natural size must
         /// break to fit a column `columnWidth` wide: it does not fit even at
         /// `minimumDisplayScale`. A column of 0 (not laid out yet) breaks nothing.
         static func needsBreaking(formulaWidth: CGFloat, columnWidth: CGFloat) -> Bool {
-            columnWidth > 0 && formulaWidth * minimumDisplayScale > columnWidth
+            columnWidth > 0 && formulaWidth * oneLineFloor > columnWidth
         }
 
         /// The column widths a broken formula is laid out for are rounded down
@@ -664,7 +679,7 @@ enum BlockLayout {
         /// broken for a column `columnWidth` wide are filled: the column, in
         /// whole `wrapBucket`s (at least one), at `minimumDisplayScale`.
         static func wrapWidth(columnWidth: CGFloat) -> CGFloat {
-            max(wrapBucket, (columnWidth / wrapBucket).rounded(.down) * wrapBucket) / minimumDisplayScale
+            max(wrapBucket, (columnWidth / wrapBucket).rounded(.down) * wrapBucket) / oneLineFloor
         }
 
         /// The lines of a broken formula: baselines at least this many ems of
@@ -699,10 +714,11 @@ enum BlockLayout {
         /// size of the formula's layout in that column
         /// (`MathFormula.displayLayout`); the box is that size times
         /// `displayScale`, centred: never wider than the column, as wide as
-        /// the column whenever it is scaled (exactly: the view reads its
-        /// column back from its width). Its height, rounded up to a whole
-        /// point, is the row's: a formula that fits keeps its image's size
-        /// exactly.
+        /// the column whenever it is scaled (the view draws the layout of the
+        /// column it was sized for, `MathFormulaView.drawingColumn`, so a box
+        /// narrower than its column draws the measured lines too). Its
+        /// height, rounded up to a whole point, is the row's: a formula that
+        /// fits keeps its image's size exactly.
         ///
         /// Why our own layout and not the engine's line breaking at the
         /// view's width: until 1.17 the view (`MTMathUILabel`) typeset at its
