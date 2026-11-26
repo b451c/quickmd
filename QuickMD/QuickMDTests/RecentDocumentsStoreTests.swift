@@ -38,6 +38,12 @@ final class RecentDocumentsStoreTests: XCTestCase {
         var gatesAnswer = RecentDocumentsStore.Gates(notes: true, clears: true)
         var noteGate: ((AnyObject?) -> Bool)?
         var clearGate: (@MainActor () -> Void)?
+        /// The test's own defaults (`TemporaryDefaults`), never the real ones.
+        let defaults: UserDefaults
+
+        init(defaults: UserDefaults) {
+            self.defaults = defaults
+        }
 
         var environment: RecentDocumentsStore.Environment {
             .init(
@@ -54,7 +60,8 @@ final class RecentDocumentsStoreTests: XCTestCase {
                     if gatesAnswer.notes { noteGate = allowsNote }
                     if gatesAnswer.clears { clearGate = willClear }
                     return gatesAnswer
-                })
+                },
+                defaults: defaults)
         }
 
         private func put(_ url: URL) {
@@ -93,14 +100,18 @@ final class RecentDocumentsStoreTests: XCTestCase {
     }
 
     private var system: SystemList!
+    private var suite: TemporaryDefaults!
 
-    override func setUp() {
-        super.setUp()
-        system = SystemList()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        suite = try TemporaryDefaults("RecentDocumentsStoreTests")
+        system = SystemList(defaults: suite.defaults)
     }
 
     override func tearDown() {
         system = nil
+        suite?.remove()
+        suite = nil
         super.tearDown()
     }
 
@@ -547,5 +558,138 @@ final class RecentDocumentsStoreTests: XCTestCase {
         store.documentMoved(from: URL(fileURLWithPath: "/RecentDocumentsStoreTests/sub/../y.md", isDirectory: false),
                             to: doc("y"))
         XCTAssertEqual(store.documents, [doc("y"), doc("n")], "another spelling is not a move")
+    }
+
+    // MARK: - A removed row stays removed (the one filter)
+
+    private func storedKeys() -> [Int64]? {
+        (suite.defaults.array(forKey: RecentDocumentsStore.removedKeysDefaultsKey))?
+            .compactMap { ($0 as? NSNumber)?.int64Value }
+    }
+
+    func testARemovedRowStaysHiddenAfterARelaunch() {
+        system.urls = [doc("y"), doc("x"), doc("z")]
+        let store = makeStore()
+        store.remove(doc("x"))
+        XCTAssertEqual(store.documents, [doc("y"), doc("z")])
+        XCTAssertEqual(system.urls, [doc("y"), doc("x"), doc("z")], "AppKit's list keeps it (recorded limit)")
+        XCTAssertEqual(store.shownSystemRecents(), [doc("y"), doc("z")])
+        // The next launch: a new store over the same system list and defaults.
+        let relaunched = makeStore()
+        XCTAssertEqual(relaunched.documents, [doc("y"), doc("z")])
+        XCTAssertEqual(relaunched.shownSystemRecents(), [doc("y"), doc("z")])
+    }
+
+    func testOnlyAHashIsStoredNeverThePath() {
+        let store = makeStore()
+        store.remove(doc("x"))
+        let key = RecentDocumentsStore.removalKey(for: doc("x"))
+        XCTAssertEqual(storedKeys(), [Int64(bitPattern: key)])
+        let raw = suite.defaults.persistentDomain(forName: suite.suiteName)?.description ?? ""
+        XCTAssertFalse(raw.contains("RecentDocumentsStoreTests/x"), "no path text in the defaults")
+    }
+
+    func testARemovedFileOpenedAgainIsShownAgainAndItsKeyGoes() {
+        system.urls = [doc("y"), doc("x")]
+        let store = makeStore()
+        store.remove(doc("x"))
+        XCTAssertEqual(store.removedKeyCount, 1)
+        _ = system.openDocument(doc("x"))
+        store.noteOpened(doc("x"), window: UUID())
+        XCTAssertEqual(store.documents.first, doc("x"))
+        XCTAssertEqual(store.shownSystemRecents().first, doc("x"))
+        XCTAssertEqual(store.removedKeyCount, 0)
+        XCTAssertNil(storedKeys(), "the defaults key is removed with the last key")
+        XCTAssertEqual(makeStore().documents.first, doc("x"), "shown after a relaunch too")
+    }
+
+    func testARemovedOpenFileChosenAgainThroughOurCodeIsShownAgain() {
+        let store = makeStore()
+        _ = system.openDocument(doc("x"))
+        store.noteOpened(doc("x"), window: UUID())
+        store.remove(doc("x"))
+        XCTAssertEqual(store.shownSystemRecents(), [])
+        store.noteOpenedAgain(doc("x"))
+        XCTAssertEqual(store.shownSystemRecents(), [doc("x")])
+        XCTAssertEqual(store.removedKeyCount, 0)
+    }
+
+    func testAnyClearForgetsEveryRemovedRow() {
+        let store = makeStore()
+        store.remove(doc("x"))
+        store.remove(doc("y"))
+        store.clear()
+        XCTAssertEqual(store.removedKeyCount, 0)
+        XCTAssertNil(storedKeys())
+        store.remove(doc("z"))
+        system.appKitClears()
+        XCTAssertEqual(store.removedKeyCount, 0, "AppKit's own Clear Menu too")
+        // After the clear a file listed again is shown.
+        store.noteOpened(doc("x"), window: UUID())
+        XCTAssertEqual(store.shownSystemRecents(), [doc("x")])
+    }
+
+    func testTheRemovedRowsAreCappedOldestFirst() {
+        let store = makeStore()
+        let count = RecentDocumentsStore.maxRemovedKeys + 1
+        for index in 0..<count { store.remove(doc("r\(index)")) }
+        XCTAssertEqual(store.removedKeyCount, RecentDocumentsStore.maxRemovedKeys)
+        XCTAssertEqual(storedKeys()?.count, RecentDocumentsStore.maxRemovedKeys)
+        system.urls = [doc("r0"), doc("r1"), doc("r\(count - 1)")]
+        XCTAssertEqual(store.shownSystemRecents(), [doc("r0")], "the oldest key went first")
+    }
+
+    func testTwoSpellingsOrTwoUnicodeFormsOfOnePathAreOneKey() {
+        XCTAssertEqual(RecentDocumentsStore.removalKey(for: URL(fileURLWithPath: "/RecentDocumentsStoreTests/sub/../x.md", isDirectory: false)),
+                       RecentDocumentsStore.removalKey(for: doc("x")))
+        XCTAssertEqual(RecentDocumentsStore.removalKey(for: doc("caf\u{00E9}")),
+                       RecentDocumentsStore.removalKey(for: doc("cafe\u{0301}")))
+        XCTAssertNotEqual(RecentDocumentsStore.removalKey(for: doc("x")), RecentDocumentsStore.removalKey(for: doc("y")))
+        system.urls = [doc("x"), doc("y")]
+        let store = makeStore()
+        store.remove(URL(fileURLWithPath: "/RecentDocumentsStoreTests/sub/../x.md", isDirectory: false))
+        store.remove(doc("x"))
+        XCTAssertEqual(store.removedKeyCount, 1)
+        XCTAssertEqual(store.shownSystemRecents(), [doc("y")])
+    }
+
+    func testTheKeysAreWrittenOnlyWhenTheyChange() {
+        let store = makeStore()
+        store.remove(doc("x"))
+        store.remove(doc("x"))
+        XCTAssertEqual(store.removedKeysWrites, 1)
+        store.noteOpened(doc("y"), window: UUID())
+        store.clear()
+        store.clear()
+        XCTAssertEqual(store.removedKeysWrites, 2, "one for the clear that emptied them")
+    }
+
+    func testARemovedOpenFileRenamedStaysHidden() {
+        let store = makeStore()
+        _ = system.openDocument(doc("x"))
+        store.noteOpened(doc("x"), window: UUID())
+        store.remove(doc("x"))
+        // The system's bookmark follows the file to its new name.
+        store.documentMoved(from: doc("x"), to: doc("x2"))
+        system.urls = [doc("x2")]
+        XCTAssertEqual(store.shownSystemRecents(), [])
+        XCTAssertEqual(store.removedKeyCount, 1)
+    }
+
+    func testTheOpenRecentMenuShowsTheListThroughTheSameFilter() {
+        system.urls = [doc("y"), doc("x")]
+        let store = makeStore()
+        store.remove(doc("x"))
+        let environment = store.openRecentMenuEnvironment(open: { _, _ in }, reportFailure: { _ in })
+        XCTAssertEqual(environment.recents(), [doc("y")])
+        let menu = OpenRecentMenu(mainMenu: { nil }, environment: environment)
+        let submenu = NSMenu(title: "Open Recent")
+        menu.menuNeedsUpdate(submenu)
+        let titles = submenu.items.map(\.title)
+        XCTAssertTrue(titles.contains("y.md"))
+        XCTAssertFalse(titles.contains("x.md"))
+        environment.clear()
+        XCTAssertEqual(store.clearsHandled, 1, "Clear Menu is the store's clear")
+        XCTAssertEqual(store.removedKeyCount, 0)
     }
 }

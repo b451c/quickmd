@@ -33,6 +33,15 @@ private let recentsLog = Logger(subsystem: "pl.falami.studio.QuickMD", category:
 /// else. The sidebar's per-row `remove` hands an open document to the same
 /// policy; the system list is never rebuilt.
 ///
+/// A removed row stays removed through ONE filter, `shownSystemRecents()`:
+/// the store keeps the removed files as hashes of their standardized paths
+/// (`removalKey`, persisted, cap `maxRemovedKeys`), and everything of ours
+/// that shows the system list reads it there (the seed, the Open Recent
+/// repair's entries through `openRecentMenuEnvironment`). A key goes when its
+/// file is opened again, every key at any clear. Recorded limit: AppKit's own
+/// list keeps the entry, so the Dock menu and the system's own Open Recent
+/// (where it is healthy, macOS 13 to 26) still show it until a clear.
+///
 /// AppKit is reached only through `Environment`, so tests never touch
 /// `NSDocumentController.shared` (the live one is `Environment.appKit`).
 ///
@@ -58,6 +67,8 @@ final class RecentDocumentsStore: ObservableObject {
         /// (AppKit behaves as before 1.17 there).
         var installGates: @MainActor (_ allowsNote: @escaping (AnyObject?) -> Bool,
                                       _ willClear: @escaping @MainActor () -> Void) -> Gates
+        /// Where the removed rows' keys are kept (`removedKeysDefaultsKey`).
+        var defaults: UserDefaults
     }
 
     /// Which gates are in place.
@@ -90,6 +101,13 @@ final class RecentDocumentsStore: ObservableObject {
     /// clear or a remove refused (`noteOpened` asks the policy too).
     static let maxRememberedWindows = 1_000
 
+    /// The defaults key of the removed rows: an array of 64-bit integers
+    /// (`removalKey` bit patterns), oldest first. Never a path.
+    static let removedKeysDefaultsKey = "recentDocumentsRemovedKeys"
+    /// Removed rows remembered at most; the oldest goes first. An entry this
+    /// old has long left the system's own list (10 by default, 50 at most).
+    static let maxRemovedKeys = 200
+
     @Published private(set) var documents: [URL] = []
 
     /// What AppKit may put on the system list by itself.
@@ -105,13 +123,60 @@ final class RecentDocumentsStore: ObservableObject {
     private(set) var gates: Gates?
     /// Clears that ran the clear policy (tests: one clear = one run).
     private(set) var clearsHandled = 0
+    /// The removed rows' keys, oldest first, and as a set for the filter.
+    /// Read once (init), written only when they change.
+    private var removedOrder: [UInt64] = []
+    private var removedKeys: Set<UInt64> = []
+    /// Writes of the removed keys so far (tests: only on a change).
+    private(set) var removedKeysWrites = 0
 
     /// Windows remembered right now (tests read it to prove the cap).
     var rememberedWindowCount: Int { rememberedWindows.count }
+    /// Removed rows remembered right now (tests).
+    var removedKeyCount: Int { removedOrder.count }
 
     init(environment: Environment) {
         self.environment = environment
-        documents = Self.seed(environment.systemRecents())
+        let stored = environment.defaults.array(forKey: Self.removedKeysDefaultsKey) ?? []
+        removedOrder = Array(stored.compactMap { ($0 as? NSNumber).map { UInt64(bitPattern: $0.int64Value) } }
+            .suffix(Self.maxRemovedKeys))
+        removedKeys = Set(removedOrder)
+        documents = Self.seed(shownSystemRecents())
+    }
+
+    /// The key of a removed row: FNV-1a 64 of the standardized path (the
+    /// `FolderAccessBroker.bookmarkKeyPath` rule), so two spellings of one
+    /// path are one key. A file URL's path is already the file system's
+    /// decomposed form, so a name's two Unicode forms are one key too
+    /// (measured; pinned by a test). From the URL alone (the
+    /// `standardizedFileURL` the store uses everywhere): no file is opened or
+    /// read.
+    nonisolated static func removalKey(for url: URL) -> UInt64 {
+        StableHash.fnv1a64(FolderAccessBroker.bookmarkKeyPath(url))
+    }
+
+    /// THE filter: the system's list without the rows the reader removed.
+    /// Everything of ours that shows the system list reads it here — the
+    /// seed of the session list and the Open Recent repair's entries
+    /// (`openRecentMenuEnvironment`). With nothing removed the list is
+    /// returned as AppKit gave it, untouched.
+    func shownSystemRecents() -> [URL] {
+        let system = environment.systemRecents()
+        guard !removedKeys.isEmpty else { return system }
+        return system.filter { !removedKeys.contains(Self.removalKey(for: $0)) }
+    }
+
+    /// The Open Recent repair's environment: its entries come through
+    /// `shownSystemRecents()`, its Clear Menu is `clear()`. The one place
+    /// that wires the menu to the store, so the menu cannot read the system
+    /// list past the filter.
+    func openRecentMenuEnvironment(open: @escaping @MainActor (URL, _ onFailure: @escaping (String) -> Void) -> Void,
+                                   reportFailure: @escaping @MainActor (String) -> Void) -> OpenRecentMenu.Environment {
+        .init(
+            recents: { [weak self] in self?.shownSystemRecents() ?? [] },
+            open: open,
+            reportFailure: reportFailure,
+            clear: { [weak self] in self?.clear() })
     }
 
     /// The system's list as the session list holds it: standardized, one
@@ -175,12 +240,21 @@ final class RecentDocumentsStore: ObservableObject {
     /// `documentURL` changed). The listed entry follows IN PLACE; a file that
     /// is not listed (a cleared one included) is not added, and the window's
     /// token is left alone. The system's entry is a bookmark and follows the
-    /// file by itself (measured).
+    /// file by itself (measured), so a REMOVED file's key follows it too:
+    /// otherwise its entry would come back under the new name.
     func documentMoved(from old: URL, to new: URL) {
         let oldStd = old.standardizedFileURL
         let newStd = new.standardizedFileURL
-        guard oldStd != newStd,
-              let index = documents.firstIndex(where: { $0.standardizedFileURL == oldStd }) else { return }
+        guard oldStd != newStd else { return }
+        let oldKey = Self.removalKey(for: oldStd)
+        if removedKeys.contains(oldKey) {
+            // In place; the new key once.
+            let newKey = Self.removalKey(for: newStd)
+            setRemovedKeys(removedOrder.compactMap { key in
+                key == oldKey ? newKey : (key == newKey ? nil : key)
+            })
+        }
+        guard let index = documents.firstIndex(where: { $0.standardizedFileURL == oldStd }) else { return }
         var moved = documents
         moved[index] = newStd
         // The new name listed before (another file had it): no duplicate.
@@ -189,17 +263,22 @@ final class RecentDocumentsStore: ObservableObject {
             .map(\.element)
     }
 
-    /// The sidebar's per-row remove: off the SESSION list. The system list is
-    /// never rebuilt (`remove` never calls `clearSystem`): AppKit has no call
-    /// that removes one entry, and emptying it and noting the rest again
-    /// lost entries in the GUI (the oldest re-noted one, both builds; a
-    /// standalone AppKit probe confirmed the sequence is not reliable).
-    /// If the file is open, its document goes to the same policy a clear
-    /// uses, so its close does not move it to the top of the system list.
+    /// The sidebar's per-row remove: off the session list, and its key goes
+    /// to the removed rows, so the one filter hides it from the seed of
+    /// every later launch and from our Open Recent until the file is opened
+    /// again or the list is cleared. The system list itself is never rebuilt
+    /// (`remove` never calls `clearSystem`): AppKit has no call that removes
+    /// one entry, and emptying it and noting the rest again lost entries in
+    /// the GUI (the oldest re-noted one, both builds; a standalone AppKit
+    /// probe confirmed the sequence is not reliable). If the file is open,
+    /// its document goes to the same policy a clear uses, so its close does
+    /// not move it to the top of the system list.
     func remove(_ url: URL) {
         let std = url.standardizedFileURL
         documents.removeAll { $0.standardizedFileURL == std }
         notePolicy.refuse(openDocuments(at: std))
+        let key = Self.removalKey(for: std)
+        setRemovedKeys(removedOrder.filter { $0 != key } + [key])
         // Spec T2c (O2): forget this file's remembered reading position here.
     }
 
@@ -219,12 +298,29 @@ final class RecentDocumentsStore: ObservableObject {
     /// THE clear policy, for every clear of the system list whoever asked:
     /// the session list is emptied and the documents open now are never noted
     /// again by AppKit (their close, a quit). Windows already open stay
-    /// remembered, so the session list does not take them back either.
+    /// remembered, so the session list does not take them back either. The
+    /// removed rows are forgotten: there is nothing left to hide.
     func systemListWillClear() {
         clearsHandled += 1
         notePolicy.refuse(environment.openDocuments())
         documents.removeAll()
+        setRemovedKeys([])
         // Spec T2c (O2): forget every remembered reading position here.
+    }
+
+    /// The only writer of the removed rows: capped oldest first, persisted
+    /// only when the keys change (an empty list removes the defaults key).
+    private func setRemovedKeys(_ keys: [UInt64]) {
+        let capped = Array(keys.suffix(Self.maxRemovedKeys))
+        guard capped != removedOrder else { return }
+        removedOrder = capped
+        removedKeys = Set(capped)
+        removedKeysWrites += 1
+        if capped.isEmpty {
+            environment.defaults.removeObject(forKey: Self.removedKeysDefaultsKey)
+        } else {
+            environment.defaults.set(capped.map { Int64(bitPattern: $0) }, forKey: Self.removedKeysDefaultsKey)
+        }
     }
 
     /// The open documents that show the file `std` (standardized).
@@ -232,9 +328,15 @@ final class RecentDocumentsStore: ObservableObject {
         environment.openDocuments().filter { environment.fileURL($0)?.standardizedFileURL == std }
     }
 
-    /// Duplicates are moved to the top; the list is capped at `maxEntries`.
+    /// An opening. Duplicates are moved to the top; the list is capped at
+    /// `maxEntries`. A removed file opened again is shown again (its key
+    /// goes).
     private func register(_ url: URL) {
         let std = url.standardizedFileURL
+        let key = Self.removalKey(for: std)
+        if removedKeys.contains(key) {
+            setRemovedKeys(removedOrder.filter { $0 != key })
+        }
         documents.removeAll { $0.standardizedFileURL == std }
         documents.insert(std, at: 0)
         if documents.count > Self.maxEntries {
@@ -295,6 +397,7 @@ extension RecentDocumentsStore.Environment {
                     recentsLog.error("Recent list clear gate not installed: clearRecentDocuments: not found or of another shape; the system's own Clear Menu does not clear the sidebar")
                 }
                 return .init(notes: notes, clears: clears)
-            })
+            },
+            defaults: .standard)
     }
 }
