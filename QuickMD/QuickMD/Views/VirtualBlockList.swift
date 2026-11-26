@@ -284,6 +284,7 @@ struct VirtualBlockList: NSViewRepresentable {
         // them, and they must be the ones from THIS body evaluation.
         coordinator.content = content
         coordinator.onHeightReport = onHeightReport
+        coordinator.documentRow = documentRow
         coordinator.setContentWidth = { width in contentWidth = width }
         coordinator.selection.selectableText = selectableText
         coordinator.selection.selectableTable = selectableTable
@@ -296,9 +297,9 @@ struct VirtualBlockList: NSViewRepresentable {
         // has the property set at all.
         if nsView.isAccessibilityHidden() != isCovered { nsView.setAccessibilityHidden(isCovered) }
         readingPosition?.provider = { [weak coordinator] in coordinator?.readingEditorLine() }
-        readingPosition?.placeProvider = { [weak coordinator, documentRow] in
-            coordinator?.currentPlace(documentRow: documentRow)
-        }
+        // The coordinator itself, held weakly: never a closure that carries
+        // this view's inputs (`DocumentReadingPosition.placeProvider`).
+        readingPosition?.placeProvider = coordinator
         column?.innerWidth = { [weak coordinator] in coordinator?.columnInnerWidth() ?? 0 }
         readingPosition?.selectionProvider = { [weak coordinator] in
             guard let coordinator,
@@ -369,7 +370,7 @@ struct VirtualBlockList: NSViewRepresentable {
     ///
     /// Main-thread only: every entry point is either an `NSViewRepresentable`
     /// callback, an AppKit notification or a SwiftUI preference change.
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, PlaceProvider {
 
         // MARK: Installed model
 
@@ -447,6 +448,8 @@ struct VirtualBlockList: NSViewRepresentable {
 
         var content: (MarkdownBlock) -> AnyView = { _ in AnyView(EmptyView()) }
         var onHeightReport: (String, Int, CGFloat) -> Void = { _, _, _ in }
+        /// `VirtualBlockList.documentRow` (a place names the parse's row).
+        var documentRow: (String, Int) -> Int = { _, row in row }
         var setContentWidth: (CGFloat) -> Void = { _ in }
         var searchText: String = ""
         var rowStateVersion = 0
@@ -796,7 +799,7 @@ struct VirtualBlockList: NSViewRepresentable {
         /// restore: a jump made during a jump's glide leaves from the glide's
         /// target, and a place put back by Back reads back identically.
         /// Asked on demand only (`DocumentReadingPosition.place`).
-        func currentPlace(documentRow: (String, Int) -> Int) -> NavigationPlace? {
+        func currentPlace() -> NavigationPlace? {
             guard let anchor = captureAnchor() else { return nil }
             let row = documentRow(anchor.blockId, anchor.row)
             return NavigationPlace(sourceLine: anchor.sourceLine, signature: anchor.signature,

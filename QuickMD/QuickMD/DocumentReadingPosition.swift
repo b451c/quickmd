@@ -14,6 +14,12 @@ import Foundation
 // This file is compiled into BOTH the app and the test target (no view code),
 // so the rule itself is unit-tested directly.
 
+/// What answers `DocumentReadingPosition.place()`: the list's coordinator,
+/// which reads the place from its scroll geometry when asked. Held weakly.
+protocol PlaceProvider: AnyObject {
+    func currentPlace() -> NavigationPlace?
+}
+
 /// Where the reader is, asked for on demand.
 ///
 /// `MarkdownView` owns one per tab (`@State`, reference identity — mutating it
@@ -28,8 +34,13 @@ final class DocumentReadingPosition {
     var provider: (() -> Int?)?
     /// Answers `selectionHint()`. Installed next to `provider`.
     var selectionProvider: (() -> SourceEditSession.SelectionHint?)?
-    /// Answers `place()` (v1.17 T2a). Installed next to `provider`.
-    var placeProvider: (() -> NavigationPlace?)?
+    /// Answers `place()` (v1.17 T2a): the list's coordinator, installed next
+    /// to `provider`. WEAK, and an object rather than a closure: this handle
+    /// lives in the document view's `@State`, so a closure handed in by that
+    /// view would hold the view and, through it, the very storage that holds
+    /// this handle — a cycle that kept every closed tab's parse alive (the
+    /// first draft did). An object held weakly cannot carry the view in.
+    weak var placeProvider: PlaceProvider?
     #if DEBUG
     /// Times `place()` was asked (test seam): only when a place is needed —
     /// a jump — never per scroll, per menu validation or per parse.
@@ -54,7 +65,7 @@ final class DocumentReadingPosition {
         #if DEBUG
         placesAsked += 1
         #endif
-        return placeProvider?()
+        return placeProvider?.currentPlace()
     }
 
     // MARK: Pure rule

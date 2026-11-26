@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 
 /// Places and Go ▸ Back / Forward (`NavigationPlaces.swift`, v1.17 T2a/T2b):
 /// the one rule that finds a place again (`AnchorResolver`, shared with the
@@ -29,6 +30,9 @@ import AppKit
 ///   `testThePlaceIsAskedForOncePerJumpAndNeverOtherwise`;
 /// - Back left on while Source Edit is active side by side →
 ///   `testBackAndForwardAreOffWhileSourceEditIsActive`;
+/// - the place provider held strongly, or a closure carrying the view's
+///   `documentRow` into the handle (cac1107) →
+///   `testTheDocumentsStateGoesWhenItsWindowGoes`;
 /// - a `boundsDidChangeNotification` observer outside `#if DEBUG` →
 ///   `testTheReleaseBuildObservesNoScrolling`.
 ///
@@ -36,6 +40,60 @@ import AppKit
 /// its keys with native tabs open (⇧⌘[ / ⇧⌘] stay AppKit's tab switching), a
 /// non-US layout, the glide, the coordinator reading the place from its
 /// geometry.
+/// A list that answers a fixed place and counts the questions.
+private final class FakeList: PlaceProvider {
+    var reading: NavigationPlace?
+    private(set) var asked = 0
+    init(_ reading: NavigationPlace?) { self.reading = reading }
+    func currentPlace() -> NavigationPlace? {
+        asked += 1
+        return reading
+    }
+}
+
+/// Stands for a parse a document view keeps in `@State`.
+private final class StandInParse {
+    let rows = ["b": 7]
+}
+
+/// Stands for `VirtualBlockList`: its coordinator answers the place through
+/// a closure of the view that hosts it, wired as `updateNSView` does.
+private struct StandInList: NSViewRepresentable {
+    let position: DocumentReadingPosition
+    let documentRow: (String, Int) -> Int
+
+    final class Coordinator: PlaceProvider {
+        var documentRow: (String, Int) -> Int = { _, row in row }
+        func currentPlace() -> NavigationPlace? {
+            NavigationPlace(sourceLine: 0, signature: "t|b", rowHint: documentRow("b", 0), offset: 0)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.documentRow = documentRow
+        position.placeProvider = context.coordinator
+    }
+}
+
+/// Stands for `MarkdownView`: the handle and the parse in `@State`, and a
+/// closure over that state handed to the list.
+private struct StandInDocument: View {
+    @State private var position: DocumentReadingPosition
+    @State private var parse: StandInParse
+
+    init(position: DocumentReadingPosition, parse: StandInParse) {
+        _position = State(initialValue: position)
+        _parse = State(initialValue: parse)
+    }
+
+    var body: some View {
+        StandInList(position: position, documentRow: { id, row in parse.rows[id] ?? row })
+            .frame(width: 100, height: 100)
+    }
+}
+
 final class NavigationPlacesTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -401,18 +459,14 @@ final class NavigationPlacesTests: XCTestCase {
     func testThePlaceIsAskedForOncePerJumpAndNeverOtherwise() {
         var blocks = parse(document)
         let position = DocumentReadingPosition()
-        var provided = 0
-        var reading = place("Intro paragraph.", in: blocks, offset: 3)
-        position.placeProvider = {
-            provided += 1
-            return reading
-        }
+        let list = FakeList(place("Intro paragraph.", in: blocks, offset: 3))
+        position.placeProvider = list
         var history = NavigationHistory()
         for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false) }
         XCTAssertEqual(position.placesAsked, 0)
 
         XCTAssertTrue(history.recordJump(toBlock: blocks[row("Install", in: blocks)].id, in: blocks, from: position))
-        reading = place("Step one of the install.", in: blocks, offset: 7)
+        list.reading = place("Step one of the install.", in: blocks, offset: 7)
         XCTAssertTrue(history.recordJump(toBlock: blocks[row("Reference", in: blocks)].id, in: blocks, from: position))
         XCTAssertEqual(position.placesAsked, 2)
         // A target this parse does not have: not even asked.
@@ -425,10 +479,10 @@ final class NavigationPlacesTests: XCTestCase {
         _ = history.go(.back, in: blocks)
         _ = history.go(.forward, in: blocks)
         XCTAssertEqual(position.placesAsked, 2)
-        XCTAssertEqual(provided, 2)
+        XCTAssertEqual(list.asked, 2)
 
         // A window that is not laid out has no place: nothing recorded.
-        position.placeProvider = { nil }
+        list.reading = nil
         let before = history
         XCTAssertFalse(history.recordJump(toBlock: blocks[row("Use", in: blocks)].id, in: blocks, from: position))
         XCTAssertEqual(history, before)
@@ -477,6 +531,46 @@ final class NavigationPlacesTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(debugOnlyHits, 0, "the DEBUG clip log is still found (the scan reads the right files)")
+    }
+
+    // MARK: - Lifetime
+
+    /// The place handle lives in the document view's `@State`, and the list
+    /// that answers it is told the view's own closures (`documentRow`). The
+    /// handle holds the list WEAKLY and as an object, so when the window
+    /// goes, the view, its state and the parse they hold go with it.
+    ///
+    /// Headless, with stand-ins of the two views (neither is in the test
+    /// target) wired exactly as `VirtualBlockList.updateNSView` wires them:
+    /// it proves that this shape lets go — and, as its negative control,
+    /// that the first draft's shape (a closure carrying `documentRow` into
+    /// the handle; or the provider held strongly) keeps the state alive. It
+    /// cannot prove that the real views follow the shape, nor find another
+    /// cycle elsewhere in them.
+    func testTheDocumentsStateGoesWhenItsWindowGoes() {
+        weak var weakPosition: DocumentReadingPosition?
+        weak var weakParse: StandInParse?
+        var answered: NavigationPlace?
+        autoreleasepool {
+            let position = DocumentReadingPosition()
+            let parse = StandInParse()
+            weakPosition = position
+            weakParse = parse
+            var host: NSHostingView<StandInDocument>? = NSHostingView(
+                rootView: StandInDocument(position: position, parse: parse))
+            host?.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
+            host?.layoutSubtreeIfNeeded()
+            answered = position.place()
+            host = nil
+        }
+        // The list answered through the view's own closure while it was up.
+        XCTAssertEqual(answered?.rowHint, 7)
+        let deadline = Date().addingTimeInterval(10)
+        while (weakPosition != nil || weakParse != nil) && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertNil(weakPosition, "the place handle outlived its window")
+        XCTAssertNil(weakParse, "the document's state outlived its window")
     }
 
     // MARK: - With hidden rows
