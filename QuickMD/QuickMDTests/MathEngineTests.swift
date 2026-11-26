@@ -2650,4 +2650,44 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(checked, 500)
     }
+
+    /// F4: a switch right after `^` or `_` colours only the script's atom
+    /// (`x^\color{red}2 + y`: the 2 — until round 9 the rest of the group,
+    /// `2 + y`, became the script); a script right after a switch keeps its
+    /// base and takes the colour (`x\color{red}^2 + y`: x's red 2, then a red
+    /// `+ y` — until round 9 a script of an empty base, which is TeX's own
+    /// reading). Control: the round-7 pass writes `x^\color{red}{2 + y}` and
+    /// `x\color{red}{^2 + y}`.
+    func testAColourSwitchNextToAScriptKeepsTheScriptsBase() {
+        let red = NSColor(red: 1, green: 0, blue: 0, alpha: 1)
+        XCTAssertEqual(MathColorNames.prepare(#"x^\color{red}2 + y"#).latex, #"x^\color{red}{2} + y"#)
+        XCTAssertEqual(MathColorNames.prepare(#"x^\color{red}{ab} + y"#).latex, #"x^\color{red}{ab} + y"#)
+        XCTAssertEqual(MathColorNames.prepare(#"x_\color{red}\alpha + y"#).latex, #"x_\color{red}{\alpha} + y"#)
+        XCTAssertEqual(MathColorNames.prepare(#"x\color{red}^2 + y"#).latex, #"x^\color{red}{2}\color{red}{ + y}"#)
+        let cases: [(String, String, String)] = [
+            (#"x^\color{red}2 + y"#, "2", "x+y"),
+            (#"x^\color{red}\frac{a}{b} + y"#, "ab", "x+y"),
+            (#"x\color{red}^2 + y"#, "2+y", "x"),
+            (#"x\color{red}_1^2 + y"#, "12+y", "x"),
+            (#"{x \color{red}^2} + y"#, "2", "x+y"),
+        ]
+        for (latex, coloured, plain) in cases {
+            let drawn = split(latex, red)
+            XCTAssertEqual(drawn.coloured.sorted(), coloured.sorted(), "\(latex): in the colour")
+            XCTAssertEqual(drawn.text, plain, "\(latex): in the text colour")
+            // No script of an empty base anywhere at the top level.
+            var error: NSError?
+            let list = MTMathListBuilder.build(fromString: MathColorNames.prepare(latex).latex, error: &error)
+            XCTAssertNil(error, latex)
+            for atom in list?.atoms ?? [] {
+                let scripted = atom.superScript != nil || atom.subScript != nil
+                XCTAssertFalse(scripted && atom.nucleus.isEmpty && !(atom is MTFraction), "\(latex): an empty base")
+            }
+            XCTAssertTrue(list?.atoms.first?.superScript != nil || list?.atoms.first?.subScript != nil
+                          || latex.hasPrefix("{"), "\(latex): x keeps its script")
+        }
+        // The line breaker reads the same: x keeps its script, the run breaks like the rest.
+        XCTAssertEqual(Self.breaks(#"x\color{red}^2 + y = z"#), "x|+y|=z")
+        XCTAssertEqual(Self.breaks(#"x^\color{red}2 + y = z"#), "x|+y|=z")
+    }
 }

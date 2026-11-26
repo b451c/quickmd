@@ -154,9 +154,15 @@ enum MathColorRule {
 /// fraction command (`\over`, `\atop`, `\choose`, `\brack`, `\brace`) or
 /// the formula's end. These are where MathJax ends it (its colour is a
 /// "style" stack item, closed by every closing item: `}`, a cell, `\right`,
-/// `\middle`, `\end`, `\over`, the end); so the colour does not carry
+/// `\end`, `\over`, the end — and `\middle`, which the engine does not
+/// have, so it is no stop here); so the colour does not carry
 /// across `&` or `\\` in an environment, one before `\left` colours the
-/// whole `\left…\right`, one inside it stops at `\right`. `prepare` wraps
+/// whole `\left…\right`, one inside it stops at `\right`. After `^` or
+/// `_` a switch colours only the script's atom (`x^\color{red}2 + y`: the
+/// `2`, never `2 + y` as the script); a script right after a switch keeps
+/// its base and takes the colour (`x\color{red}^2 + y` is
+/// `x^\color{red}{2}\color{red}{ + y}`, never a script of an empty base
+/// as TeX itself reads it). `prepare` wraps
 /// the rest in braces — `{\color{red}Red}` (the usual idiom on GitHub)
 /// becomes `{\color{red}{Red}}`, `a \color{red} + b` becomes
 /// `a \color{red}{ + b}` — and the run is transparent to TeX's spacing, as
@@ -261,9 +267,14 @@ enum MathColorNames {
         var defined: [String: String] = [:]
         var switches: [TopLevelSwitch] = []
         /// The groups open in the source, the formula itself first (one per
-        /// `{`, `\left`, `\begin`): how many switch runs opened in each are
-        /// not closed yet.
+        /// `{`, `\left`, `\begin`, and the braces around a script's coloured
+        /// atom): how many switch runs opened in each are not closed yet.
         private var openRuns = [0]
+        /// What is due when the pass reaches a source index, the nearest
+        /// last: the `}` after a script's coloured atom, then what the switch
+        /// that coloured it does next (`switchGoesOn`).
+        private var due: [(index: Int, step: Due)] = []
+        private enum Due { case closeAtom, switchGoesOn(Argument) }
         #if DEBUG
         /// Bytes visited, decoded or copied (`MathColorNames.prepareWorkForTesting`).
         var work = 0
@@ -304,6 +315,10 @@ enum MathColorNames {
         mutating func run() {
             var index = 0
             while index < bytes.count {
+                if let next = due.last, next.index <= index {
+                    index = perform(due.removeLast().step, at: index)
+                    continue
+                }
                 count(1)
                 let byte = bytes[index]
                 switch byte {
@@ -322,6 +337,7 @@ enum MathColorNames {
                 out.append(byte)
                 index += 1
             }
+            while let next = due.popLast() { _ = perform(next.step, at: bytes.count) }
             // Runs still open: closed at the formula's end, innermost first.
             for runs in openRuns.reversed() { closeRuns(runs) }
         }
@@ -345,6 +361,9 @@ enum MathColorNames {
                 switch colourArgument(at: end) {
                 case .missing(let after): return copied(from: index, to: after)
                 case .read(let argument):
+                    // After `^` or `_` (`x^\color{red}2`): the script's atom
+                    // only, never the rest of the group as its script.
+                    if afterScriptOperator() { return colourOneAtom(argument, at: argument.after) }
                     return switchGoesOn(argument, at: argument.after)
                 }
             case "textcolor", "colorbox":
@@ -415,10 +434,19 @@ enum MathColorNames {
             return end
         }
 
-        /// The switch's colour, its source going on at `index`: its run
-        /// starts — the rest of the group, wrapped in braces, or (separating,
-        /// the top level) taken out as a `TopLevelSwitch`.
+        /// The switch's colour, its source going on at `index`: scripts that
+        /// follow it (`x\color{red}^2 + y`) take their atom in its colour —
+        /// the script stays the atom's before the switch, never an empty
+        /// base's —, then its run starts: the rest of the group, wrapped in
+        /// braces, or (separating, the top level) taken out as a
+        /// `TopLevelSwitch`.
         private mutating func switchGoesOn(_ argument: Argument, at index: Int) -> Int {
+            let next = skipSpaces(from: index)
+            if next < bytes.count, bytes[next] == UInt8(ascii: "^") || bytes[next] == UInt8(ascii: "_") {
+                count(next + 1 - index)
+                out.append(contentsOf: bytes[index...next])
+                return colourOneAtom(argument, at: next + 1, thenGoOn: true)
+            }
             if separating, openRuns.count == 1 {
                 switches.append(TopLevelSwitch(offset: out.count, hex: argument.hex))
                 return index
@@ -428,6 +456,86 @@ enum MathColorNames {
             out.append(UInt8(ascii: "{"))
             openRuns[openRuns.count - 1] += 1
             return index
+        }
+
+        /// A script's atom in the switch's colour (`x^\color{red}{2}`): a
+        /// group as it is (the colour's argument), else the next character,
+        /// control symbol, or command with the groups and `[…]` right after
+        /// it, in braces closed when the pass reaches its end. `thenGoOn`:
+        /// the switch goes on after it (`switchGoesOn`).
+        private mutating func colourOneAtom(_ argument: Argument, at index: Int, thenGoOn: Bool = false) -> Int {
+            let start = skipSpaces(from: index)
+            count(start - index)
+            out.append(contentsOf: bytes[index..<start])
+            out.append(contentsOf: Array(#"\color"#.utf8))
+            out.append(contentsOf: argument.written)
+            if start < bytes.count, bytes[start] == UInt8(ascii: "{"), closing[start] >= 0 {
+                if thenGoOn { due.append((closing[start] + 1, .switchGoesOn(argument))) }
+                return start
+            }
+            let end = atomEnd(from: start)
+            guard end > start else {
+                // Nothing to colour (`x^\color{red}}`): an empty atom.
+                out.append(contentsOf: Array("{}".utf8))
+                return thenGoOn ? switchGoesOn(argument, at: start) : start
+            }
+            out.append(UInt8(ascii: "{"))
+            openRuns.append(0)
+            if thenGoOn { due.append((end, .switchGoesOn(argument))) }
+            due.append((end, .closeAtom))
+            return start
+        }
+
+        /// Where the atom that starts at `start` ends (`start`: none there).
+        private mutating func atomEnd(from start: Int) -> Int {
+            guard start < bytes.count else { return start }
+            switch bytes[start] {
+            case UInt8(ascii: "}"), UInt8(ascii: "&"), UInt8(ascii: "^"), UInt8(ascii: "_"):
+                return start
+            case UInt8(ascii: "\\"):
+                var end = start + 1
+                while end < bytes.count, MathColorNames.isLetter(bytes[end]) { end += 1 }
+                guard end > start + 1 else {
+                    // `\\` ends a row: no atom.
+                    if end < bytes.count, bytes[end] == UInt8(ascii: "\\") { return start }
+                    return min(end + 1, bytes.count)
+                }
+                // Its arguments: the groups and `[…]` right after it.
+                while true {
+                    let next = skipSpaces(from: end)
+                    if next < bytes.count, bytes[next] == UInt8(ascii: "{"), closing[next] >= 0 {
+                        end = closing[next] + 1
+                    } else if next < bytes.count, bytes[next] == UInt8(ascii: "["), nextBracket[next] >= 0 {
+                        end = nextBracket[next] + 1
+                    } else {
+                        return end
+                    }
+                }
+            default:
+                // One character: its UTF-8 continuation bytes too.
+                var end = start + 1
+                while end < bytes.count, bytes[end] & 0xC0 == 0x80 { end += 1 }
+                return end
+            }
+        }
+
+        private mutating func perform(_ step: Due, at index: Int) -> Int {
+            switch step {
+            case .closeAtom:
+                closeGroup()
+                out.append(UInt8(ascii: "}"))
+                return index
+            case .switchGoesOn(let argument):
+                return switchGoesOn(argument, at: index)
+            }
+        }
+
+        /// Whether the output ends with `^` or `_` (spaces after it allowed):
+        /// what comes next is a script's argument.
+        private func afterScriptOperator() -> Bool {
+            guard let last = out.lastIndex(where: { !MathColorNames.isSpace($0) }),
+                  out[last] == UInt8(ascii: "^") || out[last] == UInt8(ascii: "_") else { return false }
+            return last == 0 || out[last - 1] != UInt8(ascii: "\\")
         }
 
         /// A colour argument as the parser takes it (`{value}` when it can
