@@ -1638,7 +1638,12 @@ struct MarkdownView: View {
                             copySection(entry)
                         }
                     },
-                    isReadingMode: isReadingMode
+                    isReadingMode: isReadingMode,
+                    // A chevron only where the section holds something.
+                    fold: containers.canFold(blockId: block.id)
+                        ? HeadingBlockView.Fold(isFolded: containers.isFolded(blockId: block.id),
+                                                toggle: { toggleFold(block.id) })
+                        : nil
                 )
 
             case .mathBlock(let latex):
@@ -1671,6 +1676,15 @@ struct MarkdownView: View {
     /// reinstalls its rows or redraws them (`BlockListUpdate`).
     private func toggleContainer(_ id: Int) {
         containers.toggle(id)
+    }
+
+    /// Folds or unfolds the section under heading `blockId` (its chevron):
+    /// view state of this window only — side by side too, where the
+    /// preview re-parses keep it by the heading's id. The presentation is
+    /// rebuilt once, here; the list reinstalls its rows and keeps the
+    /// reader's place by block id (`BlockListUpdate`).
+    private func toggleFold(_ blockId: String) {
+        containers.toggleFold(blockId: blockId)
     }
 
     /// Shows block `blockId`: opens every closed container it is inside

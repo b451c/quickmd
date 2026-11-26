@@ -20,7 +20,14 @@ import AppKit
 ///   `testTheGapAfterAFoldIsTheGapOfThePairAsIfParsedTogether`;
 /// - containers and folds not unioned (the folds ignored in `rebuild`) →
 ///   `testAFoldAndAClosedDetailsHideOneUnion`;
-/// - ids made at every install → `testIdsAreMadeOnlyWhileSomethingIsFolded`.
+/// - ids made at every install → `testIdsAreMadeOnlyWhileSomethingIsFolded`;
+/// - the chevron centred a whole cap height above the baseline →
+///   `testTheChevronSitsInTheGutterOnTheTitlesCapitals`.
+///
+/// What only the window shows (no view is in the test target): the chevron
+/// under the pointer and always while folded, the hint, the click. The
+/// board probe draws them through the app's own views; with nothing folded
+/// and no pointer the rows are pixel-identical to 1.16.
 final class HeadingFoldTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -438,5 +445,38 @@ final class HeadingFoldTests: XCTestCase {
                        "## B\n\nfolded words\n\n### C\n\nmore folded words")
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "folded").matchBlockIds.count, 2,
                        "search counts in a folded section; reveal shows a match when it is focused")
+    }
+
+    // MARK: - The chevron and the hint (overlays, no layout)
+
+    /// The chevron lives in the row's leading gutter, never over the column
+    /// the title wraps in; the hint fits the copy button's slot. Both are
+    /// centred on the middle of the title's first-line capitals — checked
+    /// against the ink of a capital H in every heading font, at 100 % and
+    /// 150 % (the font's cap height is the input, the glyph's ink the
+    /// witness).
+    func testTheChevronSitsInTheGutterOnTheTitlesCapitals() {
+        typealias Fold = BlockLayout.Heading.Fold
+        XCTAssertGreaterThanOrEqual(Fold.hitLeading, -BlockLayout.Document.contentHorizontalPadding,
+                                    "inside the row's leading padding")
+        XCTAssertLessThanOrEqual(Fold.hitLeading + Fold.hitWidth, 0, "never over the title")
+        XCTAssertLessThanOrEqual(Fold.hintWidth, BlockLayout.Heading.copyButtonWidth)
+        XCTAssertLessThanOrEqual(Fold.hintHeight, BlockLayout.Heading.copyButtonHeight)
+        for scale in [CGFloat(1), 1.5] {
+            let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
+            for level in 1...6 {
+                let font = renderer.headerAppKitFont(level: level)
+                let baseline = BlockLayout.Heading.titleFirstBaseline(font: font)
+                let geometry = BlockLayout.Heading.titleGeometry(titleFirstBaseline: baseline)
+                let centre = Fold.centreY(titleTopInset: geometry.titleTopInset, titleFirstBaseline: baseline,
+                                          capHeight: font.capHeight)
+                var glyph = CGGlyph(0)
+                var character = UniChar(("H" as Character).asciiValue!)
+                XCTAssertTrue(CTFontGetGlyphsForCharacters(font as CTFont, &character, &glyph, 1))
+                let ink = font.boundingRect(forCGGlyph: glyph)
+                let inkMiddle = geometry.titleTopInset + baseline - (ink.minY + ink.maxY) / 2
+                XCTAssertEqual(centre, inkMiddle, accuracy: 0.5, "H\(level) at \(scale)")
+            }
+        }
     }
 }
