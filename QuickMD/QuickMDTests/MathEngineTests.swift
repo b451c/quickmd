@@ -37,6 +37,15 @@ import AppKit
 /// tests stay green then: upstream's `finalized` covers the public entry);
 /// upstream's `backgroundColor` on every NSView; `MathInk` without `\boxed`'s
 /// frame; a display class missing from `MathFormula.displayClasses`.
+///
+/// Local edits vs upstream dc079d8 — FOUR, each marked "QuickMD" in the
+/// engine's source: 1. `MathFontsBundle` (MathFont.swift, MTFont.swift);
+/// 2. `backgroundColor` on `MTMathUILabel`, not every NSView
+/// (MTBezierPath.swift: `testBackgroundColorBelongsToTheLabelAlone`);
+/// 3. `prevNoad` in `preprocessMathList` (MTTypesetter.swift:
+/// `testASignIsSetTightThroughTheInternalEntryToo`); 4. the parser's depth
+/// limit, `MTMathListBuilder.maximumDepth` (MTMathListBuilder.swift:
+/// `testADeeplyNestedFormulaIsShownAsItsSourceAtLinearCost`).
 final class MathEngineTests: XCTestCase {
 
     // MARK: - Fixtures
@@ -1444,53 +1453,74 @@ final class MathEngineTests: XCTestCase {
 
     // MARK: - v1.17: a hostile formula cannot hang the window
 
-    /// A formula nested deeper than `MathInk.maximumNesting` is never handed
-    /// to the typesetter, and one nested deeper than the parser can take
-    /// (`MathInk.parsesSafely`) never to the parser: a `$$` block shows its
-    /// source (`typesets` is false), an inline one its italic literal, a
-    /// quote's its code-font source, print its source. Deciding that costs
-    /// time linear in the formula — 1 000 nested `\sqrt` cost 5.5 s per
-    /// typeset before (and a `$$` was typeset three times); in this Debug
-    /// build the parser alone crashed at 600. Formulas within the limits
-    /// still draw.
+    /// A formula nested deeper than the parser's stack allows fails to parse
+    /// (`MTMathListBuilder.maximumDepth`, local edit 4), and one whose lists
+    /// nest deeper than `MathInk.maximumNesting` is never handed to the
+    /// typesetter: either way a `$$` block shows its source (`typesets` is
+    /// false), an inline one its italic literal, a quote's its code-font
+    /// source, print its source — and nothing crashes in this Debug build,
+    /// where upstream's parser overflowed the stack at 544 nested `\sqrt{`
+    /// and 740 unbraced `\sqrt`. Deciding costs time linear in the formula
+    /// (1 000 nested `\sqrt` cost 5.5 s per typeset before). Formulas within
+    /// the limits still draw: 40 nested fractions, 64 nested scripts, a
+    /// 400-row `aligned` of 6 400 commands.
     @MainActor
     func testADeeplyNestedFormulaIsShownAsItsSourceAtLinearCost() {
         let theme = Self.lightTheme
+        func repeated(_ open: String, _ count: Int, _ middle: String, _ close: String = "") -> String {
+            String(repeating: open, count: count) + middle + String(repeating: close, count: count)
+        }
         let shapes: [(String, (Int) -> String)] = [
-            ("sqrt", { String(repeating: #"\sqrt{"#, count: $0) + "x" + String(repeating: "}", count: $0) }),
-            ("power", { String(repeating: "x^{", count: $0) + "y" + String(repeating: "}", count: $0) }),
-            ("frac", { String(repeating: #"\frac{1}{"#, count: $0) + "x" + String(repeating: "}", count: $0) }),
-            ("group", { String(repeating: #"\left("#, count: $0) + "x" + String(repeating: #"\right)"#, count: $0) }),
+            ("sqrt", { repeated(#"\sqrt{"#, $0, "x", "}") }),
+            ("power", { repeated("x^{", $0, "y", "}") }),
+            ("frac", { repeated(#"\frac{1}{"#, $0, "x", "}") }),
+            ("group", { repeated(#"\left("#, $0, "x", #"\right)"#) }),
+            ("environment", { repeated(#"\begin{matrix}"#, $0, "x", #"\end{matrix}"#) }),
+            ("colour", { repeated(#"\color{#FF0000}{"#, $0, "x", "}") }),
+            ("bare sqrt", { repeated(#"\sqrt"#, $0, " x") }),
+            ("bare frac", { repeated(#"\frac1"#, $0, "2") }),
+            ("bare colour", { repeated(#"\color{#FF0000}"#, $0, "x") }),
         ]
         for (name, nested) in shapes {
-            // Past the list limit (parsed, not typeset), past the parser's.
-            for deep in [nested(100), nested(1000)] {
-                XCTAssertFalse(MathRendering.swiftMath.typesets(deep), "\(name): a $$ block shows its source")
-                XCTAssertNil(MathRendering.swiftMath.inlineImage(deep, theme, 14), "\(name): the italic literal")
-                XCTAssertNil(MathRendering.swiftMath.displayImage?(deep, theme, 20, MathGround.page(theme)), name)
+            for depth in [100, 1000, 5000] {
+                let deep = nested(depth)
+                XCTAssertFalse(MathRendering.swiftMath.typesets(deep), "\(name) \(depth): a $$ block shows its source")
+                XCTAssertNil(MathRendering.swiftMath.inlineImage(deep, theme, 14), "\(name) \(depth): the italic literal")
+                XCTAssertNil(MathRendering.swiftMath.displayImage?(deep, theme, 20, MathGround.page(theme)),
+                             "\(name) \(depth)")
                 XCTAssertNil(MathFormula.render(deep, fontSize: 14, textColor: .black, background: .white),
-                             "\(name): print")
+                             "\(name) \(depth): print")
             }
             let shallow = nested(12)
-            XCTAssertTrue(MathRendering.swiftMath.typesets(shallow), "\(name): within the limit")
+            XCTAssertTrue(MathRendering.swiftMath.typesets(shallow), "\(name): within the limits")
             XCTAssertNotNil(MathRendering.swiftMath.inlineImage(shallow, theme, 14), name)
         }
-        // Unbraced chains: no deeper than their commands.
-        XCTAssertFalse(MathInk.parsesSafely(String(repeating: #"\sqrt"#, count: MathInk.maximumCommands + 1) + " x"))
-        XCTAssertFalse(MathInk.parsesSafely(String(repeating: #"\frac1"#, count: MathInk.maximumCommands + 1) + "2"))
-        XCTAssertTrue(MathInk.parsesSafely(#"\left\{ \frac{a}{b} \right\} \\ \{x\}"#))
-        XCTAssertTrue(MathInk.parsesSafely(String(repeating: "{", count: MathInk.maximumSourceNesting) + "x"
-                                           + String(repeating: "}", count: MathInk.maximumSourceNesting)))
-        XCTAssertFalse(MathInk.parsesSafely(String(repeating: "{", count: MathInk.maximumSourceNesting + 1) + "x"))
-        // At the limit and one past it.
-        let atLimit = shapes[1].1(MathInk.maximumNesting - 1), past = shapes[1].1(MathInk.maximumNesting)
+        // The parser's limit: past it the parse fails, below it it does not.
         var error: NSError?
+        XCTAssertNil(MTMathListBuilder.build(fromString: repeated(#"\sqrt"#, MTMathListBuilder.maximumDepth, " x"),
+                                             error: &error))
+        XCTAssertNotNil(error)
+        error = nil
+        XCTAssertNotNil(MTMathListBuilder.build(fromString: repeated(#"\sqrt"#, MTMathListBuilder.maximumDepth - 2, " x"),
+                                                error: &error))
+        XCTAssertNil(error)
+        // The list limit: 64 nested scripts typeset, 65 do not.
+        let atLimit = shapes[1].1(MathInk.maximumNesting - 1), past = shapes[1].1(MathInk.maximumNesting)
         let list = MTMathListBuilder.build(fromString: atLimit, error: &error)
         XCTAssertEqual(MathInk.nesting(of: list, limit: 1000), MathInk.maximumNesting)
         XCTAssertTrue(MathInk.nestsWithinLimit(list))
         XCTAssertNotNil(MathFormula.typeset(atLimit, fontSize: 14, textColor: .black, background: .white))
         XCTAssertFalse(MathInk.nestsWithinLimit(MTMathListBuilder.build(fromString: past, error: &error)))
         XCTAssertNil(MathFormula.typeset(past, fontSize: 14, textColor: .black, background: .white))
+        // Deep but fine, and long but flat.
+        XCTAssertTrue(MathRendering.swiftMath.typesets(shapes[2].1(40)), "40 nested fractions")
+        let greek = #"\alpha + \beta + \gamma + \delta + \epsilon + \zeta + \eta + \theta + \iota + \kappa + "#
+            + #"\lambda + \mu + \nu + \xi + \pi"#
+        let rows = (1...400).map { #"a_{\#($0)} &= "# + greek + #" \\"# }
+        let aligned = #"\begin{aligned} "# + rows.joined(separator: " ") + #" \end{aligned}"#
+        // 6 402 commands: more than the 5 000 a byte scan once allowed.
+        XCTAssertEqual(aligned.components(separatedBy: #"\"#).count - 1, 6402 + 400, "\\\\ counts twice")
+        XCTAssertTrue(MathRendering.swiftMath.typesets(aligned), "400 rows")
         // Linear: past the list limit, 3× the nesting costs about 3× (the
         // parse and the walk), not the typesetter's growth (`\frac`: 9×).
         let result = CostScaling.compare(small: 80, factor: 3, limit: 5) { n in
@@ -1498,6 +1528,12 @@ final class MathEngineTests: XCTestCase {
             return { _ = MathFormula.typeset(latex, fontSize: 14, textColor: .black, background: .white) }
         }
         XCTAssertLessThan(result.ratio, 5, "\(result)")
+        // And past the parser's limit too: 8× the input costs about 8×.
+        let chains = CostScaling.compare(small: 1000, limit: 24) { n in
+            let latex = shapes[6].1(n)
+            return { _ = MathFormula.typeset(latex, fontSize: 14, textColor: .black, background: .white) }
+        }
+        XCTAssertLessThan(chains.ratio, 24, "\(chains)")
     }
 
     /// A `$$` block is typeset once per parse for its row and its view, and

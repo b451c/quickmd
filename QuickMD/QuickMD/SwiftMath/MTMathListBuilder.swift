@@ -96,6 +96,20 @@ public struct MTMathListBuilder {
 
     /** Contains any error that occurred during parsing. */
     var error:NSError?
+
+    // QuickMD (v1.17): how deeply `buildInternal` is nested right now. Every
+    // recursion of the parser passes through it (a group, an argument, a
+    // script, `\left…\right`, an environment's cell), so past
+    // `maximumDepth` the parse fails and the app shows the formula's source.
+    // Upstream recurses without a bound: a few hundred nested groups overflow
+    // the main thread's 8 MB stack in a Debug build (544 `\sqrt{`, 658
+    // `\begin{matrix}`, 740 unbraced `\sqrt`), about 30 000 in a Release
+    // one — and close the app. A braced level costs two calls, so 256 calls
+    // allow 127 braced or 255 unbraced levels: at least 2.6× short of the
+    // overflow in Debug on the main thread (the engine's only thread), 2× in
+    // Release on a 512 KB thread (measured 2026-11-26).
+    var depth = 0
+    static let maximumDepth = 256
     
     // MARK: - Character-handling routines
     
@@ -408,6 +422,13 @@ public struct MTMathListBuilder {
     }
     
     public mutating func buildInternal(_ oneCharOnly: Bool, stopChar stop: Character?) -> MTMathList? {
+        // QuickMD (v1.17): bounded recursion, see `depth`.
+        depth += 1
+        defer { depth -= 1 }
+        if depth > Self.maximumDepth {
+            self.setError(.internalError, message: "Nested deeper than \(Self.maximumDepth) levels")
+            return nil
+        }
         let list = MTMathList()
         assert(!(oneCharOnly && stop != nil), "Cannot set both oneCharOnly and stopChar.")
         var prevAtom: MTMathAtom? = nil

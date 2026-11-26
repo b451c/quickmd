@@ -2534,8 +2534,10 @@ enum BlockHeightMeasurer {
                     + 2 * BlockLayout.Document.tableOuterVerticalPadding
 
             case .mathBlock(let latex):
-                // At this width: the formula is typeset again (its natural
-                // size), the scale is arithmetic (`Math.displayFrame`).
+                // At this width: the formula's natural size comes from the
+                // one typeset (`MathFormula.cachedDisplay`, shared with the
+                // view and every width), the scale is arithmetic
+                // (`Math.displayFrame`).
                 heights[index] = math.displayFormulaHeight(latex, theme: theme, fontScale: fontScale,
                                                            columnWidth: contentWidth)
                     + 2 * BlockLayout.Math.verticalPadding
