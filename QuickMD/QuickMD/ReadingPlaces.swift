@@ -7,14 +7,15 @@ import CoreGraphics
 // What is kept for that is exactly what the privacy policy says, and
 // nothing else (owner's sentence, PRIVACY.md "File Access"): for each of the
 // 200 documents read most recently — kept by ORDER, most recent first, with
-// no date of reading — the file's path, the position in it (a line number,
-// a short fingerprint of the text at that line: FNV-1a 64 of the block's
-// `anchorSignature`, never the text itself; the position inside the block
-// as a fraction). One defaults key, JSON. Not the block's row (review C5:
-// it follows from the line — the first block starting at or after it). The sentence also names the file's size and modification date:
-// they are NOT stored (review C1: the fingerprint is checked at every
-// opening, so they would decide nothing; storing less than the sentence
-// says is allowed, storing more is not).
+// no date of reading — the file's path and the position in it: a line
+// number, how far into that paragraph (the share of the block, `fraction`)
+// and a short fingerprint of the text at that line (FNV-1a 64 of the
+// block's `anchorSignature`, never the text itself). Exactly those four
+// fields, one defaults key, JSON. The sentence is the contract: a field
+// more needs the owner's new sentence first. Not the block's row (review
+// C5: it follows from the line), not the file's size or modification date
+// (review C1: the fingerprint is checked at every opening, so they would
+// decide nothing).
 //
 // The place is the one Go ▸ Back uses (`NavigationPlace`), read from the list
 // on demand at the moments a reader leaves a document (the window resigns
