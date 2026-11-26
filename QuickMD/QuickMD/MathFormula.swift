@@ -4,26 +4,33 @@ import AppKit
 
 /// What colour a formula's author asked for is drawn in.
 ///
-/// The owner's rule (2026-11-26, on the engine board): colours written in a
-/// formula (`\color`, `\textcolor`, `\colorbox`; `#RRGGBB`, `#RGB` or a name,
-/// see `MathColorNames`) are drawn as written — EXCEPT a colour that would be
-/// invisible, which is drawn in the formula's own colour instead: black and
-/// near-black on a dark theme, white and near-white on a light one.
+/// The owner's rule (2026-11-26, on the engine board; its numbers round 5):
+/// colours written in a formula (`\color`, `\textcolor`, `\colorbox`; a name,
+/// a model or `#RRGGBB`, see `MathColorNames`) are drawn as written — EXCEPT
+/// black on a dark theme and white on a light one (and the greys near them),
+/// which are drawn in the formula's own colour. The author's other colours
+/// are honoured; only one that really vanishes is replaced.
 ///
-/// "Near" is a contrast rule against what the colour is really drawn on
+/// A contrast rule (WCAG 2) against what the colour is really drawn on
 /// (`MathGround`: the page, a table's header band, an alert's tint, print's
-/// white paper), or the box an author's `\colorbox` paints. Below
-/// `minimumContrast` the colour does not read there. The number is WCAG 2's
-/// minimum for graphics and large text, 3 : 1 (v1.17 round 4: at 1.75 black
-/// stayed black on Dracula's header band, 2.29 : 1). Black on every dark
-/// ground QuickMD ships is 1.27–2.29 : 1, white on every light one
-/// 1.00–1.25 : 1, so both are always replaced. The price, on the shipped
-/// themes: pure blue (1.07–1.93) and xcolor's `purple` (1.43–2.59) are
-/// replaced on every dark ground, `orange` (#FF8000, 2.01–2.52) and `green`
-/// (#00FF00) on every light one, red on the dark header bands of Dracula,
-/// Gruvbox and Nord and on Nord's alerts (2.29–2.95); red stays on every
-/// page (3.12 and up) — no single number keeps pure blue on a dark page and
-/// still replaces black on Dracula's header band.
+/// white paper) or the box an author's `\colorbox` paints, in two tiers by
+/// the WRITTEN colour (`minimumContrast(for:)`):
+/// - black, white and greys (`isAchromatic`: chroma below
+///   `achromaticChroma`) need `neutralMinimumContrast`, WCAG's 3 : 1 for
+///   graphics and large text. Black on every dark ground QuickMD ships is
+///   1.27–2.29 : 1 (Dracula's header band the highest), white on every light
+///   one 1.00–1.25 : 1: always replaced. `#808080` goes on the dark header
+///   bands of Dracula, Gruvbox and Nord and on Nord's alerts (2.32–2.99);
+///   `#BBBBBB` on every light ground (1.53–1.92).
+/// - every other colour needs `colourMinimumContrast`, 1.75 : 1. Gone:
+///   yellow on every light ground (1.00–1.17), CSS `purple` on dark grounds
+///   (1.03–1.76), pure blue on the dark themes' header bands and on the
+///   Dracula, Gruvbox and Nord pages (1.07–1.72). Kept: red everywhere
+///   (2.29 and up), CSS `green` everywhere (1.78 and up), CSS `orange` on
+///   every light page (1.83 and up), pure blue on Auto dark's page (1.93).
+/// One number cannot do both: pure blue on a dark page (at most 1.93) sits
+/// below black on Dracula's header band (2.29). (Round 4 used 3 for every
+/// colour; 1.75 for every colour left black on that band.)
 ///
 /// Text on a `\colorbox` is held to the same rule against the BOX: a white
 /// box on a dark theme would otherwise carry the theme's light text. It
@@ -31,16 +38,37 @@ import AppKit
 /// white, whichever reads better. The box itself is drawn as written: a box
 /// the colour of the page hides nothing.
 ///
-/// Names (`red`, `Red`, `navy`) and `#RGB` reach this rule as `#RRGGBB`
-/// (`MathColorNames`); a name nothing knows gives no colour, so its argument
-/// is drawn in the formula's colour — the content is never dropped.
+/// A colour nothing reads gives no colour, so its argument is drawn in the
+/// formula's colour — the content is never dropped.
 ///
 /// Compiled into the app and the test target; every path that typesets
 /// (`MathFormula.render`) goes through `drawnColor`.
 enum MathColorRule {
-    /// The least contrast (WCAG 2 ratio, 1…21) at which a written colour is
-    /// drawn as written. See the type's comment for what falls below it.
-    static let minimumContrast: CGFloat = 3
+    /// The least contrast at which black, white or a grey is drawn as written.
+    static let neutralMinimumContrast: CGFloat = 3
+    /// The least contrast at which any other colour is drawn as written.
+    static let colourMinimumContrast: CGFloat = 1.75
+    /// sRGB chroma (the largest component minus the smallest, 0…1) below
+    /// which a written colour counts as black, white or grey. 0.15 (38 of
+    /// 255) takes in every CSS grey (chroma 0), dvips `Black` / `Gray`
+    /// (0.016), the slate greys (0.125–0.133) and Solarized's base tones
+    /// (0.055–0.118); muted colours stay colours: `rosybrown` (0.18),
+    /// `cadetblue` (0.25), `navy` (0.5).
+    static let achromaticChroma: CGFloat = 0.15
+
+    /// Whether `color` is black, white or a grey (`achromaticChroma`); a
+    /// colour with no sRGB value is not.
+    static func isAchromatic(_ color: NSColor) -> Bool {
+        guard let srgb = color.usingColorSpace(.sRGB) else { return false }
+        let components = [srgb.redComponent, srgb.greenComponent, srgb.blueComponent]
+        return (components.max() ?? 0) - (components.min() ?? 0) < achromaticChroma
+    }
+
+    /// The least contrast (WCAG 2 ratio, 1…21) at which `written` is drawn
+    /// as written: its tier (see the type's comment).
+    static func minimumContrast(for written: NSColor) -> CGFloat {
+        isAchromatic(written) ? neutralMinimumContrast : colourMinimumContrast
+    }
 
     /// THE rule: `written` as it is drawn on `background` in a formula whose
     /// own colour is `textColor`.
@@ -49,8 +77,8 @@ enum MathColorRule {
     ///   theme's own background) — else black or white, whichever contrasts
     ///   more with `background` (text on an author's box).
     static func drawnColor(_ written: NSColor, on background: NSColor, textColor: NSColor) -> NSColor {
-        guard let ratio = contrast(written, on: background), ratio < minimumContrast else { return written }
-        if let text = contrast(textColor, on: background), text < minimumContrast {
+        guard let ratio = contrast(written, on: background), ratio < minimumContrast(for: written) else { return written }
+        if let text = contrast(textColor, on: background), text < minimumContrast(for: textColor) {
             let onBlack = contrast(.black, on: background) ?? 0
             let onWhite = contrast(.white, on: background) ?? 0
             return onBlack >= onWhite ? .black : .white
@@ -86,66 +114,234 @@ enum MathColorRule {
 
 /// What a colour an author wrote means. The engine reads `#RRGGBB` only
 /// (`MTColor(fromHexString:)`: a name gives no colour, `#F00` reads as a dark
-/// green); its colour atoms keep the string as written (`colorString`), and
-/// `MathFormula.typeset` rewrites it to `#RRGGBB` here before typesetting —
-/// no engine edit. Every colour still goes through `MathColorRule` against
-/// its `MathGround`.
+/// green), and its parser takes a `{…}` of letters, digits and `#` only: a
+/// model (`\color[rgb]{1,0,0}`), `\definecolor` or `red!50` failed the WHOLE
+/// formula, which showed its source. Both are handled here, in our code —
+/// no engine edit (`MathFormula.parse`):
+/// - before parsing, `prepare` rewrites what the parser cannot take: a
+///   colour argument with a model, or one the parser refuses, becomes
+///   `{#RRGGBB}`, or `{}` when we do not read it; a
+///   `\definecolor{name}{model}{value}` is taken out (it draws nothing) and
+///   remembered for the rest of its formula;
+/// - after parsing, `resolve` rewrites every colour atom's string (a name,
+///   `#RGB`) to `#RRGGBB`.
+/// A colour we cannot read never costs the reader the formula: its argument
+/// is drawn in the formula's colour. Every colour then goes through
+/// `MathColorRule` against its `MathGround`.
 ///
-/// What is read, in this order (GitHub draws formulas with MathJax, whose
-/// colour extension looks up user colours, then the 68 `dvipsnames`, then
-/// hands the name to the browser's CSS):
-/// 1. `#RRGGBB`, and `#RGB` (CSS's short form, which MathJax passes to CSS);
-/// 2. LaTeX `xcolor`'s base names, lower case as LaTeX has them, with
-///    xcolor's values (as LaTeX prints them — CSS, hence GitHub, gives
-///    `green`, `darkgray`, `lightgray`, `brown`, `lime`, `orange`, `pink`,
-///    `purple` and `violet` other values);
-/// 3. the 68 `dvipsnames`, capitalised (`Red`, `ForestGreen`), with
-///    MathJax's values;
-/// 4. CSS's 148 names, any case (`navy`, `darkred`, `Crimson`), as MathJax
-///    hands them to the browser.
-/// Not read: `\color[rgb]{…}` and the other models, `\definecolor`,
-/// `\fcolorbox` — the engine's parser does not accept them, so such a
-/// formula shows its source. An unknown name gives no colour: its argument
-/// is drawn in the formula's colour, nothing is hidden.
+/// What a name means — as MathJax, which GitHub draws formulas with, has it
+/// (its colour extension looks up `\definecolor`s, then the 68 `dvipsnames`
+/// exactly, then hands the name to the browser's CSS; KaTeX hands every name
+/// to CSS), so a document looks as its author saw it there:
+/// 1. `#RRGGBB`, `#RGB`;
+/// 2. a colour its formula defined (`\definecolor`, exact name);
+/// 3. the 68 `dvipsnames`, exact (`Red` = #ED1B23, `ForestGreen`), MathJax's
+///    values;
+/// 4. CSS's 148 names, in any case as CSS takes them (`red`, `Navy`,
+///    `green` = #008000). LaTeX xcolor's base names (`red` … `violet`) are
+///    all CSS names, so CSS's values win where the two differ (`green`,
+///    `orange`, `purple`, `brown`, `lime`, `pink`, `violet`, `darkgray`,
+///    `lightgray`): what GitHub and KaTeX draw.
+/// Models (`\color[model]{value}`, `\textcolor[…]`, `\colorbox[…]`,
+/// `\definecolor`): MathJax's `rgb` (three of 0…1, ×255 rounded down), `RGB`
+/// (three of 0…255), `gray` (0…1) and `named`, plus xcolor's `HTML` (six hex
+/// digits; MathJax refuses that one and shows an error). Not read: other
+/// models (`cmyk`), values out of range, a `\definecolor` in another formula
+/// (MathJax's hold for the page). `\fcolorbox` stays unknown to the engine:
+/// such a formula shows its source.
 enum MathColorNames {
-    /// `#RRGGBB` for what an author wrote, or nil when it names no colour.
-    static func hex(for written: String) -> String? {
+    /// A formula as the engine's parser takes it, and what it defines.
+    struct Prepared: Equatable {
+        let latex: String
+        /// `\definecolor`d names → `#RRGGBB`.
+        let defined: [String: String]
+        /// Whether the formula names a colour command at all (else nothing to resolve).
+        let mentionsColor: Bool
+    }
+
+    /// `latex` with every colour argument the parser cannot take rewritten
+    /// (see the type): one pass over its bytes; a formula without "color"
+    /// comes back untouched.
+    static func prepare(_ latex: String) -> Prepared {
+        guard latex.contains("color") else { return Prepared(latex: latex, defined: [:], mentionsColor: false) }
+        let bytes = Array(latex.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var defined: [String: String] = [:]
+        var index = 0
+        while index < bytes.count {
+            guard bytes[index] == UInt8(ascii: "\\") else {
+                out.append(bytes[index])
+                index += 1
+                continue
+            }
+            var end = index + 1
+            while end < bytes.count, isLetter(bytes[end]) { end += 1 }
+            guard end > index + 1 else {
+                // A control symbol (`\\`, `\{`): copied whole, never read as a command.
+                out.append(contentsOf: bytes[index..<min(end + 1, bytes.count)])
+                index = end + 1
+                continue
+            }
+            switch String(decoding: bytes[(index + 1)..<end], as: UTF8.self) {
+            case "color", "textcolor", "colorbox":
+                out.append(contentsOf: bytes[index..<end])
+                var at = skipSpaces(bytes, from: end)
+                var model: String?
+                if at < bytes.count, bytes[at] == UInt8(ascii: "[") {
+                    guard let close = bytes[at...].firstIndex(of: UInt8(ascii: "]")) else { index = end; continue }
+                    model = text(bytes[(at + 1)..<close])
+                    at = skipSpaces(bytes, from: close + 1)
+                }
+                // No `{`: left to the parser, as written.
+                guard let found = group(bytes, at: at) else { index = end; continue }
+                let (value, after) = found
+                if model == nil, value.utf8.allSatisfy({ isLetter($0) || isDigit($0) || $0 == UInt8(ascii: "#") }) {
+                    // The parser takes it; `resolve` reads it.
+                    out.append(contentsOf: bytes[end..<after])
+                } else {
+                    let hex = model.map { self.hex(model: $0, value: value, defined: defined) }
+                        ?? self.hex(for: value.trimmingCharacters(in: .whitespaces), defined: defined)
+                    out.append(contentsOf: Array("{\(hex ?? "")}".utf8))
+                }
+                index = after
+            case "definecolor":
+                guard let name = group(bytes, at: skipSpaces(bytes, from: end)),
+                      let model = group(bytes, at: skipSpaces(bytes, from: name.end)),
+                      let value = group(bytes, at: skipSpaces(bytes, from: model.end))
+                else {
+                    out.append(contentsOf: bytes[index..<end])
+                    index = end
+                    continue
+                }
+                if let hex = hex(model: model.text.trimmingCharacters(in: .whitespaces), value: value.text,
+                                 defined: defined) {
+                    defined[name.text.trimmingCharacters(in: .whitespaces)] = hex
+                }
+                index = value.end
+            default:
+                out.append(contentsOf: bytes[index..<end])
+                index = end
+            }
+        }
+        return Prepared(latex: String(decoding: out, as: UTF8.self), defined: defined, mentionsColor: true)
+    }
+
+    /// `#RRGGBB` for a colour written without a model, or nil when it names
+    /// no colour (see the type for the order).
+    static func hex(for written: String, defined: [String: String] = [:]) -> String? {
         if written.hasPrefix("#") {
-            let digits = written.dropFirst()
-            guard digits.allSatisfy(\.isHexDigit) else { return nil }
+            let digits = Array(written.utf8.dropFirst())
+            guard digits.allSatisfy(isHexDigit) else { return nil }
+            let upper = String(decoding: digits, as: UTF8.self).uppercased()
             switch digits.count {
-            case 6: return "#" + digits.uppercased()
-            case 3: return "#" + digits.uppercased().map { "\($0)\($0)" }.joined()
+            case 6: return "#" + upper
+            case 3: return "#" + upper.map { "\($0)\($0)" }.joined()
             default: return nil
             }
         }
-        return xcolor[written] ?? dvipsnames[written] ?? css[written.lowercased()]
+        return defined[written] ?? dvipsnames[written] ?? css[written.lowercased()]
+    }
+
+    /// `#RRGGBB` for `value` in `model` (`\color[model]{value}`), or nil.
+    static func hex(model: String, value: String, defined: [String: String] = [:]) -> String? {
+        let parts = value.split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        func hex(_ channels: [Int]) -> String { "#" + channels.map { String(format: "%02X", $0) }.joined() }
+        /// A decimal of 0…1 as MathJax reads it (`\d+(\.\d*)?|\.\d+`), ×255 rounded down.
+        func unit(_ text: String) -> Int? {
+            let dots = text.utf8.filter { $0 == UInt8(ascii: ".") }.count
+            guard !text.isEmpty, text != ".", dots <= 1,
+                  text.utf8.allSatisfy({ isDigit($0) || $0 == UInt8(ascii: ".") }),
+                  let number = Double(text.hasPrefix(".") ? "0" + text : text), number <= 1 else { return nil }
+            return Int((number * 255).rounded(.down))
+        }
+        switch model {
+        case "", "named":
+            return self.hex(for: value.trimmingCharacters(in: .whitespaces), defined: defined)
+        case "rgb":
+            let channels = parts.compactMap(unit)
+            return parts.count == 3 && channels.count == 3 ? hex(channels) : nil
+        case "RGB":
+            let channels = parts.compactMap { part -> Int? in
+                guard !part.isEmpty, part.utf8.allSatisfy(isDigit), let n = Int(part), n <= 255 else { return nil }
+                return n
+            }
+            return parts.count == 3 && channels.count == 3 ? hex(channels) : nil
+        case "gray":
+            guard parts.count == 1, let level = unit(parts[0]) else { return nil }
+            return hex([level, level, level])
+        case "HTML":
+            let digits = value.trimmingCharacters(in: .whitespaces)
+            return digits.utf8.count == 6 ? self.hex(for: "#" + digits) : nil
+        default:
+            return nil
+        }
     }
 
     /// Every colour atom in `list` (scripts, fractions, cells… included)
     /// with what its author wrote as `#RRGGBB`; unknown names are left as
     /// written (the engine gives them no colour).
-    static func resolve(in list: MTMathList?) {
+    static func resolve(in list: MTMathList?, defined: [String: String] = [:]) {
         guard let list else { return }
         for atom in list.atoms {
             switch atom {
-            case let color as MTMathColor: color.colorString = hex(for: color.colorString) ?? color.colorString
-            case let color as MTMathTextColor: color.colorString = hex(for: color.colorString) ?? color.colorString
-            case let box as MTMathColorbox: box.colorString = hex(for: box.colorString) ?? box.colorString
+            case let color as MTMathColor:
+                color.colorString = hex(for: color.colorString, defined: defined) ?? color.colorString
+            case let color as MTMathTextColor:
+                color.colorString = hex(for: color.colorString, defined: defined) ?? color.colorString
+            case let box as MTMathColorbox:
+                box.colorString = hex(for: box.colorString, defined: defined) ?? box.colorString
             default: break
             }
-            for inner in MathInk.lists(inside: atom) { resolve(in: inner) }
+            for inner in MathInk.lists(inside: atom) { resolve(in: inner, defined: defined) }
         }
     }
 
-    /// xcolor's base colours (xcolor.sty: rgb, cmyk and gray definitions).
-    static let xcolor: [String: String] = [
-        "red": "#FF0000", "green": "#00FF00", "blue": "#0000FF", "cyan": "#00FFFF",
-        "magenta": "#FF00FF", "yellow": "#FFFF00", "black": "#000000", "white": "#FFFFFF",
-        "gray": "#808080", "darkgray": "#404040", "lightgray": "#BFBFBF", "brown": "#BF8040",
-        "lime": "#BFFF00", "olive": "#808000", "orange": "#FF8000", "pink": "#FFBFBF",
-        "purple": "#BF0040", "teal": "#008080", "violet": "#800080",
-    ]
+    // MARK: Bytes
+
+    private static func isLetter(_ byte: UInt8) -> Bool {
+        (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z")) || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
+    }
+
+    private static func isDigit(_ byte: UInt8) -> Bool { byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9") }
+
+    private static func isHexDigit(_ byte: UInt8) -> Bool {
+        isDigit(byte) || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
+            || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "F"))
+    }
+
+    private static func skipSpaces(_ bytes: [UInt8], from start: Int) -> Int {
+        var at = start
+        while at < bytes.count, bytes[at] == UInt8(ascii: " ") || bytes[at] == UInt8(ascii: "\n")
+                || bytes[at] == UInt8(ascii: "\t") { at += 1 }
+        return at
+    }
+
+    private static func text(_ bytes: ArraySlice<UInt8>) -> String {
+        String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The text of the `{…}` group that opens at `start` (nested braces
+    /// counted) and the index after it; nil when none opens there or it
+    /// never closes.
+    private static func group(_ bytes: [UInt8], at start: Int) -> (text: String, end: Int)? {
+        guard start < bytes.count, bytes[start] == UInt8(ascii: "{") else { return nil }
+        var depth = 0
+        var at = start
+        while at < bytes.count {
+            switch bytes[at] {
+            case UInt8(ascii: "\\"): at += 1   // an escaped brace is not a brace
+            case UInt8(ascii: "{"): depth += 1
+            case UInt8(ascii: "}"):
+                depth -= 1
+                if depth == 0 { return (String(decoding: bytes[(start + 1)..<at], as: UTF8.self), at + 1) }
+            default: break
+            }
+            at += 1
+        }
+        return nil
+    }
 
     /// The 68 `dvipsnames` with MathJax's values (MathJax-src
     /// ts/input/tex/color/ColorConstants.ts).
@@ -288,17 +484,14 @@ enum MathFormula {
     static func typeset(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
                         labelMode: MTMathUILabelMode = .display,
                         textAlignment: MTTextAlignment = .center) -> Typeset? {
-        var error: NSError?
         let style: MTLineStyle = labelMode == .display ? .display : .text
         // A formula nested deeper than the parser's stack allows fails to
         // parse (`MTMathListBuilder.maximumDepth`, a local engine edit).
-        guard let list = MTMathListBuilder.build(fromString: latex, error: &error), error == nil,
+        guard let list = parse(latex),
               // Nested deeper than any document needs: shown as its source,
               // never handed to the typesetter (`MathInk.maximumNesting`).
               MathInk.nestsWithinLimit(list)
         else { return nil }
-        // Colour names as `#RRGGBB`, which is all the engine reads.
-        MathColorNames.resolve(in: list)
         #if DEBUG
         typesetsForTesting += 1
         #endif
@@ -332,6 +525,19 @@ enum MathFormula {
     /// Tests: formulas handed to the typesetter so far (a work counter).
     static var typesetsForTesting = 0
     #endif
+
+    /// THE parse of a formula (`typeset`, `MathInk.drawsSomething`): the
+    /// colour arguments the engine's parser cannot take rewritten first,
+    /// every colour then as `#RRGGBB`, which is all the engine reads
+    /// (`MathColorNames`); nil when it does not parse.
+    static func parse(_ latex: String) -> MTMathList? {
+        let prepared = MathColorNames.prepare(latex)
+        var error: NSError?
+        guard let list = MTMathListBuilder.build(fromString: prepared.latex, error: &error), error == nil
+        else { return nil }
+        if prepared.mentionsColor { MathColorNames.resolve(in: list, defined: prepared.defined) }
+        return list
+    }
 
     // MARK: A display formula, typeset once
 
