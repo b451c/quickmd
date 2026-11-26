@@ -88,6 +88,14 @@ struct ListNesting {
     /// (`MarkdownBlockParser.ListOwners.itemParents`).
     private(set) var itemParent: Owner?
 
+    /// The depth in the nesting of the item line `text` read last — how many
+    /// open items it is inside (0: a list at the top, however indented) —
+    /// nil when that line was no item line. An item's list level is this
+    /// depth, never its indentation over two (`ListOwners.itemLevels`): a
+    /// list under `10.`, indented four columns, is as deep as one under
+    /// `9.`, indented three, and four-space indents nest as two-space ones.
+    private(set) var itemDepth: Int?
+
     /// A blank line: closes the open paragraph, never an item — but an empty
     /// item with nothing in it yet is over (`-⏎⏎  b`: `b` is no item's).
     mutating func blank() {
@@ -122,6 +130,7 @@ struct ListNesting {
         let awaiting = emptyItem
         emptyItem = nil
         itemParent = nil
+        itemDepth = nil
         if isRule {
             close(deeperThan: indent)
             paragraphOpen = false
@@ -152,6 +161,7 @@ struct ListNesting {
         if isItem, let innermost = markers.last {
             close(deeperThan: indent)
             itemParent = items.last?.owner
+            itemDepth = items.count
             for (depth, marker) in markers.enumerated() {
                 items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine, depth: depth))
             }

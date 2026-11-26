@@ -416,6 +416,8 @@ struct MarkdownBlockParser: Sendable {
         var paragraphOwners: [Int: ListNesting.Owner] = [:]
         var ruleOwners: [Int: ListNesting.Owner] = [:]
         var itemParents: [Int: ListNesting.Owner] = [:]
+        // Every item line's depth in the nesting: its list level.
+        var itemLevels: [Int: Int] = [:]
         var everyBlockOwner: [Int: ListNesting.Owner] = [:]
         // Where in `blocks` the definition lists stand (text rows that are
         // blocks of their own: `ListOwners.definitionLists`).
@@ -1246,9 +1248,11 @@ struct MarkdownBlockParser: Sendable {
                 nesting.blank()
             } else if let owner = nesting.text(line, sourceLine: sourceLine) {
                 paragraphOwners[sourceLine] = owner
-            } else if let parent = nesting.itemParent {
-                // A nested item line: its marker never left of its parent's text.
-                itemParents[sourceLine] = parent
+            } else if let depth = nesting.itemDepth {
+                // An item line: its level is its depth in the nesting; a
+                // nested one's marker never left of its parent's text.
+                itemLevels[sourceLine] = depth
+                if let parent = nesting.itemParent { itemParents[sourceLine] = parent }
             } else if let owner = nesting.items.last?.owner, MarkdownRenderer.isThematicBreak(line) {
                 // A rule drawn by the text row: not an item paragraph (it
                 // draws itself), but inside the item its indent reaches.
@@ -1273,6 +1277,7 @@ struct MarkdownBlockParser: Sendable {
         }
         renderPendingRows(pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
                           owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
+                                             itemLevels: itemLevels,
                                              everyBlock: everyBlockOwner, definitionLists: definitionLists,
                                              hidden: hiddenStarts))
         // After the text rows are rendered (they replace their placeholders).
@@ -2875,6 +2880,10 @@ struct MarkdownBlockParser: Sendable {
         /// (`ListNesting.itemParent`), left of whose text its marker never
         /// starts.
         var itemParents: [Int: ListNesting.Owner] = [:]
+        /// EVERY item line, by line: its depth in the nesting
+        /// (`ListNesting.itemDepth`) — its list level for the run walk, the
+        /// drawing and the characters (`MarkdownRenderer.listLevel(depth:)`).
+        var itemLevels: [Int: Int] = [:]
         /// EVERY block an item owns, by position: what keeps an ordered
         /// list going past a picture, a table or a quote under it, and what
         /// draws such a block at the item's text (`startsAtItemText`).
@@ -2933,6 +2942,9 @@ struct MarkdownBlockParser: Sendable {
         // The item that owns each line of `lines`, nil for a line no item
         // owns (an item line itself included: it draws itself).
         var lineOwners: [ListNesting.Owner?] = []
+        // The list level of each item line of `lines` — its depth in the
+        // nesting (`owners.itemLevels`) — nil for any other line.
+        var lineLevels: [Int?] = []
         // Each nested item line's row in `lines` and the item that owns it,
         // in document order.
         var nestedItemRows: [(row: Int, parent: ListNesting.Owner)] = []
@@ -2942,6 +2954,7 @@ struct MarkdownBlockParser: Sendable {
             while nextHidden < owners.hidden.count, owners.hidden[nextHidden].position <= position {
                 lines.append(Self.blockStandIn)
                 lineOwners.append(owners.hidden[nextHidden].owner)
+                lineLevels.append(nil)
                 nextHidden += 1
             }
             if next < pending.count, pending[next].position == position {
@@ -2949,6 +2962,7 @@ struct MarkdownBlockParser: Sendable {
                 for (offset, source) in pending[next].sources.enumerated() {
                     itemLines[source] = lines.count + offset
                     lineOwners.append(owners.paragraphs[source] ?? owners.rules[source])
+                    lineLevels.append(owners.itemLevels[source].map(MarkdownRenderer.listLevel(depth:)))
                     if let parent = owners.itemParents[source] {
                         nestedItemRows.append((row: lines.count + offset, parent: parent))
                     }
@@ -2959,18 +2973,21 @@ struct MarkdownBlockParser: Sendable {
                 let first = block.sourceLine >= 0 && block.sourceLine < allLines.count ? allLines[block.sourceLine] : ""
                 lines.append(String(first.prefix(while: { $0 == " " || $0 == "\t" })) + Self.blockStandIn)
                 lineOwners.append(owners.everyBlock[position])
+                lineLevels.append(nil)
             }
         }
         /// THE one reader of an owner (`ListNesting.Owner`): where its item
-        /// line landed in `lines` and the list level of its marker
-        /// (`MarkdownRenderer.itemLevel`: a nested marker's own). Worked out
+        /// line landed in `lines` and the list level of its marker — the
+        /// line's depth plus the marker's place on it (a nested marker's
+        /// own; `MarkdownRenderer.itemLevel` without a depth). Worked out
         /// once per owner — an item line can own thousands of paragraphs,
         /// and reading its markers is as long as the line (`- - - … x`).
         var ownedItems: [ListNesting.Owner: (row: Int, level: Int)?] = [:]
         func ownedItem(_ owner: ListNesting.Owner) -> (row: Int, level: Int)? {
             if let known = ownedItems[owner] { return known }
             let item = itemLines[owner.line].map { row in
-                (row: row, level: MarkdownRenderer.itemLevel(lines[row], depth: owner.depth))
+                (row: row, level: lineLevels[row].map { MarkdownRenderer.listLevel(depth: $0 + owner.depth) }
+                    ?? MarkdownRenderer.itemLevel(lines[row], depth: owner.depth))
             }
             ownedItems[owner] = item
             return item
@@ -2982,7 +2999,7 @@ struct MarkdownBlockParser: Sendable {
         // The level is the owning marker's: a paragraph of the inner item of
         // `1. 1. a` keeps the INNER list counting.
         let ownerLevels: [Int?] = lineOwners.map { owner in owner.flatMap(ownedItem)?.level }
-        let markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels)
+        let markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels, levels: lineLevels)
         /// The column of the item that owns the nested item line at a row of
         /// `lines`: its marker never starts left of that item's text.
         var parentColumns: [Int: MarkdownRenderer.ListItemColumn] = [:]
@@ -2996,7 +3013,8 @@ struct MarkdownBlockParser: Sendable {
             if let known = columns[owner] { return known }
             let column = ownedItem(owner).flatMap { item -> MarkdownRenderer.ListItemColumn? in
                 let layout = layouts[item.row] ?? renderer.itemLineLayout(
-                    itemLine: lines[item.row], marker: markers[item.row], parent: parentColumns[item.row])
+                    itemLine: lines[item.row], marker: markers[item.row], parent: parentColumns[item.row],
+                    level: lineLevels[item.row])
                 layouts[item.row] = layout
                 return layout.map { renderer.listItemColumn($0, depth: owner.depth) }
             }
@@ -3018,7 +3036,8 @@ struct MarkdownBlockParser: Sendable {
                                          renderer.render(joined: row.lines, markers: Array(markers[rows]),
                                                          itemColumns: itemColumns,
                                                          parents: parentColumns.isEmpty ? [] : rows.map { parentColumns[$0] },
-                                                         layouts: layouts.isEmpty ? [] : rows.map { layouts[$0] }),
+                                                         layouts: layouts.isEmpty ? [] : rows.map { layouts[$0] },
+                                                         levels: Array(lineLevels[rows])),
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }
         for (position, owner) in owners.everyBlock

@@ -657,13 +657,21 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(try markers(long), (1...5_000).map(String.init).joined(separator: " "))
     }
 
-    /// Kept deviations from GitHub (the pre-existing nesting model: a level
-    /// is 2 columns; quotes, alerts and footnotes draw list lines literally).
+    /// Kept deviations from GitHub (quotes, alerts and footnotes draw list
+    /// lines literally; a nested ordered item may interrupt its parent's
+    /// text). Until 1.17 a level was 2 columns of indentation, which made
+    /// four more: the level is now the depth in the nesting (`ListNesting`),
+    /// so those lists are GitHub's (checked below).
     func testKnownDeviationsFromGitHub() throws {
-        // GitHub 1 2 3 (`<ol><li>a</li><li>b</li><li>c</li></ol>`); QuickMD nests at 2 columns.
-        XCTAssertEqual(try markers("1. a\n 1. b\n  1. c"), "1 2 [1]")
-        // GitHub 1 2 3 4; QuickMD draws 2 columns under `1.` nested, as their own list.
-        XCTAssertEqual(try markers("1. a\n  1. b\n  1. c\n1. d"), "1 [1 2] 2")
+        // As GitHub since 1.17 (the level is the nesting depth):
+        // `<ol><li>a</li><li>b</li><li>c</li></ol>`, and four items.
+        XCTAssertEqual(try markers("1. a\n 1. b\n  1. c"), "1 2 3")
+        XCTAssertEqual(try markers("1. a\n  1. b\n  1. c\n1. d"), "1 2 3 4")
+        // A bullet short of the ordered item's content column is not inside
+        // it: `<ol><li>a</li></ol><ul><li>x</li></ul><ol><li>b</li></ol>` and
+        // `<ol start="10"><li>a</li></ol><ul><li>x</li></ul><ol start="10"><li>b</li></ol>`.
+        XCTAssertEqual(try markers("1. a\n  - x\n1. b"), "1 • 1")
+        XCTAssertEqual(try markers("10. a\n   - x\n10. b"), "10 • 10")
         // GitHub `<ol start="2"><li>a<br>5. x<br>5. y</li><li>b</li></ol>`; QuickMD nests them.
         XCTAssertEqual(try markers("2. a\n   5. x\n   5. y\n3. b"), "2 [5 6] 3")
         // GitHub draws checkboxes (`<li><input type="checkbox" disabled=""> a</li>…<li>c</li>`);
@@ -674,12 +682,6 @@ final class ListContentTests: XCTestCase {
         // list may interrupt the item's paragraph only when it starts at 1);
         // QuickMD draws nested ordered items counting from 3.
         XCTAssertEqual(try markers("- a\n  3. x\n  3. y\n- b\n  3. z"), "• [3 4] • [3]")
-        // A bullet short of the ordered item's content column is drawn
-        // nested (a level is 2 columns), so it counts as nested and the
-        // list goes on. GitHub: `<ol><li>a</li></ol><ul><li>x</li></ul><ol><li>b</li></ol>`
-        // and `<ol start="10"><li>a</li></ol><ul><li>x</li></ul><ol start="10"><li>b</li></ol>`.
-        XCTAssertEqual(try markers("1. a\n  - x\n1. b"), "1 [•] 2")
-        XCTAssertEqual(try markers("10. a\n   - x\n10. b"), "10 [•] 11")
         // GitHub `<blockquote><ol start="7">…`; QuickMD keeps a quote's lines literal.
         guard case .blockquote(let quote, _) = try XCTUnwrap(parse("> 7. a\n> 7. b").first).content
         else { return XCTFail("quote") }

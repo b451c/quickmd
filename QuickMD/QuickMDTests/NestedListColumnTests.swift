@@ -239,6 +239,81 @@ final class NestedListColumnTests: XCTestCase {
         }
     }
 
+    // MARK: - The level is the depth in the nesting
+
+    /// The text of each paragraph (line) of block `index`, as copy and print read it.
+    private func lines(_ markdown: String, index: Int = 0) throws -> [String] {
+        try converted(parse(markdown), index: index).string.components(separatedBy: "\n").filter { !$0.isEmpty }
+    }
+
+    /// A nested list's level is its DEPTH in the nesting (`ListNesting`:
+    /// who owns it), never its indentation over two. Under `10.` a nested
+    /// list has to be indented four columns (CommonMark: the item's
+    /// content), which counted as level 2 until 1.17: it sat 8 pt right of
+    /// the lists under `1.`–`9.` (three columns, level 1). Now every nested
+    /// list under the run starts at one x — the parent's text, which is past
+    /// the level-1 indent — and prints with one indent unit.
+    func testEveryNestedListUnderOneRunStartsAtOneX() throws {
+        let markdown = ((1...8).map { "\($0). step" }
+                        + ["9. nine", "   - under nine", "10. ten", "    - under ten", "    1. numbered"])
+            .joined(separator: "\n")
+        let string = try converted(parse(markdown))
+        let nine = try x("•", line: 9, in: string)
+        XCTAssertEqual(try x("•", line: 11, in: string), nine, accuracy: 0.01)
+        XCTAssertEqual(nine, try x("nine", line: 8, in: string), accuracy: 0.01, "at the parent's text")
+        XCTAssertEqual(try x("1", line: 12, in: string), nine, accuracy: 0.01, "a nested number too")
+        let text = string.string.components(separatedBy: "\n")
+        XCTAssertEqual(text[11], "    • under ten", "one indent unit in the characters (print, copy)")
+        XCTAssertEqual(text[12], "    1. numbered")
+    }
+
+    /// Four-space indents (a common style, and Python-Markdown's rule) draw
+    /// as two-space ones: the same depth, the same x, the same characters.
+    /// Until 1.17 every level indented twice. A list that starts indented
+    /// at the top is a list at the margin (GitHub).
+    func testTheIndentWidthInTheSourceDoesNotMoveALevel() throws {
+        let two = "- a\n  - b\n    - c\n- d"
+        let four = "- a\n    - b\n        - c\n- d"
+        let twoString = try converted(parse(two)), fourString = try converted(parse(four))
+        for line in 0...3 {
+            XCTAssertEqual(try x("•", line: line, in: fourString), try x("•", line: line, in: twoString),
+                           accuracy: 0.01, "line \(line)")
+        }
+        XCTAssertEqual(try lines(four), try lines(two))
+        XCTAssertEqual(try lines("1. a\n    - b\n2. c"), try lines("1. a\n   - b\n2. c"))
+        // Markers nested on a line: each one level deeper than the one before
+        // it, the item below in the inner list under the inner marker.
+        let twoOnALine = try converted(parse("- a\n  - - b\n    - c"))
+        let fourOnALine = try converted(parse("- a\n    - - b\n      - c"))
+        for (line, occurrence) in [(1, 0), (1, 1), (2, 0)] {
+            XCTAssertEqual(try x("•", line: line, occurrence: occurrence, in: fourOnALine),
+                           try x("•", line: line, occurrence: occurrence, in: twoOnALine),
+                           accuracy: 0.01, "line \(line) bullet \(occurrence)")
+        }
+        XCTAssertEqual(try x("•", line: 2, in: fourOnALine), try x("•", line: 1, occurrence: 1, in: fourOnALine),
+                       accuracy: 0.01)
+        let indented = try converted(parse("  - a\n  - b")), margin = try converted(parse("- a\n- b"))
+        XCTAssertEqual(try x("•", line: 1, in: indented), try x("•", line: 1, in: margin), accuracy: 0.01)
+        XCTAssertEqual(try lines("  - a\n  - b"), ["• a", "• b"])
+    }
+
+    /// Siblings of one nested list are one list whatever their indents:
+    /// `1. a⏎   1. x⏎    1. y` is `<ol><li>a<ol><li>x</li><li>y</li></ol></li></ol>`
+    /// on GitHub (y is not inside x: its indent is short of x's text), so y
+    /// counts on (until 1.17, three and four columns were two levels and y
+    /// started a list of its own at 1).
+    func testSiblingsWithDifferentIndentsAreOneList() throws {
+        XCTAssertEqual(try lines("1. a\n   1. x\n    1. y"), ["1. a", "    1. x", "    2. y"])
+        // A later paragraph of the inner item keeps that list counting.
+        let blocks = parse("10. a\n    1. x\n\n       para\n\n    1. y")
+        XCTAssertTrue(try lines("10. a\n    1. x\n\n       para\n\n    1. y", index: blocks.count - 1)
+                        .contains("    2. y"))
+        // A paragraph of the OUTER item ends the inner list, however far the
+        // outer item is indented: <ol><li><p>a</p><ol><li>x</li></ol><p>para</p><ol><li>y</li></ol></li></ol>
+        let outer = "  1. a\n     1. x\n\n     para\n\n     1. y"
+        XCTAssertTrue(try lines(outer, index: parse(outer).count - 1).contains("    1. y"))
+    }
+
     // MARK: - Blocks under a nested item
 
     /// A block under a nested item reads that item's column (`listItemColumn`

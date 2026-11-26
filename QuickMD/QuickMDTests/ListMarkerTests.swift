@@ -698,9 +698,13 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("- - -"), ["HR"])
         // The text hangs under the inner marker, which sits where an item of
         // its level does (`testItemsUnderANestedMarkerLineUpWithIt`): the
-        // text where a level-1 item's text is.
-        XCTAssertEqual(try firstTextX("- - a"), try firstTextX("  - a"), accuracy: 0.5)
-        XCTAssertEqual(try firstTextX("1. - a"), try firstTextX("   - a"), accuracy: 0.5)
+        // text where a nested item's text is. (Since 1.17 the level is the
+        // depth in the nesting: `  - a` alone is a list at the margin.)
+        func nestedTextX(_ markdown: String) throws -> CGFloat {
+            try XCTUnwrap(paragraphs(try XCTUnwrap(parse(markdown).first)).last?.style?.headIndent)
+        }
+        XCTAssertEqual(try firstTextX("- - a"), try nestedTextX("- x\n  - a"), accuracy: 0.5)
+        XCTAssertEqual(try firstTextX("1. - a"), try nestedTextX("1. x\n   - a"), accuracy: 0.5)
         // Only the box takes the checkbox colour; the outer bullet keeps the
         // text colour (the roles, not the values: `MarkdownTheme`).
         let checked = try XCTUnwrap(parse("- - [x] done").first)
