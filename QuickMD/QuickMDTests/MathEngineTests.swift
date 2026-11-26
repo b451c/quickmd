@@ -1324,6 +1324,18 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(wrapped, 0, "the fixtures exercise the old view's second line")
     }
 
+    /// A `$$` formula reads to accessibility as an image labelled with its
+    /// LaTeX source.
+    @MainActor
+    func testADisplayFormulaIsAnImageLabelledWithItsSource() {
+        let view = MathFormulaView()
+        let latex = #"\frac{a}{b} + \sqrt[3]{x}"#
+        view.show(latex, fontSize: 20, textColor: .black, background: .white)
+        XCTAssertTrue(view.isAccessibilityElement())
+        XCTAssertEqual(view.accessibilityRole(), .image)
+        XCTAssertEqual(view.accessibilityLabel(), latex)
+    }
+
     /// The colour rule reaches the `$$` view too: an author's black on a dark
     /// theme is drawn in the text colour.
     @MainActor

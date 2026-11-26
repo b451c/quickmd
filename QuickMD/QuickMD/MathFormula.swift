@@ -374,6 +374,15 @@ final class MathFormulaView: NSView {
             .offsetBy(dx: 0, dy: (bounds.height - image.size.height) / 2))
     }
 
+    // MARK: Accessibility
+
+    /// A formula reads as an image labelled with its LaTeX source, so
+    /// VoiceOver and accessibility dumps can tell what it is (the copy of a
+    /// `$$` block writes the same source).
+    override func isAccessibilityElement() -> Bool { shown != nil }
+    override func accessibilityRole() -> NSAccessibility.Role? { .image }
+    override func accessibilityLabel() -> String? { shown?.latex }
+
     private static func same(_ a: NSColor, _ b: NSColor) -> Bool {
         a == b || (a.usingColorSpace(.sRGB).map { $0 == b.usingColorSpace(.sRGB) } ?? false)
     }
