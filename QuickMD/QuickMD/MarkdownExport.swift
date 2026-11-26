@@ -518,19 +518,13 @@ struct MarkdownPrintableBlockView: View {
             switch block.content {
             case .text(let attributedString):
                 if block.opensContainer != nil {
-                    // A `<details>` summary. Print shows every container
-                    // open (the parse keeps their blocks), so its chevron
-                    // points down, in the control's column as on screen
-                    // (`BlockLayout.ContainerSummary` at 100 %). SwiftUI
-                    // `Text` here, no representable: the HStack is safe.
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        Image(systemName: "arrowtriangle.down.fill")
-                            .font(.system(size: BlockLayout.ContainerSummary.glyphSize))
-                            .foregroundColor(.black)
-                            .frame(width: BlockLayout.ContainerSummary.controlWidth(fontScale: 1), alignment: .center)
-                        PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString))
-                            .foregroundColor(.black)
-                    }
+                    // A `<details>` summary (`PrintedContainerSummary`):
+                    // print shows every container open, the marker on the
+                    // middle of the caption's first-line capitals.
+                    PrintedContainerSummary(
+                        caption: PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString)),
+                        captionFont: PrintedContainerSummary.captionFont(
+                            of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)))
                 } else {
                     PrintableMath.text(from: attributedString)
                         .foregroundColor(.black)
