@@ -13,7 +13,8 @@ import AppKit
 // "HTML blocks" there).
 //
 //  * Comments (`<!-- … -->`, CommonMark HTML block kind 2, and inline raw
-//    HTML): drawn as nothing, like GitHub.
+//    HTML): drawn as nothing, like GitHub. Text after a block's `-->` on
+//    its last line is shown, as a paragraph of its own.
 //  * Containers: an element whose content is more Markdown blocks. The
 //    parser keeps every block of the document in one flat list and tags
 //    each with the containers it is inside (`MarkdownBlock.containers`);
@@ -360,51 +361,122 @@ enum HTMLBlockSyntax {
 
     // MARK: Comments
 
-    /// The line after the HTML comment block that starts on `lines[index]`,
-    /// or nil when no comment block starts there.
+    /// The HTML comment block that starts on `lines[index]`: the line after
+    /// it, and the text after its `-->` (`CommentBlockReader.Line.last`).
+    /// Nil when no comment block starts there.
     ///
-    /// CommonMark HTML block kind 2: the line, indented at most three
-    /// spaces, starts with `<!--`; the block ends with the first line that
-    /// contains `-->` (the start line included: `<!-- note -->`, `<!-->`).
-    /// A comment that never closes runs to the end of the document, as it
-    /// does on GitHub.
-    static func commentBlockEnd(in lines: [String], at index: Int) -> Int? {
-        let line = lines[index]
-        guard let start = commentStart(in: line) else { return nil }
-        // The closer may overlap the opener's dashes (`<!-->`, `<!--->`).
-        let afterBang = line.utf8.index(start, offsetBy: 2)
-        if line[afterBang...].contains("-->") { return index + 1 }
-        var next = index + 1
+    /// CommonMark HTML block kind 2: the line starts a comment block
+    /// (`commentStart`); the block ends with the first line that contains
+    /// `-->` (the start line included: `<!-- note -->`, `<!-->`). A comment
+    /// that never closes runs to the end of the document, as it does on
+    /// GitHub.
+    static func commentBlock(in lines: [String], at index: Int) -> (end: Int, after: Substring?)? {
+        var reader = CommentBlockReader()
+        var next = index
         while next < lines.count {
-            if lines[next].contains("-->") { return next + 1 }
-            next += 1
+            switch reader.read(lines[next]) {
+            case .none: return nil   // only the first line can say so
+            case .inside: next += 1
+            case .last(let after): return (next + 1, after)
+            }
         }
-        return lines.count
+        return (lines.count, nil)
     }
 
-    /// Where `<!--` starts on `line`, when the line is the start of a comment
-    /// block: up to three leading spaces (four are indented code).
-    private static func commentStart(in line: String) -> String.Index? {
-        var index = line.startIndex
-        var spaces = 0
-        while index < line.endIndex, line[index] == " ", spaces < 4 {
-            spaces += 1
-            index = line.index(after: index)
+    /// A comment block read line by line: the ONE rule for what starts,
+    /// continues and ends one, asked by the block loop (`commentBlock`) and
+    /// by the definitions pre-pass (`MarkdownBlockParser.VerbatimRegions`).
+    /// Two predicates once disagreed: the pre-pass took `    <!--` (four
+    /// spaces) for a comment the block loop did not see, and swallowed every
+    /// link definition after it.
+    struct CommentBlockReader {
+        enum Line: Equatable {
+            /// No comment block is open and the line starts none.
+            case none
+            /// A line of the block (its first one too); the block goes on.
+            case inside
+            /// The block's last line: the one with `-->`. `after`: the text
+            /// after that `-->`, its leading white space dropped; nil when
+            /// there is none. GitHub shows it (it is part of the HTML block).
+            case last(after: Substring?)
         }
-        guard spaces <= 3, line[index...].hasPrefix("<!--") else { return nil }
-        return index
+
+        /// A comment block is open: the next line is its text or its end.
+        private(set) var isOpen = false
+
+        mutating func read(_ line: String) -> Line {
+            let from: String.Index
+            if isOpen {
+                from = line.startIndex
+            } else {
+                guard let start = HTMLBlockSyntax.commentStart(in: line) else { return .none }
+                // The closer may overlap the opener's dashes (`<!-->`, `<!--->`).
+                from = line.utf8.index(start, offsetBy: 2)
+            }
+            guard let end = HTMLBlockSyntax.commentCloserEnd(in: line[...], from: from) else {
+                isOpen = true
+                return .inside
+            }
+            isOpen = false
+            let after = line[end...].drop(while: { $0 == " " || $0 == "\t" })
+            return .last(after: after.isEmpty ? nil : after)
+        }
+    }
+
+    /// Where `<!--` starts on `line` when the line starts a comment block —
+    /// the ONE test, for every caller (`CommentBlockReader`,
+    /// `MarkdownBlockParser.startsHTMLBlock`, the block loop's summary
+    /// check): up to three leading spaces, then `<!--`. Four columns are
+    /// indented code in CommonMark, and so is a tab; such a line stays text
+    /// here (this parser reads no top-level indented code). A byte scan: a
+    /// line that does not start with `<` costs a few byte reads.
+    static func commentStart(in line: String) -> String.Index? {
+        let utf8 = line.utf8
+        var index = utf8.startIndex
+        var spaces = 0
+        while index < utf8.endIndex, utf8[index] == UInt8(ascii: " ") {
+            spaces += 1
+            guard spaces <= 3 else { return nil }
+            index = utf8.index(after: index)
+        }
+        return opensComment(line[index...]) ? index : nil
+    }
+
+    /// Whether `text` starts with `<!--` (bytes).
+    static func opensComment(_ text: Substring) -> Bool {
+        var bytes = text.utf8.makeIterator()
+        return bytes.next() == UInt8(ascii: "<") && bytes.next() == UInt8(ascii: "!")
+            && bytes.next() == UInt8(ascii: "-") && bytes.next() == UInt8(ascii: "-")
+    }
+
+    /// The index right after the first `-->` of `text` at or after `from`,
+    /// nil when there is none. A scan over the UTF-8 bytes, linear and
+    /// copy-free: it runs in the renderer's inline pass for every `<!--`.
+    static func commentCloserEnd(in text: Substring, from: String.Index) -> String.Index? {
+        let utf8 = text.utf8
+        var index = from
+        var dashes = 0
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            index = utf8.index(after: index)
+            if byte == UInt8(ascii: ">"), dashes >= 2 { return index }
+            dashes = byte == UInt8(ascii: "-") ? dashes + 1 : 0
+        }
+        return nil
     }
 
     /// The text after an inline HTML comment at the start of `text`, or nil
     /// when `text` does not start with a complete one.
     ///
     /// CommonMark 0.31 inline raw HTML: `<!-->`, `<!--->`, or `<!--`, then
-    /// text, then the first `-->`. An unclosed `<!--` is literal text.
+    /// text, then the first `-->`. An unclosed `<!--` is literal text. The
+    /// renderer's inline pass and `FootnoteReferenceScan` both skip a
+    /// comment through it, so a `[^a]` inside one cites nothing.
     static func skippingInlineComment(_ text: Substring) -> Substring? {
-        guard text.hasPrefix("<!--") else { return nil }
-        let afterBang = text.utf8.index(text.startIndex, offsetBy: 2)
-        guard let closer = text[afterBang...].range(of: "-->") else { return nil }
-        return text[closer.upperBound...]
+        guard opensComment(text),
+              let end = commentCloserEnd(in: text, from: text.utf8.index(text.startIndex, offsetBy: 2))
+        else { return nil }
+        return text[end...]
     }
 }
 

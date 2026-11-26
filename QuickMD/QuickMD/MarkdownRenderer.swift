@@ -459,6 +459,27 @@ struct MarkdownRenderer: Sendable {
         line.replacingOccurrences(of: #"^([ \t]*[0-9]{1,9})([.)])"#, with: "$1\\\\$2", options: .regularExpression)
     }
 
+    /// `text` as one line of paragraph TEXT whatever it starts with — for
+    /// text that is HTML content in the source and reaches the text rows
+    /// (the rest of a comment block's last line, text beside `<details>`
+    /// tags, a `<summary>` outside a container): every reader of a text row
+    /// (`flushTextBuffer`, `joinSoftBreaks`, `renderLine`) would otherwise
+    /// make `# x` a heading, `---` a rule, `- x` or `1. x` an item. Leading
+    /// white space is dropped (HTML shows none); a block marker's first
+    /// character is backslash-escaped, so it is drawn as itself.
+    static func asParagraphLine(_ text: String) -> String {
+        let line = String(text.drop(while: { $0 == " " || $0 == "\t" }))
+        guard let first = line.utf8.first else { return line }
+        switch classify(line) {
+        case .paragraph:
+            return line
+        case .listItem where first >= UInt8(ascii: "0") && first <= UInt8(ascii: "9"):
+            return asParagraphText(line)
+        case .listItem, .structural:
+            return "\\" + line
+        }
+    }
+
     /// Whether this item line may interrupt a paragraph (CommonMark): a
     /// bullet or task item, or an ordered item numbered 1 (`1.` or `1)`) —
     /// and not an empty one. Any other item line after paragraph text
@@ -1201,7 +1222,7 @@ struct MarkdownRenderer: Sendable {
                 // An HTML comment is drawn as nothing (GitHub). Once one
                 // finds no `-->`, no later `<!--` of the line can either:
                 // they are not searched again (no quadratic run of `<!--`).
-                if !commentCloserMissing, remaining.hasPrefix("<!--") {
+                if !commentCloserMissing, HTMLBlockSyntax.opensComment(remaining) {
                     if var rest = HTMLBlockSyntax.skippingInlineComment(remaining) {
                         // `a <!-- x --> b` reads "a b", one space, as a
                         // browser collapses it.

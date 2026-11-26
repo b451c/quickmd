@@ -1,0 +1,214 @@
+import XCTest
+import SwiftUI
+import AppKit
+
+/// HTML comments and `<details>` / `<summary>` as the PARSER and the
+/// renderer read them (PR #66 follow-up): one rule for what starts a comment
+/// block, the text after a comment's `-->`, ordered lists across comments
+/// and `<details>`, footnote references in comments, heading titles and ids,
+/// summaries as inline text, and linear scans. Expected output comes from
+/// GitHub's renderer (`gh api markdown -f mode=gfm`, ids with
+/// `mode=markdown`); the relevant HTML is quoted at each test. Deliberate
+/// deviations are named where they are pinned.
+final class HTMLBlockParsingTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    private func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(markdown)
+    }
+
+    private func plainText(_ block: MarkdownBlock) -> String? {
+        if case .text(let attr) = block.content {
+            return String(attr.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    private func texts(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.compactMap(plainText)
+    }
+
+    private func headingCount(_ blocks: [MarkdownBlock]) -> Int {
+        blocks.filter { if case .heading = $0.content { return true } else { return false } }.count
+    }
+
+    /// The links of a text block: text of each linked run → its URL.
+    private func links(_ block: MarkdownBlock) -> [String: URL] {
+        guard case .text(let attr) = block.content else { return [:] }
+        var links: [String: URL] = [:]
+        for run in attr.runs { if let link = run.link { links[String(attr[run.range].characters)] = link } }
+        return links
+    }
+
+    /// Each paragraph of a text block: its text and its NSParagraphStyle.
+    private func paragraphs(_ block: MarkdownBlock) throws -> [(text: String, style: NSParagraphStyle?)] {
+        guard case .text(let attributed) = block.content else { return [] }
+        let string = try NSAttributedString(attributed, including: \.appKit)
+        var result: [(String, NSParagraphStyle?)] = []
+        let text = string.string as NSString
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) {
+            paragraph, range, _, _ in
+            result.append((paragraph ?? "",
+                           string.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle))
+        }
+        return result
+    }
+
+    /// The font traits of the run of `block` whose text is `text`.
+    private func traits(of text: String, in block: MarkdownBlock) throws -> NSFontDescriptor.SymbolicTraits? {
+        guard case .text(let attributed) = block.content else { return nil }
+        let string = try NSAttributedString(attributed, including: \.appKit)
+        var found: NSFontDescriptor.SymbolicTraits?
+        string.enumerateAttribute(.font, in: NSRange(location: 0, length: string.length)) { value, range, stop in
+            if (string.string as NSString).substring(with: range) == text, let font = value as? NSFont {
+                found = font.fontDescriptor.symbolicTraits
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    /// The drawn list markers in order, nesting in brackets (as
+    /// `ListContentTests.markers`): `1 2 1` is items 1 and 2, then a new
+    /// list's 1.
+    private func markers(_ markdown: String) throws -> String {
+        var out: [String] = []
+        for block in parse(markdown) {
+            for paragraph in try paragraphs(block) where paragraph.style != nil {
+                let rest = paragraph.text.drop(while: { $0 == " " })
+                if let first = rest.first, "•☐☑".contains(first) {
+                    out.append(String(first))
+                } else if let dot = rest.firstIndex(of: "."), !rest[..<dot].isEmpty,
+                          rest[..<dot].allSatisfy(\.isNumber), rest[dot...].hasPrefix(". ") {
+                    out.append(String(rest[..<dot]))
+                }
+            }
+        }
+        return out.joined(separator: " ")
+    }
+
+    /// The footnote list's entries ("1. text"), empty without one.
+    private func footnoteList(_ blocks: [MarkdownBlock]) -> [String] {
+        guard let last = blocks.last, let text = plainText(last), text.hasPrefix("─") else { return [] }
+        return text.components(separatedBy: "\n").dropFirst().filter { !$0.isEmpty }
+    }
+
+    // MARK: - S1: one rule for "this line starts a comment block"
+
+    /// GitHub (its sanitizer drops everything after an unclosed comment, so
+    /// it shows only "Step"):
+    /// ```
+    /// <ol><li>Step
+    ///  </li></ol>
+    /// ```
+    /// QuickMD reads no top-level indented code, and four columns (or a
+    /// tab) start no comment block in either pass: the line is the item's
+    /// text, the definition below is taken (as before PR #66). Until the
+    /// fix the definitions pre-pass took the line for a comment the block
+    /// loop did not see, and dropped every definition after it.
+    func testThePrePassAndTheBlockLoopAgreeOnACommentStart() {
+        for indent in ["    ", "\t", "  \t", "      "] {
+            let blocks = parse("1. Step\n\(indent)<!-- TODO\n2. Step two\n\n[docs]: https://example.com\nSee [docs].")
+            let last = try? XCTUnwrap(blocks.last)
+            XCTAssertEqual(last.flatMap(plainText), "See docs.", "indent \(indent.debugDescription)")
+            XCTAssertEqual(last.map(links)?["docs"], URL(string: "https://example.com"),
+                           "indent \(indent.debugDescription)")
+        }
+    }
+
+    func testACommentBlockStartsAfterAtMostThreeSpaces() {
+        for line in ["<!--", " <!-- x", "   <!-- x -->", "<!-->"] {
+            XCTAssertNotNil(HTMLBlockSyntax.commentStart(in: line), line)
+            XCTAssertTrue(MarkdownBlockParser.startsHTMLBlock(MarkdownBlockParser.markerLine(line)), line)
+        }
+        for line in ["    <!--", "\t<!--", " \t<!--", "<!-", "x <!--", "<!—"] {
+            XCTAssertNil(HTMLBlockSyntax.commentStart(in: line), line)
+        }
+        // Three spaces: both passes read the comment, so the definition in it
+        // is not one (GitHub: `<p>See [a]</p>`).
+        let blocks = parse("   <!--\n[a]: http://x\n-->\nSee [a]")
+        XCTAssertEqual(texts(blocks), ["See [a]"])
+        XCTAssertTrue(links(blocks[0]).isEmpty)
+    }
+
+    /// `<!--⏎[a]: http://x⏎-->⏎See [a]` → GitHub `<p>See [a]</p>`.
+    func testADefinitionInsideACommentBlockIsNotTaken() {
+        let blocks = parse("<!--\n[a]: http://x\n-->\nSee [a]")
+        XCTAssertEqual(texts(blocks), ["See [a]"])
+        XCTAssertTrue(links(blocks[0]).isEmpty)
+    }
+
+    // MARK: - S2: the text after a comment block's `-->`
+
+    /// GitHub: `<!-- TODO --> Remember to run setup.` shows " Remember to run
+    /// setup." and `<!-- a⏎--> visible` shows " visible" (the rest of the
+    /// HTML block's last line). Deviation kept on purpose: GitHub shows it
+    /// as raw HTML (literal `**`); QuickMD draws it as paragraph text, with
+    /// inline Markdown, but never as a block (`# x` stays "# x").
+    func testTextAfterACommentBlockIsShown() {
+        XCTAssertEqual(texts(parse("<!-- TODO --> Remember to run setup.")), ["Remember to run setup."])
+        XCTAssertEqual(texts(parse("<!-- a\n--> visible")), ["visible"])
+        XCTAssertEqual(texts(parse("<!-- a\nb\n-->visible")), ["visible"])
+        XCTAssertEqual(texts(parse("before\n\n<!-- c --> after")), ["before", "after"])
+        // The HTML block ends with that line: `<!-- c --> a⏎b` is " a" then `<p>b</p>`.
+        XCTAssertEqual(texts(parse("<!-- c --> a\nb")), ["a", "b"])
+        // Only spaces after it: nothing to show.
+        XCTAssertEqual(texts(parse("<!-- c -->   \nb")), ["b"])
+    }
+
+    func testTextAfterACommentIsNeverABlock() {
+        for (rest, shown) in [("# x", "# x"), ("- x", "- x"), ("- [ ] x", "- [ ] x"), ("1. x", "1. x"),
+                              ("---", "---"), ("* * *", "* * *"), ("+ x", "+ x")] {
+            let blocks = parse("<!-- c --> \(rest)")
+            XCTAssertEqual(texts(blocks), [shown], rest)
+            XCTAssertEqual(headingCount(blocks), 0, rest)
+            guard let first = blocks.first else { continue }
+            XCTAssertTrue(try paragraphs(first).allSatisfy { $0.style == nil }, "\(rest): no list or rule style")
+        }
+    }
+
+    /// The text after `-->` is drawn, so its references count, numbered as
+    /// drawn: `<!-- c --> see[^a]` lists note a as 1.
+    func testTextAfterACommentNumbersItsFootnotes() {
+        let blocks = parse("<!-- c --> see[^a]\n\ntext[^b]\n\n[^a]: first\n[^b]: second")
+        XCTAssertEqual(footnoteList(blocks), ["1. first", "2. second"])
+    }
+
+    // MARK: - S2/S3: the text after `-->` inside an item
+
+    /// The text after `-->` of a comment inside an item is the item's: drawn
+    /// at its text, and the list goes on (GitHub: " more" inside the `<li>`).
+    func testTextAfterACommentInsideAnItemIsTheItems() throws {
+        let markdown = "1. a\n   <!-- c --> more\n1. b"
+        XCTAssertEqual(try markers(markdown), "1 2")
+        let blocks = parse(markdown)
+        let more = try XCTUnwrap(blocks.first { plainText($0) == "more" })
+        let style = try XCTUnwrap(paragraphs(more).first?.style)
+        XCTAssertGreaterThan(style.headIndent, 0, "drawn at the item's text")
+    }
+
+    // MARK: - S8: the comment scan is linear
+
+    /// One line of n `<!--x-->` renders in time linear in n. The closer
+    /// search is a byte scan (`HTMLBlockSyntax.commentCloserEnd`); a
+    /// Foundation `range(of:)` on the rest of the line copied it per comment.
+    func testManyCommentsOnOneLineRenderInLinearTime() {
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(String(renderer.renderInline(String(repeating: "<!--x-->", count: 100_000) + "end").characters),
+                       "end")
+        let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+            let line = String(repeating: "<!--x-->", count: n) + "end"
+            return { _ = renderer.renderInline(line) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
+    func testManyCommentsAreScannedForReferencesInLinearTime() {
+        let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+            let line = String(repeating: "<!--x-->", count: n) + "[^a]"
+            return { _ = FootnoteReferenceScan.labels(in: line, defined: ["a"]) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+}
