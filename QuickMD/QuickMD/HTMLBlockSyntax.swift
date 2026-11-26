@@ -148,31 +148,48 @@ enum HTMLBlockSyntax {
     /// summary is the rest of its own line. `firstLine`: read in place of
     /// `lines[index]` (the rest of a comment's last line, `CommentBlockReader
     /// .Line.containerTail`).
+    ///
+    /// Text that ends in a `<!--` with no `-->` after it opens a comment
+    /// block (`ContainerLine.opensComment`), as a line start would and as
+    /// `CommentBlockReader` reopens one after text: the lines after the
+    /// container line are that comment's up to its `-->`
+    /// (`openCommentBlock`). GitHub: `<details> <!-- note⏎more⏎-->⏎
+    /// <summary>X</summary>` captions "X".
     static func containerLine(in lines: [String], at index: Int,
-                              firstLine: Substring? = nil) -> (events: [ContainerEvent], end: Int)? {
+                              firstLine: Substring? = nil) -> ContainerLine? {
         let first = (firstLine ?? lines[index][...]).drop(while: { $0 == " " || $0 == "\t" })
         guard startsContainerLine(first) else { return nil }
 
-        var pieces = tags(in: first)
+        var lexed = tags(in: first)
         var end = index + 1
-        if leavesSummaryOpen(pieces) {
+        if leavesSummaryOpen(lexed.pieces) {
             var next = index + 1
             while next < lines.count, next <= index + summaryLineLimit {
                 let line = lines[next]
                 if MarkdownRenderer.isBlankLine(line)
                     || MarkdownBlockParser.fenceOpening(MarkdownBlockParser.markerLine(line)) != nil { break }
                 // A line without `<` holds no tag: not lexed.
-                if line.utf8.contains(UInt8(ascii: "<")), endsSummary(tags(in: line[...])) {
+                if line.utf8.contains(UInt8(ascii: "<")), endsSummary(tags(in: line[...]).pieces) {
                     // Lexed again as one text: a tag may run over a line break.
                     let text = ([String(first)] + lines[(index + 1)...next]).joined(separator: "\n")
-                    pieces = tags(in: text[...])
+                    lexed = tags(in: text[...])
                     end = next + 1
                     break
                 }
                 next += 1
             }
         }
-        return (events(in: pieces), end)
+        return ContainerLine(events: events(in: lexed.pieces), end: end, opensComment: lexed.opensComment)
+    }
+
+    /// A container line as `containerLine` reads it.
+    struct ContainerLine {
+        let events: [ContainerEvent]
+        /// The line after it (after the lines an open `<summary>` took).
+        let end: Int
+        /// Its text ends in a `<!--` with no `-->` after it: that comment
+        /// goes on from `end` (`openCommentBlock`).
+        let opensComment: Bool
     }
 
     /// Whether a summary starts on the line: what `containerLine` would read
@@ -376,21 +393,23 @@ enum HTMLBlockSyntax {
     /// start a well-formed tag is text. A complete HTML comment is nothing
     /// (`skippingInlineComment`): a tag inside it is no tag, and a container
     /// line holding only a comment beside its tags has no text
-    /// (`<details> <!-- note -->`). Only called on container lines (they
-    /// start with a container tag), never on paragraph text.
-    static func tags(in text: Substring) -> [Piece] {
+    /// (`<details> <!-- note -->`). A `<!--` with no `-->` after it ends the
+    /// text (`opensComment`): what follows is that comment's, never a tag or
+    /// text. Only called on container lines (they start with a container
+    /// tag), never on paragraph text.
+    static func tags(in text: Substring) -> (pieces: [Piece], opensComment: Bool) {
         var pieces: [Piece] = []
         var plain = ""
-        // Once a `<!--` finds no `-->`, none after it can.
-        var commentCloserMissing = false
+        var opensComment = false
         var i = text.startIndex
         while i < text.endIndex {
-            if text[i] == "<", !commentCloserMissing, opensComment(text[i...]) {
-                if let rest = skippingInlineComment(text[i...]) {
-                    i = rest.startIndex
-                    continue
+            if text[i] == "<", Self.opensComment(text[i...]) {
+                guard let rest = skippingInlineComment(text[i...]) else {
+                    opensComment = true
+                    break
                 }
-                commentCloserMissing = true
+                i = rest.startIndex
+                continue
             }
             if text[i] == "<", let (tag, next) = tag(in: text, at: i) {
                 if !plain.isEmpty { pieces.append(.text(plain)); plain = "" }
@@ -402,7 +421,7 @@ enum HTMLBlockSyntax {
             }
         }
         if !plain.isEmpty { pieces.append(.text(plain)) }
-        return pieces
+        return (pieces, opensComment)
     }
 
     /// The tag starting at `start` (a `<`) and the index after its `>`.
@@ -548,6 +567,18 @@ enum HTMLBlockSyntax {
         return block
     }
 
+    /// The rest of a comment block a container line left open
+    /// (`ContainerLine.opensComment`), from `lines[index]` on, read as
+    /// `commentBlock` reads the lines after a start. `contentColumn`: the
+    /// container line's item's (`ListNesting.contentColumn(owning:)`).
+    static func openCommentBlock(in lines: [String], from index: Int, contentColumn: Int,
+                                 closerFollows: (Int) -> Bool) -> CommentBlock {
+        var reader = CommentBlockReader(openIn: contentColumn)
+        var block = CommentBlock(end: index, shown: [], containerTail: nil)
+        readOn(&reader, into: &block, in: lines, from: index, closerFollows: closerFollows)
+        return block
+    }
+
     /// The lines of an open comment block from `lines[index]` on, up to the
     /// line that closes it or before the one that ends it with its item.
     private static func readOn(_ reader: inout CommentBlockReader, into block: inout CommentBlock,
@@ -610,6 +641,15 @@ enum HTMLBlockSyntax {
         private(set) var isOpen = false
         /// The content column of the item that owns the open block.
         private var column = 0
+
+        init() {}
+
+        /// A block a container line left open, in the item whose content
+        /// column is `column` (`openCommentBlock`, `VerbatimRegions`).
+        init(openIn column: Int) {
+            isOpen = true
+            self.column = column
+        }
 
         /// Whether the open block ends BEFORE `line`: a line that is not
         /// blank and does not reach the owning item's content column closes

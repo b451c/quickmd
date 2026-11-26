@@ -188,8 +188,12 @@ struct MarkdownBlockParser: Sendable {
         // `<code>` cites nothing. The lines a summary takes below it are
         // noted as nothing (`containerLinesNotedUntil`).
         var containerLinesNotedUntil = 0
+        // A container line's text ended in an unclosed `<!--`: the comment
+        // block opens at that line, in the line's item (as the block loop's
+        // `takeContainerLine` reads it).
+        var commentOpensAt: (line: Int, column: Int)?
         @discardableResult
-        func noteContainerLine(at index: Int, firstLine: Substring? = nil) -> Bool {
+        func noteContainerLine(at index: Int, line: String, firstLine: Substring? = nil) -> Bool {
             guard let html = HTMLBlockSyntax.containerLine(in: allLines, at: index, firstLine: firstLine) else {
                 return false
             }
@@ -202,6 +206,9 @@ struct MarkdownBlockParser: Sendable {
                 }
             }
             containerLinesNotedUntil = html.end
+            if html.opensComment {
+                commentOpensAt = (html.end, definitionNesting.contentColumn(owning: line))
+            }
             return true
         }
         for originalIndex in firstContentLine..<allLines.count {
@@ -223,6 +230,10 @@ struct MarkdownBlockParser: Sendable {
                 closeFootnote(ending: line)
             }
             let trimmed = Self.markerLine(line)
+            if let open = commentOpensAt, open.line == originalIndex {
+                verbatim.openComment(column: open.column)
+                commentOpensAt = nil
+            }
             // A quote's comment that runs on past its group (`QuoteTip`,
             // `DefinitionPlacement.continuesQuoteComment`): the line is its
             // text, whatever it looks like — as the block loop's quote
@@ -274,7 +285,7 @@ struct MarkdownBlockParser: Sendable {
                     // as the block loop reads it (`commentBlock`).
                     let kept = String(line.prefix(while: { $0 == " " || $0 == "\t" })) + tail
                     placement.kept(kept)
-                    noteContainerLine(at: originalIndex, firstLine: tail)
+                    noteContainerLine(at: originalIndex, line: kept, firstLine: tail)
                     definitionNesting.read(kept, sourceLine: originalIndex)
                     continue
                 }
@@ -335,7 +346,7 @@ struct MarkdownBlockParser: Sendable {
                 } else if originalIndex < containerLinesNotedUntil {
                     // A line of a summary an earlier container line took.
                     footnoteNumbering.note("")
-                } else if !noteContainerLine(at: originalIndex) {
+                } else if !noteContainerLine(at: originalIndex, line: line) {
                     footnoteNumbering.keep(line)
                 }
                 definitionNesting.read(line, sourceLine: originalIndex)
@@ -430,6 +441,102 @@ struct MarkdownBlockParser: Sendable {
             guard let open = openContainers.popLast(), let bodyStart = open.bodyStart else { return }
             flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
             containerBodies.append((id: open.id, range: bodyStart..<blocks.count))
+        }
+        // The text beside a comment block's comments (`CommentBlock.shown`):
+        // each a paragraph of its own, drawn as text whatever it starts with
+        // (`asParagraphLine`) and owned by `owner`.
+        func showText(of comment: HTMLBlockSyntax.CommentBlock, owner: Int?) {
+            for shown in comment.shown {
+                summarizeIfAwaiting()
+                let source = lineMap[shown.line]
+                if let owner { paragraphOwners[source] = owner }
+                textBuffer.append((line: MarkdownRenderer.asParagraphLine(String(shown.text)), originalIndex: source))
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+            }
+        }
+        // A container line (`<details>`, `<summary>…</summary>`,
+        // `</details>`, or several on one line): opens and closes
+        // containers and gives them their summary rows. The blocks between
+        // are parsed as usual, each tagged with its containers at the end.
+        // Text on the line outside the tags is paragraph text, so the next
+        // line may go on with it. A `</details>` with nothing open draws
+        // nothing; one never closed is closed at the end of the document, as
+        // a browser does. Text that ends in an unclosed `<!--` opens a
+        // comment block (`ContainerLine.opensComment`), read here, in the
+        // same turn — and a container line its last line goes on with too.
+        // Returns the line after all of them.
+        func takeContainerLine(_ first: HTMLBlockSyntax.ContainerLine, at index: Int) -> Int {
+            var html = first
+            var at = index
+            while true {
+                let line = lines[at]
+                let sourceLine = lineMap[at]
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                // The item the line is in owns what it draws (constraint 21):
+                // the summary row of a container it opens (`containerOwners`),
+                // its text, and — when it draws nothing here — the place it
+                // takes in the ordered-list walk (`hiddenStarts`).
+                let owner = nesting.block(startingAt: line)
+                hiddenStarts.append((position: blocks.count, owner: owner))
+                // Text on a container line is HTML content: paragraph TEXT,
+                // never a heading, rule or list item (`asParagraphLine`).
+                func appendText(_ text: String) {
+                    if let owner { paragraphOwners[sourceLine] = owner }
+                    textBuffer.append((line: MarkdownRenderer.asParagraphLine(text), originalIndex: sourceLine))
+                }
+                // Containers this line opens get ids from here on (`.open`).
+                let firstOpened = containerCount
+                for event in html.events {
+                    switch event {
+                    case .open(let kind):
+                        summarizeIfAwaiting()
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                        // Inside the innermost open one, which has its
+                        // summary by now (`summarizeIfAwaiting` above).
+                        openContainers.append(OpenContainer(id: containerCount, kind: kind,
+                                                            parent: openContainers.last?.id,
+                                                            sourceLine: sourceLine))
+                        containerCount += 1
+                    case .summary(let caption):
+                        if let open = openContainers.last, open.bodyStart == nil {
+                            appendSummary(caption, line: sourceLine)
+                        } else {
+                            // A summary outside a container, or a second one:
+                            // its text, as a browser shows it.
+                            appendText(caption)
+                        }
+                    case .text(let text):
+                        summarizeIfAwaiting()
+                        appendText(text)
+                    case .close:
+                        closeContainer()
+                    }
+                }
+                if let owner {
+                    for id in firstOpened..<containerCount { containerOwners[id] = owner }
+                }
+                // The line ends in text (each other event flushes the
+                // buffer): a paragraph is open, so the nesting must know it
+                // too — the next line goes on with it, and an indented one is
+                // no code (`- a⏎⏎  <details> text⏎      more`).
+                if let last = textBuffer.last, last.originalIndex == sourceLine {
+                    _ = nesting.text(line, sourceLine: sourceLine)
+                }
+                guard html.opensComment else { return html.end }
+                // The comment is the line's item's, as one starting a line
+                // would be (`ListNesting.contentColumn(owning:)`); the
+                // pre-pass opens the same one (`VerbatimRegions.openComment`).
+                let comment = HTMLBlockSyntax.openCommentBlock(in: lines, from: html.end,
+                                                               contentColumn: nesting.contentColumn(owning: line),
+                                                               closerFollows: { commentCloserFollows(lineMap[$0]) })
+                showText(of: comment, owner: owner)
+                guard let tail = comment.containerTail else { return comment.end }
+                let last = comment.end - 1
+                lines[last] = String(lines[last].prefix(while: { $0 == " " || $0 == "\t" })) + tail
+                guard let next = HTMLBlockSyntax.containerLine(in: lines, at: last) else { return comment.end }
+                html = next
+                at = last
+            }
         }
 
         while i < lines.count {
@@ -611,13 +718,7 @@ struct MarkdownBlockParser: Sendable {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 let owner = nesting.block(startingAt: line)
                 hiddenStarts.append((position: blocks.count, owner: owner))
-                for shown in comment.shown {
-                    summarizeIfAwaiting()
-                    let source = lineMap[shown.line]
-                    if let owner { paragraphOwners[source] = owner }
-                    textBuffer.append((line: MarkdownRenderer.asParagraphLine(String(shown.text)), originalIndex: source))
-                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                }
+                showText(of: comment, owner: owner)
                 guard let tail = comment.containerTail else {
                     i = comment.end
                     continue
@@ -634,67 +735,9 @@ struct MarkdownBlockParser: Sendable {
                 }
             }
 
-            // A container line (`<details>`, `<summary>…</summary>`,
-            // `</details>`, or several on one line): opens and closes
-            // containers and gives them their summary rows. The blocks
-            // between are parsed as usual, each tagged with its containers
-            // at the end. Text on the line outside the tags is paragraph
-            // text, so the next line may go on with it. A `</details>`
-            // with nothing open draws nothing; one never closed is closed
-            // at the end of the document, as a browser does.
+            // A container line (`takeContainerLine`).
             if let html = HTMLBlockSyntax.containerLine(in: lines, at: i) {
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                // The item the line is in owns what it draws (constraint 21):
-                // the summary row of a container it opens (`containerOwners`),
-                // its text, and — when it draws nothing here — the place it
-                // takes in the ordered-list walk (`hiddenStarts`).
-                let owner = nesting.block(startingAt: line)
-                hiddenStarts.append((position: blocks.count, owner: owner))
-                // Text on a container line is HTML content: paragraph TEXT,
-                // never a heading, rule or list item (`asParagraphLine`).
-                func appendText(_ text: String) {
-                    if let owner { paragraphOwners[sourceLine] = owner }
-                    textBuffer.append((line: MarkdownRenderer.asParagraphLine(text), originalIndex: sourceLine))
-                }
-                // Containers this line opens get ids from here on (`.open`).
-                let firstOpened = containerCount
-                for event in html.events {
-                    switch event {
-                    case .open(let kind):
-                        summarizeIfAwaiting()
-                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                        // Inside the innermost open one, which has its
-                        // summary by now (`summarizeIfAwaiting` above).
-                        openContainers.append(OpenContainer(id: containerCount, kind: kind,
-                                                            parent: openContainers.last?.id,
-                                                            sourceLine: sourceLine))
-                        containerCount += 1
-                    case .summary(let caption):
-                        if let open = openContainers.last, open.bodyStart == nil {
-                            appendSummary(caption, line: sourceLine)
-                        } else {
-                            // A summary outside a container, or a second one:
-                            // its text, as a browser shows it.
-                            appendText(caption)
-                        }
-                    case .text(let text):
-                        summarizeIfAwaiting()
-                        appendText(text)
-                    case .close:
-                        closeContainer()
-                    }
-                }
-                if let owner {
-                    for id in firstOpened..<containerCount { containerOwners[id] = owner }
-                }
-                // The line ends in text (each other event flushes the
-                // buffer): a paragraph is open, so the nesting must know it
-                // too — the next line goes on with it, and an indented one is
-                // no code (`- a⏎⏎  <details> text⏎      more`).
-                if let last = textBuffer.last, last.originalIndex == sourceLine {
-                    _ = nesting.text(line, sourceLine: sourceLine)
-                }
-                i = html.end
+                i = takeContainerLine(html, at: i)
                 continue
             }
 
@@ -2089,6 +2132,14 @@ struct MarkdownBlockParser: Sendable {
         /// for every line.
         mutating func endComment(before line: String, closerFollows: () -> Bool) {
             if fence == nil, mathCloses == nil { _ = comment.endsBefore(line, closerFollows: closerFollows) }
+        }
+
+        /// A container line's text ended in an unclosed `<!--`
+        /// (`HTMLBlockSyntax.ContainerLine.opensComment`): from this line on
+        /// the comment block is open, in the item whose content column is
+        /// `column` — as `HTMLBlockSyntax.openCommentBlock` reads it.
+        mutating func openComment(column: Int) {
+            comment = HTMLBlockSyntax.CommentBlockReader(openIn: column)
         }
 
         /// Whether the line `index` (`line`, `marker` its `markerLine`)

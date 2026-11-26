@@ -858,6 +858,30 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
     }
 
+    /// A container line whose text ends in an unclosed `<!--` opens a
+    /// comment block there, as a line start would. GitHub:
+    /// `<details> <!-- note⏎more⏎-->⏎<summary>X</summary>⏎⏎body⏎</details>`
+    /// → caption "X", body; `<details>⏎<summary>S</summary> <!-- open⏎⏎body⏎
+    /// </details>` → caption "S" and nothing else (the comment never closes).
+    func testAnUnclosedCommentOnAContainerLineOpensACommentBlock() throws {
+        let blocks = parse("<details> <!-- note\nmore\n-->\n<summary>X</summary>\n\nbody\n</details>")
+        XCTAssertEqual(blocks.compactMap(plainText), ["X", "body"])
+        XCTAssertEqual(opens(blocks.first)?.id, 0)
+        XCTAssertEqual(parse("<details>\n<summary>S</summary> <!-- open\n\nbody\n</details>").compactMap(plainText), ["S"])
+        // The text after its `-->` is shown; a container tag there is read.
+        XCTAssertEqual(parse("<details> <!-- a\n--> b\n</details>").compactMap(plainText), ["Details", "b"])
+        let nested = parse("<details> <!-- a\n--><details><summary>In</summary>\n</details>\n</details>")
+        XCTAssertEqual(nested.compactMap(plainText), ["Details", "In"])
+        // In an item it ends with the item when no `-->` follows.
+        XCTAssertEqual(try markers("- a\n  <details> <!-- x\n- b"), "• •")
+        // Both passes: what it hides cites and defines nothing.
+        XCTAssertEqual(footnoteList(parse("<details> <!-- [^b]\nText[^b]\n-->\n<summary>X</summary>\n</details>\n\n"
+            + "Text[^a] [^b]\n\n[^a]: A\n[^b]: B")), ["1. A", "2. B"])
+        let defined = parse("<details> <!-- x\n\n[r]: http://example.com\n-->\n</details>\n\n[r]")
+        XCTAssertEqual(defined.compactMap(plainText).last, "[r]")
+        XCTAssertTrue(links(try XCTUnwrap(defined.last)).isEmpty)
+    }
+
     // MARK: - Round 2: heading ids, summary footnotes, container-line text in items
 
     /// GitHub (`mode=markdown`): `## A <!-- x -->`, `## A`, `## A <!-- y -->`,
