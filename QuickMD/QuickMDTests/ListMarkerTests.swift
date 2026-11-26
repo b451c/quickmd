@@ -26,6 +26,11 @@ import AppKit
 /// `testKnownDeviationsOfEmptyItems` and `testListMarkersParseInLinearTime`
 /// pass there (a kept behaviour, a cost that was linear before too); the
 /// two reader tests need the reader and do not compile there.
+///
+/// Round 2 of the review (run on 2ab9dd9, 2026-11-26): the eight tests it
+/// added and the changed pins of
+/// `testAMarkerAtTheStartOfAnItemsTextIsANestedList` fail there, and so
+/// does the oracle (a tab after a marker was drawn raw).
 final class ListMarkerTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
