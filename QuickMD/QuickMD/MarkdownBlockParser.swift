@@ -407,13 +407,15 @@ struct MarkdownBlockParser: Sendable {
         var imageParagraphSkip = 0
         // Which list item owns what (`ListNesting`): the item line (original
         // index) of a paragraph's first line, of a thematic break kept as
-        // text, and of EVERY block an item owns (code, diagrams, pictures,
-        // tables, quotes, math, headings; by position in `blocks`).
-        // `renderPendingRows` lines them up with the item's text and keeps
-        // the ordered lists going past them (`ListOwners`).
+        // text, of a nested item line, and of EVERY block an item owns
+        // (code, diagrams, pictures, tables, quotes, math, headings; by
+        // position in `blocks`). `renderPendingRows` lines them up with the
+        // item's text and keeps the ordered lists going past them
+        // (`ListOwners`).
         var nesting = ListNesting()
         var paragraphOwners: [Int: ListNesting.Owner] = [:]
         var ruleOwners: [Int: ListNesting.Owner] = [:]
+        var itemParents: [Int: ListNesting.Owner] = [:]
         var everyBlockOwner: [Int: ListNesting.Owner] = [:]
         // Block starts that draw no row there (an HTML comment, a container
         // tag line): where in `blocks` they stand and the item that owns
@@ -1236,6 +1238,9 @@ struct MarkdownBlockParser: Sendable {
                 nesting.blank()
             } else if let owner = nesting.text(line, sourceLine: sourceLine) {
                 paragraphOwners[sourceLine] = owner
+            } else if let parent = nesting.itemParent {
+                // A nested item line: its marker never left of its parent's text.
+                itemParents[sourceLine] = parent
             } else if let owner = nesting.items.last?.owner, MarkdownRenderer.isThematicBreak(line) {
                 // A rule drawn by the text row: not an item paragraph (it
                 // draws itself), but inside the item its indent reaches.
@@ -1259,7 +1264,7 @@ struct MarkdownBlockParser: Sendable {
             }
         }
         renderPendingRows(pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
-                          owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners,
+                          owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
                                              everyBlock: everyBlockOwner, hidden: hiddenStarts))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
@@ -2847,6 +2852,10 @@ struct MarkdownBlockParser: Sendable {
         let paragraphs: [Int: ListNesting.Owner]
         /// A thematic break (kept in a text row) inside an item, by line.
         var rules: [Int: ListNesting.Owner] = [:]
+        /// A NESTED item line, by line: the item that owns it
+        /// (`ListNesting.itemParent`), left of whose text its marker never
+        /// starts.
+        var itemParents: [Int: ListNesting.Owner] = [:]
         /// EVERY block an item owns, by position: what keeps an ordered
         /// list going past a picture, a table or a quote under it, and what
         /// draws such a block at the item's text (`startsAtItemText`).
@@ -2884,11 +2893,11 @@ struct MarkdownBlockParser: Sendable {
     /// the margin and keeps the list going, a paragraph indented two columns
     /// under `1.` is not the item's and ends it.
     ///
-    /// The same pass lines a list item's own blocks up with the item's text
+    /// The same pass lines a list item's own content up with the item's text
     /// (`owners`, from `ListNesting`): a paragraph or a rule of the item hangs
-    /// where the item's text starts, a block of a kind `startsAtItemText`
-    /// takes that x as its `listIndent` — known only now, once the item's
-    /// hang (its list's widest marker) is.
+    /// where the item's text starts, a nested item's marker never left of it, a
+    /// block of a kind `startsAtItemText` takes that x as its `listIndent` —
+    /// known only now, once the item's hang (its list's widest marker) is.
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
                                    owners: ListOwners) {
@@ -2901,6 +2910,9 @@ struct MarkdownBlockParser: Sendable {
         // The item that owns each line of `lines`, nil for a line no item
         // owns (an item line itself included: it draws itself).
         var lineOwners: [ListNesting.Owner?] = []
+        // Each nested item line's row in `lines` and the item that owns it,
+        // in document order.
+        var nestedItemRows: [(row: Int, parent: ListNesting.Owner)] = []
         var next = 0
         var nextHidden = 0
         for (position, block) in blocks.enumerated() {
@@ -2914,6 +2926,9 @@ struct MarkdownBlockParser: Sendable {
                 for (offset, source) in pending[next].sources.enumerated() {
                     itemLines[source] = lines.count + offset
                     lineOwners.append(owners.paragraphs[source] ?? owners.rules[source])
+                    if let parent = owners.itemParents[source] {
+                        nestedItemRows.append((row: lines.count + offset, parent: parent))
+                    }
                 }
                 lines.append(contentsOf: pending[next].lines)
                 next += 1
@@ -2945,24 +2960,42 @@ struct MarkdownBlockParser: Sendable {
         // `1. 1. a` keeps the INNER list counting.
         let ownerLevels: [Int?] = lineOwners.map { owner in owner.flatMap(ownedItem)?.level }
         let markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels)
-        /// The text column of the item `owner`, once per owner.
+        /// The column of the item that owns the nested item line at a row of
+        /// `lines`: its marker never starts left of that item's text.
+        var parentColumns: [Int: MarkdownRenderer.ListItemColumn] = [:]
+        /// The layout of an item line some column was read from, by row:
+        /// drawn as it is (`render(…layouts:)`), so no line is laid out twice.
+        var layouts: [Int: MarkdownRenderer.ItemLineLayout] = [:]
+        /// The text column of the item `owner`, once per owner — placed
+        /// after the item that owns ITS line, if any (`parentColumns`).
         var columns: [ListNesting.Owner: MarkdownRenderer.ListItemColumn?] = [:]
         func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
             if let known = columns[owner] { return known }
-            let column = ownedItem(owner).flatMap { item in
-                renderer.listItemColumn(itemLine: lines[item.row], marker: markers[item.row], depth: owner.depth)
+            let column = ownedItem(owner).flatMap { item -> MarkdownRenderer.ListItemColumn? in
+                let layout = layouts[item.row] ?? renderer.itemLineLayout(
+                    itemLine: lines[item.row], marker: markers[item.row], parent: parentColumns[item.row])
+                layouts[item.row] = layout
+                return layout.map { renderer.listItemColumn($0, depth: owner.depth) }
             }
             columns[owner] = column
             return column
+        }
+        // In document order, so an item's own parent is placed before it:
+        // one walk down the nesting, no recursion however deep it goes, each
+        // item line laid out once.
+        for (row, parent) in nestedItemRows {
+            parentColumns[row] = column(ofItem: parent)
         }
         for (row, start) in zip(pending, starts) {
             let itemColumns = owners.paragraphs.isEmpty && owners.rules.isEmpty ? [] : row.sources.map { source in
                 (owners.paragraphs[source] ?? owners.rules[source]).flatMap(column(ofItem:))
             }
+            let rows = start..<(start + row.lines.count)
             blocks[row.position] = .text(index: row.index,
-                                         renderer.render(joined: row.lines,
-                                                         markers: Array(markers[start..<(start + row.lines.count)]),
-                                                         itemColumns: itemColumns),
+                                         renderer.render(joined: row.lines, markers: Array(markers[rows]),
+                                                         itemColumns: itemColumns,
+                                                         parents: parentColumns.isEmpty ? [] : rows.map { parentColumns[$0] },
+                                                         layouts: layouts.isEmpty ? [] : rows.map { layouts[$0] }),
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }
         for (position, owner) in owners.everyBlock where Self.startsAtItemText(blocks[position]) {

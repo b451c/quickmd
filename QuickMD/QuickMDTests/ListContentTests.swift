@@ -835,12 +835,19 @@ final class ListContentTests: XCTestCase {
         return "?\(value)"
     }
 
-    /// Evaluates one `symbolicIndent` expression with the current font.
+    /// Evaluates one `symbolicIndent` expression with the current font — or
+    /// a longer sum of the same terms, `g+W⟨a⟩+W⟨c⟩-W⟨b⟩…`, as a nested
+    /// item's indents are (its parent's text plus its own marker, 1.17).
     private func evaluateIndent(_ expression: String) -> CGFloat {
         if expression == "0" { return 0 }
-        let parts = expression.components(separatedBy: "⟩-W⟨")
-        let a = String(parts[0].dropFirst("g+W⟨".count)), b = String(parts[1].dropLast())
-        return 16 + (markerWidth(a) - markerWidth(b))
+        var value: CGFloat = 16
+        var rest = expression.dropFirst("g".count)
+        while let sign = rest.first, let close = rest.firstIndex(of: "⟩") {
+            let term = String(rest[rest.index(rest.startIndex, offsetBy: "+W⟨".count)..<close])
+            value += sign == "+" ? markerWidth(term) : -markerWidth(term)
+            rest = rest[rest.index(after: close)...]
+        }
+        return value
     }
 
     /// The per-line shortcuts of the 1.16 review (the rule test only while an
@@ -850,7 +857,12 @@ final class ListContentTests: XCTestCase {
     /// indents were captured as `symbolicIndent` expressions and are
     /// compared by value with the current font. Changed on purpose since:
     /// a rule inside an item (documents 2 and 8) starts at the item's text
-    /// (1.17, T4; GitHub `<li>…<hr></li>`), placed as an item paragraph.
+    /// (1.17, T4; GitHub `<li>…<hr></li>`), placed as an item paragraph; a
+    /// nested item's marker never starts left of its parent's text
+    /// (documents 5 and 8, 1.17, T5f: `• x` under `1.` hanging as `3.`, the
+    /// numbers under `☐`): its marker at the parent's text, its text there
+    /// plus its own marker (the indent spaces' kern is pinned by
+    /// `NestedListColumnTests`).
     func testThePerLineShortcutsChangeNoOutput() throws {
         let captured = [
         """
@@ -874,7 +886,7 @@ final class ListContentTests: XCTestCase {
         text src2 | more
         """,
         """
-        text src0 | 1. a «g+W⟨3. ⟩-W⟨1. ⟩;g+W⟨3. ⟩-W⟨⟩» |     • x «g+W⟨⟩-W⟨⟩;g+W⟨    • ⟩-W⟨⟩» |         1. y «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨        2. ⟩-W⟨⟩» |         2. z «g+W⟨⟩-W⟨⟩;g+W⟨        2. ⟩-W⟨⟩» |     • w «g+W⟨⟩-W⟨⟩;g+W⟨    • ⟩-W⟨⟩» | 2. b «g+W⟨3. ⟩-W⟨2. ⟩;g+W⟨3. ⟩-W⟨⟩»
+        text src0 | 1. a «g+W⟨3. ⟩-W⟨1. ⟩;g+W⟨3. ⟩-W⟨⟩» |     • x «g+W⟨3. ⟩-W⟨    ⟩;g+W⟨3. ⟩+W⟨    • ⟩-W⟨    ⟩» |         1. y «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨        2. ⟩-W⟨⟩» |         2. z «g+W⟨⟩-W⟨⟩;g+W⟨        2. ⟩-W⟨⟩» |     • w «g+W⟨3. ⟩-W⟨    ⟩;g+W⟨3. ⟩+W⟨    • ⟩-W⟨    ⟩» | 2. b «g+W⟨3. ⟩-W⟨2. ⟩;g+W⟨3. ⟩-W⟨⟩»
         text src7 |     text «g+W⟨3. ⟩-W⟨    ⟩;g+W⟨3. ⟩-W⟨⟩»
         text src9 | 3. c «g+W⟨⟩-W⟨⟩;g+W⟨3. ⟩-W⟨⟩»
         """,
@@ -895,7 +907,7 @@ final class ListContentTests: XCTestCase {
         text src9 | 1. d «g+W⟨⟩-W⟨⟩;g+W⟨1. ⟩-W⟨⟩»
         """,
         """
-        text src0 | ☐ t «g+W⟨⟩-W⟨⟩;g+W⟨☐ ⟩-W⟨⟩» |     1. a «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨    2. ⟩-W⟨⟩» |     2. b «g+W⟨⟩-W⟨⟩;g+W⟨    2. ⟩-W⟨⟩»
+        text src0 | ☐ t «g+W⟨⟩-W⟨⟩;g+W⟨☐ ⟩-W⟨⟩» |     1. a «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨☐ ⟩+W⟨    2. ⟩-W⟨    ⟩» |     2. b «g+W⟨⟩-W⟨⟩;g+W⟨☐ ⟩+W⟨    2. ⟩-W⟨    ⟩»
         text src4 |     ──────────────────────────────── «g+W⟨☐ ⟩-W⟨    ⟩;g+W⟨☐ ⟩-W⟨⟩»
         text src5 | ☑ u «g+W⟨⟩-W⟨⟩;g+W⟨☑ ⟩-W⟨⟩»
         """
@@ -904,7 +916,7 @@ final class ListContentTests: XCTestCase {
         for (doc, expected) in zip(Self.shortcutDocuments, captured) {
             let actual = try dump(doc)
             // Structure: the expressions back to holes.
-            let holes = try NSRegularExpression(pattern: "(?<=«|;|li«)(0|g\\+W⟨[^⟩]*⟩-W⟨[^⟩]*⟩)(?=»|;)")
+            let holes = try NSRegularExpression(pattern: "(?<=«|;|li«)(0|g(?:[+-]W⟨[^⟩]*⟩)+)(?=»|;)")
             let range = NSRange(expected.startIndex..., in: expected)
             let expressions = holes.matches(in: expected, range: range).map { (expected as NSString).substring(with: $0.range) }
             let skeleton = holes.stringByReplacingMatches(in: expected, range: range, withTemplate: "#")

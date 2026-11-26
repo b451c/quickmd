@@ -81,6 +81,13 @@ struct ListNesting {
     /// (the definitions pre-pass: no paragraph is open after it).
     var awaitsItemContent: Bool { emptyItem != nil }
 
+    /// The item that owns the item line `text` read last — the open item
+    /// its indent stays inside (`1. a⏎   - b`: `b`'s line is in `a`) —
+    /// nil when that line was no item line or opened an item at the top.
+    /// A nested item's marker never starts left of its parent's text
+    /// (`MarkdownBlockParser.ListOwners.itemParents`).
+    private(set) var itemParent: Owner?
+
     /// A blank line: closes the open paragraph, never an item — but an empty
     /// item with nothing in it yet is over (`-⏎⏎  b`: `b` is no item's).
     mutating func blank() {
@@ -114,6 +121,7 @@ struct ListNesting {
         let indent = MarkdownBlockParser.indentColumns(line)
         let awaiting = emptyItem
         emptyItem = nil
+        itemParent = nil
         if isRule {
             close(deeperThan: indent)
             paragraphOpen = false
@@ -143,6 +151,7 @@ struct ListNesting {
         }
         if isItem, let innermost = markers.last {
             close(deeperThan: indent)
+            itemParent = items.last?.owner
             for (depth, marker) in markers.enumerated() {
                 items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine, depth: depth))
             }
