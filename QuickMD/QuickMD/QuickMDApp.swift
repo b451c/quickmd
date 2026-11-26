@@ -225,16 +225,16 @@ enum MessageAlert {
 
 extension OpenRecentMenu {
     /// The app's instance: the system's recent list (it follows the user's
-    /// setting for the number of items), opened through `DocumentOpener`,
-    /// cleared through `RecentDocumentsStore` (session list and system list
-    /// together, as the sidebar's trash button does).
+    /// setting for the number of items) through the store's one filter
+    /// (rows the reader removed stay hidden), opened through
+    /// `DocumentOpener`, cleared through `RecentDocumentsStore` (session list
+    /// and system list together, as the sidebar's trash button does).
+    /// Created at `install()` in `applicationDidFinishLaunching`.
     static let shared = OpenRecentMenu(
         mainMenu: { NSApp.mainMenu },
-        environment: .init(
-            recents: { NSDocumentController.shared.recentDocumentURLs },
+        environment: RecentDocumentsStore.shared.openRecentMenuEnvironment(
             open: { url, onFailure in DocumentOpener.open(url, onFailure: onFailure) },
-            reportFailure: { MessageAlert.run($0) },
-            clear: { RecentDocumentsStore.shared.clear() }))
+            reportFailure: { MessageAlert.run($0) }))
 }
 
 extension QuickMDAppDelegate {
@@ -242,9 +242,12 @@ extension QuickMDAppDelegate {
     /// test target compiles that file but not the live dependencies above.
     /// Not earlier than this: SwiftUI installs its document controller in
     /// its own `applicationWillFinishLaunching`.
+    /// The recent list's gates go in here too, before any reader's action can
+    /// clear (`RecentDocumentsStore.installGates`).
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         OpenRecentMenu.shared.install()
+        RecentDocumentsStore.shared.installGates()
     }
 }
 

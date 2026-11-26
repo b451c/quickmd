@@ -163,7 +163,8 @@ struct MarkdownView: View {
     /// the tab. Publishes only rare events (enter / leave, dirty, banner) — the
     /// body never reads anything per keystroke from it.
     @StateObject private var editSession = SourceEditSession()
-    /// This window's token in `SandboxAccessManager`'s Source Edit registry.
+    /// This window's token in `SandboxAccessManager`'s Source Edit registry,
+    /// and in `RecentDocumentsStore` (a window registers its document once).
     @State private var editAccessToken = UUID()
     /// The editor's find bar height (0 = hidden): the bar sits where the pills
     /// and banners float, so they move below it (`topChromeInset`).
@@ -760,9 +761,14 @@ struct MarkdownView: View {
         // is invalidated by a body pass (`ExportWindowContext`).
         .focusedSceneValue(\.exportWindowContext, exportContext)
         // A document can be moved or renamed while open: the session's URL
-        // and the watcher follow the view's (both set on appear too). A
-        // "file missing" from the old path no longer applies.
+        // and the watcher follow the view's (both set on appear too), and so
+        // does its row in the recent list (found through this window's token:
+        // the old path no longer exists). A "file missing" from the old path
+        // no longer applies.
         .onChange(of: documentURL) { url in
+            if let url {
+                RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
+            }
             editSession.environment.documentURL = url
             startWatching(url)
             if fileMissing {
@@ -1031,7 +1037,10 @@ struct MarkdownView: View {
             configureEditSession()
             bindExportContext()
             if let url = documentURL {
-                RecentDocumentsStore.shared.register(url)
+                // Once per window: a tab shown again, or the tabs that come
+                // forward while windows close at quit, add nothing, so Clear
+                // Menu / "Clear list" stay cleared.
+                RecentDocumentsStore.shared.noteOpened(url, window: editAccessToken)
             }
             startWatching(documentURL)
             // NSEvent.addLocalMonitorForEvents is GLOBAL for the app process —
@@ -2095,11 +2104,10 @@ struct MarkdownView: View {
             if let fragment = CrossDocumentAnchors.fragment(of: url) {
                 CrossDocumentAnchors.shared.request(fragment, for: finalURL)
             }
-            // Force open with our own app
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.open([finalURL], withApplicationAt: Bundle.main.bundleURL, configuration: config) { _, error in
-                reportFailure(error)
+            // Force open with our own app, through the one open path (it also
+            // tells the recent list about an already open document).
+            DocumentOpener.open(finalURL) { _ in
+                showToast(LocalLinkOpening.message(for: .openFailed, name: name))
             }
         } else {
             // Open in the default application for that file type — after a
