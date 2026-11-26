@@ -10,8 +10,8 @@ import CoreGraphics
 // no date of reading — the file's path, the position in it (a line number,
 // a short fingerprint of the text at that line: FNV-1a 64 of the block's
 // `anchorSignature`, never the text itself; the position inside the block
-// as a fraction; the block's row in the parse as a hint). One defaults key,
-// JSON. The sentence also names the file's size and modification date:
+// as a fraction). One defaults key, JSON. Not the block's row (review C5:
+// it follows from the line — the first block starting at or after it). The sentence also names the file's size and modification date:
 // they are NOT stored (review C1: the fingerprint is checked at every
 // opening, so they would decide nothing; storing less than the sentence
 // says is allowed, storing more is not).
@@ -47,8 +47,6 @@ struct ReadingPlaces: Equatable {
         /// Where the reader was, as a share: of the block's height inside it
         /// (0 to 1), of the space above it above the block (-1 to 0).
         let fraction: Double
-        /// The block's row in the parse (a hint).
-        let row: Int
     }
 
     /// What a save does with a document's entry.
@@ -63,7 +61,7 @@ struct ReadingPlaces: Equatable {
 
     /// Documents remembered at most; the least recently read goes first.
     static let capacity = 200
-    /// The largest line or row a stored place may name: a Markdown file of
+    /// The largest line a stored place may name: a Markdown file of
     /// more lines (at least 20 MB of bare newlines) is not a document
     /// anyone reads here; past it an entry is foreign or corrupt.
     static let maxLine = 10_000_000
@@ -146,7 +144,7 @@ struct ReadingPlaces: Equatable {
         guard let fraction = place.fraction, fraction.isFinite else { return .keep }
         // Past the last row's bottom (the list's bottom inset) is its end.
         return .remember(Entry(path: path, line: place.sourceLine, fingerprint: fingerprint(signature: place.signature),
-                               fraction: Double(min(max(fraction, -1), 1)), row: place.rowHint))
+                               fraction: Double(min(max(fraction, -1), 1))))
     }
 
     /// Saves `place`; true when anything changed (and must be written). An
@@ -193,7 +191,7 @@ struct ReadingPlaces: Equatable {
         guard old != new, let entry = byPath[old] else { return false }
         forget(path: old)
         return remember(Entry(path: new, line: entry.line, fingerprint: entry.fingerprint,
-                              fraction: entry.fraction, row: entry.row))
+                              fraction: entry.fraction))
     }
 
     /// Forgets every entry whose path `matches`; true when any went.
@@ -250,16 +248,19 @@ struct ReadingPlaces: Equatable {
     }
 
     /// Where the stored place is in `blocks` (the file's parse now), D9.2
-    /// as amended by review C1: the fingerprint is ALWAYS checked — first at
-    /// the stored row (one hash), then within `searchDistance` rows of it,
-    /// then the first block at or after its line; nil → the document opens
-    /// at the top. Never the stored row on trust: an equal size and
+    /// as amended by review C1 and C5: the row is the first block starting
+    /// at or after the stored line (the last block when the document now
+    /// ends before it); the fingerprint is ALWAYS checked — first there (one
+    /// hash), then within `searchDistance` rows of it, then the first block
+    /// at or after the line again; nil → the document opens at the top. Never the stored row on trust: an equal size and
     /// modification date do not mean equal rows (another version of the app
     /// parses differently; a same-size rewrite within a coarse timestamp,
     /// 1 s on HFS+ and SMB, 2 s on FAT). `work`: fingerprints compared (test
     /// seam).
     static func resolve(_ entry: Entry, in blocks: [MarkdownBlock], work: inout Int) -> AnchorResolver.Resolution? {
-        AnchorResolver.resolve(rowHint: entry.row, sourceLine: entry.line, in: blocks,
+        guard !blocks.isEmpty else { return nil }
+        let row = blocks.firstIndex { $0.sourceLine >= entry.line } ?? blocks.count - 1
+        return AnchorResolver.resolve(rowHint: row, sourceLine: entry.line, in: blocks,
                                sameRows: false, maxDistance: searchDistance, work: &work,
                                matches: { fingerprint(of: $0) == entry.fingerprint })
     }
@@ -282,12 +283,12 @@ struct ReadingPlaces: Equatable {
     }
 
     /// Whether a stored entry can be used as it is (review C3): a key that
-    /// is an absolute path of sane length, a line and a row from 0 to
-    /// `maxLine`, a finite fraction from -1 to 1. Anything else is foreign
+    /// is an absolute path of sane length, a line from 0 to `maxLine`, a
+    /// finite fraction from -1 to 1. Anything else is foreign
     /// or corrupt and is DROPPED, never repaired.
     static func isValid(_ entry: Entry) -> Bool {
         entry.path.hasPrefix("/") && entry.path.utf8.count <= maxPathBytes
-            && (0...maxLine).contains(entry.line) && (0...maxLine).contains(entry.row)
+            && (0...maxLine).contains(entry.line)
             && entry.fraction.isFinite && (-1...1).contains(entry.fraction)
     }
 

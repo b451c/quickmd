@@ -1405,7 +1405,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
                                 place: NavigationPlace(block: blocks[row], row: row, offset: 5, blockHeight: 20), at: point)
         }
         leave(3)
-        XCTAssertEqual(places.entries.map(\.row), [3])
+        XCTAssertEqual(places.entries.map(\.line), [blocks[3].sourceLine])
 
         store.clear()
         XCTAssertTrue(places.isRefused(window))
@@ -1419,7 +1419,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         system.appKitOpensAgain(document)
         XCTAssertFalse(places.isRefused(window), "opened again: its place is remembered again")
         leave(6)
-        XCTAssertEqual(places.entries.map(\.row), [6])
+        XCTAssertEqual(places.entries.map(\.line), [blocks[6].sourceLine])
 
         store.remove(doc("a"))
         XCTAssertTrue(places.isRefused(window))
@@ -1427,6 +1427,6 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(places.entries, [])
         store.noteOpenedAgain(doc("a"))
         leave(8)
-        XCTAssertEqual(places.entries.map(\.row), [8])
+        XCTAssertEqual(places.entries.map(\.line), [blocks[8].sourceLine])
     }
 }
