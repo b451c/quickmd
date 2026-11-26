@@ -65,6 +65,110 @@ enum PrintPreparation {
         let images = sources.isEmpty ? [:] : await renderDiagrams(sources)
         return PrintableDocument(blocks: blocks, diagramImages: images)
     }
+
+    // MARK: The window when the diagrams are ready
+
+    /// Which command a preparation is for.
+    enum Command: Equatable {
+        /// The print panel goes on the window: it must still be there.
+        case print
+        /// The PDF goes to the file the reader chose: written even if the
+        /// window closed meanwhile.
+        case export
+    }
+
+    /// The window the command came from, as it is NOW (read through the
+    /// window's live state, `ExportWindowContext`).
+    struct WindowState: Equatable {
+        /// The window closed while the diagrams rendered.
+        var isClosed = false
+        /// It is in Source Edit (Print and Export are off there: constraint 16).
+        var isEditing = false
+        /// The text it shows now — the saved text, == disk; nil when unknown.
+        var currentText: String?
+        /// An app-modal panel is up (folder access, a link confirmation, an
+        /// alert) or a sheet is on the window: a print panel begun now would
+        /// sit behind it.
+        var isBlocked = false
+    }
+
+    /// What to do once a preparation has ended.
+    enum Next: Equatable {
+        /// Show the print panel, or write the PDF, with what was prepared.
+        case present
+        /// The window's text changed meanwhile (a reload, a Source Edit save):
+        /// prepare once more with it.
+        case prepareAgain(String)
+        /// Look again shortly: something modal is in the way of the panel.
+        case wait
+        /// Nothing: the print's window closed, or the window is editing.
+        case drop
+    }
+
+    /// The first preparation and ONE more for a text that changed meanwhile;
+    /// after that what was prepared last is presented.
+    static let maximumPreparations = 2
+
+    /// The decision when a preparation ends (`preparations` done so far).
+    static func next(_ command: Command, prepared text: String, preparations: Int,
+                     window: WindowState) -> Next {
+        if window.isClosed { return command == .print ? .drop : .present }
+        if window.isEditing { return .drop }
+        if let current = window.currentText, !SourceEditSession.isSameText(current, text),
+           preparations < maximumPreparations {
+            return .prepareAgain(current)
+        }
+        if command == .print, window.isBlocked { return .wait }
+        return .present
+    }
+
+    /// Export as PDF after its save panel (which can stay up for minutes):
+    /// the text to prepare — the window's text NOW — or nil when it is in
+    /// Source Edit (no PDF). A window that closed meanwhile exports the text
+    /// it had at the command.
+    static func startingText(captured: String, window: WindowState) -> String? {
+        if window.isClosed { return captured }
+        if window.isEditing { return nil }
+        return window.currentText ?? captured
+    }
+
+    /// Prepares `text` and asks `next` about the window until the result can
+    /// be delivered: the document, or nil (dropped). `pause` is the short
+    /// wait while something modal is in the way. Both commands run this.
+    @MainActor
+    static func prepare(for command: Command, text: String,
+                        window: @MainActor () -> WindowState,
+                        prepare: @MainActor (String) async -> PrintableDocument,
+                        pause: @MainActor () async -> Void) async -> PrintableDocument? {
+        var text = text
+        var document = await prepare(text)
+        var preparations = 1
+        while true {
+            switch next(command, prepared: text, preparations: preparations, window: window()) {
+            case .present:
+                return document
+            case .drop:
+                return nil
+            case .prepareAgain(let current):
+                text = current
+                document = await prepare(current)
+                preparations += 1
+            case .wait:
+                await pause()
+            }
+        }
+    }
+
+    /// The document window a command belongs to: the focused scene's own
+    /// window, else the main or key window if it is a document window —
+    /// never a panel that happens to be key.
+    static func documentWindow<Window: AnyObject>(focused: Window?, main: Window?, key: Window?,
+                                                  documentWindows: [Window]) -> Window? {
+        if let focused { return focused }
+        return [main, key].compactMap { $0 }.first { candidate in
+            documentWindows.contains { $0 === candidate }
+        }
+    }
 }
 
 /// Where print's diagram pictures come from (`MermaidPDFRenderer.renderAll`
@@ -81,8 +185,8 @@ enum PrintPreparation {
 /// page generator, whichever path produced it.
 enum DiagramPictures {
 
-    /// One offscreen render.
-    enum Outcome {
+    /// One offscreen render (`OffscreenMermaidRender`).
+    enum Outcome: Equatable {
         case rendered(NSImage)
         /// The template reported a failed render (Mermaid's error text).
         case failed

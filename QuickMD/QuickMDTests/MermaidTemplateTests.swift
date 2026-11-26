@@ -190,4 +190,59 @@ final class MermaidTemplateTests: XCTestCase {
             .flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
         assertReadable(errorLayout(on: page), reported: report?.height, "viewer")
     }
+
+    // MARK: The offscreen render of print and PDF
+
+    /// Runs one `OffscreenMermaidRender` exactly as `MermaidPDFRenderer`
+    /// does — its completion closure holds the render — and returns the
+    /// outcome and whether the render was freed afterwards.
+    private func offscreen(_ source: String, template: URL?) -> (outcome: DiagramPictures.Outcome?, freed: Bool) {
+        weak var weakRender: OffscreenMermaidRender?
+        var outcome: DiagramPictures.Outcome?
+        let finished = expectation(description: "offscreen render finished")
+        do {
+            var render: OffscreenMermaidRender!
+            render = OffscreenMermaidRender(source: source, width: 532, timeout: 30,
+                                            templateURL: template, resourcesURL: Self.resources) { result in
+                // The same capture as `MermaidPDFRenderer.renderOffscreen`.
+                _ = render
+                outcome = result
+                finished.fulfill()
+            }
+            weakRender = render
+            render.start()
+        }
+        wait(for: [finished], timeout: 30)
+        // WebKit lets go of the message handler and the web view on its own
+        // schedule: wait (bounded) until the render is gone, never a fixed sleep.
+        let deadline = Date().addingTimeInterval(10)
+        while weakRender != nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        return (outcome, weakRender == nil)
+    }
+
+    /// The review of 1.17: the completion closure held the render and the
+    /// render held the closure, so every offscreen diagram leaked one render.
+    func testAnOffscreenRenderOfABrokenDiagramFailsAndIsFreed() {
+        let result = offscreen(Self.broken, template: Self.resources.appendingPathComponent("mermaid-template.html"))
+        XCTAssertEqual(result.outcome, .failed, "the template's explicit report, never a picture")
+        XCTAssertTrue(result.freed, "the render is freed once it has finished")
+    }
+
+    func testAnOffscreenRenderOfADiagramIsItsPictureAndIsFreed() {
+        let result = offscreen(Self.flowchart, template: Self.resources.appendingPathComponent("mermaid-template.html"))
+        guard case .rendered(let image)? = result.outcome else {
+            return XCTFail("no picture: \(String(describing: result.outcome))")
+        }
+        XCTAssertGreaterThan(image.size.width, 0)
+        XCTAssertGreaterThan(image.size.height, 10)
+        XCTAssertTrue(result.freed)
+    }
+
+    func testAnOffscreenRenderWithoutItsPageIsNotTheDiagramsFault() {
+        let result = offscreen(Self.flowchart, template: Self.resources.appendingPathComponent("missing.html"))
+        XCTAssertEqual(result.outcome, .timedOut, "nothing is marked failed for it")
+        XCTAssertTrue(result.freed)
+    }
 }

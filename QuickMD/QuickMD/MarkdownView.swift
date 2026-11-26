@@ -747,6 +747,12 @@ struct MarkdownView: View {
         .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
         .focusedSceneValue(\.discardSourceChangesAction, { editSession.discardChanges() })
+        // Print / Export as PDF read this window again when their diagrams
+        // are ready: its window, its text, whether it is editing — live.
+        .focusedSceneValue(\.exportWindowContext, ExportWindowContext(
+            window: { hostWindow },
+            currentText: { currentText },
+            isEditing: { editSession.isActive }))
         // A document can be moved or renamed while open: the session's URL
         // and the watcher follow the view's (both set on appear too). A
         // "file missing" from the old path no longer applies.

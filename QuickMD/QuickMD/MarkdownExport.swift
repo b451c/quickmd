@@ -71,6 +71,25 @@ struct FocusedExportDocumentLocationKey: FocusedValueKey {
     typealias Value = ExportDocumentLocation
 }
 
+/// The focused document window as Print and Export as PDF need it AFTER the
+/// command: their diagrams render for up to 20 s, and by then the window may
+/// show other text (a reload, a Source Edit save) or be editing. Closures over
+/// the window's view state (like `copyDocumentAction`), so they read it LIVE
+/// when called (`ExportTarget.state`).
+struct ExportWindowContext {
+    /// The document window (`WindowConfigurator`); nil before it reported.
+    let window: () -> NSWindow?
+    /// The text the window shows now — the saved text, == disk.
+    let currentText: () -> String
+    /// The window is in Source Edit now (what the menu's enabled state comes
+    /// from: `SourceEditMenuState.isEditing`).
+    let isEditing: () -> Bool
+}
+
+struct FocusedExportWindowContextKey: FocusedValueKey {
+    typealias Value = ExportWindowContext
+}
+
 /// `SourceEditMenuState` lives in SideBySide.swift (compiled into the tests).
 struct FocusedSourceEditStateKey: FocusedValueKey {
     typealias Value = SourceEditMenuState
@@ -129,6 +148,10 @@ extension FocusedValues {
     var exportDocumentLocation: ExportDocumentLocation? {
         get { self[FocusedExportDocumentLocationKey.self] }
         set { self[FocusedExportDocumentLocationKey.self] = newValue }
+    }
+    var exportWindowContext: ExportWindowContext? {
+        get { self[FocusedExportWindowContextKey.self] }
+        set { self[FocusedExportWindowContextKey.self] = newValue }
     }
     var searchAction: (() -> Void)? {
         get { self[FocusedSearchActionKey.self] }
@@ -709,15 +732,21 @@ class PDFExportManager {
     /// Windows whose export is in progress: save panel, diagrams, write.
     private static var exporting = PrintsInPreparation()
 
+    /// `context`: the focused window's live state (`ExportWindowContext`).
+    /// The text is read again when the save panel closes — it can stay up
+    /// for minutes, during a reload or a Source Edit save — and once more
+    /// when the diagrams are ready (`PrintPreparation.prepare(for:…)`); a
+    /// window in Source Edit by then writes no PDF (beep).
     static func exportToPDF(documentText: String, suggestedName: String = "document",
-                            documentURL: URL? = nil) {
+                            documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
             showError("No document content to export")
             return
         }
         // One export per window at a time, as Print: from the command until
         // the PDF is written or the panel is cancelled; a second one beeps.
-        let key = NSApp.keyWindow.map(ObjectIdentifier.init)
+        let target = ExportTarget(context: context)
+        let key = target.key
         guard exporting.begin(key) else {
             NSSound.beep()
             return
@@ -735,7 +764,12 @@ class PDFExportManager {
             Task { @MainActor in
                 defer { exporting.end(key) }
                 guard let url else { return }
-                let document = await Self.prepare(documentText: documentText)
+                guard let text = PrintPreparation.startingText(captured: documentText, window: target.state()),
+                      let document = await Self.prepare(for: .export, text: text, target: target) else {
+                    // The window went into Source Edit: Export is off there.
+                    NSSound.beep()
+                    return
+                }
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
                     Self.showError("Failed to generate PDF")
                     return
@@ -770,6 +804,16 @@ class PDFExportManager {
         await PrintPreparation.prepare(documentText: documentText) { sources in
             await MermaidPDFRenderer.renderAll(sources: sources, width: contentWidth)
         }
+    }
+
+    /// `prepare`, then the window as it is when the diagrams are ready
+    /// (`PrintPreparation.next`): the document to deliver, or nil (dropped).
+    static func prepare(for command: PrintPreparation.Command, text: String,
+                        target: ExportTarget) async -> PrintableDocument? {
+        await PrintPreparation.prepare(
+            for: command, text: text, window: { target.state() },
+            prepare: { await Self.prepare(documentText: $0) },
+            pause: { try? await Task.sleep(nanoseconds: 250_000_000) })
     }
 
     /// `documentURL` is the base for relative image paths (nil = untitled).
@@ -914,35 +958,32 @@ class PrintManager {
     private static var preparing = PrintsInPreparation()
 
     /// The same blocks and diagram pictures as Export as PDF
-    /// (`PDFExportManager.prepare`), then PDFKit's print panel on the window
-    /// the command came from. The panel appears once the diagrams are ready:
-    /// a diagram a light window already showed at 100 % is a cached
-    /// snapshot, any other renders offscreen (`MermaidPDFRenderer`: at most
-    /// 8 s per diagram, 20 s per document). Meanwhile the app stays usable
-    /// and nothing changes on screen, as with Export after its save panel; a
-    /// second Print of the same window beeps (`PrintsInPreparation`). No
-    /// panel if that window closed meanwhile, or if its document entered
-    /// Source Edit (Print is off while editing; the panel would land on the
-    /// editor and its prompts).
-    static func printDocument(documentText: String, documentURL: URL? = nil) {
+    /// (`PDFExportManager.prepare`), then PDFKit's print panel on the
+    /// document window the command came from (`ExportTarget`: the focused
+    /// scene's window, never a panel). The panel appears once the diagrams
+    /// are ready: a diagram a light window already showed at 100 % is a
+    /// cached snapshot, any other renders offscreen (`MermaidPDFRenderer`: at
+    /// most 8 s per diagram, 20 s per document). Meanwhile the app stays
+    /// usable; a second Print of the same window beeps (`PrintsInPreparation`).
+    /// When the diagrams are ready the window is asked again
+    /// (`PrintPreparation.next`): closed or in Source Edit -> no panel (Print
+    /// is off while editing); its text changed (a reload, a Source Edit save)
+    /// -> prepared once more with it; an app-modal panel or a sheet in the
+    /// way -> the panel waits for it.
+    static func printDocument(documentText: String, documentURL: URL? = nil,
+                              context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else { return }
-        let window = NSApp.keyWindow
-        let key = window.map(ObjectIdentifier.init)
+        let target = ExportTarget(context: context)
+        let key = target.key
         guard preparing.begin(key) else {
             NSSound.beep()
             return
         }
-        let closeWatch = WindowCloseWatch(window)
-        // True only if ANOTHER window edits this file: the command is off
-        // while the focused one does. Only a session that starts meanwhile
-        // drops the panel.
-        let wasEditing = SandboxAccessManager.shared.isEditing(documentURL)
         Task { @MainActor in
-            let document = await PDFExportManager.prepare(documentText: documentText)
+            let document = await PDFExportManager.prepare(for: .print, text: documentText, target: target)
             preparing.end(key)
-            guard !closeWatch.didClose,
-                  wasEditing || !SandboxAccessManager.shared.isEditing(documentURL) else { return }
-            present(document, documentURL: documentURL, on: window)
+            guard let document else { return }
+            present(document, documentURL: documentURL, on: target.window)
         }
     }
 
@@ -983,10 +1024,23 @@ class PrintManager {
         // The window ⌘P came from, not whichever is key now: the reader may
         // have switched windows while the diagrams rendered.
         if let window {
+            // The reader sees the window the sheet lands on: its tab is
+            // selected, a minimised window comes back. Only while QuickMD is
+            // the active app — focus is never taken from another app; then
+            // the sheet waits on its window.
+            if NSApp.isActive { bringForward(window) }
             printOperation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
         } else {
             printOperation.run()
         }
+    }
+
+    private static func bringForward(_ window: NSWindow) {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if let group = window.tabGroup, group.selectedWindow !== window {
+            group.selectedWindow = window
+        }
+        window.makeKeyAndOrderFront(nil)
     }
 
     private static func showError(_ message: String) {
@@ -999,10 +1053,48 @@ class PrintManager {
     }
 }
 
+/// The document window a Print or an Export came from, and how to read it
+/// when the diagrams are ready (`PrintPreparation.WindowState`).
+@MainActor
+struct ExportTarget {
+    let window: NSWindow?
+    let context: ExportWindowContext?
+    private let closeWatch: WindowCloseWatch
+
+    init(context: ExportWindowContext?) {
+        // The focused scene's own window; else the main or key window if it
+        // is a document window — never a panel that happens to be key.
+        let window = PrintPreparation.documentWindow(focused: context?.window(), main: NSApp.mainWindow,
+                                                     key: NSApp.keyWindow,
+                                                     documentWindows: WindowTabbing.documentWindows)
+        self.window = window
+        self.context = context
+        self.closeWatch = WindowCloseWatch(window)
+    }
+
+    /// One job per window at a time (`PrintsInPreparation`); nil = no window.
+    var key: ObjectIdentifier? { window.map(ObjectIdentifier.init) }
+
+    /// The window now: closed, editing (its own session — not a path
+    /// lookup, which a rename would fool), its text, what is in the way: an
+    /// app-modal panel (folder access, a link confirmation, the editor
+    /// chooser, an alert), a sheet on the window, or a menu / drag being
+    /// tracked (the run loop in its event-tracking mode).
+    func state() -> PrintPreparation.WindowState {
+        let isClosed = closeWatch.didClose
+        return PrintPreparation.WindowState(
+            isClosed: isClosed,
+            isEditing: !isClosed && (context?.isEditing() ?? false),
+            currentText: isClosed ? nil : context?.currentText(),
+            isBlocked: NSApp.modalWindow != nil || window?.attachedSheet != nil
+                || RunLoop.main.currentMode == .eventTracking)
+    }
+}
+
 /// Notes that a window closed while its print was being prepared, so no
 /// panel is begun on it. Selector-based: the observation ends with the
 /// object, and nothing crosses an actor (`willClose` posts on main).
-private final class WindowCloseWatch: NSObject {
+final class WindowCloseWatch: NSObject {
     private(set) var didClose = false
 
     init(_ window: NSWindow?) {
@@ -1180,12 +1272,13 @@ struct ExportPDFCommand: View {
     @FocusedValue(\.exportName) private var exportName
     @FocusedValue(\.exportDocumentLocation) private var documentLocation
     @FocusedValue(\.sourceEditState) private var sourceEditState
+    @FocusedValue(\.exportWindowContext) private var windowContext
 
     var body: some View {
         Button("Export as PDF\u{2026}") {
             if let text = documentText {
                 PDFExportManager.exportToPDF(documentText: text, suggestedName: exportName ?? "document",
-                                             documentURL: documentLocation?.url)
+                                             documentURL: documentLocation?.url, context: windowContext)
             }
         }
         // While editing the export would be of the saved text, not the screen
@@ -1199,11 +1292,13 @@ struct PrintCommand: View {
     @FocusedValue(\.documentText) private var documentText
     @FocusedValue(\.exportDocumentLocation) private var documentLocation
     @FocusedValue(\.sourceEditState) private var sourceEditState
+    @FocusedValue(\.exportWindowContext) private var windowContext
 
     var body: some View {
         Button("Print\u{2026}") {
             if let text = documentText {
-                PrintManager.printDocument(documentText: text, documentURL: documentLocation?.url)
+                PrintManager.printDocument(documentText: text, documentURL: documentLocation?.url,
+                                           context: windowContext)
             }
         }
         .disabled((documentText?.isEmpty ?? true) || sourceEditState?.allowsSavedTextCommands == false)
