@@ -58,7 +58,8 @@ struct ReadingPlaces: Equatable {
         /// FNV-1a 64 of the block's `anchorSignature`, as a signed bit
         /// pattern (exact in JSON): a fingerprint, never the text.
         let fingerprint: Int64
-        /// Where inside the block the reader was, as a share of its height.
+        /// Where the reader was, as a share: of the block's height inside it
+        /// (0 to 1), of the space above it above the block (-1 to 0).
         let fraction: Double
         /// The block's row in the parse (a hint).
         let row: Int
@@ -254,9 +255,13 @@ struct ReadingPlaces: Equatable {
     }
 
     /// The offset below its block's top that puts the reader back: the
-    /// stored share of the block's height now.
-    static func offset(of entry: Entry, inBlockOfHeight height: CGFloat) -> CGFloat {
-        CGFloat(entry.fraction) * height
+    /// stored share of the block's height now, or — for a place in the
+    /// space above the block (a negative share) — of that space now
+    /// (`NavigationPlace.fraction`), never further up than the space.
+    static func offset(of entry: Entry, inBlockOfHeight height: CGFloat, gapAbove gap: CGFloat) -> CGFloat {
+        let fraction = CGFloat(entry.fraction)
+        guard fraction.isFinite else { return 0 }
+        return fraction < 0 ? max(fraction, -1) * gap : fraction * height
     }
 
     // MARK: Stored form

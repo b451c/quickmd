@@ -74,11 +74,16 @@ struct NavigationPlace: Equatable {
                   blockHeight: blockHeight, gapAbove: gapAbove)
     }
 
-    /// Where inside its block the place is, as a share of the block's height
-    /// (0 = its top, 1 = its bottom; below 0 in the space above it); nil
-    /// when the height was not known. What a stored place keeps (T2c).
+    /// Where the place is, as a share — what a stored place keeps (T2c),
+    /// with the same rule as `offset(inBlockOfHeight:gapAbove:)`:
+    /// - inside the block, of the block's height (0 = its top, 1 = its
+    ///   bottom);
+    /// - in the space above it, of THAT space (-1 = the top of the space,
+    ///   just under the block before; 0 = the block's top).
+    /// Nil when the size it is a share of was not known.
     var fraction: CGFloat? {
-        blockHeight > 0 ? offset / blockHeight : nil
+        if offset < 0 { return gapAbove > 0 ? max(offset / gapAbove, -1) : nil }
+        return blockHeight > 0 ? offset / blockHeight : nil
     }
 
     /// The same block of the same parse as `other` (the offsets may differ).

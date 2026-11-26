@@ -1601,14 +1601,9 @@ struct MarkdownView: View {
         // among its own neighbours again).
         let table = measured.table
         let measuredNow = table.count == cachedBlocks.count
-        let shown = containers.presentation
         guard let landing = history.go(command, in: cachedBlocks, blockHeight: { row in
                   measuredNow && row < table.heights.count ? table.heights[row] : nil
-              }, gapAbove: { row in
-                  guard measuredNow, row < table.count else { return nil }
-                  if let shown, let listRow = shown.shownRow(ofDocumentRow: row) { return shown.table.spacing(listRow) }
-                  return table.spacing(row)
-              }),
+              }, gapAbove: { listGapAbove(documentRow: $0) }),
               landing.row < cachedBlocks.count else {
             NSSound.beep()
             return
@@ -1673,8 +1668,22 @@ struct MarkdownView: View {
               found.row < cachedBlocks.count else { return }
         let heights = measured.table.heights
         let height = found.row < heights.count ? heights[found.row] : 0
-        requestScroll(to: cachedBlocks[found.row].id,
-                      anchor: .offset(ReadingPlaces.offset(of: entry, inBlockOfHeight: height)), animated: false)
+        let offset = ReadingPlaces.offset(of: entry, inBlockOfHeight: height,
+                                          gapAbove: listGapAbove(documentRow: found.row) ?? 0)
+        requestScroll(to: cachedBlocks[found.row].id, anchor: .offset(offset), animated: false)
+    }
+
+    /// The space above the parse's row `row` as the list lays it out now:
+    /// the shown pair (a fold or a closed `<details>` before it changes the
+    /// pair), the parse's own pair for a block a landing reveals (it lands
+    /// among its own neighbours again). Nil before the first height table.
+    private func listGapAbove(documentRow row: Int) -> CGFloat? {
+        let table = measured.table
+        guard table.count == cachedBlocks.count, row >= 0, row < table.count else { return nil }
+        if let shown = containers.presentation, let listRow = shown.shownRow(ofDocumentRow: row) {
+            return shown.table.spacing(listRow)
+        }
+        return table.spacing(row)
     }
 
     /// The reader leaves the document (D9.3: the window resigns key — a tab

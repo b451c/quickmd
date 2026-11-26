@@ -28,7 +28,9 @@ import AppKit
 ///   `testTheTwoHundredMostRecentlyReadAreKeptInOrder`;
 /// - the precedence without `overruled` →
 ///   `testAFragmentOrASourceEditLandingWinsOverTheRememberedPlace`;
-/// - files inside the app remembered → `testADocumentInsideTheAppIsNeverRemembered`.
+/// - files inside the app remembered → `testADocumentInsideTheAppIsNeverRemembered`;
+/// - a place above a block stored or restored as a share of the BLOCK →
+///   `testAPlaceInTheSpaceAboveABlockIsStoredAsAShareOfThatSpace`.
 final class ReadingPlacesTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -362,9 +364,39 @@ final class ReadingPlacesTests: XCTestCase {
         var places = ReadingPlaces()
         places.save(place(4, in: blocks, offset: 60, height: 240), path: "/a.md", stamp: stamp)
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
-        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 240), 60)
-        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 360), 90, "zoomed in")
-        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 120), 30, "a wider window")
+        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 240, gapAbove: 14), 60)
+        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 360, gapAbove: 21), 90, "zoomed in")
+        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 120, gapAbove: 14), 30, "a wider window")
+    }
+
+    /// A place in the space ABOVE a block is stored as a share of that
+    /// space (a negative fraction), never of the block: the space comes
+    /// from the pair of blocks and the zoom, not from the width or the
+    /// block's height (constraint 18). Same field, no new one: the
+    /// privacy sentence fixes what is stored.
+    func testAPlaceInTheSpaceAboveABlockIsStoredAsAShareOfThatSpace() throws {
+        let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
+        var places = ReadingPlaces()
+        // 20 pt into the 24.5 pt space above a one-line paragraph (20 pt).
+        places.save(NavigationPlace(block: blocks[4], row: 4, offset: -20, blockHeight: 20, gapAbove: 24.5),
+                    path: "/a.md", stamp: stamp)
+        let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
+        XCTAssertEqual(stored.fraction, -20 / 24.5, accuracy: 1e-12)
+        // Narrower: the paragraph wraps to four lines, the space is the same.
+        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 80, gapAbove: 24.5), -20, accuracy: 1e-9)
+        // Zoomed to 150 %: the space grows with the zoom, the block's wrap
+        // does not matter.
+        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 30, gapAbove: 36.75), -30, accuracy: 1e-9)
+        XCTAssertEqual(ReadingPlaces.offset(of: stored, inBlockOfHeight: 120, gapAbove: 36.75), -30, accuracy: 1e-9)
+        // A stored share beyond the space (edited defaults) never lands
+        // inside the block before.
+        let beyond = ReadingPlaces.Entry(path: "/a.md", line: stored.line, fingerprint: stored.fingerprint, fraction: -5,
+                                         row: stored.row, size: stored.size, modified: stored.modified)
+        XCTAssertEqual(ReadingPlaces.offset(of: beyond, inBlockOfHeight: 80, gapAbove: 24.5), -24.5)
+        // The space above not known when the place was read: nothing to say,
+        // the stored place stands.
+        XCTAssertEqual(ReadingPlaces.saving(NavigationPlace(block: blocks[4], row: 4, offset: -20, blockHeight: 20),
+                                            path: "/a.md", stamp: stamp), .keep)
     }
 
     // MARK: - Precedence at an opening (D9.2, D9.4)
