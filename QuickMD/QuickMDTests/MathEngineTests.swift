@@ -1324,6 +1324,101 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(wrapped, 0, "the fixtures exercise the old view's second line")
     }
 
+    // MARK: - v1.17: a hostile formula cannot hang the window
+
+    /// A formula nested deeper than `MathInk.maximumNesting` is never handed
+    /// to the typesetter, and one nested deeper than the parser can take
+    /// (`MathInk.parsesSafely`) never to the parser: a `$$` block shows its
+    /// source (`typesets` is false), an inline one its italic literal, a
+    /// quote's its code-font source, print its source. Deciding that costs
+    /// time linear in the formula — 1 000 nested `\sqrt` cost 5.5 s per
+    /// typeset before (and a `$$` was typeset three times); in this Debug
+    /// build the parser alone crashed at 600. Formulas within the limits
+    /// still draw.
+    @MainActor
+    func testADeeplyNestedFormulaIsShownAsItsSourceAtLinearCost() {
+        let theme = Self.lightTheme
+        let shapes: [(String, (Int) -> String)] = [
+            ("sqrt", { String(repeating: #"\sqrt{"#, count: $0) + "x" + String(repeating: "}", count: $0) }),
+            ("power", { String(repeating: "x^{", count: $0) + "y" + String(repeating: "}", count: $0) }),
+            ("frac", { String(repeating: #"\frac{1}{"#, count: $0) + "x" + String(repeating: "}", count: $0) }),
+            ("group", { String(repeating: #"\left("#, count: $0) + "x" + String(repeating: #"\right)"#, count: $0) }),
+        ]
+        for (name, nested) in shapes {
+            // Past the list limit (parsed, not typeset), past the parser's.
+            for deep in [nested(100), nested(1000)] {
+                XCTAssertFalse(MathRendering.swiftMath.typesets(deep), "\(name): a $$ block shows its source")
+                XCTAssertNil(MathRendering.swiftMath.inlineImage(deep, theme, 14), "\(name): the italic literal")
+                XCTAssertNil(MathRendering.swiftMath.displayImage?(deep, theme, 20, MathGround.page(theme)), name)
+                XCTAssertNil(MathFormula.render(deep, fontSize: 14, textColor: .black, background: .white),
+                             "\(name): print")
+            }
+            let shallow = nested(12)
+            XCTAssertTrue(MathRendering.swiftMath.typesets(shallow), "\(name): within the limit")
+            XCTAssertNotNil(MathRendering.swiftMath.inlineImage(shallow, theme, 14), name)
+        }
+        // Unbraced chains: no deeper than their commands.
+        XCTAssertFalse(MathInk.parsesSafely(String(repeating: #"\sqrt"#, count: MathInk.maximumCommands + 1) + " x"))
+        XCTAssertFalse(MathInk.parsesSafely(String(repeating: #"\frac1"#, count: MathInk.maximumCommands + 1) + "2"))
+        XCTAssertTrue(MathInk.parsesSafely(#"\left\{ \frac{a}{b} \right\} \\ \{x\}"#))
+        XCTAssertTrue(MathInk.parsesSafely(String(repeating: "{", count: MathInk.maximumSourceNesting) + "x"
+                                           + String(repeating: "}", count: MathInk.maximumSourceNesting)))
+        XCTAssertFalse(MathInk.parsesSafely(String(repeating: "{", count: MathInk.maximumSourceNesting + 1) + "x"))
+        // At the limit and one past it.
+        let atLimit = shapes[1].1(MathInk.maximumNesting - 1), past = shapes[1].1(MathInk.maximumNesting)
+        var error: NSError?
+        let list = MTMathListBuilder.build(fromString: atLimit, error: &error)
+        XCTAssertEqual(MathInk.nesting(of: list, limit: 1000), MathInk.maximumNesting)
+        XCTAssertTrue(MathInk.nestsWithinLimit(list))
+        XCTAssertNotNil(MathFormula.typeset(atLimit, fontSize: 14, textColor: .black, background: .white))
+        XCTAssertFalse(MathInk.nestsWithinLimit(MTMathListBuilder.build(fromString: past, error: &error)))
+        XCTAssertNil(MathFormula.typeset(past, fontSize: 14, textColor: .black, background: .white))
+        // Linear: past the list limit, 3× the nesting costs about 3× (the
+        // parse and the walk), not the typesetter's growth (`\frac`: 9×).
+        let result = CostScaling.compare(small: 80, factor: 3, limit: 5) { n in
+            let latex = shapes[2].1(n)
+            return { _ = MathFormula.typeset(latex, fontSize: 14, textColor: .black, background: .white) }
+        }
+        XCTAssertLessThan(result.ratio, 5, "\(result)")
+    }
+
+    /// A `$$` block is typeset once per parse for its row and its view, and
+    /// not again when the window's width changes; the `typesets` check is
+    /// one more (black on white, print's key). Before: three per parse and
+    /// one per width change. A work counter, not a cache probe: the count
+    /// holds whatever the cache held before (a fresh formula, every step
+    /// after its first typeset is a lookup of the entry just made).
+    @MainActor
+    func testADisplayFormulaIsTypesetOnceForItsRowAndItsView() {
+        let theme = Self.lightTheme
+        let latex = #"\frac{a}{b} + \text{"# + UUID().uuidString + "}"
+        let parsed = MarkdownBlockParser(theme: theme, fontScale: 1).parse("$$\n" + latex + "\n$$")
+        let before = MathFormula.typesetsForTesting
+        // The parse task's main-actor step, then a width change.
+        let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: parsed)
+        guard case .mathBlock = blocks.first?.content else { return XCTFail("a $$ block") }
+        let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
+        let measured = BlockHeightMeasurer.measureMathRows(raw.mathPendingRows, in: raw, blocks: blocks, theme: theme,
+                                                           fontScale: 1, contentWidth: 600, math: .swiftMath)
+        let narrower = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 300,
+                                                   math: nil)
+        _ = BlockHeightMeasurer.measureMathRows(narrower.mathPendingRows, in: narrower, blocks: blocks, theme: theme,
+                                                fontScale: 1, contentWidth: 300, math: .swiftMath)
+        // The view.
+        let view = MathFormulaView()
+        view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
+                  background: NSColor(theme.backgroundColor))
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, 2, "the check, then one for row and view")
+        XCTAssertEqual(view.rendered?.image.size.height,
+                       measured.table.heights[0] - 2 * BlockLayout.Math.verticalPadding
+                       - 2 * BlockLayout.Document.mathOuterVerticalPadding)
+        // Bounded.
+        for index in 0..<(MathFormula.cacheLimit + 8) {
+            _ = MathFormula.cachedDisplay("x_{\(index)}", fontSize: 7, textColor: .black, background: .white)
+        }
+        XCTAssertLessThanOrEqual(MathFormula.cachedDisplayCountForTesting, MathFormula.cacheLimit)
+    }
+
     /// A `$$` formula reads to accessibility as an image labelled with its
     /// LaTeX source.
     @MainActor

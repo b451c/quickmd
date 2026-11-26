@@ -984,8 +984,8 @@ class PrintManager {
 enum PrintableMath {
     static func displayImage(_ latex: String, textColor: NSColor = .black,
                              background: NSColor = .white) -> NSImage? {
-        MathFormula.render(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
-                           background: background)?.image
+        MathFormula.cachedDisplay(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
+                                  background: background).map { MathFormula.rendered($0).image }
     }
 
     /// `color`: a formula that is link text prints in the link's colour
