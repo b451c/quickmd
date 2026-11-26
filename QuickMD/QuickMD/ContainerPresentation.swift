@@ -10,22 +10,24 @@ import CoreGraphics
 //
 //  * `RowPresentation` — the rows of one parse the list shows, given ONE set
 //    of hidden rows, with the height table cut to match. It knows nothing
-//    about what hid them: today the only source of hidden rows is closed
-//    containers (`DocumentContainers.hiddenRows`); another (heading folding)
-//    joins by adding its rows to the same set, and nothing downstream —
-//    the list, its update rule, the anchor and selection carry — changes.
-//  * `DocumentContainers` — one window's `<details>` state: the reader's
-//    choices (by `HTMLContainer.key`, so they survive edits elsewhere in the
-//    file) and the presentation built from them, rebuilt only when an input
-//    changes (a parse, a measurement, a toggle) and never per body
+//    about what hid them: the sources are closed containers
+//    (`DocumentContainers.hiddenRows`) and folded sections (`HeadingFolds`,
+//    v1.17), unioned into the same set; nothing downstream — the list, its
+//    update rule, the anchor and selection carry — knows which one hid a row.
+//  * `DocumentContainers` — one window's state of what the reader hid: the
+//    `<details>` choices (by `HTMLContainer.key`, so they survive edits
+//    elsewhere in the file), the folded sections (`folds`, by heading id)
+//    and the ONE presentation built from both, rebuilt only when an input
+//    changes (a parse, a measurement, a toggle, a fold) and never per body
 //    evaluation.
 //  * `BlockListUpdate` — what `VirtualBlockList` does with a new (blocks,
 //    table) pair: install, redraw, or nothing. A toggle reinstalls only when
 //    it changed WHICH rows are shown; rows are then matched by block id
 //    (scroll anchor, selection), never by index.
 //
-// A document without containers does no work in any of them: no
-// presentation, no toggle state, and the list compares nothing.
+// A document without containers, where nothing is folded, does no work in
+// any of them: no presentation, no toggle state, and the list compares
+// nothing.
 //
 // Compiled into the app and the test target (no view code).
 
@@ -135,16 +137,18 @@ struct RowPresentation {
 
 // MARK: - One window's state
 
-/// The reader's `<details>` state in one window and what it makes the list
-/// show. `MarkdownView` holds one (`@State`) and hands the list
-/// `presentation` (nil: the parse itself) and `version`.
+/// The reader's `<details>` state and folded sections in one window, and
+/// what they make the list show. `MarkdownView` holds one (`@State`) and
+/// hands the list `presentation` (nil: the parse itself) and `version`.
 ///
 /// The presentation is built when an input changes — `install` (a parse
-/// landed, or a measurement at a new width), `toggle`, `reveal` — and read
-/// for free otherwise: the view's body runs on every search keystroke,
-/// height report and toast. A height report patches it in place
-/// (`replaceHeight`). For a document without containers `install` keeps
-/// nothing and every other call returns at once.
+/// landed, or a measurement at a new width), `toggle`, `toggleFold`,
+/// `reveal` — and read for free otherwise: the view's body runs on every
+/// search keystroke, height report and toast. A height report patches it in
+/// place (`replaceHeight`). For a document without containers or headings
+/// `install` keeps nothing and every other call returns at once; with
+/// headings and nothing folded it keeps the parse's arrays (no copy) and
+/// builds nothing.
 struct DocumentContainers {
     /// What the presentation is built from: the parse's blocks and their
     /// measurement.
@@ -160,8 +164,9 @@ struct DocumentContainers {
     private(set) var containers: [HTMLContainer] = []
     /// The parse's row of each container's summary, by container id.
     private var summaryRows: [Int] = []
-    /// The parse's row of every block, by block id — only for a document
-    /// with containers (`documentRow(ofReportedBlock:listRow:)`).
+    /// The parse's row of every block, by block id — only for a parse with
+    /// containers, or once a fold hid rows of it
+    /// (`documentRow(ofReportedBlock:listRow:)`, `reveal`).
     private var rowById: [String: Int] = [:]
     /// The reader's choices, by `HTMLContainer.key`: open (true) or closed.
     /// A container the reader never toggled follows its tag. Only keys of
@@ -174,8 +179,10 @@ struct DocumentContainers {
     /// What the list shows; nil for a document without containers (the
     /// list is handed the parse itself).
     private(set) var presentation: RowPresentation?
-    /// Bumped by every toggle and reveal: the list redraws its rows even
-    /// when nothing was shown or hidden (an empty `<details>`'s control
+    /// The folded sections: the second source of hidden rows.
+    private(set) var folds = HeadingFolds()
+    /// Bumped by every toggle, fold and reveal: the list redraws its rows
+    /// even when nothing was shown or hidden (an empty `<details>`'s control
     /// still turns), and reinstalls when the shown rows changed
     /// (`VirtualBlockList.rowStateVersion`, `BlockListUpdate`).
     private(set) var version = 0
@@ -209,20 +216,30 @@ struct DocumentContainers {
     /// current presentation: a report measured before a toggle can arrive
     /// after it, and its row then names another block (the report was
     /// dropped, the row showed its estimate for a frame). -1 when the block
-    /// is not in this parse; `listRow` itself for a document without
-    /// containers (the list shows the parse's rows).
+    /// is not in this parse; `listRow` itself while this parse never had a
+    /// presentation (no containers, nothing folded: the list shows the
+    /// parse's rows).
     func documentRow(ofReportedBlock id: String, listRow: Int) -> Int {
-        guard !containers.isEmpty else { return listRow }
+        guard !rowById.isEmpty else { return listRow }
         return rowById[id] ?? -1
     }
 
+    /// Whether the heading `blockId` has a section to fold (its chevron).
+    func canFold(blockId: String) -> Bool { folds.canFold(blockId: blockId) }
+
+    /// Whether the reader folded the section of heading `blockId`.
+    func isFolded(blockId: String) -> Bool { folds.isFolded(blockId: blockId) }
+
     /// A parse landed (new `contentVersion`), or the same parse was measured
-    /// again (same version, new table). Reads the containers once per
-    /// parse and carries the reader's choices over to it (`carriedChoices`).
-    /// `table` / `rhythm` are `blocks`' measurement (may be unmeasured),
-    /// `fontScale` the parse's.
+    /// again (same version, new table). Reads the containers and the
+    /// sections once per parse and carries the reader's choices and folds
+    /// over to it (`carriedChoices`, `HeadingFolds.install`). `table` /
+    /// `rhythm` are `blocks`' measurement (may be unmeasured), `fontScale`
+    /// the parse's; `anchorIds` makes the headings' GitHub ids (asked only
+    /// while something is folded).
     mutating func install(blocks: [MarkdownBlock], contentVersion: Int, table: BlockHeightTable,
-                          rhythm: [BlockLayout.Spacing.Row], fontScale: CGFloat) {
+                          rhythm: [BlockLayout.Spacing.Row], fontScale: CGFloat,
+                          anchorIds: ([MarkdownBlock]) -> [String: String] = HeadingFolds.anchorIds) {
         if contentVersion != self.contentVersion {
             self.contentVersion = contentVersion
             let previous = containers
@@ -240,7 +257,8 @@ struct DocumentContainers {
             }
             if !chosen.isEmpty { chosen = Self.carriedChoices(chosen, from: previous, to: containers) }
         }
-        guard !containers.isEmpty else {
+        folds.install(blocks: blocks, contentVersion: contentVersion, anchorIds: anchorIds)
+        guard !containers.isEmpty || folds.hasSections else {
             source = nil
             presentation = nil
             return
@@ -258,16 +276,28 @@ struct DocumentContainers {
         rebuild()
     }
 
-    /// Opens every closed container around the block `blockId` — a search
-    /// match, a heading, a link target inside a closed `<details>` — walking
-    /// up from its innermost one (`HTMLContainer.parent`). True when any
-    /// opened.
+    /// The reader folded or unfolded the section of heading `blockId`
+    /// (its chevron).
+    mutating func toggleFold(blockId: String) {
+        guard let source, folds.toggle(blockId: blockId, blocks: source.blocks) else { return }
+        version += 1
+        rebuild()
+    }
+
+    /// Shows the block `blockId` — a search match, a heading, a link target
+    /// inside a closed `<details>` or a folded section: opens every closed
+    /// container around it, walking up from its innermost one
+    /// (`HTMLContainer.parent`), and unfolds exactly the folds that hide it
+    /// (its ancestors in the outline; a heading's own fold stays). One
+    /// rebuild for all of them. True when anything changed.
     @discardableResult
     mutating func reveal(blockId: String) -> Bool {
-        guard !containers.isEmpty, let source,
-              let block = source.blocks.first(where: { $0.id == blockId }) else { return false }
+        // `rowById` exists whenever something can be hidden: built at
+        // install for containers, at the first fold otherwise.
+        guard !containers.isEmpty || folds.hasFolds, let source,
+              let row = rowById[blockId], row < source.blocks.count else { return false }
         var changed = false
-        var next = block.container
+        var next = containers.isEmpty ? nil : source.blocks[row].container
         while let id = next, let container = container(id) {
             if !isOpen(container) {
                 chosen[container.key] = true
@@ -276,6 +306,7 @@ struct DocumentContainers {
             // A parent's id is lower: the walk ends.
             next = container.parent.flatMap { $0 < id ? $0 : nil }
         }
+        if folds.reveal(row: row) { changed = true }
         guard changed else { return false }
         version += 1
         rebuild()
@@ -291,16 +322,33 @@ struct DocumentContainers {
         presentation = presentation?.replacingHeight(height, atDocumentRow: row)
     }
 
-    /// The presentation of `source` for the current choices. The ONE place
-    /// the hidden rows are gathered: another source of hidden rows (heading
-    /// folding) is added to `hidden` here, before the presentation is built.
+    /// The presentation of `source` for the current choices and folds. The
+    /// ONE place the hidden rows are gathered: each source gives its own
+    /// set — closed containers, folded sections — and the presentation is
+    /// cut from their union. Without containers and with nothing folded the
+    /// list shows the parse itself: nothing is built.
     private mutating func rebuild() {
         guard let source else {
             presentation = nil
             return
         }
-        let chosen = self.chosen
-        let hidden = Self.hiddenRows(of: source.blocks, isOpen: { chosen[$0.key] ?? $0.kind.isOpenByDefault })
+        var hidden = IndexSet()
+        if !containers.isEmpty {
+            let chosen = self.chosen
+            hidden = Self.hiddenRows(of: source.blocks, isOpen: { chosen[$0.key] ?? $0.kind.isOpenByDefault })
+        }
+        if folds.hasFolds { hidden.formUnion(folds.hiddenRows()) }
+        guard !containers.isEmpty || !hidden.isEmpty else {
+            presentation = nil
+            return
+        }
+        // From the first presentation of a parse on, reports and reveals
+        // find rows by block id, for the rest of that parse (a report
+        // measured in these rows can arrive after the next fold).
+        if rowById.isEmpty {
+            rowById.reserveCapacity(source.blocks.count)
+            for row in source.blocks.indices { rowById[source.blocks[row].id] = row }
+        }
         presentation = RowPresentation(blocks: source.blocks, table: source.table, rhythm: source.rhythm,
                                        fontScale: source.fontScale, hidden: hidden)
         #if DEBUG

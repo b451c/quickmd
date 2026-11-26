@@ -1284,7 +1284,7 @@ struct MarkdownBlockParser: Sendable {
             // source line keeps `sourceLine` non-decreasing across the block list
             // (definitions in the middle of a document would otherwise make the
             // final block point backwards).
-            blocks.append(.text(index: blockIndex, footnoteText, sourceLine: max(allLines.count - 1, 0)))
+            blocks.append(.footnoteList(index: blockIndex, footnoteText, sourceLine: max(allLines.count - 1, 0)))
             blockIndex += 1
         }
 

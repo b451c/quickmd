@@ -268,6 +268,10 @@ struct MarkdownView: View {
     private struct ParsedAndMeasured: @unchecked Sendable {
         let parsed: ParsedDocument
         let measured: MeasuredBlocks
+        /// The headings' GitHub ids (`HeadingFolds.anchorIds`), made off the
+        /// main thread when something was folded as the parse started — the
+        /// folds are carried over by them. Nil otherwise.
+        let anchorIds: [String: String]?
     }
 
     /// Nothing to show yet: no blocks at all, or blocks whose height table is
@@ -865,6 +869,10 @@ struct MarkdownView: View {
                 readingFontScale: isReadingMode && Double(scale) != renderedFontScale ? scale : nil)
             // Keyed by the link, so valid across this re-parse.
             let imageSizes = heightCache.imageSizesSnapshot
+            // Folds are carried by the headings' ids, which take the inline
+            // pass of every title: made here, off the main thread, and only
+            // while the reader has something folded.
+            let carriesFolds = containers.folds.hasFolds
             let out: ParsedAndMeasured = await Task.detached(priority: .userInitiated) {
                 let blocks = MarkdownBlockParser(theme: currentTheme, fontScale: scale).parse(text)
                 // Pre-compute per-text-block metadata on the background thread so the
@@ -897,7 +905,8 @@ struct MarkdownView: View {
                                                   imageSizes: imageSizes, math: nil)
                     : MeasuredBlocks.empty
                 return ParsedAndMeasured(parsed: ParsedDocument(blocks: blocks, textMeta: meta),
-                                         measured: measured)
+                                         measured: measured,
+                                         anchorIds: carriesFolds ? HeadingFolds.anchorIds(of: blocks) : nil)
             }.value
             // SwiftUI cancels this task when the id changes (new text, theme or
             // zoom) but the detached parse above keeps running to completion —
@@ -933,9 +942,13 @@ struct MarkdownView: View {
                                                       contentWidth: width, math: .swiftMath)
                 : .empty
             // Before anything below can ask to reveal a block (landing,
-            // cross-document anchor): the containers of THESE blocks.
+            // cross-document anchor): the containers and sections of THESE
+            // blocks, the reader's choices and folds carried over. (A fold
+            // made while this parse ran makes its ids here, once.)
+            let anchorIds = out.anchorIds
             containers.install(blocks: blocks, contentVersion: contentVersion, table: measured.table,
-                               rhythm: measured.rhythm, fontScale: scale)
+                               rhythm: measured.rhythm, fontScale: scale,
+                               anchorIds: { anchorIds ?? HeadingFolds.anchorIds(of: $0) })
             headings = ToCEntry.entries(of: blocks)
             // A landing that waited for THIS parse (Source Edit saved, then
             // left before the re-parse arrived): requested in the transaction
@@ -1660,9 +1673,10 @@ struct MarkdownView: View {
         containers.toggle(id)
     }
 
-    /// Opens every closed container block `blockId` is inside (its
-    /// innermost one and up its parents).
-    private func revealContainers(of blockId: String) {
+    /// Shows block `blockId`: opens every closed container it is inside
+    /// (its innermost one and up its parents) and unfolds exactly the
+    /// folded sections that hide it — one rebuild (`DocumentContainers.reveal`).
+    private func revealHiddenRows(of blockId: String) {
         containers.reveal(blockId: blockId)
     }
 
@@ -1870,10 +1884,12 @@ struct MarkdownView: View {
     /// the coordinator acts on, so asking twice for the same block scrolls twice
     /// and an unrelated body re-evaluation scrolls not at all.
     private func requestScroll(to blockId: String, anchor: VirtualBlockList.Anchor, animated: Bool) {
-        // A heading, match or anchor inside a closed `<details>`: open it
-        // (and every one around it) first, as a browser's find does. The
-        // list installs the new rows before it scrolls.
-        revealContainers(of: blockId)
+        // A heading, match or anchor inside a closed `<details>` or a folded
+        // section: open it (and every one around it) first, as a browser's
+        // find does. The ONE place a jump reveals — Contents, links, search
+        // focus, the Source Edit landing all come through here. The list
+        // installs the new rows before it scrolls.
+        revealHiddenRows(of: blockId)
         scrollRequestToken += 1
         scrollRequest = VirtualBlockList.ScrollRequest(blockId: blockId, anchor: anchor,
                                                       animated: animated, token: scrollRequestToken)
