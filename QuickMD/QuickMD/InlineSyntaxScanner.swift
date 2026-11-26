@@ -56,7 +56,9 @@ enum InlineSyntaxScanner {
 
         /// Two linear passes. Parens first, everywhere (a destination is not
         /// code). Then brackets, skipping code spans (code spans outrank
-        /// brackets) and the destination after a `](` — the renderer consumes
+        /// brackets), inline HTML comments (raw HTML outranks brackets too:
+        /// `![a <!-- b](x) c -->](y.png)` is ONE picture, its alt as written,
+        /// GitHub) and the destination after a `](` — the renderer consumes
         /// it as the link's, so a backtick in a URL (`[a](u`x) [b](v)`) must
         /// not open a "span" that swallows a later link's `[`.
         private static func build(_ text: String) -> (brackets: [Int: Int], parens: [Int: Int]) {
@@ -65,10 +67,15 @@ enum InlineSyntaxScanner {
                 let parens = pairParens(bytes)
                 var openBrackets: [Int] = []
                 var codeSpans = CodeSpanScanner()
+                var comments = InlineCommentScanner()
                 var i = 0
                 while i < bytes.count {
                     if isEscape(bytes, at: i, before: bytes.count) { i += 2; continue }
                     if bytes[i] == backtick, let end = codeSpans.end(bytes, at: i) {
+                        i = end
+                        continue
+                    }
+                    if bytes[i] == lessThan, let end = comments.end(bytes, at: i) {
                         i = end
                         continue
                     }
@@ -464,6 +471,33 @@ enum InlineSyntaxScanner {
 
     private static let backslash = UInt8(ascii: "\\")
     private static let backtick = UInt8(ascii: "`")
+    private static let lessThan = UInt8(ascii: "<")
+
+    /// Complete inline HTML comments met left to right in one text, read as
+    /// `HTMLBlockSyntax.skippingInlineComment` reads them (`<!--`, then the
+    /// first `-->` from its third byte on: `<!-->` is one): the bracket
+    /// matchers pass over them. Once a `<!--` finds no `-->`, no later one
+    /// is searched (it would find none): linear.
+    fileprivate struct InlineCommentScanner {
+        private var closerMissing = false
+
+        /// The offset just past the comment starting at `i`, nil when none
+        /// starts there or it never closes (then it is literal text).
+        mutating func end(_ bytes: Bytes, at i: Int) -> Int? {
+            guard !closerMissing, i + 3 < bytes.count, bytes[i + 1] == UInt8(ascii: "!"),
+                  bytes[i + 2] == UInt8(ascii: "-"), bytes[i + 3] == UInt8(ascii: "-") else { return nil }
+            var dashes = 0
+            var j = i + 2
+            while j < bytes.count {
+                let byte = bytes[j]
+                j += 1
+                if byte == UInt8(ascii: ">"), dashes >= 2 { return j }
+                dashes = byte == UInt8(ascii: "-") ? dashes + 1 : 0
+            }
+            closerMissing = true
+            return nil
+        }
+    }
 
     /// Code spans as CommonMark defines them — the ONE rule for the renderer
     /// (`MarkdownRenderer`, through `CodeSpanTable`), the bracket scans here
@@ -611,6 +645,7 @@ enum InlineSyntaxScanner {
         var depth = 0
         var i = open
         var codeSpans = CodeSpanScanner()
+        var comments = InlineCommentScanner()
         /// Built on the first inner `](` only: a depth scan per `](` that
         /// never closes went to the end of the line each time (quadratic on
         /// `![x` + `[a](` × N, review round 7).
@@ -618,6 +653,8 @@ enum InlineSyntaxScanner {
         while i < bytes.count {
             if isEscape(bytes, at: i, before: bytes.count) { i += 2; continue }
             if bytes[i] == backtick, let end = codeSpans.end(bytes, at: i) { i = end; continue }
+            // Raw HTML outranks brackets, as in `PairTable.build`.
+            if bytes[i] == lessThan, let end = comments.end(bytes, at: i) { i = end; continue }
             switch bytes[i] {
             case UInt8(ascii: "["): depth += 1
             case UInt8(ascii: "]"):

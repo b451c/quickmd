@@ -1170,7 +1170,7 @@ struct MarkdownRenderer: Sendable {
         // (`escapesDisabled`) is front matter, which has no math.
         var formulas = escapesDisabled || formulasDisabled ? InlineMathSegmenter.Cursor()
             : InlineMathSegmenter.Cursor(text, codeSpans: parse.codeSpans, entities: !entitiesLiteral)
-        // Every `-->` search of the line (the `<` case, images): linear.
+        // Every `-->` search of the line (the `<` case): linear.
         var commentClosers = HTMLBlockSyntax.CommentCloserCache()
 
         while let byte = remaining.utf8.first {
@@ -1208,8 +1208,7 @@ struct MarkdownRenderer: Sendable {
                 remaining = text[end...]
                 continue
             case UInt8(ascii: "!"):
-                if let (attr, rest) = tryParseImage(&remaining, pairs: parse.pairs, codeSpans: parse.codeSpans,
-                                                    closers: &commentClosers) {
+                if let (attr, rest) = tryParseImage(&remaining, pairs: parse.pairs) {
                     parse.append(.atom(attr, .imagePlaceholder))
                     remaining = rest
                     continue
@@ -1708,23 +1707,14 @@ struct MarkdownRenderer: Sendable {
     /// grammar as standalone image blocks (`InlineSyntaxScanner`): inline
     /// destinations with titles / `<…>`, and reference images through the
     /// document's definitions.
-    /// `closers` / `codeSpans`: the line's (`renderInlineFormatting`). A
-    /// comment that opens in the alt text and closes after its `]` makes it
-    /// no picture (`HTMLBlockSyntax.commentCrossesBracket`): the `!` and `[`
-    /// are then read as text and a bracket, and the comment as a comment.
-    private func tryParseImage(_ remaining: inout Substring, pairs: InlineSyntaxScanner.PairTable,
-                               codeSpans: InlineSyntaxScanner.CodeSpanTable,
-                               closers: inout HTMLBlockSyntax.CommentCloserCache) -> (AttributedString, Substring)? {
+    /// A `]` inside an inline comment closes nothing (`InlineSyntaxScanner
+    /// .PairTable`): `![a <!-- x](y) -->z` is no picture ("![a z"),
+    /// `![a <!-- b](x) c -->](y.png)` is one, its alt as written (GitHub).
+    private func tryParseImage(_ remaining: inout Substring,
+                               pairs: InlineSyntaxScanner.PairTable) -> (AttributedString, Substring)? {
         guard remaining.hasPrefix("!["),
               let image = InlineSyntaxScanner.image(atStartOf: remaining, references: referenceDefinitions,
                                                     pairs: pairs) else { return nil }
-        let utf8 = remaining.utf8
-        if image.alt.utf8.contains(UInt8(ascii: "<")),
-           HTMLBlockSyntax.commentCrossesBracket(in: remaining, from: utf8.index(remaining.startIndex, offsetBy: 2),
-                                                 to: utf8.index(remaining.startIndex, offsetBy: 2 + image.alt.utf8.count),
-                                                 codeSpans: codeSpans, closers: &closers) {
-            return nil
-        }
 
         var attr = AttributedString(image.alt.isEmpty ? "[Image]" : "[Image: \(decodedText(image.alt))]")
         attr.setDualFont(size: scaled(14), italic: true, fonts: theme.fonts)

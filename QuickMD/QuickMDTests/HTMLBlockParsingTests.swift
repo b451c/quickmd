@@ -576,6 +576,32 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
     }
 
+    /// A `]` inside an inline comment closes no bracket (raw HTML outranks
+    /// brackets, `InlineSyntaxScanner.PairTable`). GitHub: `![a <!-- b](x)
+    /// c -->](y.png)` is ONE picture, alt "a <!-- b](x) c -->" as written,
+    /// in text and on its own line — never a "!" and a link.
+    func testABracketInsideACommentClosesNothing() throws {
+        let renderer = MarkdownRenderer(theme: theme)
+        let inline = renderer.renderInline("text ![a <!-- b](x) c -->](y.png) more")
+        XCTAssertEqual(String(inline.characters), "text [Image: a <!-- b](x) c -->] more")
+        let linked = inline.runs.filter { $0.link != nil }.map { String(inline[$0.range].characters) }
+        XCTAssertEqual(linked, ["[Image: a <!-- b](x) c -->]"])
+        guard case .image(let url, let alt, _, _) = try XCTUnwrap(parse("![a <!-- b](x) c -->](y.png)").first).content else {
+            return XCTFail("no picture")
+        }
+        XCTAssertEqual(url, "y.png")
+        XCTAssertEqual(alt, "a <!-- b](x) c -->")
+        // A comment that never closes is text: its `]` counts (GitHub: the
+        // image `![a <!-- b](x)`).
+        XCTAssertEqual(String(renderer.renderInline("![a <!-- b](x) c").characters), "[Image: a <!-- b] c")
+        // Many comments in brackets: still one linear pass.
+        let cost = CostScaling.compare(small: 12_500, limit: 24) { n in
+            let line = String(repeating: "[<!-- ] -->", count: n) + String(repeating: "]", count: n)
+            return { _ = renderer.renderInline(line) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
     // MARK: - Round 2: what follows a comment, and comments beside tags
 
     /// GitHub: `one⏎⏎<!-- a --> <!-- b -->⏎⏎two` draws one and two only;
