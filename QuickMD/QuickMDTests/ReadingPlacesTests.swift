@@ -15,12 +15,11 @@ import AppKit
 ///
 /// Negative controls (each checked by breaking the code on purpose and
 /// seeing the named test fail):
-/// - no distance limit in the stored place's resolve (`maxDistance` nil) →
-///   `testAChangedFileLooksForTheFingerprintOnlyFiftyRowsAround` and
-///   `testAnOpeningCostsTheSameAtTwoHundredAndTenThousandBlocks`;
+/// - the search limited to a window of rows around the line's row (round 2's
+///   ±50) → `testAPlaceIsFoundHoweverFarTheRowItsLineNamesHasDrifted`;
+/// - the search not nearest-first (from row 0) → `testTheHashesAnOpeningCosts`;
 /// - the stored row taken on trust (`sameRows` true, the first draft's rule
-///   for an unchanged-looking file) → `testTheStoredRowIsCheckedByItsFingerprintEveryTime`
-///   and the cost test;
+///   for an unchanged-looking file) → `testTheStoredRowIsCheckedByItsFingerprintEveryTime`;
 /// - the very top remembered like any place →
 ///   `testTheVeryTopStoresNothingAndForgetsTheEntry`;
 /// - an unchanged place written again (no "changed?" check in `remember`) →
@@ -37,7 +36,7 @@ import AppKit
 /// - a rename keeping the old name's entry → `testARenameMovesThePlaceToTheNewKey`;
 /// - a clear or a remove not refusing the windows open then →
 ///   `testAWindowOpenAtAClearStoresNothingAtEverySavePointInEveryOrder`;
-/// - no validation at decode, or the ±50 window without saturating
+/// - no validation at decode, or the outward search without saturating
 ///   arithmetic → `testAForeignOrCorruptEntryIsDroppedAndNothingTraps`
 ///   (the latter traps the test process, as it trapped the app);
 /// - a reopen handing the list points of the estimated height instead of
@@ -244,10 +243,10 @@ final class ReadingPlacesTests: XCTestCase {
         // The resolver itself never traps on a hint at either end of Int.
         let blocks = parse(paragraphs(60).joined(separator: "\n\n"))
         for hint in [Int.max, Int.min, Int.max - 10, Int.min + 10] {
-            for window in [nil, ReadingPlaces.searchDistance] as [Int?] {
+            for content in [true, false] {
                 var work = 0
                 let found = AnchorResolver.resolve(rowHint: hint, sourceLine: 10, in: blocks, sameRows: false,
-                                                   maxDistance: window, work: &work, matches: { _ in true })
+                                                   work: &work, matches: { _ in content })
                 XCTAssertNotNil(found)
             }
         }
@@ -506,26 +505,24 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertNil(ReadingPlaces.resolve(stored, in: shorter, work: &work))
     }
 
-    /// The fingerprint counts only within 50 rows of the stored row: a
-    /// block further away that reads the same is another block (D9.2).
-    func testAChangedFileLooksForTheFingerprintOnlyFiftyRowsAround() throws {
+    /// The row a stored LINE names now drifts by the lines inserted above,
+    /// not by the blocks (review round 3 E1; the reviewer's probe): a
+    /// 120-line code block added at the top of 200 one-line paragraphs moves
+    /// the reader's paragraph ONE row (row 100 → 101) but the row at its old
+    /// line sixty. The fingerprint is looked for outward from that row over
+    /// the whole document, so the paragraph is found where it is.
+    func testAPlaceIsFoundHoweverFarTheRowItsLineNamesHasDrifted() throws {
         let before = parse(paragraphs(200).joined(separator: "\n\n"))
         var places = ReadingPlaces()
-        let reader = 20
-        places.save(place(reader, in: before), path: "/a.md")
+        places.save(place(100, in: before), path: "/a.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
-        for added in [50, 51] {
-            let after = parse((paragraphs(added, from: 1_000) + paragraphs(200)).joined(separator: "\n\n"))
-            var work = 0
-            let found = try XCTUnwrap(ReadingPlaces.resolve(stored, in: after, work: &work))
-            if added == ReadingPlaces.searchDistance {
-                XCTAssertEqual(found, .init(row: reader + added, match: .signature))
-            } else {
-                XCTAssertEqual(found.match, .sourceLine, "\(added) rows away is not the block")
-                XCTAssertNotEqual(found.row, reader + added)
-            }
-            XCTAssertLessThanOrEqual(work, 2 * ReadingPlaces.searchDistance + 1)
-        }
+        let code = "```\n" + (0..<120).map { "code line \($0)" }.joined(separator: "\n") + "\n```"
+        let after = parse(([code] + paragraphs(200)).joined(separator: "\n\n"))
+        let lineRow = try XCTUnwrap(after.firstIndex { $0.sourceLine >= stored.line })
+        XCTAssertGreaterThan(101 - lineRow, 50, "the row at the old line drifted by the lines, not the blocks")
+        var work = 0
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: after, work: &work), .init(row: 101, match: .signature))
+        XCTAssertLessThanOrEqual(work, 2 * (101 - lineRow) + 1)
     }
 
     /// Zoom, theme and width change a block's height, not where in it the
@@ -639,42 +636,74 @@ final class ReadingPlacesTests: XCTestCase {
 
     // MARK: - The cost of an opening
 
-    /// Opening a document does not get slower with its size: the defaults
-    /// are decoded once per process, each opening is one dictionary read,
-    /// a place where it was costs one fingerprint, a changed file's place
-    /// compares at most the ±50 rows around it — the same work
-    /// at 200 and at 10 000 blocks. Work counters, never the clock.
-    func testAnOpeningCostsTheSameAtTwoHundredAndTenThousandBlocks() throws {
-        let base = parse(paragraphs(200).joined(separator: "\n\n"))
-        XCTAssertEqual(base.count, 200)
-        // 10 000 rows: the 200 repeated (the resolver reads rows, not ids).
-        let tenThousand = Array(repeating: base, count: 50).flatMap { $0 }
-        XCTAssertEqual(tenThousand.count, 10_000)
+    /// Opening a document costs what the review asked for, counted in
+    /// fingerprints compared (never the clock): the defaults are decoded
+    /// once per process and each opening is one dictionary read; an
+    /// unchanged document costs ONE hash; a block now 6 000 rows from the
+    /// row its line names costs at most 2 × 6 000 + 1; no match anywhere
+    /// costs each block once.
+    func testTheHashesAnOpeningCosts() throws {
+        let small = parse(paragraphs(10).joined(separator: "\n\n"))
         let places = store()
         for index in 0..<ReadingPlaces.capacity {
-            places.save(place(index % 90 + 1, in: base), for: url("doc\(index)"), key: key(url("doc\(index)")))
+            places.save(place(index % 9 + 1, in: small), for: url("doc\(index)"), key: key(url("doc\(index)")))
         }
-        let reader = 70
-        places.save(place(reader, in: base), for: url("target"), key: key(url("target")))
         let relaunched = store()
         for _ in 0..<1_000 { _ = relaunched.entry(for: url("doc5"), key: key(url("doc5"))) }
-        let stored = try XCTUnwrap(relaunched.entry(for: url("target"), key: key(url("target"))))
         #if DEBUG
         XCTAssertEqual(relaunched.decodes, 1)
         XCTAssertEqual(relaunched.writes, 0, "looking up writes nothing")
         #endif
 
-        var costs: [[Int]] = []
-        for blocks in [base, tenThousand] {
-            var atHint = 0, gone = 0
-            XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, work: &atHint)?.row, reader)
-            var missing = stored
-            missing = .init(path: missing.path, line: missing.line, fingerprint: 42, fraction: missing.fraction)
-            _ = ReadingPlaces.resolve(missing, in: blocks, work: &gone)
-            costs.append([atHint, gone])
-        }
-        XCTAssertEqual(costs[0], [1, costs[0][1]])
-        XCTAssertEqual(costs[0], costs[1], "the same work at 200 and 10 000 blocks")
-        XCTAssertLessThanOrEqual(costs[1][1], 2 * ReadingPlaces.searchDistance + 1)
+        let blocks = parse(paragraphs(10_000).joined(separator: "\n\n"))
+        XCTAssertEqual(blocks.count, 10_000)
+        var table = ReadingPlaces()
+        table.save(place(3_000, in: blocks), path: "/a.md")
+        let stored = try XCTUnwrap(table.entry(forPath: "/a.md"))
+
+        var unchanged = 0
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, work: &unchanged), .init(row: 3_000, match: .hint))
+        XCTAssertEqual(unchanged, 1)
+
+        // The block with that fingerprint now 6 000 rows from the line's row.
+        let far = ReadingPlaces.Entry(path: "/a.md", line: stored.line,
+                                      fingerprint: ReadingPlaces.fingerprint(of: blocks[9_000]), fraction: 0.5)
+        var farWork = 0
+        XCTAssertEqual(ReadingPlaces.resolve(far, in: blocks, work: &farWork), .init(row: 9_000, match: .signature))
+        XCTAssertLessThanOrEqual(farWork, 2 * 6_000 + 1)
+        XCTAssertGreaterThanOrEqual(farWork, 6_000, "it had to look that far")
+
+        // Five rows away: at most 2 × 5 + 1, whatever the document's size.
+        let near = ReadingPlaces.Entry(path: "/a.md", line: stored.line,
+                                       fingerprint: ReadingPlaces.fingerprint(of: blocks[3_005]), fraction: 0.5)
+        var nearWork = 0
+        XCTAssertEqual(ReadingPlaces.resolve(near, in: blocks, work: &nearWork), .init(row: 3_005, match: .signature))
+        XCTAssertLessThanOrEqual(nearWork, 2 * 5 + 1)
+
+        let none = ReadingPlaces.Entry(path: "/a.md", line: stored.line, fingerprint: 42, fraction: 0.5)
+        var noneWork = 0
+        XCTAssertEqual(ReadingPlaces.resolve(none, in: blocks, work: &noneWork), .init(row: 3_000, match: .sourceLine))
+        XCTAssertEqual(noneWork, 10_000, "each block once")
+    }
+
+    /// 10 000 identical lines (one-line paragraphs): every fingerprint is
+    /// the same, so the line decides. Unchanged, the reader's own block (one
+    /// hash). With identical lines added above, the block now standing at
+    /// the stored line: the nearest equal fingerprint to the line's row is
+    /// that row itself — the same text at the same line of the file, which
+    /// is all that tells such blocks apart.
+    func testTenThousandIdenticalLinesReopenOnTheirLine() throws {
+        let same = Array(repeating: "The same line.", count: 10_000)
+        let blocks = parse(same.joined(separator: "\n\n"))
+        XCTAssertEqual(blocks.count, 10_000)
+        var places = ReadingPlaces()
+        places.save(place(7_321, in: blocks), path: "/a.md")
+        let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
+        var work = 0
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, work: &work), .init(row: 7_321, match: .hint))
+        XCTAssertEqual(work, 1)
+        let more = parse((Array(repeating: "The same line.", count: 3) + same).joined(separator: "\n\n"))
+        let found = try XCTUnwrap(ReadingPlaces.resolve(stored, in: more, work: &work))
+        XCTAssertEqual(more[found.row].sourceLine, stored.line)
     }
 }

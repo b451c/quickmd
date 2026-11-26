@@ -68,9 +68,6 @@ struct ReadingPlaces: Equatable {
     /// The longest stored key, in UTF-8 bytes (`PATH_MAX` is 1 024 on
     /// macOS; room for any canonical path, not for garbage).
     static let maxPathBytes = 4_096
-    /// How far from its row a stored block is looked for when the file
-    /// changed (D9.2): further away it is another block that reads the same.
-    static let searchDistance = 50
 
     /// Paths, most recently read first.
     private(set) var order: [String] = []
@@ -248,11 +245,18 @@ struct ReadingPlaces: Equatable {
     }
 
     /// Where the stored place is in `blocks` (the file's parse now), D9.2
-    /// as amended by review C1 and C5: the row is the first block starting
-    /// at or after the stored line (the last block when the document now
-    /// ends before it); the fingerprint is ALWAYS checked — first there (one
-    /// hash), then within `searchDistance` rows of it, then the first block
-    /// at or after the line again; nil → the document opens at the top. Never the stored row on trust: an equal size and
+    /// as amended by review C1, C5 and E1: the row is the first block
+    /// starting at or after the stored line (the last block when the
+    /// document now ends before it); the fingerprint is ALWAYS checked —
+    /// first there (one hash), then outward from it, nearest first, over the
+    /// whole document (the row a LINE names drifts by the lines inserted
+    /// above, not by the blocks, so no window of rows around it is safe:
+    /// a 120-line code block added at the top moves the block 1 row and the
+    /// line's row 60), then the first block at or after the line; nil → the
+    /// document opens at the top. Among equal fingerprints the one nearest
+    /// to the line's row wins: the line is the only evidence left of which
+    /// one the reader was on, and the nearest is the one that moved least
+    /// (for an unchanged document, the block itself). Never the stored row on trust: an equal size and
     /// modification date do not mean equal rows (another version of the app
     /// parses differently; a same-size rewrite within a coarse timestamp,
     /// 1 s on HFS+ and SMB, 2 s on FAT). `work`: fingerprints compared (test
@@ -261,7 +265,7 @@ struct ReadingPlaces: Equatable {
         guard !blocks.isEmpty else { return nil }
         let row = blocks.firstIndex { $0.sourceLine >= entry.line } ?? blocks.count - 1
         return AnchorResolver.resolve(rowHint: row, sourceLine: entry.line, in: blocks,
-                               sameRows: false, maxDistance: searchDistance, work: &work,
+                               sameRows: false, work: &work,
                                matches: { fingerprint(of: $0) == entry.fingerprint })
     }
 

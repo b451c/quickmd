@@ -180,8 +180,11 @@ enum PlaceShare {
 ///    the rows). One look, whatever the document's size.
 /// 3. The NEAREST row with that content — nearest, not first: a document
 ///    may repeat a block (two `---`, the same short paragraph), and after an
-///    edit the block is still within a few rows of where it was. One pass
-///    that stops as soon as no later row can be nearer.
+///    edit the block is still within a few rows of where it was. Searched
+///    outward from the hint, nearest first (the lower row first at equal
+///    distance), over the whole document, stopping at the first row with
+///    the content: a match d rows away costs at most 2d + 1 comparisons,
+///    none costs each block once.
 /// 4. The first block starting at or after the place's source line — the
 ///    block itself was edited.
 ///
@@ -220,13 +223,9 @@ enum AnchorResolver {
 
     /// The rule with the content test as a predicate (`matches`: does this
     /// block hold the place's content). `work` counts the blocks whose
-    /// content was compared (test seam: one when the hint holds, and the
-    /// scan stops early). `maxDistance`: step 3 looks only at the rows this
-    /// close to the hint (a stored place, T2c D9.2: a block further away is
-    /// another one that happens to read the same); nil = the whole document
-    /// (the list's anchor, Back / Forward).
+    /// content was compared (test seam: one when the hint holds; 2d + 1 at
+    /// most for a match d rows away).
     static func resolve(rowHint: Int, sourceLine: Int, in blocks: [MarkdownBlock], sameRows: Bool,
-                        maxDistance: Int? = nil,
                         work: inout Int, matches: (MarkdownBlock) -> Bool) -> Resolution? {
         guard !blocks.isEmpty else { return nil }
         if blocks.indices.contains(rowHint) {
@@ -234,33 +233,19 @@ enum AnchorResolver {
             work += 1
             if matches(blocks[rowHint]) { return Resolution(row: rowHint, match: .hint) }
         }
-        var best: Int?
-        var bestDistance = Int.max
-        // The rows step 3 may look at: all, or the window around the hint
-        // (empty when the hint is that far outside the document). Saturating
-        // arithmetic: a hint can come from stored data (review C3: a
-        // foreign `Int.max` trapped on every opening of that document).
-        var first = 0
-        var last = blocks.count - 1
-        if let maxDistance {
-            first = max(first, saturating(rowHint, plus: -maxDistance))
-            last = min(last, saturating(rowHint, plus: maxDistance))
-        }
-        for index in stride(from: first, through: last, by: 1) {
-            // Past the hint, the distance only grows: nothing left can win.
-            if index > rowHint, distance(index, rowHint) >= bestDistance { break }
-            // Already compared above.
-            if index == rowHint { continue }
-            let block = blocks[index]
+        // Outward from the hint: `below` walks down, `above` up, the nearer
+        // one next (`below` at equal distance). A hint outside the document
+        // starts at its nearest end. Saturating arithmetic: a hint can come
+        // from stored data (review C3: a foreign `Int.max` trapped).
+        var below = min(saturating(rowHint, plus: -1), blocks.count - 1)
+        var above = max(saturating(rowHint, plus: 1), 0)
+        while below >= 0 || above < blocks.count {
+            let takeBelow = below >= 0 && (above >= blocks.count || distance(rowHint, below) <= distance(above, rowHint))
+            let index = takeBelow ? below : above
+            if takeBelow { below -= 1 } else { above += 1 }
             work += 1
-            guard matches(block) else { continue }
-            let distance = distance(index, rowHint)
-            if distance < bestDistance {
-                best = index
-                bestDistance = distance
-            }
+            if matches(blocks[index]) { return Resolution(row: index, match: .signature) }
         }
-        if let best { return Resolution(row: best, match: .signature) }
         if let row = blocks.firstIndex(where: { $0.sourceLine >= sourceLine }) {
             return Resolution(row: row, match: .sourceLine)
         }
