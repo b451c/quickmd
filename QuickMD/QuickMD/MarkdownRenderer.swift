@@ -151,6 +151,12 @@ struct MarkdownRenderer: Sendable {
     /// True only for a heading's id text (`headingAnchorText`): no formula
     /// atoms, the inline pass alone, as GitHub's id reads it.
     private var formulasDisabled = false
+    /// True only for a heading's id text (`headingAnchorText`): an inline
+    /// HTML comment leaves the spaces around it, as in GitHub's id
+    /// (`## Install <!-- old --> guide` is `install--guide`, `## Install
+    /// <!-- old -->` is `install-`). Everywhere else a comment collapses
+    /// them as a browser does (`renderInlineFormatting`).
+    private var commentSpacesKept = false
 
     /// `text` with its character references decoded, unless `entitiesLiteral`.
     private func decodedText(_ text: String) -> String {
@@ -620,10 +626,12 @@ struct MarkdownRenderer: Sendable {
     /// Formulas are NOT atoms here (`formulasDisabled`): GitHub finds math
     /// after its inline pass and takes the id from that pass's text, so
     /// `# $(a)_n + x_{i}$` is `an--xi` there although QuickMD shows (and
-    /// Contents lists) the formula.
+    /// Contents lists) the formula. An inline HTML comment is no text, but
+    /// the spaces around it stay (`commentSpacesKept`), as in GitHub's id.
     func headingAnchorText(_ title: String) -> String {
         var githubText = self
         githubText.formulasDisabled = true
+        githubText.commentSpacesKept = true
         let attributed = githubText.renderInlineFormatting(title)
         var text = ""
         for run in attributed.runs {
@@ -1224,11 +1232,21 @@ struct MarkdownRenderer: Sendable {
                 // they are not searched again (no quadratic run of `<!--`).
                 if !commentCloserMissing, HTMLBlockSyntax.opensComment(remaining) {
                     if var rest = HTMLBlockSyntax.skippingInlineComment(remaining) {
-                        // `a <!-- x --> b` reads "a b", one space, as a
-                        // browser collapses it.
-                        if remaining.startIndex > text.startIndex,
-                           text[text.index(before: remaining.startIndex)] == " " {
-                            rest = rest.drop(while: { $0 == " " })
+                        // As a browser shows it: `a <!-- x --> b` reads
+                        // "a b" (one space), and a comment at either end of
+                        // the text leaves no space there (`## Install
+                        // <!-- old -->` is "Install" in the heading and the
+                        // Contents). A heading's id keeps every space
+                        // (`commentSpacesKept`), as GitHub's does.
+                        if !commentSpacesKept {
+                            let atStart = remaining.startIndex == text.startIndex
+                            if atStart || utf8[utf8.index(before: remaining.startIndex)] == UInt8(ascii: " ") {
+                                rest = rest.drop(while: { $0 == " " })
+                            }
+                            if rest.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                                parse.dropTrailingSpaces()
+                                rest = rest[rest.endIndex...]
+                            }
                         }
                         remaining = rest
                         continue
@@ -1350,6 +1368,18 @@ struct MarkdownRenderer: Sendable {
             guard let range = plain else { return }
             nodes.append(.text(text[range]))
             plain = nil
+        }
+
+        /// The pending text loses its trailing spaces: an HTML comment ends
+        /// the line (a browser shows no space before it there).
+        mutating func dropTrailingSpaces() {
+            guard var range = plain else { return }
+            let utf8 = text.utf8
+            while range.lowerBound < range.upperBound,
+                  utf8[utf8.index(before: range.upperBound)] == UInt8(ascii: " ") {
+                range = range.lowerBound..<utf8.index(before: range.upperBound)
+            }
+            plain = range.isEmpty ? nil : range
         }
 
         /// `range` of the source as text (it continues the pending stretch).

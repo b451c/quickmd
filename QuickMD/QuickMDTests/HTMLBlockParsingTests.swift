@@ -290,4 +290,44 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(try markers("1. a\n<details>\n<summary>S</summary>\n\nbody\n</details>\n1. b"), "1 1")
         XCTAssertEqual(try markers("1. a\n</details>\n1. b"), "1 1")
     }
+
+    // MARK: - S6: headings with an inline comment
+
+    /// GitHub (`mode=markdown`): `## Install <!-- old -->` → `<h2>Install </h2>`,
+    /// id `install-`; `## Install <!-- old --> guide` → id `install--guide`;
+    /// `## <!-- y --> B` → id `-b`. The shown title and the Contents read as a
+    /// browser shows them: "Install", "Install guide", "B".
+    func testAHeadingsCommentIsNeitherShownNorListed() {
+        let markdown = "## Install <!-- old -->\n\n## Install <!-- old --> guide\n\n## <!-- y --> B"
+        let blocks = parse(markdown)
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(ToCEntry.entries(of: blocks).map { $0.shownTitle(renderer: renderer) },
+                       ["Install", "Install guide", "B"])
+        XCTAssertEqual(HeadingAnchors.ids(for: HeadingAnchors.headings(of: blocks, renderer: renderer).map(\.text)),
+                       ["install-", "install--guide", "-b"])
+    }
+
+    /// `| a <!-- x --> | b |` → GitHub `<td>a </td>`: the cell shows "a".
+    func testATableCellsCommentIsNotShown() throws {
+        let blocks = parse("| a <!-- x --> | b |\n|---|---|\n| <!-- y --> c | d |")
+        guard case .table(let headers, let rows, _, _) = try XCTUnwrap(blocks.first).content else {
+            return XCTFail("no table")
+        }
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(headers.map { String(renderer.renderInline($0).characters) }, ["a", "b"])
+        XCTAssertEqual(rows[0].map { String(renderer.renderInline($0).characters) }, ["c", "d"])
+    }
+
+    func testAnInlineCommentLeavesOneSpaceBetweenWordsAndNoneAtTheEnds() {
+        let renderer = MarkdownRenderer(theme: theme)
+        func shown(_ text: String) -> String { String(renderer.renderInline(text).characters) }
+        XCTAssertEqual(shown("a <!-- x --> b"), "a b")
+        XCTAssertEqual(shown("a <!-- x --> <!-- y --> b"), "a b")
+        XCTAssertEqual(shown("a<!-- x -->b"), "ab")
+        XCTAssertEqual(shown("a <!-- x -->"), "a")
+        XCTAssertEqual(shown("<!-- x --> b"), "b")
+        XCTAssertEqual(shown("**a** <!-- x -->"), "a")
+        XCTAssertEqual(shown("`a` <!-- x -->"), "a")
+        XCTAssertEqual(shown("a <!-- x"), "a <!-- x")
+    }
 }
