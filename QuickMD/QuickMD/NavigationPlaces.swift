@@ -197,8 +197,8 @@ enum NavigationCommand: Equatable {
 /// target's top). Back lands on `from` — where the reader was, not the top
 /// of that block — and Forward on `to`, as the jump did. Otherwise as in a
 /// browser: a new jump after Back cuts the entries ahead; at most
-/// `capacity` are kept, the oldest go first; a jump to the block the reader
-/// is on adds nothing.
+/// `capacity` are kept, the oldest go first; a jump that would not move the
+/// reader (the same block, within about a line) adds nothing.
 ///
 /// Kept across a re-parse: a place is found again by `AnchorResolver` at the
 /// moment of Back or Forward, in the parse installed then. An entry whose
@@ -228,11 +228,25 @@ struct NavigationHistory: Equatable {
     var canGoBack: Bool { cursor > 0 }
     var canGoForward: Bool { cursor < jumps.count }
 
+    /// About one line of body text at `fontScale` (14 pt type sets a line of
+    /// about 17 pt): how far a jump may move the reader and still count as
+    /// not moving them.
+    static func oneLine(fontScale: CGFloat) -> CGFloat {
+        BlockLayout.Spacing.unit(fontScale: fontScale) * 1.25
+    }
+
     /// A jump from `origin` to `target`. False — nothing recorded, nothing
-    /// cut — when both are the same block.
+    /// cut — when the jump would not move the reader: the same block, and
+    /// the target within `stillWithin` (about one line) of where they are —
+    /// the heading clicked in Contents is the one at the top. A link to the
+    /// top from deep inside a tall first block (front matter, a long code
+    /// block) does move them: that is a jump, and Back returns into it.
     @discardableResult
-    mutating func record(from origin: NavigationPlace, to target: NavigationPlace) -> Bool {
-        guard !origin.isSameBlock(as: target) else { return false }
+    mutating func record(from origin: NavigationPlace, to target: NavigationPlace,
+                         stillWithin: CGFloat = NavigationHistory.oneLine(fontScale: 1)) -> Bool {
+        guard !(origin.isSameBlock(as: target) && abs(origin.offset - target.offset) <= stillWithin) else {
+            return false
+        }
         jumps.removeSubrange(cursor...)
         jumps.append(Jump(from: origin, to: target))
         if jumps.count > Self.capacity { jumps.removeFirst(jumps.count - Self.capacity) }
@@ -243,13 +257,15 @@ struct NavigationHistory: Equatable {
     /// A jump to the top of block `targetId` of `blocks` (the installed
     /// parse), from where `position` says the reader is. The place is asked
     /// for once, and only for a target this parse has; nil (a window that is
-    /// not laid out has no place) records nothing.
+    /// not laid out has no place) records nothing. `fontScale`: the zoom the
+    /// parse is shown at (one line of it is "not moving").
     @discardableResult
     mutating func recordJump(toBlock targetId: String, in blocks: [MarkdownBlock],
-                             from position: DocumentReadingPosition) -> Bool {
+                             from position: DocumentReadingPosition, fontScale: CGFloat) -> Bool {
         guard let row = blocks.firstIndex(where: { $0.id == targetId }),
               let origin = position.place() else { return false }
-        return record(from: origin, to: NavigationPlace(block: blocks[row], row: row))
+        return record(from: origin, to: NavigationPlace(block: blocks[row], row: row),
+                      stillWithin: Self.oneLine(fontScale: fontScale))
     }
 
     /// Back or Forward in `blocks` (the installed parse): where to land, or

@@ -1499,7 +1499,8 @@ struct MarkdownView: View {
     /// is the same Contents action or the same link handler.
     private func recordJump(to targetId: String) {
         guard !editSession.isActive else { return }
-        history.recordJump(toBlock: targetId, in: cachedBlocks, from: readingPosition)
+        history.recordJump(toBlock: targetId, in: cachedBlocks, from: readingPosition,
+                           fontScale: CGFloat(renderedFontScale))
     }
 
     /// What the Go menu may do in this tab now: off while Source Edit is

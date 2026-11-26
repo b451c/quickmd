@@ -19,7 +19,10 @@ import SwiftUI
 ///   width) → `testAfterAZoomBackLandsOnTheSameLineOfATallBlock`;
 /// - no cut after Back → `testANewJumpAfterBackCutsTheJumpsAhead`;
 /// - the cap keeping the OLDEST jumps → `testTheNewestFiftyJumpsAreKept`;
-/// - no same-block rule → `testAJumpToTheBlockTheReaderIsOnAddsNothing`;
+/// - no "would not move the reader" rule →
+///   `testAJumpThatWouldNotMoveTheReaderAddsNothing`;
+/// - the first draft's rule (the same block whatever the offset) →
+///   `testALinkToTheTopFromDeepInsideTheFirstBlockIsAJump`;
 /// - an unresolvable place landed on the last block (the list's own fallback)
 ///   instead of dropped → `testAPlaceTheDocumentNoLongerHasIsDroppedNotLandedElsewhere`;
 /// - the first row with the content instead of the nearest →
@@ -248,14 +251,23 @@ final class NavigationPlacesTests: XCTestCase {
         XCTAssertEqual(offsets, (10..<60).reversed().map { CGFloat($0) }, "the ten oldest went")
     }
 
-    func testAJumpToTheBlockTheReaderIsOnAddsNothing() {
+    func testAJumpThatWouldNotMoveTheReaderAddsNothing() {
         let blocks = parse(document)
         var history = NavigationHistory()
-        // Reading the Install section's heading (the content top in the space
-        // above it, or inside it) and clicking Install in Contents.
+        let line = NavigationHistory.oneLine(fontScale: 1)
+        XCTAssertEqual(line, 17.5)
+        // The Install heading at the top (the content top in the space above
+        // it, or a few points into it) and Install clicked in Contents.
         XCTAssertFalse(history.record(from: place("Install", in: blocks, offset: -12), to: place("Install", in: blocks)))
-        XCTAssertFalse(history.record(from: place("Install", in: blocks, offset: 30), to: place("Install", in: blocks)))
+        XCTAssertFalse(history.record(from: place("Install", in: blocks, offset: 10), to: place("Install", in: blocks)))
+        XCTAssertFalse(history.record(from: place("Install", in: blocks, offset: line), to: place("Install", in: blocks)))
         XCTAssertEqual(history, NavigationHistory())
+        // Further than a line into it: the jump moves the reader.
+        XCTAssertTrue(history.record(from: place("Install", in: blocks, offset: line + 1), to: place("Install", in: blocks)))
+        history = NavigationHistory()
+        // At 200 % a line is twice as tall.
+        XCTAssertFalse(history.record(from: place("Install", in: blocks, offset: 30), to: place("Install", in: blocks),
+                                      stillWithin: NavigationHistory.oneLine(fontScale: 2)))
 
         history.record(from: place("Guide", in: blocks), to: place("Install", in: blocks))
         history.record(from: place("Install", in: blocks), to: place("Use", in: blocks))
@@ -266,6 +278,26 @@ final class NavigationPlacesTests: XCTestCase {
         XCTAssertFalse(history.record(from: place("Install", in: blocks), to: place("Install", in: blocks)))
         XCTAssertEqual(history, before)
         XCTAssertTrue(history.canGoForward)
+    }
+
+    /// A link to the top while the reader is deep inside a tall FIRST block
+    /// (a long code block, front matter): the same block, but the jump moves
+    /// them — it is recorded, and Back returns into the block.
+    func testALinkToTheTopFromDeepInsideTheFirstBlockIsAJump() {
+        let code = (1...80).map { "let line\($0) = \($0)" }.joined(separator: "\n")
+        let blocks = parse("```swift\n\(code)\n```\n\n# Title\n\nText.")
+        XCTAssertEqual(rows("Title", in: blocks), [1])
+        let position = DocumentReadingPosition()
+        let list = FakeList(NavigationPlace(block: blocks[0], row: 0, offset: 900, blockHeight: 1300))
+        position.placeProvider = list
+        var history = NavigationHistory()
+        XCTAssertTrue(history.recordJump(toBlock: blocks[0].id, in: blocks, from: position, fontScale: 1))
+        XCTAssertEqual(history.go(.back, in: blocks), .init(row: 0, offset: 900))
+        XCTAssertEqual(history.go(.forward, in: blocks), .init(row: 0, offset: 0))
+        // At its top already: nothing.
+        list.reading = NavigationPlace(block: blocks[0], row: 0, offset: 4, blockHeight: 1300)
+        var atTop = NavigationHistory()
+        XCTAssertFalse(atTop.recordJump(toBlock: blocks[0].id, in: blocks, from: position, fontScale: 1))
     }
 
     // MARK: - Across a re-parse
@@ -538,12 +570,12 @@ final class NavigationPlacesTests: XCTestCase {
         for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false, isCovered: false) }
         XCTAssertEqual(position.placesAsked, 0)
 
-        XCTAssertTrue(history.recordJump(toBlock: blocks[row("Install", in: blocks)].id, in: blocks, from: position))
+        XCTAssertTrue(history.recordJump(toBlock: blocks[row("Install", in: blocks)].id, in: blocks, from: position, fontScale: 1))
         list.reading = place("Step one of the install.", in: blocks, offset: 7)
-        XCTAssertTrue(history.recordJump(toBlock: blocks[row("Reference", in: blocks)].id, in: blocks, from: position))
+        XCTAssertTrue(history.recordJump(toBlock: blocks[row("Reference", in: blocks)].id, in: blocks, from: position, fontScale: 1))
         XCTAssertEqual(position.placesAsked, 2)
         // A target this parse does not have: not even asked.
-        XCTAssertFalse(history.recordJump(toBlock: "heading-9999", in: blocks, from: position))
+        XCTAssertFalse(history.recordJump(toBlock: "heading-9999", in: blocks, from: position, fontScale: 1))
         XCTAssertEqual(position.placesAsked, 2)
 
         for _ in 0..<1000 { _ = NavigationMenuState(history: history, isEditing: false, isCovered: false) }
@@ -557,7 +589,7 @@ final class NavigationPlacesTests: XCTestCase {
         // A window that is not laid out has no place: nothing recorded.
         list.reading = nil
         let before = history
-        XCTAssertFalse(history.recordJump(toBlock: blocks[row("Use", in: blocks)].id, in: blocks, from: position))
+        XCTAssertFalse(history.recordJump(toBlock: blocks[row("Use", in: blocks)].id, in: blocks, from: position, fontScale: 1))
         XCTAssertEqual(history, before)
         XCTAssertEqual(position.placesAsked, 3)
     }
