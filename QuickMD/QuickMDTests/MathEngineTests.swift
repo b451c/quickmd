@@ -911,8 +911,10 @@ final class MathEngineTests: XCTestCase {
         // Each closure of the seam: what is drawn reads on the theme's page.
         let engine = MathRendering.swiftMath
         XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImage(blackX, dark, 14), on: darkBackground), 0, "inline")
-        XCTAssertGreaterThan(Self.visiblePixels(engine.displayImage?(blackX, dark, 20), on: darkBackground), 0, "quote")
-        XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImageInColor?(blackX, dark, 14, NSColor(dark.linkColor)),
+        XCTAssertGreaterThan(Self.visiblePixels(engine.displayImage?(blackX, dark, 20, darkBackground),
+                                                on: darkBackground), 0, "quote")
+        XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImageInColor?(blackX, dark, 14, NSColor(dark.linkColor),
+                                                                           darkBackground),
                                                 on: darkBackground), 0, "link text")
         XCTAssertGreaterThan(Self.visiblePixels(MathRendering.displayFormula(blackX, fontSize: 20, theme: dark)?.image,
                                                 on: darkBackground), 0, "$$ block")
@@ -923,6 +925,71 @@ final class MathEngineTests: XCTestCase {
         // The control: with no rule the author's black is all but invisible there.
         var unruled = MathImage(latex: blackX, fontSize: 14, textColor: darkText, labelMode: .text, textAlignment: .left)
         XCTAssertEqual(Self.visiblePixels(unruled.asImage().1, on: darkBackground), 0)
+    }
+
+    /// The rule judges against what a formula is REALLY drawn on
+    /// (`MathGround`): Auto light's `#BBBBBB` reads on the page (1.84 : 1) and
+    /// stays as written there — in a paragraph, a quote, a table's body — but
+    /// not on a table's header band (1.53 : 1) or an alert's tint, where it
+    /// is drawn in the text colour. Through the measurer, as the app builds
+    /// the rows.
+    @MainActor
+    func testTheColourRuleJudgesAgainstTheGroundOfEachTextKind() {
+        let theme = Self.lightTheme
+        let grey = NSColor(srgbRed: 0xBB / 255.0, green: 0xBB / 255.0, blue: 0xBB / 255.0, alpha: 1)
+        let page = MathGround.page(theme), header = MathGround.tableHeader(theme)
+        XCTAssertGreaterThanOrEqual(MathColorRule.contrast(grey, on: page) ?? 0, MathColorRule.minimumContrast)
+        XCTAssertLessThan(MathColorRule.contrast(grey, on: header) ?? 9, MathColorRule.minimumContrast)
+        let formula = #"$\textcolor{#BBBBBB}{x}$"#
+        let markdown = [
+            "Text \(formula) here.", "",
+            "> Quote \(formula) here.", "",
+            "> [!CAUTION]", "> Alert \(formula) here.", ">", "> $$\\textcolor{#BBBBBB}{y}$$", "",
+            "| A \(formula) | B |", "|---|---|", "| \(formula) | c |",
+        ].joined(separator: "\n")
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600,
+                                                   math: .swiftMath)
+        /// Every formula image of a row, in order.
+        func images(_ string: NSAttributedString?) -> [NSImage] {
+            guard let string else { return [] }
+            var found: [NSImage] = []
+            string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
+                if let image = (value as? NSTextAttachment)?.image { found.append(image) }
+            }
+            return found
+        }
+        var checked = 0
+        for block in blocks {
+            switch block.content {
+            case .text, .blockquote:
+                for image in images(measured.converted[block.id]) {
+                    XCTAssertEqual(Self.visiblePixels(image, on: page), 0, "\(block.content): as written on the page")
+                    checked += 1
+                }
+            case .alert(let kind, _):
+                let ground = MathGround.alert(kind, theme: theme)
+                XCTAssertLessThan(MathColorRule.contrast(grey, on: ground) ?? 9, MathColorRule.minimumContrast)
+                let found = images(measured.converted[block.id])
+                XCTAssertEqual(found.count, 2, "inline and display")
+                for image in found {
+                    XCTAssertGreaterThan(Self.visiblePixels(image, on: ground), 0, "alert: the text colour")
+                    checked += 1
+                }
+            case .table:
+                guard let table = measured.tables[block.id] else { XCTFail("table"); continue }
+                let found = images(table.string)
+                XCTAssertEqual(found.count, 2)
+                if found.count == 2 {
+                    XCTAssertGreaterThan(Self.visiblePixels(found[0], on: header), 0, "header band: the text colour")
+                    XCTAssertEqual(Self.visiblePixels(found[1], on: page), 0, "body cell: as written")
+                    checked += 2
+                }
+            default:
+                continue
+            }
+        }
+        XCTAssertEqual(checked, 6)
     }
 
     /// Text on an author's box follows the rule against the BOX: a white box

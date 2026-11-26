@@ -392,7 +392,7 @@ extension MathRendering {
     /// descent at maxWidth 0): exactly what `MathBlockView` draws.
     static let swiftMath = MathRendering(
         inlineImage: { latex, theme, fontSize in
-            inlineFormula(latex, fontSize: fontSize, color: NSColor(theme.textColor), theme: theme)
+            inlineFormula(latex, fontSize: fontSize, color: NSColor(theme.textColor), ground: MathGround.page(theme))
         },
         displayHeight: { latex, theme, fontScale in
             displayFormula(latex, fontSize: BlockLayout.Math.fontSize * fontScale, theme: theme)?.image.size.height ?? 0
@@ -403,33 +403,34 @@ extension MathRendering {
         // fraction of the `displayHeight` call that follows for the same row.
         typesets: { latex in MathInk.typesetsToSomething(latex) },
         // A display formula inside a quote or alert body (v1.15): display
-        // style, as a `$$` block draws; nothing drawn → nil (the body shows
-        // the LaTeX instead).
-        displayImage: { latex, theme, fontSize in
-            guard let rendered = displayFormula(latex, fontSize: fontSize, theme: theme),
+        // style, as a `$$` block draws, on the body's ground; nothing drawn →
+        // nil (the body shows the LaTeX instead).
+        displayImage: { latex, theme, fontSize, ground in
+            guard let rendered = displayFormula(latex, fontSize: fontSize, theme: theme, ground: ground),
                   MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
             return rendered.image
         },
-        // A formula that is link text, in the link's colour (v1.16).
-        inlineImageInColor: { latex, theme, fontSize, color in
-            inlineFormula(latex, fontSize: fontSize, color: color, theme: theme)
+        // A formula that is link text, in the link's colour (v1.16), or one
+        // not on the page (a header band, an alert: v1.17).
+        inlineImageInColor: { latex, theme, fontSize, color, ground in
+            inlineFormula(latex, fontSize: fontSize, color: color, ground: ground)
         }
     )
 
     /// One display formula (display style, centred) in the theme's text
-    /// colour on its background.
-    static func displayFormula(_ latex: String, fontSize: CGFloat, theme: MarkdownTheme) -> MathFormula.Rendered? {
+    /// colour on `ground` (nil: the page, `MathGround`).
+    static func displayFormula(_ latex: String, fontSize: CGFloat, theme: MarkdownTheme,
+                               ground: NSColor? = nil) -> MathFormula.Rendered? {
         MathFormula.render(latex, fontSize: fontSize, textColor: NSColor(theme.textColor),
-                           background: NSColor(theme.backgroundColor))
+                           background: ground ?? MathGround.page(theme))
     }
 
-    /// One inline formula, text style, in `color` on the theme's background;
-    /// nil when nothing is drawn (an empty or spacing-only `$…$`, an accent
-    /// over nothing: the italic literal, like a formula that fails).
+    /// One inline formula, text style, in `color` on `ground`; nil when
+    /// nothing is drawn (an empty or spacing-only `$…$`, an accent over
+    /// nothing: the italic literal, like a formula that fails).
     private static func inlineFormula(_ latex: String, fontSize: CGFloat, color: NSColor,
-                                      theme: MarkdownTheme) -> NSImage? {
-        guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color,
-                                                background: NSColor(theme.backgroundColor),
+                                      ground: NSColor) -> NSImage? {
+        guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color, background: ground,
                                                 labelMode: .text, textAlignment: .left),
               MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
         return rendered.image

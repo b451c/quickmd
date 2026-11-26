@@ -1719,13 +1719,13 @@ struct MarkdownView: View {
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
             return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
                                                  math: .swiftMath)
-        case .alert(_, let content):
+        case .alert(let kind, let content):
             // The alert's TITLE is chrome, not text: only the body is selectable.
             guard !content.isEmpty else { return nil }
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
             return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                 math: .swiftMath)
+                                                 ground: MathGround.alert(kind, theme: theme), math: .swiftMath)
         case .codeBlock(let code, _):
             // The plain string the view shows until the highlight lands; the
             // highlight changes colours only, never characters.
