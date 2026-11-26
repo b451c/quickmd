@@ -264,12 +264,17 @@ final class AcknowledgementsTests: XCTestCase {
             .filter { ($0.contains(".") || $0.contains("/")) && !$0.contains("Contents/") && !$0.contains(" ") }
     }
 
-    /// The vendored engine is upstream SwiftMath dc079d8 or later: `MTBoxed`
-    /// (`\boxed`) is new there. That update (`feat/math-wide-scale`) adds
-    /// `SwiftMath/LICENSE`; without the update the file may be missing.
+    /// The vendored engine is upstream SwiftMath dc079d8 or later: it
+    /// DECLARES `class MTBoxed` (`\boxed`, new there), read as a declaration
+    /// at the start of a line, so a comment or a string naming it does not
+    /// count. That update (`feat/math-wide-scale`) adds `SwiftMath/LICENSE`;
+    /// without the update the file may be missing. Temporary: removed once
+    /// that branch is merged, so the pointer is then always enforced.
     private func engineHasItsOwnLicence() throws -> Bool {
+        let declaration = #"^\s*(?:(?:public|open|final|internal)\s+)*class\s+MTBoxed\b"#
         for file in files(under: Self.sources.appendingPathComponent("SwiftMath")) where file.pathExtension == "swift" {
-            if try String(contentsOf: file, encoding: .utf8).contains("class MTBoxed") { return true }
+            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+            if lines.contains(where: { $0.range(of: declaration, options: .regularExpression) != nil }) { return true }
         }
         return false
     }
