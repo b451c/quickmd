@@ -224,8 +224,12 @@ enum AnchorResolver {
     /// The rule with the content test as a predicate (`matches`: does this
     /// block hold the place's content). `work` counts the blocks whose
     /// content was compared (test seam: one when the hint holds; 2d + 1 at
-    /// most for a match d rows away).
+    /// most for a match d rows away). `fallsBackToSourceLine` false: step 4
+    /// is skipped — a reopened document whose block is found nowhere is not
+    /// that document any more (T2c G2); the list's anchor and Back / Forward
+    /// keep it (the reader's own text, reloaded).
     static func resolve(rowHint: Int, sourceLine: Int, in blocks: [MarkdownBlock], sameRows: Bool,
+                        fallsBackToSourceLine: Bool = true,
                         work: inout Int, matches: (MarkdownBlock) -> Bool) -> Resolution? {
         guard !blocks.isEmpty else { return nil }
         if blocks.indices.contains(rowHint) {
@@ -246,6 +250,7 @@ enum AnchorResolver {
             work += 1
             if matches(blocks[index]) { return Resolution(row: index, match: .signature) }
         }
+        guard fallsBackToSourceLine else { return nil }
         if let row = blocks.firstIndex(where: { $0.sourceLine >= sourceLine }) {
             return Resolution(row: row, match: .sourceLine)
         }

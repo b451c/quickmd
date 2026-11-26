@@ -41,6 +41,8 @@ import AppKit
 /// - a late key applied after the content was shown →
 ///   `testALateKeyAppliesOnlyBeforeTheReaderIsShownContent`;
 /// - saving before the key is confirmed → `testADocumentNeverWaitsForItsKey`;
+/// - the line fallback kept for a reopen →
+///   `testAReopenAppliesOnlyWhereTheReadersBlockIsFound`;
 /// - no validation at decode, or the outward search without saturating
 ///   arithmetic → `testAForeignOrCorruptEntryIsDroppedAndNothingTraps`
 ///   (the latter traps the test process, as it trapped the app);
@@ -612,19 +614,48 @@ final class ReadingPlacesTests: XCTestCase {
                        .init(row: 15, match: .signature))
     }
 
-    /// The block was edited (its fingerprint is gone): the first block at or
-    /// after its line. The document now ends before it: nil, the top.
-    func testAnEditedBlockIsFoundByItsLineAndAShorterFileOpensAtTheTop() throws {
-        let before = parse(paragraphs(30).joined(separator: "\n\n"))
+    /// A reopen applies a place only where the reader's block is found by
+    /// its fingerprint (review round 4 G2): a file that is no longer that
+    /// document — a report or a note regenerated at the same path — opens
+    /// at the TOP, never at the old line in text the reader has never seen.
+    /// The fingerprint is the block's first 80 characters, so an edit at
+    /// the END of the reader's paragraph keeps the place, one at its START
+    /// does not; text inserted above keeps it. (Back / Forward inside a
+    /// session keep the line fallback: there the text is the reader's own,
+    /// reloaded.)
+    func testAReopenAppliesOnlyWhereTheReadersBlockIsFound() throws {
+        let long = "The reader's paragraph is long enough that its first eighty characters are only a part of it, and it goes on."
+        let document = (paragraphs(12) + [long] + paragraphs(17, from: 13))
+        let before = parse(document.joined(separator: "\n\n"))
         var places = ReadingPlaces()
         places.save(place(12, in: before), path: "/a.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/a.md"))
-        let edited = parse((paragraphs(12) + ["Rewritten."] + paragraphs(17, from: 13)).joined(separator: "\n\n"))
         var work = 0
-        XCTAssertEqual(ReadingPlaces.resolve(stored, in: edited, work: &work),
-                       .init(row: 12, match: .sourceLine))
-        let shorter = parse(paragraphs(5).joined(separator: "\n\n"))
-        XCTAssertNil(ReadingPlaces.resolve(stored, in: shorter, work: &work))
+
+        // Replaced by unrelated text (400 paragraphs): the top.
+        let replaced = parse((0..<400).map { "Unrelated \($0) of a new report." }.joined(separator: "\n\n"))
+        XCTAssertNil(ReadingPlaces.resolve(stored, in: replaced, work: &work))
+        // The reader's paragraph edited at its END: the same place.
+        var endEdited = document
+        endEdited[12] = long + " Added at the end, past the fingerprint."
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: parse(endEdited.joined(separator: "\n\n")), work: &work),
+                       .init(row: 12, match: .hint))
+        // Edited at its START: not that block any more, the top.
+        var startEdited = document
+        startEdited[12] = "Changed: " + long
+        XCTAssertNil(ReadingPlaces.resolve(stored, in: parse(startEdited.joined(separator: "\n\n")), work: &work))
+        // Text inserted above: the same block, further down.
+        let inserted = parse((["New first paragraph.", "New second paragraph."] + document).joined(separator: "\n\n"))
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: inserted, work: &work), .init(row: 14, match: .signature))
+        // The document now ends before the place: the top.
+        XCTAssertNil(ReadingPlaces.resolve(stored, in: parse(paragraphs(5).joined(separator: "\n\n")), work: &work))
+
+        // Back / Forward keep the line fallback (a reload of the reader's
+        // own text): the same edit lands on the block at the line.
+        var history = NavigationHistory()
+        history.record(from: NavigationPlace(block: before[12], row: 12, offset: 0),
+                       to: NavigationPlace(block: before[20], row: 20))
+        XCTAssertEqual(history.go(.back, in: parse(startEdited.joined(separator: "\n\n")))?.row, 12)
     }
 
     /// The row a stored LINE names now drifts by the lines inserted above,
@@ -804,7 +835,7 @@ final class ReadingPlacesTests: XCTestCase {
 
         let none = ReadingPlaces.Entry(path: "/a.md", line: stored.line, fingerprint: 42, fraction: 0.5)
         var noneWork = 0
-        XCTAssertEqual(ReadingPlaces.resolve(none, in: blocks, work: &noneWork), .init(row: 3_000, match: .sourceLine))
+        XCTAssertNil(ReadingPlaces.resolve(none, in: blocks, work: &noneWork), "found nowhere: the top")
         XCTAssertEqual(noneWork, 10_000, "each block once")
     }
 

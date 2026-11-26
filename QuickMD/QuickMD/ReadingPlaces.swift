@@ -253,8 +253,12 @@ struct ReadingPlaces: Equatable {
     /// whole document (the row a LINE names drifts by the lines inserted
     /// above, not by the blocks, so no window of rows around it is safe:
     /// a 120-line code block added at the top moves the block 1 row and the
-    /// line's row 60), then the first block at or after the line; nil → the
-    /// document opens at the top. Among equal fingerprints the one nearest
+    /// line's row 60); found nowhere → nil, the document opens at the TOP
+    /// (review round 4 G2: never the old line — a file regenerated at the
+    /// same path is not the document the reader left; the entry goes at
+    /// the next save as usual). The fingerprint is the block's first 80
+    /// characters: an edit further into the reader's paragraph keeps the
+    /// place, one at its start does not. Among equal fingerprints the one nearest
     /// to the line's row wins: the line is the only evidence left of which
     /// one the reader was on, and the nearest is the one that moved least
     /// (for an unchanged document, the block itself). Never the stored row on trust: an equal size and
@@ -266,7 +270,7 @@ struct ReadingPlaces: Equatable {
         guard !blocks.isEmpty else { return nil }
         let row = blocks.firstIndex { $0.sourceLine >= entry.line } ?? blocks.count - 1
         return AnchorResolver.resolve(rowHint: row, sourceLine: entry.line, in: blocks,
-                               sameRows: false, work: &work,
+                               sameRows: false, fallsBackToSourceLine: false, work: &work,
                                matches: { fingerprint(of: $0) == entry.fingerprint })
     }
 
