@@ -206,13 +206,15 @@ struct MarkdownRenderer: Sendable {
     /// list's widest marker.
     ///
     /// `itemColumns[i]` (when given) is the list item that owns line `i` — a
-    /// paragraph of the item after its first (`ListNesting`): that line is
-    /// drawn at the item's text column (`renderItemParagraph`).
+    /// paragraph of the item after its first, or a thematic break in it
+    /// (`ListNesting`): that line is drawn at the item's text column
+    /// (`renderItemParagraph`, `renderItemRule`).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = []) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
             if index < itemColumns.count, let column = itemColumns[index] {
-                result.append(renderItemParagraph(line, column: column))
+                result.append(Self.isThematicBreak(line) ? renderItemRule(column: column)
+                                                         : renderItemParagraph(line, column: column))
             } else {
                 result.append(renderLine(line, marker: index < markers.count ? markers[index] : nil))
             }
@@ -922,11 +924,32 @@ struct MarkdownRenderer: Sendable {
     /// on screen the paragraph style puts every line at the item's text x,
     /// the first one pulled back by the width of those spaces.
     private func renderItemParagraph(_ line: String, column: ListItemColumn) -> AttributedString {
+        underItem(renderInlineFormatting(Self.continuationText(line)), column: column)
+    }
+
+    /// A thematic break inside a list item (`- a⏎⏎  ---`): GitHub draws the
+    /// `<hr>` inside the `<li>`, from the item's text to the column's end.
+    /// Placed as an item paragraph is (`underItem`: the item's indent in the
+    /// characters for print, copy and search, its text x in the paragraph
+    /// style), still the one clipped line of a rule (`ruleParagraphStyle`).
+    private func renderItemRule(column: ListItemColumn) -> AttributedString {
+        var attr = underItem(renderHorizontalRule(), column: column)
+        if let hanging = attr.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self],
+           let style = hanging.mutableCopy() as? NSMutableParagraphStyle {
+            style.lineBreakMode = Self.ruleParagraphStyle.lineBreakMode
+            attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
+        }
+        return attr
+    }
+
+    /// `content` as a block of the item at `column`: one indent unit deeper
+    /// than the item in the characters, every line at the item's text x.
+    private func underItem(_ content: AttributedString, column: ListItemColumn) -> AttributedString {
         let spaces = Self.indentSpaces(column.level + 1)
         var attr = AttributedString(spaces)
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
         attr.setDualForeground(theme.textColor)
-        attr.append(renderInlineFormatting(Self.continuationText(line)))
+        attr.append(content)
         let lead = width(of: spaces)
         applyHangingIndent(&attr, indent: max(0, column.textIndent - lead), firstLineLead: 0,
                            hangWidth: column.textIndent - max(0, column.textIndent - lead))

@@ -2752,10 +2752,10 @@ struct MarkdownBlockParser: Sendable {
     /// under `1.` is not the item's and ends it.
     ///
     /// The same pass lines a list item's own blocks up with the item's text
-    /// (`owners`, from `ListNesting`): a paragraph of the item hangs where the
-    /// item's text starts, a block of a kind `startsAtItemText` takes that x
-    /// as its `listIndent` — known only now, once the item's hang (its
-    /// list's widest marker) is.
+    /// (`owners`, from `ListNesting`): a paragraph or a rule of the item hangs
+    /// where the item's text starts, a block of a kind `startsAtItemText`
+    /// takes that x as its `listIndent` — known only now, once the item's
+    /// hang (its list's widest marker) is.
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
                                    owners: ListOwners) {
@@ -2805,8 +2805,8 @@ struct MarkdownBlockParser: Sendable {
             return renderer.listItemColumn(itemLine: lines[k], hang: markers[k]?.hang)
         }
         for (row, start) in zip(pending, starts) {
-            let columns = owners.paragraphs.isEmpty ? [] : row.sources.map { source in
-                owners.paragraphs[source].flatMap(column(ofItem:))
+            let columns = owners.paragraphs.isEmpty && owners.rules.isEmpty ? [] : row.sources.map { source in
+                (owners.paragraphs[source] ?? owners.rules[source]).flatMap(column(ofItem:))
             }
             blocks[row.position] = .text(index: row.index,
                                          renderer.render(joined: row.lines,

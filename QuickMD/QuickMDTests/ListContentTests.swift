@@ -846,7 +846,9 @@ final class ListContentTests: XCTestCase {
     /// document parses to the
     /// dump captured on the code BEFORE them (release/1.16 89971ab). The
     /// indents were captured as `symbolicIndent` expressions and are
-    /// compared by value with the current font.
+    /// compared by value with the current font. Changed on purpose since:
+    /// a rule inside an item (documents 2 and 8) starts at the item's text
+    /// (1.17, T4; GitHub `<li>…<hr></li>`), placed as an item paragraph.
     func testThePerLineShortcutsChangeNoOutput() throws {
         let captured = [
         """
@@ -857,7 +859,7 @@ final class ListContentTests: XCTestCase {
         """
         text src0 | 1. a «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨2. ⟩-W⟨⟩»
         text src2 |     para «g+W⟨2. ⟩-W⟨    ⟩;g+W⟨2. ⟩-W⟨⟩»
-        text src3 | ──────────────────────────────── «0;0»
+        text src3 |     ──────────────────────────────── «g+W⟨2. ⟩-W⟨    ⟩;g+W⟨2. ⟩-W⟨⟩»
         text src5 | 2. b «g+W⟨⟩-W⟨⟩;g+W⟨2. ⟩-W⟨⟩»
         """,
         """
@@ -892,7 +894,7 @@ final class ListContentTests: XCTestCase {
         """,
         """
         text src0 | ☐ t «g+W⟨⟩-W⟨⟩;g+W⟨☐ ⟩-W⟨⟩» |     1. a «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨    2. ⟩-W⟨⟩» |     2. b «g+W⟨⟩-W⟨⟩;g+W⟨    2. ⟩-W⟨⟩»
-        text src4 | ──────────────────────────────── «0;0»
+        text src4 |     ──────────────────────────────── «g+W⟨☐ ⟩-W⟨    ⟩;g+W⟨☐ ⟩-W⟨⟩»
         text src5 | ☑ u «g+W⟨⟩-W⟨⟩;g+W⟨☑ ⟩-W⟨⟩»
         """
         ]

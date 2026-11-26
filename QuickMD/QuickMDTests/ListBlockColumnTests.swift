@@ -411,4 +411,48 @@ final class ListBlockColumnTests: XCTestCase {
             XCTAssertEqual(MarkdownRenderer.printedListIndent(block.listIndent), prefix, accuracy: 0.01, block.id)
         }
     }
+
+    // MARK: - Rules
+
+    /// GitHub: `- a⏎⏎  ---⏎- b` → `<li><p>a</p><hr></li><li><p>b</p></li>`,
+    /// `9. a⏎⏎   ---⏎⏎10. b` → `<ol start="9"><li><p>a</p><hr></li><li>…b…</li></ol>`:
+    /// the rule is the item's. It starts at the item's text — placed as an
+    /// item paragraph (one indent unit in the characters, the item's x in
+    /// the paragraph style) — and stays one clipped line (constraints,
+    /// "Dash rules never wrap"). At the margin it is the rule it was.
+    func testARuleInAnItemStartsAtTheItemsText() throws {
+        let rule = String(repeating: "─", count: 32)
+        let spaces = ("    " as NSString).size(withAttributes: [.font: theme.fonts.appKit(size: 14)]).width
+        for markdown in ["- a\n\n  ---\n- b", "9. a\n\n   ---\n\n10. b"] {
+            let lines = try parse(markdown).flatMap { try paragraphs($0) }
+            let drawn = try XCTUnwrap(lines.first { $0.text.contains("─") }, markdown)
+            XCTAssertEqual(drawn.text, "    " + rule, markdown)
+            let style = try XCTUnwrap(drawn.style, markdown)
+            let itemX = try XCTUnwrap(lines.first?.style).headIndent
+            XCTAssertEqual(style.headIndent, itemX, accuracy: 0.01, markdown)
+            XCTAssertEqual(style.firstLineHeadIndent + spaces, itemX, accuracy: 0.01, markdown)
+            XCTAssertEqual(style.lineBreakMode, .byClipping, markdown)
+        }
+        // Laid out in a column narrower than the rule: one line, from the item's text.
+        let blocks = parse("- a\n\n  ---\n- b")
+        let block = try XCTUnwrap(blocks.first { try paragraphs($0).contains { $0.text.contains("─") } })
+        let string = try XCTUnwrap(measure(blocks, width: 120).converted[block.id])
+        let storage = NSTextStorage(attributedString: string)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 120, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        let dashes = (string.string as NSString).range(of: rule)
+        let first = layout.glyphIndexForCharacter(at: dashes.location)
+        let last = layout.glyphIndexForCharacter(at: NSMaxRange(dashes) - 1)
+        XCTAssertEqual(layout.lineFragmentRect(forGlyphAt: first, effectiveRange: nil),
+                       layout.lineFragmentRect(forGlyphAt: last, effectiveRange: nil), "one line")
+        XCTAssertEqual(layout.location(forGlyphAt: first).x, try itemTextX(blocks[0]), accuracy: 0.6)
+
+        let margin = try parse("a\n\n---").flatMap { try paragraphs($0) }.last
+        XCTAssertEqual(margin?.text, rule)
+        XCTAssertEqual(margin?.style?.headIndent, 0)
+        XCTAssertEqual(margin?.style?.lineBreakMode, .byClipping)
+    }
 }
