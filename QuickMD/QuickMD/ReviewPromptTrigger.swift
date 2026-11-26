@@ -32,7 +32,8 @@ enum ReviewPromptSession {
 /// after a full minute of display in which they kept using the Mac, never
 /// right after their first touch. Source Edit stops it (the task id changes and the task returns
 /// while editing; leaving starts a fresh 60 s), closing the window cancels it
-/// with the view's task.
+/// with the view's task. Help ▸ Acknowledgements (a document inside the app's
+/// bundle) is never counted and never asked over (`ReviewPromptEligibility`).
 ///
 /// The policy is evaluated when the countdown arms AND when it completes: in
 /// the usual case (thresholds not met, or this version already asked) no
@@ -42,6 +43,9 @@ struct ReviewPromptTrigger: ViewModifier {
     /// goes back to false, so reloads, zoom and theme changes do not re-arm.
     let isRendered: Bool
     let isEditing: Bool
+    /// Help ▸ Acknowledgements (inside the app's bundle): never counted,
+    /// never asked over (`ReviewPromptEligibility`).
+    let isBundledDocument: Bool
     /// The hosting window (`MarkdownView.hostWindow`), nil until attached.
     let window: NSWindow?
 
@@ -54,15 +58,17 @@ struct ReviewPromptTrigger: ViewModifier {
     @State private var didRecordOpen = false
 
     private struct Arming: Equatable {
-        let isRendered: Bool
-        let isEditing: Bool
+        let eligibility: ReviewPromptEligibility
         let window: ObjectIdentifier?
+    }
+
+    private var eligibility: ReviewPromptEligibility {
+        ReviewPromptEligibility(isRendered: isRendered, isEditing: isEditing, isBundledDocument: isBundledDocument)
     }
 
     func body(content: Content) -> some View {
         content
-            .task(id: Arming(isRendered: isRendered, isEditing: isEditing,
-                             window: window.map(ObjectIdentifier.init))) {
+            .task(id: Arming(eligibility: eligibility, window: window.map(ObjectIdentifier.init))) {
                 await run()
             }
     }
@@ -71,13 +77,14 @@ struct ReviewPromptTrigger: ViewModifier {
     /// nonisolated, and this touches NSWindow / NSApp / `requestReview`.
     @MainActor
     private func run() async {
-        guard isRendered else { return }
+        let eligibility = eligibility
+        guard eligibility.countsOpen else { return }
         let policy = ReviewPrompt()
         if !didRecordOpen {
             didRecordOpen = true
             policy.recordDocumentOpened(now: Date())
         }
-        guard !isEditing, let window, Self.canRequest(policy) else { return }
+        guard eligibility.mayAsk, let window, Self.canRequest(policy) else { return }
 
         var countdown = ReviewPromptCountdown(required: Self.requiredDisplay)
         while !Task.isCancelled {
