@@ -70,6 +70,9 @@ struct RecentDocumentsSidebar: View {
                     }
                     .buttonStyle(.plain)
                     .help("Clear list")
+                    // Icon-only: without it accessibility reads the symbol's
+                    // default label, not what the button does.
+                    .accessibilityLabel("Clear list")
                 }
             }
             .padding(.horizontal, 12)
@@ -372,6 +375,9 @@ private struct DocumentRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("Remove from list")
+                // The symbol's default label is "Close" (AX dump of the GUI
+                // run); the folder header's button says "Close Folder".
+                .accessibilityLabel("Remove from list")
                 .transition(.opacity)
             }
         }
