@@ -19,7 +19,9 @@ import AppKit
 /// - `DocumentWindowClosing.isClosing` answering no →
 ///   `testAMonitorTheViewInstalledGoesWhenItsWindowCloses`;
 ///   answering yes for any window →
-///   `testOnlyTheViewsOwnWindowClosingCounts`.
+///   `testOnlyTheViewsOwnWindowClosingCounts`;
+/// - `DocumentCommandRelay.action` holding the relay strongly →
+///   `testWhatTheMenuKeepsOfAClosedWindowReachesNothing`.
 final class DocumentLifetimeTests: XCTestCase {
 
     // MARK: - The window, held weakly
@@ -117,6 +119,65 @@ final class DocumentLifetimeTests: XCTestCase {
         XCTAssertFalse(recorder.monitorInstalled, "the monitor outlived its window")
         XCTAssertNil(weakParse, "the state the monitor captured outlived the window")
         XCTAssertNil(weakWindow)
+    }
+
+    // MARK: - Menu commands
+
+    /// A command reaches the document its relay is bound to, never another
+    /// one's (one relay per window: constraint 10's per-tab routing), and
+    /// nothing once the relay is unbound.
+    func testACommandReachesItsOwnDocumentOnlyWhileBound() {
+        let first = DocumentCommandRelay<StandInCommand>(), second = DocumentCommandRelay<StandInCommand>()
+        var received: [String] = []
+        first.bind { received.append("first \($0)") }
+        second.bind { received.append("second \($0)") }
+        let find = first.action(.find)
+        let zoom = second.action(StandInCommand.zoom)
+        find()
+        zoom(2)
+        XCTAssertEqual(received, ["first find", "second zoom(2)"])
+        XCTAssertTrue(first.isBound)
+
+        first.unbind()
+        find()
+        zoom(3)
+        XCTAssertFalse(first.isBound)
+        XCTAssertEqual(received, ["first find", "second zoom(2)", "second zoom(3)"])
+    }
+
+    /// The menu keeps the closures a closed window published (its cached
+    /// items) beyond the window. Once the window's state is gone — the relay
+    /// with it, unbound at close — such a closure reaches neither the relay
+    /// nor the document it was bound to, and calling it does nothing.
+    func testWhatTheMenuKeepsOfAClosedWindowReachesNothing() {
+        weak var weakRelay: DocumentCommandRelay<StandInCommand>?
+        weak var weakParse: StandInParse?
+        var keptByTheMenu: (() -> Void)?
+        var keptZoom: ((Int) -> Void)?
+        var calls = 0
+        autoreleasepool {
+            let parse = StandInParse()
+            weakParse = parse
+            // The window's state: the relay, bound to a view that holds the parse.
+            var relay: DocumentCommandRelay<StandInCommand>? = DocumentCommandRelay()
+            weakRelay = relay
+            relay?.bind { _ in
+                _ = parse.knowsWindow
+                calls += 1
+            }
+            keptByTheMenu = relay?.action(.find)
+            keptZoom = relay?.action(StandInCommand.zoom)
+            keptByTheMenu?()
+            XCTAssertEqual(calls, 1)
+            // The window closes: the relay is unbound, its state goes.
+            relay?.unbind()
+            relay = nil
+        }
+        XCTAssertNil(weakRelay, "a closure the menu kept holds the relay")
+        XCTAssertNil(weakParse, "a closure the menu kept reaches the document")
+        keptByTheMenu?()
+        keptZoom?(1)
+        XCTAssertEqual(calls, 1, "a closed window's command ran")
     }
 
     // MARK: - Fixtures
@@ -263,5 +324,18 @@ private struct MonitoringDocument: View {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         recorder.monitorInstalled = false
+    }
+}
+
+/// The document view's command set, in small.
+enum StandInCommand: CustomStringConvertible {
+    case find
+    case zoom(Int)
+
+    var description: String {
+        switch self {
+        case .find: return "find"
+        case .zoom(let step): return "zoom(\(step))"
+        }
     }
 }

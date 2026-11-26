@@ -70,6 +70,9 @@ struct MarkdownView: View {
     /// keeps nothing of its document from then on. Never reset — a document
     /// opened again gets a new window and a new view.
     @State private var isClosed = false
+    /// What the menu commands reach (T10): the focused values below hold it
+    /// weakly; bound in every body pass, unbound at close.
+    @State private var commands = DocumentCommandRelay<DocumentCommand>()
     @AppStorage("isToCVisible") private var isToCVisible: Bool = false
     @AppStorage(RecentDocumentsSidebar.visibilityDefaultsKey) private var isDocumentListVisible: Bool = false
     @AppStorage("documentListWidth") private var documentListWidth: Double = 220
@@ -672,7 +675,9 @@ struct MarkdownView: View {
     /// chained `focusedSceneValue` calls in front of the `.task`s, the whole
     /// modifier chain no longer type-checks inside the compiler's budget.
     private var configuredDocumentStack: some View {
-        documentStack
+        // This pass's view answers the commands (`DocumentCommandRelay`).
+        commands.bind { perform($0) }
+        return documentStack
         .disabled(graphicPreview != nil)
         // Pictures of a document in Source Edit never raise the folder panel
         // by themselves (`SandboxAccessManager.setEditing`).
@@ -720,21 +725,15 @@ struct MarkdownView: View {
         .focusedSceneValue(\.exportName, exportName)
         // Print / PDF resolve relative image paths against the document folder.
         .focusedSceneValue(\.exportDocumentLocation, ExportDocumentLocation(url: documentURL))
-        .focusedSceneValue(\.searchAction, { findCommand() })
-        .focusedSceneValue(\.toggleToCAction, {
-            // No-op in reading mode: the sidebars are hidden and must come back
-            // exactly as they were, so their flags are not touched meanwhile.
-            guard !isReadingMode else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { isToCVisible.toggle() }
-        })
-        .focusedSceneValue(\.copyDocumentAction, { copyToClipboard(currentText) })
-        .focusedSceneValue(\.openInExternalEditorAction, { openInExternalEditor() })
-        .focusedSceneValue(\.reloadDocumentAction, { reloadManually() })
-        .focusedSceneValue(\.toggleDocumentListAction, {
-            guard !isReadingMode else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { isDocumentListVisible.toggle() }
-        })
-        .focusedSceneValue(\.zoomAction, { zoom in applyZoom(zoom) })
+        // Every command closure holds only the relay, weakly (T10): what the
+        // menu caches of a closed window reaches nothing of it.
+        .focusedSceneValue(\.searchAction, commands.action(.find))
+        .focusedSceneValue(\.toggleToCAction, commands.action(.toggleContents))
+        .focusedSceneValue(\.copyDocumentAction, commands.action(.copyMarkdown))
+        .focusedSceneValue(\.openInExternalEditorAction, commands.action(.openInExternalEditor))
+        .focusedSceneValue(\.reloadDocumentAction, commands.action(.reload))
+        .focusedSceneValue(\.toggleDocumentListAction, commands.action(.toggleDocumentList))
+        .focusedSceneValue(\.zoomAction, commands.action(DocumentCommand.zoom))
         // Settings ▸ Fonts ▸ Default zoom changed: a window still at the old
         // default follows (no toast — the user is looking at Settings), a
         // window zoomed elsewhere keeps its size. Single-parameter onChange:
@@ -745,7 +744,7 @@ struct MarkdownView: View {
             }
             appliedDefaultZoom = newDefault
         }
-        .focusedSceneValue(\.toggleReadingModeAction, { toggleReadingMode() })
+        .focusedSceneValue(\.toggleReadingModeAction, commands.action(.toggleReadingMode))
         // The menu item's title flips with the state, so the View menu needs the
         // flag as well as the action (⌘⇧R routes to the focused tab only).
         .focusedSceneValue(\.isReadingMode, isReadingMode)
@@ -761,11 +760,11 @@ struct MarkdownView: View {
         // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
-        .focusedSceneValue(\.foldAllAction, { applyFoldAll($0) })
-        .focusedSceneValue(\.toggleSourceEditAction, { toggleSourceEdit() })
-        .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
-        .focusedSceneValue(\.saveSourceAction, { editSession.save() })
-        .focusedSceneValue(\.discardSourceChangesAction, { editSession.discardChanges() })
+        .focusedSceneValue(\.foldAllAction, commands.action(DocumentCommand.foldAll))
+        .focusedSceneValue(\.toggleSourceEditAction, commands.action(.toggleSourceEdit))
+        .focusedSceneValue(\.toggleSideBySideAction, commands.action(.toggleSideBySide))
+        .focusedSceneValue(\.saveSourceAction, commands.action(.saveSource))
+        .focusedSceneValue(\.discardSourceChangesAction, commands.action(.discardSourceChanges))
         // Print / Export as PDF read this window again when their diagrams
         // are ready: its window, its text, whether it is editing — live. The
         // same instance every pass (compared by identity): no command view
@@ -1191,6 +1190,7 @@ struct MarkdownView: View {
     /// selected away; `onAppear` starts them again) and at close, which posts
     /// no disappear.
     private func stopDocumentServices() {
+        commands.unbind()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         fileWatcher?.stop()
@@ -1222,6 +1222,51 @@ struct MarkdownView: View {
         landing.cancel()
         graphicPreview = nil
         isClosed = true
+    }
+
+    // MARK: - Menu commands
+
+    /// What the app's menu commands ask of the focused document (constraint
+    /// 10: per tab through focused values, never an NSEvent monitor).
+    enum DocumentCommand {
+        case find, toggleContents, copyMarkdown, openInExternalEditor, reload, toggleDocumentList
+        case zoom(MarkdownZoom), toggleReadingMode, foldAll(FoldAllCommand)
+        case toggleSourceEdit, toggleSideBySide, saveSource, discardSourceChanges
+    }
+
+    private func perform(_ command: DocumentCommand) {
+        switch command {
+        case .find:
+            findCommand()
+        case .toggleContents:
+            // No-op in reading mode: the sidebars are hidden and must come back
+            // exactly as they were, so their flags are not touched meanwhile.
+            guard !isReadingMode else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { isToCVisible.toggle() }
+        case .copyMarkdown:
+            copyToClipboard(currentText)
+        case .openInExternalEditor:
+            openInExternalEditor()
+        case .reload:
+            reloadManually()
+        case .toggleDocumentList:
+            guard !isReadingMode else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { isDocumentListVisible.toggle() }
+        case .zoom(let zoom):
+            applyZoom(zoom)
+        case .toggleReadingMode:
+            toggleReadingMode()
+        case .foldAll(let foldAll):
+            applyFoldAll(foldAll)
+        case .toggleSourceEdit:
+            toggleSourceEdit()
+        case .toggleSideBySide:
+            toggleSideBySide()
+        case .saveSource:
+            editSession.save()
+        case .discardSourceChanges:
+            editSession.discardChanges()
+        }
     }
 
     // MARK: - Auto-Reload & External Editor

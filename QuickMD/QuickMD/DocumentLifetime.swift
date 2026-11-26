@@ -66,3 +66,42 @@ struct DocumentWindowClosing: ViewModifier {
         return closing === window
     }
 }
+
+/// The focused document's menu commands as SwiftUI publishes them
+/// (`focusedSceneValue`, constraint 10), without letting the menu keep the
+/// document.
+///
+/// SwiftUI keeps what a view published — in the window's focused values, and
+/// in the main menu's cached items until the menu is rebuilt — beyond the
+/// window. A closure built in the view's body captures the whole view, and
+/// with it every @State storage: the parse, the tables, the closures that
+/// reach the window. The closures `action` returns hold this relay WEAKLY,
+/// and the relay holds what the view gave it only until `unbind` (at close):
+/// what SwiftUI keeps afterwards reaches nothing. One relay per window, kept
+/// in the view's @State; the view binds it again in every body pass, as it
+/// re-created its closures before, so a command always runs against the
+/// view as it is now (its file URL after a rename, its environment).
+final class DocumentCommandRelay<Command> {
+    private var perform: ((Command) -> Void)?
+
+    /// Bound to a view now.
+    var isBound: Bool { perform != nil }
+
+    func bind(_ perform: @escaping (Command) -> Void) {
+        self.perform = perform
+    }
+
+    func unbind() {
+        perform = nil
+    }
+
+    /// A command without an argument, for a `() -> Void` focused value.
+    func action(_ command: Command) -> () -> Void {
+        { [weak self] in self?.perform?(command) }
+    }
+
+    /// A command with an argument (zoom, fold all).
+    func action<Argument>(_ command: @escaping (Argument) -> Command) -> (Argument) -> Void {
+        { [weak self] argument in self?.perform?(command(argument)) }
+    }
+}
