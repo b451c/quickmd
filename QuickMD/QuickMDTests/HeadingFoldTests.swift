@@ -637,14 +637,16 @@ final class HeadingFoldTests: XCTestCase {
         state.toggleFold(blockId: headingId(blocks, "Install"))
         let after = state.presentation!.blocks
         let rows = Dictionary(uniqueKeysWithValues: after.enumerated().map { ($1.id, $0) })
-        // The previous layout: Install's block top at 300, "install text"
-        // (the anchor's row) at 340; the content top 6 pt into it, so the
-        // heading is 46 pt above the content top, inside the inset band.
-        let tops: [Int: CGFloat] = [3: 300, 4: 340]
+        // The previous layout: Install's block 300...330, "install text"
+        // (the anchor's row) from 340; the content top 6 pt into it (346),
+        // the 24 pt inset above it on screen from 322: the heading's lower
+        // part shows in the band, its top is 46 pt above the content top.
+        let spans: [Int: ClosedRange<CGFloat>] = [3: 300...330, 4: 340...360]
+        let previous = BlockListUpdate.PreviousLayout(blockSpan: { spans[$0] }, topInset: 24)
         let restored = BlockListUpdate.restoredAnchor(
             row: 4, offset: 6, rows: .otherRows, previousCount: blocks.count, newCount: after.count,
             previousId: { blocks.indices.contains($0) ? blocks[$0].id : nil }, newRow: { rows[$0] },
-            previousBlockTop: { tops[$0] }, byContent: { 0 })
+            previous: previous, byContent: { 0 })
         XCTAssertEqual(label(after[restored.row]), "Install")
         XCTAssertEqual(restored.offset, 46, "the heading's top stays 46 pt above the content top")
         XCTAssertEqual(restored.match, .hidingSummary)
@@ -653,11 +655,12 @@ final class HeadingFoldTests: XCTestCase {
             row: 4, offset: 6, rows: .otherRows, previousCount: blocks.count, newCount: after.count,
             previousId: { blocks.indices.contains($0) ? blocks[$0].id : nil }, newRow: { rows[$0] }, byContent: { 0 })
         XCTAssertEqual(unknown.offset, 0)
-        // A row that stays shown keeps its own offset: no tops are asked.
+        // A row that stays shown keeps its own offset: no layout is asked.
         let kept = BlockListUpdate.restoredAnchor(
             row: 2, offset: 6, rows: .otherRows, previousCount: blocks.count, newCount: after.count,
             previousId: { blocks.indices.contains($0) ? blocks[$0].id : nil }, newRow: { rows[$0] },
-            previousBlockTop: { _ in XCTFail("asked"); return nil }, byContent: { 0 })
+            previous: BlockListUpdate.PreviousLayout(blockSpan: { _ in XCTFail("asked"); return nil }, topInset: 24),
+            byContent: { 0 })
         XCTAssertEqual(kept.offset, 6)
     }
 }

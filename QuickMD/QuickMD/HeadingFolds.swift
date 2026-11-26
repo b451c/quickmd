@@ -55,6 +55,9 @@ struct HeadingFolds {
     private(set) var folded: [String: Int] = [:]
     /// `folded` as section indices of the installed parse.
     private var foldedSections: Set<Int> = []
+    /// What View ▸ Fold All Sections folds in the installed parse
+    /// (`foldAllTargets`), as section indices; made at install, no keys.
+    private var foldAllSections: [Int] = []
     private var contentVersion: Int?
     #if DEBUG
     /// Times the keys were made (test seam): never for a reader who does not
@@ -64,6 +67,8 @@ struct HeadingFolds {
 
     var hasFolds: Bool { !foldedSections.isEmpty }
     var hasSections: Bool { !sections.isEmpty }
+    /// View ▸ Fold All Sections has something to fold in this parse.
+    var canFoldAll: Bool { !foldAllSections.isEmpty }
 
     /// A parse landed (new `contentVersion`) — the same parse measured again
     /// changes nothing here. Reads the sections once (`SectionBounds`) and
@@ -76,6 +81,7 @@ struct HeadingFolds {
         sectionByBlockId = [:]
         sectionByBlockId.reserveCapacity(sections.count)
         for (index, section) in sections.enumerated() { sectionByBlockId[section.blockId] = index }
+        foldAllSections = Self.foldAllTargets(sections, blocks: blocks)
         keys = nil
         titleCounts = [:]
         foldedSections = []
@@ -119,6 +125,82 @@ struct HeadingFolds {
             folded[entry.key] = titleCounts[entry.title] ?? 1
         }
         return true
+    }
+
+    /// View ▸ Fold All Sections: folds every section `foldAllTargets` names
+    /// (`blocks`: the installed parse, for the keys), keeping every fold the
+    /// reader already made — a deeper one shows again as folded when its
+    /// parent is unfolded by hand. True when anything was folded.
+    @discardableResult
+    mutating func foldAll(blocks: [MarkdownBlock]) -> Bool {
+        let unfolded = foldAllSections.filter { !foldedSections.contains($0) }
+        guard !unfolded.isEmpty else { return false }
+        ensureKeys(blocks)
+        guard let keys else { return false }
+        for index in unfolded {
+            foldedSections.insert(index)
+            folded[keys[index].key] = titleCounts[keys[index].title] ?? 1
+        }
+        return true
+    }
+
+    /// View ▸ Unfold All Sections: every fold, the reader's own included.
+    /// True when anything was folded.
+    @discardableResult
+    mutating func unfoldAll() -> Bool {
+        guard !folded.isEmpty || !foldedSections.isEmpty else { return false }
+        folded = [:]
+        foldedSections = []
+        return true
+    }
+
+    /// The sections View ▸ Fold All Sections folds, as indices into
+    /// `sections` (`SectionBounds.sections(of: blocks)`). The reader must
+    /// still see what the document is and what it holds, so it folds ONE
+    /// level of the outline:
+    ///
+    /// - the shallowest heading level that occurs more than once (typically
+    ///   the H2s under a single H1 title; several H1s: the H1s);
+    /// - when no level occurs more than once, the shallowest level whose
+    ///   section holds something (a single heading: its section);
+    /// - of that level, only sections that hold something (an empty one has
+    ///   nothing to fold). None: the command is off.
+    ///
+    /// Only headings outside every `<details>` count and fold (a heading in
+    /// a box, or owned by a list item — no `sectionLevel`, so no section —
+    /// is the reader's to fold by hand). The title, the text before the
+    /// first heading and the footnote list are in no section of that level,
+    /// so they stay. One pass over the sections. `work` counts the sections
+    /// looked at (test seam: linear, whatever the document).
+    static func foldAllTargets(_ sections: [Section], blocks: [MarkdownBlock]) -> [Int] {
+        var work = 0
+        return foldAllTargets(sections, blocks: blocks, work: &work)
+    }
+
+    static func foldAllTargets(_ sections: [Section], blocks: [MarkdownBlock], work: inout Int) -> [Int] {
+        // Per level 1...6: how many headings, the first non-empty one, and
+        // the non-empty ones in document order.
+        var count = [Int](repeating: 0, count: 7)
+        var nonEmpty = [[Int]](repeating: [], count: 7)
+        for (index, section) in sections.enumerated() {
+            work += 1
+            guard section.row < blocks.count, blocks[section.row].container == nil,
+                  let level = blocks[section.row].sectionLevel, (1...6).contains(level) else { continue }
+            count[level] += 1
+            if !section.body.isEmpty { nonEmpty[level].append(index) }
+        }
+        if let repeated = (1...6).first(where: { count[$0] > 1 }) { return nonEmpty[repeated] }
+        if let level = (1...6).first(where: { !nonEmpty[$0].isEmpty }) { return nonEmpty[level] }
+        return []
+    }
+
+    /// The keys View ▸ Fold All Sections folds in `blocks` (a parse): the
+    /// pure form of `foldAll`, for the tests and the docs.
+    static func foldAllKeys(of blocks: [MarkdownBlock]) -> Set<String> {
+        var folds = HeadingFolds()
+        folds.install(blocks: blocks, contentVersion: 0)
+        folds.foldAll(blocks: blocks)
+        return Set(folds.folded.keys)
     }
 
     /// Unfolds exactly the folds that hide row `row` — the folded sections
@@ -179,4 +261,34 @@ struct HeadingFolds {
         keyBuilds += 1
         #endif
     }
+}
+
+// MARK: - View ▸ Fold All Sections / Unfold All Sections
+
+/// The two View menu commands as the focused document's menu sees them —
+/// pure, so the rules are tested without a menu. Non-optional and
+/// `Equatable` for the same reason as `SourceEditMenuState`.
+///
+/// - Fold All Sections: something to fold (`HeadingFolds.canFoldAll`);
+/// - Unfold All Sections: something folded;
+/// - both off while Source Edit covers the list (the editor alone, D1.8),
+///   so ⌥⇧⌘← / ⌥⇧⌘→ reach the editor then; side by side the rendered
+///   document is on screen and both work.
+struct FoldMenuState: Equatable {
+    let canFoldAll: Bool
+    let canUnfoldAll: Bool
+
+    init(canFoldAll: Bool, hasFolds: Bool, isEditing: Bool, isSideBySide: Bool) {
+        let listShows = !isEditing || isSideBySide
+        self.canFoldAll = listShows && canFoldAll
+        self.canUnfoldAll = listShows && hasFolds
+    }
+
+    static let off = FoldMenuState(canFoldAll: false, hasFolds: false, isEditing: false, isSideBySide: false)
+}
+
+/// What a fold command asks for (one focused action for both items).
+enum FoldAllCommand: Equatable {
+    case foldAll
+    case unfoldAll
 }

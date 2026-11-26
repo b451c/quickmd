@@ -613,18 +613,22 @@ struct VirtualBlockList: NSViewRepresentable {
             newRowForBlockId.reserveCapacity(newBlocks.count)
             for (index, block) in newBlocks.enumerated() { newRowForBlockId[block.id] = index }
             // A toggle or a fold that hides the reader's block hands the anchor
-            // to the row hiding it, kept where it is on screen: read both block
-            // tops while the previous layout is still installed
-            // (`BlockListUpdate.restoredAnchor`).
-            var previousTops: [Int: CGFloat] = [:]
+            // to the row hiding it, kept where it is on screen when it was:
+            // read both block spans while the previous layout is still
+            // installed (`BlockListUpdate.restoredAnchor`).
+            var previousSpans: [Int: ClosedRange<CGFloat>] = [:]
             if let anchor, rows == .otherRows, newRowForBlockId[anchor.blockId] == nil,
                let carried = BlockListUpdate.carriedAnchor(
                    fromRow: anchor.row, previousId: { $0 >= 0 && $0 < previousCount ? previousBlocks[$0].id : nil },
                    newRow: { newRowForBlockId[$0] }),
                carried.previousRow < tableView.numberOfRows, anchor.row < tableView.numberOfRows {
-                previousTops[anchor.row] = blockTopY(anchor.row)
-                previousTops[carried.previousRow] = blockTopY(carried.previousRow)
+                for row in [anchor.row, carried.previousRow] {
+                    let top = blockTopY(row)
+                    previousSpans[row] = top...max(top, tableView.rect(ofRow: row).maxY)
+                }
             }
+            let previousLayout = previousSpans.isEmpty ? nil : BlockListUpdate.PreviousLayout(
+                blockSpan: { previousSpans[$0] }, topInset: scrollView?.contentInsets.top ?? 0)
             self.anchor = nil
             glide.settle()
             isSwitchingLayout = false
@@ -649,7 +653,7 @@ struct VirtualBlockList: NSViewRepresentable {
             tableView.reloadData()
             if let anchor {
                 restore(anchor, previousCount: previousCount, previousBlocks: previousBlocks, rows: rows,
-                        previousTops: previousTops)
+                        previous: previousLayout)
             } else if previousCount == 0 {
                 // First content in this list. The top content inset only becomes
                 // visible space once the clip view is scrolled to its minimum,
@@ -777,7 +781,7 @@ struct VirtualBlockList: NSViewRepresentable {
         /// restores into the same rows.
         private func restore(_ anchor: CapturedAnchor, previousCount: Int,
                              previousBlocks: [MarkdownBlock] = [], rows: BlockListUpdate.Rows = .sameRows,
-                             previousTops: [Int: CGFloat] = [:]) {
+                             previous: BlockListUpdate.PreviousLayout? = nil) {
             guard let tableView, !blocks.isEmpty else { return }
             #if DEBUG
             var contentMatch = "signature"
@@ -792,7 +796,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 previousCount: previousCount, newCount: blocks.count,
                 previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
                 newRow: { self.rowForBlockId[$0] },
-                previousBlockTop: { previousTops[$0] },
+                previous: previous,
                 byContent: {
                     // The document changed shape (auto-reload inserted or
                     // removed blocks), so the row index means nothing on its own.

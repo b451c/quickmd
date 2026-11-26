@@ -282,6 +282,20 @@ struct DocumentContainers {
         rebuild()
     }
 
+    /// View ▸ Fold All Sections / Unfold All Sections: one change and one
+    /// rebuild for every section at once (never one per section).
+    mutating func apply(_ command: FoldAllCommand) {
+        guard let source else { return }
+        let changed: Bool
+        switch command {
+        case .foldAll: changed = folds.foldAll(blocks: source.blocks)
+        case .unfoldAll: changed = folds.unfoldAll()
+        }
+        guard changed else { return }
+        version += 1
+        rebuild()
+    }
+
     /// Shows the block `blockId` — a search match, a heading, a link target
     /// inside a closed `<details>` or a folded section: opens every closed
     /// container around it, walking up from its innermost one
@@ -557,27 +571,43 @@ enum BlockListUpdate: Equatable {
     /// rows, `offset` below its block's top — the decision
     /// `VirtualBlockList.Coordinator.restore` applies.
     ///
+    /// The previous layout, as far as a hidden anchor needs it: each asked
+    /// row's block span (document y, top to bottom) and the top inset (the
+    /// band above the content top that is still on screen).
+    struct PreviousLayout {
+        let blockSpan: (Int) -> ClosedRange<CGFloat>?
+        let topInset: CGFloat
+    }
+
     /// `.otherRows` (a toggle, same parse) follows the BLOCK
     /// (`carriedAnchor`), never the index: a pair of toggles can keep the
     /// count with other rows. A block that got hidden hands over to the row
-    /// that hides it, kept where it was on screen: `previousBlockTop` gives
-    /// the previous layout's block tops (asked for the reader's row and the
-    /// hiding row), and the reader's offset grows by the distance between
-    /// them — a heading clicked in the list's top inset band, above the
-    /// row the anchor was read from, does not drop to the content top.
-    /// Without those tops: the hiding row's top. Otherwise, as before
-    /// toggles existed: the same index while the shape holds, else
-    /// `byContent()` (the nearest content signature, then the source line).
+    /// that hides it (`previous`: the previous layout, asked for the
+    /// reader's row and the hiding row):
+    /// - any of the hiding row on screen (a heading clicked in the list's top
+    ///   inset band, above the row the anchor was read from): it stays where
+    ///   it was — the reader's offset grows by the distance between the two
+    ///   block tops;
+    /// - all of it above the window (View ▸ Fold All Sections from deep in a
+    ///   section): it lands at the content top, so the page does not jump to
+    ///   the document's top;
+    /// - no previous layout: the hiding row's top.
+    /// Otherwise, as before toggles existed: the same index while the shape
+    /// holds, else `byContent()` (the nearest content signature, then the
+    /// source line).
     static func restoredAnchor(row: Int, offset: CGFloat, rows: Rows, previousCount: Int, newCount: Int,
                                previousId: (Int) -> String?, newRow: (String) -> Int?,
-                               previousBlockTop: (Int) -> CGFloat? = { _ in nil },
+                               previous: PreviousLayout? = nil,
                                byContent: () -> Int) -> (row: Int, offset: CGFloat, match: AnchorMatch) {
         if rows == .otherRows,
            let carried = carriedAnchor(fromRow: row, previousId: previousId, newRow: newRow) {
             if carried.isSameBlock { return (carried.row, offset, .blockId) }
-            guard let readerTop = previousBlockTop(row), let hidingTop = previousBlockTop(carried.previousRow),
-                  readerTop >= hidingTop else { return (carried.row, 0, .hidingSummary) }
-            return (carried.row, offset + readerTop - hidingTop, .hidingSummary)
+            guard let previous, let reader = previous.blockSpan(row),
+                  let hiding = previous.blockSpan(carried.previousRow),
+                  reader.lowerBound >= hiding.lowerBound else { return (carried.row, 0, .hidingSummary) }
+            let contentTop = reader.lowerBound + offset
+            let onScreen = hiding.upperBound > contentTop - previous.topInset
+            return (carried.row, onScreen ? contentTop - hiding.lowerBound : 0, .hidingSummary)
         }
         if previousCount != newCount || row >= newCount { return (byContent(), offset, .content) }
         return (row, offset, .index)
