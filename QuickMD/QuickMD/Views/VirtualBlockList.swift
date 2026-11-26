@@ -802,8 +802,13 @@ struct VirtualBlockList: NSViewRepresentable {
         func currentPlace() -> NavigationPlace? {
             guard let anchor = captureAnchor() else { return nil }
             let row = documentRow(anchor.blockId, anchor.row)
+            // The block's height as this list lays it out (the parent's
+            // table holds the same number for the parse's row): what the
+            // offset is a fraction of.
+            let height = anchor.row < table.heights.count ? table.heights[anchor.row] : 0
             return NavigationPlace(sourceLine: anchor.sourceLine, signature: anchor.signature,
-                                   rowHint: row >= 0 ? row : anchor.row, offset: anchor.offsetFromBlockTop)
+                                   rowHint: row >= 0 ? row : anchor.row, offset: anchor.offsetFromBlockTop,
+                                   blockHeight: height)
         }
 
         /// `previousBlocks` / `rows`: the rows the anchor was captured in and

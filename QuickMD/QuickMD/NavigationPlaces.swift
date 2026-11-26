@@ -32,6 +32,13 @@ import CoreGraphics
 /// `<details>` out), `signature` — its content fingerprint
 /// (`MarkdownBlock.anchorSignature`), `sourceLine` — the line it starts on.
 /// Only `AnchorResolver` reads them.
+///
+/// Where inside the block is `offset` against `blockHeight`, the block's
+/// height in the layout it was read from: a zoom or another window width
+/// changes the block's height, and the same line is then the same FRACTION
+/// of it, not the same number of points (`offset(inBlockOfHeight:)`). One
+/// representation for every use: Back / Forward scale it, a stored place
+/// keeps the fraction itself.
 struct NavigationPlace: Equatable {
     let sourceLine: Int
     let signature: String
@@ -39,18 +46,24 @@ struct NavigationPlace: Equatable {
     /// Points below the block's top in the layout the place was read from;
     /// negative when the content top was in the space above the block.
     let offset: CGFloat
+    /// The block's height (`BlockHeightTable.heights`, the space above it
+    /// excluded) in that layout; 0 when not known (the offset is then kept
+    /// as it is).
+    let blockHeight: CGFloat
 
-    init(sourceLine: Int, signature: String, rowHint: Int, offset: CGFloat) {
+    init(sourceLine: Int, signature: String, rowHint: Int, offset: CGFloat, blockHeight: CGFloat = 0) {
         self.sourceLine = sourceLine
         self.signature = signature
         self.rowHint = rowHint
         self.offset = offset
+        self.blockHeight = blockHeight
     }
 
     /// `offset` below the top of `block`, the parse's row `row` (a jump's
     /// target: its top, as the jump puts it).
-    init(block: MarkdownBlock, row: Int, offset: CGFloat = 0) {
-        self.init(sourceLine: block.sourceLine, signature: block.anchorSignature, rowHint: row, offset: offset)
+    init(block: MarkdownBlock, row: Int, offset: CGFloat = 0, blockHeight: CGFloat = 0) {
+        self.init(sourceLine: block.sourceLine, signature: block.anchorSignature, rowHint: row, offset: offset,
+                  blockHeight: blockHeight)
     }
 
     /// The same block of the same parse as `other` (the offsets may differ).
@@ -58,10 +71,19 @@ struct NavigationPlace: Equatable {
         rowHint == other.rowHint && signature == other.signature
     }
 
+    /// The offset in a block that is `height` tall now: the same fraction of
+    /// the block as when the place was read — exactly `offset` while the
+    /// height is the same, or when either height is not known.
+    func offset(inBlockOfHeight height: CGFloat?) -> CGFloat {
+        guard let height, height > 0, blockHeight > 0, height != blockHeight else { return offset }
+        return offset * (height / blockHeight)
+    }
+
     /// This place, its block found at the parse's row `row` now: the next
     /// lookup starts there.
     func withRowHint(_ row: Int) -> NavigationPlace {
-        NavigationPlace(sourceLine: sourceLine, signature: signature, rowHint: row, offset: offset)
+        NavigationPlace(sourceLine: sourceLine, signature: signature, rowHint: row, offset: offset,
+                        blockHeight: blockHeight)
     }
 }
 
@@ -232,8 +254,13 @@ struct NavigationHistory: Equatable {
 
     /// Back or Forward in `blocks` (the installed parse): where to land, or
     /// nil when no entry in that direction can be found any more (those
-    /// that cannot are dropped on the way).
-    mutating func go(_ command: NavigationCommand, in blocks: [MarkdownBlock]) -> Landing? {
+    /// that cannot are dropped on the way). `blockHeight`: the height of a
+    /// parse row in the layout shown now (nil: not measured yet) — after a
+    /// zoom or a width change the landing is the same fraction of the block
+    /// as the place was, so the reader is back on the same line of a tall
+    /// block (`NavigationPlace.offset(inBlockOfHeight:)`).
+    mutating func go(_ command: NavigationCommand, in blocks: [MarkdownBlock],
+                     blockHeight: (Int) -> CGFloat? = { _ in nil }) -> Landing? {
         switch command {
         case .back:
             while cursor > 0 {
@@ -244,7 +271,8 @@ struct NavigationHistory: Equatable {
                     continue
                 }
                 jumps[index].from = jumps[index].from.withRowHint(found.row)
-                return Landing(row: found.row, offset: jumps[index].from.offset)
+                return Landing(row: found.row,
+                               offset: jumps[index].from.offset(inBlockOfHeight: blockHeight(found.row)))
             }
         case .forward:
             while cursor < jumps.count {
@@ -255,7 +283,8 @@ struct NavigationHistory: Equatable {
                 }
                 jumps[index].to = jumps[index].to.withRowHint(found.row)
                 cursor = index + 1
-                return Landing(row: found.row, offset: jumps[index].to.offset)
+                return Landing(row: found.row,
+                               offset: jumps[index].to.offset(inBlockOfHeight: blockHeight(found.row)))
             }
         }
         return nil

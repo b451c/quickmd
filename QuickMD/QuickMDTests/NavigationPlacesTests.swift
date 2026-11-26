@@ -15,6 +15,8 @@ import SwiftUI
 ///   `testBackLandsWhereTheReaderWasAndForwardWhereTheJumpWent`;
 /// - Forward landing where the reader was before Back (a browser's saved
 ///   position, not the jump's target) → the same test;
+/// - the offset kept in points after the block's height changed (zoom,
+///   width) → `testAfterAZoomBackLandsOnTheSameLineOfATallBlock`;
 /// - no cut after Back → `testANewJumpAfterBackCutsTheJumpsAhead`;
 /// - the cap keeping the OLDEST jumps → `testTheNewestFiftyJumpsAreKept`;
 /// - no same-block rule → `testAJumpToTheBlockTheReaderIsOnAddsNothing`;
@@ -291,6 +293,48 @@ final class NavigationPlacesTests: XCTestCase {
             history.record(from: from, to: place("Reference", in: blocks))
             XCTAssertEqual(history.go(.back, in: reparsed), .init(row: from.rowHint, offset: 4))
         }
+    }
+
+    /// A place 300 pt into a 600 pt block is half-way down it. At 150 % (or
+    /// in a narrower window) the block is 900 pt tall and its middle line is
+    /// 450 pt down: Back lands there, not on the line 300 pt down.
+    func testAfterAZoomBackLandsOnTheSameLineOfATallBlock() {
+        let blocks = parse(document)
+        let reader = row("Step one of the install.", in: blocks)
+        func table(readerHeight: CGFloat) -> BlockHeightTable {
+            BlockHeightTable(heights: blocks.indices.map { $0 == reader ? readerHeight : 20 },
+                             kinds: blocks.map { _ in .exact }, contentWidth: 500,
+                             spacingAbove: blocks.indices.map { $0 == 0 ? 0 : 7 })
+        }
+        let then = table(readerHeight: 600)
+        func history(offset: CGFloat) -> NavigationHistory {
+            var history = NavigationHistory()
+            history.record(from: NavigationPlace(block: blocks[reader], row: reader, offset: offset,
+                                                 blockHeight: then.heights[reader]),
+                           to: place("Reference", in: blocks))
+            return history
+        }
+        let zoomed = parse(document, fontScale: 1.5)
+        let now = table(readerHeight: 900)
+
+        var back = history(offset: 300)
+        XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { now.heights[$0] }), .init(row: reader, offset: 450))
+        // Forward goes to a heading's top: 0 at any height.
+        XCTAssertEqual(back.go(.forward, in: zoomed, blockHeight: { now.heights[$0] }),
+                       .init(row: row("Reference", in: zoomed), offset: 0))
+        // In the space above the block, the same share of it.
+        back = history(offset: -12)
+        XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { now.heights[$0] }), .init(row: reader, offset: -18))
+        // The same height: the offset exactly as read (Back reads back as it
+        // was); a layout not measured yet: the offset as read.
+        back = history(offset: 300.25)
+        XCTAssertEqual(back.go(.back, in: blocks, blockHeight: { then.heights[$0] }), .init(row: reader, offset: 300.25))
+        back = history(offset: 300)
+        XCTAssertEqual(back.go(.back, in: zoomed), .init(row: reader, offset: 300))
+        // A place whose block height was not known keeps its points.
+        var unknown = NavigationHistory()
+        unknown.record(from: place("Step one of the install.", in: blocks, offset: 300), to: place("Reference", in: blocks))
+        XCTAssertEqual(unknown.go(.back, in: zoomed, blockHeight: { now.heights[$0] }), .init(row: reader, offset: 300))
     }
 
     func testAnEditedBlockIsFoundByItsLine() {

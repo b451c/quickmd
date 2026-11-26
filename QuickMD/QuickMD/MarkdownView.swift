@@ -1510,7 +1510,14 @@ struct MarkdownView: View {
     /// be found any more (the history dropped them).
     private func navigate(_ command: NavigationCommand) {
         guard NavigationMenuState(history: history, isEditing: editSession.isActive).allows(command) else { return }
-        guard let landing = history.go(command, in: cachedBlocks), landing.row < cachedBlocks.count else {
+        // The heights of the layout shown now: a place read at another zoom
+        // or width lands on the same line of its block.
+        let table = measured.table
+        let measuredNow = table.count == cachedBlocks.count
+        guard let landing = history.go(command, in: cachedBlocks, blockHeight: { row in
+                  measuredNow && row < table.heights.count ? table.heights[row] : nil
+              }),
+              landing.row < cachedBlocks.count else {
             NSSound.beep()
             return
         }
