@@ -750,6 +750,10 @@ struct MarkdownView: View {
         .focusedSceneValue(\.sourceEditState,
                            SourceEditMenuState(isEditing: editSession.isActive, isDirty: editSession.isDirty,
                                                isSideBySide: isSideBySide))
+        // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
+        // per tab, off while the editor alone covers the list.
+        .focusedSceneValue(\.foldMenuState, foldMenuState)
+        .focusedSceneValue(\.foldAllAction, { applyFoldAll($0) })
         .focusedSceneValue(\.toggleSourceEditAction, { toggleSourceEdit() })
         .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
@@ -1673,6 +1677,24 @@ struct MarkdownView: View {
     /// reader's place by block id (`BlockListUpdate`).
     private func toggleFold(_ blockId: String) {
         containers.toggleFold(blockId: blockId)
+    }
+
+    /// What the View menu's fold commands may do in this tab now.
+    private var foldMenuState: FoldMenuState {
+        FoldMenuState(canFoldAll: containers.folds.canFoldAll, hasFolds: containers.folds.hasFolds,
+                      isEditing: editSession.isActive, isSideBySide: isSideBySide)
+    }
+
+    /// View ▸ Fold All Sections / Unfold All Sections. Gated by the same
+    /// state as the menu (a stale key equivalent does nothing); the list
+    /// keeps the reader on the heading that folded their top row.
+    private func applyFoldAll(_ command: FoldAllCommand) {
+        let state = foldMenuState
+        switch command {
+        case .foldAll: guard state.canFoldAll else { return }
+        case .unfoldAll: guard state.canUnfoldAll else { return }
+        }
+        containers.apply(command)
     }
 
     /// Shows block `blockId`: opens every closed container it is inside

@@ -70,6 +70,8 @@ struct QuickMDApp: App {
                 ToggleToCCommand()
                 ToggleDocumentListCommand()
                 Divider()
+                FoldSectionsCommands()
+                Divider()
                 ReadingModeCommand()
             }
             CommandGroup(replacing: .help) {
@@ -286,6 +288,29 @@ struct ReadingModeCommand: View {
         }
         .keyboardShortcut("r", modifiers: [.command, .shift])
         .disabled(toggleReadingModeAction == nil)
+    }
+}
+
+/// View ▸ Fold All Sections (⌥⇧⌘←) / Unfold All Sections (⌥⇧⌘→) — Xcode's
+/// keys for the same commands — for the frontmost document only, via
+/// @FocusedValue like every per-document command. Fold All folds one level
+/// of the outline (`HeadingFolds.foldAllTargets`); Unfold All clears every
+/// fold. Off while Source Edit's editor alone covers the list, so the keys
+/// reach the editor then (`FoldMenuState`). The keys are free in this app's
+/// menus, in the text system's bindings (the document's text, the search
+/// field, the editor) and among the system's window and tab shortcuts.
+struct FoldSectionsCommands: View {
+    @FocusedValue(\.foldMenuState) var foldMenuState
+    @FocusedValue(\.foldAllAction) var foldAllAction
+
+    var body: some View {
+        Button("Fold All Sections") { foldAllAction?(.foldAll) }
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .option, .shift])
+            .disabled(foldAllAction == nil || foldMenuState?.canFoldAll != true)
+
+        Button("Unfold All Sections") { foldAllAction?(.unfoldAll) }
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .option, .shift])
+            .disabled(foldAllAction == nil || foldMenuState?.canUnfoldAll != true)
     }
 }
 
