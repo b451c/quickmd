@@ -664,10 +664,18 @@ enum HTMLBlockSyntax {
         /// blank and does not reach the owning item's content column closes
         /// the item, and with it the HTML block (CommonMark: no laziness for
         /// HTML blocks) — unless `line` or a line after it holds a `-->`
-        /// (`closerFollows`, asked only then): the comment then runs to that
-        /// line, as the browser reads GitHub's page (`- one⏎  <!--⏎- two⏎
-        /// -->` hides "two"; with no later `-->`, `1. Step⏎    <!-- TODO⏎
-        /// 2. Step two` keeps item 2). Closes the block when it ends.
+        /// (`closerFollows`, asked only then): the comment then runs to the
+        /// FIRST such line, whatever that line is — an arrow in prose
+        /// (`Use x --> y`), `A --> B` inside a Mermaid fence (the fence's
+        /// closing line then opens a code block for the rest of the
+        /// document, as GitHub does after a TOP-LEVEL comment) — and the
+        /// text after that `-->` is drawn (`- one⏎  <!--⏎- two⏎-->` hides
+        /// "two"; with no later `-->`, `1. Step⏎    <!-- TODO⏎2. Step two`
+        /// keeps item 2). A deliberate deviation: GitHub hides EVERYTHING
+        /// after a comment left open in an item or a quote (its sanitizer
+        /// drops the unclosed comment to the end), which would turn one
+        /// forgotten `-->` into a blank rest of the document. Closes the
+        /// block when it ends.
         mutating func endsBefore(_ line: String, closerFollows: () -> Bool) -> Bool {
             guard isOpen, column > 0, !MarkdownRenderer.isBlankLine(line),
                   MarkdownBlockParser.indentColumns(line) < column, !closerFollows() else { return false }

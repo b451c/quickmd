@@ -998,6 +998,40 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(quotes(parse("> <!-- x -->\n>\n> [!NOTE]\n> body")), ["note body"])
     }
 
+    // MARK: - Round 5: the first later `-->` ends it, whatever the line is
+
+    /// The code blocks of `blocks`: language and code.
+    private func codeBlocks(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.compactMap { block in
+            guard case .codeBlock(let code, let language) = block.content else { return nil }
+            return "\(language)|\(code.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }
+    }
+
+    /// The deliberate deviation (`CommentBlockReader.endsBefore`): a comment
+    /// left open in an item runs to the FIRST later line that holds `-->`,
+    /// whatever that line is, and the text after that `-->` is drawn.
+    /// GitHub hides everything after such a comment: both inputs below draw
+    /// only "a" there.
+    func testACommentInAnItemEndsAtTheFirstLaterArrowWhateverTheLine() {
+        // An arrow in prose.
+        let prose = parse("- a\n  <!-- note\n- b\n\nUse x --> y here.\n\nafter")
+        XCTAssertEqual(texts(prose).map { $0.trimmingCharacters(in: .whitespaces) }, ["• a", "y here.", "after"])
+        // `A --> B` in a Mermaid fence: the fence's closing line then opens a
+        // code block for the rest of the document — exactly as GitHub reads
+        // a TOP-LEVEL comment (`<!-- todo⏎```mermaid⏎graph LR⏎A --> B⏎```⏎⏎
+        // after`: " B", then a code block "after"), which QuickMD reads so too.
+        let fence = "```mermaid\ngraph LR\nA --> B\n```\n\nafter"
+        for markdown in ["- a\n  <!-- todo\n- b\n\n" + fence, "<!-- todo\n" + fence] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(texts(blocks).last?.trimmingCharacters(in: .whitespaces), "B", markdown)
+            XCTAssertEqual(codeBlocks(blocks), ["|after"], markdown)
+            XCTAssertFalse(blocks.contains {
+                if case .mermaidDiagram = $0.content { return true } else { return false }
+            }, markdown)
+        }
+    }
+
     // MARK: - Round 5: a picture's brackets are the inline pass's brackets
 
     /// The text of a rendered line and, per link run, "run text->url".

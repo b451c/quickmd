@@ -108,8 +108,10 @@ struct MarkdownBlockParser: Sendable {
         // the quote's paragraph they open (`DefinitionPlacement.definitionTaken`).
         var definitionLines = Set<Int>()
         // Whether the source line `index` or a later one holds a `-->`: a
-        // comment open in an item (or a quote) then runs on to it instead
-        // of ending with its container (`CommentBlockReader.endsBefore`).
+        // comment open in an item (or a quote) then runs on to the first
+        // such line, whatever it is (an arrow in prose, `A --> B` in a
+        // Mermaid fence), instead of ending with its container — where
+        // GitHub hides everything after it (`CommentBlockReader.endsBefore`).
         // Both passes ask it in source lines. The last line holding one is
         // found once, when first asked, so any number of comments costs one
         // scan (most documents never ask).
