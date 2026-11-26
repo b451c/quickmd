@@ -1745,6 +1745,14 @@ enum MermaidSnapshotStore {
     static func retainSnapshotsForTesting(_ retain: Bool) {
         cache.retainEntriesForTesting(retain)
     }
+
+    /// Unit tests only: forgets every failed-render mark (process-wide state,
+    /// emptied in setUp and tearDown — constraints "Tests (v1.15)").
+    static func forgetFailedDiagramsForTesting() {
+        failedLock.lock()
+        defer { failedLock.unlock() }
+        failed.removeAll()
+    }
     #endif
 
     private static func key(source: String, isDark: Bool) -> NSString {

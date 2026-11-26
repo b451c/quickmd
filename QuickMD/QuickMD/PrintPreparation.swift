@@ -66,90 +66,85 @@ enum PrintPreparation {
         return PrintableDocument(blocks: blocks, diagramImages: images)
     }
 
-    // MARK: The window when the diagrams are ready
+    // MARK: Print: the window when the pages are ready
 
-    /// Which command a preparation is for.
-    enum Command: Equatable {
-        /// The print panel goes on the window: it must still be there.
-        case print
-        /// The PDF goes to the file the reader chose: written even if the
-        /// window closed meanwhile.
-        case export
-    }
-
-    /// The window the command came from, as it is NOW (read through the
-    /// window's live state, `ExportWindowContext`).
+    /// The window a Print came from, as it is NOW (read through the window's
+    /// live state, `ExportWindowContext`).
     struct WindowState: Equatable {
-        /// The window closed while the diagrams rendered.
+        /// The window closed while its pages were prepared.
         var isClosed = false
-        /// It is in Source Edit (Print and Export are off there: constraint 16).
+        /// It is in Source Edit (Print is off there: constraint 16).
         var isEditing = false
         /// The text it shows now — the saved text, == disk; nil when unknown.
         var currentText: String?
-        /// An app-modal panel is up (folder access, a link confirmation, an
-        /// alert) or a sheet is on the window: a print panel begun now would
-        /// sit behind it.
+        /// The print panel may not appear now: the window is not the key
+        /// window (the reader is in another window or app, on another tab, or
+        /// it is minimised), an app-modal panel is up, a sheet is on it, or a
+        /// menu or drag is being tracked.
+        /// A panel begun then would take the keyboard from what the reader is
+        /// doing (the next Return would print) or sit behind something.
         var isBlocked = false
     }
 
-    /// What to do once a preparation has ended.
+    /// What to do once the pages are prepared.
     enum Next: Equatable {
-        /// Show the print panel, or write the PDF, with what was prepared.
+        /// Show the print panel with what was prepared.
         case present
         /// The window's text changed meanwhile (a reload, a Source Edit save):
-        /// prepare once more with it.
+        /// prepare again with it.
         case prepareAgain(String)
-        /// Look again shortly: something modal is in the way of the panel.
+        /// Wait until the window is the reader's again (key) — or closes.
         case wait
-        /// Nothing: the print's window closed, or the window is editing.
+        /// Nothing: the window closed, or it is editing.
         case drop
     }
 
-    /// The first preparation and ONE more for a text that changed meanwhile;
-    /// after that what was prepared last is presented.
-    static let maximumPreparations = 2
+    /// A text that keeps changing is prepared at most this often (diagram
+    /// pictures are cached by then, so a preparation is cheap); then what was
+    /// prepared last is presented.
+    static let maximumPreparations = 3
 
-    /// The decision when a preparation ends (`preparations` done so far).
-    static func next(_ command: Command, prepared text: String, preparations: Int,
-                     window: WindowState) -> Next {
-        if window.isClosed { return command == .print ? .drop : .present }
-        if window.isEditing { return .drop }
+    /// The decision when a preparation ends (`preparations` done so far) or
+    /// the window changes while the panel waits.
+    static func next(prepared text: String, preparations: Int, window: WindowState) -> Next {
+        if window.isClosed || window.isEditing { return .drop }
         if let current = window.currentText, !SourceEditSession.isSameText(current, text),
            preparations < maximumPreparations {
             return .prepareAgain(current)
         }
-        if command == .print, window.isBlocked { return .wait }
+        if window.isBlocked { return .wait }
         return .present
     }
 
     /// Export as PDF after its save panel (which can stay up for minutes):
-    /// the text to prepare — the window's text NOW — or nil when it is in
-    /// Source Edit (no PDF). A window that closed meanwhile exports the text
-    /// it had at the command.
-    static func startingText(captured: String, window: WindowState) -> String? {
+    /// the text to export — the window's text when the panel closed (the
+    /// saved text, == disk, also while editing). A window that closed
+    /// meanwhile exports the text it had at the command. Nothing after this
+    /// cancels the export: the reader chose a file and gets it.
+    static func startingText(captured: String, window: WindowState) -> String {
         if window.isClosed { return captured }
-        if window.isEditing { return nil }
         return window.currentText ?? captured
     }
 
-    /// Prepares `text` and asks `next` about the window until the result can
-    /// be delivered: the document, or nil (dropped). `pause` is the short
-    /// wait while something modal is in the way. Both commands run this.
-    /// `toast` ("Preparing diagrams…") is up while diagrams render — not
-    /// while the panel waits for a modal panel, and never after the result.
+    /// Print: prepares `text` and asks `next` about the window until the
+    /// panel can be shown — the document — or nil (dropped). `pause` waits for
+    /// the window to change (it becomes key, a sheet ends, it closes) and
+    /// returns at once when the task is cancelled (the window closed).
+    /// `toast` ("Preparing diagrams…") is up while diagrams render — not while
+    /// the panel waits for the window, and never after the result.
     @MainActor
-    static func prepare(for command: Command, text: String,
-                        window: @MainActor () -> WindowState,
-                        toast: WaitingToast? = nil,
-                        prepare: @MainActor (String) async -> PrintableDocument,
-                        pause: @MainActor () async -> Void) async -> PrintableDocument? {
+    static func preparePrint(text: String,
+                             window: @MainActor () -> WindowState,
+                             toast: WaitingToast? = nil,
+                             prepare: @MainActor (String) async -> PrintableDocument,
+                             pause: @MainActor () async -> Void) async -> PrintableDocument? {
         defer { toast?.end() }
         var text = text
         toast?.begin()
         var document = await prepare(text)
         var preparations = 1
-        while true {
-            switch next(command, prepared: text, preparations: preparations, window: window()) {
+        while !Task.isCancelled {
+            switch next(prepared: text, preparations: preparations, window: window()) {
             case .present:
                 return document
             case .drop:
@@ -164,6 +159,7 @@ enum PrintPreparation {
                 await pause()
             }
         }
+        return nil
     }
 
     /// The document window a command belongs to: the focused scene's own
@@ -224,6 +220,8 @@ enum DiagramPictures {
             case .unknown:
                 break
             }
+            // The print's window closed: no more renders for it.
+            if Task.isCancelled { break }
             let remaining = deadline.timeIntervalSince(now())
             guard remaining > minimumTimeLeft else { continue }
             switch await render(source, min(perDiagramTimeout, remaining)) {
@@ -264,8 +262,8 @@ struct PrintsInPreparation {
     /// What a second Print / Export of a window does while its first runs:
     /// it shows what the first is waiting for — Export's save panel (brought
     /// forward), or "Preparing diagrams…" — and beeps only when neither is
-    /// up (the moment the PDF is generated, or the print panel waiting
-    /// behind a modal panel).
+    /// up (the moment the PDF is generated, the print panel itself or a sheet
+    /// the print panel waits for).
     enum SecondRequest: Equatable {
         case showSavePanel
         case showWaitingToast
@@ -285,8 +283,10 @@ struct PrintsInPreparation {
 /// no diagrams) shows nothing; removed when the wait ends (the panel
 /// appears, the PDF is written, nothing is delivered) — and with the window,
 /// which owns the toast. A second Print / Export of the window meanwhile
-/// shows it at once instead of a beep (`showNow`). The toast itself is the
-/// window's existing one (`MarkdownView`), kept up instead of 1.5 s.
+/// shows it at once instead of a beep (`showNow`). It has its own state in
+/// the window (`MarkdownView.waitingToastJobs`, one entry per job): a
+/// transient toast shown meanwhile covers it for its 1.5 s and does not end
+/// it, and Print and Export never clear each other's.
 @MainActor
 final class WaitingToast {
     /// Read by the window's toast (a View helper: nonisolated on older SDKs).
@@ -333,5 +333,109 @@ final class WaitingToast {
         guard isWaiting else { return }
         isWaiting = false
         setShown(false)
+    }
+}
+
+// MARK: - The window's side of Print and Export
+
+/// The focused document window as Print and Export as PDF need it AFTER the
+/// command: their diagrams render for up to 20 s, and by then the window may
+/// show other text (a reload, a Source Edit save) or be editing.
+///
+/// ONE instance per window: `MarkdownView` keeps it in @State, binds its
+/// closures on appear (they read the view's state when CALLED) and unbinds
+/// them on disappear, so nothing reads or writes a closed window's view. It
+/// is published by identity (`==` is `===`): a body pass that changes
+/// nothing about printing hands the menu commands the same value, like the
+/// `Equatable` `SourceEditMenuState` beside it, so it invalidates no
+/// command. (Closures re-created per pass were a new value every pass.)
+final class ExportWindowContext: Equatable {
+    /// The document window (`WindowConfigurator`); nil before it reported.
+    var window: () -> NSWindow? = { nil }
+    /// The text the window shows now — the saved text, == disk; nil unbound.
+    var currentText: () -> String? = { nil }
+    /// The window is in Source Edit now (what the menu's enabled state comes
+    /// from: `SourceEditMenuState.isEditing`).
+    var isEditing: () -> Bool = { false }
+    /// Shows (true) or removes (false) "Preparing diagrams…" for one job
+    /// (`WaitingToast.id`): a Print and an Export of the window never clear
+    /// each other's.
+    var setWaiting: (UUID, Bool) -> Void = { _, _ in }
+
+    /// The window's view is gone: every closure answers "nothing".
+    func unbind() {
+        window = { nil }
+        currentText = { nil }
+        isEditing = { false }
+        setWaiting = { _, _ in }
+    }
+
+    static func == (lhs: ExportWindowContext, rhs: ExportWindowContext) -> Bool { lhs === rhs }
+}
+
+/// Print's wait for its window (`PrintPreparation.preparePrint`'s `pause`):
+/// returns when the window becomes key, a sheet on it ends or it closes; when
+/// the run loop is back in its default mode after a menu, a drag or an
+/// app-modal panel; or when the job's task is cancelled — never on a timer,
+/// so a job waiting for its window costs nothing. Everything is registered
+/// on the main actor in the same turn in which `next` looked at the window:
+/// no change between the two can be missed.
+@MainActor
+final class WindowWake: NSObject {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var woken = false
+
+    /// `window`: the print's document window; nil = none (the app-modal
+    /// print panel waits only for a modal panel or a menu).
+    static func wait(for window: NSWindow?) async {
+        guard !Task.isCancelled else { return }
+        let wake = WindowWake(window)
+        await wake.wait()
+    }
+
+    private init(_ window: NSWindow?) {
+        super.init()
+        // No document window (the app-modal print panel): any window that
+        // becomes key means the modal panel in the way is gone.
+        let names = window == nil ? [NSWindow.didBecomeKeyNotification]
+            : [NSWindow.didBecomeKeyNotification, NSWindow.didEndSheetNotification,
+               NSWindow.willCloseNotification]
+        for name in names {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)),
+                                                   name: name, object: window)
+        }
+        // Inside a menu, a drag or an app-modal panel the run loop runs in
+        // another mode; this block runs once it is back in the default one.
+        // Only then — in the default mode it would run at once, every turn.
+        if let mode = RunLoop.main.currentMode, mode != .default {
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                Task { @MainActor in self?.wake() }
+            }
+        }
+    }
+
+    private func wait() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if woken {
+                    continuation.resume()
+                } else {
+                    self.continuation = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.wake() }
+        }
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func windowChanged(_ notification: Notification) {
+        wake()
+    }
+
+    private func wake() {
+        woken = true
+        continuation?.resume()
+        continuation = nil
     }
 }

@@ -118,6 +118,12 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
         }
     }
 
+    /// The job stopped (its print's window closed): end now, as a timeout —
+    /// nothing is recorded about the diagram.
+    func cancel() {
+        finish(.timedOut)
+    }
+
     private func finish(_ outcome: DiagramPictures.Outcome) {
         guard !finished else { return }
         finished = true

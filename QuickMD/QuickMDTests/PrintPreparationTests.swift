@@ -189,103 +189,131 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertFalse(preparing.begin(nil))
 
         preparing.end(windowA)
-        XCTAssertTrue(preparing.begin(windowA), "the next Print once the panel is up")
+        XCTAssertTrue(preparing.begin(windowA), "the next Print once the print operation ended")
         XCTAssertFalse(preparing.begin(windowB))
         withExtendedLifetime((objectA, objectB)) {}
     }
 
-    // MARK: The window when the diagrams are ready
+    // MARK: Print: the window when the pages are ready
 
     private typealias State = PrintPreparation.WindowState
 
-    func testWhatHappensWhenTheDiagramsAreReady() {
-        func next(_ command: PrintPreparation.Command, _ state: State, preparations: Int = 1) -> PrintPreparation.Next {
-            PrintPreparation.next(command, prepared: "# A", preparations: preparations, window: state)
+    func testWhatPrintDoesWhenItsPagesAreReady() {
+        func next(_ state: State, preparations: Int = 1) -> PrintPreparation.Next {
+            PrintPreparation.next(prepared: "# A", preparations: preparations, window: state)
         }
-        let unchanged = State(currentText: "# A")
-        XCTAssertEqual(next(.print, unchanged), .present)
-        XCTAssertEqual(next(.export, unchanged), .present)
+        XCTAssertEqual(next(State(currentText: "# A")), .present)
 
-        // The window closed: no panel; the PDF still goes to the chosen file.
-        XCTAssertEqual(next(.print, State(isClosed: true)), .drop)
-        XCTAssertEqual(next(.export, State(isClosed: true)), .present)
+        // Closed or editing (Print is off there: constraint 16): no panel,
+        // whatever else.
+        XCTAssertEqual(next(State(isClosed: true)), .drop)
+        XCTAssertEqual(next(State(isEditing: true, currentText: "# B", isBlocked: true)), .drop)
 
-        // Editing: Print and Export are off there (constraint 16), whatever else.
-        XCTAssertEqual(next(.print, State(isEditing: true, currentText: "# B", isBlocked: true)), .drop)
-        XCTAssertEqual(next(.export, State(isEditing: true, currentText: "# A")), .drop)
-
-        // The text changed meanwhile (a reload, a save): once more with it,
-        // then what was prepared last.
-        XCTAssertEqual(next(.print, State(currentText: "# B")), .prepareAgain("# B"))
-        XCTAssertEqual(next(.export, State(currentText: "# B")), .prepareAgain("# B"))
-        XCTAssertEqual(next(.print, State(currentText: "# C"), preparations: 2), .present)
+        // The text changed meanwhile (a reload, a save): prepared again until
+        // it is the text prepared — at most three preparations, then what was
+        // prepared last.
+        XCTAssertEqual(next(State(currentText: "# B")), .prepareAgain("# B"))
+        XCTAssertEqual(next(State(currentText: "# C"), preparations: 2), .prepareAgain("# C"))
+        XCTAssertEqual(next(State(currentText: "# D"), preparations: 3), .present)
         // Only a real difference: UTF-16, not Swift's canonical equality.
-        XCTAssertEqual(PrintPreparation.next(.print, prepared: "e\u{301}", preparations: 1,
+        XCTAssertEqual(PrintPreparation.next(prepared: "e\u{301}", preparations: 1,
                                              window: State(currentText: "\u{E9}")), .prepareAgain("\u{E9}"))
-        XCTAssertEqual(next(.print, State(currentText: nil)), .present, "an unknown text is not a change")
+        XCTAssertEqual(next(State(currentText: nil)), .present, "an unknown text is not a change")
 
-        // A modal panel or a sheet in the way: the print panel waits; a file
-        // is written anyway.
-        XCTAssertEqual(next(.print, State(currentText: "# A", isBlocked: true)), .wait)
-        XCTAssertEqual(next(.export, State(currentText: "# A", isBlocked: true)), .present)
-        XCTAssertEqual(next(.print, State(currentText: "# B", isBlocked: true)), .prepareAgain("# B"),
+        // Not the reader's window right now (not key: another window, app or
+        // tab, minimised; a sheet or a modal panel): the panel waits.
+        XCTAssertEqual(next(State(currentText: "# A", isBlocked: true)), .wait)
+        XCTAssertEqual(next(State(currentText: "# B", isBlocked: true)), .prepareAgain("# B"),
                        "the text first, then the wait")
     }
 
-    func testExportReadsTheWindowAgainAfterItsSavePanel() {
+    /// The review of 1.17: a Source Edit session started after the save
+    /// panel closed cancelled the export (a beep, no file). The reader chose
+    /// a file: it is written, with the saved text (== disk, also while
+    /// editing).
+    func testExportWritesTheTextTheWindowHadWhenItsSavePanelClosed() {
         XCTAssertEqual(PrintPreparation.startingText(captured: "# A", window: State(currentText: "# B")), "# B")
         XCTAssertEqual(PrintPreparation.startingText(captured: "# A", window: State(currentText: nil)), "# A")
-        XCTAssertNil(PrintPreparation.startingText(captured: "# A", window: State(isEditing: true, currentText: "# A")),
-                     "no PDF of a window in Source Edit")
+        XCTAssertEqual(PrintPreparation.startingText(captured: "# A", window: State(isEditing: true, currentText: "# B")),
+                       "# B", "editing: the saved text, never no file")
         XCTAssertEqual(PrintPreparation.startingText(captured: "# A", window: State(isClosed: true)), "# A")
     }
 
-    /// The loop both commands run, with the window and the work faked.
+    /// Print's loop with the window and the work faked. `states` are what the
+    /// window answers, one per look (the last one repeats).
     @MainActor
     private final class Job {
         var states: [State]
         var prepared: [String] = []
         var pauses = 0
+        /// Runs at every pause (the window changing, the task cancelled).
+        var onPause: () -> Void = {}
 
         init(_ states: [State]) { self.states = states }
 
-        func run(_ command: PrintPreparation.Command, text: String) async -> PrintableDocument? {
-            await PrintPreparation.prepare(
-                for: command, text: text,
+        func run(text: String, toast: WaitingToast? = nil, beforeEachPreparation: @escaping () -> Void = {})
+            async -> PrintableDocument? {
+            await PrintPreparation.preparePrint(
+                text: text,
                 window: { self.states.count > 1 ? self.states.removeFirst() : self.states[0] },
+                toast: toast,
                 prepare: { text in
+                    beforeEachPreparation()
                     self.prepared.append(text)
                     return await PrintPreparation.prepare(documentText: text) { _ in [:] }
                 },
-                pause: { self.pauses += 1 })
+                pause: {
+                    self.pauses += 1
+                    self.onPause()
+                })
         }
     }
 
-    func testAChangedTextIsPreparedOnceMoreAndThenPresented() async {
-        let job = Job([State(currentText: "# B"), State(currentText: "# C")])
-        let document = await job.run(.print, text: "# A")
-        XCTAssertEqual(job.prepared, ["# A", "# B"], "one retry")
-        XCTAssertEqual(document?.blocks.count, 1)
-        XCTAssertEqual(job.pauses, 0)
+    func testAChangedTextIsPreparedAgainUntilItIsThePreparedOne() async {
+        let settles = Job([State(currentText: "# B"), State(currentText: "# C"), State(currentText: "# C")])
+        let settled = await settles.run(text: "# A")
+        XCTAssertEqual(settles.prepared, ["# A", "# B", "# C"], "the text the window shows when it is presented")
+        XCTAssertEqual(settled?.blocks.count, 1)
+        XCTAssertEqual(settles.pauses, 0)
+
+        let keepsChanging = Job([State(currentText: "# B"), State(currentText: "# C"), State(currentText: "# D")])
+        let last = await keepsChanging.run(text: "# A")
+        XCTAssertEqual(keepsChanging.prepared, ["# A", "# B", "# C"], "at most three preparations")
+        XCTAssertNotNil(last, "then what was prepared last")
     }
 
-    func testAPrintWaitsForAModalPanelThenPresents() async {
+    func testAPrintWaitsForItsWindowThenPresents() async {
         let job = Job([State(currentText: "# A", isBlocked: true), State(currentText: "# A", isBlocked: true),
                        State(currentText: "# A")])
-        let document = await job.run(.print, text: "# A")
+        let document = await job.run(text: "# A")
         XCTAssertNotNil(document)
-        XCTAssertEqual(job.pauses, 2)
+        XCTAssertEqual(job.pauses, 2, "one wait per change of the window, no polling in between")
         XCTAssertEqual(job.prepared, ["# A"])
     }
 
     func testAWindowThatStartedEditingOrClosedGetsNoPanel() async {
         let editing = Job([State(isEditing: true, currentText: "# A")])
-        let none = await editing.run(.print, text: "# A")
+        let none = await editing.run(text: "# A")
         XCTAssertNil(none)
         let closed = Job([State(currentText: "# A", isBlocked: true), State(isClosed: true)])
-        let gone = await closed.run(.print, text: "# A")
-        XCTAssertNil(gone, "closed while the panel waited for a modal panel")
+        let gone = await closed.run(text: "# A")
+        XCTAssertNil(gone, "closed while the panel waited for its window")
         XCTAssertEqual(closed.pauses, 1)
+    }
+
+    /// Closing the window cancels the job's task: the loop ends at once — it
+    /// neither looks at the window again nor presents.
+    func testACancelledPrintStopsAtOnce() async {
+        let job = Job([State(currentText: "# A", isBlocked: true)])
+        job.onPause = { [unowned job] in
+            if job.pauses == 1 { withUnsafeCurrentTask { $0?.cancel() } }
+            // Without the check the window would be asked again and again:
+            // it stops blocking after a while, so that run presents.
+            if job.pauses > 5 { job.states = [State(currentText: "# A")] }
+        }
+        let document = await Task { @MainActor in await job.run(text: "# A") }.value
+        XCTAssertNil(document, "no panel for a closed window")
+        XCTAssertEqual(job.pauses, 1)
     }
 
     func testTheCommandBelongsToADocumentWindowNeverToAPanel() {
@@ -370,28 +398,90 @@ final class PrintPreparationTests: XCTestCase {
     func testTheToastIsUpWhileDiagramsRenderNotWhileThePanelWaits() async {
         let world = ToastWorld()
         let job = Job([State(currentText: "# A", isBlocked: true), State(currentText: "# A")])
-        _ = await PrintPreparation.prepare(
-            for: .print, text: "# A", window: { job.states.count > 1 ? job.states.removeFirst() : job.states[0] },
-            toast: world.toast,
-            prepare: { text in
-                world.fire()   // the diagrams take longer than the delay
-                return await PrintPreparation.prepare(documentText: text) { _ in [:] }
-            },
-            pause: { XCTAssertEqual(world.shown.last, false, "the wait for a modal panel shows no toast") })
+        job.onPause = { [unowned world] in XCTAssertEqual(world.shown.last, false, "the wait for the window shows no toast") }
+        // The diagrams take longer than the delay.
+        _ = await job.run(text: "# A", toast: world.toast, beforeEachPreparation: { world.fire() })
         XCTAssertEqual(world.shown, [true, false])
         XCTAssertFalse(world.toast.isWaiting)
+        XCTAssertEqual(job.pauses, 1)
+    }
+
+    // MARK: The window's side
+
+    /// One instance per window, published by identity: a body pass hands
+    /// the menu commands an EQUAL value (no command invalidated), two windows
+    /// never compare equal, and an unbound one (its view gone) reads nothing
+    /// and writes nothing.
+    func testTheWindowContextIsOneValueComparedByIdentity() {
+        let context = ExportWindowContext(), other = ExportWindowContext()
+        var shown: [Bool] = []
+        context.currentText = { "# A" }
+        context.isEditing = { true }
+        context.setWaiting = { _, value in shown.append(value) }
+        XCTAssertEqual(context, context)
+        XCTAssertNotEqual(context, other)
+
+        context.unbind()
+        XCTAssertNil(context.currentText())
+        XCTAssertFalse(context.isEditing())
+        XCTAssertNil(context.window())
+        context.setWaiting(UUID(), true)
+        XCTAssertEqual(shown, [], "nothing is written to a closed window's view")
+    }
+
+    @MainActor
+    private final class Flag {
+        var value = false
+    }
+
+    /// Print's wait for its window ends on the window's own events — it
+    /// becomes key, a sheet ends, it closes — or a cancelled task; nothing
+    /// else wakes it (no timer).
+    func testTheWaitForTheWindowEndsOnItsEventsOnly() async {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let otherWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: [.borderless],
+                                   backing: .buffered, defer: true)
+        otherWindow.isReleasedWhenClosed = false
+
+        for event in [NSWindow.didBecomeKeyNotification, NSWindow.didEndSheetNotification,
+                      NSWindow.willCloseNotification] {
+            let ended = Flag()
+            let wait = Task { @MainActor in
+                await WindowWake.wait(for: window)
+                ended.value = true
+            }
+            for _ in 0..<20 { await Task.yield() }
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: otherWindow)
+            for _ in 0..<20 { await Task.yield() }
+            XCTAssertFalse(ended.value, "another window's event is not this one's (\(event.rawValue))")
+            NotificationCenter.default.post(name: event, object: window)
+            await wait.value
+            XCTAssertTrue(ended.value, event.rawValue)
+        }
+
+        let cancelled = Task { @MainActor in await WindowWake.wait(for: window) }
+        for _ in 0..<20 { await Task.yield() }
+        cancelled.cancel()
+        await cancelled.value   // returns: the window's job ended
+        withExtendedLifetime((window, otherWindow)) {}
     }
 
     // MARK: A failed render never prints as a picture
 
     // The store is process-wide: every test below uses diagrams of its own
     // (`unique`), and pictures are retained (NSCache may evict at any time).
+    // The failed-render marks are process-wide too: emptied before and after
+    // every test (constraint 28).
     override func setUp() {
         super.setUp()
         MermaidSnapshotStore.retainSnapshotsForTesting(true)
+        MermaidSnapshotStore.forgetFailedDiagramsForTesting()
     }
 
     override func tearDown() {
+        MermaidSnapshotStore.forgetFailedDiagramsForTesting()
         MermaidSnapshotStore.retainSnapshotsForTesting(false)
         super.tearDown()
     }
@@ -473,10 +563,12 @@ final class PrintPreparationTests: XCTestCase {
         var calls: [(source: String, timeout: TimeInterval)] = []
         var clock = Date(timeIntervalSinceReferenceDate: 0)
         var costPerRender: TimeInterval = 0
+        var onRender: () -> Void = {}
 
         func collect(_ sources: [String], budget: TimeInterval = 20) async -> [String: NSImage] {
             await DiagramPictures.collect(sources: sources, budget: budget, now: { self.clock }) { source, timeout in
                 self.calls.append((source, timeout))
+                self.onRender()
                 self.clock += self.costPerRender
                 return self.outcomes[source] ?? .timedOut
             }
@@ -532,6 +624,16 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(printPicture(slow), .unknown, "a timeout is not the diagram's fault")
         _ = await offscreen.collect([slow])
         XCTAssertEqual(offscreen.calls.count, 2)
+    }
+
+    /// Closing Print's window cancels its job: no offscreen render starts
+    /// after that (the one in flight ends at once: `MermaidPDFRenderer`).
+    func testACancelledJobStartsNoMoreRenders() async {
+        let sources = (0..<3).map { unique("graph TD\n  K\($0)-->L") }
+        let offscreen = FakeOffscreen()
+        offscreen.onRender = { withUnsafeCurrentTask { $0?.cancel() } }
+        _ = await Task { @MainActor in await offscreen.collect(sources) }.value
+        XCTAssertEqual(offscreen.calls.map(\.source), [sources[0]])
     }
 
     func testTheDocumentBudgetBoundsTheRenders() async {

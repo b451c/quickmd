@@ -12,16 +12,19 @@ import WebKit
 ///   `QuickMD/Resources/mermaid-template.html` and `mermaid.min.js`;
 /// - WebKit able to start its web content process — any macOS user session;
 ///   no network (the page loads only those two local files) and no screen;
-///   the page tests use a web view in no window;
-/// - for the offscreen-render tests only, a borderless NSWindow far off
-///   screen, as `OffscreenMermaidRender` uses in the app (WebKit paints and
-///   snapshots only a view in a window) — what other AppKit tests here need.
+///   most page tests use a web view in no window;
+/// - for the width-change test and the offscreen-render tests, a borderless
+///   NSWindow far off screen, as `OffscreenMermaidRender` uses in the app
+///   (WebKit resizes, paints and snapshots a page as the app sees it only
+///   for a view in a window) — what other AppKit tests here need.
 ///
 /// No test depends on speed: every wait is an upper bound for one event
-/// (`loadTimeout`, `stepTimeout`), never a measurement. When WebKit cannot
-/// load, or a step never answers, the test fails AT ONCE with the step's name
-/// and these needs (`continueAfterFailure = false`), instead of waiting step
-/// after step; a JavaScript or navigation error fails without waiting at all.
+/// (`loadTimeout`, `stepTimeout`), never a measurement; the wait for an
+/// offscreen render outlasts the render's own timeout by `stepTimeout`, so
+/// that timeout always answers first. When WebKit cannot load, or a step
+/// never answers, the test fails AT ONCE with the step's name and these
+/// needs (`continueAfterFailure = false`): one timeout per test, not one per
+/// step; a JavaScript or navigation error fails without waiting at all.
 @MainActor
 final class MermaidTemplateTests: XCTestCase {
 
@@ -33,6 +36,9 @@ final class MermaidTemplateTests: XCTestCase {
     /// slow runner; every other step is one render or one script.
     static let loadTimeout: TimeInterval = 60
     static let stepTimeout: TimeInterval = 30
+    /// The offscreen render's own limit (the app gives a diagram 8 s; this
+    /// one includes the first load of mermaid.min.js on a slow runner).
+    static let offscreenRenderTimeout: TimeInterval = 40
 
     static let needs = "Needs: WebKit's web content process (a macOS user session; no network, no screen) "
         + "and read access to QuickMD/Resources (mermaid-template.html, mermaid.min.js) in the source tree."
@@ -90,6 +96,8 @@ final class MermaidTemplateTests: XCTestCase {
     private struct Page {
         let webView: WKWebView
         let host: Host
+        /// The off-screen window the web view is the content of, if any.
+        let window: NSWindow?
     }
 
     /// Waits for one step; anything but its event fails the test here, with
@@ -107,14 +115,27 @@ final class MermaidTemplateTests: XCTestCase {
         }
     }
 
-    private func load(width: CGFloat) -> Page {
+    /// `inWindow`: the web view is the content of a borderless window far
+    /// off screen, as in `OffscreenMermaidRender`; else it is in no window.
+    private func load(width: CGFloat, inWindow: Bool = false) -> Page {
         let host = Host()
         let config = WKWebViewConfiguration()
         config.userContentController.add(host, name: "mermaidHeight")
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: 600), configuration: config)
         webView.navigationDelegate = host
+        var window: NSWindow?
+        if inWindow {
+            let offscreen = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: 600),
+                                     styleMask: [.borderless], backing: .buffered, defer: false)
+            offscreen.isReleasedWhenClosed = false
+            offscreen.contentView = webView
+            offscreen.orderBack(nil)
+            window = offscreen
+        }
         addTeardownBlock {
             config.userContentController.removeScriptMessageHandler(forName: "mermaidHeight")
+            window?.orderOut(nil)
+            window?.contentView = nil
         }
         let loaded = XCTestExpectation(description: "template loaded")
         loaded.assertForOverFulfill = false
@@ -124,7 +145,7 @@ final class MermaidTemplateTests: XCTestCase {
                             allowingReadAccessTo: Self.resources)
         waitFor(loaded, step: "load mermaid-template.html", host: host, timeout: Self.loadTimeout)
         host.onLoad = nil
-        let page = Page(webView: webView, host: host)
+        let page = Page(webView: webView, host: host, window: window)
         XCTAssertEqual(evaluate("typeof mermaid === 'object' && typeof renderDiagram === 'function'", on: page,
                                 step: "find mermaid.min.js on the page") as? Bool, true,
                        "the page loaded without mermaid.min.js. \(Self.needs)")
@@ -177,7 +198,7 @@ final class MermaidTemplateTests: XCTestCase {
         let report = body.flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
         XCTAssertEqual(report?.rendered, false, "the catch branch says so: \(String(describing: body))")
         XCTAssertEqual(evaluate("document.querySelector('#output svg') === null", on: page) as? Bool, true)
-        XCTAssertEqual(evaluate("document.querySelector('#output pre') !== null", on: page) as? Bool, true,
+        XCTAssertEqual(evaluate("document.querySelector('#output > pre') !== null", on: page) as? Bool, true,
                        "the page shows Mermaid's error text")
     }
 
@@ -201,7 +222,7 @@ final class MermaidTemplateTests: XCTestCase {
     private func errorLayout(on page: Page) -> ErrorLayout? {
         let value = evaluate("""
             (function() {
-              var pre = document.querySelector('#output pre');
+              var pre = document.querySelector('#output > pre');
               if (!pre) return null;
               var box = pre.getBoundingClientRect();
               return [box.left, box.right, box.bottom, pre.scrollWidth - pre.clientWidth, window.innerWidth];
@@ -246,15 +267,17 @@ final class MermaidTemplateTests: XCTestCase {
 
     /// The text wraps, so its height follows the box's width: a box that
     /// changes width after the render reports the new height (the row
-    /// follows the report).
+    /// follows the report). The width changes as in the app — the web view's
+    /// window gets narrower, and WebKit tells the page (`resize`) — never by
+    /// assuming a view in no window gets that event.
     func testAWidthChangeReportsTheErrorTextsNewHeight() {
-        let page = load(width: 819)
+        let page = load(width: 819, inWindow: true)
         let wide = render(Self.broken, on: page).flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
 
         let reported = XCTestExpectation(description: "height reported after the resize")
         reported.assertForOverFulfill = false
         page.host.onReport = { reported.fulfill() }
-        page.webView.setFrameSize(NSSize(width: 300, height: 600))
+        page.window?.setContentSize(NSSize(width: 300, height: 600))
         waitFor(reported, step: "report the height again after a width change", host: page.host,
               timeout: Self.stepTimeout)
         page.host.onReport = nil
@@ -290,7 +313,7 @@ final class MermaidTemplateTests: XCTestCase {
         let finished = XCTestExpectation(description: "offscreen render finished")
         do {
             var render: OffscreenMermaidRender!
-            render = OffscreenMermaidRender(source: source, width: 532, timeout: Self.stepTimeout,
+            render = OffscreenMermaidRender(source: source, width: 532, timeout: Self.offscreenRenderTimeout,
                                             templateURL: template, resourcesURL: Self.resources) { result in
                 // The same capture as `MermaidPDFRenderer.renderOffscreen`.
                 _ = render
@@ -300,8 +323,9 @@ final class MermaidTemplateTests: XCTestCase {
             weakRender = render
             render.start()
         }
+        // Longer than the render's own timeout: that answers first.
         waitFor(finished, step: "offscreen render of a diagram (needs an off-screen NSWindow)", host: nil,
-              timeout: Self.loadTimeout)
+              timeout: Self.offscreenRenderTimeout + Self.stepTimeout)
         // WebKit lets go of the message handler and the web view on its own
         // schedule: wait (bounded) until the render is gone, never a fixed sleep.
         let deadline = Date().addingTimeInterval(10)

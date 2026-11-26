@@ -74,6 +74,13 @@ struct MarkdownView: View {
     @State private var headings: [ToCEntry] = []
     /// Transient bottom toast ("Copied 12 characters", "Opened in …"). Nil = hidden.
     @State private var toastText: String?
+    /// Print / Export jobs of this window showing "Preparing diagrams…"
+    /// (`WaitingToast`): shown while any is, under a transient toast — one
+    /// shown meanwhile ends after its 1.5 s and the waiting one is back.
+    @State private var waitingToastJobs: Set<UUID> = []
+    /// This window's live state for Print / Export as PDF: one instance for
+    /// the window's life, bound on appear, unbound on disappear.
+    @State private var exportContext = ExportWindowContext()
     /// Pre-computed focused block ID — updated only in navigateMatch/updateMatchResults
     @State private var focusedBlockId: String? = nil
     /// Pre-computed focused occurrence within the block — updated only in navigateMatch/updateMatchResults
@@ -506,7 +513,7 @@ struct MarkdownView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if let toastText {
+                if let toastText = toastText ?? (waitingToastJobs.isEmpty ? nil : WaitingToast.text) {
                     Text(toastText)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.white)
@@ -748,12 +755,10 @@ struct MarkdownView: View {
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
         .focusedSceneValue(\.discardSourceChangesAction, { editSession.discardChanges() })
         // Print / Export as PDF read this window again when their diagrams
-        // are ready: its window, its text, whether it is editing — live.
-        .focusedSceneValue(\.exportWindowContext, ExportWindowContext(
-            window: { hostWindow },
-            currentText: { currentText },
-            isEditing: { editSession.isActive },
-            setWaiting: { setWaitingToast($0) }))
+        // are ready: its window, its text, whether it is editing — live. The
+        // same instance every pass (compared by identity): no command view
+        // is invalidated by a body pass (`ExportWindowContext`).
+        .focusedSceneValue(\.exportWindowContext, exportContext)
         // A document can be moved or renamed while open: the session's URL
         // and the watcher follow the view's (both set on appear too). A
         // "file missing" from the old path no longer applies.
@@ -1019,6 +1024,7 @@ struct MarkdownView: View {
         .onAppear {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
             configureEditSession()
+            bindExportContext()
             if let url = documentURL {
                 RecentDocumentsStore.shared.register(url)
             }
@@ -1122,6 +1128,7 @@ struct MarkdownView: View {
             previewScheduler.cancel()
             SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
             releaseEditSession()
+            exportContext.unbind()
         }
         #if APPSTORE
         // Rating prompt (App Store build only): counts this window's open once
@@ -1822,16 +1829,26 @@ struct MarkdownView: View {
         }
     }
 
-    /// "Preparing diagrams…" while Print / Export as PDF wait for this
-    /// window's diagrams (`WaitingToast` decides when): the same toast, kept
-    /// up until the wait ends instead of 1.5 s. Removing it leaves any other
-    /// toast that replaced it meanwhile alone.
-    private func setWaitingToast(_ shown: Bool) {
+    /// "Preparing diagrams…" while a Print / Export as PDF job (`id`) waits
+    /// for this window's diagrams (`WaitingToast` decides when): kept up
+    /// until the last job's wait ends, apart from the transient toasts.
+    private func setWaitingToast(_ id: UUID, _ shown: Bool) {
+        guard shown != waitingToastJobs.contains(id) else { return }
         if shown {
-            withAnimation(.easeIn(duration: 0.15)) { toastText = WaitingToast.text }
-        } else if toastText == WaitingToast.text {
-            withAnimation(.easeOut(duration: 0.3)) { toastText = nil }
+            withAnimation(.easeIn(duration: 0.15)) { _ = waitingToastJobs.insert(id) }
+        } else {
+            withAnimation(.easeOut(duration: 0.3)) { _ = waitingToastJobs.remove(id) }
         }
+    }
+
+    /// The closures read this view's state when Print / Export call them —
+    /// as `configureEditSession`'s do, and dropped in `onDisappear` for the
+    /// same reason (they capture the view and its @State storage).
+    private func bindExportContext() {
+        exportContext.window = { hostWindow }
+        exportContext.currentText = { currentText }
+        exportContext.isEditing = { editSession.isActive }
+        exportContext.setWaiting = { id, shown in setWaitingToast(id, shown) }
     }
 
     // MARK: - Virtualized List Plumbing

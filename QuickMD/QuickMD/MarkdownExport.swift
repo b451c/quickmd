@@ -71,24 +71,6 @@ struct FocusedExportDocumentLocationKey: FocusedValueKey {
     typealias Value = ExportDocumentLocation
 }
 
-/// The focused document window as Print and Export as PDF need it AFTER the
-/// command: their diagrams render for up to 20 s, and by then the window may
-/// show other text (a reload, a Source Edit save) or be editing. Closures over
-/// the window's view state (like `copyDocumentAction`), so they read it LIVE
-/// when called (`ExportTarget.state`).
-struct ExportWindowContext {
-    /// The document window (`WindowConfigurator`); nil before it reported.
-    let window: () -> NSWindow?
-    /// The text the window shows now — the saved text, == disk.
-    let currentText: () -> String
-    /// The window is in Source Edit now (what the menu's enabled state comes
-    /// from: `SourceEditMenuState.isEditing`).
-    let isEditing: () -> Bool
-    /// Shows or removes "Preparing diagrams…" in the window's toast
-    /// (`WaitingToast`).
-    let setWaiting: (Bool) -> Void
-}
-
 struct FocusedExportWindowContextKey: FocusedValueKey {
     typealias Value = ExportWindowContext
 }
@@ -741,10 +723,11 @@ class PDFExportManager {
 
     /// `context`: the focused window's live state (`ExportWindowContext`).
     /// The text is read again when the save panel closes — it can stay up
-    /// for minutes, during a reload or a Source Edit save — and once more
-    /// when the diagrams are ready (`PrintPreparation.prepare(for:…)`); a
-    /// window in Source Edit by then writes no PDF (beep). While diagrams
-    /// render the window shows "Preparing diagrams…" (`WaitingToast`).
+    /// for minutes, during a reload or a Source Edit save — and that text is
+    /// written to the file the reader chose, whatever happens after (a Source
+    /// Edit session, the window closing): as in 1.16, a confirmed export always
+    /// writes its file. While diagrams render the window shows "Preparing
+    /// diagrams…" (`WaitingToast`).
     static func exportToPDF(documentText: String, suggestedName: String = "document",
                             documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
@@ -780,16 +763,13 @@ class PDFExportManager {
                 savePanels[key] = nil
                 defer { exporting.end(key) }
                 guard let url else { return }
+                let text = PrintPreparation.startingText(captured: documentText, window: target.state())
                 let toast = target.waitingToast()
                 waitingToasts[key] = toast
                 defer { waitingToasts[key] = nil }
-                guard let text = PrintPreparation.startingText(captured: documentText, window: target.state()),
-                      let document = await Self.prepare(for: .export, text: text, target: target,
-                                                        toast: toast) else {
-                    // The window went into Source Edit: Export is off there.
-                    NSSound.beep()
-                    return
-                }
+                toast.begin()
+                let document = await Self.prepare(documentText: text)
+                toast.end()
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
                     Self.showError("Failed to generate PDF")
                     return
@@ -824,18 +804,6 @@ class PDFExportManager {
         await PrintPreparation.prepare(documentText: documentText) { sources in
             await MermaidPDFRenderer.renderAll(sources: sources, width: contentWidth)
         }
-    }
-
-    /// `prepare`, then the window as it is when the diagrams are ready
-    /// (`PrintPreparation.next`): the document to deliver, or nil (dropped).
-    /// `toast` is up while diagrams render — not while the print panel
-    /// waits for a modal panel in its way.
-    static func prepare(for command: PrintPreparation.Command, text: String,
-                        target: ExportTarget, toast: WaitingToast) async -> PrintableDocument? {
-        await PrintPreparation.prepare(
-            for: command, text: text, window: { target.state() }, toast: toast,
-            prepare: { await Self.prepare(documentText: $0) },
-            pause: { try? await Task.sleep(nanoseconds: 250_000_000) })
     }
 
     /// `documentURL` is the base for relative image paths (nil = untitled).
@@ -984,17 +952,27 @@ class PrintManager {
     /// The same blocks and diagram pictures as Export as PDF
     /// (`PDFExportManager.prepare`), then PDFKit's print panel on the
     /// document window the command came from (`ExportTarget`: the focused
-    /// scene's window, never a panel). The panel appears once the diagrams
-    /// are ready: a diagram a light window already showed at 100 % is a
-    /// cached snapshot, any other renders offscreen (`MermaidPDFRenderer`: at
-    /// most 8 s per diagram, 20 s per document). Meanwhile the app stays
-    /// usable and, after `WaitingToast.delay`, the window says "Preparing
-    /// diagrams…"; a second Print of the same window shows that again
-    /// (`PrintsInPreparation`). When the diagrams are ready the window is
-    /// asked again (`PrintPreparation.next`): closed or in Source Edit -> no
-    /// panel (Print is off while editing); its text changed (a reload, a
-    /// Source Edit save) -> prepared once more with it; an app-modal panel or
-    /// a sheet in the way -> the panel waits for it.
+    /// scene's window, never a panel). A diagram a light window already
+    /// showed at 100 % is a cached snapshot, any other renders offscreen
+    /// (`MermaidPDFRenderer`: at most 8 s per diagram, 20 s per document);
+    /// meanwhile the app stays usable and, after `WaitingToast.delay`, the
+    /// window says "Preparing diagrams…".
+    ///
+    /// When the pages are ready the window decides (`PrintPreparation.next`):
+    /// closed or in Source Edit → no panel; its text changed → prepared again
+    /// (at most 3 times); not the reader's window right now (not key: another
+    /// window, app or tab, minimised; a sheet or an app-modal panel) → the job
+    /// WAITS until it is (`WindowWake`: it becomes key, a sheet ends, it
+    /// closes), never taking the keyboard — a panel that took it would print
+    /// on the reader's next Return. Closing the window cancels the job: no
+    /// more offscreen renders, no panel.
+    ///
+    /// One print per window (`PrintsInPreparation`) from ⌘P until the print
+    /// operation ends. The slot is held at most: the preparation (≤ 20 s of
+    /// diagrams plus the parse) + the wait for the window (unbounded, while it
+    /// stays open and is not the reader's) + the print panel. That cannot
+    /// lock the reader out: a second ⌘P needs the window to be key, and the
+    /// moment it is key the waiting job shows its panel.
     static func printDocument(documentText: String, documentURL: URL? = nil,
                               context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else { return }
@@ -1008,33 +986,54 @@ class PrintManager {
             }
             return
         }
+        let release = OnceAction { preparing.end(key) }
         let toast = target.waitingToast()
         waitingToasts[key] = toast
-        Task { @MainActor in
-            let document = await PDFExportManager.prepare(for: .print, text: documentText, target: target,
-                                                          toast: toast)
-            waitingToasts[key] = nil
-            preparing.end(key)
-            guard let document else { return }
-            present(document, documentURL: documentURL, on: target.window)
+        let job = Task { @MainActor in
+            let document = await PrintPreparation.preparePrint(
+                text: documentText, window: { target.state() }, toast: toast,
+                prepare: { await PDFExportManager.prepare(documentText: $0) },
+                pause: { await WindowWake.wait(for: target.window) })
+            if waitingToasts[key] === toast { waitingToasts[key] = nil }
+            guard let document, !Task.isCancelled, !target.isClosed else {
+                release.run()
+                return
+            }
+            // On its window (key by now); nil = no document window: the
+            // app-modal panel, as before.
+            present(document, documentURL: documentURL, on: target.window, ended: release.run)
+        }
+        // Closing the window ends its job at once: the offscreen renders stop,
+        // no panel, the slot is free.
+        target.onClose {
+            job.cancel()
+            release.run()
         }
     }
 
-    private static func present(_ document: PrintableDocument, documentURL: URL?, on window: NSWindow?) {
+    /// `ended` runs once the print operation is over (printed or
+    /// cancelled), or right away when there is none: the window's print slot.
+    private static func present(_ document: PrintableDocument, documentURL: URL?, on window: NSWindow?,
+                                ended: @escaping () -> Void) {
         // Use the same multi-page PDF generation as export
         guard let pdfData = PDFExportManager.generateMultiPagePDF(document, documentURL: documentURL) else {
+            ended()
             showError("Failed to render document for printing")
             return
         }
 
         // Create PDFDocument from data
         guard let pdfDocument = PDFDocument(data: pdfData) else {
+            ended()
             showError("Failed to create PDF for printing")
             return
         }
 
         // Use PDFDocument's native print operation
-        guard let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo else { return }
+        guard let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo else {
+            ended()
+            return
+        }
         printInfo.horizontalPagination = .fit
         printInfo.verticalPagination = .fit
         printInfo.isHorizontallyCentered = true
@@ -1048,32 +1047,24 @@ class PrintManager {
             scalingMode: .pageScaleNone,
             autoRotate: false
         ) else {
+            ended()
             showError("Failed to create print operation")
             return
         }
 
         printOperation.showsPrintPanel = true
         printOperation.showsProgressPanel = true
-        // The window ⌘P came from, not whichever is key now: the reader may
-        // have switched windows while the diagrams rendered.
+        // The window ⌘P came from — the key window by now (`next` waited
+        // for it), never one the reader is not in.
         if let window {
-            // The reader sees the window the sheet lands on: its tab is
-            // selected, a minimised window comes back. Only while QuickMD is
-            // the active app — focus is never taken from another app; then
-            // the sheet waits on its window.
-            if NSApp.isActive { bringForward(window) }
-            printOperation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+            let end = PrintOperationEnd(ended)
+            printOperation.runModal(for: window, delegate: end,
+                                    didRun: #selector(PrintOperationEnd.printOperationDidRun(_:success:contextInfo:)),
+                                    contextInfo: nil)
         } else {
             printOperation.run()
+            ended()
         }
-    }
-
-    private static func bringForward(_ window: NSWindow) {
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        if let group = window.tabGroup, group.selectedWindow !== window {
-            group.selectedWindow = window
-        }
-        window.makeKeyAndOrderFront(nil)
     }
 
     private static func showError(_ message: String) {
@@ -1108,33 +1099,57 @@ struct ExportTarget {
     /// One job per window at a time (`PrintsInPreparation`); nil = no window.
     var key: ObjectIdentifier? { window.map(ObjectIdentifier.init) }
 
-    /// "Preparing diagrams…" in this window's toast while it waits.
+    var isClosed: Bool { closeWatch.didClose }
+
+    /// Runs once when the window closes.
+    func onClose(_ action: @escaping () -> Void) {
+        closeWatch.onClose = action
+    }
+
+    /// "Preparing diagrams…" in this window's toast while a job waits; its
+    /// own id, so two jobs of the window never clear each other's. Nothing is
+    /// written once the window closed.
     func waitingToast() -> WaitingToast {
         let context = context
-        return WaitingToast(setShown: { context?.setWaiting($0) })
+        let closeWatch = closeWatch
+        let id = UUID()
+        return WaitingToast(setShown: { shown in
+            guard !closeWatch.didClose else { return }
+            context?.setWaiting(id, shown)
+        })
     }
 
     /// The window now: closed, editing (its own session — not a path
-    /// lookup, which a rename would fool), its text, what is in the way: an
-    /// app-modal panel (folder access, a link confirmation, the editor
-    /// chooser, an alert), a sheet on the window, or a menu / drag being
-    /// tracked (the run loop in its event-tracking mode).
+    /// lookup, which a rename would fool), its text, and whether it is the
+    /// reader's window right now.
     func state() -> PrintPreparation.WindowState {
         let isClosed = closeWatch.didClose
         return PrintPreparation.WindowState(
             isClosed: isClosed,
             isEditing: !isClosed && (context?.isEditing() ?? false),
             currentText: isClosed ? nil : context?.currentText(),
-            isBlocked: NSApp.modalWindow != nil || window?.attachedSheet != nil
-                || RunLoop.main.currentMode == .eventTracking)
+            isBlocked: Self.isBlocked(window))
+    }
+
+    /// The print panel may appear only on the reader's window: the KEY
+    /// window (so QuickMD is active, its tab is the selected one and it is
+    /// not minimised) with no sheet on it, no app-modal panel up and no menu
+    /// or drag being tracked (the run loop in its event-tracking mode). We
+    /// never make it key ourselves.
+    private static func isBlocked(_ window: NSWindow?) -> Bool {
+        if NSApp.modalWindow != nil || RunLoop.main.currentMode == .eventTracking { return true }
+        guard let window else { return false }
+        return !window.isKeyWindow || window.attachedSheet != nil
     }
 }
 
-/// Notes that a window closed while its print was being prepared, so no
-/// panel is begun on it. Selector-based: the observation ends with the
-/// object, and nothing crosses an actor (`willClose` posts on main).
+/// Notes that a window closed while its print or export was in progress.
+/// Selector-based: the observation ends with the object, and nothing crosses
+/// an actor (`willClose` posts on main).
 final class WindowCloseWatch: NSObject {
     private(set) var didClose = false
+    /// Runs once, when the window closes.
+    var onClose: (() -> Void)?
 
     init(_ window: NSWindow?) {
         super.init()
@@ -1145,6 +1160,47 @@ final class WindowCloseWatch: NSObject {
 
     @objc private func windowWillClose(_ notification: Notification) {
         didClose = true
+        let action = onClose
+        onClose = nil
+        action?()
+    }
+}
+
+/// Receives the end of a print operation run as a sheet (printed or
+/// cancelled) and releases the window's print slot. Kept alive by `pending`
+/// until AppKit calls it.
+@MainActor
+private final class PrintOperationEnd: NSObject {
+    private static var pending: Set<PrintOperationEnd> = []
+    private let ended: () -> Void
+
+    init(_ ended: @escaping () -> Void) {
+        self.ended = ended
+        super.init()
+        Self.pending.insert(self)
+    }
+
+    @objc func printOperationDidRun(_ printOperation: NSPrintOperation, success: Bool,
+                                    contextInfo: UnsafeMutableRawPointer?) {
+        Self.pending.remove(self)
+        ended()
+    }
+}
+
+/// An action that runs at most once (a print slot released by whichever
+/// comes first: the operation's end, a drop, the window closing).
+@MainActor
+private final class OnceAction {
+    private var action: (() -> Void)?
+
+    init(_ action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    func run() {
+        let action = self.action
+        self.action = nil
+        action?()
     }
 }
 
