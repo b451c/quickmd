@@ -30,8 +30,8 @@ private let recentsLog = Logger(subsystem: "pl.falami.studio.QuickMD", category:
 ///   never calls our code). One clear, one run of the clear policy.
 ///
 /// One gate, one policy: AppKit's own notes are refused there and nowhere
-/// else. The sidebar's per-row `remove` takes one entry off the system list (a
-/// rebuild) and hands an open document to the same policy.
+/// else. The sidebar's per-row `remove` hands an open document to the same
+/// policy; the system list is never rebuilt.
 ///
 /// AppKit is reached only through `Environment`, so tests never touch
 /// `NSDocumentController.shared` (the live one is `Environment.appKit`).
@@ -103,9 +103,6 @@ final class RecentDocumentsStore: ObservableObject {
     private var rememberedOrder: [UUID] = []
     /// nil until `installGates()` ran, then what it installed.
     private(set) var gates: Gates?
-    /// Set while `remove` rebuilds the system list: its `clearSystem` is not
-    /// a reader's clear.
-    private var isRebuildingSystemList = false
     /// Clears that ran the clear policy (tests: one clear = one run).
     private(set) var clearsHandled = 0
 
@@ -192,30 +189,17 @@ final class RecentDocumentsStore: ObservableObject {
             .map(\.element)
     }
 
-    /// The sidebar's per-row remove: off BOTH lists, and it stays off (before
-    /// 1.17 only the sidebar forgot it: File ▸ Open Recent kept it and the
-    /// sidebar listed it again after a relaunch).
-    /// - AppKit has no call that removes one entry, so the system list is
-    ///   rebuilt without it: emptied, then the remaining entries noted again
-    ///   OLDEST first (each note puts its entry on top, so the order is kept;
-    ///   fewer entries than before, so the system's cap drops none). Only
-    ///   when the system list holds the file. The emptying is not a clear
-    ///   (no clear policy).
-    /// - If the file is open, its close must not put it back: that document
-    ///   goes to the same policy a clear uses. A later opening of the file
-    ///   lists it again.
+    /// The sidebar's per-row remove: off the SESSION list. The system list is
+    /// never rebuilt (`remove` never calls `clearSystem`): AppKit has no call
+    /// that removes one entry, and emptying it and noting the rest again
+    /// lost entries in the GUI (the oldest re-noted one, both builds; a
+    /// standalone AppKit probe confirmed the sequence is not reliable).
+    /// If the file is open, its document goes to the same policy a clear
+    /// uses, so its close does not move it to the top of the system list.
     func remove(_ url: URL) {
         let std = url.standardizedFileURL
         documents.removeAll { $0.standardizedFileURL == std }
         notePolicy.refuse(openDocuments(at: std))
-        let system = environment.systemRecents()
-        let remaining = system.filter { $0.standardizedFileURL != std }
-        if remaining.count < system.count {
-            isRebuildingSystemList = true
-            environment.clearSystem()
-            isRebuildingSystemList = false
-            for entry in remaining.reversed() { environment.noteSystem(entry) }
-        }
         // Spec T2c (O2): forget this file's remembered reading position here.
     }
 
@@ -237,7 +221,6 @@ final class RecentDocumentsStore: ObservableObject {
     /// again by AppKit (their close, a quit). Windows already open stay
     /// remembered, so the session list does not take them back either.
     func systemListWillClear() {
-        guard !isRebuildingSystemList else { return }
         clearsHandled += 1
         notePolicy.refuse(environment.openDocuments())
         documents.removeAll()

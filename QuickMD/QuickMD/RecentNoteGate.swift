@@ -105,7 +105,7 @@ final class RecentNotePolicy: @unchecked Sendable {
 /// SwiftUI creates the shared controller (its own subclass), so a subclass of
 /// ours is not possible. Public runtime API only (App Store). Nothing else of
 /// AppKit is replaced; `noteNewRecentDocumentURL:` (our own registrations,
-/// the rebuild after a remove, the Open Recent repair) stays untouched.
+/// the Open Recent repair) stays untouched.
 enum ObjCMethodGate {
     private typealias Original = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
     private typealias Replacement = @convention(block) (AnyObject, AnyObject?) -> Void
