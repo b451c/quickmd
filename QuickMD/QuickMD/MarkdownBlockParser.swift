@@ -249,6 +249,17 @@ struct MarkdownBlockParser: Sendable {
                 lines.append(line)
                 lineMap.append(originalIndex)
                 let quoteComment = placement.kept(line)
+                // Outside the quote (`QuoteTip.endsQuote`), a container tag
+                // after the `-->` is a container line, as the block loop
+                // reads it; inside, it shows as text.
+                if !placement.inQuote, quoteComment?.shown == nil, let tail = quoteComment?.containerTail {
+                    let kept = String(line.prefix(while: { $0 == " " || $0 == "\t" })) + tail
+                    placement.kept(kept)
+                    if !readContainerLine(at: originalIndex, line: kept, firstLine: tail) {
+                        definitionNesting.read(kept, sourceLine: originalIndex)
+                    }
+                    continue
+                }
                 footnoteNumbering.note((quoteComment?.shown ?? quoteComment?.containerTail)
                     .map { MarkdownRenderer.asParagraphLine(String($0)) } ?? "")
                 continue
@@ -955,6 +966,9 @@ struct MarkdownBlockParser: Sendable {
                 // GitHub's (empty) blockquote ends a list.
                 var runHadComment = false
                 let runStart = blocks.count
+                // The text after a comment's `-->` on a line without `>`
+                // (`QuoteTip.endsQuote`): drawn after the run, which ends there.
+                var textOutside: (comment: HTMLBlockSyntax.CommentBlockReader.Line, line: Int)?
 
                 while i < lines.count {
                     // The predicate the branch was entered on (`markerLine`),
@@ -1020,8 +1034,22 @@ struct MarkdownBlockParser: Sendable {
                         // any line is its text, read after the group's own
                         // markers (`DefinitionPlacement` reads it so too).
                         if tip.inComment, commentCloserFollows(lineMap[i]) {
-                            takeGroupLine(String(DefinitionPlacement.quoteContent(of: Self.markerLine(lines[i]),
-                                                                                   level: groupLevel)))
+                            let marked = Self.markerLine(lines[i])
+                            let content = String(DefinitionPlacement.quoteContent(of: marked, level: groupLevel))
+                            var after = tip
+                            let comment = after.take(content)
+                            if let comment, after.endsQuote(onUnmarked: marked, closing: comment) {
+                                // The comment ends the group's paragraph, as in
+                                // `takeGroupLine`; its text goes after the run.
+                                tip = after
+                                runHadComment = true
+                                groupSourceLine = groupSourceLine ?? lineMap[i]
+                                groupLines.append("")
+                                textOutside = (comment, i)
+                                i += 1
+                                break
+                            }
+                            takeGroupLine(content)
                             i += 1
                             continue
                         }
@@ -1110,7 +1138,10 @@ struct MarkdownBlockParser: Sendable {
                         let alertKind = groupLevel == 1 ? AlertKind(markerLine: groupLines[markerAt]) : nil
                         let rawBody = groupLines[(markerAt + 1)...].joined(separator: "\n")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
-                        let nestedQuoteFollows = i < lines.count && Self.markerLine(lines[i]).hasPrefix(">")
+                        // Not after text that ended the run (`textOutside`):
+                        // a quote after it is a quote of its own.
+                        let nestedQuoteFollows = textOutside == nil && i < lines.count
+                            && Self.markerLine(lines[i]).hasPrefix(">")
                         if let kind = alertKind, !rawBody.isEmpty || nestedQuoteFollows {
                             let body = ReferenceLinks.inlined(rawBody, definitions: referenceDefinitions,
                                                               footnoteIds: footnoteIds, quoteBody: true)
@@ -1126,9 +1157,28 @@ struct MarkdownBlockParser: Sendable {
                         }
                         blockIndex += 1
                     }
+                    if textOutside != nil { break }
                 }
                 if runHadComment, blocks.count == runStart {
                     hiddenStarts.append((position: blocks.count, owner: turnOwner?.owner))
+                }
+                if let outside = textOutside {
+                    let (comment, line) = (outside.comment, outside.line)
+                    if let shown = comment.shown {
+                        // As `showText` draws the text beside a comment.
+                        summarizeIfAwaiting()
+                        let source = lineMap[line]
+                        if let owner = turnOwner?.owner { paragraphOwners[source] = owner }
+                        textBuffer.append((line: MarkdownRenderer.asParagraphLine(String(shown)), originalIndex: source))
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                    } else if let tail = comment.containerTail {
+                        // As after a comment block: a container line, read in
+                        // this turn (`commentBlock`'s `containerTail`).
+                        lines[line] = String(lines[line].prefix(while: { $0 == " " || $0 == "\t" })) + tail
+                        if let html = HTMLBlockSyntax.containerLine(in: lines, at: line) {
+                            i = takeContainerLine(html, at: line)
+                        }
+                    }
                 }
                 continue
             }
@@ -2255,6 +2305,23 @@ struct MarkdownBlockParser: Sendable {
             previousHadPipe = false
         }
 
+        /// Whether the group's comment, run on past the group's end
+        /// (`commentCloserFollows`), ended on a line WITHOUT `>` that has
+        /// text after its `-->` (`comment`: what `take` returned for it):
+        /// that text is outside the quote, and the quote ends there. A line
+        /// without `>` is a quote's only as a paragraph's lazy line
+        /// (CommonMark), and the text after a `-->` starts a paragraph of its
+        /// own, so it is drawn after the quote, as beside a comment outside
+        /// one (the block loop's `showText`; a container tag there is a
+        /// container line). GitHub draws nothing after a comment left open
+        /// in a quote (`CommentBlockReader.endsBefore`). Nothing after the
+        /// `-->` keeps the quote going (`> a⏎> <!-- x⏎y -->⏎> b` is one
+        /// quote). Asked by both passes (the quote branch,
+        /// `DefinitionPlacement.kept`).
+        func endsQuote(onUnmarked markerLine: String, closing comment: HTMLBlockSyntax.CommentBlockReader.Line?) -> Bool {
+            !markerLine.hasPrefix(">") && !inComment && (comment?.shown != nil || comment?.containerTail != nil)
+        }
+
         /// A line of the group itself (marked at the group's level; `content`
         /// is what follows the markers). Returns what the line holds when it
         /// is a line of a comment block (`CommentBlockReader.Line`: the text
@@ -2408,6 +2475,8 @@ struct MarkdownBlockParser: Sendable {
 
         /// The quote group being read is inside a comment block.
         var inQuoteComment: Bool { quote?.inComment == true }
+        /// A quote is open (its last line was read into `quote`).
+        var inQuote: Bool { quote != nil }
 
         /// The line is the text of the quote's comment, whatever it looks
         /// like (`commentRunsOn`): no definition, no block, `kept` takes it.
@@ -2538,8 +2607,14 @@ struct MarkdownBlockParser: Sendable {
         @discardableResult
         mutating func kept(_ line: String) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             if continuesQuoteComment, var tip = quote {
-                let comment = tip.take(String(Self.quoteContent(of: MarkdownBlockParser.markerLine(line),
-                                                                level: quoteLevel)))
+                let marker = MarkdownBlockParser.markerLine(line)
+                let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
+                if tip.endsQuote(onUnmarked: marker, closing: comment) {
+                    // The text after its `-->` is outside the quote: a
+                    // paragraph of its own, as beside a comment (`verbatim`).
+                    verbatim()
+                    return comment
+                }
                 quote = tip
                 paragraphOpen = tip.endsInParagraph
                 return comment

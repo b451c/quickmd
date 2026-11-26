@@ -1032,6 +1032,52 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
     }
 
+    // MARK: - Round 5: the text after a quote comment's `-->` on a line without `>`
+
+    /// `QuoteTip.endsQuote`: when a quote's comment runs on (round 4) and
+    /// ends on a line WITHOUT `>`, the text after its `-->` is outside the
+    /// quote — a paragraph of its own, as beside a comment outside one —
+    /// and the quote ends there. It was drawn inside the quote. GitHub draws
+    /// nothing after the comment (`> a⏎> <!-- x⏎lazy⏎y --> tail` is the
+    /// quote "a" alone); CommonMark puts that line outside the quote (an
+    /// HTML block has no lazy lines).
+    func testTextAfterAQuoteCommentsCloserOnALineWithoutMarkerIsOutsideTheQuote() {
+        let tail = parse("> a\n> <!-- x\nlazy\ny --> tail")
+        XCTAssertEqual(quotes(tail), ["> a"])
+        XCTAssertEqual(texts(tail), ["tail"])
+        // The quote ends there: a line after it is outside it, a marked one
+        // a new quote.
+        let after = parse("> a\n> <!-- x\ny --> tail\nnext\n> b")
+        XCTAssertEqual(quotes(after), ["> a", "> b"])
+        XCTAssertEqual(texts(after), ["tail", "next"])
+        // An alert too; drawn as text whatever it starts with.
+        let alert = parse("> [!NOTE]\n> body\n> <!-- x\ny --> # tail")
+        XCTAssertEqual(quotes(alert), ["note body"])
+        XCTAssertEqual(texts(alert), ["# tail"])
+        XCTAssertEqual(headingCount(alert), 0)
+        // A marker with nothing but the comment stays a plain quote: the
+        // quote after the text is no body of it.
+        let marker = parse("> [!NOTE]\n> <!-- x\ny --> tail\n> b")
+        XCTAssertEqual(quotes(marker), ["> [!NOTE]", "> b"])
+        XCTAssertEqual(texts(marker), ["tail"])
+        // A container tag after it is a container line, as after a comment
+        // block; both passes read it (the summary's reference counts first).
+        let details = parse("> a\n> <!-- x\ny --> <details>\n<summary>S</summary>\n\nbody\n</details>")
+        XCTAssertEqual(quotes(details), ["> a"])
+        XCTAssertEqual(details.filter { $0.opensContainer != nil }.compactMap(plainText), ["S"])
+        let cited = parse("> a\n> <!-- x\ny --> <details><summary>S[^b]</summary>\n</details>\n\nText[^a]\n\n"
+            + "[^a]: A\n[^b]: B")
+        XCTAssertEqual(footnoteList(cited), ["1. B", "2. A"])
+        // Unchanged: a closer line with `>` keeps its text in the quote, and
+        // nothing after the `-->` keeps the quote going (round 4).
+        XCTAssertEqual(quotes(parse("> a\n> <!-- x\nlazy\n> y --> tail")), ["> a | tail"])
+        XCTAssertEqual(quotes(parse("> a\n> <!-- x\n>\ny -->\n> b")), ["> a | b"])
+        // In an item, the text stays the item's.
+        let item = parse("- i\n  > a\n  > <!-- x\n  y --> tail")
+        XCTAssertEqual(quotes(item), ["> a"])
+        XCTAssertEqual(texts(item).map { $0.trimmingCharacters(in: .whitespaces) }, ["• i", "tail"])
+    }
+
     // MARK: - Round 5: a picture's brackets are the inline pass's brackets
 
     /// The text of a rendered line and, per link run, "run text->url".
