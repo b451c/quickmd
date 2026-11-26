@@ -35,6 +35,8 @@ import AppKit
 ///   recent list's suite, the place stored through a link surviving a
 ///   remove by the real path);
 /// - a rename keeping the old name's entry → `testARenameMovesThePlaceToTheNewKey`;
+/// - a clear or a remove not refusing the windows open then →
+///   `testAWindowOpenAtAClearStoresNothingAtEverySavePointInEveryOrder`;
 /// - no validation at decode, or the ±50 window without saturating
 ///   arithmetic → `testAForeignOrCorruptEntryIsDroppedAndNothingTraps`
 ///   (the latter traps the test process, as it trapped the app);
@@ -384,6 +386,76 @@ final class ReadingPlacesTests: XCTestCase {
         let relaunched = store()
         XCTAssertEqual(relaunched.entry(for: url("a"), key: key(url("a")))?.row, 6)
         XCTAssertEqual(relaunched.entry(for: url("a"), key: key(url("a")))?.fraction, 0.5)
+    }
+
+    // MARK: - Windows open when the places are forgotten (review C4)
+
+    /// After a clear, a window open at that moment stores nothing at ANY
+    /// save point in ANY order (the flag is set by the clear itself, read at
+    /// every save point); a window opened after the clear, for the same
+    /// file too, stores normally. A row's remove refuses only that file's
+    /// windows; "opened again" releases them.
+    func testAWindowOpenAtAClearStoresNothingAtEverySavePointInEveryOrder() {
+        let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
+        let points = ReadingPlacesStore.SavePoint.allCases
+        func permutations(_ items: [ReadingPlacesStore.SavePoint]) -> [[ReadingPlacesStore.SavePoint]] {
+            guard items.count > 1 else { return [items] }
+            return items.indices.flatMap { index -> [[ReadingPlacesStore.SavePoint]] in
+                var rest = items
+                let first = rest.remove(at: index)
+                return permutations(rest).map { [first] + $0 }
+            }
+        }
+        let orders = permutations(points)
+        XCTAssertEqual(orders.count, 120)
+        for order in orders {
+            let places = store()
+            places.forgetAll()
+            let window = UUID()
+            places.windowOpened(window)
+            places.window(window, hasKey: key(url("a")))
+            places.readerLeaves(window, url: url("a"), place: place(3, in: blocks), at: .windowResignsKey)
+            XCTAssertEqual(places.entries.count, 1)
+            places.forgetAll()
+            for (index, point) in order.enumerated() {
+                places.readerLeaves(window, url: url("a"), place: place(index + 4, in: blocks), at: point)
+            }
+            XCTAssertEqual(places.entries, [], "\(order)")
+            // Opened after the clear: stores normally.
+            let later = UUID()
+            places.windowOpened(later)
+            places.window(later, hasKey: key(url("a")))
+            places.readerLeaves(later, url: url("a"), place: place(9, in: blocks), at: order[0])
+            XCTAssertEqual(places.entries.map(\.row), [9], "\(order)")
+            places.forgetAll()
+        }
+
+        // A clear before the window's key is known refuses it too.
+        let places = store()
+        let early = UUID()
+        places.windowOpened(early)
+        places.forgetAll()
+        places.window(early, hasKey: key(url("a")))
+        places.readerLeaves(early, url: url("a"), place: place(3, in: blocks), at: .appHides)
+        XCTAssertEqual(places.entries, [])
+
+        // A row's remove: only that file's windows; opened again: released.
+        let a = UUID(), b = UUID()
+        for (window, name) in [(a, "a"), (b, "b")] {
+            places.windowOpened(window)
+            places.window(window, hasKey: key(url(name)))
+        }
+        places.forget(fileKeys: [key(url("a"))])
+        places.readerLeaves(a, url: url("a"), place: place(3, in: blocks), at: .appHides)
+        places.readerLeaves(b, url: url("b"), place: place(3, in: blocks), at: .appHides)
+        XCTAssertEqual(places.entries.map(\.path), [key(url("b"))])
+        places.release(fileKeys: [key(url("a"))])
+        places.readerLeaves(a, url: url("a"), place: place(4, in: blocks), at: .appHides)
+        XCTAssertEqual(places.entries.map(\.path), [key(url("a")), key(url("b"))])
+        // A closed window is gone: nothing more from it.
+        places.readerLeaves(a, url: url("a"), place: place(5, in: blocks), at: .windowCloses)
+        places.readerLeaves(a, url: url("a"), place: place(6, in: blocks), at: .appHides)
+        XCTAssertEqual(places.entry(for: url("a"), key: key(url("a")))?.row, 5)
     }
 
     // MARK: - Finding the place again (D9.2)

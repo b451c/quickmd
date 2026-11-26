@@ -1273,8 +1273,8 @@ final class RecentDocumentsStoreTests: XCTestCase {
     // no forgetting in the clear policy → `testEveryClearForgetsEveryReadingPlace`;
     // none in `hide` → `testRemovingARowForgetsThatDocumentsPlaceOnly` and
     // `testRemovingTheRealPathForgetsThePlaceStoredUnderTheLink`; only the
-    // clicked spelling forgotten → the latter; `keepsReadingPlace` always
-    // true → `testADocumentOpenAtAClearRemembersNoPlaceUntilOpenedAgain`.
+    // clicked spelling forgotten → the latter; the list's "opened again" not
+    // releasing the window → `testAWindowOpenAtAClearStoresNoPlaceUntilItsDocumentIsOpenedAgain`.
 
     /// A remembered place for each of `names`, as a reader leaves them.
     private func rememberPlaces(_ names: [String], in places: ReadingPlacesStore) {
@@ -1385,26 +1385,48 @@ final class RecentDocumentsStoreTests: XCTestCase {
         }
     }
 
-    /// A document still open at a clear (or when its row is removed)
-    /// remembers no new place — or a mere switch to another app right after
-    /// Clear Menu would store every open document's place again — until it
-    /// is opened again, as the recent list takes it back only then.
-    func testADocumentOpenAtAClearRemembersNoPlaceUntilOpenedAgain() {
+    /// A window open at a clear (or at its row's remove) stores no place
+    /// at any save point until its document is opened again — the flag is
+    /// set by the clear itself (review C4), so it holds whether or not
+    /// AppKit still lists the document when the window closes — and the
+    /// list's own "opened again" releases it.
+    func testAWindowOpenAtAClearStoresNoPlaceUntilItsDocumentIsOpenedAgain() {
+        let places = makeReadingPlaces()
         let store = makeStore()
         let document = system.openDocument(doc("a"))
         store.noteOpened(doc("a"), window: UUID())
-        XCTAssertTrue(store.keepsReadingPlace(of: doc("a")))
-        XCTAssertTrue(store.keepsReadingPlace(of: doc("never-opened")))
+        let window = UUID()
+        places.windowOpened(window)
+        places.window(window, hasKey: ReadingPlaces.key(for: doc("a"), canonicalPath: nil))
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
+            .parse((0..<10).map { "Paragraph \($0)." }.joined(separator: "\n\n"))
+        func leave(_ row: Int, at point: ReadingPlacesStore.SavePoint = .appResignsActive) {
+            places.readerLeaves(window, url: doc("a"),
+                                place: NavigationPlace(block: blocks[row], row: row, offset: 5, blockHeight: 20), at: point)
+        }
+        leave(3)
+        XCTAssertEqual(places.entries.map(\.row), [3])
 
         store.clear()
-        XCTAssertFalse(store.keepsReadingPlace(of: doc("a")))
-        XCTAssertTrue(store.keepsReadingPlace(of: doc("never-opened")), "a document opened after the clear")
+        XCTAssertTrue(places.isRefused(window))
+        do {
+            // AppKit no longer lists the document as its window closes.
+            system.open.removeAll()
+            for point in ReadingPlacesStore.SavePoint.allCases where point != .windowCloses { leave(5, at: point) }
+            XCTAssertEqual(places.entries, [])
+            system.open = [document]
+        }
         system.appKitOpensAgain(document)
-        XCTAssertTrue(store.keepsReadingPlace(of: doc("a")), "opened again: remembered again")
+        XCTAssertFalse(places.isRefused(window), "opened again: its place is remembered again")
+        leave(6)
+        XCTAssertEqual(places.entries.map(\.row), [6])
 
         store.remove(doc("a"))
-        XCTAssertFalse(store.keepsReadingPlace(of: doc("a")))
+        XCTAssertTrue(places.isRefused(window))
+        leave(7)
+        XCTAssertEqual(places.entries, [])
         store.noteOpenedAgain(doc("a"))
-        XCTAssertTrue(store.keepsReadingPlace(of: doc("a")))
+        leave(8)
+        XCTAssertEqual(places.entries.map(\.row), [8])
     }
 }

@@ -820,29 +820,27 @@ struct MarkdownView: View {
     /// its place is stored for the next opening (T2c, D9.3), and the moment
     /// a background tab is shown, when a place still pending is put back
     /// (D9.4). Each is one notification: nothing runs per scroll, nothing on
-    /// a timer. One more split for the type-checker's budget. `@MainActor`:
-    /// a save asks the recent list (constraints, older SDK).
-    @MainActor
+    /// a timer. One more split for the type-checker's budget.
     private var rememberingStack: some View {
         sourceEditStack
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             // Another tab selected, another window or app in front.
             guard let window = note.object as? NSWindow, window === hostWindow else { return }
-            saveReadingPlace()
+            readerLeaves(at: .windowResignsKey)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             guard let window = note.object as? NSWindow, window === hostWindow else { return }
-            saveReadingPlace()
+            readerLeaves(at: .windowCloses)
         }
         // Automatic termination is on: a quit alone is not a reliable moment.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
-            saveReadingPlace()
+            readerLeaves(at: .appResignsActive)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willHideNotification)) { _ in
-            saveReadingPlace()
+            readerLeaves(at: .appHides)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            saveReadingPlace()
+            readerLeaves(at: .appTerminates)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             // A tab restored in the background is shown now.
@@ -1629,6 +1627,9 @@ struct MarkdownView: View {
     /// file never read before or never remembered).
     private func lookUpReadingPlace() {
         guard readingPlaceURL == nil, let url = documentURL else { return }
+        // Known to the store at once: a clear before the key comes refuses
+        // this window too.
+        ReadingPlacesStore.shared.windowOpened(editAccessToken)
         resolveReadingPlaceKey(for: url, lookUp: true)
     }
 
@@ -1647,6 +1648,7 @@ struct MarkdownView: View {
             let key = ReadingPlaces.key(for: url, canonicalPath: path)
             if let previous, previous != key { ReadingPlacesStore.shared.move(from: previous, to: key) }
             readingPlaceKey = key
+            ReadingPlacesStore.shared.window(editAccessToken, hasKey: key)
             guard lookUp, !reopenLookedUp else { return }
             reopenLookedUp = true
             pendingReopen = ReadingPlacesStore.shared.entry(for: url, key: key)
@@ -1703,24 +1705,22 @@ struct MarkdownView: View {
 
     /// The reader leaves the document (D9.3: the window resigns key — a tab
     /// deselected too —, the app resigns active or hides, the window closes,
-    /// the app terminates): its place is read from the list NOW and stored
-    /// for the next opening, written only when it changed. Only from a
-    /// visible, laid-out list showing the saved text (`place()` is nil
-    /// otherwise), never while Source Edit is active (the list is not what
-    /// the reader is reading then) and never before a remembered place was
-    /// put back (the top the document opened at is not where they stopped).
-    /// A document still open after a clear or its row's remove remembers
-    /// nothing until it is opened again — the recent list's own rule.
-    /// `@MainActor`: it asks the recent list (constraints, older SDK).
-    @MainActor
-    private func saveReadingPlace() {
-        guard let url = documentURL, let key = readingPlaceKey, readingPlaceURL == url,
-              pendingReopen == nil, !editSession.isActive,
-              !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
-              installedText == currentText,
-              RecentDocumentsStore.shared.keepsReadingPlace(of: url),
-              let place = readingPosition.place() else { return }
-        ReadingPlacesStore.shared.save(place, for: url, key: key)
+    /// the app terminates): its place is read from the list NOW and handed
+    /// to the store, which stores it for the next opening (written only
+    /// when it changed) unless a clear or this file's row remove refused
+    /// this window since it opened (`ReadingPlacesStore.readerLeaves`). A
+    /// place only from a visible, laid-out list showing the saved text
+    /// (`place()` is nil otherwise), never while Source Edit is active (the
+    /// list is not what the reader is reading then) and never before a
+    /// remembered place was put back (the top the document opened at is not
+    /// where they stopped).
+    private func readerLeaves(at point: ReadingPlacesStore.SavePoint) {
+        guard let url = documentURL else { return }
+        let mayTell = readingPlaceKey != nil && readingPlaceURL == url && pendingReopen == nil
+            && !editSession.isActive && !cachedBlocks.isEmpty && measured.table.count == cachedBlocks.count
+            && installedText == currentText
+        let place = mayTell ? readingPosition.place() : nil
+        ReadingPlacesStore.shared.readerLeaves(editAccessToken, url: url, place: place, at: point)
     }
 
     // MARK: - Block Rendering

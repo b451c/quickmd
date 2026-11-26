@@ -457,19 +457,6 @@ final class RecentDocumentsStore: ObservableObject {
         }
     }
 
-    /// Whether the reading place of `url` may be remembered now (T2c): by
-    /// THE rule of the lists, a document is remembered because it was
-    /// OPENED after a clear or a remove, never because it was still open. So
-    /// not while every open document of that file is refused by the policy
-    /// (open at a clear, its row removed); yes again once it is opened again
-    /// (released). Otherwise a mere switch to another app right after Clear
-    /// Menu would store again the place of every document still open. No
-    /// file is touched (the spellings its windows resolved).
-    func keepsReadingPlace(of url: URL) -> Bool {
-        let open = openDocuments(at: Self.entryURL(url))
-        return open.isEmpty || open.contains { notePolicy.allowsNote(for: $0) }
-    }
-
     /// The sidebar's per-row remove: off the session list, and its key goes
     /// to the removed rows, so the one filter hides it from the seed of
     /// every later launch and from our Open Recent until the file is opened
@@ -596,6 +583,8 @@ final class RecentDocumentsStore: ObservableObject {
     /// file once, so an older token of that name is a closed window.
     private func reopen(_ refused: [AnyObject], as url: URL, keys: [String]) {
         notePolicy.release(refused)
+        // Its window may remember its reading place again (T2c, C4).
+        environment.readingPlaces?.release(fileKeys: keys)
         let owner = rememberedOrder.last { rememberedWindows[$0].map { keys.contains($0.key) } ?? false }
         register(url, owner: owner)
     }

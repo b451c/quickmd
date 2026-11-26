@@ -316,9 +316,13 @@ struct ReadingPlaces: Equatable {
 /// The remembered places in the defaults (one key, `defaultsKey`): read once
 /// per process at the first opening, written only when a place changed.
 ///
-/// Whether a document open right now may remember a new place after a clear
-/// or a remove is the recent list's rule, asked by the view
-/// (`RecentDocumentsStore.keepsReadingPlace(of:)`), not a second rule here.
+/// A window open when the places are forgotten (Clear Menu / Clear list:
+/// every window; a row's remove: the windows of that file) stores nothing
+/// more until its document is opened again (review C4): the flag is SET by
+/// the forgetting itself, per window token, and read at every save point —
+/// never inferred from which documents AppKit still lists (at a window's
+/// close it may no longer list it). The recent list's "opened again"
+/// releases it (`release(fileKeys:)`), as it lists the document again.
 ///
 /// Main thread by convention, deliberately not `@MainActor` (the views call
 /// it from helpers, which are nonisolated on the older SDK CI builds with).
@@ -326,9 +330,25 @@ final class ReadingPlacesStore {
     static let defaultsKey = "readingPositions"
     static let shared = ReadingPlacesStore(defaults: .standard)
 
+    /// The moments a reader leaves a document (D9.3), each a save; `close`
+    /// also ends the window's registration.
+    enum SavePoint: CaseIterable {
+        case windowResignsKey, appResignsActive, appHides, windowCloses, appTerminates
+    }
+
+    /// Windows remembered at most (a window that never reported its close
+    /// goes first, oldest first).
+    static let maxWindows = 1_000
+
     private let defaults: UserDefaults
     private let mayRemember: (URL) -> Bool
     private var loaded: ReadingPlaces?
+    /// The document windows by token (MarkdownView's per-window token):
+    /// their file's key once resolved, nil until then.
+    private var windows: [UUID: String?] = [:]
+    private var windowOrder: [UUID] = []
+    /// Windows that store nothing until their document is opened again.
+    private var refused: Set<UUID> = []
     #if DEBUG
     /// Test seams: decodes of the defaults (once per process) and writes
     /// (only when a place changed).
@@ -369,12 +389,67 @@ final class ReadingPlacesStore {
 
     /// The reader leaves `url` (keyed `key`) at `place`. Written only when
     /// that changed the entry; nothing for a file that is never remembered.
+    /// The view goes through `readerLeaves`, which asks the window's flag.
     func save(_ place: NavigationPlace, for url: URL, key: String) {
         guard mayRemember(url) else { return }
         var next = places
         guard next.save(place, path: key) else { return }
         places = next
         write(next)
+    }
+
+    // MARK: Windows
+
+    /// A document window opened (before its key is known: a clear meanwhile
+    /// refuses it too).
+    func windowOpened(_ window: UUID) {
+        guard windows[window] == nil else { return }
+        windows[window] = .some(nil)
+        windowOrder.append(window)
+        if windowOrder.count > Self.maxWindows {
+            let gone = windowOrder.removeFirst()
+            windows[gone] = nil
+            refused.remove(gone)
+        }
+    }
+
+    /// The window's file key, resolved (at its opening, after a rename).
+    func window(_ window: UUID, hasKey key: String) {
+        guard windows[window] != nil else { return }
+        windows[window] = .some(key)
+    }
+
+    /// Whether `window` would store its place now (tests).
+    func isRefused(_ window: UUID) -> Bool { refused.contains(window) }
+
+    /// The reader leaves `window`'s document `url` at `point`, at `place`
+    /// (nil: the list could not answer). Stored only for a known window
+    /// with a key that no clear or remove refused since its opening.
+    func readerLeaves(_ window: UUID, url: URL, place: NavigationPlace?, at point: SavePoint) {
+        defer {
+            if point == .windowCloses {
+                windows[window] = nil
+                windowOrder.removeAll { $0 == window }
+                refused.remove(window)
+            }
+        }
+        guard let known = windows[window], let key = known, !refused.contains(window), let place else { return }
+        save(place, for: url, key: key)
+    }
+
+    /// The recent list took the file under one of `fileKeys` back (it was
+    /// opened again): its windows may store their place again.
+    func release(fileKeys: [String]) {
+        let keys = Set(fileKeys)
+        refused = refused.filter { window in !(windows[window].flatMap { $0 }.map(keys.contains) ?? false) }
+    }
+
+    /// The windows whose file has one of `keys` (all with `nil`).
+    private func windows(matching keys: Set<String>?) -> [UUID] {
+        windows.compactMap { window, key in
+            guard let keys else { return window }
+            return key.map(keys.contains) == true ? window : nil
+        }
     }
 
     /// A rename while open (`ReadingPlaces.move`).
@@ -385,8 +460,10 @@ final class ReadingPlacesStore {
         write(next)
     }
 
-    /// Clear Menu / Clear list: every place.
+    /// Clear Menu / Clear list: every place, and every window open now
+    /// stores nothing more until its document is opened again.
     func forgetAll() {
+        refused.formUnion(windows(matching: nil))
         var next = places
         guard next.forgetAll() else { return }
         places = next
@@ -394,11 +471,13 @@ final class ReadingPlacesStore {
     }
 
     /// The sidebar's per-row remove: the place of the file under any of
-    /// these keys (`RecentDocumentsStore.fileKey`s: the stored keys are in
+    /// these keys, and its windows store nothing more until it is opened
+    /// again (`RecentDocumentsStore.fileKey`s: the stored keys are in
     /// that spelling, `ReadingPlaces.key`).
     func forget(fileKeys: [String]) {
         guard !fileKeys.isEmpty else { return }
         let keys = Set(fileKeys)
+        refused.formUnion(windows(matching: keys))
         var next = places
         guard next.forget(where: { keys.contains($0) }) else { return }
         places = next
