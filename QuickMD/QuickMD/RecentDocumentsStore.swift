@@ -80,14 +80,33 @@ final class RecentDocumentsStore: ObservableObject {
         var resolveCanonicalPath: @MainActor (URL, @escaping @MainActor (String?) -> Void) -> Void
     }
 
-    /// What the store knows of a window: the file it shows, that file's
-    /// `fileKey`, and the key of its canonical spelling once resolved (nil
+    /// What the store knows of a window: the file it shows (in the entry
+    /// form, `entryURL`), that file's `fileKey`, and the key of its canonical
+    /// spelling once resolved (nil
     /// until the answer comes; the file's own key when it could not be read,
     /// so a click does not ask again).
     private struct WindowRecord {
         var url: URL
         var key: String
         var canonicalKey: String?
+    }
+
+    /// THE rule for every late answer (a canonical path resolved off the main
+    /// thread): what happened to the lists between the call and the answer.
+    /// Every list change of the store reports its file keys here
+    /// (`noteChange`): an opening, a remove, a rename, a clear.
+    struct LateAnswerCheck {
+        fileprivate var opened: Set<String> = []
+        fileprivate var removed: Set<String> = []
+        fileprivate var cleared = false
+
+        /// A late answer may SHOW the file (release a refused document,
+        /// list it, forget a removed key) only if no clear ran and no
+        /// spelling of it was removed or renamed since the call.
+        func mayShow(_ keys: [String]) -> Bool { !cleared && removed.isDisjoint(with: keys) }
+        /// A late answer may HIDE the file (add a removed key) only if no
+        /// clear ran and no spelling of it was opened or renamed since.
+        func mayHide(_ keys: [String]) -> Bool { !cleared && opened.isDisjoint(with: keys) }
     }
 
     /// Which gates are in place.
@@ -146,11 +165,10 @@ final class RecentDocumentsStore: ObservableObject {
     /// its own window owns (two windows can show one name after a Finder
     /// "Replace"). Pruned to the listed rows at every registration.
     private var rowOwners: [String: UUID] = [:]
-    /// Remove clicks whose canonical path is still being resolved, each with
-    /// the keys opened since the click: an opening meanwhile (in either
-    /// spelling) wins over the late answer. Emptied by a clear (a late answer
-    /// then adds nothing).
-    private var pendingRemovals: [UUID: Set<String>] = [:]
+    /// Canonical paths still being resolved (`resolveLater`), each with what
+    /// happened to the lists since it was asked. Emptied by a clear (an
+    /// answer then finds none: `LateAnswerCheck.cleared`).
+    private var pendingAnswers: [UUID: LateAnswerCheck] = [:]
     /// nil until `installGates()` ran, then what it installed.
     private(set) var gates: Gates?
     /// Clears that ran the clear policy (tests: one clear = one run).
@@ -188,10 +206,12 @@ final class RecentDocumentsStore: ObservableObject {
     /// `standardizedFileURL` / `resolvingSymlinksInPath` — so it can never
     /// block on a file or a volume (pinned by a test on paths under a
     /// missing directory and an unreachable volume). The rule:
-    /// 1. `.` and `..` segments removed as written (lexically; across a
-    ///    symlinked folder `..` can name another file, so a URL that still
-    ///    has `..` is resolved at the reader's action instead, see
-    ///    `noteOpenedAgain`);
+    /// 1. empty and `.` segments dropped (no symlink is ever involved in
+    ///    them); `..` is KEPT as written: across a symlinked folder it names
+    ///    another file than its lexical parent, so a path with `..` is its
+    ///    own spelling, never another file's key, and its file is found only
+    ///    through its canonical path (resolved off the main thread, like any
+    ///    other spelling);
     /// 2. the three `/private` links mapped textually: `/private/tmp`,
     ///    `/private/var`, `/private/etc` become `/tmp`, `/var`, `/etc` (the
     ///    spelling `standardizedFileURL` gives an existing file);
@@ -206,14 +226,21 @@ final class RecentDocumentsStore: ObservableObject {
 
     /// `fileKey` of a path text (see there).
     nonisolated static func fileKey(path text: String) -> String {
-        var segments: [Substring] = []
-        for segment in text.split(separator: "/", omittingEmptySubsequences: true) {
-            switch segment {
-            case ".": continue
-            case "..": if !segments.isEmpty { segments.removeLast() }
-            default: segments.append(segment)
-            }
-        }
+        lexicalPath(text).decomposedStringWithCanonicalMapping
+    }
+
+    /// THE entry normalisation: every URL that enters the store (a view's
+    /// document URL, a reader's action, the system list, a resolved path) is
+    /// held in this form — steps 1 and 2 of `fileKey`, pure text, no file
+    /// touched. It replaces `standardizedFileURL`, which resolves `..` and
+    /// checks a `/private` path on disk, on the main thread.
+    nonisolated static func entryURL(_ url: URL) -> URL {
+        URL(fileURLWithPath: lexicalPath(url.path), isDirectory: false)
+    }
+
+    /// Steps 1 and 2 of `fileKey`.
+    private nonisolated static func lexicalPath(_ text: String) -> String {
+        let segments = text.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
         var path = "/" + segments.joined(separator: "/")
         for link in ["/tmp", "/var", "/etc"] {
             let target = "/private" + link
@@ -222,12 +249,7 @@ final class RecentDocumentsStore: ObservableObject {
                 break
             }
         }
-        return path.decomposedStringWithCanonicalMapping
-    }
-
-    /// The path still has a `..` segment (a link's target can).
-    nonisolated static func hasParentSegment(_ url: URL) -> Bool {
-        url.path.split(separator: "/").contains("..")
+        return path
     }
 
     /// The stored key of a removed row: FNV-1a 64 of `fileKey`.
@@ -259,14 +281,14 @@ final class RecentDocumentsStore: ObservableObject {
             clear: { [weak self] in self?.clear() })
     }
 
-    /// The system's list as the session list holds it: standardized, one
-    /// entry per file (`fileKey`; the first, i.e. the newest), capped.
+    /// The system's list as the session list holds it: in the entry form,
+    /// one entry per file (`fileKey`; the first, i.e. the newest), capped.
     private static func seed(_ urls: [URL]) -> [URL] {
         var seen = Set<String>()
         var result: [URL] = []
         for url in urls {
             guard seen.insert(fileKey(url)).inserted else { continue }
-            result.append(url.standardizedFileURL)
+            result.append(entryURL(url))
             if result.count == maxEntries { break }
         }
         return result
@@ -296,6 +318,7 @@ final class RecentDocumentsStore: ObservableObject {
     /// The file's canonical spelling is resolved once, off the main thread
     /// (`resolveCanonical(of:)`).
     func noteOpened(_ url: URL, window: UUID) {
+        let url = Self.entryURL(url)
         guard remember(window, showing: url) else { return }
         defer { resolveCanonical(of: window) }
         let open = openDocuments(at: url)
@@ -314,18 +337,28 @@ final class RecentDocumentsStore: ObservableObject {
     /// The open documents are matched by the keys their windows resolved
     /// when they opened (`knownKeys`: no file touched). Only when that finds
     /// nothing is the clicked URL itself resolved, once and off the main
-    /// thread. A URL with a `..` segment (a link's target) is never keyed as
-    /// written: across a symlinked folder `..` names another file than its
-    /// lexical form, so only its resolved spelling counts. This step was
-    /// never part of the click: it runs when LaunchServices reports the open
-    /// back, so the hop adds no new kind of delay.
+    /// thread (a link's `..` always is: `fileKey` never folds it). The late
+    /// answer obeys THE rule (`LateAnswerCheck.mayShow`): a clear, or a
+    /// remove of the file, since the call wins. This step was never part of
+    /// the click: it runs when LaunchServices reports the open back, so the
+    /// hop adds no new kind of delay.
     func noteOpenedAgain(_ url: URL) {
         guard notePolicy.refusedCount > 0 else { return }
-        if !Self.hasParentSegment(url), reopenRefused(matching: knownKeys(url), as: url) { return }
-        environment.resolveCanonicalPath(url) { [weak self] path in
+        let url = Self.entryURL(url)
+        let keys = knownKeys(url)
+        let refused = refusedDocuments(matching: keys)
+        guard refused.isEmpty else {
+            reopen(refused, as: url, keys: keys)
+            return
+        }
+        resolveLater(url) { [weak self] path, since in
             guard let self, let path else { return }
-            let resolved = URL(fileURLWithPath: path, isDirectory: false)
-            _ = self.reopenRefused(matching: self.knownKeys(resolved), as: resolved)
+            let resolved = Self.entryURL(URL(fileURLWithPath: path, isDirectory: false))
+            let keys = self.knownKeys(resolved)
+            let refused = self.refusedDocuments(matching: keys)
+            let touched = keys + self.knownKeys(url) + refused.flatMap(self.documentKeys)
+            guard !refused.isEmpty, since.mayShow(touched) else { return }
+            self.reopen(refused, as: resolved, keys: keys)
         }
     }
 
@@ -333,32 +366,33 @@ final class RecentDocumentsStore: ObservableObject {
     /// `documentURL` changed to `new`). The row is found through what the
     /// store knows of that window, never by standardizing the old path (it
     /// no longer exists), and only the row THIS window owns is renamed
-    /// (`rowOwners`): after a Finder "Replace" two windows may have shown one
-    /// name, and the replaced one following its file to the Trash must not
-    /// rename the other's row. The listed entry follows IN PLACE; a file that
-    /// is not listed (a cleared one included) is not added, and the window's
-    /// token is left alone.
+    /// (`rowOwners`, under either of the window's spellings): after a Finder
+    /// "Replace" two windows may have shown one name, and the replaced one
+    /// following its file to the Trash must not rename the other's row. The
+    /// listed entry follows IN PLACE; a file that is not listed (a cleared
+    /// one included) is not added, and the window's token is left alone.
     /// The system's entry is a bookmark and follows the file by itself
     /// (measured), so the removed keys follow too:
     /// - a REMOVED file's key moves to the new name (else its entry would
     ///   come back under that name);
     /// - a file that was not removed takes the new name's key out of the
     ///   removed rows (the reader's open file now has that name).
+    /// A rename is a fact about the file, not a reader's choice, so it is
+    /// never a late answer: it runs at once, whatever ran before.
     func documentMoved(window: UUID, to new: URL) {
-        guard var record = rememberedWindows[window] else { return }
-        let oldKey = record.key
+        let new = Self.entryURL(new)
+        guard let old = rememberedWindows[window] else { return }
+        let oldKeys = [old.key] + (old.canonicalKey.map { [$0] } ?? [])
         let newKey = Self.fileKey(new)
-        record.url = new
-        record.key = newKey
-        record.canonicalKey = nil
-        rememberedWindows[window] = record
+        rememberedWindows[window] = WindowRecord(url: new, key: newKey, canonicalKey: nil)
         // Also for another spelling of the same name (the early return below).
         defer { resolveCanonical(of: window) }
         if let index = rememberedOrder.firstIndex(of: window) {
             rememberedOrder.append(rememberedOrder.remove(at: index))
         }
-        guard oldKey != newKey else { return }
-        let oldHash = StableHash.fnv1a64(oldKey)
+        guard old.key != newKey else { return }
+        noteChange(opened: oldKeys + [newKey], removed: oldKeys + [newKey])
+        let oldHash = StableHash.fnv1a64(old.key)
         let newHash = StableHash.fnv1a64(newKey)
         if removedKeys.contains(oldHash) {
             // In place; the new key once.
@@ -368,15 +402,15 @@ final class RecentDocumentsStore: ObservableObject {
         } else {
             setRemovedKeys(removedOrder.filter { $0 != newHash })
         }
-        if rowOwners[oldKey] == window,
-           let index = documents.firstIndex(where: { Self.fileKey($0) == oldKey }) {
+        if let ownedKey = oldKeys.first(where: { rowOwners[$0] == window }),
+           let index = documents.firstIndex(where: { Self.fileKey($0) == ownedKey }) {
             var moved = documents
-            moved[index] = new.standardizedFileURL
+            moved[index] = new
             // The new name listed before (another file had it): no duplicate.
             documents = moved.enumerated()
                 .filter { $0.offset == index || Self.fileKey($0.element) != newKey }
                 .map(\.element)
-            rowOwners[oldKey] = nil
+            rowOwners[ownedKey] = nil
             rowOwners[newKey] = window
         }
     }
@@ -394,23 +428,20 @@ final class RecentDocumentsStore: ObservableObject {
     ///
     /// Both spellings of the file count (a symlinked folder, another letter
     /// case). Everything known without touching the file happens at once:
-    /// the row's key and, for an open file, the canonical key its window
-    /// resolved. Otherwise the clicked URL is resolved once, off the main
-    /// thread, and its canonical key is added when the answer comes, unless
-    /// the file was opened again or the list cleared meanwhile.
+    /// the row's key and the spellings a window resolved. Otherwise the
+    /// clicked URL is resolved once, off the main thread, and its canonical
+    /// key is added when the answer comes, under THE rule
+    /// (`LateAnswerCheck.mayHide`: a clear, or an opening of the file in
+    /// either spelling, since the click wins).
     func remove(_ url: URL) {
+        let url = Self.entryURL(url)
         let keys = knownKeys(url)
         hide(keys)
-        // Spec T2c (O2): forget this file's remembered reading position here.
         guard keys.count == 1, !isCanonicalKnown(keys[0]) else { return }
-        let rowHash = StableHash.fnv1a64(keys[0])
-        let click = UUID()
-        pendingRemovals[click] = []
-        environment.resolveCanonicalPath(url) { [weak self] path in
-            guard let self, let openedSince = self.pendingRemovals.removeValue(forKey: click),
-                  let path, self.removedKeys.contains(rowHash) else { return }
-            let canonicalKey = Self.fileKey(URL(fileURLWithPath: path, isDirectory: false))
-            guard canonicalKey != keys[0], !openedSince.contains(canonicalKey) else { return }
+        resolveLater(url) { [weak self] path, since in
+            guard let self, let path else { return }
+            let canonicalKey = Self.fileKey(path: path)
+            guard canonicalKey != keys[0], since.mayHide([keys[0], canonicalKey]) else { return }
             self.hide([canonicalKey])
         }
     }
@@ -432,13 +463,14 @@ final class RecentDocumentsStore: ObservableObject {
     /// the session list is emptied and the documents open now are never noted
     /// again by AppKit (their close, a quit). Windows already open stay
     /// remembered, so the session list does not take them back either. The
-    /// removed rows are forgotten: there is nothing left to hide.
+    /// removed rows are forgotten: there is nothing left to hide. Every
+    /// answer still to come is outdated (THE rule).
     func systemListWillClear() {
         clearsHandled += 1
         notePolicy.refuse(environment.openDocuments())
         documents.removeAll()
         rowOwners.removeAll()
-        pendingRemovals.removeAll()
+        pendingAnswers.removeAll()
         setRemovedKeys([])
         // Spec T2c (O2): forget every remembered reading position here.
     }
@@ -458,105 +490,145 @@ final class RecentDocumentsStore: ObservableObject {
         }
     }
 
+    /// Asks for `url`'s canonical path off the main thread. `answer` gets
+    /// the path and what happened to the lists since this call (THE rule
+    /// for every late answer, `LateAnswerCheck`); after a clear it gets a
+    /// check that allows nothing.
+    private func resolveLater(_ url: URL,
+                              _ answer: @escaping @MainActor (_ path: String?, _ since: LateAnswerCheck) -> Void) {
+        let ticket = UUID()
+        pendingAnswers[ticket] = LateAnswerCheck()
+        environment.resolveCanonicalPath(url) { [weak self] path in
+            guard let self else { return }
+            answer(path, self.pendingAnswers.removeValue(forKey: ticket) ?? LateAnswerCheck(cleared: true))
+        }
+    }
+
+    /// Reports a list change to every answer still to come.
+    private func noteChange(opened: [String] = [], removed: [String] = []) {
+        for ticket in pendingAnswers.keys {
+            pendingAnswers[ticket]?.opened.formUnion(opened)
+            pendingAnswers[ticket]?.removed.formUnion(removed)
+        }
+    }
+
     /// Off the session list and into the removed rows, for these keys: their
     /// rows (and their owners), the open documents showing them (refused),
     /// their hashes.
     private func hide(_ keys: [String]) {
+        noteChange(removed: keys)
         documents.removeAll { keys.contains(Self.fileKey($0)) }
         for key in keys { rowOwners[key] = nil }
         notePolicy.refuse(openDocuments(matching: keys))
         let hashes = keys.map(StableHash.fnv1a64)
         setRemovedKeys(removedOrder.filter { !hashes.contains($0) } + hashes)
+        // Spec T2c (O2): forget the remembered reading position of these keys here.
     }
 
-    /// Releases and lists the refused open documents that match `keys`;
-    /// true when there was one. The window showing it owns the row.
-    private func reopenRefused(matching keys: [String], as url: URL) -> Bool {
-        let refused = openDocuments(matching: keys).filter { !notePolicy.allowsNote(for: $0) }
-        guard !refused.isEmpty else { return false }
+    /// The open documents that match `keys` and that the policy refuses.
+    private func refusedDocuments(matching keys: [String]) -> [AnyObject] {
+        openDocuments(matching: keys).filter { !notePolicy.allowsNote(for: $0) }
+    }
+
+    /// Releases these refused documents and lists their file as `url`. The
+    /// row's owner is the newest window (opened or renamed last) that shows
+    /// the file in any of its spellings: `keys` come from `knownKeys`, which
+    /// holds a window's own key whenever its canonical key matches, so a
+    /// window on `link/x` owns the row re-opened as `real/x`. AppKit opens a
+    /// file once, so an older token of that name is a closed window.
+    private func reopen(_ refused: [AnyObject], as url: URL, keys: [String]) {
         notePolicy.release(refused)
-        // The newest window (opened or renamed last) showing the file: AppKit
-        // opens a file once, so an older token of that name is a closed window.
         let owner = rememberedOrder.last { rememberedWindows[$0].map { keys.contains($0.key) } ?? false }
         register(url, owner: owner)
-        return true
     }
 
-    /// The open documents that show the file of `url` (`fileKey`, no file
-    /// touched: a view's own URL is its document's).
+    /// The open documents that show the file of `url` (any spelling known,
+    /// no file touched: a view's own URL is its document's).
     private func openDocuments(at url: URL) -> [AnyObject] {
         let key = Self.fileKey(url)
-        return environment.openDocuments().filter { environment.fileURL($0).map(Self.fileKey) == key }
+        return environment.openDocuments().filter { documentKeys($0).contains(key) }
     }
 
-    /// The open documents whose file matches one of `keys` in either of ITS
-    /// known spellings (`knownKeys`). No file is touched.
+    /// The open documents whose file matches one of `keys` in any of ITS
+    /// known spellings. No file is touched.
     private func openDocuments(matching keys: [String]) -> [AnyObject] {
         environment.openDocuments().filter { document in
-            guard let url = environment.fileURL(document) else { return false }
-            return knownKeys(url).contains { keys.contains($0) }
+            documentKeys(document).contains { keys.contains($0) }
         }
     }
 
-    /// The keys of a file known WITHOUT touching it: its `fileKey`, and the
-    /// canonical key a window resolved when it opened (or renamed) that
-    /// file.
+    /// An open document's known keys (`knownKeys` of its file URL).
+    private func documentKeys(_ document: AnyObject) -> [String] {
+        environment.fileURL(document).map(knownKeys) ?? []
+    }
+
+    /// The keys of a file known WITHOUT touching it: its `fileKey`, and every
+    /// spelling a window resolved for it (a window that shows it in another
+    /// spelling counts too: its own key and its canonical one).
     private func knownKeys(_ url: URL) -> [String] {
         let key = Self.fileKey(url)
-        guard let canonical = rememberedWindows.values.first(where: { $0.key == key && $0.canonicalKey != nil })?
-            .canonicalKey, canonical != key else { return [key] }
-        return [key, canonical]
+        var keys = [key]
+        for record in rememberedWindows.values where record.key == key || record.canonicalKey == key {
+            for spelling in [record.key, record.canonicalKey].compactMap({ $0 }) where !keys.contains(spelling) {
+                keys.append(spelling)
+            }
+        }
+        return keys
     }
 
     /// A window that shows this file has resolved its canonical spelling.
     private func isCanonicalKnown(_ key: String) -> Bool {
-        rememberedWindows.values.contains { $0.key == key && $0.canonicalKey != nil }
+        rememberedWindows.values.contains { $0.canonicalKey != nil && ($0.key == key || $0.canonicalKey == key) }
     }
 
     /// Resolves the canonical spelling of `window`'s file once, off the main
-    /// thread. When it differs and the window still shows that file and owns
-    /// its row, the row stands for the file in both spellings: the other
-    /// spelling's removed key goes (an opening forgets both) and a second row
-    /// of the same file goes. A rename meanwhile resolves again.
+    /// thread. The answer is a fact about the file and is always kept while
+    /// the window still shows that URL (a rename meanwhile resolves again).
+    /// When it differs and the window owns its row, the row stands for the
+    /// file in both spellings: the other spelling's removed key goes (an
+    /// opening forgets both) and a second row of the same file goes — under
+    /// THE rule (`mayShow`: not after a clear or a remove since).
     private func resolveCanonical(of window: UUID) {
         guard let url = rememberedWindows[window]?.url else { return }
-        environment.resolveCanonicalPath(url) { [weak self] path in
+        resolveLater(url) { [weak self] path, since in
             guard let self, var record = self.rememberedWindows[window], record.url == url else { return }
             // Unreadable: no other spelling is known, and a click will not ask again.
-            let canonicalKey = path.map { Self.fileKey(URL(fileURLWithPath: $0, isDirectory: false)) } ?? record.key
+            let canonicalKey = path.map { Self.fileKey(path: $0) } ?? record.key
             record.canonicalKey = canonicalKey
             self.rememberedWindows[window] = record
-            guard canonicalKey != record.key, self.rowOwners[record.key] == window else { return }
+            guard canonicalKey != record.key, self.rowOwners[record.key] == window,
+                  since.mayShow([record.key, canonicalKey]) else { return }
+            self.noteChange(opened: [canonicalKey])
             self.setRemovedKeys(self.removedOrder.filter { $0 != StableHash.fnv1a64(canonicalKey) })
             self.documents.removeAll { Self.fileKey($0) == canonicalKey }
             self.rowOwners[canonicalKey] = nil
         }
     }
 
-    /// An opening. Duplicates are moved to the top; the list is capped at
-    /// `maxEntries`. A removed file opened again is shown again (its keys
-    /// go, in every spelling known now; the canonical one also when it is
-    /// resolved). The row's owner is the window that shows it.
+    /// An opening of `url` (in the entry form). Duplicates are moved to the
+    /// top; the list is capped at `maxEntries`. A removed file opened again
+    /// is shown again (its keys go, in every spelling known now; the
+    /// canonical one also when it is resolved). The row's owner is the
+    /// window that shows it.
     private func register(_ url: URL, owner: UUID?) {
-        let std = url.standardizedFileURL
         let keys = knownKeys(url)
+        noteChange(opened: keys)
         let hashes = keys.map(StableHash.fnv1a64)
         setRemovedKeys(removedOrder.filter { !hashes.contains($0) })
         documents.removeAll { keys.contains(Self.fileKey($0)) }
-        documents.insert(std, at: 0)
+        documents.insert(url, at: 0)
         if documents.count > Self.maxEntries {
             documents = Array(documents.prefix(Self.maxEntries))
         }
-        for click in pendingRemovals.keys { pendingRemovals[click]?.formUnion(keys) }
         for key in keys { rowOwners[key] = nil }
-        if let owner { rowOwners[Self.fileKey(std)] = owner }
+        if let owner { rowOwners[Self.fileKey(url)] = owner }
         let listed = Set(documents.map(Self.fileKey))
         rowOwners = rowOwners.filter { listed.contains($0.key) }
-        environment.noteSystem(std)
+        environment.noteSystem(url)
     }
 
     /// True when `window` was not remembered yet (and is now, with the file
-    /// its view shows).
+    /// its view shows, in the entry form).
     private func remember(_ window: UUID, showing url: URL) -> Bool {
         guard rememberedWindows[window] == nil else { return false }
         rememberedWindows[window] = WindowRecord(url: url, key: Self.fileKey(url), canonicalKey: nil)
