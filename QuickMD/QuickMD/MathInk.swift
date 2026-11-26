@@ -43,61 +43,9 @@ enum MathInk {
     /// `\sqrt` took 5.5 s per typeset on the main thread (2026-11-26), so a
     /// generated or hostile document hung its window. Deeper than this, a
     /// formula is not drawn: its source shows, as for one that does not parse.
+    /// (The parser's own stack is guarded inside the engine:
+    /// `MTMathListBuilder.maximumDepth`, a local edit.)
     static let maximumNesting = 64
-
-    /// The parser (`MTMathListBuilder`) recurses once per nesting level and
-    /// overflows the main thread's stack long before the typesetter's cost
-    /// matters: about 30 000 nested groups — braced (`\sqrt{\sqrt{…`) or not
-    /// (`\sqrt\sqrt…`, `\frac1\frac1…`) — close a Release build, 600 a
-    /// Debug one (measured 2026-11-26, upstream dc079d8 and 1.16 alike). So
-    /// before parsing, a byte scan: groups (`{`, `\left`, `\begin`) nested
-    /// at most `maximumSourceNesting` deep — four times `maximumNesting`, as
-    /// braces need not make a list — and at most `maximumCommands` commands
-    /// in all (an unbraced chain nests no deeper than it has commands).
-    /// Otherwise the source shows, as for a formula nested too deeply.
-    static let maximumSourceNesting = 4 * maximumNesting
-    static let maximumCommands = 5_000
-
-    /// Whether `latex` may be handed to the parser (see `maximumCommands`).
-    static func parsesSafely(_ latex: String) -> Bool {
-        var depth = 0, deepest = 0, commands = 0
-        let bytes = Array(latex.utf8)
-        var index = 0
-        while index < bytes.count {
-            let byte = bytes[index]
-            index += 1
-            switch byte {
-            case UInt8(ascii: "{"):
-                depth += 1
-                deepest = max(deepest, depth)
-            case UInt8(ascii: "}"):
-                depth -= 1
-            case UInt8(ascii: "\\"):
-                let start = index
-                while index < bytes.count, (bytes[index] | 0x20) >= UInt8(ascii: "a"), (bytes[index] | 0x20) <= UInt8(ascii: "z") {
-                    index += 1
-                }
-                guard index > start else {
-                    index += 1   // `\{`, `\}`, `\\`, `\,`: an escaped character
-                    continue
-                }
-                commands += 1
-                switch bytes[start..<index] {
-                case ArraySlice("left".utf8), ArraySlice("begin".utf8):
-                    depth += 1
-                    deepest = max(deepest, depth)
-                case ArraySlice("right".utf8), ArraySlice("end".utf8):
-                    depth -= 1
-                default:
-                    break
-                }
-            default:
-                continue
-            }
-            if deepest > maximumSourceNesting || commands > maximumCommands { return false }
-        }
-        return true
-    }
 
     /// Whether `list` nests no deeper than `maximumNesting`. Linear in the
     /// atoms it visits, and it never descends past the limit.

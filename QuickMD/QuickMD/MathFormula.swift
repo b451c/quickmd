@@ -157,8 +157,9 @@ enum MathFormula {
                         textAlignment: MTTextAlignment = .center) -> Typeset? {
         var error: NSError?
         let style: MTLineStyle = labelMode == .display ? .display : .text
-        guard MathInk.parsesSafely(latex),
-              let list = MTMathListBuilder.build(fromString: latex, error: &error), error == nil,
+        // A formula nested deeper than the parser's stack allows fails to
+        // parse (`MTMathListBuilder.maximumDepth`, a local engine edit).
+        guard let list = MTMathListBuilder.build(fromString: latex, error: &error), error == nil,
               // Nested deeper than any document needs: shown as its source,
               // never handed to the typesetter (`MathInk.maximumNesting`).
               MathInk.nestsWithinLimit(list)
