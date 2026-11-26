@@ -42,7 +42,7 @@ enum PrintPreparation {
 
     /// The diagram sources that need a picture: every `.mermaidDiagram`
     /// block, in document order, repeated sources included —
-    /// `MermaidPDFRenderer.renderAll` renders each distinct source once.
+    /// `DiagramPictures.collect` looks at each distinct source once.
     /// Blocks inside a closed `<details>` count: print shows every section open.
     static func diagramSources(in blocks: [MarkdownBlock]) -> [String] {
         blocks.compactMap { block in
@@ -67,11 +67,76 @@ enum PrintPreparation {
     }
 }
 
-/// The windows whose print is being prepared (`PrintManager`): between ⌘P
-/// and the print panel the diagrams render while the app stays usable, and a
-/// second Print of the same window in that time is refused — it would put a
-/// second panel on the window when both finish. Other windows print freely.
-/// Keyed by window identity; nil = no key window.
+/// Where print's diagram pictures come from (`MermaidPDFRenderer.renderAll`
+/// runs this with its offscreen web view as `render`): per distinct source,
+/// once —
+/// 1. a diagram whose last render FAILED (inline or offscreen, the template's
+///    explicit signal) prints its source and is not rendered again;
+/// 2. a picture print may use (`MermaidSnapshotStore.printPicture`: only ever
+///    from a render that reported success) is used as is;
+/// 3. otherwise it renders offscreen within the document's budget; the
+///    outcome is recorded — a success as a print picture, a failure as a
+///    mark. A timeout records nothing: a busy machine may manage it later.
+/// Only `.rendered` pictures are returned, so a failure can never reach the
+/// page generator, whichever path produced it.
+enum DiagramPictures {
+
+    /// One offscreen render.
+    enum Outcome {
+        case rendered(NSImage)
+        /// The template reported a failed render (Mermaid's error text).
+        case failed
+        /// No answer in time, or no picture from WebKit: not the diagram's fault.
+        case timedOut
+    }
+
+    /// Longest offscreen render of one diagram.
+    static let perDiagramTimeout: TimeInterval = 8
+    /// A render is not started with less than this left of the budget.
+    static let minimumTimeLeft: TimeInterval = 1
+
+    @MainActor
+    static func collect(sources: [String], budget: TimeInterval, now: () -> Date,
+                        render: @MainActor (_ source: String, _ timeout: TimeInterval) async -> Outcome) async
+        -> [String: NSImage] {
+        var pictures: [String: NSImage] = [:]
+        var seen: Set<String> = []
+        guard !sources.isEmpty else { return pictures }
+        let deadline = now().addingTimeInterval(budget)
+        for source in sources where seen.insert(source).inserted {
+            switch MermaidSnapshotStore.printPicture(diagram: source) {
+            case .picture(let image):
+                pictures[source] = image
+                continue
+            case .failed:
+                continue
+            case .unknown:
+                break
+            }
+            let remaining = deadline.timeIntervalSince(now())
+            guard remaining > minimumTimeLeft else { continue }
+            switch await render(source, min(perDiagramTimeout, remaining)) {
+            case .rendered(let image):
+                pictures[source] = image
+                MermaidSnapshotStore.setPrintPicture(image, diagram: source)
+                MermaidSnapshotStore.recordOutcome(rendered: true, diagram: source, isDark: false)
+            case .failed:
+                MermaidSnapshotStore.recordOutcome(rendered: false, diagram: source, isDark: false)
+            case .timedOut:
+                break
+            }
+        }
+        return pictures
+    }
+}
+
+/// The windows whose print (`PrintManager`) or export (`PDFExportManager`,
+/// its own instance) is in progress: between the command and the print panel
+/// or the written PDF the diagrams render while the app stays usable, and a
+/// second Print (or Export) of the same window in that time is refused with
+/// a beep — it would put a second panel on the window, or a second save
+/// panel and a second render, when both finish. Other windows print and
+/// export freely. Keyed by window identity; nil = no key window.
 struct PrintsInPreparation {
     private var windows: Set<ObjectIdentifier?> = []
 

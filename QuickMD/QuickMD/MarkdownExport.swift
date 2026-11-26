@@ -706,10 +706,20 @@ class PDFExportManager {
     static let contentWidth: CGFloat = pageWidth - (margin * 2)  // 532
     static let contentHeight: CGFloat = pageHeight - (margin * 2) // 712
 
+    /// Windows whose export is in progress: save panel, diagrams, write.
+    private static var exporting = PrintsInPreparation()
+
     static func exportToPDF(documentText: String, suggestedName: String = "document",
                             documentURL: URL? = nil) {
         guard !documentText.isEmpty else {
             showError("No document content to export")
+            return
+        }
+        // One export per window at a time, as Print: from the command until
+        // the PDF is written or the panel is cancelled; a second one beeps.
+        let key = NSApp.keyWindow.map(ObjectIdentifier.init)
+        guard exporting.begin(key) else {
+            NSSound.beep()
             return
         }
 
@@ -720,9 +730,11 @@ class PDFExportManager {
         savePanel.message = "Choose a location to save the PDF"
 
         savePanel.begin { response in
-            guard response == .OK, let url = savePanel.url else { return }
+            let url = response == .OK ? savePanel.url : nil
 
             Task { @MainActor in
+                defer { exporting.end(key) }
+                guard let url else { return }
                 let document = await Self.prepare(documentText: documentText)
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
                     Self.showError("Failed to generate PDF")

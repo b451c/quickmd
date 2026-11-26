@@ -193,4 +193,168 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertFalse(preparing.begin(windowB))
         withExtendedLifetime((objectA, objectB)) {}
     }
+
+    // MARK: A failed render never prints as a picture
+
+    // The store is process-wide: every test below uses diagrams of its own
+    // (`unique`), and pictures are retained (NSCache may evict at any time).
+    override func setUp() {
+        super.setUp()
+        MermaidSnapshotStore.retainSnapshotsForTesting(true)
+    }
+
+    override func tearDown() {
+        MermaidSnapshotStore.retainSnapshotsForTesting(false)
+        super.tearDown()
+    }
+
+    private func unique(_ source: String) -> String { source + "\n%% " + UUID().uuidString }
+
+    private func printPicture(_ diagram: String) -> MermaidSnapshotStore.PrintPicture {
+        MermaidSnapshotStore.printPicture(diagram: diagram)
+    }
+
+    func testTheTemplateReportIsReadOnlyInItsExplicitForm() {
+        typealias Report = BlockLayout.Mermaid.RenderReport
+        // As WebKit delivers a JS object: numbers and booleans as NSNumber.
+        let rendered = Report(messageBody: ["height": NSNumber(value: 120.5), "rendered": NSNumber(value: true)])
+        XCTAssertEqual(rendered?.height, 120.5)
+        XCTAssertEqual(rendered?.rendered, true)
+        XCTAssertEqual(Report(messageBody: ["height": NSNumber(value: 64), "rendered": NSNumber(value: false)])?
+                        .rendered, false)
+        XCTAssertNil(Report(messageBody: NSNumber(value: 120.5)), "a bare height says nothing about success")
+        XCTAssertNil(Report(messageBody: ["height": NSNumber(value: 64)]))
+        XCTAssertNil(Report(messageBody: ["rendered": NSNumber(value: true)]))
+    }
+
+    /// The defect of the 1.17 GUI test: the window had shown a broken diagram
+    /// (Mermaid's red error text), its snapshot went where print looked, and
+    /// print showed that picture instead of the source.
+    func testAFailedInlineRenderNeverBecomesAPrintPicture() {
+        let broken = unique("graph LR\n  A -->\n  this is not ((valid")
+        let errorShot = picture()
+        // The inline view: the outcome when the page reports, the snapshot
+        // when it has painted.
+        MermaidSnapshotStore.recordOutcome(rendered: false, diagram: broken, isDark: false)
+        MermaidSnapshotStore.recordInlineSnapshot(errorShot, rendered: false, diagram: broken, isDark: false,
+                                                  fontScale: 1, contentWidth: 819)
+        XCTAssertEqual(printPicture(broken), .failed)
+        XCTAssertTrue(MermaidSnapshotStore.image(
+            source: MermaidSnapshotStore.screenKey(diagram: broken, fontScale: 1, contentWidth: 819),
+            isDark: false) === errorShot, "the row still re-displays what the page showed")
+
+        // Even without the mark, a snapshot of a failure is no print picture.
+        let unmarked = unique("graph LR\n  B -->")
+        MermaidSnapshotStore.recordInlineSnapshot(errorShot, rendered: false, diagram: unmarked, isDark: false,
+                                                  fontScale: 1, contentWidth: 819)
+        XCTAssertEqual(printPicture(unmarked), .unknown)
+    }
+
+    func testOnlyARenderedSnapshotOfALightWindowAt100PercentPrints() {
+        let shot = picture()
+        let atActualSize = unique("graph TD\n  A-->B")
+        MermaidSnapshotStore.recordInlineSnapshot(shot, rendered: true, diagram: atActualSize, isDark: false,
+                                                  fontScale: 1, contentWidth: 819)
+        XCTAssertEqual(printPicture(atActualSize), .picture(shot))
+
+        let zoomed = unique("graph TD\n  A-->B")
+        MermaidSnapshotStore.recordInlineSnapshot(shot, rendered: true, diagram: zoomed, isDark: false,
+                                                  fontScale: 1.25, contentWidth: 819)
+        XCTAssertEqual(printPicture(zoomed), .unknown, "a zoomed picture is not print's size")
+
+        let dark = unique("graph TD\n  A-->B")
+        MermaidSnapshotStore.recordInlineSnapshot(shot, rendered: true, diagram: dark, isDark: true,
+                                                  fontScale: 1, contentWidth: 819)
+        XCTAssertEqual(printPicture(dark), .unknown, "print draws the light Mermaid theme")
+    }
+
+    func testTheMarkIsTheLastOutcomeInItsTheme() {
+        let diagram = unique("graph TD\n  A-->B")
+        MermaidSnapshotStore.recordOutcome(rendered: false, diagram: diagram, isDark: true)
+        XCTAssertEqual(printPicture(diagram), .unknown, "a failure in a dark window says nothing about print's")
+        MermaidSnapshotStore.recordOutcome(rendered: false, diagram: diagram, isDark: false)
+        XCTAssertEqual(printPicture(diagram), .failed)
+        MermaidSnapshotStore.recordOutcome(rendered: true, diagram: diagram, isDark: false)
+        XCTAssertEqual(printPicture(diagram), .unknown, "a diagram that renders again is rendered for print again")
+    }
+
+    /// The offscreen renderer's stand-in: outcomes by source, a clock that
+    /// each render advances, and every call recorded.
+    private final class FakeOffscreen {
+        var outcomes: [String: DiagramPictures.Outcome] = [:]
+        var calls: [(source: String, timeout: TimeInterval)] = []
+        var clock = Date(timeIntervalSinceReferenceDate: 0)
+        var costPerRender: TimeInterval = 0
+
+        func collect(_ sources: [String], budget: TimeInterval = 20) async -> [String: NSImage] {
+            await DiagramPictures.collect(sources: sources, budget: budget, now: { self.clock }) { source, timeout in
+                self.calls.append((source, timeout))
+                self.clock += self.costPerRender
+                return self.outcomes[source] ?? .timedOut
+            }
+        }
+    }
+
+    func testAFailedDiagramIsRenderedOnceAndPrintsItsSource() async {
+        let good = unique("graph TD\n  A-->B"), broken = unique("graph LR\n  A -->")
+        let image = picture()
+        let offscreen = FakeOffscreen()
+        offscreen.outcomes = [good: .rendered(image), broken: .failed]
+
+        let pictures = await offscreen.collect([good, broken, broken, good])
+        XCTAssertEqual(offscreen.calls.map(\.source), [good, broken], "each distinct diagram once")
+        XCTAssertTrue(pictures[good] === image)
+        XCTAssertNil(pictures[broken], "the generator gets no picture: it prints the source")
+
+        let again = await offscreen.collect([broken, good])
+        XCTAssertEqual(offscreen.calls.count, 2, "the next print renders nothing again")
+        XCTAssertTrue(again[good] === image)
+        XCTAssertNil(again[broken])
+    }
+
+    func testADiagramThatFailedOnScreenIsNotRenderedForPrint() async {
+        let broken = unique("graph LR\n  A -->")
+        MermaidSnapshotStore.recordOutcome(rendered: false, diagram: broken, isDark: false)
+        MermaidSnapshotStore.recordInlineSnapshot(picture(), rendered: false, diagram: broken, isDark: false,
+                                                  fontScale: 1, contentWidth: 819)
+        let offscreen = FakeOffscreen()
+        let pictures = await offscreen.collect([broken])
+        XCTAssertTrue(offscreen.calls.isEmpty)
+        XCTAssertNil(pictures[broken])
+    }
+
+    func testAPictureTheWindowRenderedIsUsedAsIs() async {
+        let diagram = unique("graph TD\n  A-->B")
+        let shot = picture()
+        MermaidSnapshotStore.recordOutcome(rendered: true, diagram: diagram, isDark: false)
+        MermaidSnapshotStore.recordInlineSnapshot(shot, rendered: true, diagram: diagram, isDark: false,
+                                                  fontScale: 1, contentWidth: 819)
+        let offscreen = FakeOffscreen()
+        let pictures = await offscreen.collect([diagram])
+        XCTAssertTrue(offscreen.calls.isEmpty)
+        XCTAssertTrue(pictures[diagram] === shot)
+    }
+
+    func testATimeoutIsTriedAgainNextTime() async {
+        let slow = unique("graph TD\n  A-->B")
+        let offscreen = FakeOffscreen()
+        offscreen.outcomes = [slow: .timedOut]
+        let first = await offscreen.collect([slow])
+        XCTAssertNil(first[slow])
+        XCTAssertEqual(printPicture(slow), .unknown, "a timeout is not the diagram's fault")
+        _ = await offscreen.collect([slow])
+        XCTAssertEqual(offscreen.calls.count, 2)
+    }
+
+    func testTheDocumentBudgetBoundsTheRenders() async {
+        let sources = (0..<4).map { unique("graph TD\n  N\($0)-->M") }
+        let offscreen = FakeOffscreen()
+        offscreen.costPerRender = 7
+        _ = await offscreen.collect(sources, budget: 20)
+        XCTAssertEqual(offscreen.calls.map(\.source), Array(sources.prefix(3)),
+                       "no render starts with a second or less of the budget left")
+        XCTAssertEqual(offscreen.calls.map(\.timeout), [DiagramPictures.perDiagramTimeout,
+                                                        DiagramPictures.perDiagramTimeout, 6],
+                       "a render gets at most its own limit and never more than the budget left")
+    }
 }

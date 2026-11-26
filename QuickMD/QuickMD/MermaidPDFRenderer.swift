@@ -3,53 +3,42 @@ import WebKit
 
 // MARK: - Mermaid PDF Renderer
 
-/// Renders Mermaid diagrams to bitmaps for PDF export, independent of the
-/// document view. Fast path: reuse the light-mode snapshot already cached by
-/// the inline MermaidBlockView. Slow path: offscreen WKWebView loading the
-/// bundled template — the diagram source travels as JSON via
-/// `evaluateJavaScript`, NEVER concatenated into the HTML (constraints.md).
-/// Any failure (timeout, mermaid parse error) yields no image and the caller
-/// keeps the styled-code fallback, so export can never get stuck or embed an
-/// error screenshot.
+/// Renders Mermaid diagrams to bitmaps for print and PDF export, independent
+/// of the document view. Which diagrams it renders, and which pictures print
+/// may use, is `DiagramPictures.collect` (PrintPreparation.swift, tested): a
+/// picture only ever comes from a render whose template REPORTED success
+/// (`BlockLayout.Mermaid.RenderReport`), inline or here; a diagram whose last
+/// render failed prints its source and is not rendered again. Slow path:
+/// offscreen WKWebView loading the bundled template — the diagram source
+/// travels as JSON via `evaluateJavaScript`, NEVER concatenated into the HTML
+/// (constraints.md). Any failure (timeout, mermaid parse error) yields no
+/// image and the caller keeps the styled-code fallback, so print and export
+/// can never get stuck or embed an error screenshot.
 @MainActor
 final class MermaidPDFRenderer {
 
-    /// Renders every distinct source, returning [source: image]. Sequential —
-    /// documents rarely hold more than a handful of diagrams, and one WebView
-    /// at a time keeps memory flat. `totalBudget` caps the whole document so a
-    /// file full of broken diagrams cannot stall the export.
+    /// Pictures of the distinct sources that rendered, [source: image].
+    /// Sequential — documents rarely hold more than a handful of diagrams,
+    /// and one WebView at a time keeps memory flat. `totalBudget` caps the
+    /// whole document so a file full of slow diagrams cannot stall print or
+    /// export.
     static func renderAll(sources: [String], width: CGFloat,
                           totalBudget: TimeInterval = 20) async -> [String: NSImage] {
-        var result: [String: NSImage] = [:]
-        guard !sources.isEmpty else { return result }
-        let deadline = Date().addingTimeInterval(totalBudget)
-
-        for source in sources where result[source] == nil {
-            if let cached = MermaidSnapshotStore.image(source: source, isDark: false) {
-                result[source] = cached
-                continue
-            }
-            let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 1 else { continue }
-            if let image = await renderOffscreen(source: source, width: width,
-                                                 timeout: min(8, remaining)) {
-                result[source] = image
-                MermaidSnapshotStore.set(image, source: source, isDark: false)
-            }
+        await DiagramPictures.collect(sources: sources, budget: totalBudget, now: { Date() }) { source, timeout in
+            await renderOffscreen(source: source, width: width, timeout: timeout)
         }
-        return result
     }
 
     /// Keeps in-flight renders alive until their completion fires.
     private static var active: Set<OffscreenMermaidRender> = []
 
     private static func renderOffscreen(source: String, width: CGFloat,
-                                        timeout: TimeInterval) async -> NSImage? {
+                                        timeout: TimeInterval) async -> DiagramPictures.Outcome {
         await withCheckedContinuation { continuation in
             var render: OffscreenMermaidRender!
-            render = OffscreenMermaidRender(source: source, width: width, timeout: timeout) { image in
+            render = OffscreenMermaidRender(source: source, width: width, timeout: timeout) { outcome in
                 Self.active.remove(render)
-                continuation.resume(returning: image)
+                continuation.resume(returning: outcome)
             }
             Self.active.insert(render)
             render.start()
@@ -62,21 +51,22 @@ final class MermaidPDFRenderer {
 /// One offscreen render pass: borderless window far outside the visible area
 /// hosts the WebView (WebKit won't paint — and takeSnapshot returns blank —
 /// for a view that isn't in any window). Flow: load template → didFinish →
-/// renderDiagram(JSON) → template posts height → verify an SVG actually
-/// rendered (the template shows error text and STILL posts height on failure)
-/// → resize → snapshot. A single timeout covers the whole flow.
+/// renderDiagram(JSON) → the template reports its height and whether it
+/// rendered (`rendered: false` = its catch branch, the error text: `.failed`,
+/// no snapshot) → verify an SVG actually landed in `#output` → resize →
+/// snapshot. A single timeout covers the whole flow.
 private final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private let source: String
     private let width: CGFloat
     private let timeout: TimeInterval
-    private let completion: (NSImage?) -> Void
+    private let completion: (DiagramPictures.Outcome) -> Void
 
     private var window: NSWindow?
     private var webView: WKWebView?
     private var finished = false
 
     init(source: String, width: CGFloat, timeout: TimeInterval,
-         completion: @escaping (NSImage?) -> Void) {
+         completion: @escaping (DiagramPictures.Outcome) -> Void) {
         self.source = source
         self.width = width
         self.timeout = timeout
@@ -102,20 +92,20 @@ private final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKSc
 
         guard let templateURL = Bundle.main.url(forResource: "mermaid-template", withExtension: "html"),
               let templateHTML = try? String(contentsOf: templateURL, encoding: .utf8) else {
-            finish(nil)
+            finish(.timedOut)
             return
         }
         webView.loadHTMLString(templateHTML, baseURL: Bundle.main.resourceURL)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
-            self?.finish(nil)
+            self?.finish(.timedOut)
         }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let data = try? JSONSerialization.data(withJSONObject: source, options: [.fragmentsAllowed]),
               let jsLiteral = String(data: data, encoding: .utf8) else {
-            finish(nil)
+            finish(.timedOut)
             return
         }
         webView.evaluateJavaScript("renderDiagram(\(jsLiteral), false);", completionHandler: nil)
@@ -123,15 +113,22 @@ private final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKSc
 
     func userContentController(_ controller: WKUserContentController,
                                didReceive message: WKScriptMessage) {
-        guard !finished, let webView, let height = message.body as? Double, height > 10 else { return }
+        guard !finished, let webView,
+              let report = BlockLayout.Mermaid.RenderReport(messageBody: message.body) else { return }
+        // The template says it failed (its catch branch shows the error
+        // text): the styled-code fallback, never a screenshot of the error.
+        guard report.rendered else {
+            finish(.failed)
+            return
+        }
+        guard report.height > 10 else { return }
+        let height = report.height
 
-        // The template posts height for failed renders too (it shows the error
-        // text inline). Only snapshot when an actual SVG landed — otherwise
-        // fall back to the styled-code block instead of a screenshot of an error.
+        // Belt and braces: a picture also needs an SVG in `#output`.
         webView.evaluateJavaScript("document.querySelector('#output svg') !== null") { [weak self] value, _ in
             guard let self, !self.finished else { return }
             guard let hasSVG = value as? Bool, hasSVG else {
-                self.finish(nil)
+                self.finish(.failed)
                 return
             }
             let size = NSSize(width: self.width, height: CGFloat(height))
@@ -142,13 +139,13 @@ private final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKSc
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, !self.finished, let webView = self.webView else { return }
                 webView.takeSnapshot(with: WKSnapshotConfiguration()) { [weak self] image, _ in
-                    self?.finish(image)
+                    self?.finish(image.map { .rendered($0) } ?? .timedOut)
                 }
             }
         }
     }
 
-    private func finish(_ image: NSImage?) {
+    private func finish(_ outcome: DiagramPictures.Outcome) {
         guard !finished else { return }
         finished = true
         // The message-handler registration retains self — break the cycle.
@@ -156,6 +153,6 @@ private final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKSc
         window?.orderOut(nil)
         window = nil
         webView = nil
-        completion(image)
+        completion(outcome)
     }
 }

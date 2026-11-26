@@ -31,7 +31,6 @@ struct MermaidBlockView: View {
     let contentWidth: CGFloat
     let onEnlarge: (GraphicPreview) -> Void
 
-    private var snapshotKey: String { "\(fontScale)|\(contentWidth)|\(source)" }
     @State private var isHovered = false
 
     /// Padding, corner radius and the un-measured default height — see
@@ -56,7 +55,9 @@ struct MermaidBlockView: View {
                                     contentWidth: contentWidth)
                                ?? heightCache.height(for: blockId)
                                ?? Metrics.defaultHeight)
-        let cached = MermaidSnapshotStore.image(source: "\(fontScale)|\(contentWidth)|\(source)", isDark: theme.isDark)
+        let cached = MermaidSnapshotStore.image(
+            source: MermaidSnapshotStore.screenKey(diagram: source, fontScale: fontScale, contentWidth: contentWidth),
+            isDark: theme.isDark)
         _snapshot = State(initialValue: cached)
         _standIn = State(initialValue: cached == nil
                          ? MermaidSnapshotStore.latest(diagram: source, isDark: theme.isDark) : nil)
@@ -91,12 +92,10 @@ struct MermaidBlockView: View {
                             onHeight: { height in
                                 heightCache.set(height, for: blockId)
                             },
-                            onSnapshot: { image in
-                                MermaidSnapshotStore.set(image, source: snapshotKey, isDark: theme.isDark)
-                                MermaidSnapshotStore.setLatest(image, diagram: source, isDark: theme.isDark)
-                                if fontScale == 1 {
-                                    MermaidSnapshotStore.set(image, source: source, isDark: theme.isDark)
-                                }
+                            onSnapshot: { image, rendered in
+                                MermaidSnapshotStore.recordInlineSnapshot(
+                                    image, rendered: rendered, diagram: source, isDark: theme.isDark,
+                                    fontScale: fontScale, contentWidth: contentWidth)
                             },
                             onPainted: { webViewPainted = true }
                         )
@@ -280,7 +279,9 @@ private struct MermaidWebView: NSViewRepresentable {
     let fontScale: CGFloat
     @Binding var diagramHeight: CGFloat
     let onHeight: (CGFloat) -> Void
-    let onSnapshot: (NSImage) -> Void
+    /// The page's snapshot and whether its render reported success
+    /// (`BlockLayout.Mermaid.RenderReport`): only then may it print.
+    let onSnapshot: (NSImage, Bool) -> Void
     /// The page has drawn a render (the snapshot delay has passed after its
     /// height message) — what a stand-in snapshot waits for.
     let onPainted: () -> Void
@@ -362,11 +363,16 @@ private struct MermaidWebView: NSViewRepresentable {
                                          source: source, isDark: isDark)
                 return
             }
+            guard let report = BlockLayout.Mermaid.RenderReport(messageBody: message.body),
+                  let source = lastSource, let isDark = lastIsDark else { return }
+            // The template says whether it rendered: a failure is marked, so
+            // print prints its source and never renders it again; a success
+            // clears the mark.
+            MermaidSnapshotStore.recordOutcome(rendered: report.rendered, diagram: source, isDark: isDark)
             // A diagram that rendered posted its geometry just before this
             // (`reportGeometry`); a failed render posts none.
-            guard let height = message.body as? Double, let source = lastSource, let isDark = lastIsDark,
-                  let newHeight = BlockLayout.Mermaid.acceptedHeight(
-                    reported: height,
+            guard let newHeight = BlockLayout.Mermaid.acceptedHeight(
+                    reported: report.height,
                     rendered: MermaidGeometryStore.geometry(source: source, isDark: isDark) != nil)
             else { return }
             if abs(newHeight - parent.diagramHeight) > 1 {
@@ -375,13 +381,16 @@ private struct MermaidWebView: NSViewRepresentable {
                     self.parent.onHeight(newHeight)
                 }
             }
-            // Snapshot the rendered diagram for instant re-display when the
-            // lazy container recreates this block. Small delay lets WebKit
-            // finish painting the freshly inserted SVG.
+            // Snapshot the page for instant re-display when the lazy
+            // container recreates this block. Small delay lets WebKit finish
+            // painting the freshly inserted SVG.
             guard let webView = message.webView else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak webView] in
                 guard let self, let webView else { return }
                 self.parent.onPainted()
+                // The report belongs to what the page showed then: a new
+                // source or theme rendering in place since then is not it.
+                guard self.lastSource == source, self.lastIsDark == isDark else { return }
                 // Snapshot only a web view whose frame already matches the
                 // height it reported. A row that is not laid out yet (created
                 // below the fold, a cell AppKit has not placed) keeps its old
@@ -396,7 +405,7 @@ private struct MermaidWebView: NSViewRepresentable {
                 guard abs(webView.frame.height - self.parent.diagramHeight) < 1 else { return }
                 webView.takeSnapshot(with: WKSnapshotConfiguration()) { image, _ in
                     if let image {
-                        self.parent.onSnapshot(image)
+                        self.parent.onSnapshot(image, report.rendered)
                     }
                 }
             }
