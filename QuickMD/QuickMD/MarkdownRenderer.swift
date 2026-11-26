@@ -55,11 +55,19 @@ extension AttributedString {
         self[AttributeScopes.AppKitAttributes.StrikethroughStyleAttribute.self] = .single
     }
 
-    /// Add `points` after each character in both scopes (the gap before a
-    /// list marker nested on an item line, `MarkdownRenderer.ItemLineLayout`).
-    mutating func setDualKern(_ points: CGFloat) {
-        self[AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = points
-        self[AttributeScopes.AppKitAttributes.KernAttribute.self] = points
+    /// Add `points` after each character of `range` in both scopes (the gap
+    /// before a list marker nested on an item line,
+    /// `MarkdownRenderer.ItemLineLayout`).
+    mutating func setDualKern(_ points: CGFloat, in range: Range<AttributedString.Index>) {
+        self[range][AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = points
+        self[range][AttributeScopes.AppKitAttributes.KernAttribute.self] = points
+    }
+
+    /// Set the foreground colour of `range` in both scopes (a nested task's
+    /// box).
+    mutating func setDualForeground(_ color: Color, in range: Range<AttributedString.Index>) {
+        self[range].foregroundColor = color
+        self[range][AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self] = NSColor(color)
     }
 }
 
@@ -755,7 +763,7 @@ struct MarkdownRenderer: Sendable {
         let markers = Self.itemMarkers(line)
         if !markers.isEmpty {
             let item = Self.drawnItem(line, markers: markers)
-            return renderItemLine(item, layout: itemLineLayout(line, markers: markers, ordered: marker))
+            return renderItemLine(item, layout: itemLineLayout(line, markers: markers, ordered: marker, drawn: item))
         }
 
         // Empty line
@@ -1154,17 +1162,25 @@ struct MarkdownRenderer: Sendable {
     /// The layout of item line `line` with its `markers` (`itemMarkers`),
     /// counted by `ordered` (the walk's marker for the line; nil: no list
     /// context, every marker shows its own number).
-    func itemLineLayout(_ line: String, markers: [ListMarker], ordered: OrderedMarker?) -> ItemLineLayout {
-        var glyphs = Self.drawnItem(line, markers: markers).glyphs
+    /// `drawn`: `drawnItem(line, markers:)` when the caller has it already.
+    /// Measures each glyph once (a measurement is the costly part: every
+    /// item line of a document is laid out here).
+    func itemLineLayout(_ line: String, markers: [ListMarker], ordered: OrderedMarker?,
+                        drawn: DrawnItem? = nil) -> ItemLineLayout {
+        var glyphs = (drawn ?? Self.drawnItem(line, markers: markers)).glyphs
         var starts: [CGFloat] = [], textXs: [CGFloat] = [], levels: [Int] = []
+        starts.reserveCapacity(markers.count)
+        textXs.reserveCapacity(markers.count)
+        levels.reserveCapacity(markers.count)
         for (k, marker) in markers.enumerated() {
             if k == 0 {
                 if let ordered { glyphs[0] = ordered.prefix }
                 // Ordered items of one list hang under the WIDEST marker of
                 // the list and push their own, narrower marker right by the
                 // difference — on the first line and wrapped lines alike.
-                let hangWidth = width(of: ordered?.hang ?? glyphs[0])
-                starts.append(max(0, hangWidth - width(of: glyphs[0])))
+                let own = width(of: glyphs[0])
+                let hangWidth = ordered.map { $0.hang == $0.prefix ? own : width(of: $0.hang) } ?? own
+                starts.append(max(0, hangWidth - own))
                 textXs.append(hangWidth)
                 levels.append(Self.listLevel(for: line[..<marker.start]))
                 continue
@@ -1183,10 +1199,12 @@ struct MarkdownRenderer: Sendable {
             // At most half of the space before it may go (the outer list's
             // widest number can reach past the next level's indent: `1. - a`
             // in a list up to `2.`); never more, so markers never touch.
-            let earliest = textXs[k - 1] - width(of: " ") / 2
-            if start < earliest {
-                textX += earliest - start
-                start = earliest
+            if start < textXs[k - 1] {
+                let earliest = textXs[k - 1] - width(of: " ") / 2
+                if start < earliest {
+                    textX += earliest - start
+                    start = earliest
+                }
             }
             starts.append(start)
             textXs.append(textX)
@@ -1200,24 +1218,25 @@ struct MarkdownRenderer: Sendable {
     /// colour when checked — a lone task's indent spaces with it, as before;
     /// markers before a nested box (`- - [x] t`) keep the text colour.
     private func renderItemLine(_ item: DrawnItem, layout: ItemLineLayout) -> AttributedString {
-        var attr = AttributedString()
-        for (k, glyph) in layout.glyphs.enumerated() {
-            // The gap up to the next marker, after this one's space.
-            let kern = k + 1 < layout.glyphs.count ? layout.starts[k + 1] - layout.textXs[k] : 0
-            var piece: AttributedString
-            if abs(kern) > 0.01, glyph.count > 1 {
-                piece = AttributedString(String(glyph.dropLast()))
-                var space = AttributedString(String(glyph.suffix(1)))
-                space.setDualKern(kern)
-                piece.append(space)
-            } else {
-                piece = AttributedString(glyph)
-            }
-            let isBox = item.task != nil && k == layout.glyphs.count - 1
-            piece.setDualForeground(isBox && item.task == true ? theme.checkboxColor : theme.textColor)
-            attr.append(piece)
-        }
+        let glyphs = layout.glyphs
+        let nested = glyphs.count > 1
+        var attr = AttributedString(nested ? glyphs.joined() : glyphs[0])
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
+        attr.setDualForeground(item.task == true && !nested ? theme.checkboxColor : theme.textColor)
+        if nested {
+            var end = attr.startIndex
+            for k in glyphs.indices {
+                let start = end
+                end = attr.characters.index(start, offsetBy: glyphs[k].count)
+                if k + 1 < glyphs.count {
+                    // The gap up to the next marker, after this one's space.
+                    let kern = layout.starts[k + 1] - layout.textXs[k]
+                    if abs(kern) > 0.01 { attr.setDualKern(kern, in: attr.characters.index(before: end)..<end) }
+                } else if item.task == true {
+                    attr.setDualForeground(theme.checkboxColor, in: start..<end)
+                }
+            }
+        }
         var content = renderInlineFormatting(item.text)
         if item.task == true {
             content.setDualStrikethrough()
@@ -1239,7 +1258,7 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// The text column of the item whose marker is the `depth`-th on
-    /// `itemLine` (0: the line's own; `ListNesting.depth(ofOwner:)`), as
+    /// `itemLine` (0: the line's own; `ListNesting.Owner.depth`), as
     /// `renderLine` draws the line with `marker` (the walk's, nil without
     /// list context): `ItemLineLayout.textXs` — the outer item of `- - a`
     /// has its text after the first bullet, not after both.

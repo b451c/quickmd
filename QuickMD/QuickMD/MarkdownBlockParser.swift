@@ -409,19 +409,19 @@ struct MarkdownBlockParser: Sendable {
         // index) of a paragraph's first line, and of a code block (by its
         // position in `blocks`). `renderPendingRows` lines them up with it.
         var nesting = ListNesting()
-        var paragraphOwners: [Int: Int] = [:]
-        var blockOwners: [Int: Int] = [:]
+        var paragraphOwners: [Int: ListNesting.Owner] = [:]
+        var blockOwners: [Int: ListNesting.Owner] = [:]
         // For the ordered-list runs (`ListOwners.rules` / `.everyBlock`): the
         // item that owns a thematic break kept as text, and EVERY block an
         // item owns (code, diagrams, pictures, tables, quotes, math, headings).
-        var ruleOwners: [Int: Int] = [:]
-        var everyBlockOwner: [Int: Int] = [:]
+        var ruleOwners: [Int: ListNesting.Owner] = [:]
+        var everyBlockOwner: [Int: ListNesting.Owner] = [:]
         // Block starts that draw no row there (an HTML comment, a container
         // tag line): where in `blocks` they stand and the item that owns
         // them (`ListOwners.hidden`). The item a container's opening line is
         // in, by container id: it owns the container's summary row.
-        var hiddenStarts: [(position: Int, owner: Int?)] = []
-        var containerOwners: [Int: Int] = [:]
+        var hiddenStarts: [(position: Int, owner: ListNesting.Owner?)] = []
+        var containerOwners: [Int: ListNesting.Owner] = [:]
 
         // HTML containers (`HTMLBlockSyntax.containerLine`, `<details>`):
         // the open ones, innermost last, and the block positions each one's
@@ -469,7 +469,7 @@ struct MarkdownBlockParser: Sendable {
         // The text beside a comment block's comments (`CommentBlock.shown`):
         // each a paragraph of its own, drawn as text whatever it starts with
         // (`asParagraphLine`) and owned by `owner`.
-        func showText(of comment: HTMLBlockSyntax.CommentBlock, owner: Int?) {
+        func showText(of comment: HTMLBlockSyntax.CommentBlock, owner: ListNesting.Owner?) {
             for shown in comment.shown {
                 summarizeIfAwaiting()
                 let source = lineMap[shown.line]
@@ -562,7 +562,7 @@ struct MarkdownBlockParser: Sendable {
         while i < lines.count {
             // The item that owns the block(s) this turn appends, and where in
             // `blocks` they start (after the text the branch flushed first).
-            var turnOwner: (owner: Int?, from: Int)?
+            var turnOwner: (owner: ListNesting.Owner?, from: Int)?
             // Every turn consumes at least one line. A branch that decides on a
             // line its own loop then refuses would otherwise re-enter it for
             // ever (a quote marker after a no-break space did, 9bbf6ae): DEBUG
@@ -2827,24 +2827,25 @@ struct MarkdownBlockParser: Sendable {
         let joinsPrevious: Bool
     }
 
-    /// What `ListNesting` found, by original line: the item line that owns a
-    /// paragraph starting on a line, and the item line that owns the code
-    /// block at a position in the block list.
+    /// What `ListNesting` found, by original line: the item that owns a
+    /// paragraph starting on a line, and the item that owns the code block
+    /// at a position in the block list (`ListNesting.Owner`: item line and
+    /// marker depth).
     struct ListOwners {
-        let paragraphs: [Int: Int]
-        let blocks: [Int: Int]
+        let paragraphs: [Int: ListNesting.Owner]
+        let blocks: [Int: ListNesting.Owner]
         /// A thematic break (kept in a text row) inside an item, by line.
-        var rules: [Int: Int] = [:]
+        var rules: [Int: ListNesting.Owner] = [:]
         /// EVERY block an item owns, by position (`blocks` holds only the
         /// code blocks, which are drawn at the item's text): what keeps an
         /// ordered list going past a picture, a table or a quote under it.
-        var everyBlock: [Int: Int] = [:]
+        var everyBlock: [Int: ListNesting.Owner] = [:]
         /// Block starts that draw no row (an HTML comment, a container tag
         /// line), in order: they stand BEFORE the block at `position` and
         /// are owned by `owner` (nil: no item). Each stands in like a block,
         /// so one at the margin ends an ordered list (`1. a⏎<!-- -->⏎1. b`
         /// is two lists on GitHub) and one inside an item does not.
-        var hidden: [(position: Int, owner: Int?)] = []
+        var hidden: [(position: Int, owner: ListNesting.Owner?)] = []
     }
 
     /// Stands in for a non-text block when the ordered lists are worked
@@ -2885,9 +2886,9 @@ struct MarkdownBlockParser: Sendable {
         starts.reserveCapacity(pending.count)
         // Where an item line (by original line) landed in `lines`.
         var itemLines: [Int: Int] = [:]
-        // The item (original line) that owns each line of `lines`, nil for
-        // a line no item owns (an item line itself included: it draws itself).
-        var lineOwners: [Int?] = []
+        // The item that owns each line of `lines`, nil for a line no item
+        // owns (an item line itself included: it draws itself).
+        var lineOwners: [ListNesting.Owner?] = []
         var next = 0
         var nextHidden = 0
         for (position, block) in blocks.enumerated() {
@@ -2910,32 +2911,46 @@ struct MarkdownBlockParser: Sendable {
                 lineOwners.append(owners.everyBlock[position])
             }
         }
+        /// THE one reader of an owner (`ListNesting.Owner`): where its item
+        /// line landed in `lines` and the list level of its marker
+        /// (`MarkdownRenderer.itemLevel`: a nested marker's own). Worked out
+        /// once per owner — an item line can own thousands of paragraphs,
+        /// and reading its markers is as long as the line (`- - - … x`).
+        var ownedItems: [ListNesting.Owner: (row: Int, level: Int)?] = [:]
+        func ownedItem(_ owner: ListNesting.Owner) -> (row: Int, level: Int)? {
+            if let known = ownedItems[owner] { return known }
+            let item = itemLines[owner.line].map { row in
+                (row: row, level: MarkdownRenderer.itemLevel(lines[row], depth: owner.depth))
+            }
+            ownedItems[owner] = item
+            return item
+        }
         // What keeps an ordered list going past a line that is not a list
         // item is OWNERSHIP (`ListNesting`), never its indentation alone: a
         // paragraph indented two columns under `1.` is not the item's and
         // ends the list on GitHub, so it must restart the count here too.
-        // An owner is an item line and its marker's depth on it
-        // (`ListNesting.owner(line:depth:)`): a paragraph of the inner item
-        // of `1. 1. a` keeps the INNER list counting.
-        let ownerLevels: [Int?] = lineOwners.map { owner in
-            guard let owner, let k = itemLines[ListNesting.itemLine(ofOwner: owner)] else { return nil }
-            return MarkdownRenderer.itemLevel(lines[k], depth: ListNesting.depth(ofOwner: owner))
-        }
+        // The level is the owning marker's: a paragraph of the inner item of
+        // `1. 1. a` keeps the INNER list counting.
+        let ownerLevels: [Int?] = lineOwners.map { owner in owner.flatMap(ownedItem)?.level }
         let markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels)
-        /// The text column of the item `owner` (`ListNesting.owner`).
-        func column(ofItem owner: Int) -> MarkdownRenderer.ListItemColumn? {
-            guard let k = itemLines[ListNesting.itemLine(ofOwner: owner)] else { return nil }
-            return renderer.listItemColumn(itemLine: lines[k], marker: markers[k],
-                                           depth: ListNesting.depth(ofOwner: owner))
+        /// The text column of the item `owner`, once per owner.
+        var columns: [ListNesting.Owner: MarkdownRenderer.ListItemColumn?] = [:]
+        func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
+            if let known = columns[owner] { return known }
+            let column = ownedItem(owner).flatMap { item in
+                renderer.listItemColumn(itemLine: lines[item.row], marker: markers[item.row], depth: owner.depth)
+            }
+            columns[owner] = column
+            return column
         }
         for (row, start) in zip(pending, starts) {
-            let columns = owners.paragraphs.isEmpty ? [] : row.sources.map { source in
+            let itemColumns = owners.paragraphs.isEmpty ? [] : row.sources.map { source in
                 owners.paragraphs[source].flatMap(column(ofItem:))
             }
             blocks[row.position] = .text(index: row.index,
                                          renderer.render(joined: row.lines,
                                                          markers: Array(markers[start..<(start + row.lines.count)]),
-                                                         itemColumns: columns),
+                                                         itemColumns: itemColumns),
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }
         for (position, owner) in owners.blocks {

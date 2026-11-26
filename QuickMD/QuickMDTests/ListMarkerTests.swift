@@ -667,7 +667,7 @@ final class ListMarkerTests: XCTestCase {
     /// item's: at its text, after the first marker only, and it keeps the
     /// outer list counting (round 2: it sat at the inner item's text).
     /// An owner is an item line AND its marker's depth on it
-    /// (`ListNesting.owner(line:depth:)`).
+    /// (`ListNesting.Owner`).
     func testABlockOfTheOuterItemOfANestedLineSitsAtItsText() throws {
         let outerText = try firstTextX("- x")
         // <ul><li><ul><li>a</li></ul><p>para</p></li></ul>
@@ -783,5 +783,25 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertLessThanOrEqual(lazy.ratio, 24, "\(lazy) (quadratic would be ~64×)")
         XCTAssertEqual(MarkdownRenderer.itemMarkers(String(repeating: "- ", count: 50) + "x").count,
                        MarkdownRenderer.maxMarkersPerLine)
+    }
+
+    /// An item line as long as the document, owning as many paragraphs: its
+    /// markers are read once per owner, not once per owned paragraph (round
+    /// 3: 0.5 s on 1.16, 9.4 s at a7a28e1 for 1 000 paragraphs under 20 000
+    /// `- `). And many owners, outer and inner items of nested lines, each
+    /// with paragraphs and a code block: one layout each.
+    func testAnItemOwningManyParagraphsIsReadOnce() {
+        let parser = MarkdownBlockParser(theme: theme)
+        let owned = CostScaling.compare(small: 200, limit: 24) { n in
+            let markdown = String(repeating: "- ", count: n) + "x\n" + String(repeating: "\n  p\n", count: n)
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(owned.ratio, 24, "\(owned) (quadratic would be ~64×)")
+        let owners = CostScaling.compare(small: 100, limit: 24) { n in
+            let unit = "- - x\n\n  outer\n\n    inner\n\n  ```\n  code\n  ```\n1. 1. y\n\n      z\n\n"
+            let markdown = String(repeating: unit, count: n)
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(owners.ratio, 24, "\(owners) (quadratic would be ~64×)")
     }
 }
