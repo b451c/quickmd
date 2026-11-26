@@ -168,6 +168,8 @@
 		A1B2C3D401000470 /* OpenRecentMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000470 /* OpenRecentMenu.swift */; };
 		A1B2C3D401000471 /* OpenRecentMenu.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000470 /* OpenRecentMenu.swift */; };
 		A1B2C3D401000472 /* OpenRecentMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000472 /* OpenRecentMenuTests.swift */; };
+		A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000003B /* RecentDocumentsStore.swift */; };
+		A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */; };
 		A1B2C3D401000400 /* TableRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000400 /* TableRulesTests.swift */; };
 		A1B2C3D4010004A1 /* FootnoteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000004A0 /* FootnoteTests.swift */; };
 		A1B2C3D40100006B /* BlockHeightMeasurer.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000069 /* BlockHeightMeasurer.swift */; };
@@ -267,6 +269,7 @@
 		F62A000000000006 /* FolderBrowserStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderBrowserStoreTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000470 /* OpenRecentMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenRecentMenu.swift; sourceTree = "<group>"; };
 		A1B2C3D400000472 /* OpenRecentMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenRecentMenuTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentDocumentsStoreTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000400 /* TableRulesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableRulesTests.swift; sourceTree = "<group>"; };
 		A1B2C3D4000004A0 /* FootnoteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteTests.swift; sourceTree = "<group>"; };
 		A1B2C3D40000006C /* VirtualBlockList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualBlockList.swift; sourceTree = "<group>"; };
@@ -459,6 +462,7 @@
 				F62A000000000005 /* FolderListingTests.swift */,
 				F62A000000000006 /* FolderBrowserStoreTests.swift */,
 				A1B2C3D400000472 /* OpenRecentMenuTests.swift */,
+				A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */,
 				A1B2C3D400000400 /* TableRulesTests.swift */,
 				A1B2C3D4000004E1 /* SideBySideTests.swift */,
 				A1B2C3D400000421 /* ListContentTests.swift */,
@@ -922,6 +926,7 @@
 				F62A000001000005 /* FolderListingTests.swift in Sources */,
 				F62A000001000006 /* FolderBrowserStoreTests.swift in Sources */,
 				A1B2C3D401000472 /* OpenRecentMenuTests.swift in Sources */,
+				A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */,
 				A1B2C3D401000400 /* TableRulesTests.swift in Sources */,
 				A1B2C3D4010004E2 /* SideBySideTests.swift in Sources */,
 				A1B2C3D401000422 /* ListContentTests.swift in Sources */,
@@ -945,6 +950,7 @@
 				F62A000001000002 /* FolderListing.swift in Sources (Tests) */,
 				F62A000001000004 /* FolderBrowserStore.swift in Sources (Tests) */,
 				A1B2C3D401000471 /* OpenRecentMenu.swift in Sources (Tests) */,
+				A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */,
 				A1B2C3D4010004E1 /* SideBySide.swift in Sources (Tests) */,
 				A1B2C3D401000421 /* ListNesting.swift in Sources (Tests) */,
 				A1B2C3D401000302 /* ReferenceLinks.swift in Sources (Tests) */,

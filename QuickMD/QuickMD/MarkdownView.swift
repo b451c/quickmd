@@ -161,7 +161,8 @@ struct MarkdownView: View {
     /// the tab. Publishes only rare events (enter / leave, dirty, banner) — the
     /// body never reads anything per keystroke from it.
     @StateObject private var editSession = SourceEditSession()
-    /// This window's token in `SandboxAccessManager`'s Source Edit registry.
+    /// This window's token in `SandboxAccessManager`'s Source Edit registry,
+    /// and in `RecentDocumentsStore` (a window registers its document once).
     @State private var editAccessToken = UUID()
     /// The editor's find bar height (0 = hidden): the bar sits where the pills
     /// and banners float, so they move below it (`topChromeInset`).
@@ -1013,7 +1014,10 @@ struct MarkdownView: View {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
             configureEditSession()
             if let url = documentURL {
-                RecentDocumentsStore.shared.register(url)
+                // Once per window: a tab shown again, or the tabs that come
+                // forward while windows close at quit, add nothing, so Clear
+                // Menu / "Clear list" stay cleared.
+                RecentDocumentsStore.shared.noteOpened(url, window: editAccessToken)
             }
             startWatching(documentURL)
             // NSEvent.addLocalMonitorForEvents is GLOBAL for the app process —
