@@ -268,10 +268,6 @@ struct MarkdownView: View {
     private struct ParsedAndMeasured: @unchecked Sendable {
         let parsed: ParsedDocument
         let measured: MeasuredBlocks
-        /// The headings' GitHub ids (`HeadingFolds.anchorIds`), made off the
-        /// main thread when something was folded as the parse started — the
-        /// folds are carried over by them. Nil otherwise.
-        let anchorIds: [String: String]?
     }
 
     /// Nothing to show yet: no blocks at all, or blocks whose height table is
@@ -869,10 +865,6 @@ struct MarkdownView: View {
                 readingFontScale: isReadingMode && Double(scale) != renderedFontScale ? scale : nil)
             // Keyed by the link, so valid across this re-parse.
             let imageSizes = heightCache.imageSizesSnapshot
-            // Folds are carried by the headings' ids, which take the inline
-            // pass of every title: made here, off the main thread, and only
-            // while the reader has something folded.
-            let carriesFolds = containers.folds.hasFolds
             let out: ParsedAndMeasured = await Task.detached(priority: .userInitiated) {
                 let blocks = MarkdownBlockParser(theme: currentTheme, fontScale: scale).parse(text)
                 // Pre-compute per-text-block metadata on the background thread so the
@@ -905,8 +897,7 @@ struct MarkdownView: View {
                                                   imageSizes: imageSizes, math: nil)
                     : MeasuredBlocks.empty
                 return ParsedAndMeasured(parsed: ParsedDocument(blocks: blocks, textMeta: meta),
-                                         measured: measured,
-                                         anchorIds: carriesFolds ? HeadingFolds.anchorIds(of: blocks) : nil)
+                                         measured: measured)
             }.value
             // SwiftUI cancels this task when the id changes (new text, theme or
             // zoom) but the detached parse above keeps running to completion —
@@ -943,12 +934,9 @@ struct MarkdownView: View {
                 : .empty
             // Before anything below can ask to reveal a block (landing,
             // cross-document anchor): the containers and sections of THESE
-            // blocks, the reader's choices and folds carried over. (A fold
-            // made while this parse ran makes its ids here, once.)
-            let anchorIds = out.anchorIds
+            // blocks, the reader's choices and folds carried over.
             containers.install(blocks: blocks, contentVersion: contentVersion, table: measured.table,
-                               rhythm: measured.rhythm, fontScale: scale,
-                               anchorIds: { anchorIds ?? HeadingFolds.anchorIds(of: $0) })
+                               rhythm: measured.rhythm, fontScale: scale)
             headings = ToCEntry.entries(of: blocks)
             // A landing that waited for THIS parse (Source Edit saved, then
             // left before the re-parse arrived): requested in the transaction
@@ -1732,7 +1720,9 @@ struct MarkdownView: View {
     private func copySection(_ entry: ToCEntry) {
         let source = SideBySidePreview.sectionSource(isShowing: isSideBySideShowing, installed: installedText,
                                                      current: currentText)
-        if let section = SectionExtractor.extractSection(from: source, entry: entry, headings: headings) {
+        // The section as the chevron folds it (`SectionBounds`), read from
+        // the blocks the headings came from.
+        if let section = SectionExtractor.extractSection(from: source, entry: entry, blocks: cachedBlocks) {
             copyToClipboard(section)
         }
     }

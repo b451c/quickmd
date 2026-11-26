@@ -64,9 +64,9 @@ final class SideBySideTests: XCTestCase {
         let toc = headings(of: buffer)
         let entry = try XCTUnwrap(toc.first { $0.title == "B" })
         let source = SideBySidePreview.sectionSource(isShowing: true, installed: buffer, current: disk)
-        XCTAssertEqual(SectionExtractor.extractSection(from: source, entry: entry, headings: toc), "## B\nb")
+        XCTAssertEqual(SectionExtractor.extractSection(from: source, entry: entry, blocks: MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light)).parse(buffer)), "## B\nb")
         // What the merged PR did: the disk text at the buffer's line numbers.
-        XCTAssertNotEqual(SectionExtractor.extractSection(from: disk, entry: entry, headings: toc), "## B\nb")
+        XCTAssertNotEqual(SectionExtractor.extractSection(from: disk, entry: entry, blocks: MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light)).parse(buffer)), "## B\nb")
     }
 
     func testSectionCopyWithoutAnInstalledParseUsesTheCurrentText() {

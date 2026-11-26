@@ -219,6 +219,14 @@ struct MarkdownBlock: Identifiable, Sendable {
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
     }
 
+    /// This row as the header of `container` (the same container, now
+    /// knowing where it closes: `HTMLContainer.closed(at:)`).
+    func opening(_ container: HTMLContainer) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: self.container, opensContainer: container, isFootnoteList: isFootnoteList)
+    }
+
     /// This block inside the container `id` (its innermost one).
     func inContainer(_ id: Int) -> MarkdownBlock {
         MarkdownBlock(id: self.id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,

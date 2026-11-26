@@ -73,12 +73,24 @@ final class HTMLContainer: Sendable, Equatable, CustomStringConvertible {
     /// survives edits elsewhere in the file — a container added above, an
     /// auto-reload, typing side by side — which `id` does not.
     let key: String
+    /// The source line of the tag that closes it (`</details>`); nil for
+    /// one left open, which runs to the end of the document. Set by the
+    /// parser once the tag is read (`closed(at:)`). Section copy cuts a
+    /// section that ends with its container here, so the copied text never
+    /// carries a stray closing tag (`SectionBounds`).
+    let closingLine: Int?
 
-    init(id: Int, kind: HTMLContainerKind, parent: Int?, key: String) {
+    init(id: Int, kind: HTMLContainerKind, parent: Int?, key: String, closingLine: Int? = nil) {
         self.id = id
         self.kind = kind
         self.parent = parent
         self.key = key
+        self.closingLine = closingLine
+    }
+
+    /// This container, closed by a tag on source line `line`.
+    func closed(at line: Int) -> HTMLContainer {
+        HTMLContainer(id: id, kind: kind, parent: parent, key: key, closingLine: line)
     }
 
     /// The key of the `ordinal`-th container (0-based, in document order)
@@ -88,10 +100,12 @@ final class HTMLContainer: Sendable, Equatable, CustomStringConvertible {
 
     static func == (lhs: HTMLContainer, rhs: HTMLContainer) -> Bool {
         lhs.id == rhs.id && lhs.kind == rhs.kind && lhs.parent == rhs.parent && lhs.key == rhs.key
+            && lhs.closingLine == rhs.closingLine
     }
 
     var description: String {
-        "HTMLContainer(id: \(id), kind: \(kind), parent: \(parent.map(String.init) ?? "nil"), key: \(key))"
+        "HTMLContainer(id: \(id), kind: \(kind), parent: \(parent.map(String.init) ?? "nil"), key: \(key), "
+            + "closingLine: \(closingLine.map(String.init) ?? "nil"))"
     }
 }
 

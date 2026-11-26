@@ -235,11 +235,9 @@ struct DocumentContainers {
     /// sections once per parse and carries the reader's choices and folds
     /// over to it (`carriedChoices`, `HeadingFolds.install`). `table` /
     /// `rhythm` are `blocks`' measurement (may be unmeasured), `fontScale`
-    /// the parse's; `anchorIds` makes the headings' GitHub ids (asked only
-    /// while something is folded).
+    /// the parse's.
     mutating func install(blocks: [MarkdownBlock], contentVersion: Int, table: BlockHeightTable,
-                          rhythm: [BlockLayout.Spacing.Row], fontScale: CGFloat,
-                          anchorIds: ([MarkdownBlock]) -> [String: String] = HeadingFolds.anchorIds) {
+                          rhythm: [BlockLayout.Spacing.Row], fontScale: CGFloat) {
         if contentVersion != self.contentVersion {
             self.contentVersion = contentVersion
             let previous = containers
@@ -257,7 +255,7 @@ struct DocumentContainers {
             }
             if !chosen.isEmpty { chosen = Self.carriedChoices(chosen, from: previous, to: containers) }
         }
-        folds.install(blocks: blocks, contentVersion: contentVersion, anchorIds: anchorIds)
+        folds.install(blocks: blocks, contentVersion: contentVersion)
         guard !containers.isEmpty || folds.hasSections else {
             source = nil
             presentation = nil
@@ -523,16 +521,18 @@ enum BlockListUpdate: Equatable {
     /// `row` of the previous rows (`previousId`): on the same block when it
     /// is still shown (`isSameBlock`, keep the offset into it) — whatever
     /// was toggled above or below, the reading position holds — and else on
-    /// the nearest earlier block still shown, which is the summary row of
-    /// the container that now hides it (every block between that summary
-    /// and this one is in the same hidden body). Nil when neither exists.
+    /// the nearest earlier block still shown, which is the row that now
+    /// hides it: the summary of the container, or the folded heading (every
+    /// block between that row and this one is in the same hidden run).
+    /// `previousRow`: that block's row in the previous rows. Nil when
+    /// neither exists.
     static func carriedAnchor(fromRow row: Int, previousId: (Int) -> String?,
-                              newRow: (String) -> Int?) -> (row: Int, isSameBlock: Bool)? {
+                              newRow: (String) -> Int?) -> (row: Int, isSameBlock: Bool, previousRow: Int)? {
         guard let id = previousId(row) else { return nil }
-        if let shown = newRow(id) { return (shown, true) }
+        if let shown = newRow(id) { return (shown, true, row) }
         var earlier = row - 1
         while earlier >= 0 {
-            if let id = previousId(earlier), let shown = newRow(id) { return (shown, false) }
+            if let id = previousId(earlier), let shown = newRow(id) { return (shown, false, earlier) }
             earlier -= 1
         }
         return nil
@@ -544,7 +544,9 @@ enum BlockListUpdate: Equatable {
         case index
         /// A toggle: the same block.
         case blockId
-        /// A toggle hid the block: the summary that hides it, at its top.
+        /// A toggle or a fold hid the block: the row that hides it (summary
+        /// or folded heading), where it was on screen when that is known,
+        /// else at its top.
         case hidingSummary
         /// Another parse, another shape: `byContent` (signature, then
         /// source line).
@@ -557,15 +559,25 @@ enum BlockListUpdate: Equatable {
     ///
     /// `.otherRows` (a toggle, same parse) follows the BLOCK
     /// (`carriedAnchor`), never the index: a pair of toggles can keep the
-    /// count with other rows. Otherwise, as before toggles existed: the same
-    /// index while the shape holds, else `byContent()` (the nearest content
-    /// signature, then the source line).
+    /// count with other rows. A block that got hidden hands over to the row
+    /// that hides it, kept where it was on screen: `previousBlockTop` gives
+    /// the previous layout's block tops (asked for the reader's row and the
+    /// hiding row), and the reader's offset grows by the distance between
+    /// them — a heading clicked in the list's top inset band, above the
+    /// row the anchor was read from, does not drop to the content top.
+    /// Without those tops: the hiding row's top. Otherwise, as before
+    /// toggles existed: the same index while the shape holds, else
+    /// `byContent()` (the nearest content signature, then the source line).
     static func restoredAnchor(row: Int, offset: CGFloat, rows: Rows, previousCount: Int, newCount: Int,
                                previousId: (Int) -> String?, newRow: (String) -> Int?,
+                               previousBlockTop: (Int) -> CGFloat? = { _ in nil },
                                byContent: () -> Int) -> (row: Int, offset: CGFloat, match: AnchorMatch) {
         if rows == .otherRows,
            let carried = carriedAnchor(fromRow: row, previousId: previousId, newRow: newRow) {
-            return carried.isSameBlock ? (carried.row, offset, .blockId) : (carried.row, 0, .hidingSummary)
+            if carried.isSameBlock { return (carried.row, offset, .blockId) }
+            guard let readerTop = previousBlockTop(row), let hidingTop = previousBlockTop(carried.previousRow),
+                  readerTop >= hidingTop else { return (carried.row, 0, .hidingSummary) }
+            return (carried.row, offset + readerTop - hidingTop, .hidingSummary)
         }
         if previousCount != newCount || row >= newCount { return (byContent(), offset, .content) }
         return (row, offset, .index)

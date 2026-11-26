@@ -20,7 +20,16 @@ import AppKit
 ///   `testTheGapAfterAFoldIsTheGapOfThePairAsIfParsedTogether`;
 /// - containers and folds not unioned (the folds ignored in `rebuild`) →
 ///   `testAFoldAndAClosedDetailsHideOneUnion`;
-/// - ids made at every install → `testIdsAreMadeOnlyWhileSomethingIsFolded`;
+/// - keys made at every install → `testKeysAreMadeOnlyWhileSomethingIsFolded`;
+/// - keys from the rendered title (`HeadingAnchors`, round 1) →
+///   `testAFoldIsKeyedByTheTitleAsWrittenAndRendersNothing` (cost ratio, and
+///   `**A**` / `A` keyed alike);
+/// - a fold carried without its title count → `testATitleRepeatedAboveUnfoldsInsteadOfMovingTheFold`;
+/// - sections that ignore their container (round 1) →
+///   `testASectionEndsWithItsContainerAndKeepsANestedBoxWhole`,
+///   `testSectionCopyCutsAtTheSameBoundsAndKeepsContainerTagsBalanced`;
+/// - a hidden anchor placed at the hiding row's top, not where it was →
+///   `testAHeadingInTheTopInsetBandStaysPutWhenItFoldsTheTopRow`;
 /// - the chevron centred a whole cap height above the baseline →
 ///   `testTheChevronSitsInTheGutterOnTheTitlesCapitals`.
 ///
@@ -65,6 +74,11 @@ final class HeadingFoldTests: XCTestCase {
         (state.presentation?.blocks ?? blocks).map(label)
     }
 
+    /// The titles of the headings folded in `state`, in document order.
+    private func folded(_ state: DocumentContainers, _ blocks: [MarkdownBlock]) -> [String] {
+        blocks.filter { state.isFolded(blockId: $0.id) }.map(label)
+    }
+
     private func headingId(_ blocks: [MarkdownBlock], _ title: String) -> String {
         blocks.first { if case .heading(_, let t, _) = $0.content { return t == title }; return false }!.id
     }
@@ -99,14 +113,14 @@ final class HeadingFoldTests: XCTestCase {
         let blocks = parse(Self.outline)
         XCTAssertEqual(blocks.map(label), ["intro", "Guide", "guide text", "Install", "install text", "Mac",
                                            "mac text", "Use", "use text", "Appendix", "appendix text"])
-        let sections = HeadingFolds.sections(of: blocks)
+        let sections = SectionBounds.sections(of: blocks)
         XCTAssertEqual(sections.map { label(blocks[$0.row]) }, ["Guide", "Install", "Mac", "Use", "Appendix"])
         XCTAssertEqual(sections.map(\.body), [2..<9, 4..<7, 6..<7, 8..<9, 10..<11],
                        "H1 to the next H1; H2 over its H3 to the next H2; the last to the end")
         // The same boundaries section copy cuts from the same headings.
         let text = Self.outline
         let entries = ToCEntry.entries(of: blocks)
-        let install = SectionExtractor.extractSection(from: text, entry: entries[1], headings: entries)!
+        let install = SectionExtractor.extractSection(from: text, entry: entries[1], blocks: blocks)!
         XCTAssertTrue(install.hasPrefix("## Install") && install.hasSuffix("mac text"))
     }
 
@@ -153,7 +167,7 @@ final class HeadingFoldTests: XCTestCase {
         XCTAssertEqual(blocks[owned].sectionLevel, 2)
         blocks[owned] = blocks[owned].withListIndent(24)
         XCTAssertNil(blocks[owned].sectionLevel)
-        let sections = HeadingFolds.sections(of: blocks)
+        let sections = SectionBounds.sections(of: blocks)
         XCTAssertEqual(sections.map { label(blocks[$0.row]) }, ["A", "C"])
         XCTAssertEqual(sections.first?.body, 1..<4, "A runs over the owned heading to C")
     }
@@ -247,13 +261,14 @@ final class HeadingFoldTests: XCTestCase {
         XCTAssertTrue(shown(state, after).contains("new"))
     }
 
-    func testRepeatedTitlesAreToldApartAsGitHubDoes() {
-        let blocks = parse("## Notes\n\none\n\n## Notes\n\ntwo\n\n## Notes\n\nthree")
-        let ids = HeadingFolds.anchorIds(of: blocks)
-        XCTAssertEqual(HeadingFolds.sections(of: blocks).map { ids[$0.blockId] }, ["notes", "notes-1", "notes-2"])
+    /// A fold is keyed by its heading as written: level, title, and the
+    /// ordinal among the headings with the same level and title.
+    func testRepeatedTitlesAreToldApartByTheirOrdinal() {
+        let blocks = parse("## Notes\n\none\n\n## Notes\n\ntwo\n\n### Notes\n\nsub\n\n## Notes\n\nthree")
         var state = installed(blocks)
-        state.toggleFold(blockId: HeadingFolds.sections(of: blocks)[1].blockId)
-        XCTAssertEqual(state.folds.folded, ["notes-1"])
+        state.toggleFold(blockId: SectionBounds.sections(of: blocks)[1].blockId)
+        XCTAssertEqual(state.folds.folded, [HeadingFolds.key(level: 2, title: "Notes", ordinal: 1).key: 3],
+                       "the second of three level-2 \"Notes\" (the level-3 one counts apart)")
         XCTAssertEqual(shown(state, blocks), ["Notes", "one", "Notes", "Notes", "three"])
     }
 
@@ -262,10 +277,11 @@ final class HeadingFoldTests: XCTestCase {
         var state = installed(blocks)
         state.toggleFold(blockId: headingId(blocks, "Install"))
         state.toggleFold(blockId: headingId(blocks, "Use"))
-        XCTAssertEqual(state.folds.folded, ["install", "use"])
+        XCTAssertEqual(folded(state, blocks), ["Install", "Use"])
         let edited = parse("## Installing\n\ntext\n\n## Use\n\nmore")
         state.install(blocks: edited, contentVersion: 2, table: table(edited.count), rhythm: [], fontScale: 1)
-        XCTAssertEqual(state.folds.folded, ["use"], "the edited title's fold is dropped: it unfolds")
+        XCTAssertEqual(folded(state, edited), ["Use"], "the edited title's fold is dropped: it unfolds")
+        XCTAssertEqual(state.folds.folded.count, 1)
         XCTAssertEqual(shown(state, edited), ["Installing", "text", "Use"])
         // A section emptied by an edit loses its fold: text typed into it
         // later is not hidden behind a chevron nobody saw.
@@ -296,25 +312,22 @@ final class HeadingFoldTests: XCTestCase {
         XCTAssertEqual(state.version, 2)
     }
 
-    func testIdsAreMadeOnlyWhileSomethingIsFolded() {
+    #if DEBUG
+    func testKeysAreMadeOnlyWhileSomethingIsFolded() {
         let blocks = parse(Self.outline)
         var folds = HeadingFolds()
-        var asked = 0
-        let ids: ([MarkdownBlock]) -> [String: String] = { asked += 1; return HeadingFolds.anchorIds(of: $0) }
-        folds.install(blocks: blocks, contentVersion: 1, anchorIds: ids)
-        folds.install(blocks: blocks, contentVersion: 2, anchorIds: ids)
-        XCTAssertEqual(asked, 0, "a reader who never folds pays no inline pass")
-        folds.toggle(blockId: headingId(blocks, "Use"), blocks: blocks, anchorIds: ids)
-        folds.toggle(blockId: headingId(blocks, "Mac"), blocks: blocks, anchorIds: ids)
-        XCTAssertEqual(asked, 1, "once per parse")
-        folds.install(blocks: blocks, contentVersion: 3, anchorIds: ids)
-        XCTAssertEqual(asked, 2)
-        folds.install(blocks: blocks, contentVersion: 3, anchorIds: ids)
-        XCTAssertEqual(asked, 2, "the same parse measured again asks nothing")
-        #if DEBUG
+        folds.install(blocks: blocks, contentVersion: 1)
+        folds.install(blocks: blocks, contentVersion: 2)
+        XCTAssertEqual(folds.keyBuilds, 0, "a reader who never folds pays no keys")
+        folds.toggle(blockId: headingId(blocks, "Use"), blocks: blocks)
+        folds.toggle(blockId: headingId(blocks, "Mac"), blocks: blocks)
+        XCTAssertEqual(folds.keyBuilds, 1, "once per parse")
+        folds.install(blocks: blocks, contentVersion: 3)
         XCTAssertEqual(folds.keyBuilds, 2)
-        #endif
+        folds.install(blocks: blocks, contentVersion: 3)
+        XCTAssertEqual(folds.keyBuilds, 2, "the same parse measured again makes none")
     }
+    #endif
 
     // MARK: - Reveal
 
@@ -328,7 +341,7 @@ final class HeadingFoldTests: XCTestCase {
         XCTAssertTrue(state.reveal(blockId: mac))
         XCTAssertEqual(state.version, version + 1, "one change for the whole chain")
         XCTAssertEqual(state.presentationBuilds, builds + 1, "one rebuild for the whole chain")
-        XCTAssertEqual(state.folds.folded, ["use", "appendix"], "Guide, Install and Mac hid it; Use and Appendix did not")
+        XCTAssertEqual(folded(state, blocks), ["Use", "Appendix"], "Guide, Install and Mac hid it; Use and Appendix did not")
         XCTAssertTrue(shown(state, blocks).contains("mac text"))
 
         // A heading as the target (Contents, a link): its ancestors unfold,
@@ -337,7 +350,7 @@ final class HeadingFoldTests: XCTestCase {
         heading.toggleFold(blockId: headingId(blocks, "Guide"))
         heading.toggleFold(blockId: headingId(blocks, "Install"))
         XCTAssertTrue(heading.reveal(blockId: headingId(blocks, "Install")))
-        XCTAssertEqual(heading.folds.folded, ["install"])
+        XCTAssertEqual(folded(heading, blocks), ["Install"])
         XCTAssertFalse(heading.reveal(blockId: headingId(blocks, "Install")), "already shown: no change")
         XCTAssertFalse(heading.reveal(blockId: blocks[0].id), "before the first heading nothing hides")
     }
@@ -441,7 +454,7 @@ final class HeadingFoldTests: XCTestCase {
         XCTAssertEqual(copied, "A\n\nshown text\n\nB")
 
         let entries = ToCEntry.entries(of: blocks)
-        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[1], headings: entries),
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[1], blocks: blocks),
                        "## B\n\nfolded words\n\n### C\n\nmore folded words")
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "folded").matchBlockIds.count, 2,
                        "search counts in a folded section; reveal shows a match when it is focused")
@@ -478,5 +491,162 @@ final class HeadingFoldTests: XCTestCase {
                 XCTAssertEqual(centre, inkMiddle, accuracy: 0.5, "H\(level) at \(scale)")
             }
         }
+    }
+
+    // MARK: - Round 2: containers, keys, the top inset band
+
+    /// A section ends with its heading's own container, and a heading
+    /// inside a box nested in a section does not end it: a box is folded
+    /// (and copied) whole or not at all. Cases from the review.
+    func testASectionEndsWithItsContainerAndKeepsANestedBoxWhole() {
+        // (a) A heading inside a box does not take what follows the box.
+        let a = parse("<details open>\n<summary>Box</summary>\n\n## Inside\n\ninside text\n</details>\n\nafter the box\n\n## Next\n\nnext text")
+        XCTAssertEqual(a.map(label), ["Box", "Inside", "inside text", "after the box", "Next", "next text"])
+        var stateA = installed(a)
+        stateA.toggleFold(blockId: headingId(a, "Inside"))
+        XCTAssertEqual(shown(stateA, a), ["Box", "Inside", "after the box", "Next", "next text"])
+        stateA.toggle(0)
+        XCTAssertEqual(shown(stateA, a), ["Box", "after the box", "Next", "next text"],
+                       "closing the box hides only the box")
+
+        // (b) Folding the answer in the first box leaves the second box alone.
+        let b = parse("## FAQ\n\n<details>\n<summary>One</summary>\n\n### Answer\n\nfirst\n</details>\n\n<details>\n<summary>Two</summary>\n\n### Answer\n\nsecond\n</details>")
+        var stateB = installed(b)
+        stateB.toggle(0)
+        let firstAnswer = b.firstIndex { label($0) == "Answer" }!
+        stateB.toggleFold(blockId: b[firstAnswer].id)
+        XCTAssertEqual(shown(stateB, b), ["FAQ", "One", "Answer", "Two"])
+
+        // (c) A heading inside a box within a section does not end it: the
+        // box goes with the section, summary and body together.
+        let c = parse("## Setup\n\nsetup text\n\n<details open>\n<summary>More</summary>\n\n## Advanced options\n\nadvanced\n</details>\n\nstill setup\n\n## Use\n\nuse")
+        var stateC = installed(c)
+        stateC.toggleFold(blockId: headingId(c, "Setup"))
+        XCTAssertEqual(shown(stateC, c), ["Setup", "Use", "use"])
+        stateC.toggleFold(blockId: headingId(c, "Setup"))
+        stateC.toggleFold(blockId: headingId(c, "Advanced options"))
+        XCTAssertEqual(shown(stateC, c), ["Setup", "setup text", "More", "Advanced options", "still setup", "Use", "use"])
+    }
+
+    /// Section copy cuts the SAME section as the fold, from the parser's
+    /// lines: a heading inside a box copies up to the box's closing tag
+    /// (never the tag, never what follows the box), a section holding a box
+    /// copies it whole. Container tags in a copy are always balanced.
+    func testSectionCopyCutsAtTheSameBoundsAndKeepsContainerTagsBalanced() {
+        func copy(_ markdown: String, _ title: String) -> String? {
+            let blocks = parse(markdown)
+            let entry = ToCEntry.entries(of: blocks).first { $0.title == title }!
+            return SectionExtractor.extractSection(from: markdown, entry: entry, blocks: blocks)
+        }
+        func balanced(_ text: String) -> Bool {
+            text.components(separatedBy: "<details").count == text.components(separatedBy: "</details>").count
+        }
+        let a = "<details open>\n<summary>Box</summary>\n\n## Inside\n\ninside text\n</details>\n\nafter the box\n\n## Next\n\nnext text"
+        XCTAssertEqual(copy(a, "Inside"), "## Inside\n\ninside text")
+        let c = "## Setup\n\nsetup text\n\n<details open>\n<summary>More</summary>\n\n## Advanced options\n\nadvanced\n</details>\n\nstill setup\n\n## Use\n\nuse"
+        XCTAssertEqual(copy(c, "Setup"),
+                       "## Setup\n\nsetup text\n\n<details open>\n<summary>More</summary>\n\n## Advanced options\n\nadvanced\n</details>\n\nstill setup")
+        XCTAssertEqual(copy(c, "Advanced options"), "## Advanced options\n\nadvanced")
+        let b = "## FAQ\n\n<details>\n<summary>One</summary>\n\n### Answer\n\nfirst\n</details>\n\n<details>\n<summary>Two</summary>\n\n### Answer\n\nsecond\n</details>"
+        XCTAssertEqual(copy(b, "Answer"), "### Answer\n\nfirst")
+        // A box never closed runs to the end, as the text does.
+        XCTAssertEqual(copy("<details>\n<summary>S</summary>\n\n## Open\n\nto the end", "Open"), "## Open\n\nto the end")
+        for (text, titles) in [(a, ["Inside", "Next"]), (b, ["FAQ", "Answer"]), (c, ["Setup", "Advanced options", "Use"])] {
+            for title in titles { XCTAssertTrue(balanced(copy(text, title) ?? "x"), "\(title): balanced tags") }
+        }
+        // Each section's copy and fold end at the same block.
+        let blocks = parse(c)
+        for section in SectionBounds.sections(of: blocks) where section.end < blocks.count {
+            XCTAssertEqual(section.endLine.map { $0 >= blocks[section.end - 1].sourceLine }, true)
+        }
+    }
+
+    /// The key is the title as written: no title is rendered when a section
+    /// is folded. Two titles that render to the same text are two keys, and
+    /// the first fold of a parse costs a few times one scan of the blocks,
+    /// not one inline pass per heading (round 1 rendered every title: about
+    /// 100 times a scan here).
+    func testAFoldIsKeyedByTheTitleAsWrittenAndRendersNothing() {
+        let blocks = parse("## **A**\n\none\n\n## A\n\ntwo")
+        var state = installed(blocks)
+        state.toggleFold(blockId: blocks[0].id)
+        XCTAssertEqual(folded(state, blocks), ["**A**"])
+        XCTAssertEqual(Array(state.folds.folded.keys), [HeadingFolds.key(level: 2, title: "**A**", ordinal: 0).key])
+
+        var text = ""
+        for index in 0..<2_000 {
+            text += "## Step **\(index)** with `code`, a [link](https://example.com/\(index)) and $x_\(index)$\n\nbody \(index)\n\n"
+        }
+        let many = parse(text)
+        func firstFold() {
+            var folds = HeadingFolds()
+            folds.install(blocks: many, contentVersion: 1)
+            folds.toggle(blockId: many[0].id, blocks: many)
+        }
+        func scan() { _ = SectionBounds.sections(of: many) }
+        firstFold()
+        scan()
+        func best(_ work: () -> Void) -> Double {
+            (0..<3).map { _ in CostScaling.cpuCost { for _ in 0..<5 { work() } } }.min()!
+        }
+        var ratio = Double.infinity
+        for _ in 0..<3 where ratio > 12 { ratio = best(firstFold) / max(best(scan), 1e-9) }
+        XCTAssertLessThanOrEqual(ratio, 12, "the first fold costs \(ratio) scans of the blocks")
+    }
+
+    /// Repeated titles are told apart by their ordinal; a heading with the
+    /// same level and title added above a folded one would move the fold to
+    /// its neighbour, so the fold is dropped instead (the safe failure). An
+    /// edit elsewhere keeps it.
+    func testATitleRepeatedAboveUnfoldsInsteadOfMovingTheFold() {
+        let before = parse("## Example\n\none\n\n## Example\n\ntwo")
+        var state = installed(before)
+        state.toggleFold(blockId: SectionBounds.sections(of: before)[1].blockId)
+        XCTAssertEqual(shown(state, before), ["Example", "one", "Example"])
+
+        let elsewhere = parse("Intro.\n\n## Example\n\none\n\n## Example\n\ntwo")
+        state.install(blocks: elsewhere, contentVersion: 2, table: table(elsewhere.count), rhythm: [], fontScale: 1)
+        XCTAssertEqual(shown(state, elsewhere), ["Intro.", "Example", "one", "Example"], "an edit elsewhere keeps it")
+
+        let inserted = parse("## Example\n\nzero\n\n## Example\n\none\n\n## Example\n\ntwo")
+        state.install(blocks: inserted, contentVersion: 3, table: table(inserted.count), rhythm: [], fontScale: 1)
+        XCTAssertEqual(shown(state, inserted), ["Example", "zero", "Example", "one", "Example", "two"],
+                       "neither one nor two hidden: the fold could no longer say which heading it was")
+        XCTAssertTrue(state.folds.folded.isEmpty)
+    }
+
+    /// A heading clicked while it sits in the list's top inset band, above
+    /// the row the scroll anchor is read from: the fold hides that row, and
+    /// the heading takes the anchor WHERE IT IS on screen — the reader's
+    /// offset grows by the distance from the heading's top to the hidden
+    /// row's — instead of dropping to the content top.
+    func testAHeadingInTheTopInsetBandStaysPutWhenItFoldsTheTopRow() {
+        let blocks = parse(Self.outline)
+        var state = installed(blocks)
+        state.toggleFold(blockId: headingId(blocks, "Install"))
+        let after = state.presentation!.blocks
+        let rows = Dictionary(uniqueKeysWithValues: after.enumerated().map { ($1.id, $0) })
+        // The previous layout: Install's block top at 300, "install text"
+        // (the anchor's row) at 340; the content top 6 pt into it, so the
+        // heading is 46 pt above the content top, inside the inset band.
+        let tops: [Int: CGFloat] = [3: 300, 4: 340]
+        let restored = BlockListUpdate.restoredAnchor(
+            row: 4, offset: 6, rows: .otherRows, previousCount: blocks.count, newCount: after.count,
+            previousId: { blocks.indices.contains($0) ? blocks[$0].id : nil }, newRow: { rows[$0] },
+            previousBlockTop: { tops[$0] }, byContent: { 0 })
+        XCTAssertEqual(label(after[restored.row]), "Install")
+        XCTAssertEqual(restored.offset, 46, "the heading's top stays 46 pt above the content top")
+        XCTAssertEqual(restored.match, .hidingSummary)
+        // Without the previous layout (never captured): the heading's top.
+        let unknown = BlockListUpdate.restoredAnchor(
+            row: 4, offset: 6, rows: .otherRows, previousCount: blocks.count, newCount: after.count,
+            previousId: { blocks.indices.contains($0) ? blocks[$0].id : nil }, newRow: { rows[$0] }, byContent: { 0 })
+        XCTAssertEqual(unknown.offset, 0)
+        // A row that stays shown keeps its own offset: no tops are asked.
+        let kept = BlockListUpdate.restoredAnchor(
+            row: 2, offset: 6, rows: .otherRows, previousCount: blocks.count, newCount: after.count,
+            previousId: { blocks.indices.contains($0) ? blocks[$0].id : nil }, newRow: { rows[$0] },
+            previousBlockTop: { _ in XCTFail("asked"); return nil }, byContent: { 0 })
+        XCTAssertEqual(kept.offset, 6)
     }
 }
