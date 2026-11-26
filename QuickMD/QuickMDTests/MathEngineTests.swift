@@ -1310,6 +1310,12 @@ final class MathEngineTests: XCTestCase {
         MathColorRule.drawnColor(colour, on: NSColor(lightTheme.backgroundColor), textColor: NSColor(lightTheme.textColor))
     }
 
+    /// `latex` typeset on one line at 20 pt, black on white (its engine box).
+    private static func typesetForComparison(_ latex: String) -> MTMathListDisplay? {
+        guard let list = MathFormula.parse(latex) else { return nil }
+        return MTTypesetter.createLineForMathList(list, font: MathFont.latinModernFont.mtfont(size: 20), style: .display)
+    }
+
     /// The display cache filled to `free` entries short of its limit: the
     /// `free + 1`-th formula after it drops the cache wholesale.
     private static func fillDisplayCache(leavingFree free: Int) {
@@ -2838,14 +2844,12 @@ final class MathEngineTests: XCTestCase {
         // The line breaker reads the same: x keeps its script, the run breaks like the rest.
         XCTAssertEqual(Self.breaks(#"x\color{red}^2 + y = z"#), "x|+y|=z")
         XCTAssertEqual(Self.breaks(#"x^\color{red}2 + y = z"#), "x|+y|=z")
-        // Round 10 (B6): a prime after a switch, and switches written one
-        // after another, keep the atom's script in BOTH passes — the main one
-        // (drawn) and the separating one (the line breaker). Control: until
-        // round 10 the prime went on an empty base and a second switch gave
+        // Round 10 (B6): switches written one after another keep the atom's
+        // script in BOTH passes — the main one (drawn) and the separating one
+        // (the line breaker). Control: until round 10 a second switch gave
         // `^` an empty base in the main pass only.
         let blue = Self.drawnOnTheLightPage(NSColor(red: 0, green: 0, blue: 1, alpha: 1))
-        for latex in [#"x\color{red}'+y"#, #"x\color{red}''+y"#, #"x\color{red}\color{blue}^2 + y"#,
-                      #"x\color{red} \color{blue}_1 + y"#, #"x\color{red}\color{blue}' + y"#] {
+        for latex in [#"x\color{red}\color{blue}^2 + y"#, #"x\color{red} \color{blue}_1 + y"#] {
             var error: NSError?
             let prepared = MathColorNames.prepare(latex).latex
             let list = MTMathListBuilder.build(fromString: prepared, error: &error)
@@ -2861,7 +2865,25 @@ final class MathEngineTests: XCTestCase {
         let stacked = split(#"x\color{red}\color{blue}^2 + y"#, blue)
         XCTAssertEqual(stacked.coloured.sorted(), "2+y".sorted(), "the last switch's colour")
         XCTAssertEqual(stacked.text, "x")
-        XCTAssertEqual(split(#"x\color{red}'+y"#, red).text, "x", "the prime and the rest in the colour")
+        // A prime is an ordinary atom in this engine (`'` = U+0027, never a
+        // script: `x'` draws x and an upright prime), so after a switch it
+        // is drawn as without the switch, in the colour, and both passes
+        // read it so — no base is empty, no look changes.
+        for (latex, plain) in [(#"x\color{red}'+y"#, #"x'+y"#), (#"x\color{red}''+y"#, #"x''+y"#),
+                               (#"x\color{red}\color{blue}' + y"#, #"x' + y"#)] {
+            var error: NSError?
+            let list = MTMathListBuilder.build(fromString: MathColorNames.prepare(latex).latex, error: &error)
+            XCTAssertNil(error, latex)
+            for atom in list?.atoms ?? [] {
+                XCTAssertFalse((atom.superScript != nil || atom.subScript != nil) && atom.nucleus.isEmpty, latex)
+            }
+            XCTAssertEqual(Self.breaks(latex + " = z"), Self.breaks(plain + " = z"), latex)
+            let drawn = Self.typesetForComparison(latex), without = Self.typesetForComparison(plain)
+            XCTAssertEqual(drawn?.width ?? 0, without?.width ?? -1, accuracy: 0.001, "\(latex): laid out as \(plain)")
+        }
+        let primed = split(#"x\color{red}'+y"#, red)
+        XCTAssertEqual(primed.text, "x", "the prime and the rest in the colour")
+        XCTAssertTrue(primed.coloured.contains("+") && primed.coloured.contains("y"), primed.coloured)
     }
 
     /// F5: CGContext's text matrix is NOT part of the graphics state

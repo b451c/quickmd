@@ -577,29 +577,18 @@ enum MathColorNames {
 
         /// The switches' colours (`chain`: one, or several written one after
         /// another, the last innermost), their source going on at `index`.
-        /// Scripts that follow them (`x\color{red}^2 + y`, `x\color{red}'`)
-        /// stay the atom's before the switches — never an empty base's — and
-        /// take the last switch's colour; then the runs start: the rest of
-        /// the group, wrapped in braces, or (separating, the top level) taken
-        /// out as `TopLevelSwitch`es. Both passes take this one rule (round
-        /// 10: a second switch let the main pass give `^` an empty base while
-        /// the separating pass gave it to `x`).
+        /// Scripts that follow them (`x\color{red}^2 + y`) stay the atom's
+        /// before the switches — never an empty base's — and take the last
+        /// switch's colour; then the runs start: the rest of the group,
+        /// wrapped in braces, or (separating, the top level) taken out as
+        /// `TopLevelSwitch`es. Both passes take this one rule (round 10: a
+        /// second switch let the main pass give `^` an empty base while the
+        /// separating pass gave it to `x`). A prime is not a script here: the
+        /// engine reads `'` as an ordinary atom (U+0027, its `upquote`), so
+        /// `x\color{red}'` draws as `x'` does, the prime in the colour.
         private mutating func switchesGoOn(_ chain: [Argument], at index: Int) -> Int {
             let last = chain[chain.count - 1]
             let next = skipSpaces(from: index)
-            if next < bytes.count, bytes[next] == UInt8(ascii: "'") {
-                // Primes: the atom's superscript (`x'` is `x^{\prime}`), in the colour.
-                var end = next
-                while end < bytes.count, bytes[end] == UInt8(ascii: "'") { end += 1 }
-                count(end - index)
-                out.append(contentsOf: Array("^{".utf8))
-                out.append(contentsOf: Array(#"\color"#.utf8))
-                out.append(contentsOf: last.written)
-                out.append(UInt8(ascii: "{"))
-                for _ in next..<end { out.append(contentsOf: Array(#"\prime "#.utf8)) }
-                out.append(contentsOf: Array("}}".utf8))
-                return switchesGoOn(chain, at: end)
-            }
             if next < bytes.count, bytes[next] == UInt8(ascii: "^") || bytes[next] == UInt8(ascii: "_") {
                 count(next + 1 - index)
                 out.append(contentsOf: bytes[index...next])
