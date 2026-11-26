@@ -1276,6 +1276,21 @@ enum MathLineBreaking {
         }.lines
     }
 
+    /// How many `{…}` arguments a command takes, as the parser reads it
+    /// (`\frac{a}{b}` two, `\fcolorbox{f}{b}{x}` three, the rest one; an
+    /// optional `[…]` aside). A group after them is bare.
+    static func argumentCount(of name: String) -> Int {
+        switch name {
+        case "frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom", "overset", "underset", "stackrel",
+             "textcolor", "colorbox":
+            return 2
+        case "fcolorbox", "definecolor":
+            return 3
+        default:
+            return 1
+        }
+    }
+
     /// The top-level atoms of `latex` (prepared, `MathColorNames.prepare`;
     /// indices in the list as parsed, before `finalized`) that lie inside a
     /// `{…}` group the parser flattens into the list — a bare one, or a font
@@ -1301,9 +1316,9 @@ enum MathLineBreaking {
         var grouped = Set<Int>()
         var groups = 0
         /// How the next `{` of the top level is read: flattened into the
-        /// list (bare, a font command's), a command's argument (it and the
-        /// groups right after it), a script's argument (it alone).
-        enum Next { case flattened, argument, script }
+        /// list (bare, a font command's), one of a command's `left`
+        /// arguments (`argumentCount`), a script's argument (it alone).
+        enum Next: Equatable { case flattened, arguments(left: Int), script }
         var next = Next.flattened
         /// Inside a command's `[…]`: until its `]`.
         var inOptional = false
@@ -1329,7 +1344,8 @@ enum MathLineBreaking {
                     default: break
                     }
                     next = MTMathAtomFactory.fontStyleWithName(name) != nil
-                        || MTMathAtomFactory.atom(forLatexSymbol: name) != nil ? .flattened : .argument
+                        || MTMathAtomFactory.atom(forLatexSymbol: name) != nil
+                        ? .flattened : .arguments(left: argumentCount(of: name))
                 }
                 index = end
                 continue
@@ -1345,9 +1361,15 @@ enum MathLineBreaking {
                             grouped.formUnion((before + 1)..<through)
                         }
                     }
-                    // A command's next group is its next argument; after a
-                    // script's, a font command's or a bare group, a `{` is bare.
-                    if next != .argument { next = .flattened }
+                    // A command's next group is its next argument, as many as
+                    // it takes (`\frac{a}{b}{c + d}`: the third is bare);
+                    // after a script's, a font command's or a bare group, a
+                    // `{` is bare.
+                    if case .arguments(let left) = next, left > 1 {
+                        next = .arguments(left: left - 1)
+                    } else {
+                        next = .flattened
+                    }
                 }
                 index = close + 1   // the group's inside is not the top level
                 continue
@@ -1358,7 +1380,8 @@ enum MathLineBreaking {
                 switch byte {
                 case UInt8(ascii: "^"), UInt8(ascii: "_"): next = .script
                 // A command's optional argument (`\sqrt[3]{…}`): its arguments go on.
-                case UInt8(ascii: "["): if next == .argument { inOptional = true } else { next = .flattened }
+                case UInt8(ascii: "["):
+                    if case .arguments = next { inOptional = true } else { next = .flattened }
                 case UInt8(ascii: " "), UInt8(ascii: "\n"), UInt8(ascii: "\t"): break
                 default: next = .flattened
                 }

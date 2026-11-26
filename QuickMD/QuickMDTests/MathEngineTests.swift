@@ -2618,6 +2618,13 @@ final class MathEngineTests: XCTestCase {
             (#"x^{2}{a + b} = c"#, "xa+b|=c"),
             (#"\mathrm{d}x + {a + b} = c"#, "dx|+a+b|=c"),
             (#"\hat{a} + \textcolor{red}{b + c} = {d - e}"#, "\u{0302}|+□|=d−e"),
+            // Round 10 (B7): a command takes as many groups as it has
+            // arguments; the group after them is bare, so no line starts
+            // inside it (until round 10 every group after a command was
+            // read as one of its arguments).
+            (#"\frac{a}{b}{c + d} + e = f"#, "□c+d|+e|=f"),
+            (#"\textcolor{red}{a}{b + c} = d"#, "□b+c|=d"),
+            (#"\sqrt[3]{a}{b + c} = d"#, "□b+c|=d"),
         ]
         for (latex, expected) in cases { XCTAssertEqual(Self.breaks(latex), expected, latex) }
     }
