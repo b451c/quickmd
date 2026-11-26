@@ -359,33 +359,44 @@ struct DocumentContainers {
     ///
     /// - A key both parses have keeps its choice: a container added or
     ///   removed elsewhere renumbers the others but not their keys.
-    /// - A caption edited in place changes its key at every keystroke. A
+    /// - A caption edited in place changes its key at every keystroke. When
+    ///   the parse kept the SHAPE — as many containers as before — a
     ///   container whose key the previous parse did not have takes over the
     ///   choice of the previous container at its POSITION (same id) if that
-    ///   one's key has vanished — so typing "Install" into "Install steps"
-    ///   side by side, or an editor's save, does not snap the section shut.
-    /// - Every other choice is dropped: the state never outgrows the
-    ///   document.
+    ///   one's key has vanished and it was the same kind (tag and `open`)
+    ///   under the same parent — so typing "Install" into "Install steps"
+    ///   side by side does not snap the section shut. A parse that also
+    ///   added or removed a section (an external save after several edits)
+    ///   carries nothing by position: the position names another section
+    ///   then.
+    /// - Every other choice is dropped (the section follows its `open`
+    ///   attribute): the state never outgrows the document.
     ///
-    /// Linear in the containers. The limit, accepted: equal captions are
+    /// Linear in the containers. The limits, accepted: equal captions are
     /// told apart only by their ordinal, so with three "Answer" sections,
     /// the third open, and a fourth inserted above the first, the key of
-    /// the old third now names the old second, which opens instead.
+    /// the old third now names the old second, which opens instead; and
+    /// renaming the FIRST of two equally captioned sections moves its
+    /// choice to the second (whose key becomes the first's).
     static func carriedChoices(_ chosen: [String: Bool], from previous: [HTMLContainer],
                                to current: [HTMLContainer]) -> [String: Bool] {
         guard !chosen.isEmpty else { return [:] }
-        let currentKeys = Set(current.map(\.key))
-        var previousKeyById: [Int: String] = [:]
-        previousKeyById.reserveCapacity(previous.count)
-        for container in previous { previousKeyById[container.id] = container.key }
-        let previousKeys = Set(previousKeyById.values)
+        let sameShape = previous.count == current.count
+        let currentKeys = sameShape ? Set(current.map(\.key)) : []
+        var previousById: [Int: HTMLContainer] = [:]
+        if sameShape {
+            previousById.reserveCapacity(previous.count)
+            for container in previous { previousById[container.id] = container }
+        }
+        let previousKeys = Set(previousById.values.map(\.key))
         var carried: [String: Bool] = [:]
         for container in current {
             if let choice = chosen[container.key] {
                 carried[container.key] = choice
-            } else if !previousKeys.contains(container.key),
-                      let before = previousKeyById[container.id], !currentKeys.contains(before),
-                      let choice = chosen[before] {
+            } else if sameShape, !previousKeys.contains(container.key),
+                      let before = previousById[container.id], !currentKeys.contains(before.key),
+                      before.kind == container.kind, before.parent == container.parent,
+                      let choice = chosen[before.key] {
                 carried[container.key] = choice
             }
         }

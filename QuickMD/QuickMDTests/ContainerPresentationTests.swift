@@ -12,6 +12,8 @@ import AppKit
 /// - the update rule ignoring the row ids → `testATogglePairWithTheSameCountReinstalls`;
 /// - keys made of the positional id → `testTheReadersChoiceFollowsItsCaptionAcrossAContainerAddedAbove`;
 /// - no carry for an edited caption → `testEditingACaptionKeepsTheReadersChoice`;
+/// - a positional carry without the shape check → `testACaptionEditWithAnInsertionOrRemovalCarriesNothingByPosition`;
+/// - … without the kind or the parent check → `testAPositionalCarryNeedsTheSameKindAndParent`;
 /// - a report mapped through the current rows → `testAReportFindsItsBlockByIdAcrossAToggle`;
 /// - `restoredAnchor` without its `.otherRows` branch → `testTheAnchorDecisionOfAnInstall`;
 /// - `afterInstall` without its `.otherRows` branch → `testTheSelectionDecisionOfAnInstall`;
@@ -284,6 +286,80 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertEqual(shownTexts(state), ["New", "intro", "Steps", "body", "Other"])
     }
 
+    /// A parse that edits a caption AND adds or removes a section (an
+    /// external save after several edits) carries nothing by position: the
+    /// position names another section then.
+    func testACaptionEditWithAnInsertionOrRemovalCarriesNothingByPosition() {
+        func section(_ caption: String, open: Bool = false) -> String {
+            "<details\(open ? " open" : "")>\n<summary>\(caption)</summary>\n\n\(caption.lowercased()) body\n</details>\n\n"
+        }
+        // Inserted above + edited: "New" must not inherit A's choice.
+        var state = DocumentContainers()
+        installed(parse(section("A")), into: &state)
+        state.toggle(0)
+        XCTAssertEqual(shownTexts(state), ["A", "a body"])
+        installed(parse(section("New") + section("A2")), version: 2, into: &state)
+        XCTAssertEqual(shownTexts(state), ["New", "A2"], "both follow their tags")
+        // Removed + edited: B2 must not inherit the removed A's choice.
+        var removal = DocumentContainers()
+        installed(parse(section("A") + section("B")), into: &removal)
+        removal.toggle(0)
+        XCTAssertEqual(shownTexts(removal), ["A", "a body", "B"])
+        installed(parse(section("B2")), version: 2, into: &removal)
+        XCTAssertEqual(shownTexts(removal), ["B2"])
+        // An `open` attribute is still the fallback of a dropped choice.
+        installed(parse(section("B3", open: true)), version: 3, into: &removal)
+        XCTAssertEqual(shownTexts(removal), ["B3", "b3 body"])
+    }
+
+    /// The same count but another kind or another parent at the position:
+    /// not the same section edited in place.
+    func testAPositionalCarryNeedsTheSameKindAndParent() {
+        var state = DocumentContainers()
+        installed(parse("<details>\n<summary>A</summary>\n\na\n</details>\n\n<details>\n<summary>B</summary>\n\nb\n</details>"),
+                  into: &state)
+        state.toggle(1)
+        XCTAssertEqual(shownTexts(state), ["A", "B", "b"])
+        // B renamed and moved inside A: container 1 now has a parent.
+        installed(parse("<details open>\n<summary>A</summary>\n\na\n\n<details>\n<summary>B2</summary>\n\nb\n</details>\n</details>"),
+                  version: 2, into: &state)
+        XCTAssertEqual(shownTexts(state), ["A", "a", "B2"], "B2 follows its tag")
+        // The reader's explicit "open" (closed, then opened again) on an
+        // `open` section; the save renames it and drops `open`.
+        var kind = DocumentContainers()
+        installed(parse("<details open>\n<summary>A</summary>\n\na\n</details>"), into: &kind)
+        kind.toggle(0)
+        kind.toggle(0)
+        XCTAssertEqual(shownTexts(kind), ["A", "a"])
+        installed(parse("<details>\n<summary>A2</summary>\n\na\n</details>"), version: 2, into: &kind)
+        XCTAssertEqual(shownTexts(kind), ["A2"], "another kind at the position: the tag decides")
+    }
+
+    /// The accepted limits of caption + ordinal keys, pinned so a change to
+    /// them is a decision: equal captions are told apart only by their order.
+    func testEqualCaptionsAreToldApartOnlyByTheirOrdinal() {
+        func answers(_ captions: [String]) -> String {
+            captions.map { "<details>\n<summary>\($0)</summary>\n\n\($0) body\n</details>\n\n" }.joined()
+        }
+        // Renaming the FIRST of two "Answer"s moves its choice to the second.
+        var rename = DocumentContainers()
+        installed(parse(answers(["Answer", "Answer"])), into: &rename)
+        rename.toggle(0)
+        XCTAssertEqual(shownTexts(rename), ["Answer", "Answer body", "Answer"])
+        installed(parse(answers(["Question", "Answer"])), version: 2, into: &rename)
+        XCTAssertEqual(shownTexts(rename), ["Question", "Answer", "Answer body"])
+        // Three "Answer"s, the third open, a fourth inserted above the first:
+        // the old second opens instead.
+        var insert = DocumentContainers()
+        installed(parse(answers(["Answer", "Answer", "Answer"]).replacingOccurrences(of: "Answer body", with: "x")),
+                  into: &insert)
+        insert.toggle(2)
+        XCTAssertEqual(shownTexts(insert), ["Answer", "Answer", "Answer", "x"])
+        let four = answers(["Answer", "Answer", "Answer", "Answer"])
+        installed(parse(four.replacingOccurrences(of: "Answer body", with: "x")), version: 2, into: &insert)
+        XCTAssertEqual(shownTexts(insert), ["Answer", "Answer", "Answer", "x", "Answer"])
+    }
+
     func testKeysAreCaptionsWithOrdinalsAndIdsStayPositional() {
         let blocks = parse("<details>\n<summary>Same</summary>\n</details>\n\n<details>\n<summary>Same</summary>\n</details>\n\n<details>\n</details>")
         let containers = blocks.compactMap(\.opensContainer)
@@ -436,48 +512,34 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertEqual(Summary.controlColumnWidth(contentWidth: 20, fontScale: 1), 10, "at most half the column")
     }
 
-    /// The serif or sans-serif text family with the MOST leading that has a
-    /// bold face and draws Latin letters itself (no fallback font) — chosen
-    /// by those properties, never by name (constraint 28); ties go to the
-    /// first family in name order.
-    private func bodyFamilyWithLeading() -> String? {
-        let latin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-        var best: (family: String, leading: CGFloat)?
-        for family in NSFontManager.shared.availableFontFamilies.sorted() {
-            let fonts = DocumentFonts(body: family)
-            let font = fonts.appKit(size: BlockLayout.Spacing.bodySize)
-            // NSFontFamilyClass, the top four bits: 1...7 serifs, 8 sans serif.
-            let familyClass = font.fontDescriptor.symbolicTraits.rawValue >> 28
-            guard font.familyName == family, font.leading > 0.5, font.capHeight > 0,
-                  (1...8).contains(familyClass), font.leading > best?.leading ?? 0,
-                  fonts.appKit(size: BlockLayout.Spacing.bodySize, weight: .bold)
-                      .fontDescriptor.symbolicTraits.contains(.bold) else { continue }
-            let covered = font.coveredCharacterSet
-            if latin.unicodeScalars.allSatisfy({ covered.contains($0) }) { best = (family, font.leading) }
-        }
-        return best?.family
-    }
+    /// A body family with LEADING (half an em at every size), as a fixture —
+    /// named, like `FontTests`' Georgia / Menlo, because a test must not
+    /// depend on what else is installed (constraint 28): Hiragino Sans is
+    /// the Japanese system font, a core font of `/System/Library/Fonts` on
+    /// every macOS since 10.11, with Latin letters and bold faces of its
+    /// own. The test proves the premise (the family resolves, its line has
+    /// leading) instead of assuming it; the pins themselves describe roles.
+    private static let familyWithLeading = "Hiragino Sans"
 
     /// The control sits where it always sat (the middle of the body font's
     /// plain line box) beside a plain or bold caption — in the system font
     /// and in a custom body font with leading, at 50 / 100 / 125 / 175 % —
     /// and moves down with a first line whose text sits lower. A bold face
-    /// with taller capitals (the custom font's) puts the ink up to a quarter
+    /// with taller capitals (the custom font's) puts the ink a fraction of a
     /// point higher: the control moves only DOWN, so it stays.
     func testTheControlSitsMidLineBesideAPlainCaptionAndFollowsALowerOne() {
         typealias Summary = BlockLayout.ContainerSummary
-        var themes = [theme]
-        // Every macOS ships such families; the system font's pins hold
-        // whatever is installed.
-        if let family = bodyFamilyWithLeading() {
-            themes.append(theme.resolvingFonts(defaults: DocumentFonts(body: family)))
-        }
-        XCTAssertEqual(themes.count, 2, "no installed text family with leading")
-        for theme in themes {
+        let custom = theme.resolvingFonts(defaults: DocumentFonts(body: Self.familyWithLeading))
+        for (theme, hasLeading) in [(theme, false), (custom, true)] {
             for scale: CGFloat in [0.5, 1, 1.25, 1.75] {
                 let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * scale)
                 let line = Summary.plainLine(font)
-                let leading = font.leading > 0.5 ? "with leading" : "no leading"
+                let leading = hasLeading ? "with leading" : "system font"
+                if hasLeading {
+                    // The premise, proved: the custom family itself, with leading.
+                    XCTAssertEqual(font.familyName, Self.familyWithLeading, "premise: the family resolves")
+                    XCTAssertGreaterThan(font.leading, 0.2 * font.pointSize, "premise: its line has leading")
+                }
                 XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: nil, font: font), line.height / 2)
                 var plainInkTop: CGFloat?
                 for caption in ["Plain caption", "<b>Bold</b> caption"] {
