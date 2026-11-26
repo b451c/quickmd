@@ -54,6 +54,13 @@ extension AttributedString {
         self.strikethroughStyle = .single
         self[AttributeScopes.AppKitAttributes.StrikethroughStyleAttribute.self] = .single
     }
+
+    /// Add `points` after each character in both scopes (the gap before a
+    /// list marker nested on an item line, `MarkdownRenderer.ItemLineLayout`).
+    mutating func setDualKern(_ points: CGFloat) {
+        self[AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = points
+        self[AttributeScopes.AppKitAttributes.KernAttribute.self] = points
+    }
 }
 
 // MARK: - Zoom (⌘+ / ⌘- / ⌘0)
@@ -246,6 +253,12 @@ struct MarkdownRenderer: Sendable {
     struct OrderedMarker: Equatable {
         let prefix: String
         let hang: String
+        /// A line with markers nested on it (`itemMarkers`, one of them
+        /// ordered): each nested marker's own counted marker and its list's
+        /// widest (nil: a bullet), after the line's first marker, which
+        /// `prefix` and `hang` are (a bullet's glyph when it is one).
+        /// `ItemLineLayout` places each of them.
+        var nested: [OrderedMarker?] = []
     }
 
     /// For every line, the marker it is drawn with when it is an ordered
@@ -276,9 +289,8 @@ struct MarkdownRenderer: Sendable {
     /// is an item of its own here, at the level of the column it stands at
     /// (`nestedLevel`), right after its line's own marker: `   1. b` under
     /// `1. 1. a` is the nested list's second item (GitHub). Such a line
-    /// gets ONE marker for all it draws: `prefix` is every marker of the
-    /// line with the counted numbers, `hang` the same with the line's first
-    /// marker replaced by its list's widest.
+    /// gets ONE `OrderedMarker`: its first marker's, with every nested
+    /// marker's own in `nested`.
     func orderedMarkers(_ lines: [String], ownerLevels: [Int?]? = nil) -> [OrderedMarker?] {
         // One entry per line, plus one per nested marker after its line's.
         var entries: [WalkEntry] = []
@@ -344,21 +356,13 @@ struct MarkdownRenderer: Sendable {
         var result = [OrderedMarker?](repeating: nil, count: lines.count)
         for (e, entry) in entries.enumerated() where entry.nestedLevel == nil { result[entry.line] = out[e] }
         for nested in nestedLines {
-            let counted = out[nested.firstEntry..<(nested.firstEntry + nested.markers.count)]
+            let counted = Array(out[nested.firstEntry..<(nested.firstEntry + nested.markers.count)])
             guard counted.contains(where: { $0 != nil }) else { continue }   // bullets only: drawn as they are
-            var glyphs = Self.drawnItem(lines[nested.line], markers: nested.markers).glyphs
-            var head = glyphs[0]
-            for (k, marker) in counted.enumerated() {
-                guard let marker else { continue }
-                if k == 0 {
-                    glyphs[0] = marker.prefix
-                    head = marker.hang
-                } else {
-                    glyphs[k] = String(marker.prefix.drop(while: { $0 == " " }))
-                }
-            }
-            let tail = glyphs.dropFirst().joined()
-            result[nested.line] = OrderedMarker(prefix: glyphs[0] + tail, hang: head + tail)
+            let first = counted[0] ?? {
+                let glyph = Self.drawnItem(lines[nested.line], markers: nested.markers).glyphs[0]
+                return OrderedMarker(prefix: glyph, hang: glyph)
+            }()
+            result[nested.line] = OrderedMarker(prefix: first.prefix, hang: first.hang, nested: Array(counted.dropFirst()))
         }
         return result
     }
@@ -745,19 +749,13 @@ struct MarkdownRenderer: Sendable {
         }
 
         // A list item: bullet, task or ordered, empty too, with the markers
-        // nested on it (`itemMarkers`).
+        // nested on it (`itemMarkers`). An ordered marker anywhere on the
+        // line is counted by the walk (`orderedMarkers`); the layout puts
+        // every marker and the text where they go (`itemLineLayout`).
         let markers = Self.itemMarkers(line)
         if !markers.isEmpty {
             let item = Self.drawnItem(line, markers: markers)
-            // An ordered marker anywhere on the line comes from the walk
-            // (`orderedMarkers`); otherwise the line draws its own markers
-            // and hangs under them.
-            let prefix = marker?.prefix ?? item.prefix
-            if let checked = item.task {
-                return renderTaskItem(item.text, prefix: prefix, hangingUnder: marker?.hang,
-                                      nested: markers.count > 1, checked: checked)
-            }
-            return renderListItem(item.text, prefix: prefix, hangingUnder: marker?.hang)
+            return renderItemLine(item, layout: itemLineLayout(line, markers: markers, ordered: marker))
         }
 
         // Empty line
@@ -783,8 +781,6 @@ struct MarkdownRenderer: Sendable {
         let text: String
         /// A task item (the innermost marker): whether it is checked.
         let task: Bool?
-
-        var prefix: String { glyphs.joined() }
     }
 
     /// `markers`: `itemMarkers(line)`, at least one.
@@ -1125,20 +1121,111 @@ struct MarkdownRenderer: Sendable {
         text.utf8.reduce(0) { $0 + ($1 == UInt8(ascii: "\t") ? 2 : 1) }
     }
 
-    /// `prefix`: the indent spaces + marker the item draws; `hang`: the
-    /// widest marker of its ordered list (nil: it hangs under itself).
-    private func renderListItem(_ text: String, prefix: String, hangingUnder hang: String? = nil) -> AttributedString {
-        var attr = AttributedString(prefix)
+    /// Where an item line's markers and its text sit, in points from the
+    /// list gutter: every marker where it would sit on an item line of its
+    /// own at its level, so the items on the following lines line up under
+    /// it, marker under marker and text under text (`- - a⏎  - b`,
+    /// `1. - a⏎   - b`, `- 1. a⏎  2. b`; GitHub nests them one inside the
+    /// other).
+    /// - The line's first marker as always: an ordered one counted and
+    ///   pushed right under its list's widest marker (`orderedMarkers`), so
+    ///   the numbers are right-aligned and the texts share one edge.
+    /// - A marker nested on the line at the indent of its level
+    ///   (`nestedLevel`, `indentSpaces`); an ordered one right-aligned under
+    ///   its own list's widest, as its siblings below. Never closer to the
+    ///   marker before it than half a space.
+    ///
+    /// The characters do not change ("• • a"): `renderItemLine` turns each
+    /// gap into a kern on the space before the nested marker, so search,
+    /// copy and print read the same text. `listItemColumn` takes the text x
+    /// of each marker's item from here — one layout for the view, the
+    /// measurer and the blocks an item owns.
+    struct ItemLineLayout: Equatable {
+        /// Each marker as drawn (`DrawnItem.glyphs`, ordered ones counted).
+        let glyphs: [String]
+        /// Where each glyph starts (`starts[0]`: the first line's lead).
+        let starts: [CGFloat]
+        /// Where the text of each marker's item starts: its glyph's end.
+        let textXs: [CGFloat]
+        /// Each marker's list level (`listLevel`, `nestedLevel`).
+        let levels: [Int]
+    }
+
+    /// The layout of item line `line` with its `markers` (`itemMarkers`),
+    /// counted by `ordered` (the walk's marker for the line; nil: no list
+    /// context, every marker shows its own number).
+    func itemLineLayout(_ line: String, markers: [ListMarker], ordered: OrderedMarker?) -> ItemLineLayout {
+        var glyphs = Self.drawnItem(line, markers: markers).glyphs
+        var starts: [CGFloat] = [], textXs: [CGFloat] = [], levels: [Int] = []
+        for (k, marker) in markers.enumerated() {
+            if k == 0 {
+                if let ordered { glyphs[0] = ordered.prefix }
+                // Ordered items of one list hang under the WIDEST marker of
+                // the list and push their own, narrower marker right by the
+                // difference — on the first line and wrapped lines alike.
+                let hangWidth = width(of: ordered?.hang ?? glyphs[0])
+                starts.append(max(0, hangWidth - width(of: glyphs[0])))
+                textXs.append(hangWidth)
+                levels.append(Self.listLevel(for: line[..<marker.start]))
+                continue
+            }
+            let level = Self.nestedLevel(marker, in: line)
+            var start: CGFloat
+            var textX: CGFloat
+            if let counted = k - 1 < (ordered?.nested.count ?? 0) ? ordered?.nested[k - 1] : nil {
+                glyphs[k] = String(counted.prefix.drop(while: { $0 == " " }))
+                textX = width(of: counted.hang)
+                start = textX - width(of: glyphs[k])
+            } else {
+                start = width(of: Self.indentSpaces(level))
+                textX = start + width(of: glyphs[k])
+            }
+            // At most half of the space before it may go (the outer list's
+            // widest number can reach past the next level's indent: `1. - a`
+            // in a list up to `2.`); never more, so markers never touch.
+            let earliest = textXs[k - 1] - width(of: " ") / 2
+            if start < earliest {
+                textX += earliest - start
+                start = earliest
+            }
+            starts.append(start)
+            textXs.append(textX)
+            levels.append(level)
+        }
+        return ItemLineLayout(glyphs: glyphs, starts: starts, textXs: textXs, levels: levels)
+    }
+
+    /// An item line: its markers placed by `layout`, then its text, hanging
+    /// under the innermost item's text. A task's box takes the checkbox
+    /// colour when checked — a lone task's indent spaces with it, as before;
+    /// markers before a nested box (`- - [x] t`) keep the text colour.
+    private func renderItemLine(_ item: DrawnItem, layout: ItemLineLayout) -> AttributedString {
+        var attr = AttributedString()
+        for (k, glyph) in layout.glyphs.enumerated() {
+            // The gap up to the next marker, after this one's space.
+            let kern = k + 1 < layout.glyphs.count ? layout.starts[k + 1] - layout.textXs[k] : 0
+            var piece: AttributedString
+            if abs(kern) > 0.01, glyph.count > 1 {
+                piece = AttributedString(String(glyph.dropLast()))
+                var space = AttributedString(String(glyph.suffix(1)))
+                space.setDualKern(kern)
+                piece.append(space)
+            } else {
+                piece = AttributedString(glyph)
+            }
+            let isBox = item.task != nil && k == layout.glyphs.count - 1
+            piece.setDualForeground(isBox && item.task == true ? theme.checkboxColor : theme.textColor)
+            attr.append(piece)
+        }
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
-        attr.setDualForeground(theme.textColor)
-        attr.append(renderInlineFormatting(text))
-        // Ordered items of one list hang under the WIDEST marker of the list and
-        // push their own, narrower marker right by the difference, so the markers
-        // are right-aligned and every item's text starts at the same x — on the
-        // first line and on wrapped lines alike.
-        let hangWidth = width(of: hang ?? prefix)
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter),
-                           firstLineLead: max(0, hangWidth - width(of: prefix)), hangWidth: hangWidth)
+        var content = renderInlineFormatting(item.text)
+        if item.task == true {
+            content.setDualStrikethrough()
+            content.setDualForeground(theme.secondaryTextColor)
+        }
+        attr.append(content)
+        let hangWidth = layout.textXs[layout.textXs.count - 1]
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth)
         return attr
     }
 
@@ -1151,19 +1238,28 @@ struct MarkdownRenderer: Sendable {
         let textIndent: CGFloat
     }
 
-    /// The text column of the item `itemLine` renders (`renderLine`), hanging
-    /// under `hang` when it is an ordered item (`OrderedMarker.hang` from
-    /// `orderedMarkers`; nil: under its own source marker, as `renderLine`
-    /// draws it without list context).
+    /// The text column of the item whose marker is the `depth`-th on
+    /// `itemLine` (0: the line's own; `ListNesting.depth(ofOwner:)`), as
+    /// `renderLine` draws the line with `marker` (the walk's, nil without
+    /// list context): `ItemLineLayout.textXs` — the outer item of `- - a`
+    /// has its text after the first bullet, not after both.
     /// Nil for a line that is not an item.
-    func listItemColumn(itemLine: String, hang: String?) -> ListItemColumn? {
+    func listItemColumn(itemLine: String, marker: OrderedMarker?, depth: Int = 0) -> ListItemColumn? {
         let markers = Self.itemMarkers(itemLine)
-        guard let outer = markers.first else { return nil }
-        let level = Self.listLevel(for: itemLine[..<outer.start])
-        // What `renderLine` hangs the text under: the walk's hang (an ordered
-        // marker on the line), else every marker the line draws.
-        let prefix = hang ?? Self.drawnItem(itemLine, markers: markers).prefix
-        return ListItemColumn(level: level, textIndent: scaled(Self.listGutter) + width(of: prefix))
+        guard !markers.isEmpty else { return nil }
+        let layout = itemLineLayout(itemLine, markers: markers, ordered: marker)
+        let d = min(depth, markers.count - 1)
+        return ListItemColumn(level: layout.levels[d], textIndent: scaled(Self.listGutter) + layout.textXs[d])
+    }
+
+    /// The list level of the item whose marker is the `depth`-th on
+    /// `itemLine` (the ordered-list walk's level for it): `listLevel` for
+    /// the line's own marker, `nestedLevel` for one nested on it.
+    static func itemLevel(_ itemLine: String, depth: Int) -> Int {
+        let markers = itemMarkers(itemLine)
+        guard !markers.isEmpty else { return listLevel(for: itemLine.prefix(while: { $0 == " " || $0 == "\t" })) }
+        let d = min(depth, markers.count - 1)
+        return d == 0 ? listLevel(for: itemLine[..<markers[0].start]) : nestedLevel(markers[d], in: itemLine)
     }
 
     /// `MarkdownBlock.listIndent` for print/PDF, which parses at 1.0 and
@@ -1190,38 +1286,6 @@ struct MarkdownRenderer: Sendable {
         let lead = width(of: spaces)
         applyHangingIndent(&attr, indent: max(0, column.textIndent - lead), firstLineLead: 0,
                            hangWidth: column.textIndent - max(0, column.textIndent - lead))
-        return attr
-    }
-
-    /// `prefix` ends with the task's box (`DrawnItem.glyphs`). `nested`: the
-    /// markers before the box (`- - [x] t`) keep the text colour and only
-    /// the box takes the checkbox colour; a lone task's indent spaces and box
-    /// take it together, as before. `hang` as in `renderListItem`.
-    private func renderTaskItem(_ text: String, prefix: String, hangingUnder hang: String?,
-                                nested: Bool, checked: Bool) -> AttributedString {
-        let boxColor = checked ? theme.checkboxColor : theme.textColor
-        var attr: AttributedString
-        if nested {
-            attr = AttributedString(String(prefix.dropLast(2)))
-            attr.setDualForeground(theme.textColor)
-            var box = AttributedString(String(prefix.suffix(2)))
-            box.setDualForeground(boxColor)
-            attr.append(box)
-        } else {
-            attr = AttributedString(prefix)
-            attr.setDualForeground(boxColor)
-        }
-        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
-
-        var content = renderInlineFormatting(text)
-        if checked {
-            content.setDualStrikethrough()
-            content.setDualForeground(theme.secondaryTextColor)
-        }
-        attr.append(content)
-        let hangWidth = width(of: hang ?? prefix)
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter),
-                           firstLineLead: max(0, hangWidth - width(of: prefix)), hangWidth: hangWidth)
         return attr
     }
 

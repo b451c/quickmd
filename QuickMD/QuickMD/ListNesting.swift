@@ -24,13 +24,41 @@ import Foundation
 ///   after a hard break) changes nothing: it is in the paragraph's item.
 ///
 /// O(1) per line, apart from closing items (each one closed once).
+///
+/// What the parser records as a block's or a paragraph's OWNER is an item's
+/// `owner`: its item line and the depth of its marker on that line — 0 for
+/// the line's own marker, 1… for a marker nested on it (`- - a` opens two
+/// items on one line, and a paragraph indented to the outer one's content
+/// is the OUTER item's, at its text, not the inner one's).
 struct ListNesting {
-    /// An open list item: where its content starts, and the ORIGINAL source
-    /// line of its item line (how the parser finds the item's row again).
+    /// An open list item: where its content starts, the ORIGINAL source
+    /// line of its item line (how the parser finds the item's row again)
+    /// and its marker's depth on that line.
     struct Item: Equatable {
         let contentColumn: Int
         let sourceLine: Int
+        var depth = 0
+
+        /// What the parser records for it (`ListNesting.owner(line:depth:)`).
+        var owner: Int { ListNesting.owner(line: sourceLine, depth: depth) }
     }
+
+    /// The owner value of the item whose marker is the `depth`-th on item
+    /// line `line`: both in ONE Int, so the parser's owner maps keep their
+    /// shape. `itemLine(ofOwner:)` and `depth(ofOwner:)` read it back.
+    static func owner(line: Int, depth: Int) -> Int {
+        line * depthsPerLine + min(depth, depthsPerLine - 1)
+    }
+
+    /// The item line of an owner value (`owner(line:depth:)`).
+    static func itemLine(ofOwner owner: Int) -> Int { owner / depthsPerLine }
+
+    /// The marker depth of an owner value (`owner(line:depth:)`).
+    static func depth(ofOwner owner: Int) -> Int { owner % depthsPerLine }
+
+    /// The most markers a line opens items for (`MarkdownRenderer
+    /// .maxMarkersPerLine`).
+    static let depthsPerLine = MarkdownRenderer.maxMarkersPerLine
 
     private(set) var items: [Item] = []
     /// A paragraph goes on into the next line: it is not closed by a blank
@@ -40,7 +68,7 @@ struct ListNesting {
     /// numbered 1 may interrupt it (`MarkdownRenderer.canInterruptParagraph`;
     /// `joinSoftBreaks` makes any other item line its text).
     private var plainParagraph = false
-    /// The item the open paragraph belongs to.
+    /// The item the open paragraph belongs to (its `owner`).
     private var paragraphOwner: Int?
     /// The content column of the item the open paragraph is in — the item
     /// whose own paragraph it is, or the item a plain paragraph's first
@@ -51,10 +79,10 @@ struct ListNesting {
     /// line).
     private var paragraphStart = 0
     /// The last item opened is EMPTY (`-`, `1.`) and nothing has come after
-    /// it yet: its content column and line. Its first text is the next line
-    /// indented to that column; a blank line first ends it (CommonMark: an
-    /// item may begin with at most one blank line).
-    private var emptyItem: (contentColumn: Int, sourceLine: Int)?
+    /// it yet: its content column, line and owner. Its first text is the
+    /// next line indented to that column; a blank line first ends it
+    /// (CommonMark: an item may begin with at most one blank line).
+    private var emptyItem: (contentColumn: Int, sourceLine: Int, owner: Int)?
 
     /// The last line read opened an empty item, which has no content yet
     /// (the definitions pre-pass: no paragraph is open after it).
@@ -68,10 +96,10 @@ struct ListNesting {
         emptyItem = nil
     }
 
-    /// A line the block loop keeps as text (not blank). Returns the source
-    /// line of the item a NON-item line belongs to — the item that owns the
-    /// paragraph it starts or continues — or nil: for an item line (it draws
-    /// itself), a thematic break, or text outside any list.
+    /// A line the block loop keeps as text (not blank). Returns the owner
+    /// (`Item.owner`) of the item a NON-item line belongs to — the item that
+    /// owns the paragraph it starts or continues — or nil: for an item line
+    /// (it draws itself), a thematic break, or text outside any list.
     ///
     /// The lines are read as `MarkdownRenderer.joinSoftBreaksIndexed` joins
     /// them (change both together): an empty item opens no paragraph, the
@@ -93,7 +121,7 @@ struct ListNesting {
             // The empty item's first text: its own paragraph.
             paragraphOpen = true
             plainParagraph = false
-            paragraphOwner = awaiting.sourceLine
+            paragraphOwner = awaiting.owner
             paragraphItemColumn = awaiting.contentColumn
             paragraphStart = awaiting.sourceLine
             return paragraphOwner
@@ -109,14 +137,17 @@ struct ListNesting {
         }
         if isItem, let innermost = markers.last {
             close(deeperThan: indent)
-            for marker in markers { items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine)) }
+            for (depth, marker) in markers.enumerated() {
+                items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine, depth: depth))
+            }
+            let owner = Self.owner(line: sourceLine, depth: markers.count - 1)
             if innermost.isEmpty {
                 paragraphOpen = false
-                emptyItem = (innermost.contentColumn, sourceLine)
+                emptyItem = (innermost.contentColumn, sourceLine, owner)
             } else {
                 paragraphOpen = true
                 plainParagraph = false
-                paragraphOwner = sourceLine
+                paragraphOwner = owner
                 paragraphItemColumn = innermost.contentColumn
                 paragraphStart = sourceLine
             }
@@ -126,7 +157,7 @@ struct ListNesting {
         close(deeperThan: indent)
         paragraphOpen = true
         plainParagraph = true
-        paragraphOwner = items.last?.sourceLine
+        paragraphOwner = items.last?.owner
         paragraphItemColumn = items.last?.contentColumn ?? 0
         paragraphStart = sourceLine
         return paragraphOwner
@@ -202,7 +233,7 @@ struct ListNesting {
         // Inside an empty item the block is its content (it is no longer
         // empty); outside, `close` has ended the item.
         emptyItem = nil
-        return items.last?.sourceLine
+        return items.last?.owner
     }
 
     /// Whether `line` opens an INDENTED code block inside an item: no
@@ -215,7 +246,7 @@ struct ListNesting {
         guard !paragraphOpen, !MarkdownRenderer.isBlankLine(line) else { return nil }
         let indent = MarkdownBlockParser.indentColumns(line)
         guard let item = item(reachedBy: indent), indent >= item.contentColumn + 4 else { return nil }
-        return (item.sourceLine, item.contentColumn + 4)
+        return (item.owner, item.contentColumn + 4)
     }
 
     /// The content column of the item a block starting on `line` would

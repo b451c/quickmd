@@ -617,14 +617,22 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("* - - -"), ["• - - -"])
         // The whole line a rule is a rule.
         XCTAssertEqual(try rows("- - -"), ["HR"])
-        // The text hangs under every marker of the line.
-        XCTAssertEqual(try firstTextX("- - a"), 16 + width("• • "), accuracy: 0.01)
-        XCTAssertEqual(try firstTextX("1. - a"), 16 + width("1. • "), accuracy: 0.01)
-        // Only the box takes the checkbox colour.
+        // The text hangs under the inner marker, which sits where an item of
+        // its level does (`testItemsUnderANestedMarkerLineUpWithIt`): the
+        // text where a level-1 item's text is.
+        XCTAssertEqual(try firstTextX("- - a"), try firstTextX("  - a"), accuracy: 0.5)
+        XCTAssertEqual(try firstTextX("1. - a"), try firstTextX("   - a"), accuracy: 0.5)
+        // Only the box takes the checkbox colour; the outer bullet keeps the
+        // text colour (the roles, not the values: `MarkdownTheme`).
         let checked = try XCTUnwrap(parse("- - [x] done").first)
         guard case .text(let attributed) = checked.content else { return XCTFail("text") }
-        let colours = attributed.runs.map { String(attributed[$0.range].characters) }
-        XCTAssertEqual(colours.first, "• ", "the outer bullet is its own run, in the text colour")
+        let string = try NSAttributedString(attributed, including: \.appKit)
+        func colour(of character: String) -> NSColor? {
+            let at = (string.string as NSString).range(of: character).location
+            return string.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor
+        }
+        XCTAssertEqual(colour(of: "•"), NSColor(theme.textColor))
+        XCTAssertEqual(colour(of: "☑"), NSColor(theme.checkboxColor))
     }
 
     /// The nested list goes on below its line: an item there at the nested
@@ -648,6 +656,98 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(blocks.count, 2)
         let item = try XCTUnwrap(paragraphs(blocks[0]).first?.style?.headIndent)
         XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent), item, accuracy: 0.01)
+    }
+
+    /// A block indented to the OUTER item of a nested-marker line is that
+    /// item's: at its text, after the first marker only, and it keeps the
+    /// outer list counting (round 2: it sat at the inner item's text).
+    /// An owner is an item line AND its marker's depth on it
+    /// (`ListNesting.owner(line:depth:)`).
+    func testABlockOfTheOuterItemOfANestedLineSitsAtItsText() throws {
+        let outerText = try firstTextX("- x")
+        // <ul><li><ul><li>a</li></ul><p>para</p></li></ul>
+        var blocks = parse("- - a\n\n  para")
+        XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent), outerText, accuracy: 0.01)
+        // <ul><li><ul><li></li></ul>b</li></ul>
+        blocks = parse("- -\n  b")
+        XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent), outerText, accuracy: 0.01)
+        // A fenced block of the outer item: <ul><li><ul><li>a</li></ul><pre>…</pre></li></ul>
+        blocks = parse("- - a\n\n  ```\n  code\n  ```")
+        XCTAssertEqual(blocks[1].listIndent, outerText, accuracy: 0.01)
+        // An ordered outer item: the paragraph at its list's text edge.
+        // <ol><li><ul><li>a</li></ul><p>para</p></li><li><p>b</p></li></ol>
+        blocks = parse("1. - a\n\n   para\n\n2. b")
+        XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent),
+                       try XCTUnwrap(paragraphs(blocks[2]).first?.style?.headIndent), accuracy: 0.01)
+        // The INNER item's paragraph keeps the inner list counting:
+        // <ol><li><ol><li><p>a</p><p>para</p></li><li><p>b</p></li></ol></li></ol>
+        XCTAssertEqual(try markers("1. 1. a\n\n      para\n\n   1. b"), "1 2")
+        XCTAssertEqual(try rows("1. 1. a\n\n      para\n\n   1. b").last, "2. b")
+    }
+
+    /// Lays `string` out as the text views do (TextKit 1, no padding) and
+    /// returns the x of the `occurrence`-th `character` on the line that
+    /// starts with paragraph `paragraph`.
+    private func xOf(_ character: Character, occurrence: Int = 0, paragraph: Int,
+                     in string: NSAttributedString) throws -> CGFloat {
+        let storage = NSTextStorage(attributedString: string)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 900, height: 10_000))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        let text = string.string as NSString
+        var ranges: [NSRange] = []
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) { _, range, _, _ in
+            ranges.append(range)
+        }
+        let line = text.substring(with: ranges[paragraph])
+        let offsets = line.indices.filter { line[$0] == character }.map { line.distance(from: line.startIndex, to: $0) }
+        let offset = try XCTUnwrap(offsets.dropFirst(occurrence).first, "\(character) in \(line)")
+        let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: ranges[paragraph].location + offset, length: 1),
+                                        actualCharacterRange: nil)
+        return manager.boundingRect(forGlyphRange: glyphs, in: container).minX
+    }
+
+    /// The items on the lines below a nested-marker line sit exactly under
+    /// its inner marker, and their text under its text (round 2: 1.4 to
+    /// 8.1 pt off) — measured in the string the measurer hands the view
+    /// (`MeasuredBlocks.converted`), so view and measurer agree. The
+    /// characters stay "• • a": the gap is a kern on the space before the
+    /// inner marker.
+    func testItemsUnderANestedMarkerLineUpWithIt() throws {
+        // (markdown, the inner marker's character on line 0 / the sibling's
+        // on line 1, compared at that character: a number's period)
+        let cases: [(String, Character, Int)] = [
+            ("- - a\n  - b", "•", 1),          // <ul><li><ul><li>a</li><li>b</li></ul></li></ul>
+            ("- 1. a\n  2. b", ".", 0),        // <ul><li><ol><li>a</li><li>b</li></ol></li></ul>
+            ("1. - a\n   - b", "•", 0),        // <ol><li><ul><li>a</li><li>b</li></ul></li></ol>
+            ("10. - a\n    - b", "•", 0),      // <ol start="10"><li><ul><li>a</li><li>b</li></ul></li></ol>
+            ("1. - a\n   - b\n2. c", "•", 0),  // the outer list's widest number reaches past the indent
+        ]
+        for (markdown, marker, occurrence) in cases {
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 640,
+                                                       math: nil)
+            let string = try XCTUnwrap(measured.converted[blocks[0].id], markdown)
+            XCTAssertEqual(string.string, try NSAttributedString(XCTUnwrap(textOf(blocks[0])), including: \.appKit).string)
+            let inner = try xOf(marker, occurrence: occurrence, paragraph: 0, in: string)
+            let sibling = try xOf(marker, paragraph: 1, in: string)
+            XCTAssertEqual(inner, sibling, accuracy: 0.5, "marker: \(markdown.debugDescription)")
+            let innerText = try xOf("a", paragraph: 0, in: string)
+            let siblingText = try xOf("b", paragraph: 1, in: string)
+            XCTAssertEqual(innerText, siblingText, accuracy: 0.5, "text: \(markdown.debugDescription)")
+            // The wrapped lines hang there too.
+            let style = try XCTUnwrap(string.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertEqual(style.headIndent, innerText, accuracy: 0.5, markdown.debugDescription)
+        }
+        XCTAssertEqual(try rows("1. - a\n   - b"), ["1. • a | • b"], "the characters are the markers, no padding")
+    }
+
+    private func textOf(_ block: MarkdownBlock) -> AttributedString? {
+        if case .text(let attributed) = block.content { return attributed }
+        return nil
     }
 
     // MARK: - Cost

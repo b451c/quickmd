@@ -1232,7 +1232,7 @@ struct MarkdownBlockParser: Sendable {
                 nesting.blank()
             } else if let owner = nesting.text(line, sourceLine: sourceLine) {
                 paragraphOwners[sourceLine] = owner
-            } else if let owner = nesting.items.last?.sourceLine, MarkdownRenderer.isThematicBreak(line) {
+            } else if let owner = nesting.items.last?.owner, MarkdownRenderer.isThematicBreak(line) {
                 // A rule drawn by the text row: not an item paragraph (it
                 // draws itself), but inside the item its indent reaches.
                 // The open-item test comes FIRST: outside a list (every
@@ -2914,15 +2914,19 @@ struct MarkdownBlockParser: Sendable {
         // item is OWNERSHIP (`ListNesting`), never its indentation alone: a
         // paragraph indented two columns under `1.` is not the item's and
         // ends the list on GitHub, so it must restart the count here too.
+        // An owner is an item line and its marker's depth on it
+        // (`ListNesting.owner(line:depth:)`): a paragraph of the inner item
+        // of `1. 1. a` keeps the INNER list counting.
         let ownerLevels: [Int?] = lineOwners.map { owner in
-            guard let owner, let k = itemLines[owner] else { return nil }
-            return MarkdownRenderer.listLevel(for: lines[k].prefix(while: { $0 == " " || $0 == "\t" }))
+            guard let owner, let k = itemLines[ListNesting.itemLine(ofOwner: owner)] else { return nil }
+            return MarkdownRenderer.itemLevel(lines[k], depth: ListNesting.depth(ofOwner: owner))
         }
         let markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels)
-        /// The text column of the item on original line `itemLine`.
-        func column(ofItem itemLine: Int) -> MarkdownRenderer.ListItemColumn? {
-            guard let k = itemLines[itemLine] else { return nil }
-            return renderer.listItemColumn(itemLine: lines[k], hang: markers[k]?.hang)
+        /// The text column of the item `owner` (`ListNesting.owner`).
+        func column(ofItem owner: Int) -> MarkdownRenderer.ListItemColumn? {
+            guard let k = itemLines[ListNesting.itemLine(ofOwner: owner)] else { return nil }
+            return renderer.listItemColumn(itemLine: lines[k], marker: markers[k],
+                                           depth: ListNesting.depth(ofOwner: owner))
         }
         for (row, start) in zip(pending, starts) {
             let columns = owners.paragraphs.isEmpty ? [] : row.sources.map { source in
