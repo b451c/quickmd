@@ -136,6 +136,32 @@ enum BlockLayout {
         static let mermaidOuterVerticalPadding: CGFloat = 4
     }
 
+    // MARK: Blocks under a list item (v1.17)
+
+    /// A block a list item OWNS (`MarkdownBlock.listIndent`: a code block, a
+    /// quote, an alert, a table, a picture or row of pictures, a display
+    /// formula, an svg, a diagram, a `<details>` summary row) starts where
+    /// the item's text starts, as GitHub draws it inside the `<li>`: it is
+    /// the same block in a column narrower by `leading`, moved right by it.
+    /// ONE rule, for every kind, in the measurer (which measures the block at
+    /// `columnWidth`) and in the views (which pad by `leading` and are given
+    /// `columnWidth`, both from the width the table was measured at): an
+    /// `.exact` row laid out at another width than measured wraps
+    /// differently and clips, a `.reported` one reports on every frame.
+    enum ListInset {
+        /// How far the block is moved in: the item's text x, but never more
+        /// than half the column — a deep item at high zoom in a narrow window
+        /// would otherwise leave the block no width (or a negative one).
+        static func leading(listIndent: CGFloat, contentWidth: CGFloat) -> CGFloat {
+            max(0, min(listIndent, contentWidth / 2))
+        }
+
+        /// The column the block is laid out in: `contentWidth` less `leading`.
+        static func columnWidth(contentWidth: CGFloat, listIndent: CGFloat) -> CGFloat {
+            contentWidth - leading(listIndent: listIndent, contentWidth: contentWidth)
+        }
+    }
+
     // MARK: Code blocks
 
     enum Code {
@@ -186,19 +212,11 @@ enum BlockLayout {
             BlockLayout.singleLineHeight(for: languageLabelFont(fontScale: fontScale))
         }
 
-        /// How far the code box is moved in under a list item: the item's
-        /// text x (`MarkdownBlock.listIndent`), but never more than half the
-        /// column — a deep item at high zoom in a narrow window would
-        /// otherwise leave the box no width (or a negative one). The view pads
-        /// by exactly this, computed from the width the table was measured at.
-        static func leadingInset(listIndent: CGFloat, contentWidth: CGFloat) -> CGFloat {
-            max(0, min(listIndent, contentWidth / 2))
-        }
-
-        /// The width the code text wraps at: the column, less the block's
-        /// `leadingInset` and the horizontal padding on both sides.
+        /// The width the code text wraps at: the block's column under its list
+        /// item (`ListInset.columnWidth`), less the horizontal padding on both
+        /// sides.
         static func textWidth(contentWidth: CGFloat, listIndent: CGFloat) -> CGFloat {
-            BlockLayout.clampedWidth(contentWidth - leadingInset(listIndent: listIndent, contentWidth: contentWidth)
+            BlockLayout.clampedWidth(ListInset.columnWidth(contentWidth: contentWidth, listIndent: listIndent)
                                      - 2 * horizontalPadding)
         }
 
@@ -346,11 +364,22 @@ enum BlockLayout {
         static let leadingInset: CGFloat = 16
         static let verticalPadding: CGFloat = 2
 
-        /// Width the quote body's text view gets at nesting `level`.
-        /// Clamped — deep nesting in a narrow window takes the raw value
-        /// negative (see `BlockLayout.clampedWidth`).
-        static func bodyWidth(contentWidth: CGFloat, level: Int) -> CGFloat {
-            BlockLayout.clampedWidth(contentWidth - leadingInset
+        /// The quote's own indent inside its column when the block is moved
+        /// in by `listInset` (`ListInset.leading`) under a list item: what is
+        /// left of `leadingInset`. Under an item the bar starts at the item's
+        /// text x (GitHub draws the border at the `<li>`'s content edge), not
+        /// 16 pt past it; at the margin (`listInset` 0) it is `leadingInset`.
+        static func leadingInset(listInset: CGFloat) -> CGFloat {
+            max(0, leadingInset - listInset)
+        }
+
+        /// Width the quote body's text view gets at nesting `level` in a
+        /// column `contentWidth` wide — the block's column, `listInset` in
+        /// from the margin (`ListInset`; 0 at the margin). Clamped — deep
+        /// nesting in a narrow window takes the raw value negative (see
+        /// `BlockLayout.clampedWidth`).
+        static func bodyWidth(contentWidth: CGFloat, level: Int, listInset: CGFloat = 0) -> CGFloat {
+            BlockLayout.clampedWidth(contentWidth - leadingInset(listInset: listInset)
                                      - CGFloat(level) * (barWidth + barGap))
         }
     }
@@ -369,6 +398,13 @@ enum BlockLayout {
         static let titleFontSize: CGFloat = 14
         static let accentBarWidth: CGFloat = 3
         static let cornerRadius: CGFloat = 4
+
+        /// Width the alert body's text view gets in a column `contentWidth`
+        /// wide (the block's column, `ListInset.columnWidth`): the box's
+        /// horizontal padding comes off both sides.
+        static func bodyWidth(contentWidth: CGFloat) -> CGFloat {
+            BlockLayout.clampedWidth(contentWidth - 2 * horizontalPadding)
+        }
 
         /// Height of the icon + title row.
         ///
@@ -2266,10 +2302,6 @@ enum BlockHeightMeasurer {
             for: theme.fonts.appKit(size: 14 * fontScale))
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
 
-        // Derived widths, clamped once (see `BlockLayout.clampedWidth`).
-        let textWidth = BlockLayout.clampedWidth(contentWidth)
-        let alertBodyWidth = BlockLayout.clampedWidth(contentWidth - 2 * BlockLayout.Alert.horizontalPadding)
-
         // `makeNSAttributedString` takes an engine even for strings that have no
         // math in them; those calls never reach it (`hasInlineMath: false`, and
         // paragraphs that do have math are deferred instead when `math` is nil).
@@ -2291,6 +2323,13 @@ enum BlockHeightMeasurer {
             // text's ink.
             var textEdges: BlockLayout.Spacing.Edges?
             var quoteInk: BlockLayout.Spacing.TextInk?
+            // The column the block's view is laid out in: the whole one, or —
+            // under its list item — the one that starts at the item's text
+            // (`ListInset`; the view pads by the same `listInset`). Derived
+            // widths are clamped (see `BlockLayout.clampedWidth`).
+            let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: contentWidth)
+            let column = contentWidth - listInset
+            let textWidth = BlockLayout.clampedWidth(column)
             switch block.content {
 
             case .text(let attributed):
@@ -2309,7 +2348,7 @@ enum BlockHeightMeasurer {
                         theme: theme, fontScale: fontScale, math: engine)
                     converted[block.id] = ns
                     let ink = textInk(text: ns, width: BlockLayout.ContainerSummary.textWidth(
-                        of: block, textWidth: textWidth, contentWidth: contentWidth, fontScale: fontScale))
+                        of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                     heights.append(ink.height)
                     kinds.append(.exact)
                     textEdges = .text(ink)
@@ -2329,7 +2368,7 @@ enum BlockHeightMeasurer {
                     break
                 }
                 converted[block.id] = ns
-                let width = BlockLayout.Quote.bodyWidth(contentWidth: contentWidth, level: level)
+                let width = BlockLayout.Quote.bodyWidth(contentWidth: column, level: level, listInset: listInset)
                 let ink = textInk(text: ns, width: width)
                 quoteInk = ink
                 heights.append(ink.height + 2 * BlockLayout.Quote.verticalPadding)
@@ -2345,7 +2384,7 @@ enum BlockHeightMeasurer {
                                                  reusing: reusing, math: math) {
                         converted[block.id] = ns
                         height += BlockLayout.Alert.stackSpacing
-                            + exactHeight(text: ns, width: alertBodyWidth)
+                            + exactHeight(text: ns, width: BlockLayout.Alert.bodyWidth(contentWidth: column))
                     } else {
                         mathPendingRows.append(heights.count)
                         height += BlockLayout.Alert.stackSpacing + pendingParagraphHeight
@@ -2369,7 +2408,7 @@ enum BlockHeightMeasurer {
                 let attributed = renderer.renderHeader(title, level: level)
                 let deferred = math == nil && BlockTextConverter.needsMath(attributed)
                 let heading = headingRow(attributed, level: level, renderer: renderer,
-                                         contentWidth: contentWidth, math: engine)
+                                         contentWidth: column, math: engine)
                 if deferred {
                     mathPendingRows.append(heights.count)
                 } else {
@@ -2381,7 +2420,7 @@ enum BlockHeightMeasurer {
 
             case .table(let headers, let rows, let alignments, let style):
                 // The string `TableTextView` installs (it is handed this very
-                // instance), at the width its frame gets: the whole column.
+                // instance), at the width its frame gets: the block's column.
                 // A `.properties` key column's 40 % cap depends on that width,
                 // so it is part of this measurement like wrapping is.
                 // A table with a formula in a cell is built on the main
@@ -2418,10 +2457,10 @@ enum BlockHeightMeasurer {
                 // `.reported`: a link whose file changed, or failed, reports.
                 let picture = imageSizes[url as NSString].map {
                     BlockLayout.ImageBlock.pictureSize(imageSize: $0, htmlWidth: htmlWidth, fontScale: fontScale,
-                                                       contentWidth: contentWidth).height
+                                                       contentWidth: column).height
                 } ?? BlockLayout.ImageBlock.placeholderHeight
                 heights.append(BlockLayout.ImageBlock.rowHeight(picture: picture, alt: alt, fontScale: fontScale,
-                                                                contentWidth: contentWidth))
+                                                                contentWidth: column))
                 kinds.append(.reported)
 
             case .imageRow(let images):
@@ -2430,7 +2469,7 @@ enum BlockHeightMeasurer {
                 // loading squares for the rest; `.reported` like an image,
                 // so each picture that arrives or fails corrects the row.
                 heights.append(BlockLayout.ImageRow.rowHeight(images: images, imageSizes: imageSizes,
-                                                              fontScale: fontScale, contentWidth: contentWidth))
+                                                              fontScale: fontScale, contentWidth: column))
                 kinds.append(.reported)
 
             case .svgImage(let source):
@@ -2440,7 +2479,7 @@ enum BlockHeightMeasurer {
                 // and reports.
                 let picture = SVGImageDecoder.size(of: source).map {
                     BlockLayout.ImageBlock.pictureSize(imageSize: $0, htmlWidth: nil, fontScale: fontScale,
-                                                       contentWidth: contentWidth).height
+                                                       contentWidth: column).height
                 } ?? BlockLayout.ImageBlock.placeholderHeight
                 heights.append(picture + 2 * BlockLayout.Document.imageOuterVerticalPadding)
                 kinds.append(.reported)
@@ -2451,7 +2490,7 @@ enum BlockHeightMeasurer {
                 // computed for this width and zoom; else this block's last
                 // height (a width-only re-measure), else the default.
                 let diagram = MermaidGeometryStore.diagramHeight(source: source, isDark: theme.isDark,
-                                                                 fontScale: fontScale, contentWidth: contentWidth)
+                                                                 fontScale: fontScale, contentWidth: column)
                     ?? heightSeeds[block.id]
                     ?? BlockLayout.Mermaid.defaultHeight
                 heights.append(BlockLayout.Mermaid.rowHeight(diagram: diagram))
@@ -2603,11 +2642,13 @@ enum BlockHeightMeasurer {
         var rhythm = measured.rhythm.count == blocks.count
             ? measured.rhythm
             : blocks.map { boxRhythm($0, fontScale: fontScale) }
-        let textWidth = BlockLayout.clampedWidth(contentWidth)
-
         for index in pending {
             guard index >= 0, index < heights.count, index < blocks.count else { continue }
             let block = blocks[index]
+            // The block's column, as `measure` has it (`ListInset`).
+            let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: contentWidth)
+            let column = contentWidth - listInset
+            let textWidth = BlockLayout.clampedWidth(column)
             switch block.content {
             case .text(let attributed):
                 if let existing = reusing[block.id] {
@@ -2617,7 +2658,7 @@ enum BlockHeightMeasurer {
                     // has to be recomputed.
                     converted[block.id] = existing
                     let ink = textInk(text: existing, width: BlockLayout.ContainerSummary.textWidth(
-                        of: block, textWidth: textWidth, contentWidth: contentWidth, fontScale: fontScale))
+                        of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                     heights[index] = ink.height
                     rhythm[index] = rhythmRow(block, edges: .text(ink))
                     continue
@@ -2631,7 +2672,7 @@ enum BlockHeightMeasurer {
                     theme: theme, fontScale: fontScale, math: math)
                 converted[block.id] = ns
                 let ink = textInk(text: ns, width: BlockLayout.ContainerSummary.textWidth(
-                    of: block, textWidth: textWidth, contentWidth: contentWidth, fontScale: fontScale))
+                    of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                 heights[index] = ink.height
                 rhythm[index] = rhythmRow(block, edges: .text(ink))
 
@@ -2641,8 +2682,8 @@ enum BlockHeightMeasurer {
                     ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
                                                      math: math)
                 converted[block.id] = ns
-                let ink = textInk(text: ns, width: BlockLayout.Quote.bodyWidth(contentWidth: contentWidth,
-                                                                               level: level))
+                let ink = textInk(text: ns, width: BlockLayout.Quote.bodyWidth(contentWidth: column, level: level,
+                                                                               listInset: listInset))
                 heights[index] = ink.height + 2 * BlockLayout.Quote.verticalPadding
                 rhythm[index] = boxRhythm(block, fontScale: fontScale, quoteInk: ink)
 
@@ -2655,12 +2696,11 @@ enum BlockHeightMeasurer {
                     + 2 * BlockLayout.Alert.verticalPadding
                     + 2 * BlockLayout.Document.alertOuterVerticalPadding
                     + BlockLayout.Alert.stackSpacing
-                    + exactHeight(text: ns, width: BlockLayout.clampedWidth(
-                        contentWidth - 2 * BlockLayout.Alert.horizontalPadding))
+                    + exactHeight(text: ns, width: BlockLayout.Alert.bodyWidth(contentWidth: column))
 
             case .heading(let level, let title, _):
                 let heading = headingRow(renderer.renderHeader(title, level: level), level: level,
-                                         renderer: renderer, contentWidth: contentWidth, math: math,
+                                         renderer: renderer, contentWidth: column, math: math,
                                          built: reusing[block.id])
                 converted[block.id] = heading.string
                 heights[index] = heading.height

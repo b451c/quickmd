@@ -488,6 +488,9 @@ enum PrintRhythm {
         typealias Spacing = BlockLayout.Spacing
         let role: Spacing.Role
         let edges: Spacing.Edges
+        // A block its list item owns prints at the item's text, in a column
+        // that much narrower (`MarkdownPrintableBlockView`).
+        let width = width - MarkdownRenderer.printedListIndent(block.listIndent)
         switch block.content {
         case .text(let attributed):
             role = .text
