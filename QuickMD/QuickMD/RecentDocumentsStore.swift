@@ -261,15 +261,17 @@ final class RecentDocumentsStore: ObservableObject {
     }
 
     /// THE resolution of a file's canonical path (symlinks resolved, the
-    /// volume's letter case), for the live store (`Environment.appKit`) and
-    /// for the reading places' key (`ReadingPlaces.key`): off the main
-    /// thread, the answer on the main actor, later; nil when it cannot be
-    /// read. One serial utility queue: a share that went away holds this
-    /// queue until its timeout, never the main thread, and never more than
-    /// one thread of the pool. Answers are only hints (each completion
-    /// checks the state again).
-    nonisolated static func resolveCanonicalPath(_ url: URL, _ done: @escaping @MainActor (String?) -> Void) {
-        canonicalPathQueue.async {
+    /// volume's letter case), for the live store and for the reading places'
+    /// key (`ReadingPlaces.key`, on its OWN queue,
+    /// `ReadingPlacesStore.resolutionQueue`): off the main thread, the
+    /// answer on the main actor, later; nil when it cannot be read. One
+    /// serial utility queue per user: a share that went away holds that
+    /// queue until its timeout, never the main thread, never the other
+    /// user's queue, and never more than one thread of the pool each.
+    /// Answers are only hints (each completion checks the state again).
+    nonisolated static func resolveCanonicalPath(_ url: URL, on queue: DispatchQueue = resolutionQueue,
+                                                 _ done: @escaping @MainActor (String?) -> Void) {
+        queue.async {
             let path = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
             Task { @MainActor in done(path) }
         }
@@ -752,3 +754,8 @@ extension RecentDocumentsStore.Environment {
 
 /// Where `Environment.appKit` resolves canonical paths (see there).
 private let canonicalPathQueue = DispatchQueue(label: "pl.falami.studio.QuickMD.recent-canonical-path", qos: .utility)
+
+extension RecentDocumentsStore {
+    /// The recent list's resolution queue (`resolveCanonicalPath`).
+    nonisolated static var resolutionQueue: DispatchQueue { canonicalPathQueue }
+}

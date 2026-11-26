@@ -36,6 +36,11 @@ import AppKit
 /// - a rename keeping the old name's entry → `testARenameMovesThePlaceToTheNewKey`;
 /// - a clear or a remove not refusing the windows open then →
 ///   `testAWindowOpenAtAClearStoresNothingAtEverySavePointInEveryOrder`;
+/// - `navigated` not sticky (a late key sets a place again) →
+///   `testAFragmentToTheFirstBlockIsNeverOverriddenByALateKey`;
+/// - a late key applied after the content was shown →
+///   `testALateKeyAppliesOnlyBeforeTheReaderIsShownContent`;
+/// - saving before the key is confirmed → `testADocumentNeverWaitsForItsKey`;
 /// - no validation at decode, or the outward search without saturating
 ///   arithmetic → `testAForeignOrCorruptEntryIsDroppedAndNothingTraps`
 ///   (the latter traps the test process, as it trapped the app);
@@ -456,6 +461,120 @@ final class ReadingPlacesTests: XCTestCase {
         places.readerLeaves(a, url: url("a"), place: place(5, in: blocks), at: .windowCloses)
         places.readerLeaves(a, url: url("a"), place: place(6, in: blocks), at: .appHides)
         XCTAssertEqual(places.entry(for: url("a"), key: key(url("a")))?.line, blocks[5].sourceLine)
+    }
+
+    // MARK: - One open, its events in any order (review round 3 E2)
+
+    private let alias = "/ReadingPlacesTests/link/x.md"
+    private let real = "/ReadingPlacesTests/real/x.md"
+
+    /// `other.md#title` where `#title` is the FIRST block: the fragment lands
+    /// at the very top, so "the reader moved" cannot tell; the canonical key
+    /// then comes late and names a remembered place. The fragment spoke for
+    /// this open (sticky): no place applies, however late the key, before or
+    /// after the content was shown. Before, `overruled` reached only a place
+    /// pending at that moment, and the late key set a new one.
+    func testAFragmentToTheFirstBlockIsNeverOverriddenByALateKey() {
+        let remembered = entry(real, line: 40)
+        for keyBeforeContent in [true, false] {
+            var session = ReopenSession()
+            session.opened(fastKey: alias, entry: nil)
+            session.navigated()
+            if keyBeforeContent { session.keyResolved(real) { _ in remembered } }
+            XCTAssertNil(session.contentShown(isEditing: false, readerMoved: { false }))
+            if !keyBeforeContent { session.keyResolved(real) { _ in remembered } }
+            XCTAssertNil(session.pending)
+            XCTAssertNil(session.contentShown(isEditing: false, readerMoved: { false }))
+        }
+        // The place found at once under the file's own spelling yields too.
+        var fast = ReopenSession()
+        fast.opened(fastKey: real, entry: remembered)
+        fast.navigated()
+        fast.keyResolved(real) { _ in remembered }
+        XCTAssertNil(fast.contentShown(isEditing: false, readerMoved: { false }))
+    }
+
+    /// The alias case: the place is found only under the canonical key. It
+    /// is put back when that key comes BEFORE the reader is shown content;
+    /// after it, it is dropped for this open (the entry stays stored).
+    func testALateKeyAppliesOnlyBeforeTheReaderIsShownContent() {
+        let remembered = entry(real, line: 40)
+        var before = ReopenSession()
+        before.opened(fastKey: alias, entry: nil)
+        before.keyResolved(real) { $0 == self.real ? remembered : nil }
+        XCTAssertEqual(before.contentShown(isEditing: false, readerMoved: { false }), remembered)
+
+        var after = ReopenSession()
+        after.opened(fastKey: alias, entry: nil)
+        XCTAssertNil(after.contentShown(isEditing: false, readerMoved: { false }))
+        var asked = 0
+        after.keyResolved(real) { _ in asked += 1; return remembered }
+        XCTAssertNil(after.pending)
+        XCTAssertEqual(asked, 0, "not even looked up")
+        XCTAssertNil(after.contentShown(isEditing: false, readerMoved: { false }))
+    }
+
+    /// The common case does not depend on the resolution at all: the place
+    /// found at once under the file's own spelling is put back when the
+    /// content is shown, while the key is still being resolved (a share that
+    /// hangs). Only saving waits for the confirmed key; the confirmation
+    /// re-applies nothing, and a rename hands the confirmed key over.
+    func testADocumentNeverWaitsForItsKey() {
+        let remembered = entry(real, line: 40)
+        var session = ReopenSession()
+        session.opened(fastKey: real, entry: remembered)
+        XCTAssertFalse(session.maySave)
+        XCTAssertEqual(session.contentShown(isEditing: false, readerMoved: { false }), remembered)
+        XCTAssertFalse(session.maySave, "no key yet: nothing saved under a spelling that may be an alias")
+        session.keyResolved(real) { _ in XCTFail("the same key is not looked up again"); return nil }
+        XCTAssertTrue(session.maySave)
+        XCTAssertNil(session.contentShown(isEditing: false, readerMoved: { false }))
+        XCTAssertEqual(session.awaitKey(), real)
+        XCTAssertFalse(session.maySave)
+        session.keyResolved("/ReadingPlacesTests/real/y.md") { _ in remembered }
+        XCTAssertNil(session.pending, "a rename after the content was shown applies nothing")
+        XCTAssertTrue(session.maySave)
+        // Editing when the content is shown, or a reader who moved: dropped.
+        var editing = ReopenSession()
+        editing.opened(fastKey: real, entry: remembered)
+        XCTAssertNil(editing.contentShown(isEditing: true, readerMoved: { false }))
+        var moved = ReopenSession()
+        moved.opened(fastKey: real, entry: remembered)
+        XCTAssertNil(moved.contentShown(isEditing: false, readerMoved: { true }))
+    }
+
+    /// The fast key IS the canonical key in the list's spelling for a path
+    /// with no symlink in it, in its own letter case (checked on files made
+    /// here: a plain one — the temporary folder is `/var/…`, whose
+    /// canonical path is `/private/var/…` —, a name in precomposed Unicode);
+    /// only an alias differs (a symlinked folder), which the resolution
+    /// then names. And the key is resolved on its own queue, never behind
+    /// the recent list's.
+    func testTheFastKeyIsTheCanonicalKeyForAPathWithoutASymlink() throws {
+        let fm = FileManager.default
+        let folder = suite.directory.appendingPathComponent("files", isDirectory: true)
+        let realFolder = folder.appendingPathComponent("real", isDirectory: true)
+        try fm.createDirectory(at: realFolder, withIntermediateDirectories: true)
+        let plain = realFolder.appendingPathComponent("notes.md")
+        let composed = realFolder.appendingPathComponent("za\u{017C}\u{00F3}\u{0142}\u{0107}.md")
+        for file in [plain, composed] { XCTAssertTrue(fm.createFile(atPath: file.path, contents: Data("x".utf8))) }
+        let link = folder.appendingPathComponent("link", isDirectory: true)
+        try fm.createSymbolicLink(at: link, withDestinationURL: realFolder)
+        func canonical(_ url: URL) throws -> String {
+            try XCTUnwrap(url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        }
+        for file in [plain, composed] {
+            XCTAssertEqual(ReadingPlaces.key(for: file, canonicalPath: nil),
+                           ReadingPlaces.key(for: file, canonicalPath: try canonical(file)), file.lastPathComponent)
+        }
+        let throughLink = link.appendingPathComponent("notes.md")
+        XCTAssertNotEqual(ReadingPlaces.key(for: throughLink, canonicalPath: nil),
+                          ReadingPlaces.key(for: throughLink, canonicalPath: try canonical(throughLink)))
+        XCTAssertEqual(ReadingPlaces.key(for: throughLink, canonicalPath: try canonical(throughLink)),
+                       ReadingPlaces.key(for: plain, canonicalPath: nil))
+
+        XCTAssertFalse(ReadingPlacesStore.resolutionQueue === RecentDocumentsStore.resolutionQueue)
+        XCTAssertNotEqual(ReadingPlacesStore.resolutionQueue.label, RecentDocumentsStore.resolutionQueue.label)
     }
 
     // MARK: - Finding the place again (D9.2)

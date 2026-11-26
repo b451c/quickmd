@@ -329,6 +329,76 @@ struct ReadingPlaces: Equatable {
     }
 }
 
+/// One window's reopen, as the events that reach it (review round 3 E2) —
+/// pure, so their order is tested without a window:
+/// - `opened`: the place is looked up AT ONCE under the file's own
+///   spelling, touching no file (for a path without a symlink in it, in its
+///   own letter case — what Finder, the Dock, Open… and Open Recent hand
+///   over — that IS the canonical key in the recent list's spelling);
+/// - `keyResolved`: the canonical key comes later, off the main thread; it
+///   confirms the key (saves need it) or names an alias, whose place may
+///   still be put back — only before the reader was shown content and
+///   while nothing spoke for this open;
+/// - `navigated`: an explicit navigation (a `#fragment`, a Source Edit
+///   landing, a search, Contents, a link, Back / Forward) speaks for this
+///   open — STICKY: no remembered place applies after it, however late;
+/// - `contentShown`: the list shows the document's content (its first
+///   height table in a visible window) — the one moment a place is put
+///   back; after it nothing is applied for this open (the entry stays
+///   stored).
+/// No clock anywhere: the order of the events decides.
+struct ReopenSession: Equatable {
+    /// The place waiting to be put back.
+    private(set) var pending: ReadingPlaces.Entry?
+    /// The key the place was looked up under.
+    private(set) var lookupKey: String?
+    /// The canonical key, as resolved; nil until it comes, and again after
+    /// a rename until the new one comes. Saves need it.
+    private(set) var confirmedKey: String?
+    private(set) var isSpokenFor = false
+    private(set) var hasShownContent = false
+
+    mutating func opened(fastKey: String, entry: ReadingPlaces.Entry?) {
+        lookupKey = fastKey
+        pending = isSpokenFor || hasShownContent ? nil : entry
+    }
+
+    mutating func navigated() {
+        isSpokenFor = true
+        pending = nil
+    }
+
+    /// The key is being resolved again (a rename): unconfirmed until it
+    /// comes. Returns the key confirmed so far (its place follows the file).
+    mutating func awaitKey() -> String? {
+        defer { confirmedKey = nil }
+        return confirmedKey
+    }
+
+    mutating func keyResolved(_ key: String, entry: (String) -> ReadingPlaces.Entry?) {
+        confirmedKey = key
+        guard key != lookupKey else { return }
+        lookupKey = key
+        pending = isSpokenFor || hasShownContent ? nil : entry(key)
+    }
+
+    /// The place to put back now, if any (`ReadingPlaces.reopenStep` with
+    /// the sticky `isSpokenFor`); asked once — later calls answer nil.
+    mutating func contentShown(isEditing: Bool, readerMoved: () -> Bool) -> ReadingPlaces.Entry? {
+        guard !hasShownContent else { return nil }
+        hasShownContent = true
+        guard let entry = pending else { return nil }
+        pending = nil
+        let step = ReadingPlaces.reopenStep(overruled: isSpokenFor, isEditing: isEditing, isReady: true,
+                                            readerMoved: readerMoved)
+        return step == .apply ? entry : nil
+    }
+
+    /// The reader's place may be saved: the canonical key is known and no
+    /// remembered place is still waiting to be put back.
+    var maySave: Bool { confirmedKey != nil && pending == nil }
+}
+
 /// The remembered places in the defaults (one key, `defaultsKey`): read once
 /// per process at the first opening, written only when a place changed.
 ///
@@ -345,6 +415,22 @@ struct ReadingPlaces: Equatable {
 final class ReadingPlacesStore {
     static let defaultsKey = "readingPositions"
     static let shared = ReadingPlacesStore(defaults: .standard)
+
+    /// Where the reading places' keys are resolved: their OWN serial queue,
+    /// never the recent list's (`RecentDocumentsStore.resolutionQueue`), so
+    /// a share that went away holds neither behind the other. While a
+    /// resolution hangs, the document is shown and its place put back all
+    /// the same (`ReopenSession`: the fast key); only the saving of places
+    /// whose key waits behind it waits too.
+    static let resolutionQueue = DispatchQueue(label: "pl.falami.studio.QuickMD.reading-place-key", qos: .utility)
+
+    /// THE key of `url` (`ReadingPlaces.key`), its canonical path resolved
+    /// on `resolutionQueue`; the answer on the main actor, later.
+    static func resolveKey(of url: URL, _ done: @escaping @MainActor (String) -> Void) {
+        RecentDocumentsStore.resolveCanonicalPath(url, on: resolutionQueue) { path in
+            done(ReadingPlaces.key(for: url, canonicalPath: path))
+        }
+    }
 
     /// The moments a reader leaves a document (D9.3), each a save; `close`
     /// also ends the window's registration.
