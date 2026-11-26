@@ -70,6 +70,8 @@ struct QuickMDApp: App {
                 ToggleToCCommand()
                 ToggleDocumentListCommand()
                 Divider()
+                FoldSectionsCommands()
+                Divider()
                 ReadingModeCommand()
             }
             CommandGroup(replacing: .help) {
@@ -225,16 +227,16 @@ enum MessageAlert {
 
 extension OpenRecentMenu {
     /// The app's instance: the system's recent list (it follows the user's
-    /// setting for the number of items), opened through `DocumentOpener`,
-    /// cleared through `RecentDocumentsStore` (session list and system list
-    /// together, as the sidebar's trash button does).
+    /// setting for the number of items) through the store's one filter
+    /// (rows the reader removed stay hidden), opened through
+    /// `DocumentOpener`, cleared through `RecentDocumentsStore` (session list
+    /// and system list together, as the sidebar's trash button does).
+    /// Created at `install()` in `applicationDidFinishLaunching`.
     static let shared = OpenRecentMenu(
         mainMenu: { NSApp.mainMenu },
-        environment: .init(
-            recents: { NSDocumentController.shared.recentDocumentURLs },
+        environment: RecentDocumentsStore.shared.openRecentMenuEnvironment(
             open: { url, onFailure in DocumentOpener.open(url, onFailure: onFailure) },
-            reportFailure: { MessageAlert.run($0) },
-            clear: { RecentDocumentsStore.shared.clear() }))
+            reportFailure: { MessageAlert.run($0) }))
 }
 
 extension QuickMDAppDelegate {
@@ -242,9 +244,12 @@ extension QuickMDAppDelegate {
     /// test target compiles that file but not the live dependencies above.
     /// Not earlier than this: SwiftUI installs its document controller in
     /// its own `applicationWillFinishLaunching`.
+    /// The recent list's gates go in here too, before any reader's action can
+    /// clear (`RecentDocumentsStore.installGates`).
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         OpenRecentMenu.shared.install()
+        RecentDocumentsStore.shared.installGates()
     }
 }
 
@@ -286,6 +291,29 @@ struct ReadingModeCommand: View {
         }
         .keyboardShortcut("r", modifiers: [.command, .shift])
         .disabled(toggleReadingModeAction == nil)
+    }
+}
+
+/// View ▸ Fold All Sections (⌥⇧⌘←) / Unfold All Sections (⌥⇧⌘→) — Xcode's
+/// keys for the same commands — for the frontmost document only, via
+/// @FocusedValue like every per-document command. Fold All folds one level
+/// of the outline (`HeadingFolds.foldAllTargets`); Unfold All clears every
+/// fold. Off while Source Edit's editor alone covers the list, so the keys
+/// reach the editor then (`FoldMenuState`). The keys are free in this app's
+/// menus, in the text system's bindings (the document's text, the search
+/// field, the editor) and among the system's window and tab shortcuts.
+struct FoldSectionsCommands: View {
+    @FocusedValue(\.foldMenuState) var foldMenuState
+    @FocusedValue(\.foldAllAction) var foldAllAction
+
+    var body: some View {
+        Button("Fold All Sections") { foldAllAction?(.foldAll) }
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .option, .shift])
+            .disabled(foldAllAction == nil || foldMenuState?.canFoldAll != true)
+
+        Button("Unfold All Sections") { foldAllAction?(.unfoldAll) }
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .option, .shift])
+            .disabled(foldAllAction == nil || foldMenuState?.canUnfoldAll != true)
     }
 }
 

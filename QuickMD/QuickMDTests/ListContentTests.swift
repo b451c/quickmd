@@ -709,10 +709,12 @@ final class ListContentTests: XCTestCase {
         XCTAssertFalse(MarkdownRenderer.isThematicBreak("***a"))
         XCTAssertFalse(ruleShape("*-*").contains("T:HR"))
         XCTAssertEqual(ruleShape("***a"), ["T:***a"])
-        // GitHub draws `- - x` / `* *` as nested empty bullets; QuickMD keeps
-        // its one-line reading of them (a bullet), and never a rule.
-        XCTAssertEqual(ruleShape("- - x"), ["T:• - x"])
-        XCTAssertEqual(ruleShape("* *"), ["T:• *"])
+        // Two markers are a list nested on one line, never a rule: GitHub
+        // `<ul><li><ul><li>x</li></ul></li></ul>` and
+        // `<ul><li><ul><li></li></ul></li></ul>`, drawn side by side (v1.17,
+        // `ListMarkerTests`; until 1.16 "• - x" and "• *").
+        XCTAssertEqual(ruleShape("- - x"), ["T:• • x"])
+        XCTAssertEqual(ruleShape("* *"), ["T:• • "])
     }
 
     /// The hand-written rule scan answers exactly as the regular expression
@@ -916,14 +918,17 @@ final class ListContentTests: XCTestCase {
 
     // MARK: - Content column
 
+    /// The item's content column (`ListMarker.contentColumn`, the one
+    /// marker reader; `ListNesting.contentColumn(ofItem:)` until 1.17).
     func testContentColumnOfAnItem() {
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "- a"), 2)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "1. a"), 3)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "10) a"), 4)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "  - a"), 4)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "-    a"), 5)   // four spaces: all marker gap
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "-     a"), 2)  // five: one gap + indented content
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "\t- a"), 6)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "- [ ] task"), 2)
+        func column(_ line: String) -> Int? { ListMarker.read(line)?.contentColumn }
+        XCTAssertEqual(column("- a"), 2)
+        XCTAssertEqual(column("1. a"), 3)
+        XCTAssertEqual(column("10) a"), 4)
+        XCTAssertEqual(column("  - a"), 4)
+        XCTAssertEqual(column("-    a"), 5)   // four spaces: all marker gap
+        XCTAssertEqual(column("-     a"), 2)  // five: one gap + indented content
+        XCTAssertEqual(column("\t- a"), 6)
+        XCTAssertEqual(column("- [ ] task"), 2)
     }
 }

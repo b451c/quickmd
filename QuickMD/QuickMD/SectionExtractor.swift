@@ -172,38 +172,153 @@ enum HeadingAnchors {
     }
 }
 
+// MARK: - Section Bounds
+
+/// Where every section of a document starts and ends: ONE rule, read by
+/// section copy (`SectionExtractor`) and by folding (`HeadingFolds`), so
+/// the copy button and the chevron always mean the same section.
+///
+/// A section is a heading's (`MarkdownBlock.sectionLevel`: the parser's
+/// headings only — constraint "Section copy boundaries"; a list item's
+/// heading opens none and ends none) and runs to the first of:
+/// - the next heading at its level or higher IN ITS OWN CONTAINER — a
+///   heading inside a `<details>` that lies within the section does not end
+///   it, so a box inside a section is copied and folded whole;
+/// - the end of the heading's own container (`MarkdownBlock.container`):
+///   a heading inside a `<details>` never takes what follows the box;
+/// - the footnote list (rows only: it is drawn after everything, so a fold
+///   never takes it; its definitions stay wherever the text has them);
+/// - the end of the document.
+///
+/// One pass with a stack of the sections still open, after one pass that
+/// finds where each container's body ends: O(blocks + containers),
+/// whatever the nesting.
+enum SectionBounds {
+    struct Section: Equatable {
+        /// The heading's row in the parse.
+        let row: Int
+        /// The first row after the section.
+        let end: Int
+        /// The first source line after the section — the next heading's
+        /// line, or the line of the tag that closes the heading's container
+        /// (`HTMLContainer.closingLine`, so a copy never holds a stray
+        /// `</details>`); nil: to the end of the text.
+        let endLine: Int?
+        let blockId: String
+
+        /// The rows a fold hides — never the heading itself.
+        var body: Range<Int> { (row + 1)..<max(row + 1, end) }
+    }
+
+    static func sections(of blocks: [MarkdownBlock]) -> [Section] {
+        // Each container's body end (one past its last row, nested bodies
+        // included) and its closing line, by container id. A child's id is
+        // higher than its parent's, so one backward sweep carries the ends up.
+        var bodyEnd: [Int] = []
+        var parent: [Int?] = []
+        var closingLine: [Int?] = []
+        func make(_ id: Int) {
+            guard id >= bodyEnd.count else { return }
+            let missing = id + 1 - bodyEnd.count
+            bodyEnd += repeatElement(0, count: missing)
+            parent += repeatElement(nil, count: missing)
+            closingLine += repeatElement(nil, count: missing)
+        }
+        for row in blocks.indices {
+            if let opened = blocks[row].opensContainer, opened.id >= 0 {
+                make(opened.id)
+                parent[opened.id] = opened.parent
+                closingLine[opened.id] = opened.closingLine
+                bodyEnd[opened.id] = max(bodyEnd[opened.id], row + 1)
+            }
+            if let id = blocks[row].container, id >= 0 {
+                make(id)
+                bodyEnd[id] = max(bodyEnd[id], row + 1)
+            }
+        }
+        for id in bodyEnd.indices.reversed() {
+            if let up = parent[id], up >= 0, up < id { bodyEnd[up] = max(bodyEnd[up], bodyEnd[id]) }
+        }
+
+        struct Open {
+            let index: Int
+            let level: Int
+            let container: Int?
+            /// The row its container's body ends at (the document's end
+            /// outside any container).
+            let limit: Int
+            let closingLine: Int?
+        }
+        var open: [Open] = []
+        var heads: [(row: Int, id: String)] = []
+        var ends: [(row: Int, line: Int?)] = []
+        // The stack holds sections whose containers nest: the newest is in
+        // the innermost one, so the first to reach its limit is on top.
+        for row in blocks.indices {
+            while let top = open.last, top.limit <= row {
+                ends[top.index] = (top.limit, top.closingLine)
+                open.removeLast()
+            }
+            let block = blocks[row]
+            if block.isFootnoteList {
+                while let top = open.popLast() { ends[top.index] = (row, nil) }
+                continue
+            }
+            guard let level = block.sectionLevel else { continue }
+            let container = block.container.flatMap { $0 >= 0 && $0 < bodyEnd.count ? $0 : nil }
+            while let top = open.last, top.container == container, top.level >= level {
+                ends[top.index] = (row, block.sourceLine)
+                open.removeLast()
+            }
+            open.append(Open(index: heads.count, level: level, container: container,
+                             limit: container.map { bodyEnd[$0] } ?? blocks.count,
+                             closingLine: container.flatMap { closingLine[$0] }))
+            heads.append((row: row, id: block.id))
+            ends.append((blocks.count, nil))
+        }
+        while let top = open.popLast() { ends[top.index] = (min(top.limit, blocks.count), top.closingLine) }
+
+        var sections: [Section] = []
+        sections.reserveCapacity(heads.count)
+        for (index, head) in heads.enumerated() {
+            sections.append(Section(row: head.row, end: ends[index].row, endLine: ends[index].line, blockId: head.id))
+        }
+        return sections
+    }
+}
+
 // MARK: - Section Extractor
 
-/// Extracts the raw markdown of a section: from a heading line to the next
-/// heading of the same or higher level (exclusive), trimming trailing blanks.
+/// Extracts the raw markdown of a section: from its heading line to where
+/// `SectionBounds` ends it (the next heading of the same or a higher level
+/// in the same container, or the tag that closes the heading's container),
+/// trimming trailing blanks.
 ///
-/// Section boundaries come from the parser via `ToCEntry.sourceLine` — the
-/// parser is the single authority on what counts as a heading (it already
-/// skips `#` lines inside fenced code blocks and multi-line math). An earlier
-/// implementation re-scanned the raw text with its own heading regex and
-/// diverged from the parser on exactly those cases, copying the wrong section.
+/// Section boundaries come from the parser — the blocks' heading rows and
+/// `sourceLine`s, the containers' closing lines; the parser is the single
+/// authority on what counts as a heading (it already skips `#` lines inside
+/// fenced code blocks and multi-line math). An earlier implementation
+/// re-scanned the raw text with its own heading regex and diverged from the
+/// parser on exactly those cases, copying the wrong section.
 enum SectionExtractor {
 
-    static func extractSection(from text: String, entry: ToCEntry, headings: [ToCEntry]) -> String? {
-        guard let entryIndex = headings.firstIndex(where: { $0.id == entry.id }) else { return nil }
-
+    /// `blocks`: the parse `text` was read into (the one `entry` comes
+    /// from). Nil for a heading that opens no section.
+    static func extractSection(from text: String, entry: ToCEntry, blocks: [MarkdownBlock]) -> String? {
+        guard let section = SectionBounds.sections(of: blocks).first(where: { $0.blockId == entry.id }) else {
+            return nil
+        }
         let lines = text.components(separatedBy: "\n")
         let start = entry.sourceLine
         guard start >= 0 && start < lines.count else { return nil }
 
-        // The section ends right before the next heading at the same or a
-        // higher level; if none follows, it runs to the end of the document.
-        var end = lines.count
-        for next in headings[(entryIndex + 1)...] where next.level <= entry.level {
-            end = min(max(next.sourceLine, start), lines.count)
-            break
-        }
+        let end = min(max(section.endLine ?? lines.count, start), lines.count)
         guard end > start else { return nil }
 
-        var section = Array(lines[start..<end])
-        while let last = section.last, MarkdownRenderer.isBlankLine(last) {
-            section.removeLast()
+        var copied = Array(lines[start..<end])
+        while let last = copied.last, MarkdownRenderer.isBlankLine(last) {
+            copied.removeLast()
         }
-        return section.joined(separator: "\n")
+        return copied.joined(separator: "\n")
     }
 }

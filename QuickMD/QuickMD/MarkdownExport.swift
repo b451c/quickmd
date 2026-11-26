@@ -101,6 +101,17 @@ struct FocusedDiscardSourceChangesKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
+/// View ▸ Fold All Sections / Unfold All Sections, in the FOCUSED document
+/// only. `FoldMenuState` lives in HeadingFolds.swift (compiled into the
+/// tests).
+struct FocusedFoldMenuStateKey: FocusedValueKey {
+    typealias Value = FoldMenuState
+}
+
+struct FocusedFoldAllActionKey: FocusedValueKey {
+    typealias Value = (FoldAllCommand) -> Void
+}
+
 extension FocusedValues {
     var sourceEditState: SourceEditMenuState? {
         get { self[FocusedSourceEditStateKey.self] }
@@ -173,6 +184,14 @@ extension FocusedValues {
     var isReadingMode: Bool? {
         get { self[FocusedReadingModeStateKey.self] }
         set { self[FocusedReadingModeStateKey.self] = newValue }
+    }
+    var foldMenuState: FoldMenuState? {
+        get { self[FocusedFoldMenuStateKey.self] }
+        set { self[FocusedFoldMenuStateKey.self] = newValue }
+    }
+    var foldAllAction: ((FoldAllCommand) -> Void)? {
+        get { self[FocusedFoldAllActionKey.self] }
+        set { self[FocusedFoldAllActionKey.self] = newValue }
     }
 }
 
@@ -531,19 +550,13 @@ struct MarkdownPrintableBlockView: View {
             switch block.content {
             case .text(let attributedString):
                 if block.opensContainer != nil {
-                    // A `<details>` summary. Print shows every container
-                    // open (the parse keeps their blocks), so its chevron
-                    // points down, in the control's column as on screen
-                    // (`BlockLayout.ContainerSummary` at 100 %). SwiftUI
-                    // `Text` here, no representable: the HStack is safe.
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        Image(systemName: "arrowtriangle.down.fill")
-                            .font(.system(size: BlockLayout.ContainerSummary.glyphSize))
-                            .foregroundColor(.black)
-                            .frame(width: BlockLayout.ContainerSummary.controlWidth(fontScale: 1), alignment: .center)
-                        PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString))
-                            .foregroundColor(.black)
-                    }
+                    // A `<details>` summary (`PrintedContainerSummary`):
+                    // print shows every container open, the marker on the
+                    // middle of the caption's first-line capitals.
+                    PrintedContainerSummary(
+                        caption: PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString)),
+                        captionFont: PrintedContainerSummary.captionFont(
+                            of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)))
                 } else {
                     PrintableMath.text(from: attributedString)
                         .foregroundColor(.black)

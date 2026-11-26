@@ -193,10 +193,16 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// The row itself is inside the ENCLOSING container only: its
     /// `container` is this one's `parent`.
     let opensContainer: HTMLContainer?
+    /// The document's footnote list: the synthetic `.text` block the parser
+    /// appends after everything else (`[^id]:` definitions, numbered by
+    /// first reference). Set by the parser alone, like `isFrontMatter`: only
+    /// it knows which row that is. A folded section never takes it
+    /// (`HeadingFolds`): the last section of a document ends before it.
+    let isFootnoteList: Bool
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
          isFrontMatter: Bool = false, substitutesFormula: Bool = false, listIndent: CGFloat = 0,
-         container: Int? = nil, opensContainer: HTMLContainer? = nil) {
+         container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false) {
         self.id = id
         self.content = content
         self.sourceLine = sourceLine
@@ -206,20 +212,29 @@ struct MarkdownBlock: Identifiable, Sendable {
         self.listIndent = listIndent
         self.container = container
         self.opensContainer = opensContainer
+        self.isFootnoteList = isFootnoteList
     }
 
     /// This block drawn under a list item whose text starts `indent` points in.
     func withListIndent(_ indent: CGFloat) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: indent,
-                      container: container, opensContainer: opensContainer)
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
+    }
+
+    /// This row as the header of `container` (the same container, now
+    /// knowing where it closes: `HTMLContainer.closed(at:)`).
+    func opening(_ container: HTMLContainer) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: self.container, opensContainer: container, isFootnoteList: isFootnoteList)
     }
 
     /// This block inside the container `id` (its innermost one).
     func inContainer(_ id: Int) -> MarkdownBlock {
         MarkdownBlock(id: self.id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      container: id, opensContainer: opensContainer)
+                      container: id, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
     }
 
     /// This block with another content, everything else kept — a formula
@@ -229,7 +244,22 @@ struct MarkdownBlock: Identifiable, Sendable {
     func replacingContent(_ content: BlockContent, substitutesFormula: Bool) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      container: container, opensContainer: opensContainer)
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
+    }
+
+    /// The level of the document section this block opens — what a folded
+    /// heading hides (`HeadingFolds`) runs to the next block with a level
+    /// at or above its own, exactly as section copy (`SectionExtractor`)
+    /// cuts sections from the parser's headings. A heading's level; nil for
+    /// every other block, and for a heading a list item owns: that heading
+    /// is the item's content, not the document's outline, so it neither
+    /// opens a fold nor ends one. Owned blocks are drawn at the item's text
+    /// (`listIndent` > 0); no heading is owned today (a `## h` under an item
+    /// is still read as text), and once the parser reads such headings with
+    /// their item's indent, this rule needs no change.
+    var sectionLevel: Int? {
+        guard case .heading(let level, _, _) = content, listIndent == 0 else { return nil }
+        return level
     }
 
     /// A cheap content fingerprint of the block, to find the scroll anchor
@@ -320,6 +350,11 @@ struct MarkdownBlock: Identifiable, Sendable {
         }
         return MarkdownBlock(id: "text-\(index)", content: .text(text), sourceLine: sourceLine,
                              joinsPrevious: joinsPrevious)
+    }
+    /// The footnote list (`isFootnoteList`): a text row like any other.
+    static func footnoteList(index: Int, _ attributed: AttributedString, sourceLine: Int) -> MarkdownBlock {
+        let text = MarkdownBlock.text(index: index, attributed, sourceLine: sourceLine)
+        return MarkdownBlock(id: text.id, content: text.content, sourceLine: sourceLine, isFootnoteList: true)
     }
     static func table(index: Int, headers: [String], rows: [[String]], alignments: [TextAlignment],
                       style: TableStyle, sourceLine: Int, isFrontMatter: Bool = false) -> MarkdownBlock {
