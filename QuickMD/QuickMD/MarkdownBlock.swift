@@ -181,8 +181,9 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// Only the innermost is stored: a block deep inside nested containers
     /// costs one number, not its ancestors (10 000 unclosed `<details>` made
     /// a whole chain per block quadratic). Whether the block is shown is the
-    /// view's decision (`ContainerPresentation`): the parser keeps every
-    /// block, open or not, so search, copy and print see them all.
+    /// view's decision (`DocumentContainers.hiddenRows`, `RowPresentation`):
+    /// the parser keeps every block, open or not, so search, copy and print
+    /// see them all.
     let container: Int?
     /// The container this row is the header of: a `<details>`'s summary
     /// row (a `.text` block), which shows or hides the container's blocks.

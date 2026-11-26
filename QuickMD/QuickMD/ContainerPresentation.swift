@@ -8,12 +8,17 @@ import CoreGraphics
 // contents and print see a closed `<details>`'s content. Only the document
 // LIST shows less, and what it shows is decided here, on the view side:
 //
-//  * `ContainerPresentation` — the rows of one parse the list shows for one
-//    set of open / closed containers, with the height table cut to match.
-//  * `DocumentContainers` — one window's state: the reader's choices (by
-//    `HTMLContainer.key`, so they survive edits elsewhere in the file) and
-//    the presentation built from them, rebuilt only when an input changes
-//    (a parse, a measurement, a toggle) and never per body evaluation.
+//  * `RowPresentation` — the rows of one parse the list shows, given ONE set
+//    of hidden rows, with the height table cut to match. It knows nothing
+//    about what hid them: today the only source of hidden rows is closed
+//    containers (`DocumentContainers.hiddenRows`); another (heading folding)
+//    joins by adding its rows to the same set, and nothing downstream —
+//    the list, its update rule, the anchor and selection carry — changes.
+//  * `DocumentContainers` — one window's `<details>` state: the reader's
+//    choices (by `HTMLContainer.key`, so they survive edits elsewhere in the
+//    file) and the presentation built from them, rebuilt only when an input
+//    changes (a parse, a measurement, a toggle) and never per body
+//    evaluation.
 //  * `BlockListUpdate` — what `VirtualBlockList` does with a new (blocks,
 //    table) pair: install, redraw, or nothing. A toggle reinstalls only when
 //    it changed WHICH rows are shown; rows are then matched by block id
@@ -26,21 +31,18 @@ import CoreGraphics
 
 // MARK: - Presentation
 
-/// What the document list shows of a parse: every block except those
-/// inside a closed container, with the height table cut to match.
+/// What the document list shows of a parse: every block except the rows of
+/// `hidden`, with the height table cut to match. What the list is handed —
+/// blocks, table, the row mapping — and nothing about WHY a row is hidden.
 ///
 /// Hiding rows changes no height, only the space above the first row after a
 /// hidden run, which is derived again from the rhythm
 /// (`BlockLayout.Spacing.above`) as if the rows had been parsed next to each
 /// other.
 ///
-/// Built in two passes over the blocks, O(blocks + containers) whatever the
-/// nesting depth: which bodies are hidden is decided on the summary rows
-/// alone — a container's summary row comes before every block of its body,
-/// and an outer container's before its inner ones' (ids ascend with document
-/// order), so a parent is decided before its children — and each block then
-/// asks only its innermost container (`MarkdownBlock.container`).
-struct ContainerPresentation {
+/// One pass over the rows, walking `hidden`'s ranges alongside:
+/// O(blocks + hidden ranges).
+struct RowPresentation {
     let blocks: [MarkdownBlock]
     let table: BlockHeightTable
     /// The parse's row of each shown row, ascending; nil when every row is
@@ -69,10 +71,10 @@ struct ContainerPresentation {
     /// The same rows with the block height of the parse's row `documentRow`
     /// replaced (a height report, `BlockHeightTable.replacingHeight`):
     /// nothing to rebuild.
-    func replacingHeight(_ height: CGFloat, atDocumentRow documentRow: Int) -> ContainerPresentation {
+    func replacingHeight(_ height: CGFloat, atDocumentRow documentRow: Int) -> RowPresentation {
         guard table.count == blocks.count, let row = shownRow(ofDocumentRow: documentRow) else { return self }
-        return ContainerPresentation(blocks: blocks, table: table.replacingHeight(height, at: row),
-                                     documentRows: documentRows)
+        return RowPresentation(blocks: blocks, table: table.replacingHeight(height, at: row),
+                               documentRows: documentRows)
     }
 
     private init(blocks: [MarkdownBlock], table: BlockHeightTable, documentRows: [Int]?) {
@@ -81,31 +83,17 @@ struct ContainerPresentation {
         self.documentRows = documentRows
     }
 
-    /// `blocks` with the rows of every closed container left out. `table`
-    /// must be `blocks`' own (same count), `rhythm` its spacing input
-    /// (`MeasuredBlocks.rhythm`, may be empty: the measured spacing is then
-    /// kept), `fontScale` the scale it was measured at.
+    /// `blocks` without the rows in `hidden` (the parse's row indices — the
+    /// union of every source of hidden rows). `table` must be `blocks`' own
+    /// (same count), `rhythm` its spacing input (`MeasuredBlocks.rhythm`, may
+    /// be empty: the measured spacing is then kept), `fontScale` the scale it
+    /// was measured at.
     init(blocks: [MarkdownBlock], table: BlockHeightTable, rhythm: [BlockLayout.Spacing.Row],
-         fontScale: CGFloat, isOpen: (HTMLContainer) -> Bool) {
-        // Pass 1, the summary rows: whose BODY is hidden, by container id —
-        // closed, or itself inside a hidden body.
-        var bodyHidden: [Bool] = []
-        var anyHidden = false
-        for index in blocks.indices {
-            guard let container = blocks[index].opensContainer, container.id >= 0 else { continue }
-            let hidden = Self.isHidden(blocks[index], bodyHidden: bodyHidden) || !isOpen(container)
-            if container.id >= bodyHidden.count {
-                bodyHidden.append(contentsOf: repeatElement(false, count: container.id + 1 - bodyHidden.count))
-            }
-            bodyHidden[container.id] = hidden
-            anyHidden = anyHidden || hidden
-        }
-        guard anyHidden else {
+         fontScale: CGFloat, hidden: IndexSet) {
+        guard !hidden.isEmpty else {
             self.init(blocks: blocks, table: table, documentRows: nil)
             return
         }
-        // Pass 2, every row: shown unless its innermost container's body is
-        // hidden.
         let measured = table.count == blocks.count
         let canRespace = measured && rhythm.count == blocks.count
         var shown: [MarkdownBlock] = []
@@ -113,7 +101,11 @@ struct ContainerPresentation {
         var heights: [CGFloat] = []
         var kinds: [RowKind] = []
         var spacing: [CGFloat] = []
-        for row in blocks.indices where !Self.isHidden(blocks[row], bodyHidden: bodyHidden) {
+        var ranges = hidden.rangeView.makeIterator()
+        var nextHidden = ranges.next()
+        for row in blocks.indices {
+            while let range = nextHidden, range.upperBound <= row { nextHidden = ranges.next() }
+            if let range = nextHidden, range.contains(row) { continue }
             if measured {
                 heights.append(table.heights[row])
                 kinds.append(table.kinds[row])
@@ -138,12 +130,6 @@ struct ContainerPresentation {
                       // waits for a table of the blocks' count).
                       : table,
                   documentRows: rows)
-    }
-
-    /// Whether `block` lies in a hidden body: its innermost container's.
-    private static func isHidden(_ block: MarkdownBlock, bodyHidden: [Bool]) -> Bool {
-        guard let id = block.container, id >= 0, id < bodyHidden.count else { return false }
-        return bodyHidden[id]
     }
 }
 
@@ -183,7 +169,7 @@ struct DocumentContainers {
     private var contentVersion: Int?
     /// What the list shows; nil for a document without containers (the
     /// list is handed the parse itself).
-    private(set) var presentation: ContainerPresentation?
+    private(set) var presentation: RowPresentation?
     /// Bumped by every toggle and reveal: the list redraws its rows even
     /// when nothing was shown or hidden (an empty `<details>`'s control
     /// still turns), and reinstalls when the shown rows changed
@@ -286,18 +272,67 @@ struct DocumentContainers {
         presentation = presentation?.replacingHeight(height, atDocumentRow: row)
     }
 
+    /// The presentation of `source` for the current choices. The ONE place
+    /// the hidden rows are gathered: another source of hidden rows (heading
+    /// folding) is added to `hidden` here, before the presentation is built.
     private mutating func rebuild() {
         guard let source else {
             presentation = nil
             return
         }
         let chosen = self.chosen
-        presentation = ContainerPresentation(blocks: source.blocks, table: source.table, rhythm: source.rhythm,
-                                             fontScale: source.fontScale,
-                                             isOpen: { chosen[$0.key] ?? $0.kind.isOpenByDefault })
+        let hidden = Self.hiddenRows(of: source.blocks, isOpen: { chosen[$0.key] ?? $0.kind.isOpenByDefault })
+        presentation = RowPresentation(blocks: source.blocks, table: source.table, rhythm: source.rhythm,
+                                       fontScale: source.fontScale, hidden: hidden)
         #if DEBUG
         presentationBuilds += 1
         #endif
+    }
+
+    /// The rows of `blocks` inside a closed container (`isOpen` false), as
+    /// ranges of the parse's rows — the containers' share of the list's
+    /// hidden rows.
+    ///
+    /// Two passes, O(blocks + containers) whatever the nesting depth: which
+    /// BODIES are hidden is decided on the summary rows alone — a container's
+    /// summary row comes before every block of its body, and an outer
+    /// container's before its inner ones' (ids ascend with document order),
+    /// so a parent is decided before its children; then each row asks only
+    /// its innermost container (`MarkdownBlock.container`), and consecutive
+    /// hidden rows become one range.
+    static func hiddenRows(of blocks: [MarkdownBlock], isOpen: (HTMLContainer) -> Bool) -> IndexSet {
+        // Whose body is hidden, by container id: closed, or itself inside a
+        // hidden body.
+        var bodyHidden: [Bool] = []
+        var anyHidden = false
+        for index in blocks.indices {
+            guard let container = blocks[index].opensContainer, container.id >= 0 else { continue }
+            let hidden = isInHiddenBody(blocks[index], bodyHidden: bodyHidden) || !isOpen(container)
+            if container.id >= bodyHidden.count {
+                bodyHidden.append(contentsOf: repeatElement(false, count: container.id + 1 - bodyHidden.count))
+            }
+            bodyHidden[container.id] = hidden
+            anyHidden = anyHidden || hidden
+        }
+        guard anyHidden else { return IndexSet() }
+        var rows = IndexSet()
+        var runStart: Int?
+        for row in blocks.indices {
+            if isInHiddenBody(blocks[row], bodyHidden: bodyHidden) {
+                if runStart == nil { runStart = row }
+            } else if let start = runStart {
+                rows.insert(integersIn: start..<row)
+                runStart = nil
+            }
+        }
+        if let start = runStart { rows.insert(integersIn: start..<blocks.count) }
+        return rows
+    }
+
+    /// Whether `block` lies in a hidden body: its innermost container's.
+    private static func isInHiddenBody(_ block: MarkdownBlock, bodyHidden: [Bool]) -> Bool {
+        guard let id = block.container, id >= 0, id < bodyHidden.count else { return false }
+        return bodyHidden[id]
     }
 }
 

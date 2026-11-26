@@ -330,10 +330,18 @@ final class HTMLBlockTests: XCTestCase {
                          contentWidth: 500, spacingAbove: (0..<count).map { $0 == 0 ? 0 : spacing })
     }
 
+    /// What the list shows of `blocks` with every container at its default:
+    /// the containers' hidden rows (`DocumentContainers.hiddenRows`), cut out
+    /// by the source-blind `RowPresentation`.
+    private func presented(_ blocks: [MarkdownBlock], table: BlockHeightTable,
+                           rhythm: [BlockLayout.Spacing.Row] = []) -> RowPresentation {
+        RowPresentation(blocks: blocks, table: table, rhythm: rhythm, fontScale: 1,
+                        hidden: DocumentContainers.hiddenRows(of: blocks, isOpen: { $0.kind.isOpenByDefault }))
+    }
+
     func testClosedDetailsHideTheirBlocks() {
         let blocks = parse("a\n\n<details>\n<summary>S</summary>\n\nb\n\nc\n</details>\n\nd")
-        let shown = ContainerPresentation(blocks: blocks, table: table(blocks.count), rhythm: [], fontScale: 1,
-                                          isOpen: { $0.kind.isOpenByDefault })
+        let shown = presented(blocks, table: table(blocks.count))
         XCTAssertEqual(shown.blocks.compactMap(plainText), ["a", "S", "d"])
         XCTAssertEqual(shown.table.count, 3)
         XCTAssertEqual(shown.table.heights, [10, 11, 14], "heights follow their blocks")
@@ -342,16 +350,14 @@ final class HTMLBlockTests: XCTestCase {
 
     func testOpenDetailsShowEverything() {
         let blocks = parse("<details open>\n<summary>S</summary>\n\nb\n</details>")
-        let shown = ContainerPresentation(blocks: blocks, table: table(blocks.count), rhythm: [], fontScale: 1,
-                                          isOpen: { $0.kind.isOpenByDefault })
+        let shown = presented(blocks, table: table(blocks.count))
         XCTAssertEqual(shown.blocks.count, blocks.count)
         XCTAssertEqual(shown.documentRow(1), 1)
     }
 
     func testClosedOuterHidesOpenInner() {
         let blocks = parse("<details>\n<summary>O</summary>\n\n<details open>\n<summary>I</summary>\n\nx\n</details>\n</details>")
-        let shown = ContainerPresentation(blocks: blocks, table: table(blocks.count), rhythm: [], fontScale: 1,
-                                          isOpen: { $0.kind.isOpenByDefault })
+        let shown = presented(blocks, table: table(blocks.count))
         XCTAssertEqual(shown.blocks.compactMap(plainText), ["O"])
     }
 
@@ -366,8 +372,7 @@ final class HTMLBlockTests: XCTestCase {
         let measuredSpacing = BlockLayout.Spacing.column(rhythm, fontScale: 1)
         let full = BlockHeightTable(heights: [10, 11, 12, 13], kinds: Array(repeating: .exact, count: 4),
                                     contentWidth: 500, spacingAbove: measuredSpacing)
-        let shown = ContainerPresentation(blocks: blocks, table: full, rhythm: rhythm, fontScale: 1,
-                                          isOpen: { $0.kind.isOpenByDefault })
+        let shown = presented(blocks, table: full, rhythm: rhythm)
         XCTAssertEqual(shown.table.count, 3)
         XCTAssertEqual(shown.table.spacingAbove[1], measuredSpacing[1], "the summary follows its neighbour as parsed")
         XCTAssertEqual(shown.table.spacingAbove[2],

@@ -83,6 +83,30 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertEqual(state.presentationBuilds, 0)
     }
 
+    /// The list's rows come from ONE set of hidden rows, whatever filled it:
+    /// rows hidden by another source (heading folding, later) are cut out
+    /// exactly like a closed container's, and the sources join by union.
+    func testTheRowsComeFromOneHiddenSetWhateverFilledIt() {
+        let blocks = parse(Self.oneSection)
+        XCTAssertEqual(blocks.map { plainText($0) }, ["intro", "A", "a body", "middle", "end"])
+        let containerRows = DocumentContainers.hiddenRows(of: blocks, isOpen: { $0.kind.isOpenByDefault })
+        XCTAssertEqual(containerRows, IndexSet(integer: 2))
+        let otherSource = IndexSet(integersIn: 3..<5)
+        let shown = RowPresentation(blocks: blocks, table: table(blocks.count), rhythm: [], fontScale: 1,
+                                    hidden: containerRows.union(otherSource))
+        XCTAssertEqual(shown.blocks.map { plainText($0) }, ["intro", "A"])
+        XCTAssertEqual((0..<2).map(shown.documentRow), [0, 1])
+        XCTAssertNil(shown.shownRow(ofDocumentRow: 3))
+        XCTAssertEqual(shown.table.heights, [10, 11])
+    }
+
+    func testNestedClosedContainersHideOneRange() {
+        let blocks = parse("<details>\n<summary>O</summary>\n\nx\n\n<details open>\n<summary>I</summary>\n\ny\n</details>\n</details>\n\nz")
+        XCTAssertEqual(DocumentContainers.hiddenRows(of: blocks, isOpen: { $0.kind.isOpenByDefault }),
+                       IndexSet(integersIn: 1..<4), "x, the inner summary and its body: one run")
+        XCTAssertEqual(DocumentContainers.hiddenRows(of: blocks, isOpen: { _ in true }), IndexSet())
+    }
+
     // MARK: - V2: how a toggle reaches the list
 
     /// Two sections, one open: toggling both in one update keeps the count.

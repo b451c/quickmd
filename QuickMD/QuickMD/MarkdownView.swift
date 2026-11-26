@@ -36,7 +36,7 @@ struct MarkdownView: View {
     /// The `<details>` of `cachedBlocks`: the reader's open / closed choices
     /// (by caption key, so a reload or a keystroke side by side does not
     /// close what the reader opened, even with a container added above) and
-    /// the rows the list shows (`ContainerPresentation`, built once per
+    /// the rows the list shows (`RowPresentation`, built once per
     /// parse, measurement or toggle — never per body evaluation). Nothing
     /// for a document without containers.
     @State private var containers = DocumentContainers()
@@ -324,7 +324,7 @@ struct MarkdownView: View {
                     // `measured.table`, one layout path for every document size,
                     // nothing estimated — see VirtualBlockList.swift.
                     // Closed `<details>` leave their blocks out of the list
-                    // (`ContainerPresentation`, already built — reading it
+                    // (`RowPresentation`, already built — reading it
                     // costs nothing); rows it reports are mapped back to the
                     // parse's.
                     let shown = containers.presentation
