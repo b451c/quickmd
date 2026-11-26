@@ -70,6 +70,10 @@ struct HeadingBlockView: View {
         let foldCentreY = Metrics.Fold.centreY(titleTopInset: geometry.titleTopInset,
                                                titleFirstBaseline: firstBaseline, capHeight: headerFont.capHeight)
         let showsCopyButton = Metrics.showsCopyButton(isReadingMode: isReadingMode)
+        // What the chevron is called: the heading's text as its view shows
+        // it, formulas left out (as a `<details>` control speaks its caption).
+        let spokenTitle = fold == nil ? "" : DocumentContainers.spokenCaption(
+            shown: shownTitle(headingAttr), rendered: headingAttr, fallback: "Section")
 
         TextBlockView(
             blockId: id,
@@ -143,10 +147,9 @@ struct HeadingBlockView: View {
             // a heading over nothing). Also in Reading Mode: folding is
             // reading.
             if let fold {
-                HeadingFoldChevron(isFolded: fold.isFolded, theme: theme, action: fold.toggle)
+                HeadingFoldChevron(isFolded: fold.isFolded, isShown: fold.isFolded || isHovered,
+                                   title: spokenTitle, theme: theme, action: fold.toggle)
                     .offset(x: Metrics.Fold.hitLeading, y: foldCentreY - Metrics.Fold.hitHeight / 2)
-                    .opacity(fold.isFolded || isHovered ? 1 : 0)
-                    .allowsHitTesting(fold.isFolded || isHovered)
             }
         }
         // The hover covers the gutter beside the title too, where the
@@ -199,38 +202,50 @@ struct HeadingBlockView: View {
 // MARK: - Heading fold chevron (v1.17)
 
 /// The chevron that folds a heading's section: right when folded, down when
-/// open. A plain SwiftUI `Button` — nothing lies under it (it sits in the
-/// row's gutter, not on the title's text view), so it needs no AppKit hit
-/// area of its own. Not keyboard-focusable, like every button in a document
-/// row: the document list keeps the keyboard. A click gives the list the
-/// keyboard (as any press in a row does), so the arrow keys and ⌘C act on
-/// the document afterwards. VoiceOver: a button named for what it does, with
-/// the section's state as its value.
+/// open, on an 18 pt square in the row's gutter.
+///
+/// - The click is the `<details>` triangle's (`DisclosureHitArea`): a press
+///   gives the document the keyboard but starts no selection, Control-click
+///   opens the document's menu, and a press that moves before it is released
+///   folds nothing (`ignoresDrags`). Only while shown: hidden, it takes no
+///   click, and the square leaves most of the margin to selection drags.
+/// - It is ALWAYS in the accessibility tree, shown or not — hidden, the glyph
+///   is drawn clear, never at opacity 0 (which drops it from the tree, so a
+///   VoiceOver reader could not fold at all). One button named by the
+///   heading's text (`title`), the section's state as its value, "Expand
+///   section" / "Collapse section" as its hint, pressing toggles.
+/// - Not keyboard-focusable, like every control in a document row: the
+///   document list keeps the keyboard; there is no keyboard path for now.
 struct HeadingFoldChevron: View {
     let isFolded: Bool
+    /// Under the pointer, or folded.
+    let isShown: Bool
+    let title: String
     let theme: MarkdownTheme
     let action: () -> Void
-    @Environment(\.blockSelection) private var blockSelection
 
     private typealias Metrics = BlockLayout.Heading.Fold
 
     var body: some View {
-        Button {
-            blockSelection?.controller?.takeFocusForClick()
-            action()
-        } label: {
-            Image(systemName: "chevron.right")
-                .font(.system(size: Metrics.glyphSize, weight: .semibold))
-                .foregroundColor(theme.secondaryTextColor)
-                .rotationEffect(.degrees(isFolded ? 0 : 90))
-                .frame(width: Metrics.hitWidth, height: Metrics.hitHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .help(isFolded ? "Expand section" : "Collapse section")
-        .accessibilityLabel(isFolded ? "Expand section" : "Collapse section")
-        .accessibilityValue(isFolded ? "collapsed" : "expanded")
+        let what = isFolded ? "Expand section" : "Collapse section"
+        Image(systemName: "chevron.right")
+            .font(.system(size: Metrics.glyphSize, weight: .semibold))
+            .foregroundColor(isShown ? theme.secondaryTextColor : .clear)
+            .rotationEffect(.degrees(isFolded ? 0 : 90))
+            .frame(width: Metrics.hitWidth, height: Metrics.hitHeight)
+            .overlay {
+                if isShown { DisclosureHitArea(toolTip: what, ignoresDrags: true, action: action) }
+            }
+            // Hidden, the square is not there for the pointer at all (a drag
+            // or a click beside the heading goes to the document as in 1.16);
+            // VoiceOver still finds and presses it.
+            .allowsHitTesting(isShown)
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(title)
+            .accessibilityValue(isFolded ? "collapsed" : "expanded")
+            .accessibilityHint(what)
+            .accessibilityAction { action() }
     }
 }
 

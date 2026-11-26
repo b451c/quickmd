@@ -570,10 +570,10 @@ enum BlockLayout {
             /// The gutter before the title the chevron lives in: the row's
             /// leading padding (the hover covers it too).
             static let gutterWidth: CGFloat = Document.contentHorizontalPadding
-            /// The chevron's clickable frame: most of the gutter's width, the
-            /// copy button's height.
-            static let hitWidth: CGFloat = 28
-            static let hitHeight: CGFloat = copyButtonHeight
+            /// The chevron's clickable square around the glyph — small, so a
+            /// selection drag can still start in the margin beside a heading.
+            static let hitWidth: CGFloat = 18
+            static let hitHeight: CGFloat = 18
             /// How far before the title's leading edge the chevron's centre
             /// sits: the middle of the gutter.
             static let centreBeforeTitle: CGFloat = gutterWidth / 2

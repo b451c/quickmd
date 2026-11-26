@@ -2328,9 +2328,16 @@ struct ContainerDisclosureControl: View {
 /// a right click opens the DOCUMENT's context menu, as anywhere else in the
 /// document (`SelectionController.contextMenu`: Copy and Select All — Look
 /// Up only over a word, never over the triangle), and toggles nothing.
+/// `ignoresDrags` (the heading fold chevron): a press that moves more than
+/// `stillClickTolerance` before it is released does nothing — a drag that
+/// happens to start on the control is not a click.
 struct DisclosureHitArea: NSViewRepresentable {
     let toolTip: String
+    var ignoresDrags = false
     let action: () -> Void
+
+    /// How far a press may move and still count as a click (`ignoresDrags`).
+    static let stillClickTolerance: CGFloat = 3
 
     final class HitView: NSView {
         var action: () -> Void = {}
@@ -2342,6 +2349,10 @@ struct DisclosureHitArea: NSViewRepresentable {
         /// The press was a Control-click: its menu was shown, its mouse-up
         /// toggles nothing.
         private var pressShowedMenu = false
+        /// See `DisclosureHitArea.ignoresDrags`.
+        var ignoresDrags = false
+        /// Where the press went down, in window coordinates.
+        private var pressLocation: NSPoint?
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -2361,6 +2372,7 @@ struct DisclosureHitArea: NSViewRepresentable {
         // arrow keys in the field.
         override func mouseDown(with event: NSEvent) {
             selectionController?.takeFocusForClick()
+            pressLocation = event.locationInWindow
             pressShowedMenu = event.modifierFlags.contains(.control)
             if pressShowedMenu { showContextMenu(for: event) }
         }
@@ -2370,6 +2382,11 @@ struct DisclosureHitArea: NSViewRepresentable {
                 return
             }
             guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            if ignoresDrags, let start = pressLocation,
+               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y)
+                > DisclosureHitArea.stillClickTolerance {
+                return
+            }
             action()
             // The rows may be re-laid out under the pointer: keep the hand.
             NSCursor.pointingHand.set()
@@ -2392,6 +2409,7 @@ struct DisclosureHitArea: NSViewRepresentable {
     func makeNSView(context: Context) -> HitView {
         let view = HitView()
         view.action = action
+        view.ignoresDrags = ignoresDrags
         view.toolTip = toolTip
         view.selectionController = context.environment.blockSelection?.controller
         return view
@@ -2399,6 +2417,7 @@ struct DisclosureHitArea: NSViewRepresentable {
 
     func updateNSView(_ view: HitView, context: Context) {
         view.action = action
+        view.ignoresDrags = ignoresDrags
         view.selectionController = context.environment.blockSelection?.controller
         if view.toolTip != toolTip { view.toolTip = toolTip }
     }

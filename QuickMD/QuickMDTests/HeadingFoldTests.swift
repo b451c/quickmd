@@ -36,7 +36,11 @@ import AppKit
 /// What only the window shows (no view is in the test target): the chevron
 /// under the pointer and always while folded, the hint, the click. The
 /// board probe draws them through the app's own views; with nothing folded
-/// and no pointer the rows are pixel-identical to 1.16.
+/// and no pointer the rows are pixel-identical to 1.16. The probe also reads
+/// the hosted rows' accessibility tree (every foldable heading has its
+/// button, named by the title, pressable, shown or not) and hands mouse
+/// events to the chevron's hit view (a still click folds, a press that
+/// moves does not).
 final class HeadingFoldTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -473,6 +477,13 @@ final class HeadingFoldTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Fold.hitLeading, -BlockLayout.Document.contentHorizontalPadding,
                                     "inside the row's leading padding")
         XCTAssertLessThanOrEqual(Fold.hitLeading + Fold.hitWidth, 0, "never over the title")
+        // A small square around the glyph (review round 2): most of the
+        // margin beside a heading stays free for a selection drag; the
+        // glyph keeps its place (centre half the gutter before the title).
+        XCTAssertLessThanOrEqual(Fold.hitWidth, 18)
+        XCTAssertLessThanOrEqual(Fold.hitHeight, 18)
+        XCTAssertGreaterThanOrEqual(min(Fold.hitWidth, Fold.hitHeight), Fold.glyphSize + 4)
+        XCTAssertEqual(Fold.hitLeading + Fold.hitWidth / 2, -BlockLayout.Document.contentHorizontalPadding / 2)
         XCTAssertLessThanOrEqual(Fold.hintWidth, BlockLayout.Heading.copyButtonWidth)
         XCTAssertLessThanOrEqual(Fold.hintHeight, BlockLayout.Heading.copyButtonHeight)
         for scale in [CGFloat(1), 1.5] {
