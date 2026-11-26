@@ -3,32 +3,78 @@ import AppKit
 
 /// `RecentDocumentsStore`: a document joins the recent lists when its window
 /// opens, once per window token, never again when the same window's tab is
-/// shown; Clear Menu / "Clear list" therefore stay cleared while the cleared
-/// documents are still open. Every test builds its own store over a fake
-/// system list: nothing here touches `NSDocumentController.shared`, the real
-/// recent list, `RecentDocumentsStore.shared` or the file system (the URLs
+/// shown; Clear Menu / "Clear list" stay cleared while the cleared documents
+/// are still open — also when AppKit notes them by itself as they close
+/// (`notePolicy`, asked by the gate in front of `noteNewRecentDocument:`).
+/// Every test builds its own store over a fake AppKit: nothing here touches
+/// `NSDocumentController.shared`, the real recent list,
+/// `RecentDocumentsStore.shared`, the runtime or the file system (the URLs
 /// are only names). No waits, no clock.
 @MainActor
 final class RecentDocumentsStoreTests: XCTestCase {
 
-    /// A stand-in for the system's list with AppKit's shape: a noted URL
-    /// moves to the top, clear empties it.
+    /// An open document as AppKit holds it: an object with a file URL.
+    private final class FakeDocument: NSObject {
+        let url: URL
+        init(_ url: URL) { self.url = url }
+    }
+
+    /// A stand-in for AppKit with its shape: a noted URL moves to the top,
+    /// clear empties the list; AppKit's own notes for a document (open,
+    /// close, quit) go through the installed gate, as
+    /// `noteNewRecentDocument:` does.
     @MainActor
     private final class SystemList {
         var urls: [URL] = []
         var reads = 0
+        /// Our own registrations (`noteSystem`).
         var noted: [URL] = []
         var clears = 0
+        var open: [FakeDocument] = []
+        var gateInstalls = 0
+        var gateAnswer = true
+        var gate: RecentNotePolicy?
 
         var environment: RecentDocumentsStore.Environment {
             .init(
                 systemRecents: { [unowned self] in reads += 1; return urls },
                 noteSystem: { [unowned self] url in
                     noted.append(url)
-                    urls.removeAll { $0 == url }
-                    urls.insert(url, at: 0)
+                    put(url)
                 },
-                clearSystem: { [unowned self] in clears += 1; urls.removeAll() })
+                clearSystem: { [unowned self] in clears += 1; urls.removeAll() },
+                openDocuments: { [unowned self] in open },
+                installGate: { [unowned self] policy in
+                    gateInstalls += 1
+                    if gateAnswer { gate = policy }
+                    return gateAnswer
+                })
+        }
+
+        private func put(_ url: URL) {
+            urls.removeAll { $0 == url }
+            urls.insert(url, at: 0)
+        }
+
+        /// AppKit's own note (`addDocument:` / `removeDocument:`), through
+        /// the gate when one is installed.
+        func appKitNotes(_ document: FakeDocument) {
+            if gate?.allowsNote(for: document) ?? true { put(document.url) }
+        }
+
+        /// A document opens: AppKit adds and notes it.
+        func openDocument(_ url: URL) -> FakeDocument {
+            let document = FakeDocument(url)
+            open.append(document)
+            appKitNotes(document)
+            return document
+        }
+
+        /// A document closes (a tab closed, or the app quits): AppKit notes
+        /// it, then lets it go.
+        func close(_ document: FakeDocument) {
+            appKitNotes(document)
+            open.removeAll { $0 === document }
         }
     }
 
@@ -183,5 +229,98 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(system.noted.count, notedBefore + 1)
         XCTAssertEqual(store.documents.first, doc("first"))
         XCTAssertEqual(store.rememberedWindowCount, RecentDocumentsStore.maxRememberedWindows)
+    }
+
+    // MARK: - AppKit's own notes after a clear (the gate)
+
+    func testTheGateIsInstalledAtTheFirstClearAndOnlyThen() {
+        let store = makeStore()
+        store.noteOpened(doc("x"), window: UUID())
+        store.remove(doc("x"))
+        XCTAssertEqual(system.gateInstalls, 0, "nothing to refuse yet: AppKit stays untouched")
+        XCTAssertNil(store.isGateInstalled)
+        store.clear()
+        XCTAssertEqual(system.gateInstalls, 1)
+        XCTAssertEqual(store.isGateInstalled, true)
+        XCTAssertTrue(system.gate === store.notePolicy)
+        store.clear()
+        XCTAssertEqual(system.gateInstalls, 1, "installed once")
+    }
+
+    func testADocumentOpenAtClearIsNotListedAgainWhenItClosesOrTheAppQuits() {
+        let store = makeStore()
+        let a = system.openDocument(doc("a"))
+        store.noteOpened(doc("a"), window: UUID())
+        let b = system.openDocument(doc("b"))
+        store.noteOpened(doc("b"), window: UUID())
+        XCTAssertEqual(system.urls, [doc("b"), doc("a")])
+        store.clear()
+        // A tab closed, then the app quits with the other one open.
+        system.close(b)
+        XCTAssertEqual(system.urls, [], "File ▸ Open Recent stays empty after the tab closes")
+        system.close(a)
+        XCTAssertEqual(system.urls, [], "nothing is back after a relaunch")
+        XCTAssertEqual(store.documents, [])
+    }
+
+    func testAnyNoteForADocumentOpenAtClearIsRefusedWhileItLives() {
+        let store = makeStore()
+        let a = system.openDocument(doc("a"))
+        store.clear()
+        // Whatever AppKit notes for it before the close (a rename, say).
+        system.appKitNotes(a)
+        system.appKitNotes(a)
+        system.close(a)
+        XCTAssertEqual(system.urls, [])
+    }
+
+    func testAfterClearTheSameFileOpenedAgainIsListed() {
+        let store = makeStore()
+        let first = system.openDocument(doc("a"))
+        store.clear()
+        system.close(first)
+        XCTAssertEqual(system.urls, [])
+        // Opened again: a new instance, an opening.
+        let second = system.openDocument(doc("a"))
+        store.noteOpened(doc("a"), window: UUID())
+        XCTAssertEqual(system.urls, [doc("a")])
+        XCTAssertEqual(store.documents, [doc("a")])
+        system.close(second)
+        XCTAssertEqual(system.urls, [doc("a")])
+    }
+
+    func testADocumentOpenedAfterClearIsListedAtOpenAndAtClose() {
+        let store = makeStore()
+        let a = system.openDocument(doc("a"))
+        store.clear()
+        let c = system.openDocument(doc("c"))
+        XCTAssertEqual(system.urls, [doc("c")])
+        system.close(a)
+        system.close(c)
+        XCTAssertEqual(system.urls, [doc("c")], "its close notes it as AppKit always did")
+    }
+
+    func testASecondClearAlsoKeepsTheDocumentsOpenThenOff() {
+        let store = makeStore()
+        let a = system.openDocument(doc("a"))
+        store.clear()
+        let c = system.openDocument(doc("c"))
+        store.clear()
+        XCTAssertEqual(store.notePolicy.refusedCount, 2)
+        system.close(c)
+        system.close(a)
+        XCTAssertEqual(system.urls, [])
+    }
+
+    func testAFailedGateStillClearsBothListsAndIsNotRetried() {
+        system.gateAnswer = false
+        system.urls = [doc("a")]
+        let store = makeStore()
+        store.clear()
+        XCTAssertEqual(store.isGateInstalled, false)
+        XCTAssertEqual(store.documents, [])
+        XCTAssertEqual(system.urls, [])
+        store.clear()
+        XCTAssertEqual(system.gateInstalls, 1)
     }
 }

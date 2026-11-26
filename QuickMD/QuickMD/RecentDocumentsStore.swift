@@ -1,25 +1,37 @@
 import SwiftUI
 import AppKit
+import os
+
+private let recentsLog = Logger(subsystem: "pl.falami.studio.QuickMD", category: "RecentDocuments")
 
 /// Observable store tracking the list of documents opened in this app session.
 /// Seeded from the system's recent list (`NSDocumentController.recentDocumentURLs`)
 /// so the list survives relaunches (the system manages sandbox access for those
 /// entries via the powerbox extension that ships with each recent document).
 ///
-/// A document joins the list when it is OPENED, i.e. once per document window
-/// (`noteOpened(_:window:)`), never when its tab is shown again. Before 1.17 the
-/// view's `onAppear` registered on every appearance: showing a tab, and the tabs
-/// that come forward one after another while windows close at quit, put a
-/// cleared document straight back on both lists, so after Clear Menu / the
-/// sidebar's "Clear list" it was back after a relaunch.
+/// The rule (owner, D17): after Clear Menu / the sidebar's "Clear list" both
+/// lists STAY cleared. A document is listed because it was OPENED after the
+/// clear, never because it was merely still open and then closed.
 ///
-/// The system list is reached only through `Environment`, so tests never touch
+/// - The session list: a document joins once per document window
+///   (`noteOpened(_:window:)`, MarkdownView's per-window token). On macOS 27
+///   SwiftUI does not call `onAppear` again when a native tab is shown
+///   (measured); the token keeps a re-appearance from adding anything wherever
+///   it does.
+/// - The system list: AppKit notes a document BY ITSELF when it opens and
+///   again when it closes (a tab closed, every open document at quit; see
+///   `RecentNotePolicy`). `clear()` hands the documents open at that moment to
+///   `notePolicy`, and the gate in front of AppKit's
+///   `noteNewRecentDocument:` refuses their notes for as long as they live.
+///   One gate, one policy: there is no second way to keep an entry off a list.
+///
+/// AppKit is reached only through `Environment`, so tests never touch
 /// `NSDocumentController.shared` (the live one is `Environment.appKit`).
 ///
 /// Originally contributed by COSMAX-JYP (https://github.com/COSMAX-JYP/quickmd).
 @MainActor
 final class RecentDocumentsStore: ObservableObject {
-    /// The system's recent list (File ▸ Open Recent), injected.
+    /// The system's recent list (File ▸ Open Recent) and AppKit's documents, injected.
     struct Environment {
         /// The system's list, newest first: the seed of the session list.
         var systemRecents: @MainActor () -> [URL]
@@ -27,6 +39,11 @@ final class RecentDocumentsStore: ObservableObject {
         var noteSystem: @MainActor (URL) -> Void
         /// Empties the system's list.
         var clearSystem: @MainActor () -> Void
+        /// The documents open right now (`NSDocument`s in the app).
+        var openDocuments: @MainActor () -> [AnyObject]
+        /// Puts the policy in front of AppKit's own notes
+        /// (`noteNewRecentDocument:`); false = no gate, AppKit notes as before.
+        var installGate: @MainActor (RecentNotePolicy) -> Bool
     }
 
     /// The app's store. First used by a document view or the Documents
@@ -40,16 +57,19 @@ final class RecentDocumentsStore: ObservableObject {
     /// list can grow as the user opens new files but should not become a memory hog.
     static let maxEntries = 50
 
-    /// How many window tokens are remembered. Tokens cannot be dropped when a
-    /// window's view disappears: SwiftUI reports a hidden tab as disappeared
-    /// and the same view appears again when the tab is shown, which is exactly
-    /// the call that must add nothing. So the oldest token goes first once
-    /// this many windows were opened in one session. A window whose token was
-    /// dropped registers again the next time its tab is shown (the pre-1.17
-    /// behaviour, for that one window), and only after a thousand newer windows.
+    /// How many window tokens are remembered. A token is not dropped when its
+    /// view disappears: where SwiftUI calls `onDisappear` / `onAppear` for a
+    /// tab hidden and shown again, the re-appearance is exactly the call that
+    /// must add nothing. So the oldest token goes first once this many
+    /// windows were opened in one session. A window whose token was dropped
+    /// registers again at its next `onAppear` (the pre-1.17 behaviour, for
+    /// that one window), and only after a thousand newer windows.
     static let maxRememberedWindows = 1_000
 
     @Published private(set) var documents: [URL] = []
+
+    /// What AppKit may put on the system list by itself.
+    let notePolicy = RecentNotePolicy()
 
     private let environment: Environment
     /// Windows that already registered their document (MarkdownView's
@@ -57,6 +77,8 @@ final class RecentDocumentsStore: ObservableObject {
     /// emptied by `clear()`: an open window does not re-add what was cleared.
     private var rememberedWindows: Set<UUID> = []
     private var rememberedOrder: [UUID] = []
+    /// nil until the first clear tried to install the gate, then its answer.
+    private(set) var isGateInstalled: Bool?
 
     /// Windows remembered right now (tests read it to prove the cap).
     var rememberedWindowCount: Int { rememberedWindows.count }
@@ -87,12 +109,29 @@ final class RecentDocumentsStore: ObservableObject {
         // Spec T2c (O2): forget this file's remembered reading position here.
     }
 
-    /// Clear Menu and the sidebar's "Clear list": both lists. Windows already
-    /// open stay remembered, so their documents do not come back.
+    /// Clear Menu and the sidebar's "Clear list": both lists, and the
+    /// documents open now are never noted again by AppKit (their close, a
+    /// quit). Windows already open stay remembered, so the session list does
+    /// not take them back either.
     func clear() {
+        refuseNotes(for: environment.openDocuments())
         documents.removeAll()
         environment.clearSystem()
         // Spec T2c (O2): forget every remembered reading position here.
+    }
+
+    /// The gate goes in at the FIRST clear, synchronously, before anything is
+    /// refused: until then the policy refuses nothing, so a gate would only
+    /// pass notes through, and no note made after a clear can reach AppKit
+    /// before the clear that installs it. A clear is a reader's action, so
+    /// this is long after `applicationDidFinishLaunching` (constraint 32),
+    /// and AppKit's method stays untouched for readers who never clear. One
+    /// try: a missing method stays missing.
+    private func refuseNotes(for openDocuments: [AnyObject]) {
+        if isGateInstalled == nil {
+            isGateInstalled = environment.installGate(notePolicy)
+        }
+        notePolicy.refuse(openDocuments)
     }
 
     /// Duplicates are moved to the top; the list is capped at `maxEntries`.
@@ -118,11 +157,26 @@ final class RecentDocumentsStore: ObservableObject {
 }
 
 extension RecentDocumentsStore.Environment {
-    /// The system's list through the document controller SwiftUI installs.
+    /// The system's list and documents through the document controller
+    /// SwiftUI installs.
     static var appKit: Self {
         Self(
             systemRecents: { NSDocumentController.shared.recentDocumentURLs },
             noteSystem: { NSDocumentController.shared.noteNewRecentDocumentURL($0) },
-            clearSystem: { NSDocumentController.shared.clearRecentDocuments(nil) })
+            clearSystem: { NSDocumentController.shared.clearRecentDocuments(nil) },
+            openDocuments: { NSDocumentController.shared.documents },
+            installGate: { policy in
+                // The class that implements it is NSDocumentController
+                // (SwiftUI's PlatformDocumentController does not override it).
+                let installed = object_getClass(NSDocumentController.shared).map { controllerClass in
+                    ObjCMethodGate.install(#selector(NSDocumentController.noteNewRecentDocument(_:)),
+                                           on: controllerClass) { policy.allowsNote(for: $0) }
+                } ?? false
+                if !installed {
+                    // Cold path, once per process: Release logs it too.
+                    recentsLog.error("Recent list gate not installed: noteNewRecentDocument: not found or of another shape; documents open at a clear are listed again when they close")
+                }
+                return installed
+            })
     }
 }
