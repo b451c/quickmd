@@ -3157,6 +3157,42 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(rows, 60)
         XCTAssertGreaterThan(broken, 12, "the sum, the chain and the colour sum break at these columns")
     }
+
+    /// B5 (round 10): the rule never draws a colour with LESS contrast
+    /// against its ground than the colour as written — it keeps the written
+    /// one then. Pure white on a mid-grey box in Auto dark became the theme's
+    /// text colour (#E0E0E0-ish) at 3.39 : 1, worse than white's 4.48. Over
+    /// 11 grounds (theme pages, a header band, mid greys where both ends
+    /// nearly reach 4.5, saturated boxes) × 14 written colours × three
+    /// formula colours. Control: the rule without that guard.
+    func testAColourIsNeverDrawnWithLessContrastThanWritten() {
+        let dark = Self.darkTheme, light = Self.lightTheme
+        let grounds: [NSColor] = [
+            MathGround.page(light), MathGround.page(dark), MathGround.tableHeader(light), MathGround.tableHeader(dark),
+            Self.srgb(0x777777), Self.srgb(0x767676), Self.srgb(0x808080), Self.srgb(0x5A5A5A),
+            Self.srgb(0x8B0000), Self.srgb(0xFFD700), Self.srgb(0x4169E1),
+        ]
+        let written: [NSColor] = [0x000000, 0xFFFFFF, 0x333333, 0x777777, 0xBBBBBB, 0xE0E0E0, 0xFF0000, 0x0000FF,
+                                  0x008000, 0xFFA500, 0xFFFF00, 0x800080, 0x000080, 0x008080].map { Self.srgb($0) }
+        let texts = [NSColor(dark.textColor), NSColor(light.textColor), Self.srgb(0xE0E0E0)]
+        var checked = 0
+        for ground in grounds {
+            for colour in written {
+                for text in texts {
+                    let before = MathColorRule.contrast(colour, on: ground) ?? 0
+                    let drawn = MathColorRule.drawnColor(colour, on: ground, textColor: text)
+                    let after = MathColorRule.contrast(drawn, on: ground) ?? 0
+                    XCTAssertGreaterThanOrEqual(after, before - 0.0001,
+                                                "\(colour) on \(ground) with \(text): \(before) → \(after)")
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 11 * 14 * 3)
+        // The reviewer's case: pure white on #777777 with a light-grey text colour stays white.
+        let white = Self.srgb(0xFFFFFF)
+        XCTAssertTrue(MathColorRule.drawnColor(white, on: Self.srgb(0x777777), textColor: Self.srgb(0xE0E0E0)) === white)
+    }
 }
 
 /// A view that paints itself white (a row's background, a board's ground).

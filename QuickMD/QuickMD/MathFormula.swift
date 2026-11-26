@@ -30,6 +30,10 @@ import AppKit
 /// The formula's own colour on a box it does not read on is black or white,
 /// whichever reads better (`formulaInk`).
 ///
+/// A colour is never drawn with less contrast than as written (on a
+/// mid-grey box neither end may reach 4.5, and the formula's own colour may
+/// read worse than the author's): it is drawn as written then.
+///
 /// One pure function, deterministic (fixed bisections), computed once per
 /// (written colour, ground, formula colour) and kept (`drawnCache`): a
 /// document of thousands of formulas in a few colours pays it a few times.
@@ -77,17 +81,26 @@ enum MathColorRule {
         }
     }
 
+    /// Never a colour with LESS contrast than the written one (round 10:
+    /// pure white on a #777777 box in Auto dark became the theme's light
+    /// grey at 3.39 : 1, worse than its own 4.48): the written colour then.
     private static func decide(_ written: NSColor, on ground: NSColor, textColor: NSColor) -> Drawn {
         guard let ratio = contrast(written, on: ground), ratio < minimumContrast,
               let srgb = written.usingColorSpace(.sRGB), let back = ground.usingColorSpace(.sRGB) else { return .asWritten }
         let groundIsDark = (contrast(.white, on: back) ?? 0) > (contrast(.black, on: back) ?? 0)
         let components = [srgb.redComponent, srgb.greenComponent, srgb.blueComponent]
+        let made: Drawn
+        let drawn: NSColor
         if srgb.alphaComponent >= 1, components.allSatisfy({ $0 <= 0 }) && groundIsDark
             || components.allSatisfy({ $0 >= 1 }) && !groundIsDark {
             let ink = formulaInk(textColor, on: back)
-            return .formulaInk(ink === textColor ? nil : ink)
+            made = .formulaInk(ink === textColor ? nil : ink)
+            drawn = ink
+        } else {
+            drawn = adjusted(srgb, on: back, lighter: groundIsDark)
+            made = .adjusted(drawn)
         }
-        return .adjusted(adjusted(srgb, on: back, lighter: groundIsDark))
+        return (contrast(drawn, on: back) ?? 0) < ratio ? .asWritten : made
     }
 
     /// The formula's own colour on `ground`: `textColor` when it reads there
