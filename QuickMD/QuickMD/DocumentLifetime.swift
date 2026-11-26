@@ -36,3 +36,33 @@ struct WeakWindowRef {
         self.window = window
     }
 }
+
+/// The ONE moment a document window's view lets go of its document: the
+/// `willClose` of ITS window (`window` is read when the notification arrives).
+///
+/// Nothing else counts: a hidden or miniaturised window, a tab selected away
+/// or dragged out to a window of its own, a full-screen transition and a close
+/// the Source Edit guard cancelled post no `willClose` — they keep everything
+/// (constraints "Window tabbing", "Source Edit"). Another window's close (a
+/// sheet, another tab) is not this window's.
+///
+/// `onClose` runs on the next main-queue turn: after every observer of the
+/// post — the Source Edit guard resolves unsaved edits in its own, and a
+/// reading place is stored in another — never before them.
+struct DocumentWindowClosing: ViewModifier {
+    let window: () -> NSWindow?
+    let onClose: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            guard Self.isClosing(note.object, window: window()) else { return }
+            DispatchQueue.main.async { onClose() }
+        }
+    }
+
+    /// The notification's window is this view's window (both known).
+    static func isClosing(_ object: Any?, window: NSWindow?) -> Bool {
+        guard let window, let closing = object as? NSWindow else { return false }
+        return closing === window
+    }
+}

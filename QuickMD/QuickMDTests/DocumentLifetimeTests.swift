@@ -13,7 +13,13 @@ import AppKit
 ///
 /// Negative controls (each made by hand, each fails its test):
 /// - `WeakWindowRef` holding the window strongly →
-///   `testAViewThatKnowsItsWindowLetsTheClosedWindowGo`.
+///   `testAViewThatKnowsItsWindowLetsTheClosedWindowGo`;
+/// - `DocumentWindowClosing` calling `onClose` inside the post instead of
+///   after it → `testTheCloseRunsOnceAfterEveryObserverOfTheWindowsClose`;
+/// - `DocumentWindowClosing.isClosing` answering no →
+///   `testAMonitorTheViewInstalledGoesWhenItsWindowCloses`;
+///   answering yes for any window →
+///   `testOnlyTheViewsOwnWindowClosingCounts`.
 final class DocumentLifetimeTests: XCTestCase {
 
     // MARK: - The window, held weakly
@@ -40,7 +46,94 @@ final class DocumentLifetimeTests: XCTestCase {
         XCTAssertNil(weakParse, "the document's state outlived its window")
     }
 
+    // MARK: - The one close point
+
+    /// The close runs once, on the turn after the window's `willClose` —
+    /// after an observer registered later than the view (the Source Edit
+    /// guard is installed only once the buffer is dirty, and resolves the
+    /// unsaved text inside the post).
+    @MainActor
+    func testTheCloseRunsOnceAfterEveryObserverOfTheWindowsClose() {
+        let recorder = CloseRecorder()
+        let window = Self.offscreenWindow()
+        window.contentView = NSHostingView(rootView: ClosingDocument(recorder: recorder))
+        Self.spin(until: { recorder.knowsWindow }, window: window)
+        XCTAssertTrue(recorder.knowsWindow)
+        let lateObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: nil) { _ in
+            recorder.events.append("guard")
+        }
+        defer { NotificationCenter.default.removeObserver(lateObserver) }
+        window.close()
+        XCTAssertEqual(recorder.events, ["guard"], "nothing of the view's close inside the post")
+        Self.spin(until: { recorder.events.count >= 2 })
+        Self.turnRunLoop(for: 0.2)
+        XCTAssertEqual(recorder.events, ["guard", "close"])
+    }
+
+    /// Only the `willClose` of the view's own window counts: hiding it, a
+    /// miniaturise, another window's close (a sheet, another tab) do nothing.
+    @MainActor
+    func testOnlyTheViewsOwnWindowClosingCounts() {
+        let recorder = CloseRecorder()
+        let window = Self.offscreenWindow()
+        window.contentView = NSHostingView(rootView: ClosingDocument(recorder: recorder))
+        Self.spin(until: { recorder.knowsWindow }, window: window)
+        let other = Self.offscreenWindow()
+        other.close()
+        window.orderOut(nil)
+        NotificationCenter.default.post(name: NSWindow.willMiniaturizeNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: nil)
+        Self.turnRunLoop(for: 0.2, window: window)
+        XCTAssertEqual(recorder.events, [], "not this window's close")
+        XCTAssertFalse(DocumentWindowClosing.isClosing(other, window: window))
+        XCTAssertFalse(DocumentWindowClosing.isClosing(window, window: nil), "no window known yet")
+
+        window.close()
+        Self.spin(until: { !recorder.events.isEmpty })
+        XCTAssertEqual(recorder.events, ["close"])
+    }
+
+    /// A view that installs a process-wide key monitor capturing its state
+    /// (the document view does, for ⌘G and Esc) gets no `onDisappear` when
+    /// its window closes; the close point removes the monitor, and the state
+    /// it captured goes with the window.
+    @MainActor
+    func testAMonitorTheViewInstalledGoesWhenItsWindowCloses() {
+        weak var weakWindow: NSWindow?
+        weak var weakParse: StandInParse?
+        let recorder = CloseRecorder()
+        autoreleasepool {
+            let parse = StandInParse()
+            weakParse = parse
+            let window = Self.offscreenWindow()
+            weakWindow = window
+            window.contentView = NSHostingView(rootView: MonitoringDocument(parse: parse, recorder: recorder))
+            Self.spin(until: { parse.knowsWindow && recorder.monitorInstalled }, window: window)
+            XCTAssertTrue(recorder.monitorInstalled, "the stand-in installed its monitor")
+            window.close()
+        }
+        Self.spin(until: { weakWindow == nil && weakParse == nil })
+        XCTAssertFalse(recorder.monitorInstalled, "the monitor outlived its window")
+        XCTAssertNil(weakParse, "the state the monitor captured outlived the window")
+        XCTAssertNil(weakWindow)
+    }
+
     // MARK: - Fixtures
+
+    /// Turns the run loop for `seconds` before a NEGATIVE assertion only: a
+    /// close that must not come is queued on the main queue inside the post,
+    /// so the first turn would already run it.
+    @MainActor
+    static func turnRunLoop(for seconds: TimeInterval, window: NSWindow? = nil) {
+        let end = Date(timeIntervalSinceNow: seconds)
+        repeat {
+            autoreleasepool {
+                window?.contentView?.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+        } while Date() < end
+    }
 
     /// A titled, closable window far off screen, never ordered in.
     @MainActor
@@ -109,5 +202,66 @@ private struct WindowAwareDocument: View {
                 self.window = WeakWindowRef(window)
                 parse.knowsWindow = true
             })
+    }
+}
+
+/// What a stand-in saw: its window, its monitor, its close.
+final class CloseRecorder {
+    var knowsWindow = false
+    var monitorInstalled = false
+    var events: [String] = []
+}
+
+/// A view with the document view's close point and nothing else.
+private struct ClosingDocument: View {
+    let recorder: CloseRecorder
+    @State private var window = WeakWindowRef()
+
+    var body: some View {
+        Text("closing")
+            .background(WindowReporter { window in
+                self.window = WeakWindowRef(window)
+                recorder.knowsWindow = true
+            })
+            .modifier(DocumentWindowClosing(window: { window.window }, onClose: {
+                recorder.events.append("close")
+            }))
+    }
+}
+
+/// The document view's key monitor: installed on appear, capturing the view
+/// (and its parse), removed on disappear and at close.
+private struct MonitoringDocument: View {
+    let recorder: CloseRecorder
+    @State private var parse: StandInParse
+    @State private var window = WeakWindowRef()
+    @State private var monitor: Any?
+
+    init(parse: StandInParse, recorder: CloseRecorder) {
+        self.recorder = recorder
+        _parse = State(initialValue: parse)
+    }
+
+    var body: some View {
+        Text("monitoring")
+            .background(WindowReporter { window in
+                self.window = WeakWindowRef(window)
+                parse.knowsWindow = true
+            })
+            .onAppear {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    _ = parse.knowsWindow
+                    return event
+                }
+                recorder.monitorInstalled = true
+            }
+            .onDisappear { stop() }
+            .modifier(DocumentWindowClosing(window: { window.window }, onClose: { stop() }))
+    }
+
+    private func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        recorder.monitorInstalled = false
     }
 }

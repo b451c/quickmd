@@ -66,6 +66,10 @@ struct MarkdownView: View {
     /// here kept every closed window with its whole document alive.
     @State private var hostWindowRef = WeakWindowRef()
     private var hostWindow: NSWindow? { hostWindowRef.window }
+    /// The window closed (T10, `releaseClosedDocument`): the view shows and
+    /// keeps nothing of its document from then on. Never reset — a document
+    /// opened again gets a new window and a new view.
+    @State private var isClosed = false
     @AppStorage("isToCVisible") private var isToCVisible: Bool = false
     @AppStorage(RecentDocumentsSidebar.visibilityDefaultsKey) private var isDocumentListVisible: Bool = false
     @AppStorage("documentListWidth") private var documentListWidth: Double = 220
@@ -788,6 +792,18 @@ struct MarkdownView: View {
     }
 
     var body: some View {
+        // T10: a closed window shows — and keeps — nothing of its document.
+        // Everything in `documentBody` goes with it: the list and its rows,
+        // the parse and measure tasks, the focused values, every observer.
+        if isClosed {
+            Color.clear
+        } else {
+            documentBody
+        }
+    }
+
+    /// The window's content while it is open.
+    private var documentBody: some View {
         sourceEditStack
         .environment(\.openURL, OpenURLAction { url in
             handleLinkActivation(url)
@@ -1070,6 +1086,9 @@ struct MarkdownView: View {
             // the recorder's one timestamp-only monitor goes in before the
             // first view's own, so it sees the ⌘G / Esc this one consumes.
             KeyPressRecorder.shared.install()
+            // One monitor per view: an appear without a disappear in between
+            // must not leave the previous one (and the view it holds) behind.
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 // Every tab installs one of these monitors and ALL of them see
                 // every keypress. Per-view state alone is not enough to make
@@ -1146,16 +1165,11 @@ struct MarkdownView: View {
             }
         }
         .onDisappear {
-            if let monitor = keyMonitor {
-                NSEvent.removeMonitor(monitor)
-            }
-            fileWatcher?.stop()
-            fileWatcher = nil
-            previewScheduler.cancel()
-            SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
-            releaseEditSession()
-            exportContext.unbind()
+            stopDocumentServices()
         }
+        // The window's `willClose`, after every other observer of it (the
+        // Source Edit guard, a reading place being stored): the document goes.
+        .modifier(DocumentWindowClosing(window: { hostWindow }, onClose: { releaseClosedDocument() }))
         #if APPSTORE
         // Rating prompt (App Store build only): counts this window's open once
         // its first parse landed (`contentVersion` only grows — reloads, zoom
@@ -1165,6 +1179,49 @@ struct MarkdownView: View {
                                       isEditing: editSession.isActive,
                                       window: hostWindowRef))
         #endif
+    }
+
+    // MARK: - Closing (T10)
+
+    /// What runs only while the view is shown: the key monitor, the file
+    /// watcher, the preview's timers, the edit session's and the export
+    /// context's closures. Each of them captures the view — and with it every
+    /// @State storage of the document — from a place that outlives the window
+    /// (the process-wide monitor list, a dispatch source). On disappear (a tab
+    /// selected away; `onAppear` starts them again) and at close, which posts
+    /// no disappear.
+    private func stopDocumentServices() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        fileWatcher?.stop()
+        fileWatcher = nil
+        previewScheduler.cancel()
+        SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
+        releaseEditSession()
+        exportContext.unbind()
+    }
+
+    /// The window closed (`DocumentWindowClosing`). Stops what runs and drops
+    /// the document's content, so that whatever still holds this view — what
+    /// SwiftUI keeps of a closed window, a menu item it cached — holds nothing
+    /// big; `isClosed` then takes the list, its rows and the tasks away.
+    /// `currentText` stays: it is the document's own text, which SwiftUI's
+    /// document holds anyway.
+    private func releaseClosedDocument() {
+        guard !isClosed else { return }
+        stopDocumentServices()
+        heightCache.removeAll()
+        cachedBlocks = []
+        containers = DocumentContainers()
+        textBlockMeta = [:]
+        measured = .empty
+        headings = []
+        matchBlockIds = []
+        installedText = nil
+        preview = SideBySidePreview()
+        landing.cancel()
+        graphicPreview = nil
+        isClosed = true
     }
 
     // MARK: - Auto-Reload & External Editor
