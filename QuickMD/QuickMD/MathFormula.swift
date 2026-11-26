@@ -83,12 +83,15 @@ enum MathColorRule {
 /// Every formula the app draws comes from here: inline attachments, `$$`
 /// blocks and their row height, display formulas in quotes and alerts,
 /// print and PDF. It is `MathImage.asImage()` (the engine's own entry,
-/// left untouched) with `MathColorRule` applied to the display tree between
-/// typesetting and drawing — the colours an author wrote live on the tree
-/// (`localTextColor`, `localBackgroundColor`), so that is the one place
-/// where they can be judged against the page. The size, position and
-/// drawing are MathImage's line for line (`MathEngineTests` compares the two
-/// pixel for pixel), so a formula without colours draws exactly as before.
+/// left untouched) with two additions between typesetting and drawing:
+/// - `MathColorRule` on the display tree — the colours an author wrote live
+///   on the tree (`localTextColor`, `localBackgroundColor`), so that is the
+///   one place where they can be judged against the page;
+/// - the image is grown where the engine draws outside its own box
+///   (`drawnBox`: a root's degree, a stretchy arrow), which MathImage cuts off.
+/// Otherwise size, position and drawing are MathImage's line for line
+/// (`MathEngineTests` compares the two pixel for pixel), so a formula
+/// without colours drawn inside its box looks exactly as before.
 ///
 /// Main thread only, like the engine (`BlockHeightMeasurer.swift`'s thread rule).
 enum MathFormula {
@@ -105,23 +108,36 @@ enum MathFormula {
     static func render(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
                        labelMode: MTMathUILabelMode = .display,
                        textAlignment: MTTextAlignment = .center) -> Rendered? {
-        guard let (display, size) = typeset(latex, fontSize: fontSize, textColor: textColor, background: background,
-                                            labelMode: labelMode, textAlignment: textAlignment) else { return nil }
-        let image = NSImage(size: size, flipped: false) { _ in
+        guard let typeset = typeset(latex, fontSize: fontSize, textColor: textColor, background: background,
+                                    labelMode: labelMode, textAlignment: textAlignment) else { return nil }
+        let display = typeset.display
+        let image = NSImage(size: typeset.size, flipped: false) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.saveGState()
             display.draw(context)
             context.restoreGState()
             return true
         }
-        return Rendered(image: image, ascent: display.ascent, descent: display.descent)
+        return Rendered(image: image, ascent: typeset.ascent, descent: typeset.descent)
+    }
+
+    /// A formula typeset, coloured and placed for its image.
+    struct Typeset {
+        /// Positioned in an image of `size` (its origin is the image's).
+        let display: MTMathListDisplay
+        let size: CGSize
+        /// Above and below the baseline: the engine's, or more where ink lies
+        /// outside its box (`drawnBox`).
+        let ascent: CGFloat
+        let descent: CGFloat
     }
 
     /// The display `render` draws, coloured and placed in an image of `size`
-    /// (MathImage.asImage → layoutImage, with its zero content insets).
+    /// (MathImage.asImage → layoutImage, with its zero content insets; the
+    /// box grown to the ink, `drawnBox`).
     static func typeset(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
                         labelMode: MTMathUILabelMode = .display,
-                        textAlignment: MTTextAlignment = .center) -> (display: MTMathListDisplay, size: CGSize)? {
+                        textAlignment: MTTextAlignment = .center) -> Typeset? {
         var error: NSError?
         let style: MTLineStyle = labelMode == .display ? .display : .text
         guard let list = MTMathListBuilder.build(fromString: latex, error: &error), error == nil,
@@ -132,16 +148,103 @@ enum MathFormula {
         applyColorRule(to: display, textColor: textColor, background: background)
         display.textColor = textColor
 
-        let size = CGSize(width: ceil(display.width), height: ceil(display.ascent + display.descent))
+        // The box: the engine's (MathImage's), grown where ink lies outside it.
+        let box = drawnBox(of: display)
+        let size = CGSize(width: ceil(box.width), height: ceil(box.height))
         let x: CGFloat
         switch textAlignment {
         case .left: x = 0
-        case .center: x = (size.width - display.width) / 2
-        case .right: x = size.width - display.width
+        case .center: x = (size.width - box.width) / 2
+        case .right: x = size.width - box.width
         }
-        let height = max(display.ascent + display.descent, fontSize / 2)
-        display.position = CGPoint(x: x, y: (size.height - height) / 2 + display.descent)
-        return (display, size)
+        let height = max(box.height, fontSize / 2)
+        display.position = CGPoint(x: x - box.minX, y: (size.height - height) / 2 - box.minY)
+        return Typeset(display: display, size: size, ascent: box.maxY, descent: -box.minY)
+    }
+
+    // MARK: Nothing drawn outside the image
+
+    /// The rectangle a formula draws in, relative to its origin (baseline
+    /// left): the engine's own box (`width`, `ascent`, `descent`, what
+    /// `MathImage` makes its image of), grown on any side where something
+    /// draws outside it. The engine leaves out two things: the degree of a
+    /// root over a short radicand (`\sqrt[3]{x}`: the 3 rose 4 pt above the
+    /// box and was cut off), and a stretchy arrow wider than what it is over
+    /// (`\overrightarrow{x}`: both ends cut). Both also in 1.16. A formula
+    /// drawn inside its box keeps exactly MathImage's box (growth under
+    /// 0.01 pt is ignored: it would only round the image up by a point).
+    static func drawnBox(of display: MTDisplay) -> CGRect {
+        let engine = CGRect(x: 0, y: -display.descent, width: display.width, height: display.ascent + display.descent)
+        let ink = inkBounds(of: display, in: CGPoint(x: -display.position.x, y: -display.position.y))
+        guard !ink.isNull else { return engine }
+        let tolerance: CGFloat = 0.01
+        let minX = ink.minX < engine.minX - tolerance ? ink.minX : engine.minX
+        let minY = ink.minY < engine.minY - tolerance ? ink.minY : engine.minY
+        let maxX = ink.maxX > engine.maxX + tolerance ? ink.maxX : engine.maxX
+        let maxY = ink.maxY > engine.maxY + tolerance ? ink.maxY : engine.maxY
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    /// Where `display` draws, in the coordinates its parent draws in, moved
+    /// by `offset` — each class as its `draw` places itself and its parts.
+    /// Glyphs by their outlines; rules, frames and backgrounds by the box
+    /// they are drawn in. `CGRect.null` when it draws nothing.
+    private static func inkBounds(of display: MTDisplay, in offset: CGPoint) -> CGRect {
+        let at = CGPoint(x: offset.x + display.position.x, y: offset.y + display.position.y)
+        let box = CGRect(x: at.x, y: at.y - display.descent, width: display.width, height: display.ascent + display.descent)
+        var ink = display.localBackgroundColor != nil ? box : CGRect.null
+        switch display {
+        case let line as MTCTLineDisplay:
+            let glyphs = CTLineGetBoundsWithOptions(line.line, .useGlyphPathBounds)
+            if !glyphs.isEmpty { ink = ink.union(glyphs.offsetBy(dx: at.x, dy: at.y)) }
+        case let list as MTMathListDisplay:
+            // Its parts are placed relative to the list.
+            for part in list.subDisplays { ink = ink.union(inkBounds(of: part, in: at)) }
+        case let glyph as MTGlyphDisplay:
+            if let font = glyph.font, var code = glyph.glyph {
+                var outline = CGRect.zero
+                CTFontGetBoundingRectsForGlyphs(font.ctFont, .horizontal, &code, &outline, 1)
+                if !outline.isEmpty {
+                    let scaled = CGRect(x: outline.minX * glyph.scaleX, y: outline.minY,
+                                        width: outline.width * glyph.scaleX, height: outline.height)
+                    ink = ink.union(scaled.offsetBy(dx: at.x, dy: at.y - glyph.shiftDown))
+                }
+            }
+        case let construction as MTGlyphConstructionDisplay:
+            if let font = construction.font {
+                for (index, var code) in construction.glyphs.prefix(construction.numGlyphs).enumerated() {
+                    var outline = CGRect.zero
+                    CTFontGetBoundingRectsForGlyphs(font.ctFont, .horizontal, &code, &outline, 1)
+                    let place = construction.positions[index]
+                    if !outline.isEmpty {
+                        ink = ink.union(outline.offsetBy(dx: at.x + place.x, dy: at.y - construction.shiftDown + place.y))
+                    }
+                }
+            }
+        case let accent as MTAccentDisplay:
+            // The accent glyph is placed relative to the accent display.
+            ink = ink.union(box)
+            if let accentee = accent.accentee { ink = ink.union(inkBounds(of: accentee, in: offset)) }
+            if let mark = accent.accent { ink = ink.union(inkBounds(of: mark, in: at)) }
+        case let stretched as MTStretchedGlyphDisplay:
+            // Drawn across its width at `glyphShiftUp`, as tall as the glyph.
+            var code = stretched.glyph
+            var outline = CGRect.zero
+            CTFontGetBoundingRectsForGlyphs(stretched.font.ctFont, .horizontal, &code, &outline, 1)
+            ink = ink.union(box)
+            if !outline.isEmpty {
+                ink = ink.union(CGRect(x: at.x, y: at.y + stretched.glyphShiftUp + outline.minY,
+                                       width: stretched.width, height: outline.height))
+            }
+            if let inner = stretched.inner { ink = ink.union(inkBounds(of: inner, in: offset)) }
+        default:
+            // Fractions, radicals, limits, over/underlines, frames: their
+            // rules and signs lie in their box; their parts are placed in
+            // the parent's coordinates.
+            ink = ink.union(box)
+            for part in children(of: display) { ink = ink.union(inkBounds(of: part, in: offset)) }
+        }
+        return ink
     }
 
     // MARK: The colour rule on the display tree

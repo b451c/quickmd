@@ -681,8 +681,8 @@ final class MathEngineTests: XCTestCase {
         XCTAssertTrue(coloured.filter { "+y".contains($0.text) }.allSatisfy { Self.same($0.color, text) }, "\(coloured)")
         XCTAssertTrue(runs(#"\color{#FF0000}{x}"#).allSatisfy { Self.same($0.color, red) })
         // \colorbox: the argument on a box of the colour.
-        guard let (boxed, _) = MathFormula.typeset(#"\colorbox{#FFFF00}{x}"#, fontSize: 20, textColor: text,
-                                                   background: background) else { return XCTFail("colorbox") }
+        guard let boxed = MathFormula.typeset(#"\colorbox{#FFFF00}{x}"#, fontSize: 20, textColor: text,
+                                              background: background)?.display else { return XCTFail("colorbox") }
         let boxes = Self.all(MTDisplay.self, in: boxed).filter { $0.localBackgroundColor != nil }
         XCTAssertEqual(boxes.count, 1)
         XCTAssertTrue(Self.same(boxes.first?.localBackgroundColor, NSColor(red: 1, green: 1, blue: 0, alpha: 1)))
@@ -795,8 +795,10 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertEqual(list.atoms.first?.type, type, "\(latex) is a \(type)")
                 XCTAssertEqual(MathInk.draws(list), sample.draws, "MathInk on \(latex)")
                 XCTAssertEqual(MathInk.typesetsToSomething(latex), sample.draws, "\(latex) as a $$ block")
-                let display = MathRendering.displayFormula(latex, fontSize: 20, theme: theme)?.image
-                XCTAssertEqual(Self.ink(display) > 0, sample.draws, "\(latex): ink of the display image")
+                // The engine's own image (its box; an accent over nothing is
+                // zero wide there, its lone mark is never shown).
+                var engineImage = MathImage(latex: latex, fontSize: 20, textColor: .black)
+                XCTAssertEqual(Self.ink(engineImage.asImage().1) > 0, sample.draws, "\(latex): ink of the engine's image")
                 let inline = MathRendering.swiftMath.inlineImage(latex, theme, 14)
                 XCTAssertEqual(inline != nil, sample.draws, "\(latex): inline formula or its literal")
             }
@@ -804,9 +806,18 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The one renderer is `MathImage.asImage()` line for line: a formula
-    /// without colours is the same image, pixel for pixel, in both styles.
+    /// without colours, drawn inside the engine's box, is the same image,
+    /// pixel for pixel, in both styles. Where the engine draws outside its
+    /// box, the image is larger by that (MathImage cuts it off).
     func testTheRendererDrawsWhatMathImageDraws() {
-        let formulas = [#"\frac{20}{x + y} = 12"#, #"\sqrt[3]{x} + \vec{a}"#, #"\sum_{i=1}^{n} x_i^2"#,
+        for latex in [#"\sqrt[3]{x}"#, #"a + \sqrt[3]{80x}"#, #"\overrightarrow{x}"#, #"\overrightarrow{AB}"#] {
+            var reference = MathImage(latex: latex, fontSize: 20, textColor: .black)
+            guard let cut = reference.asImage().1?.size,
+                  let whole = MathFormula.render(latex, fontSize: 20, textColor: .black, background: .white)?.image.size
+            else { XCTFail(latex); continue }
+            XCTAssertTrue(whole.width >= cut.width && whole.height >= cut.height && whole != cut, "\(latex): \(cut) → \(whole)")
+        }
+        let formulas = [#"\frac{20}{x + y} = 12"#, #"\sqrt{x} + \hat{a}"#, #"\sum_{i=1}^{n} x_i^2"#,
                         #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\int_0^1 f(x)\,dx"#, "12×4=48", "x"]
         for latex in formulas {
             for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
@@ -933,5 +944,126 @@ final class MathEngineTests: XCTestCase {
             .allSatisfy { Self.same($0, NSColor(Self.lightTheme.textColor)) })
         XCTAssertTrue(colours(#"\colorbox{#000000}{\textcolor{#FFFFFF}{x}}"#, Self.lightTheme).text
             .allSatisfy { Self.same($0, white) }, "white on a black box stays")
+    }
+
+    // MARK: - v1.17: measured is drawn (taller inline fractions, new spacing)
+
+    /// Formulas of every kind the update changed or added, for the box checks.
+    private static let boxCases = [
+        #"\frac{20}{x + y} = 12"#, #"\frac{1}{2} + \frac{a}{b}"#, #"x^{\frac{a}{b}}"#, #"\tfrac{a}{b} + \dfrac{c}{d}"#,
+        #"\vec{x} + \vec{b} + \vec{A}"#, #"\overrightarrow{AB}"#, #"\hat{a} \tilde{n} \bar{x}"#,
+        #"a + \sqrt[3]{x}"#, #"x^2\sqrt[n]{y}"#, #"\sqrt{\frac{a}{b}}"#, #"\sqrt[3]{80x}"#, #"\sqrt[16]{x}"#,
+        #"\overrightarrow{x}"#, #"\vec{F} = m\vec{a}"#,
+        #"\sum_{i=1}^{n} x_i"#, #"\int_0^1 f(x)\,dx"#, #"\lim_{x \to 0} \frac{\sin x}{x}"#, #"\prod_{k=1}^{12} k"#,
+        #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\begin{cases} -x & x < 0 \\ x & x \ge 0 \end{cases}"#,
+        #"\begin{dcases} \frac{1}{2} & x > 0 \\ 0 & x \le 0 \end{dcases}"#,
+        #"\begin{aligned} a &= b + c \\ d &= e \end{aligned}"#, #"\begin{align*} a &= b \\ c &= d \end{align*}"#,
+        #"\boxed{E = mc^2}"#, #"\boxed{}"#, #"\xrightarrow[below]{above}"#, #"A \xleftarrow{g} B"#,
+        #"\overset{\text{def}}{=}"#, #"\underset{n \to \infty}{\lim}"#, #"\underbrace{a + b}_{n}"#, #"\overbrace{x + y}^{k}"#,
+        #"\colorbox{#FFFF00}{x + y}"#, #"\textcolor{#FF0000}{\frac{a}{b}}"#, #"\left( \frac{a}{b} \right)^2"#,
+        "12×4=48", "α+β=γ", #"\text{数学 и математика}"#, #"f(x,y) = \sin^2 x"#, #"a_{i+1} - b"#, #"\therefore x"#,
+        #"\binom{n}{k}"#, #"\tbinom{n}{k}"#, #"\scriptstyle x + \displaystyle y"#,
+    ]
+
+    /// Nothing a formula draws lies outside the image it is measured as:
+    /// what is outside is clipped in the app. Drawn on a larger canvas, the
+    /// ink stays inside the image's box, to the pixel, in both styles. With
+    /// the engine's box alone (MathImage, 1.16 and dc079d8 alike) a root's
+    /// degree over a short radicand rose 4 pt above it (`\sqrt[3]{x}`: the
+    /// 3 cut off) and a stretchy arrow over narrow content stuck out on both
+    /// sides (`\overrightarrow{x}`) — `MathFormula.drawnBox`.
+    func testEveryFormulaDrawsInsideTheBoxItIsMeasuredBy() {
+        let margin: CGFloat = 16
+        for latex in Self.boxCases {
+            for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
+                guard let typeset = MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white,
+                                                        labelMode: mode, textAlignment: alignment)
+                else { XCTFail(latex); continue }
+                let display = typeset.display, size = typeset.size
+                let canvas = CGSize(width: size.width + 2 * margin, height: size.height + 2 * margin)
+                let rep = Self.bitmap(canvas) {
+                    guard let context = NSGraphicsContext.current?.cgContext else { return }
+                    context.translateBy(x: margin, y: margin)
+                    display.draw(context)
+                }
+                var inkRows = (Int.max, Int.min), inkColumns = (Int.max, Int.min)
+                for y in 0..<rep.pixelsHigh {
+                    for x in 0..<rep.pixelsWide {
+                        guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                              min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.9 else { continue }
+                        inkRows = (min(inkRows.0, y), max(inkRows.1, y))
+                        inkColumns = (min(inkColumns.0, x), max(inkColumns.1, x))
+                    }
+                }
+                guard inkRows.0 <= inkRows.1 else {
+                    XCTFail("\(latex) draws nothing")
+                    continue
+                }
+                // The box in pixels (2×; the bitmap's rows run from the top). One pixel of anti-aliasing.
+                let box = (left: Int(margin * 2) - 1, right: Int((margin + size.width) * 2),
+                           top: Int(margin * 2) - 1, bottom: Int((margin + size.height) * 2))
+                XCTAssertGreaterThanOrEqual(inkColumns.0, box.left, "\(latex) \(mode): ink left of its box")
+                XCTAssertLessThanOrEqual(inkColumns.1, box.right, "\(latex) \(mode): ink right of its box")
+                XCTAssertGreaterThanOrEqual(inkRows.0, box.top, "\(latex) \(mode): ink above its box")
+                XCTAssertLessThanOrEqual(inkRows.1, box.bottom, "\(latex) \(mode): ink below its box")
+            }
+        }
+    }
+
+    /// The engine through the measurer, as the app runs it: in a paragraph
+    /// and a quote with display formulas, the row is as tall as its laid-out
+    /// text, every formula is drawn at its own image's size (the column holds
+    /// them), and each lies inside its own line — taller formulas push lines
+    /// apart, they never overlap the next one.
+    @MainActor
+    func testFormulasInTextAreMeasuredAsDrawnAndNeverOverlapALine() {
+        let theme = Self.lightTheme
+        let markdown = """
+            Words $\\frac{20}{x + y}$ and $\\vec{a}$ then $\\sqrt[3]{x}$ and $\\sum_{i=1}^{n} x_i$, also \
+            $\\boxed{E = mc^2}$ and $x^{\\frac{a}{b}}$ and $\\overset{a}{=}$ and $\\xrightarrow{f}$ with \
+            enough words between them to wrap this paragraph onto several lines.
+
+            > Quoted $\\frac{1}{2}$ text and more words to wrap the line here.
+            >
+            > $$\\begin{dcases} \\frac{1}{2} & x > 0 \\\\ 0 & x \\le 0 \\end{dcases}$$
+            """
+        let width: CGFloat = 320
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        XCTAssertEqual(blocks.count, 2)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                   contentWidth: width, math: .swiftMath)
+        for (index, block) in blocks.enumerated() {
+            guard let string = measured.converted[block.id] else { XCTFail("row \(index)"); continue }
+            let textWidth = index == 0 ? width : BlockLayout.Quote.bodyWidth(contentWidth: width, level: 1)
+            let storage = NSTextStorage(attributedString: string)
+            let layoutManager = NSLayoutManager()
+            let container = NSTextContainer(size: NSSize(width: textWidth, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            layoutManager.addTextContainer(container)
+            storage.addLayoutManager(layoutManager)
+            layoutManager.ensureLayout(for: container)
+            XCTAssertEqual(ceil(layoutManager.usedRect(for: container).height),
+                           BlockHeightMeasurer.exactHeight(text: string, width: textWidth), "row \(index)")
+            var formulas = 0
+            storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+                guard let attachment = value as? FittingMathAttachment, let image = attachment.image else { return }
+                formulas += 1
+                let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
+                let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                let size = layoutManager.attachmentSize(forGlyphAt: glyph)
+                XCTAssertEqual(size.width, image.size.width, accuracy: 0.01, "row \(index): natural size")
+                XCTAssertEqual(size.height, image.size.height, accuracy: 0.01, "row \(index): natural size")
+                let bottom = fragment.minY + layoutManager.location(forGlyphAt: glyph).y
+                XCTAssertGreaterThanOrEqual(bottom - size.height, fragment.minY - 0.01, "row \(index): above its line")
+                XCTAssertLessThanOrEqual(bottom, fragment.maxY + 0.01, "row \(index): below its line")
+            }
+            XCTAssertEqual(formulas, index == 0 ? 8 : 2, "row \(index): every formula typeset")
+            var previous: CGRect?
+            layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
+                fragment, _, _, _, _ in
+                if let previous { XCTAssertLessThanOrEqual(previous.maxY, fragment.minY + 0.01, "lines never overlap") }
+                previous = fragment
+            }
+        }
     }
 }
