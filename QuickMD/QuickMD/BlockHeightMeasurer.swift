@@ -687,6 +687,26 @@ enum BlockLayout {
             return reported > 0 ? CGFloat(reported) : nil
         }
 
+        /// The template's `mermaidHeight` message (mermaid-template.html,
+        /// `reportHeight`): the page's height and whether the render
+        /// SUCCEEDED — `rendered: false` comes only from the render's catch
+        /// branch, where the page shows Mermaid's error text. The one signal
+        /// both hosts (the inline view, the offscreen print renderer) read
+        /// before a snapshot may become a picture of the diagram.
+        struct RenderReport: Equatable {
+            let height: Double
+            let rendered: Bool
+
+            /// nil for anything but `{height: number, rendered: bool}`.
+            init?(messageBody: Any) {
+                guard let body = messageBody as? [String: Any],
+                      let height = (body["height"] as? NSNumber)?.doubleValue,
+                      let rendered = body["rendered"] as? Bool else { return nil }
+                self.height = height
+                self.rendered = rendered
+            }
+        }
+
         /// A diagram row: the diagram, the view's padding and the row's.
         static func rowHeight(diagram: CGFloat) -> CGFloat {
             diagram + 2 * verticalPadding + 2 * BlockLayout.Document.mermaidOuterVerticalPadding
@@ -1694,15 +1714,30 @@ enum MermaidGeometryStore {
 
 // MARK: - Mermaid snapshots
 
-/// Shared store of rendered-diagram snapshots, keyed by (isDark, source).
-/// Written by the inline MermaidBlockView after each successful render; read
-/// back by MermaidBlockView on re-creation AND by the PDF exporter
-/// (MermaidPDFRenderer) as a fast path before spinning up an offscreen
-/// WebView. NSCache evicts under memory pressure. Here rather than in the
-/// view's file so the unit tests compile it. Behind `ImageCache` only for its
-/// Debug test seam (same NSCache, no limits, in Release).
+/// Shared store of diagram snapshots, keyed by (isDark, source).
+///
+/// Two kinds of entry, never mixed:
+/// - SCREEN snapshots (`image` / `set`, `latest` / `setLatest`): what the
+///   inline MermaidBlockView's page showed — a diagram, or Mermaid's error
+///   text — for instant re-display when the row is re-created.
+/// - PRINT pictures (`printPicture`): only diagrams whose render REPORTED
+///   success (`BlockLayout.Mermaid.RenderReport.rendered`), in the light
+///   theme print uses, written by `recordInlineSnapshot` (at 100 %) and by
+///   the offscreen renderer (`DiagramPictures`). A diagram whose last render
+///   failed is marked instead, so print prints its source and never renders
+///   it again; until 1.17 the inline view stored its snapshot of the error
+///   text where print looked, and print showed that picture.
+///
+/// NSCache evicts under memory pressure. Here rather than in the view's file
+/// so the unit tests compile it. Behind `ImageCache` only for its Debug test
+/// seam (same NSCache, no limits, in Release).
 enum MermaidSnapshotStore {
     private static let cache = ImageCache<NSImage>()
+    /// Diagrams whose last render failed, by theme. Strings only, so a lock
+    /// and a cap instead of an NSCache; written and read on main.
+    private static let failedLock = NSLock()
+    private static var failed: Set<NSString> = []
+    static let failedLimit = 1024
 
     #if DEBUG
     /// Unit tests only: see `ImageCache.retainEntriesForTesting`. A test that
@@ -1710,10 +1745,24 @@ enum MermaidSnapshotStore {
     static func retainSnapshotsForTesting(_ retain: Bool) {
         cache.retainEntriesForTesting(retain)
     }
+
+    /// Unit tests only: forgets every failed-render mark (process-wide state,
+    /// emptied in setUp and tearDown — constraints "Tests (v1.15)").
+    static func forgetFailedDiagramsForTesting() {
+        failedLock.lock()
+        defer { failedLock.unlock() }
+        failed.removeAll()
+    }
     #endif
 
     private static func key(source: String, isDark: Bool) -> NSString {
         "\(isDark)|\(source)" as NSString
+    }
+
+    /// The inline view's screen key: its zoom and width decide the bitmap
+    /// (constraints "Mermaid snapshots (PR #29)").
+    static func screenKey(diagram: String, fontScale: CGFloat, contentWidth: CGFloat) -> String {
+        "\(fontScale)|\(contentWidth)|\(diagram)"
     }
 
     static func image(source: String, isDark: Bool) -> NSImage? {
@@ -1733,6 +1782,69 @@ enum MermaidSnapshotStore {
 
     static func setLatest(_ image: NSImage, diagram: String, isDark: Bool) {
         cache.setObject(image, forKey: key(source: "latest|" + diagram, isDark: isDark))
+    }
+
+    // MARK: Print pictures
+
+    /// What print and PDF know about `diagram` (light Mermaid theme).
+    enum PrintPicture: Equatable {
+        /// A picture of the rendered diagram.
+        case picture(NSImage)
+        /// Its last render failed: print its source, do not render it again.
+        case failed
+        /// Nothing yet: render it offscreen.
+        case unknown
+    }
+
+    static func printPicture(diagram: String) -> PrintPicture {
+        if hasFailed(diagram: diagram, isDark: false) { return .failed }
+        if let image = cache.object(forKey: key(source: "print|" + diagram, isDark: false)) {
+            return .picture(image)
+        }
+        return .unknown
+    }
+
+    /// A render of `diagram` reported success or failure (the template's
+    /// explicit signal): a failure marks it, a success clears the mark — the
+    /// mark is the LAST outcome in this theme, so a diagram that renders
+    /// again is printed again.
+    static func recordOutcome(rendered: Bool, diagram: String, isDark: Bool) {
+        let key = key(source: diagram, isDark: isDark)
+        failedLock.lock()
+        defer { failedLock.unlock() }
+        if rendered {
+            failed.remove(key)
+        } else {
+            if failed.count >= failedLimit, !failed.contains(key) { failed.removeAll() }
+            failed.insert(key)
+        }
+    }
+
+    static func hasFailed(diagram: String, isDark: Bool) -> Bool {
+        let key = key(source: diagram, isDark: isDark)
+        failedLock.lock()
+        defer { failedLock.unlock() }
+        return failed.contains(key)
+    }
+
+    /// A rendered diagram's picture for print (the offscreen renderer's, or
+    /// the inline view's at 100 % in a light window).
+    static func setPrintPicture(_ image: NSImage, diagram: String) {
+        cache.setObject(image, forKey: key(source: "print|" + diagram, isDark: false))
+    }
+
+    /// The inline view's snapshot, taken after a report of `rendered`: the
+    /// screen entries always (the row shows what the page showed, error text
+    /// included); the print picture only for a diagram that RENDERED, at
+    /// 100 %, in a light window — the only snapshot print can use as is.
+    static func recordInlineSnapshot(_ image: NSImage, rendered: Bool, diagram: String, isDark: Bool,
+                                     fontScale: CGFloat, contentWidth: CGFloat) {
+        set(image, source: screenKey(diagram: diagram, fontScale: fontScale, contentWidth: contentWidth),
+            isDark: isDark)
+        setLatest(image, diagram: diagram, isDark: isDark)
+        if rendered, !isDark, fontScale == 1 {
+            setPrintPicture(image, diagram: diagram)
+        }
     }
 }
 

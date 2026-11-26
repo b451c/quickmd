@@ -74,6 +74,13 @@ struct MarkdownView: View {
     @State private var headings: [ToCEntry] = []
     /// Transient bottom toast ("Copied 12 characters", "Opened in …"). Nil = hidden.
     @State private var toastText: String?
+    /// Print / Export jobs of this window showing "Preparing diagrams…"
+    /// (`WaitingToastJobs`): shown while any is, under a transient toast — one
+    /// shown meanwhile ends after its 1.5 s and the waiting one is back.
+    @State private var waitingToastJobs = WaitingToastJobs()
+    /// This window's live state for Print / Export as PDF: one instance for
+    /// the window's life, bound on appear, unbound on disappear.
+    @State private var exportContext = ExportWindowContext()
     /// Pre-computed focused block ID — updated only in navigateMatch/updateMatchResults
     @State private var focusedBlockId: String? = nil
     /// Pre-computed focused occurrence within the block — updated only in navigateMatch/updateMatchResults
@@ -506,7 +513,7 @@ struct MarkdownView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if let toastText {
+                if let toastText = WaitingToastJobs.text(transient: toastText, waiting: waitingToastJobs) {
                     Text(toastText)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.white)
@@ -747,6 +754,11 @@ struct MarkdownView: View {
         .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
         .focusedSceneValue(\.discardSourceChangesAction, { editSession.discardChanges() })
+        // Print / Export as PDF read this window again when their diagrams
+        // are ready: its window, its text, whether it is editing — live. The
+        // same instance every pass (compared by identity): no command view
+        // is invalidated by a body pass (`ExportWindowContext`).
+        .focusedSceneValue(\.exportWindowContext, exportContext)
         // A document can be moved or renamed while open: the session's URL
         // and the watcher follow the view's (both set on appear too). A
         // "file missing" from the old path no longer applies.
@@ -1012,6 +1024,7 @@ struct MarkdownView: View {
         .onAppear {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
             configureEditSession()
+            bindExportContext()
             if let url = documentURL {
                 RecentDocumentsStore.shared.register(url)
             }
@@ -1031,6 +1044,10 @@ struct MarkdownView: View {
             // consumes it. ⌘⇧R itself is a menu shortcut, routed through
             // `@FocusedValue` like ⌘F/⌘⇧T/⌘⇧D — a monitor would toggle every
             // open tab at once.
+            // Print's typing pause reads when a key last reached this window:
+            // the recorder's one timestamp-only monitor goes in before the
+            // first view's own, so it sees the ⌘G / Esc this one consumes.
+            KeyPressRecorder.shared.install()
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 // Every tab installs one of these monitors and ALL of them see
                 // every keypress. Per-view state alone is not enough to make
@@ -1115,6 +1132,7 @@ struct MarkdownView: View {
             previewScheduler.cancel()
             SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
             releaseEditSession()
+            exportContext.unbind()
         }
         #if APPSTORE
         // Rating prompt (App Store build only): counts this window's open once
@@ -1813,6 +1831,25 @@ struct MarkdownView: View {
                 if toastText == message { toastText = nil }
             }
         }
+    }
+
+    /// "Preparing diagrams…" while a Print / Export as PDF job (`id`) waits
+    /// for this window's diagrams (`WaitingToast` decides when): kept up
+    /// until the last job's wait ends, apart from the transient toasts.
+    private func setWaitingToast(_ id: UUID, _ shown: Bool) {
+        var jobs = waitingToastJobs
+        guard jobs.set(id, shown: shown) else { return }
+        withAnimation(shown ? .easeIn(duration: 0.15) : .easeOut(duration: 0.3)) { waitingToastJobs = jobs }
+    }
+
+    /// The closures read this view's state when Print / Export call them —
+    /// as `configureEditSession`'s do, and dropped in `onDisappear` for the
+    /// same reason (they capture the view and its @State storage).
+    private func bindExportContext() {
+        exportContext.window = { hostWindow }
+        exportContext.currentText = { currentText }
+        exportContext.isEditing = { editSession.isActive }
+        exportContext.setWaiting = { id, shown in setWaitingToast(id, shown) }
     }
 
     // MARK: - Virtualized List Plumbing
