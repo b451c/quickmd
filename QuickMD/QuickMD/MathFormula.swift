@@ -709,10 +709,11 @@ enum MathLineBreaking {
         }
     }
 
-    /// The most `{…}` groups `groupedAtoms` parses to see whether they are
-    /// bare (each costs two parses of what comes before it; a script's
-    /// argument is not parsed), and the most top-level colour switches a
-    /// formula that breaks may have; a formula with more does not break.
+    /// The most `{…}` groups `groupedAtoms` parses to find what the parser
+    /// flattens (each costs two parses of what comes before it; only bare
+    /// groups and font commands' arguments that could hold a break point
+    /// count), and the most top-level colour switches a formula that breaks
+    /// may have; a formula with more does not break.
     static let maximumGroups = 64
 
     /// The indices of `atoms` (a formula's top-level list as the engine
@@ -880,46 +881,109 @@ enum MathLineBreaking {
     /// indices in the list as parsed, before `finalized`) that lie inside a
     /// `{…}` group the parser flattens into the list — a bare one, or a font
     /// command's argument (`\text{…}`, `\mathrm{…}`) — but for each group's
-    /// FIRST atom (a line may start before it); nil when there are more than
-    /// `maximumGroups` groups. The group's extent is found by parsing what
-    /// comes before it and what ends with it: the count of top-level atoms
-    /// grows by the group's own. A `{` whose content the parser keeps in one
-    /// atom (`\frac{…}`, `\sqrt{…}`, `\begin{…}`) leaves a prefix that does
-    /// not parse or a count that grows by one at most.
+    /// FIRST atom (a line may start before it); nil when more than
+    /// `maximumGroups` such groups could hold a break point. The group's
+    /// extent is found by parsing what comes before it and what ends with it:
+    /// the count of top-level atoms grows by the group's own.
+    ///
+    /// Only those groups are parsed and counted (round 9: every top-level `{`
+    /// counted, so 33 fractions, `\frac{1}{1} + … + \frac{1}{33}`, were 66
+    /// groups and never broke). Skipped, unparsed, as one atom: the
+    /// arguments of a command that is neither a font command nor a symbol
+    /// (`\frac{…}{…}`, `\sqrt[3]{…}`, `\hat{…}`, `\textcolor{…}{…}`,
+    /// `\operatorname{…}` — one operator atom), every group that directly
+    /// follows one of them or its `]`, a script's argument (`x_{12}`), and
+    /// whatever lies inside `\begin…\end` or `\left…\right`. After a symbol
+    /// (`\alpha {a + b}`) or a style command a `{` is bare, as the parser
+    /// reads it. A group whose text has no operator character and no command
+    /// (`\mathrm{d}`, `{12}`) cannot hold a break point: not parsed either.
     static func groupedAtoms(in latex: String) -> Set<Int>? {
         let bytes = Array(latex.utf8)
         var grouped = Set<Int>()
-        var depth = 0
         var groups = 0
+        /// How the next `{` of the top level is read: flattened into the
+        /// list (bare, a font command's), a command's argument (it and the
+        /// groups right after it), a script's argument (it alone).
+        enum Next { case flattened, argument, script }
+        var next = Next.flattened
+        /// Inside a command's `[…]`: until its `]`.
+        var inOptional = false
+        /// Open `\begin` and `\left`: inside them nothing is the top level.
+        var nesting = 0
         var index = 0
         while index < bytes.count {
-            switch bytes[index] {
-            case UInt8(ascii: "\\"):
-                index += 1   // an escaped brace is no group
-            case UInt8(ascii: "{"):
-                guard depth == 0, let close = closingBrace(bytes, from: index) else {
-                    depth += 1
-                    break
+            let byte = bytes[index]
+            if byte == UInt8(ascii: "\\") {
+                var end = index + 1
+                while end < bytes.count, isLetter(bytes[end]) { end += 1 }
+                guard end > index + 1 else {
+                    // A control symbol (`\{`, `\,`, `\\`): no argument.
+                    if !inOptional { next = .flattened }
+                    index = min(index + 2, bytes.count)
+                    continue
                 }
-                // A script's argument (`x_{12}`) is never a bare group: not parsed.
-                let previous = bytes[..<index].last { $0 != UInt8(ascii: " ") }
-                if previous != UInt8(ascii: "^"), previous != UInt8(ascii: "_") {
-                    groups += 1
-                    if groups > maximumGroups { return nil }
-                    if let before = topLevelCount(bytes[..<index]), let through = topLevelCount(bytes[...close]),
-                       through - before > 1 {
-                        grouped.formUnion((before + 1)..<through)
+                if !inOptional {
+                    let name = String(decoding: bytes[(index + 1)..<end], as: UTF8.self)
+                    switch name {
+                    case "begin", "left": nesting += 1
+                    case "end", "right": nesting = max(0, nesting - 1)
+                    default: break
                     }
+                    next = MTMathAtomFactory.fontStyleWithName(name) != nil
+                        || MTMathAtomFactory.atom(forLatexSymbol: name) != nil ? .flattened : .argument
                 }
-                index = close   // the group's inside is not the top level
-            case UInt8(ascii: "}"):
-                depth = max(0, depth - 1)
-            default:
-                break
+                index = end
+                continue
+            }
+            if byte == UInt8(ascii: "{") {
+                guard let close = closingBrace(bytes, from: index) else { return grouped }
+                if !inOptional {
+                    if nesting == 0, next == .flattened, mayHoldABreak(bytes[(index + 1)..<close]) {
+                        groups += 1
+                        if groups > maximumGroups { return nil }
+                        if let before = topLevelCount(bytes[..<index]), let through = topLevelCount(bytes[...close]),
+                           through - before > 1 {
+                            grouped.formUnion((before + 1)..<through)
+                        }
+                    }
+                    // A command's next group is its next argument; after a
+                    // script's, a font command's or a bare group, a `{` is bare.
+                    if next != .argument { next = .flattened }
+                }
+                index = close + 1   // the group's inside is not the top level
+                continue
+            }
+            if inOptional {
+                if byte == UInt8(ascii: "]") { inOptional = false }
+            } else {
+                switch byte {
+                case UInt8(ascii: "^"), UInt8(ascii: "_"): next = .script
+                // A command's optional argument (`\sqrt[3]{…}`): its arguments go on.
+                case UInt8(ascii: "["): if next == .argument { inOptional = true } else { next = .flattened }
+                case UInt8(ascii: " "), UInt8(ascii: "\n"), UInt8(ascii: "\t"): break
+                default: next = .flattened
+                }
             }
             index += 1
         }
         return grouped
+    }
+
+    /// Whether the text of a group could hold a relation or a binary
+    /// operator: an operator character, any command, or any character past
+    /// ASCII (`≤`, `×` typed as they are).
+    private static func mayHoldABreak(_ text: ArraySlice<UInt8>) -> Bool {
+        text.contains { byte in
+            switch byte {
+            case UInt8(ascii: "+"), UInt8(ascii: "-"), UInt8(ascii: "*"), UInt8(ascii: "="), UInt8(ascii: "<"),
+                 UInt8(ascii: ">"), UInt8(ascii: ":"), UInt8(ascii: "\\"): return true
+            default: return byte >= 0x80
+            }
+        }
+    }
+
+    private static func isLetter(_ byte: UInt8) -> Bool {
+        (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z")) || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
     }
 
     /// How many top-level atoms `slice` parses to (before `finalized`), or

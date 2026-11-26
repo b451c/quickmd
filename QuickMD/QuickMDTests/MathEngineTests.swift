@@ -1934,8 +1934,11 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(Self.breaks(#"12 + {3 + 4} = 7"#), "12|+3+4|=7")
         // A switch inside a number cannot be told apart: no breaking.
         XCTAssertEqual(Self.breaks(#"1\color{red}2 + 3"#), "no break list")
-        // Past `maximumGroups` bare groups a formula does not break.
+        // Past `maximumGroups` bare groups that could hold a break a formula
+        // does not break; groups that cannot (`{a}`) are not counted.
         XCTAssertNil(MathLineBreaking.groupedAtoms(
+            in: (0...MathLineBreaking.maximumGroups).map { _ in "{a+b}+" }.joined() + "c"))
+        XCTAssertNotNil(MathLineBreaking.groupedAtoms(
             in: (0...MathLineBreaking.maximumGroups).map { _ in "{a}+" }.joined() + "b"))
     }
 
@@ -2476,5 +2479,38 @@ final class MathEngineTests: XCTestCase {
         let shown = NSImage(size: view.naturalSize)
         shown.addRepresentation(Self.bitmap(view.naturalSize, background: background) { view.draw(view.bounds) })
         XCTAssertGreaterThan(Self.visiblePixels(shown, on: background), 0)
+    }
+
+    // MARK: - v1.17: review of rounds 6–7 (round 9)
+
+    /// F1: only a group the parser flattens into the list — a bare one, a
+    /// font command's argument — and that could hold a break point counts
+    /// toward `maximumGroups` (each such group costs two parses). Until
+    /// round 9 every top-level `{` counted, a fraction's two arguments too:
+    /// 33 fractions (66 groups), 33 second derivatives and 69 terms with
+    /// `\mathrm{d}x` never broke and shrank to about 0.3 at 300 pt. Control:
+    /// with every `{` counted, the three return nil and stay on one line.
+    func testCommandArgumentsDoNotCountAsGroups() {
+        let fractions = (1...33).map { #"\frac{1}{\#($0)}"# }.joined(separator: " + ")
+        let derivatives = (1...33).map { #"\frac{\partial^2 u}{\partial x_{\#($0)}^2}"# }.joined(separator: " + ")
+        let differentials = (1...69).map { #"f_{\#($0)}\,\mathrm{d}x"# }.joined(separator: " + ")
+        for latex in [fractions, derivatives, differentials] {
+            let label = String(latex.prefix(40))
+            XCTAssertNotNil(MathLineBreaking.groupedAtoms(in: latex), label)
+            guard let natural = MathFormula.cachedDisplay(latex, fontSize: 20, textColor: .black, background: .white),
+                  let layout = MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
+                                                         columnWidth: 300) else { XCTFail(label); continue }
+            XCTAssertFalse(layout.display === natural.display, "\(label): broken at 300 pt")
+            XCTAssertGreaterThanOrEqual(BlockLayout.Math.displayScale(formulaWidth: layout.size.width, columnWidth: 300),
+                                        0.5, label)
+        }
+        // What is read as one atom, what is flattened (kept whole, a line may start before it).
+        let cases: [(String, String)] = [
+            (#"\sqrt[3]{a+b} + c = {d + e}"#, "□|+c|=d+e"),
+            (#"x^{2}{a + b} = c"#, "xa+b|=c"),
+            (#"\mathrm{d}x + {a + b} = c"#, "dx|+a+b|=c"),
+            (#"\hat{a} + \textcolor{red}{b + c} = {d - e}"#, "\u{0302}|+□|=d−e"),
+        ]
+        for (latex, expected) in cases { XCTAssertEqual(Self.breaks(latex), expected, latex) }
     }
 }
