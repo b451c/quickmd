@@ -218,7 +218,10 @@ struct MarkdownBlock: Identifiable, Sendable {
                       container: id, opensContainer: opensContainer)
     }
 
-    /// This block with another content, everything else kept.
+    /// This block with another content, everything else kept — a formula
+    /// shown as its source (`MathRendering.substitutingUntypesettableMath`)
+    /// stays where the formula was: in its `<details>`, under its list item,
+    /// joined to its row as parsed.
     func replacingContent(_ content: BlockContent, substitutesFormula: Bool) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
@@ -356,7 +359,9 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: "svg-\(index)", content: .svgImage(source: source), sourceLine: sourceLine)
     }
     /// The header row of an HTML container (`<details>`'s `<summary>`):
-    /// text, drawn with the disclosure control in its leading indent.
+    /// text, drawn with the disclosure control BESIDE it, in a column of its
+    /// own left of the caption (`BlockLayout.ContainerSummary`) — never in
+    /// the text.
     static func containerSummary(index: Int, _ attributed: AttributedString, container: HTMLContainer,
                                  sourceLine: Int) -> MarkdownBlock {
         let text = MarkdownBlock.text(index: index, attributed, sourceLine: sourceLine)

@@ -1514,17 +1514,28 @@ struct MarkdownView: View {
                     }
                 )
                 if let container = block.opensContainer {
-                    // A `<details>` summary: the control, then the caption
-                    // beside it (`BlockLayout.ContainerSummary`, the width
-                    // the measurer wrapped it at). A click on the caption
-                    // toggles too, through its link.
-                    HStack(alignment: .top, spacing: 0) {
-                        ContainerDisclosureControl(isOpen: containers.isOpen(container), theme: theme,
-                                                   fontScale: scale) {
-                            toggleContainer(container.id)
+                    // A `<details>` summary: the caption padded by the
+                    // control's column — the width the measurer wrapped it
+                    // at, from the same function — and the control laid OVER
+                    // that column. An overlay, not an HStack sibling: an
+                    // HStack re-negotiates a representable's width every
+                    // pass (constraints, "Scroll freeze" rule 4), and an
+                    // overlay cannot make the row taller than measured. A
+                    // click on the caption toggles too, through its link.
+                    let column = BlockLayout.ContainerSummary.controlColumnWidth(
+                        contentWidth: measured.table.contentWidth, fontScale: scale)
+                    text
+                        .padding(.leading, column)
+                        .overlay(alignment: .topLeading) {
+                            ContainerDisclosureControl(
+                                isOpen: containers.isOpen(container),
+                                caption: textBlockMeta[block.id]?.plain ?? String(attributedString.characters),
+                                defaultCaption: MarkdownBlockParser.defaultSummary(of: container.kind),
+                                theme: theme, fontScale: scale, width: column,
+                                firstLineInkTop: summaryFirstLineInkTop(block, container)) {
+                                toggleContainer(container.id)
+                            }
                         }
-                        text
-                    }
                 } else {
                     text
                 }
@@ -1632,6 +1643,17 @@ struct MarkdownView: View {
     /// innermost one and up its parents).
     private func revealContainers(of blockId: String) {
         containers.reveal(blockId: blockId)
+    }
+
+    /// Where the measured caption's first-line capitals start, from its row's
+    /// rhythm input (`BlockLayout.ContainerSummary.controlCentreY`) — nil
+    /// while `block` is not this parse's summary row or not measured yet.
+    private func summaryFirstLineInkTop(_ block: MarkdownBlock, _ container: HTMLContainer) -> CGFloat? {
+        guard let row = containers.summaryRow(of: container), row < cachedBlocks.count,
+              cachedBlocks[row].id == block.id, row < measured.rhythm.count,
+              measured.table.count == cachedBlocks.count,
+              measured.rhythm[row].role == .text else { return nil }
+        return measured.rhythm[row].edges.inkAbove
     }
 
     // MARK: - Search Helpers
@@ -2184,48 +2206,74 @@ struct SystemColorSchemeReader: NSViewRepresentable {
 
 /// The control of a `<details>` summary row: a filled triangle (GitHub's
 /// disclosure marker) in its own column left of the caption
-/// (`BlockLayout.ContainerSummary.controlWidth`), centred on the first
-/// line, pointing right when closed and down when open.
+/// (`BlockLayout.ContainerSummary.controlColumnWidth`), beside the caption's
+/// first line (`controlCentreY`), pointing right when closed and down when
+/// open. Every number comes from `BlockLayout.ContainerSummary`.
 ///
 /// No text view lies under it, so it is no part of the text. The click, the
 /// cursor and the tooltip belong to an AppKit view over the triangle
 /// (`DisclosureHitArea`): as the view under the pointer it receives the
 /// cursor updates, which the cell's hosting view would otherwise answer
 /// with the arrow.
+///
+/// Accessibility: one button, labelled with the caption, valued
+/// "expanded" / "collapsed"; its action toggles.
 struct ContainerDisclosureControl: View {
     let isOpen: Bool
+    /// The caption as plain text (the accessibility label).
+    let caption: String
+    /// What the label says for a caption with no text.
+    let defaultCaption: String
     let theme: MarkdownTheme
     let fontScale: CGFloat
+    /// The control's column, `BlockLayout.ContainerSummary.controlColumnWidth`.
+    let width: CGFloat
+    /// See `BlockLayout.ContainerSummary.controlCentreY`.
+    let firstLineInkTop: CGFloat?
     let toggle: () -> Void
 
     /// What a click does: the control's tooltip and the caption's.
     static func toolTip(isOpen: Bool) -> String { isOpen ? "Collapse" : "Expand" }
 
+    private typealias Metrics = BlockLayout.ContainerSummary
+
     var body: some View {
+        // The font is resolved through the fonts' cache, the line box once
+        // per font and size (`plainLine`): nothing is laid out per body.
         let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * fontScale)
-        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        let lineHeight = Metrics.plainLine(font).height
+        let centre = Metrics.controlCentreY(firstLineInkTop: firstLineInkTop, font: font)
+        let label = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         Image(systemName: "arrowtriangle.right.fill")
-            .font(.system(size: 9 * fontScale))
+            .font(.system(size: Metrics.glyphSize(fontScale: fontScale)))
             .foregroundColor(theme.textColor)
             .rotationEffect(.degrees(isOpen ? 90 : 0))
-            .frame(width: BlockLayout.ContainerSummary.controlWidth(fontScale: fontScale), height: lineHeight)
+            // A first line's box tall, centred where the caption's first
+            // line puts it.
+            .frame(width: width, height: lineHeight)
             .overlay(DisclosureHitArea(toolTip: Self.toolTip(isOpen: isOpen), action: toggle))
+            .padding(.top, max(0, centre - lineHeight / 2))
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(Self.toolTip(isOpen: isOpen))
+            .accessibilityLabel(label.isEmpty ? defaultCaption : label)
+            .accessibilityValue(isOpen ? "expanded" : "collapsed")
             .accessibilityAction { toggle() }
     }
 }
 
 /// A transparent AppKit view that is clicked (`action` on a mouse-up inside
 /// it), shows the pointing hand while the pointer is over it, and has a
-/// tooltip.
+/// tooltip. A press on it gives the document the keyboard, as a press
+/// anywhere else in a row does, but starts no selection.
 struct DisclosureHitArea: NSViewRepresentable {
     let toolTip: String
     let action: () -> Void
 
     final class HitView: NSView {
         var action: () -> Void = {}
+        /// The row's document selection (`BlockSelectionContext`, from the
+        /// cell's environment): who takes the keyboard on a press.
+        weak var selectionController: SelectionController?
         private var tracking: NSTrackingArea?
 
         override func updateTrackingAreas() {
@@ -2240,8 +2288,13 @@ struct DisclosureHitArea: NSViewRepresentable {
         override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
         // A click in a background window acts at once, like a link.
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        // Taken here, so the list starts no selection from it.
-        override func mouseDown(with event: NSEvent) {}
+        // Taken here, so the list starts no selection from it (and keeps the
+        // one it has). The document becomes first responder all the same: a
+        // press in the triangle with the find field focused left ⌘C and the
+        // arrow keys in the field.
+        override func mouseDown(with event: NSEvent) {
+            selectionController?.takeFocusForClick()
+        }
         override func mouseUp(with event: NSEvent) {
             guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
             action()
@@ -2254,11 +2307,13 @@ struct DisclosureHitArea: NSViewRepresentable {
         let view = HitView()
         view.action = action
         view.toolTip = toolTip
+        view.selectionController = context.environment.blockSelection?.controller
         return view
     }
 
     func updateNSView(_ view: HitView, context: Context) {
         view.action = action
+        view.selectionController = context.environment.blockSelection?.controller
         if view.toolTip != toolTip { view.toolTip = toolTip }
     }
 }

@@ -2174,6 +2174,16 @@ final class SelectionController: NSObject {
         refreshTextViews()
     }
 
+    /// A press on a row's own control that starts no selection (the
+    /// `<details>` triangle, `DisclosureHitArea`): the document still takes
+    /// the keyboard, as after any press in it (S-D4) — ⌘C and the arrow
+    /// keys then act on the document, not on the search field the reader
+    /// came from.
+    func takeFocusForClick() {
+        guard let tableView, let window = tableView.window, window.firstResponder !== tableView else { return }
+        window.makeFirstResponder(tableView)
+    }
+
     // MARK: - Registry (S-D5)
 
     func register(_ view: SelfSizingTextView, blockId: String) {
@@ -2583,7 +2593,7 @@ final class SelectionController: NSObject {
         guard let tableView, let window = tableView.window else { return }
         // S-D4: a click anywhere makes the table the first responder, so ⌘C
         // works after clicking a gap (it used to be disabled there).
-        if window.firstResponder !== tableView { window.makeFirstResponder(tableView) }
+        takeFocusForClick()
         if event.modifierFlags.contains(.control) {
             NSMenu.popUpContextMenu(contextMenu(for: event), with: event, for: tableView)
             return

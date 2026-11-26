@@ -217,18 +217,77 @@ enum BlockLayout {
     /// A `<details>` summary row (`MarkdownBlock.opensContainer`): the
     /// disclosure control, then the caption's text view beside it — never
     /// under it, so the control is no part of the text (its cursor, clicks
-    /// and tooltip are its own). The measurer wraps the caption at
-    /// `textWidth`, the view gives the control `controlWidth`.
+    /// and tooltip are its own). The view pads the caption by
+    /// `controlColumnWidth` and lays the control over that padding; the
+    /// measurer wraps the caption at `textWidth` — both from the ONE
+    /// function, so the drawn wrap is the measured one.
     enum ContainerSummary {
         /// The control's column at 100 % zoom.
         static let controlWidth: CGFloat = 18
+        /// The triangle's point size at 100 % zoom (print: always this).
+        static let glyphSize: CGFloat = 9
 
-        static func controlWidth(fontScale: CGFloat) -> CGFloat { controlWidth * fontScale }
+        /// The control's column at `fontScale`, in WHOLE points: the caption
+        /// starts at this x, and SwiftUI would round a fractional one
+        /// (110 % made 19.8), so the drawn wrap width could differ from the
+        /// measured one. Print uses it at 100 %.
+        static func controlWidth(fontScale: CGFloat) -> CGFloat { (controlWidth * fontScale).rounded() }
 
-        /// The width the caption wraps at: the column less the control.
-        static func textWidth(contentWidth: CGFloat, fontScale: CGFloat) -> CGFloat {
-            BlockLayout.clampedWidth(contentWidth - min(controlWidth(fontScale: fontScale), contentWidth / 2))
+        /// The control's column in a `contentWidth` column: `controlWidth`,
+        /// never more than half the column (a narrow window keeps half for
+        /// the caption). A column not laid out yet (0) is not capped.
+        static func controlColumnWidth(contentWidth: CGFloat, fontScale: CGFloat) -> CGFloat {
+            let width = controlWidth(fontScale: fontScale)
+            return contentWidth > 0 ? min(width, floor(contentWidth / 2)) : width
         }
+
+        static func glyphSize(fontScale: CGFloat) -> CGFloat { glyphSize * fontScale }
+
+        /// The width the caption wraps at: the column less the control's.
+        static func textWidth(contentWidth: CGFloat, fontScale: CGFloat) -> CGFloat {
+            BlockLayout.clampedWidth(contentWidth - controlColumnWidth(contentWidth: contentWidth,
+                                                                       fontScale: fontScale))
+        }
+
+        /// Where the triangle's centre sits below the row's top.
+        ///
+        /// On a plain first line (the caption's text in `font`) in the middle
+        /// of its line box, as it always was. A first line whose text sits
+        /// lower — a caption that starts with a formula taller than the text
+        /// — moves it down by as much, so it stays beside the text, as a
+        /// browser's disclosure marker sits on the first line. `firstLineInkTop`
+        /// is where the measured caption's first-line capitals start
+        /// (`Spacing.Edges.inkAbove` of its row, `MeasuredBlocks.rhythm`);
+        /// nil before the row is measured: the plain line. `font` is the
+        /// body font at the row's zoom.
+        static func controlCentreY(firstLineInkTop: CGFloat?, font: NSFont) -> CGFloat {
+            let plain = plainLine(font)
+            let drop = firstLineInkTop.map { max(0, $0 - (plain.baselineOffset - font.capHeight)) } ?? 0
+            return plain.height / 2 + drop
+        }
+
+        /// TextKit 1's line box of a line set in `font` alone: its height and
+        /// where its baseline is. Computed once per font and size, not per
+        /// body evaluation of the control (a layout manager per call).
+        static func plainLine(_ font: NSFont) -> (height: CGFloat, baselineOffset: CGFloat) {
+            let key = "\(font.fontName)|\(font.pointSize)" as NSString
+            if let cached = plainLineCache.object(forKey: key) {
+                return (cached.sizeValue.height, cached.sizeValue.width)
+            }
+            let layoutManager = NSLayoutManager()
+            let line = (height: layoutManager.defaultLineHeight(for: font),
+                        baselineOffset: layoutManager.defaultBaselineOffset(for: font))
+            plainLineCache.setObject(NSValue(size: NSSize(width: line.baselineOffset, height: line.height)),
+                                     forKey: key)
+            return line
+        }
+
+        /// NSCache: thread-safe; a miss only recomputes two font metrics.
+        private static let plainLineCache: NSCache<NSString, NSValue> = {
+            let cache = NSCache<NSString, NSValue>()
+            cache.countLimit = 64
+            return cache
+        }()
 
         /// The text width of `block`'s row: the summary's, or `textWidth`
         /// for any other text row.

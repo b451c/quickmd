@@ -3,7 +3,8 @@ import AppKit
 
 /// `<details>` on the view side (`ContainerPresentation.swift`): what the
 /// list shows, the reader's choices across re-parses, how a toggle reaches
-/// the list (rows, scroll anchor, selection) and the cost of deep nesting.
+/// the list (rows, scroll anchor, selection), the cost of deep nesting and
+/// the summary row's metrics.
 ///
 /// Negative controls (each checked by breaking the code on purpose and
 /// seeing the named test fail):
@@ -11,7 +12,8 @@ import AppKit
 /// - the update rule ignoring the row ids → `testATogglePairWithTheSameCountReinstalls`;
 /// - keys made of the positional id → `testTheReadersChoiceFollowsItsCaptionAcrossAContainerAddedAbove`;
 /// - a selection always cleared on a toggle → `testASelectionIsCarriedAcrossAToggleAbove`;
-/// - the per-body (quadratic) container tagging → `testTenThousandNestedDetailsCostLinearTime`.
+/// - the per-body (quadratic) container tagging → `testTenThousandNestedDetailsCostLinearTime`;
+/// - an unrounded control column → `testTheCaptionWrapsAtTheColumnLessAWholePointControl`.
 final class ContainerPresentationTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -286,5 +288,57 @@ final class ContainerPresentationTests: XCTestCase {
             return { _ = run(input) }
         }
         XCTAssertLessThan(cost.ratio, 24, cost.description)
+    }
+
+    // MARK: - V6: the summary row's metrics
+
+    func testTheCaptionWrapsAtTheColumnLessAWholePointControl() throws {
+        typealias Summary = BlockLayout.ContainerSummary
+        let caption = String(repeating: "A caption long enough to wrap several times ", count: 12)
+        let width: CGFloat = 400
+        for scale: CGFloat in [0.5, 1, 1.1, 1.25, 1.75] {
+            let control = Summary.controlColumnWidth(contentWidth: width, fontScale: scale)
+            XCTAssertEqual(control, control.rounded(), "whole points at \(scale)")
+            XCTAssertEqual(control, (Summary.controlWidth * scale).rounded(), "at \(scale)")
+            XCTAssertEqual(Summary.textWidth(contentWidth: width, fontScale: scale), width - control, "at \(scale)")
+            let blocks = parse("<details>\n<summary>\(caption)</summary>\n</details>", fontScale: scale)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
+                                                       contentWidth: width, heightSeeds: [:], math: nil)
+            let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+            XCTAssertEqual(measured.table.heights[0],
+                           BlockHeightMeasurer.textInk(text: ns, width: width - control).height, "at \(scale)")
+        }
+        XCTAssertEqual(Summary.controlColumnWidth(contentWidth: 20, fontScale: 1), 10, "at most half the column")
+    }
+
+    func testTheControlSitsMidLineBesideAPlainCaptionAndFollowsALowerOne() {
+        typealias Summary = BlockLayout.ContainerSummary
+        for scale: CGFloat in [1, 1.25] {
+            let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * scale)
+            let line = Summary.plainLine(font)
+            XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: nil, font: font), line.height / 2)
+            for caption in ["Plain caption", "<b>Bold</b> caption"] {
+                let blocks = parse("<details>\n<summary>\(caption)</summary>\n</details>", fontScale: scale)
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
+                                                           contentWidth: 400, heightSeeds: [:], math: nil)
+                let inkTop = measured.rhythm[0].edges.inkAbove
+                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: inkTop, font: font), line.height / 2,
+                               accuracy: 0.01, "\(caption) at \(scale): where the control always was")
+                XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: inkTop + 6, font: font),
+                               line.height / 2 + 6, accuracy: 0.01, "text 6 pt lower: the control too")
+            }
+        }
+    }
+
+    func testASubstitutedFormulaStaysInItsContainer() {
+        let refusing = MathRendering(inlineImage: { _, _, _ in nil }, displayHeight: { _, _, _ in 40 },
+                                     typesets: { _ in false })
+        let parsed = parse("<details>\n<summary>S</summary>\n\n$$\n\\not\\le\n$$\n</details>\n\n- item\n\n  $$\n  x\n  $$")
+        let blocks = refusing.substitutingUntypesettableMath(in: parsed)
+        XCTAssertTrue(blocks.contains { $0.substitutesFormula }, "fixture: a formula was substituted")
+        XCTAssertEqual(blocks.map(\.container), parsed.map(\.container), "a closed section keeps hiding it")
+        XCTAssertEqual(blocks.map(\.listIndent), parsed.map(\.listIndent))
+        XCTAssertEqual(blocks.map(\.joinsPrevious), parsed.map(\.joinsPrevious))
+        XCTAssertEqual(blocks.map(\.isFrontMatter), parsed.map(\.isFrontMatter))
     }
 }
