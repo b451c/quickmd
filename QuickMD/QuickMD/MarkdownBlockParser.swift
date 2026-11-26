@@ -2488,6 +2488,11 @@ struct MarkdownBlockParser: Sendable {
     /// outside fenced code.)
     struct DefinitionPlacement {
         private(set) var paragraphOpen = false
+        /// The open paragraph is a list item's own (an item line opened or
+        /// interrupted it): a Setext underline under it is lazy text, never
+        /// a heading, as the block loop reads it (`setextParagraphStart`;
+        /// GitHub: `- a⏎--⏎[x]: url` keeps the definition as the item's text).
+        private var itemParagraph = false
         /// The quote group being read, grouped as the block loop groups it:
         /// what its lines end in (`QuoteTip`) and its `>` count. A line with
         /// more markers opens a nested quote, a new group; one with fewer
@@ -2680,10 +2685,15 @@ struct MarkdownBlockParser: Sendable {
             let nsRange = NSRange(line.startIndex..., in: line)
             if MarkdownBlockParser.headerRegex.firstMatch(in: line, range: nsRange) != nil
                 || MarkdownRenderer.isThematicBreak(line)
-                || (paragraphOpen && marker.range(of: MarkdownTheme.setextH1Pattern,
-                                                   options: .regularExpression) != nil) {
+                || (paragraphOpen && !itemParagraph
+                    && (marker.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil
+                        || marker.range(of: MarkdownTheme.setextH2Pattern, options: .regularExpression) != nil)) {
                 paragraphOpen = false
                 return nil
+            }
+            if !paragraphOpen { itemParagraph = false }
+            if MarkdownRenderer.isListItem(line), !paragraphOpen || MarkdownRenderer.canInterruptParagraph(line) {
+                itemParagraph = true
             }
             paragraphOpen = true
             return nil

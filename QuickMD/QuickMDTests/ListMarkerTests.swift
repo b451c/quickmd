@@ -9,7 +9,9 @@ import AppKit
 /// - an EMPTY item (`-`, `1.`, a marker followed by nothing) draws its
 ///   marker and counts in its list; it cannot interrupt a paragraph, opens
 ///   none, takes the next line indented to it as its text, and ends at a
-///   blank line when nothing came yet.
+///   blank line when nothing came yet;
+/// - one or two dashes under paragraph text (`foo⏎-`, `foo⏎--`) make it a
+///   Setext heading, as three always did.
 ///
 /// Expected structures come from GitHub's renderer (`gh api markdown -f
 /// mode=gfm`, 2026-11-26, generic sample text); the relevant HTML is quoted
@@ -19,7 +21,7 @@ import AppKit
 /// test below fails there but `testWhatIsAMarker` (no reader yet: it does
 /// not compile) and `testListMarkersParseInLinearTime` (linear before too) —
 /// empty items drew "-" / "1." as paragraph text, a tab after a bullet was
-/// text.
+/// text, `foo⏎--` was the text "foo --".
 final class ListMarkerTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -397,6 +399,47 @@ final class ListMarkerTests: XCTestCase {
     func testKnownDeviationsOfEmptyItems() throws {
         // GitHub `<ul><li><p>a</p><p>para</p></li></ul><ol><li></li></ol>`.
         XCTAssertEqual(try rows("- a\n\n  para\n1."), ["• a", "para 1."])
+    }
+
+    // MARK: - Setext headings with one or two dashes
+
+    /// `foo⏎-` and `foo⏎--` are headings, as `foo⏎---` always was.
+    func testOneOrTwoDashesUnderTextMakeAHeading() throws {
+        // <h2>text</h2> for each
+        for markdown in ["text\n-", "text\n--", "text\n- ", "text\n---", "text\n -"] {
+            XCTAssertEqual(try rows(markdown), ["H2:text"], markdown.debugDescription)
+        }
+        // <h2>para</h2><p>more</p>
+        XCTAssertEqual(try rows("para\n- \nmore"), ["H2:para", "more"])
+        // <h2>foo</h2><ul><li>b</li></ul>
+        XCTAssertEqual(try rows("foo\n-\n- b"), ["H2:foo", "• b"])
+        // <p>text</p><hr>: a spaced rule is no underline
+        XCTAssertEqual(try rows("text\n- - -"), ["text", "HR"])
+        // Under an item's text at the margin: <ul><li>a</li><li></li></ul>
+        // and <ul><li>a<br>--</li></ul> (a lazy line)
+        XCTAssertEqual(try rows("- a\n-"), ["• a | •"])
+        XCTAssertEqual(try rows("- a\n--"), ["• a --"])
+        // <h2>para</h2><p><a href="http://e.com">x</a></p>: the heading
+        // ends the paragraph, so the definition defines.
+        let defined = try rows("para\n-\n[x]: http://e.com\n\n[x]")
+        XCTAssertEqual(defined, ["H2:para", "x"])
+        // Under an item's text the underline is lazy text, and so is the
+        // definition after it: <ul><li>a<br>--<br>[x]: <a …>http://e.com</a></li></ul><p>[x]</p>
+        // (the same for `===`, which the pre-pass read as a heading's end
+        // until 1.16).
+        for underline in ["--", "==="] {
+            let lazy = try rows("- a\n\(underline)\n[x]: http://e.com\n\n[x]")
+            XCTAssertEqual(lazy, ["• a \(underline) [x]: http://e.com", "[x]"], underline)
+        }
+        // In a quote: <blockquote><h2>a</h2></blockquote><p>b</p> — the
+        // underline ends the quote's paragraph, `b` is not lazily the quote's.
+        XCTAssertEqual(try rows("> a\n> -\nb"), ["blockquote", "b"])
+        // Source Edit tints both lines as the heading.
+        let text = "foo\n--\nbody" as NSString
+        let spans = SourceTint.spans(for: parse(text as String), lineStarts: SourceEditSupport.lineStarts(in: text),
+                                     in: text)
+        XCTAssertEqual(spans.map { text.substring(with: $0.range) }, ["foo\n--"])
+        XCTAssertEqual(spans.map(\.kind), [.heading])
     }
 
     // MARK: - Cost

@@ -332,10 +332,14 @@ struct MarkdownTheme: Sendable, Identifiable {
     /// Example: Title\n=====
     static let setextH1Pattern = #"^=+[ \t]*$"#
 
-    /// Matches setext H2 underline: three or more - signs
+    /// Matches setext H2 underline: one or more - signs (CommonMark, GitHub:
+    /// `Subtitle⏎-` and `Subtitle⏎--` are headings too). Under paragraph
+    /// text the underline wins over an empty list item (`-` cannot
+    /// interrupt a paragraph) and over a rule (`---`); `- - -` is a rule.
+    /// Until 1.16 it took three or more, so `Subtitle⏎--` was the text
+    /// "Subtitle --".
     /// Example: Subtitle\n-------
-    /// Note: Must be 3+ to distinguish from horizontal rule in some contexts
-    static let setextH2Pattern = #"^-{3,}[ \t]*$"#
+    static let setextH2Pattern = #"^-+[ \t]*$"#
 }
 
 // MARK: - Color Hex Extension
