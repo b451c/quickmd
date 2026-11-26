@@ -806,9 +806,12 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The one renderer is `MathImage.asImage()` line for line: a formula
-    /// without colours, drawn inside the engine's box, is the same image,
-    /// pixel for pixel, in both styles. Where the engine draws outside its
-    /// box, the image is larger by that (MathImage cuts it off).
+    /// without colours, drawn inside the engine's box and at least half its
+    /// font size tall, is the same image, pixel for pixel, in both styles.
+    /// Where the engine draws outside its box, the image is larger by that
+    /// (MathImage cuts it off); a shorter formula (`x` alone at 20 pt) is
+    /// centred in its image instead of pushed below it
+    /// (`testAFormulaShorterThanHalfItsFontSizeDrawsInsideItsImage`).
     func testTheRendererDrawsWhatMathImageDraws() {
         for latex in [#"\sqrt[3]{x}"#, #"a + \sqrt[3]{80x}"#, #"\overrightarrow{x}"#, #"\overrightarrow{AB}"#] {
             var reference = MathImage(latex: latex, fontSize: 20, textColor: .black)
@@ -818,7 +821,7 @@ final class MathEngineTests: XCTestCase {
             XCTAssertTrue(whole.width >= cut.width && whole.height >= cut.height && whole != cut, "\(latex): \(cut) → \(whole)")
         }
         let formulas = [#"\frac{20}{x + y} = 12"#, #"\sqrt{x} + \hat{a}"#, #"\sum_{i=1}^{n} x_i^2"#,
-                        #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\int_0^1 f(x)\,dx"#, "12×4=48", "x"]
+                        #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\int_0^1 f(x)\,dx"#, "12×4=48", "xy^2"]
         for latex in formulas {
             for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
                 var reference = MathImage(latex: latex, fontSize: 20, textColor: .black, labelMode: mode,
@@ -908,8 +911,10 @@ final class MathEngineTests: XCTestCase {
         // Each closure of the seam: what is drawn reads on the theme's page.
         let engine = MathRendering.swiftMath
         XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImage(blackX, dark, 14), on: darkBackground), 0, "inline")
-        XCTAssertGreaterThan(Self.visiblePixels(engine.displayImage?(blackX, dark, 20), on: darkBackground), 0, "quote")
-        XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImageInColor?(blackX, dark, 14, NSColor(dark.linkColor)),
+        XCTAssertGreaterThan(Self.visiblePixels(engine.displayImage?(blackX, dark, 20, darkBackground),
+                                                on: darkBackground), 0, "quote")
+        XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImageInColor?(blackX, dark, 14, NSColor(dark.linkColor),
+                                                                           darkBackground),
                                                 on: darkBackground), 0, "link text")
         XCTAssertGreaterThan(Self.visiblePixels(MathRendering.displayFormula(blackX, fontSize: 20, theme: dark)?.image,
                                                 on: darkBackground), 0, "$$ block")
@@ -920,6 +925,71 @@ final class MathEngineTests: XCTestCase {
         // The control: with no rule the author's black is all but invisible there.
         var unruled = MathImage(latex: blackX, fontSize: 14, textColor: darkText, labelMode: .text, textAlignment: .left)
         XCTAssertEqual(Self.visiblePixels(unruled.asImage().1, on: darkBackground), 0)
+    }
+
+    /// The rule judges against what a formula is REALLY drawn on
+    /// (`MathGround`): Auto light's `#BBBBBB` reads on the page (1.84 : 1) and
+    /// stays as written there — in a paragraph, a quote, a table's body — but
+    /// not on a table's header band (1.53 : 1) or an alert's tint, where it
+    /// is drawn in the text colour. Through the measurer, as the app builds
+    /// the rows.
+    @MainActor
+    func testTheColourRuleJudgesAgainstTheGroundOfEachTextKind() {
+        let theme = Self.lightTheme
+        let grey = NSColor(srgbRed: 0xBB / 255.0, green: 0xBB / 255.0, blue: 0xBB / 255.0, alpha: 1)
+        let page = MathGround.page(theme), header = MathGround.tableHeader(theme)
+        XCTAssertGreaterThanOrEqual(MathColorRule.contrast(grey, on: page) ?? 0, MathColorRule.minimumContrast)
+        XCTAssertLessThan(MathColorRule.contrast(grey, on: header) ?? 9, MathColorRule.minimumContrast)
+        let formula = #"$\textcolor{#BBBBBB}{x}$"#
+        let markdown = [
+            "Text \(formula) here.", "",
+            "> Quote \(formula) here.", "",
+            "> [!CAUTION]", "> Alert \(formula) here.", ">", "> $$\\textcolor{#BBBBBB}{y}$$", "",
+            "| A \(formula) | B |", "|---|---|", "| \(formula) | c |",
+        ].joined(separator: "\n")
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600,
+                                                   math: .swiftMath)
+        /// Every formula image of a row, in order.
+        func images(_ string: NSAttributedString?) -> [NSImage] {
+            guard let string else { return [] }
+            var found: [NSImage] = []
+            string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
+                if let image = (value as? NSTextAttachment)?.image { found.append(image) }
+            }
+            return found
+        }
+        var checked = 0
+        for block in blocks {
+            switch block.content {
+            case .text, .blockquote:
+                for image in images(measured.converted[block.id]) {
+                    XCTAssertEqual(Self.visiblePixels(image, on: page), 0, "\(block.content): as written on the page")
+                    checked += 1
+                }
+            case .alert(let kind, _):
+                let ground = MathGround.alert(kind, theme: theme)
+                XCTAssertLessThan(MathColorRule.contrast(grey, on: ground) ?? 9, MathColorRule.minimumContrast)
+                let found = images(measured.converted[block.id])
+                XCTAssertEqual(found.count, 2, "inline and display")
+                for image in found {
+                    XCTAssertGreaterThan(Self.visiblePixels(image, on: ground), 0, "alert: the text colour")
+                    checked += 1
+                }
+            case .table:
+                guard let table = measured.tables[block.id] else { XCTFail("table"); continue }
+                let found = images(table.string)
+                XCTAssertEqual(found.count, 2)
+                if found.count == 2 {
+                    XCTAssertGreaterThan(Self.visiblePixels(found[0], on: header), 0, "header band: the text colour")
+                    XCTAssertEqual(Self.visiblePixels(found[1], on: page), 0, "body cell: as written")
+                    checked += 2
+                }
+            default:
+                continue
+            }
+        }
+        XCTAssertEqual(checked, 6)
     }
 
     /// Text on an author's box follows the rule against the BOX: a white box
@@ -973,41 +1043,164 @@ final class MathEngineTests: XCTestCase {
     /// 3 cut off) and a stretchy arrow over narrow content stuck out on both
     /// sides (`\overrightarrow{x}`) — `MathFormula.drawnBox`.
     func testEveryFormulaDrawsInsideTheBoxItIsMeasuredBy() {
-        let margin: CGFloat = 16
         for latex in Self.boxCases {
             for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
                 guard let typeset = MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white,
                                                         labelMode: mode, textAlignment: alignment)
                 else { XCTFail(latex); continue }
-                let display = typeset.display, size = typeset.size
-                let canvas = CGSize(width: size.width + 2 * margin, height: size.height + 2 * margin)
-                let rep = Self.bitmap(canvas) {
-                    guard let context = NSGraphicsContext.current?.cgContext else { return }
-                    context.translateBy(x: margin, y: margin)
-                    display.draw(context)
-                }
-                var inkRows = (Int.max, Int.min), inkColumns = (Int.max, Int.min)
-                for y in 0..<rep.pixelsHigh {
-                    for x in 0..<rep.pixelsWide {
-                        guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                              min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.9 else { continue }
-                        inkRows = (min(inkRows.0, y), max(inkRows.1, y))
-                        inkColumns = (min(inkColumns.0, x), max(inkColumns.1, x))
-                    }
-                }
-                guard inkRows.0 <= inkRows.1 else {
-                    XCTFail("\(latex) draws nothing")
-                    continue
-                }
-                // The box in pixels (2×; the bitmap's rows run from the top). One pixel of anti-aliasing.
-                let box = (left: Int(margin * 2) - 1, right: Int((margin + size.width) * 2),
-                           top: Int(margin * 2) - 1, bottom: Int((margin + size.height) * 2))
-                XCTAssertGreaterThanOrEqual(inkColumns.0, box.left, "\(latex) \(mode): ink left of its box")
-                XCTAssertLessThanOrEqual(inkColumns.1, box.right, "\(latex) \(mode): ink right of its box")
-                XCTAssertGreaterThanOrEqual(inkRows.0, box.top, "\(latex) \(mode): ink above its box")
-                XCTAssertLessThanOrEqual(inkRows.1, box.bottom, "\(latex) \(mode): ink below its box")
+                if let outside = Self.inkOutsideImage(typeset) { XCTFail("\(latex) \(mode): \(outside)") }
             }
         }
+    }
+
+    /// Formulas shorter than half their font size: MathImage centred them as
+    /// if they were that tall, which put them below their own image — at
+    /// 14 pt `$\ldots$`, `$.$` and `$\_$` drew nothing, `$,$` lost its tail.
+    /// Every one draws inside its image at every size, and an inline formula
+    /// or a `$$` block of one draws something.
+    func testAFormulaShorterThanHalfItsFontSizeDrawsInsideItsImage() {
+        let tiny = [".", #"\ldots"#, ",", #"\_"#, #"\cdots"#, "-", #"\cdot"#, #"\infty"#, "x", "x.", "a,b"]
+        for latex in tiny {
+            for size: CGFloat in [10, 14, 17.5, 21, 28] {
+                for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
+                    guard let typeset = MathFormula.typeset(latex, fontSize: size, textColor: .black,
+                                                            background: .white, labelMode: mode,
+                                                            textAlignment: alignment)
+                    else { XCTFail(latex); continue }
+                    if let outside = Self.inkOutsideImage(typeset) { XCTFail("\(latex) at \(size) \(mode): \(outside)") }
+                }
+            }
+            let theme = Self.lightTheme
+            XCTAssertGreaterThan(Self.ink(MathRendering.swiftMath.inlineImage(latex, theme, 14)), 0, "$\(latex)$")
+            XCTAssertGreaterThan(Self.ink(MathRendering.displayFormula(latex, fontSize: 20, theme: theme)?.image), 0,
+                                 "$$\(latex)$$")
+        }
+    }
+
+    /// An inline formula's baseline does not move because its image grew:
+    /// a root's degree grows `\sqrt[3]{x}`'s image upwards, and the formula
+    /// sits on the line exactly where `\sqrt{x}` sits — and where 1.16 put
+    /// every formula (its engine box, at least half the font size tall,
+    /// centred on the text's cap height), at its natural size and scaled to
+    /// a narrow line. The same attachment rule in a paragraph, a heading, a
+    /// quote and link text (whose underline finds the baseline by it), and
+    /// print's depth below the baseline is not changed by growth above.
+    @MainActor
+    func testAnInlineFormulaKeepsItsBaselineWhenItsImageGrows() {
+        let theme = Self.lightTheme
+        for fontSize: CGFloat in [14, 21, 30] {
+            let cap = theme.fonts.appKit(size: fontSize).capHeight
+            /// The formula's baseline above the text's, laid out at
+            /// `available` points, and the attachment that did it.
+            func baseline(_ latex: String, available: CGFloat = 2000) -> (CGFloat, FittingMathAttachment, CGRect)? {
+                guard let typeset = MathFormula.typeset(latex, fontSize: fontSize, textColor: .black, background: .white,
+                                                        labelMode: .text, textAlignment: .left),
+                      let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: .black,
+                                                        background: .white, labelMode: .text, textAlignment: .left)
+                else { return nil }
+                let attachment = FittingMathAttachment(image: rendered.image, capHeight: cap,
+                                                       source: NSAttributedString(string: latex))
+                let bounds = attachment.attachmentBounds(for: nil, proposedLineFragment: CGRect(x: 0, y: 0, width: available,
+                                                                                               height: 40),
+                                                         glyphPosition: .zero, characterIndex: 0)
+                return (bounds.minY + typeset.display.position.y * bounds.width / rendered.image.size.width,
+                        attachment, bounds)
+            }
+            guard let plain = baseline(#"\sqrt{x}"#), let grown = baseline(#"\sqrt[3]{x}"#),
+                  let plainSum = baseline(#"a + \sqrt{x}"#), let grownSum = baseline(#"a + \sqrt[3]{x}"#)
+            else { return XCTFail("typeset") }
+            XCTAssertGreaterThan(grown.2.height, plain.2.height, "\(fontSize): the degree grows the image")
+            XCTAssertEqual(grown.0, plain.0, accuracy: 0.001, "\(fontSize): same baseline")
+            XCTAssertEqual(grownSum.0, plainSum.0, accuracy: 0.001, "\(fontSize): same baseline")
+            // 1.16's place: the engine's box centred on the cap height.
+            for latex in [#"\sqrt[3]{x}"#, "x", #"\frac{a}{b}"#, #"\sum_{i=1}^{n} x_i"#, #"\ldots"#, #"\vec{F}"#] {
+                var reference = MathImage(latex: latex, fontSize: fontSize, textColor: .black, labelMode: .text,
+                                          textAlignment: .left)
+                guard let info = reference.asImage().2, let ours = baseline(latex) else { XCTFail(latex); continue }
+                let expected = (cap - max(info.ascent + info.descent, fontSize / 2)) / 2 + info.descent
+                XCTAssertEqual(ours.0, expected, accuracy: 0.001, "\(latex) at \(fontSize)")
+                // The underline finds that baseline from the laid-out box.
+                XCTAssertEqual(ours.1.bottomAboveBaseline(laidOut: ours.2.size), ours.2.minY, accuracy: 0.001, latex)
+            }
+            // Scaled to a narrow line: the baseline scales with the formula.
+            if let narrow = baseline(#"a + \sqrt[3]{x}"#, available: grownSum.2.width / 1.5),
+               let narrowPlain = baseline(#"a + \sqrt{x}"#, available: plainSum.2.width / 1.5) {
+                XCTAssertLessThan(narrow.2.width, grownSum.2.width)
+                XCTAssertEqual(narrow.1.bottomAboveBaseline(laidOut: narrow.2.size), narrow.2.minY, accuracy: 0.001)
+                XCTAssertEqual(narrow.0 - narrowPlain.0, 0, accuracy: 0.6, "\(fontSize): scaled alike")
+            } else { XCTFail("narrow") }
+            // Print: the depth below the baseline is the same.
+            XCTAssertEqual(MathFormula.render(#"\sqrt[3]{x}"#, fontSize: fontSize, textColor: .black, background: .white,
+                                              labelMode: .text, textAlignment: .left)?.descent ?? -1,
+                           MathFormula.render(#"\sqrt{x}"#, fontSize: fontSize, textColor: .black, background: .white,
+                                              labelMode: .text, textAlignment: .left)?.descent ?? -2, accuracy: 0.001)
+        }
+        // Every text kind attaches by that rule: in a paragraph, a heading, a
+        // quote and link text, `\sqrt[3]{x}`'s engine box sits where
+        // `\sqrt{x}`'s does (same depth, so the same baseline).
+        let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+        func kinds(_ latex: String) -> [NSAttributedString] {
+            [BlockTextConverter.makeNSAttributedString(from: renderer.renderInline("a $\(latex)$ b"),
+                                                       hasInlineMath: true, theme: theme, fontScale: 1,
+                                                       math: .swiftMath),
+             BlockTextConverter.headingTitle(renderer.renderHeader("A $\(latex)$ b", level: 2), level: 2,
+                                             renderer: renderer, math: .swiftMath),
+             BlockTextConverter.quotedBody(renderer.renderQuotedBody("a $\(latex)$ b"), renderer: renderer,
+                                           math: .swiftMath),
+             BlockTextConverter.makeNSAttributedString(from: renderer.renderInline("[a $\(latex)$](https://e.org)"),
+                                                       hasInlineMath: true, theme: theme, fontScale: 1,
+                                                       math: .swiftMath)]
+        }
+        /// Each kind's formula: its engine box's bottom above the baseline.
+        func engineBottoms(_ latex: String) -> [CGFloat?] {
+            kinds(latex).map { string in
+                var bottom: CGFloat?
+                string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
+                    guard let attachment = value as? FittingMathAttachment, let image = attachment.image else { return }
+                    let bounds = attachment.attachmentBounds(for: nil, proposedLineFragment: CGRect(x: 0, y: 0, width: 2000,
+                                                                                                   height: 40),
+                                                             glyphPosition: .zero, characterIndex: 0)
+                    bottom = bounds.minY + image.alignmentRect.minY
+                }
+                return bottom
+            }
+        }
+        let grownBottoms = engineBottoms(#"\sqrt[3]{x}"#), plainBottoms = engineBottoms(#"\sqrt{x}"#)
+        for kind in 0..<4 {
+            guard let grown = grownBottoms[kind], let plain = plainBottoms[kind] else { XCTFail("kind \(kind)"); continue }
+            XCTAssertEqual(grown, plain, accuracy: 0.001, "kind \(kind)")
+        }
+    }
+
+    /// Where a typeset formula draws outside its image, drawn on a larger
+    /// canvas at 2× (one pixel of anti-aliasing allowed), or nil.
+    private static func inkOutsideImage(_ typeset: MathFormula.Typeset) -> String? {
+        let margin: CGFloat = 16
+        let display = typeset.display, size = typeset.size
+        let canvas = CGSize(width: size.width + 2 * margin, height: size.height + 2 * margin)
+        let rep = bitmap(canvas) {
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            context.translateBy(x: margin, y: margin)
+            display.draw(context)
+        }
+        var inkRows = (Int.max, Int.min), inkColumns = (Int.max, Int.min)
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                      min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.9 else { continue }
+                inkRows = (min(inkRows.0, y), max(inkRows.1, y))
+                inkColumns = (min(inkColumns.0, x), max(inkColumns.1, x))
+            }
+        }
+        guard inkRows.0 <= inkRows.1 else { return "draws nothing" }
+        // The box in pixels (2×; the bitmap's rows run from the top).
+        let box = (left: Int(margin * 2) - 1, right: Int((margin + size.width) * 2),
+                   top: Int(margin * 2) - 1, bottom: Int((margin + size.height) * 2))
+        if inkColumns.0 < box.left { return "ink left of its box" }
+        if inkColumns.1 > box.right { return "ink right of its box" }
+        if inkRows.0 < box.top { return "ink above its box (\(inkRows.0) < \(box.top))" }
+        if inkRows.1 > box.bottom { return "ink below its box (\(inkRows.1) > \(box.bottom))" }
+        return nil
     }
 
     /// The engine through the measurer, as the app runs it: in a paragraph
@@ -1247,6 +1440,113 @@ final class MathEngineTests: XCTestCase {
             XCTAssertLessThanOrEqual(difference.largest, 1.0 / 255 + 0.0001,
                                      "\(latex): the same pixels (\(difference.pixels) differ)")
         }
+    }
+
+    // MARK: - v1.17: a hostile formula cannot hang the window
+
+    /// A formula nested deeper than `MathInk.maximumNesting` is never handed
+    /// to the typesetter, and one nested deeper than the parser can take
+    /// (`MathInk.parsesSafely`) never to the parser: a `$$` block shows its
+    /// source (`typesets` is false), an inline one its italic literal, a
+    /// quote's its code-font source, print its source. Deciding that costs
+    /// time linear in the formula — 1 000 nested `\sqrt` cost 5.5 s per
+    /// typeset before (and a `$$` was typeset three times); in this Debug
+    /// build the parser alone crashed at 600. Formulas within the limits
+    /// still draw.
+    @MainActor
+    func testADeeplyNestedFormulaIsShownAsItsSourceAtLinearCost() {
+        let theme = Self.lightTheme
+        let shapes: [(String, (Int) -> String)] = [
+            ("sqrt", { String(repeating: #"\sqrt{"#, count: $0) + "x" + String(repeating: "}", count: $0) }),
+            ("power", { String(repeating: "x^{", count: $0) + "y" + String(repeating: "}", count: $0) }),
+            ("frac", { String(repeating: #"\frac{1}{"#, count: $0) + "x" + String(repeating: "}", count: $0) }),
+            ("group", { String(repeating: #"\left("#, count: $0) + "x" + String(repeating: #"\right)"#, count: $0) }),
+        ]
+        for (name, nested) in shapes {
+            // Past the list limit (parsed, not typeset), past the parser's.
+            for deep in [nested(100), nested(1000)] {
+                XCTAssertFalse(MathRendering.swiftMath.typesets(deep), "\(name): a $$ block shows its source")
+                XCTAssertNil(MathRendering.swiftMath.inlineImage(deep, theme, 14), "\(name): the italic literal")
+                XCTAssertNil(MathRendering.swiftMath.displayImage?(deep, theme, 20, MathGround.page(theme)), name)
+                XCTAssertNil(MathFormula.render(deep, fontSize: 14, textColor: .black, background: .white),
+                             "\(name): print")
+            }
+            let shallow = nested(12)
+            XCTAssertTrue(MathRendering.swiftMath.typesets(shallow), "\(name): within the limit")
+            XCTAssertNotNil(MathRendering.swiftMath.inlineImage(shallow, theme, 14), name)
+        }
+        // Unbraced chains: no deeper than their commands.
+        XCTAssertFalse(MathInk.parsesSafely(String(repeating: #"\sqrt"#, count: MathInk.maximumCommands + 1) + " x"))
+        XCTAssertFalse(MathInk.parsesSafely(String(repeating: #"\frac1"#, count: MathInk.maximumCommands + 1) + "2"))
+        XCTAssertTrue(MathInk.parsesSafely(#"\left\{ \frac{a}{b} \right\} \\ \{x\}"#))
+        XCTAssertTrue(MathInk.parsesSafely(String(repeating: "{", count: MathInk.maximumSourceNesting) + "x"
+                                           + String(repeating: "}", count: MathInk.maximumSourceNesting)))
+        XCTAssertFalse(MathInk.parsesSafely(String(repeating: "{", count: MathInk.maximumSourceNesting + 1) + "x"))
+        // At the limit and one past it.
+        let atLimit = shapes[1].1(MathInk.maximumNesting - 1), past = shapes[1].1(MathInk.maximumNesting)
+        var error: NSError?
+        let list = MTMathListBuilder.build(fromString: atLimit, error: &error)
+        XCTAssertEqual(MathInk.nesting(of: list, limit: 1000), MathInk.maximumNesting)
+        XCTAssertTrue(MathInk.nestsWithinLimit(list))
+        XCTAssertNotNil(MathFormula.typeset(atLimit, fontSize: 14, textColor: .black, background: .white))
+        XCTAssertFalse(MathInk.nestsWithinLimit(MTMathListBuilder.build(fromString: past, error: &error)))
+        XCTAssertNil(MathFormula.typeset(past, fontSize: 14, textColor: .black, background: .white))
+        // Linear: past the list limit, 3× the nesting costs about 3× (the
+        // parse and the walk), not the typesetter's growth (`\frac`: 9×).
+        let result = CostScaling.compare(small: 80, factor: 3, limit: 5) { n in
+            let latex = shapes[2].1(n)
+            return { _ = MathFormula.typeset(latex, fontSize: 14, textColor: .black, background: .white) }
+        }
+        XCTAssertLessThan(result.ratio, 5, "\(result)")
+    }
+
+    /// A `$$` block is typeset once per parse for its row and its view, and
+    /// not again when the window's width changes; the `typesets` check is
+    /// one more (black on white, print's key). Before: three per parse and
+    /// one per width change. A work counter, not a cache probe: the count
+    /// holds whatever the cache held before (a fresh formula, every step
+    /// after its first typeset is a lookup of the entry just made).
+    @MainActor
+    func testADisplayFormulaIsTypesetOnceForItsRowAndItsView() {
+        let theme = Self.lightTheme
+        let latex = #"\frac{a}{b} + \text{"# + UUID().uuidString + "}"
+        let parsed = MarkdownBlockParser(theme: theme, fontScale: 1).parse("$$\n" + latex + "\n$$")
+        let before = MathFormula.typesetsForTesting
+        // The parse task's main-actor step, then a width change.
+        let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: parsed)
+        guard case .mathBlock = blocks.first?.content else { return XCTFail("a $$ block") }
+        let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
+        let measured = BlockHeightMeasurer.measureMathRows(raw.mathPendingRows, in: raw, blocks: blocks, theme: theme,
+                                                           fontScale: 1, contentWidth: 600, math: .swiftMath)
+        let narrower = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 300,
+                                                   math: nil)
+        _ = BlockHeightMeasurer.measureMathRows(narrower.mathPendingRows, in: narrower, blocks: blocks, theme: theme,
+                                                fontScale: 1, contentWidth: 300, math: .swiftMath)
+        // The view.
+        let view = MathFormulaView()
+        view.show(latex, fontSize: BlockLayout.Math.fontSize, textColor: NSColor(theme.textColor),
+                  background: NSColor(theme.backgroundColor))
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, 2, "the check, then one for row and view")
+        XCTAssertEqual(view.naturalSize.height,
+                       measured.table.heights[0] - 2 * BlockLayout.Math.verticalPadding
+                       - 2 * BlockLayout.Document.mathOuterVerticalPadding)
+        // Bounded.
+        for index in 0..<(MathFormula.cacheLimit + 8) {
+            _ = MathFormula.cachedDisplay("x_{\(index)}", fontSize: 7, textColor: .black, background: .white)
+        }
+        XCTAssertLessThanOrEqual(MathFormula.cachedDisplayCountForTesting, MathFormula.cacheLimit)
+    }
+
+    /// A `$$` formula reads to accessibility as an image labelled with its
+    /// LaTeX source.
+    @MainActor
+    func testADisplayFormulaIsAnImageLabelledWithItsSource() {
+        let view = MathFormulaView()
+        let latex = #"\frac{a}{b} + \sqrt[3]{x}"#
+        view.show(latex, fontSize: 20, textColor: .black, background: .white)
+        XCTAssertTrue(view.isAccessibilityElement())
+        XCTAssertEqual(view.accessibilityRole(), .image)
+        XCTAssertEqual(view.accessibilityLabel(), latex)
     }
 
     /// The colour rule reaches the `$$` view too: an author's black on a dark

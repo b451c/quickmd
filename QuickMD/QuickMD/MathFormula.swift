@@ -97,6 +97,8 @@ enum MathColorRule {
 enum MathFormula {
     struct Rendered {
         /// `ceil` of the formula's width and height; drawn on demand (vector).
+        /// Its `alignmentRect` is `Typeset.alignment`: what a line of text
+        /// centres on its cap height (`FittingMathAttachment`).
         let image: NSImage
         let ascent: CGFloat
         let descent: CGFloat
@@ -108,8 +110,12 @@ enum MathFormula {
     static func render(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
                        labelMode: MTMathUILabelMode = .display,
                        textAlignment: MTTextAlignment = .center) -> Rendered? {
-        guard let typeset = typeset(latex, fontSize: fontSize, textColor: textColor, background: background,
-                                    labelMode: labelMode, textAlignment: textAlignment) else { return nil }
+        typeset(latex, fontSize: fontSize, textColor: textColor, background: background,
+                labelMode: labelMode, textAlignment: textAlignment).map(rendered)
+    }
+
+    /// The image of a typeset formula: drawn on demand from its display.
+    static func rendered(_ typeset: Typeset) -> Rendered {
         let display = typeset.display
         let image = NSImage(size: typeset.size, flipped: false) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
@@ -118,11 +124,14 @@ enum MathFormula {
             context.restoreGState()
             return true
         }
+        image.alignmentRect = typeset.alignment
         return Rendered(image: image, ascent: typeset.ascent, descent: typeset.descent)
     }
 
     /// A formula typeset, coloured and placed for its image.
     struct Typeset {
+        /// What was parsed (typesetting never changes it).
+        let list: MTMathList
         /// Positioned in an image of `size` (its origin is the image's).
         let display: MTMathListDisplay
         let size: CGSize
@@ -130,6 +139,15 @@ enum MathFormula {
         /// outside its box (`drawnBox`).
         let ascent: CGFloat
         let descent: CGFloat
+        /// The box a line of text places the formula by, in the image's
+        /// coordinates: from the formula's baseline down by the ENGINE's
+        /// depth, as tall as the engine's box but at least half the font size
+        /// (MathImage's rule) — not the image, which also holds the ink the
+        /// engine draws outside its box. An inline formula is centred on the
+        /// text's cap height by this box (`FittingMathAttachment`), so a root's
+        /// degree that grows the image grows it upwards and the formula's
+        /// baseline stays where 1.16 put it.
+        let alignment: CGRect
     }
 
     /// The display `render` draws, coloured and placed in an image of `size`
@@ -140,9 +158,17 @@ enum MathFormula {
                         textAlignment: MTTextAlignment = .center) -> Typeset? {
         var error: NSError?
         let style: MTLineStyle = labelMode == .display ? .display : .text
-        guard let list = MTMathListBuilder.build(fromString: latex, error: &error), error == nil,
-              let display = MTTypesetter.createLineForMathList(
-                  list, font: MathFont.latinModernFont.mtfont(size: fontSize), style: style)
+        guard MathInk.parsesSafely(latex),
+              let list = MTMathListBuilder.build(fromString: latex, error: &error), error == nil,
+              // Nested deeper than any document needs: shown as its source,
+              // never handed to the typesetter (`MathInk.maximumNesting`).
+              MathInk.nestsWithinLimit(list)
+        else { return nil }
+        #if DEBUG
+        typesetsForTesting += 1
+        #endif
+        guard let display = MTTypesetter.createLineForMathList(
+            list, font: MathFont.latinModernFont.mtfont(size: fontSize), style: style)
         else { return nil }
 
         applyColorRule(to: display, textColor: textColor, background: background)
@@ -157,9 +183,71 @@ enum MathFormula {
         case .center: x = (size.width - box.width) / 2
         case .right: x = size.width - box.width
         }
-        let height = max(box.height, fontSize / 2)
-        display.position = CGPoint(x: x - box.minX, y: (size.height - height) / 2 - box.minY)
-        return Typeset(display: display, size: size, ascent: box.maxY, descent: -box.minY)
+        // Centred in its own image. Not MathImage's `max(height, fontSize / 2)`:
+        // that pushed a formula shorter than half the font size (`\ldots`,
+        // `.`, `,`, `\_`) below its image, where nothing of it was drawn.
+        display.position = CGPoint(x: x - box.minX, y: (size.height - box.height) / 2 - box.minY)
+        let engineBottom = display.position.y - display.descent
+        let alignment = CGRect(x: 0, y: engineBottom, width: size.width,
+                               height: max(display.ascent + display.descent, fontSize / 2))
+        return Typeset(list: list, display: display, size: size, ascent: box.maxY, descent: -box.minY,
+                       alignment: alignment)
+    }
+
+    #if DEBUG
+    /// Tests: formulas handed to the typesetter so far (a work counter).
+    static var typesetsForTesting = 0
+    #endif
+
+    // MARK: A display formula, typeset once
+
+    /// A display formula (display style, centred) typeset once per (latex,
+    /// size, colours) and shared: a `$$` block's measurer (and every
+    /// re-measure at a new width), its view (`MathFormulaView`), quote
+    /// formulas, the `typesets` check and print. Until 1.17 a `$$` was
+    /// typeset three times per parse and again on every width change. Inline
+    /// formulas are not kept: their strings are (`MeasuredBlocks.converted`).
+    ///
+    /// The display is shared between images, so nothing may change it after
+    /// `typeset` (nothing does: the colour rule runs inside `typeset`).
+    /// Main thread only, like the engine. Bounded: dropped wholesale past
+    /// `cacheLimit` (as `FittingMathAttachment`'s underline scratch).
+    static func cachedDisplay(_ latex: String, fontSize: CGFloat, textColor: NSColor,
+                              background: NSColor) -> Typeset? {
+        let key = CacheKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
+                           background: CacheKey.components(background))
+        if let hit = cache[key] { return hit.typeset }
+        if cache.count >= cacheLimit { cache.removeAll() }
+        let made = typeset(latex, fontSize: fontSize, textColor: textColor, background: background)
+        cache[key] = CacheEntry(typeset: made)
+        return made
+    }
+
+    /// The most display formulas kept (a few documents' worth).
+    static let cacheLimit = 512
+    private static var cache: [CacheKey: CacheEntry] = [:]
+
+    #if DEBUG
+    /// Tests: how many display formulas are kept.
+    static var cachedDisplayCountForTesting: Int { cache.count }
+    #endif
+
+    private struct CacheEntry {
+        /// nil: the formula does not typeset (kept too: not tried again).
+        let typeset: Typeset?
+    }
+
+    private struct CacheKey: Hashable {
+        let latex: String
+        let fontSize: CGFloat
+        let textColor: [CGFloat]
+        let background: [CGFloat]
+
+        /// sRGB components, or the colour's description for one without them.
+        static func components(_ color: NSColor) -> [CGFloat] {
+            guard let srgb = color.usingColorSpace(.sRGB) else { return [-1, CGFloat(color.description.hashValue)] }
+            return [srgb.redComponent, srgb.greenComponent, srgb.blueComponent, srgb.alphaComponent]
+        }
     }
 
     // MARK: Nothing drawn outside the image
@@ -339,7 +427,8 @@ final class MathFormulaView: NSView {
         if let shown, shown.latex == latex, shown.fontSize == fontSize,
            Self.same(shown.textColor, textColor), Self.same(shown.background, background) { return }
         shown = (latex, fontSize, textColor, background)
-        typeset = MathFormula.typeset(latex, fontSize: fontSize, textColor: textColor, background: background)
+        // The measurer's very formula (`MathRendering.displayFormula`).
+        typeset = MathFormula.cachedDisplay(latex, fontSize: fontSize, textColor: textColor, background: background)
         invalidateIntrinsicContentSize()
         needsDisplay = true
     }
@@ -374,6 +463,15 @@ final class MathFormulaView: NSView {
         context.restoreGState()
     }
 
+    // MARK: Accessibility
+
+    /// A formula reads as an image labelled with its LaTeX source, so
+    /// VoiceOver and accessibility dumps can tell what it is (the copy of a
+    /// `$$` block writes the same source).
+    override func isAccessibilityElement() -> Bool { shown != nil }
+    override func accessibilityRole() -> NSAccessibility.Role? { .image }
+    override func accessibilityLabel() -> String? { shown?.latex }
+
     private static func same(_ a: NSColor, _ b: NSColor) -> Bool {
         a == b || (a.usingColorSpace(.sRGB).map { $0 == b.usingColorSpace(.sRGB) } ?? false)
     }
@@ -393,7 +491,7 @@ extension MathRendering {
     /// scaled into the column by `BlockLayout.Math.displayFrame`.
     static let swiftMath = MathRendering(
         inlineImage: { latex, theme, fontSize in
-            inlineFormula(latex, fontSize: fontSize, color: NSColor(theme.textColor), theme: theme)
+            inlineFormula(latex, fontSize: fontSize, color: NSColor(theme.textColor), ground: MathGround.page(theme))
         },
         displayHeight: { latex, theme, fontScale in
             displayFormula(latex, fontSize: BlockLayout.Math.fontSize * fontScale, theme: theme)?.image.size.height ?? 0
@@ -404,16 +502,17 @@ extension MathRendering {
         // fraction of the `displayHeight` call that follows for the same row.
         typesets: { latex in MathInk.typesetsToSomething(latex) },
         // A display formula inside a quote or alert body (v1.15): display
-        // style, as a `$$` block draws; nothing drawn → nil (the body shows
-        // the LaTeX instead).
-        displayImage: { latex, theme, fontSize in
-            guard let rendered = displayFormula(latex, fontSize: fontSize, theme: theme),
+        // style, as a `$$` block draws, on the body's ground; nothing drawn →
+        // nil (the body shows the LaTeX instead).
+        displayImage: { latex, theme, fontSize, ground in
+            guard let rendered = displayFormula(latex, fontSize: fontSize, theme: theme, ground: ground),
                   MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
             return rendered.image
         },
-        // A formula that is link text, in the link's colour (v1.16).
-        inlineImageInColor: { latex, theme, fontSize, color in
-            inlineFormula(latex, fontSize: fontSize, color: color, theme: theme)
+        // A formula that is link text, in the link's colour (v1.16), or one
+        // not on the page (a header band, an alert: v1.17).
+        inlineImageInColor: { latex, theme, fontSize, color, ground in
+            inlineFormula(latex, fontSize: fontSize, color: color, ground: ground)
         },
         displaySize: { latex, theme, fontScale in
             displayFormula(latex, fontSize: BlockLayout.Math.fontSize * fontScale, theme: theme)?.image.size ?? .zero
@@ -421,19 +520,19 @@ extension MathRendering {
     )
 
     /// One display formula (display style, centred) in the theme's text
-    /// colour on its background.
-    static func displayFormula(_ latex: String, fontSize: CGFloat, theme: MarkdownTheme) -> MathFormula.Rendered? {
-        MathFormula.render(latex, fontSize: fontSize, textColor: NSColor(theme.textColor),
-                           background: NSColor(theme.backgroundColor))
+    /// colour on `ground` (nil: the page, `MathGround`).
+    static func displayFormula(_ latex: String, fontSize: CGFloat, theme: MarkdownTheme,
+                               ground: NSColor? = nil) -> MathFormula.Rendered? {
+        MathFormula.cachedDisplay(latex, fontSize: fontSize, textColor: NSColor(theme.textColor),
+                                  background: ground ?? MathGround.page(theme)).map(MathFormula.rendered)
     }
 
-    /// One inline formula, text style, in `color` on the theme's background;
-    /// nil when nothing is drawn (an empty or spacing-only `$…$`, an accent
-    /// over nothing: the italic literal, like a formula that fails).
+    /// One inline formula, text style, in `color` on `ground`; nil when
+    /// nothing is drawn (an empty or spacing-only `$…$`, an accent over
+    /// nothing: the italic literal, like a formula that fails).
     private static func inlineFormula(_ latex: String, fontSize: CGFloat, color: NSColor,
-                                      theme: MarkdownTheme) -> NSImage? {
-        guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color,
-                                                background: NSColor(theme.backgroundColor),
+                                      ground: NSColor) -> NSImage? {
+        guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color, background: ground,
                                                 labelMode: .text, textAlignment: .left),
               MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
         return rendered.image
