@@ -17,6 +17,9 @@ import SwiftUI
 ///   position, not the jump's target) → the same test;
 /// - the offset kept in points after the block's height changed (zoom,
 ///   width) → `testAfterAZoomBackLandsOnTheSameLineOfATallBlock`;
+/// - an offset in the space above a block scaled by the block's height
+///   (217adbe's rule) → `testInTheSpaceAboveABlockBackKeepsItsShareOfThatSpace`;
+/// - that space's share not scaled at all → the same test (the zoom part);
 /// - no cut after Back → `testANewJumpAfterBackCutsTheJumpsAhead`;
 /// - the cap keeping the OLDEST jumps → `testTheNewestFiftyJumpsAreKept`;
 /// - no "would not move the reader" rule →
@@ -335,30 +338,33 @@ final class NavigationPlacesTests: XCTestCase {
     func testAfterAZoomBackLandsOnTheSameLineOfATallBlock() {
         let blocks = parse(document)
         let reader = row("Step one of the install.", in: blocks)
-        func table(readerHeight: CGFloat) -> BlockHeightTable {
+        // The space above every block grows with the zoom (constraint 18).
+        func table(readerHeight: CGFloat, gap: CGFloat) -> BlockHeightTable {
             BlockHeightTable(heights: blocks.indices.map { $0 == reader ? readerHeight : 20 },
                              kinds: blocks.map { _ in .exact }, contentWidth: 500,
-                             spacingAbove: blocks.indices.map { $0 == 0 ? 0 : 7 })
+                             spacingAbove: blocks.indices.map { $0 == 0 ? 0 : gap })
         }
-        let then = table(readerHeight: 600)
+        let then = table(readerHeight: 600, gap: 14)
         func history(offset: CGFloat) -> NavigationHistory {
             var history = NavigationHistory()
             history.record(from: NavigationPlace(block: blocks[reader], row: reader, offset: offset,
-                                                 blockHeight: then.heights[reader]),
+                                                 blockHeight: then.heights[reader], gapAbove: then.spacing(reader)),
                            to: place("Reference", in: blocks))
             return history
         }
         let zoomed = parse(document, fontScale: 1.5)
-        let now = table(readerHeight: 900)
+        let now = table(readerHeight: 900, gap: 21)
 
         var back = history(offset: 300)
-        XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { now.heights[$0] }), .init(row: reader, offset: 450))
+        XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { now.heights[$0] }, gapAbove: { now.spacing($0) }),
+                       .init(row: reader, offset: 450))
         // Forward goes to a heading's top: 0 at any height.
-        XCTAssertEqual(back.go(.forward, in: zoomed, blockHeight: { now.heights[$0] }),
+        XCTAssertEqual(back.go(.forward, in: zoomed, blockHeight: { now.heights[$0] }, gapAbove: { now.spacing($0) }),
                        .init(row: row("Reference", in: zoomed), offset: 0))
-        // In the space above the block, the same share of it.
+        // In the space above the block, the same share of THAT space.
         back = history(offset: -12)
-        XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { now.heights[$0] }), .init(row: reader, offset: -18))
+        XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { now.heights[$0] }, gapAbove: { now.spacing($0) }),
+                       .init(row: reader, offset: -18))
         // The same height: the offset exactly as read (Back reads back as it
         // was); a layout not measured yet: the offset as read.
         back = history(offset: 300.25)
@@ -369,6 +375,70 @@ final class NavigationPlacesTests: XCTestCase {
         var unknown = NavigationHistory()
         unknown.record(from: place("Step one of the install.", in: blocks, offset: 300), to: place("Reference", in: blocks))
         XCTAssertEqual(unknown.go(.back, in: zoomed, blockHeight: { now.heights[$0] }), .init(row: reader, offset: 300))
+    }
+
+    /// A place in the space ABOVE a block (a negative offset) is a share of
+    /// that space, which comes from the pair of blocks and the zoom
+    /// (constraint 18), never from the width or the block's height (review
+    /// R6). The window narrows and a one-line paragraph wraps to four lines:
+    /// Back still lands 20 pt into the 24.5 pt space above it — scaled by the
+    /// block it would land 80 pt up, inside the block before.
+    func testInTheSpaceAboveABlockBackKeepsItsShareOfThatSpace() {
+        let blocks = parse(document)
+        let reader = row("Intro paragraph.", in: blocks)
+        let before = reader - 1
+        func table(readerHeight: CGFloat, gap: CGFloat, width: CGFloat) -> BlockHeightTable {
+            BlockHeightTable(heights: blocks.indices.map { $0 == reader ? readerHeight : 40 },
+                             kinds: blocks.map { _ in .exact }, contentWidth: width,
+                             spacingAbove: blocks.indices.map { $0 == 0 ? 0 : gap })
+        }
+        let then = table(readerHeight: 20, gap: 24.5, width: 700)
+        func history(offset: CGFloat) -> NavigationHistory {
+            var history = NavigationHistory()
+            history.record(from: NavigationPlace(block: blocks[reader], row: reader, offset: offset,
+                                                 blockHeight: then.heights[reader], gapAbove: then.spacing(reader)),
+                           to: place("Reference", in: blocks))
+            return history
+        }
+        // Narrower: the paragraph is four lines, the space above it the same.
+        let narrow = table(readerHeight: 80, gap: 24.5, width: 300)
+        var back = history(offset: -20)
+        let landing = back.go(.back, in: blocks, blockHeight: { narrow.heights[$0] }, gapAbove: { narrow.spacing($0) })
+        XCTAssertEqual(landing, .init(row: reader, offset: -20))
+        XCTAssertGreaterThanOrEqual(landing?.offset ?? -.infinity, -narrow.spacing(reader),
+                                    "never inside the block before (row \(before))")
+        // Inside the block the same width change still keeps the line.
+        back = history(offset: 10)
+        XCTAssertEqual(back.go(.back, in: blocks, blockHeight: { narrow.heights[$0] }, gapAbove: { narrow.spacing($0) }),
+                       .init(row: reader, offset: 40))
+
+        // A zoom from a place in the space: the space grows with the zoom,
+        // the block's own wrap does not matter.
+        let zoomed = parse(document, fontScale: 1.5)
+        for readerHeight: CGFloat in [30, 120] {
+            let now = table(readerHeight: readerHeight, gap: 36.75, width: 700)
+            back = history(offset: -20)
+            XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { now.heights[$0] }, gapAbove: { now.spacing($0) }),
+                           .init(row: reader, offset: -30), "block \(readerHeight) pt")
+        }
+
+        // The space now not known (not measured yet): the offset as read.
+        back = history(offset: -20)
+        XCTAssertEqual(back.go(.back, in: zoomed, blockHeight: { _ in nil }), .init(row: reader, offset: -20))
+        // The space then not known: never further up than the space now.
+        var unknown = NavigationHistory()
+        unknown.record(from: NavigationPlace(block: blocks[reader], row: reader, offset: -20, blockHeight: 20),
+                       to: place("Reference", in: blocks))
+        let tight = table(readerHeight: 20, gap: 12, width: 700)
+        XCTAssertEqual(unknown.go(.back, in: blocks, blockHeight: { tight.heights[$0] }, gapAbove: { tight.spacing($0) }),
+                       .init(row: reader, offset: -12))
+        // The first block has no space above it: an offset above it (the
+        // list's top inset) is kept as read.
+        var top = NavigationHistory()
+        top.record(from: NavigationPlace(block: blocks[0], row: 0, offset: -6, blockHeight: 40, gapAbove: 0),
+                   to: place("Reference", in: blocks))
+        XCTAssertEqual(top.go(.back, in: blocks, blockHeight: { narrow.heights[$0] }, gapAbove: { narrow.spacing($0) }),
+                       .init(row: 0, offset: -6))
     }
 
     func testAnEditedBlockIsFoundByItsLine() {

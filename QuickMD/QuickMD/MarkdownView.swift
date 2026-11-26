@@ -1595,11 +1595,19 @@ struct MarkdownView: View {
     private func navigate(_ command: NavigationCommand) {
         guard navigationMenuState.allows(command) else { return }
         // The heights of the layout shown now: a place read at another zoom
-        // or width lands on the same line of its block.
+        // or width lands on the same line of its block. The space above a
+        // block is the list's: the shown pair (a fold before it changes the
+        // pair), the parse's pair for a block the landing reveals (it lands
+        // among its own neighbours again).
         let table = measured.table
         let measuredNow = table.count == cachedBlocks.count
+        let shown = containers.presentation
         guard let landing = history.go(command, in: cachedBlocks, blockHeight: { row in
                   measuredNow && row < table.heights.count ? table.heights[row] : nil
+              }, gapAbove: { row in
+                  guard measuredNow, row < table.count else { return nil }
+                  if let shown, let listRow = shown.shownRow(ofDocumentRow: row) { return shown.table.spacing(listRow) }
+                  return table.spacing(row)
               }),
               landing.row < cachedBlocks.count else {
             NSSound.beep()

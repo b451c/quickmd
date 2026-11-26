@@ -36,9 +36,12 @@ import CoreGraphics
 /// Where inside the block is `offset` against `blockHeight`, the block's
 /// height in the layout it was read from: a zoom or another window width
 /// changes the block's height, and the same line is then the same FRACTION
-/// of it, not the same number of points (`offset(inBlockOfHeight:)`). One
-/// representation for every use: Back / Forward scale it, a stored place
-/// keeps the fraction itself.
+/// of it, not the same number of points (`offset(inBlockOfHeight:gapAbove:)`).
+/// A NEGATIVE offset is in the space above the block, which is not the
+/// block's: it comes from the pair of blocks and the zoom (constraint 18),
+/// never from the width or the block's height — so it is a share of that
+/// space (`gapAbove`), never of the block. One representation for every
+/// use: Back / Forward scale it, a stored place keeps the share itself.
 struct NavigationPlace: Equatable {
     let sourceLine: Int
     let signature: String
@@ -50,20 +53,25 @@ struct NavigationPlace: Equatable {
     /// excluded) in that layout; 0 when not known (the offset is then kept
     /// as it is).
     let blockHeight: CGFloat
+    /// The space above the block in that layout (`BlockHeightTable.spacing`,
+    /// the list's pair); 0 when not known or none (the first row).
+    let gapAbove: CGFloat
 
-    init(sourceLine: Int, signature: String, rowHint: Int, offset: CGFloat, blockHeight: CGFloat = 0) {
+    init(sourceLine: Int, signature: String, rowHint: Int, offset: CGFloat, blockHeight: CGFloat = 0,
+         gapAbove: CGFloat = 0) {
         self.sourceLine = sourceLine
         self.signature = signature
         self.rowHint = rowHint
         self.offset = offset
         self.blockHeight = blockHeight
+        self.gapAbove = gapAbove
     }
 
     /// `offset` below the top of `block`, the parse's row `row` (a jump's
     /// target: its top, as the jump puts it).
-    init(block: MarkdownBlock, row: Int, offset: CGFloat = 0, blockHeight: CGFloat = 0) {
+    init(block: MarkdownBlock, row: Int, offset: CGFloat = 0, blockHeight: CGFloat = 0, gapAbove: CGFloat = 0) {
         self.init(sourceLine: block.sourceLine, signature: block.anchorSignature, rowHint: row, offset: offset,
-                  blockHeight: blockHeight)
+                  blockHeight: blockHeight, gapAbove: gapAbove)
     }
 
     /// Where inside its block the place is, as a share of the block's height
@@ -78,10 +86,20 @@ struct NavigationPlace: Equatable {
         rowHint == other.rowHint && signature == other.signature
     }
 
-    /// The offset in a block that is `height` tall now: the same fraction of
-    /// the block as when the place was read — exactly `offset` while the
-    /// height is the same, or when either height is not known.
-    func offset(inBlockOfHeight height: CGFloat?) -> CGFloat {
+    /// The offset now, in a block that is `height` tall with `gap` above it:
+    /// - inside the block (0 or more): the same fraction of the block as when
+    ///   the place was read — exactly `offset` while the height is the same,
+    ///   or when either height is not known;
+    /// - in the space above it (negative): the same share of THAT space
+    ///   (another zoom changes it; another width or block height does not),
+    ///   never further up than the space now is — so never inside the block
+    ///   before. Exactly `offset` when the space now is not known.
+    func offset(inBlockOfHeight height: CGFloat?, gapAbove gap: CGFloat? = nil) -> CGFloat {
+        if offset < 0 {
+            guard let gap, gap > 0 else { return offset }
+            let scaled = gapAbove > 0 && gap != gapAbove ? offset * (gap / gapAbove) : offset
+            return max(scaled, -gap)
+        }
         guard let height, height > 0, blockHeight > 0, height != blockHeight else { return offset }
         return offset * (height / blockHeight)
     }
@@ -90,7 +108,7 @@ struct NavigationPlace: Equatable {
     /// lookup starts there.
     func withRowHint(_ row: Int) -> NavigationPlace {
         NavigationPlace(sourceLine: sourceLine, signature: signature, rowHint: row, offset: offset,
-                        blockHeight: blockHeight)
+                        blockHeight: blockHeight, gapAbove: gapAbove)
     }
 }
 
@@ -260,7 +278,11 @@ struct NavigationHistory: Equatable {
     /// the target within `stillWithin` (about one line) of where they are —
     /// the heading clicked in Contents is the one at the top. A link to the
     /// top from deep inside a tall first block (front matter, a long code
-    /// block) does move them: that is a jump, and Back returns into it.
+    /// block) does move them: that is a jump, and Back returns into it. So
+    /// does a click on a heading while the content top is in the wider
+    /// space above it (more than about a line above its top): the jump
+    /// moves the reader by that much, and Back puts them back — kept, on
+    /// purpose, as the one rule.
     @discardableResult
     mutating func record(from origin: NavigationPlace, to target: NavigationPlace,
                          stillWithin: CGFloat = NavigationHistory.oneLine(fontScale: 1)) -> Bool {
@@ -290,13 +312,16 @@ struct NavigationHistory: Equatable {
 
     /// Back or Forward in `blocks` (the installed parse): where to land, or
     /// nil when no entry in that direction can be found any more (those
-    /// that cannot are dropped on the way). `blockHeight`: the height of a
-    /// parse row in the layout shown now (nil: not measured yet) — after a
-    /// zoom or a width change the landing is the same fraction of the block
-    /// as the place was, so the reader is back on the same line of a tall
-    /// block (`NavigationPlace.offset(inBlockOfHeight:)`).
+    /// that cannot are dropped on the way). `blockHeight` / `gapAbove`: the
+    /// height of a parse row and the space above it in the layout shown now
+    /// (nil: not measured yet) — after a zoom or a width change the landing
+    /// is the same fraction of the block as the place was, so the reader is
+    /// back on the same line of a tall block, and a place in the space
+    /// above a block stays in that space
+    /// (`NavigationPlace.offset(inBlockOfHeight:gapAbove:)`).
     mutating func go(_ command: NavigationCommand, in blocks: [MarkdownBlock],
-                     blockHeight: (Int) -> CGFloat? = { _ in nil }) -> Landing? {
+                     blockHeight: (Int) -> CGFloat? = { _ in nil },
+                     gapAbove: (Int) -> CGFloat? = { _ in nil }) -> Landing? {
         switch command {
         case .back:
             while cursor > 0 {
@@ -308,7 +333,8 @@ struct NavigationHistory: Equatable {
                 }
                 jumps[index].from = jumps[index].from.withRowHint(found.row)
                 return Landing(row: found.row,
-                               offset: jumps[index].from.offset(inBlockOfHeight: blockHeight(found.row)))
+                               offset: jumps[index].from.offset(inBlockOfHeight: blockHeight(found.row),
+                                                                gapAbove: gapAbove(found.row)))
             }
         case .forward:
             while cursor < jumps.count {
@@ -320,7 +346,8 @@ struct NavigationHistory: Equatable {
                 jumps[index].to = jumps[index].to.withRowHint(found.row)
                 cursor = index + 1
                 return Landing(row: found.row,
-                               offset: jumps[index].to.offset(inBlockOfHeight: blockHeight(found.row)))
+                               offset: jumps[index].to.offset(inBlockOfHeight: blockHeight(found.row),
+                                                                gapAbove: gapAbove(found.row)))
             }
         }
         return nil
