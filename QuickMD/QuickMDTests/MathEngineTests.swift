@@ -2029,13 +2029,17 @@ final class MathEngineTests: XCTestCase {
         // Past `maximumBalancedPieces`: the filled lines.
         let many = [CGFloat](repeating: 1, count: MathLineBreaking.maximumBalancedPieces + 1) + [0.5]
         XCTAssertEqual(lines(many, wrap: 100), filled(many, wrap: 100))
-        // Linear: the search's steps per piece stay the same as the pieces double.
+        // Linear in the pieces for a count of lines: the search's steps per
+        // piece and line stay the same as the pieces double (each pass is one
+        // sweep over the pieces per count of lines, round 9).
         var perPiece: [Double] = []
         for count in [32, 64, 128] {
             let widths = (0..<count).map { CGFloat(($0 * 5) % 11 + 4) }
             let before = MathLineBreaking.partitionStepsForTesting
-            XCTAssertNotNil(lines(widths, wrap: CGFloat(count) * 2.5))
-            perPiece.append(Double(MathLineBreaking.partitionStepsForTesting - before) / Double(count))
+            let made = lines(widths, wrap: CGFloat(count) * 2.5)
+            XCTAssertNotNil(made)
+            perPiece.append(Double(MathLineBreaking.partitionStepsForTesting - before)
+                            / Double(count * max(1, made?.count ?? 1)))
         }
         XCTAssertLessThan(perPiece.max() ?? 0, 4 * Double(MathLineBreaking.bisections + 2), "\(perPiece)")
         XCTAssertLessThan((perPiece.last ?? 0) / (perPiece.first ?? 1), 1.3, "steps grow with the pieces: \(perPiece)")
@@ -2557,5 +2561,93 @@ final class MathEngineTests: XCTestCase {
         for latex in [#"\fcolorbox{red} x"#, #"\color[rgb] x"#, #"\definecolor{a}{rgb} x"#] {
             XCTAssertEqual(MathColorNames.prepare(latex).latex, latex)
         }
+    }
+
+    /// F3: a formula that breaks gets the lines filling gives, or ONE more
+    /// when that keeps more parentheses whole (`MathLineBreaking.lineCount`,
+    /// the one place it is decided). Until round 9 the fewest breaks inside
+    /// parentheses came first at any count: eight `(a + … + f)` groups at a
+    /// 200 pt column took 8 lines where filling takes 5, and a fuzz of 20 000
+    /// inputs found 472 past filling + 1. Here: eight four-term groups at
+    /// 200 pt (filling 6 lines, every parenthesis whole 8), and 1 500 random
+    /// inputs of parenthesised runs checked against every partition (the
+    /// count, no line past the wrap width, the fewest breaks inside
+    /// parentheses any filling or filling + 1 lines allow). Control: the
+    /// round-7 order (parentheses before lines, at any count) fails both.
+    func testTheLinesAreTheFillingCountOrOneMore() {
+        typealias Rank = MathLineBreaking.Rank
+        /// A line of pieces i…j, as `lines` measures it.
+        func extent(_ widths: [CGFloat], _ leads: [CGFloat], _ joins: [CGFloat], _ indent: CGFloat,
+                    _ range: ClosedRange<Int>) -> CGFloat {
+            var total = widths[range].reduce(0, +)
+            for piece in range where piece > range.lowerBound { total += joins[piece] }
+            return total - (range.lowerBound > 0 ? leads[range.lowerBound] - indent : 0)
+        }
+        func filling(_ widths: [CGFloat], _ leads: [CGFloat], _ joins: [CGFloat], _ indent: CGFloat,
+                     wrap: CGFloat) -> Int? {
+            var count = 0, first = 0
+            while first < widths.count {
+                guard extent(widths, leads, joins, indent, first...first) <= wrap else { return nil }
+                var last = first
+                while last + 1 < widths.count, extent(widths, leads, joins, indent, first...(last + 1)) <= wrap { last += 1 }
+                count += 1
+                first = last + 1
+            }
+            return count
+        }
+        // Eight groups, through the app's own layout.
+        let groups = (1...8).map { group in
+            "(" + (1...4).map { "a_{\(group)\($0)}" }.joined(separator: " + ") + ")"
+        }.joined(separator: " + ")
+        let indent = BlockLayout.Math.continuationIndent * 20
+        let wrap = BlockLayout.Math.wrapWidth(columnWidth: 200)
+        guard let analysis = MathFormula.breakAnalysis(groups, fontSize: 20),
+              let filled = filling(analysis.widths, analysis.leads, analysis.joins, indent, wrap: wrap),
+              let layout = MathFormula.displayLayout(groups, fontSize: 20, textColor: .black, background: .white,
+                                                     columnWidth: 200) else { return XCTFail("eight groups") }
+        XCTAssertEqual(filled, 6)
+        XCTAssertLessThanOrEqual(layout.display.subDisplays.count, filled + 1, "filling gives \(filled)")
+        // Random small inputs against every partition.
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func random(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        var checked = 0
+        for _ in 0..<1500 {
+            let count = 2 + random(10)
+            let widths = (0..<count).map { _ in CGFloat(1 + random(20)) }
+            let leads = (0..<count).map { _ in CGFloat(random(2)) }
+            let joins = (0..<count).map { _ in CGFloat(random(2)) }
+            // Runs of pieces inside parentheses, each opened by a top-level break.
+            var ranks: [Rank] = []
+            while ranks.count < count {
+                ranks.append(random(4) == 0 ? .relation : .binary)
+                ranks += [Rank](repeating: .insideParentheses, count: random(4))
+            }
+            ranks = Array(ranks.prefix(count))
+            let indent = CGFloat(random(3))
+            let wrap = CGFloat(20 + random(40))
+            guard let made = MathLineBreaking.lines(widths: widths, leads: leads, joins: joins, ranks: ranks,
+                                                    wrapWidth: wrap, indent: indent),
+                  let filled = filling(widths, leads, joins, indent, wrap: wrap) else { continue }
+            checked += 1
+            let label = "\(widths) \(ranks.map(\.rawValue)) wrap \(wrap) indent \(indent)"
+            XCTAssertTrue(made.count == filled || made.count == filled + 1, "\(made.count) lines, filling \(filled): \(label)")
+            XCTAssertEqual(made.flatMap { Array($0) }, Array(0..<count), label)
+            for line in made { XCTAssertLessThanOrEqual(extent(widths, leads, joins, indent, line), wrap + 0.001, label) }
+            // The fewest breaks inside parentheses of every partition into filling or filling + 1 lines.
+            var fewest = Int.max
+            for mask in 0..<(1 << (count - 1)) {
+                var starts = [0]
+                for piece in 1..<count where mask & (1 << (piece - 1)) != 0 { starts.append(piece) }
+                guard starts.count <= filled + 1 else { continue }
+                let lines = starts.indices.map { starts[$0]...((($0 + 1) < starts.count ? starts[$0 + 1] : count) - 1) }
+                guard lines.allSatisfy({ extent(widths, leads, joins, indent, $0) <= wrap }) else { continue }
+                fewest = min(fewest, starts.dropFirst().filter { ranks[$0] == .insideParentheses }.count)
+            }
+            XCTAssertEqual(made.dropFirst().filter { ranks[$0.lowerBound] == .insideParentheses }.count, fewest, label)
+        }
+        XCTAssertGreaterThan(checked, 500)
     }
 }

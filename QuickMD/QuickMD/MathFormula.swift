@@ -749,25 +749,25 @@ enum MathColorNames {
 ///   engine makes a `+` that opens a list unary), and the line is moved
 ///   left by the space that atom leaves before the operator, so every
 ///   continuation line's operator starts at the same indent;
-/// - as many lines as filling each to the wrap width gives (the fewest that
-///   keep every parenthesis whole, when they can be kept whole: see below),
-///   and for that number the breaks that make the WIDEST line as narrow as
-///   it can be (`lines`), so the block is drawn as large as it can be (its
-///   scale is the column over its widest line): the 26-term sum that
-///   filling set as one full line and a short tail is two halves. Relations
-///   are preferred: of the choices whose widest line is within
-///   `relationSlack` (15 %) of the narrowest possible, the one with the
-///   fewest breaks before binary operators — so a chain `a = b = c` has its
-///   lines start at `=`, as TeX displays are set — and of those the
-///   narrowest. A break inside parentheses (`(a + b)` written without
-///   `\left…\right` is atoms of its own) is taken only where no lines in
-///   the wrap width can do without it (round 6's rule), even at the price of
-///   one line more: the chain at 285 pt is four lines that keep its
-///   parentheses whole, not three that split `(a^2 + 2ab | + b^2)`.
+/// - as many lines as filling each to the wrap width gives, or one more
+///   when that keeps more parentheses whole (`lineCount`, the one place
+///   the count is decided), and for that number the breaks that make the
+///   WIDEST line as narrow as it can be (`lines`), so the block is drawn as
+///   large as it can be (its scale is the column over its widest line):
+///   the 26-term sum that filling set as one full line and a short tail is
+///   two halves. Relations are preferred: of the choices whose widest line
+///   is within `relationSlack` (15 %) of the narrowest possible, the one
+///   with the fewest breaks before binary operators — so a chain
+///   `a = b = c` has its lines start at `=`, as TeX displays are set — and
+///   of those the narrowest. A break inside parentheses (`(a + b)` written without
+///   `\left…\right` is atoms of its own) is taken only where that many
+///   lines in the wrap width cannot do without it (round 6's rule), at the
+///   price of one line more at most: the chain at 285 pt is four lines that
+///   keep its parentheses whole, not three that split `(a^2 + 2ab | + b^2)`.
 /// The pieces between breaks are measured once (one typeset each, kept per
 /// formula: `MathFormula.BreakAnalysis`); choosing is arithmetic on their
-/// widths, linear in their number (a bisection on the widest line, each
-/// step one pass); past `maximumBalancedPieces` pieces the filled lines are
+/// widths (a bisection on the widest line, each step one pass over the
+/// pieces per line); past `maximumBalancedPieces` pieces the filled lines are
 /// kept. When one piece is wider than a line (a matrix, a wide fraction) or
 /// there is no break point, the formula does not break:
 /// `MathFormula.displayLayout` shrinks it to the column.
@@ -847,6 +847,21 @@ enum MathLineBreaking {
         return points
     }
 
+    /// THE rule for how many lines a formula that breaks gets (one function:
+    /// the owner's board on when a formula breaks may replace only this):
+    /// the count filling each line to the wrap width gives (`filling`, the
+    /// fewest), or ONE more when that keeps more parentheses whole —
+    /// `parentheses(n)`: the fewest breaks inside parentheses any `n` lines
+    /// in the wrap width need, nil when no `n` lines fit. Never more: until
+    /// round 9 the fewest breaks inside parentheses came first at any count,
+    /// so eight `(a + … + f)` groups at 200 pt took 8 lines where filling
+    /// takes 5. `lines` asks it for `filling` and `filling + 1` only.
+    static func lineCount(filling: Int, parentheses: (Int) -> Int?) -> Int {
+        guard let atFilling = parentheses(filling) else { return filling }
+        if let oneMore = parentheses(filling + 1), oneMore < atFilling { return filling + 1 }
+        return filling
+    }
+
     /// The lines a formula of `widths.count` pieces (the stretches between
     /// break points, each starting with its operator but the first) breaks
     /// into, as ranges of pieces, or nil when it cannot break (one piece
@@ -858,14 +873,14 @@ enum MathLineBreaking {
     ///   script); `ranks[k]`: the break before piece k (`ranks[0]` unused).
     ///   A line of pieces i…j is Σ widths + the joins between them, less
     ///   `leads[i]` and plus `indent` when i > 0 (a continuation line).
-    /// - At `wrapWidth`: as few breaks inside parentheses as can be, then as
-    ///   few lines (`cheapest`, one pass) — the count filling each line gives,
-    ///   unless that count needs a break inside parentheses that one line
-    ///   more avoids. For that: the narrowest widest line (bisection,
-    ///   `bisections` passes); within `relationSlack` of it, the fewest
-    ///   breaks before binary operators (one pass); of those, the narrowest
-    ///   (bisection). Every pass is linear in the pieces; past
-    ///   `maximumBalancedPieces` the filled lines.
+    /// - How many lines: `lineCount` (filling, or one more that keeps more
+    ///   parentheses whole), and with them as few breaks inside parentheses
+    ///   as that many lines in the wrap width need. For that: the narrowest
+    ///   widest line (bisection, `bisections` passes); within
+    ///   `relationSlack` of it, the fewest breaks before binary operators
+    ///   (one pass); of those, the narrowest (bisection). Each pass costs
+    ///   the pieces times the lines; past `maximumBalancedPieces` the filled
+    ///   lines.
     static func lines(widths: [CGFloat], leads: [CGFloat], joins: [CGFloat], ranks: [Rank],
                       wrapWidth: CGFloat, indent: CGFloat) -> [ClosedRange<Int>]? {
         let count = widths.count
@@ -901,83 +916,96 @@ enum MathLineBreaking {
         guard let greedy = filled(wrapWidth), greedy.count > 1 else { return nil }
         guard count <= maximumBalancedPieces else { return greedy }
         /// What a choice of lines costs, compared in this order: its breaks
-        /// inside parentheses, its lines, its breaks before binary operators
-        /// (one before a relation costs nothing).
-        typealias Cost = (parentheses: Int, lines: Int, binary: Int)
-        /// The cheapest choice of lines no wider than `bound`, or nil: one
-        /// pass, the line starts that still reach the piece kept in a queue
-        /// ordered by what they cost (a start's reach only shrinks as the
-        /// line grows), so each start is added and dropped once.
-        func cheapest(_ bound: CGFloat) -> (cost: Cost, lines: [ClosedRange<Int>])? {
-            // best[k]: of pieces 0..<k; from[k]: where its last line starts.
-            var best = [Cost?](repeating: nil, count: count + 1)
-            var from = [Int](repeating: 0, count: count + 1)
-            best[0] = (0, 0, 0)
-            func cost(ofLineFrom first: Int) -> Cost {
-                guard let before = best[first] else { return (Int.max / 2, Int.max / 2, Int.max / 2) }
-                return (before.parentheses + (ranks[first] == .insideParentheses ? 1 : 0), before.lines + 1,
-                        before.binary + (ranks[first] == .binary ? 1 : 0))
-            }
-            var queue: [Int] = []
-            var head = 0
-            for end in 1...count {
-                step()
-                let last = end - 1
-                if last > 0, best[last] != nil {
-                    let entering = cost(ofLineFrom: last)
-                    while queue.count > head, cost(ofLineFrom: queue[queue.count - 1]) >= entering { queue.removeLast() }
-                    queue.append(last)
+        /// inside parentheses, its breaks before binary operators (one before
+        /// a relation costs nothing).
+        typealias Cost = (parentheses: Int, binary: Int)
+        typealias Choice = (cost: Cost, lines: [ClosedRange<Int>])
+        /// For each count of lines up to `most`, the cheapest choice of
+        /// exactly that many lines no wider than `bound` (nil: none). One
+        /// pass per count over the pieces: the line starts that still reach
+        /// the piece are kept in a queue ordered by what they cost (a start's
+        /// reach only shrinks as the line grows), each added and dropped once.
+        func cheapest(_ bound: CGFloat, most: Int) -> [Choice?] {
+            // No more lines than pieces.
+            let deepest = min(most, count)
+            // best[n][k]: pieces 0..<k in n lines; from[n][k]: where its last line starts.
+            var best = [[Cost?]](repeating: [Cost?](repeating: nil, count: count + 1), count: deepest + 1)
+            var from = [[Int]](repeating: [Int](repeating: 0, count: count + 1), count: deepest + 1)
+            best[0][0] = (0, 0)
+            for lines in 1...deepest {
+                func cost(ofLineFrom first: Int) -> Cost {
+                    guard let before = best[lines - 1][first] else { return (Int.max / 2, Int.max / 2) }
+                    return (before.parentheses + (ranks[first] == .insideParentheses ? 1 : 0),
+                            before.binary + (ranks[first] == .binary ? 1 : 0))
                 }
-                while queue.count > head, extent(queue[head], last) > bound { head += 1 }
-                if extent(0, last) <= bound {
-                    best[end] = (0, 1, 0)
-                    from[end] = 0
-                } else if queue.count > head {
-                    best[end] = cost(ofLineFrom: queue[head])
-                    from[end] = queue[head]
+                var queue: [Int] = []
+                var head = 0
+                for end in lines...count {
+                    step()
+                    let last = end - 1
+                    // Starts for this many lines: after the pieces of the lines before.
+                    if lines > 1, last >= lines - 1, best[lines - 1][last] != nil {
+                        let entering = cost(ofLineFrom: last)
+                        while queue.count > head, cost(ofLineFrom: queue[queue.count - 1]) >= entering { queue.removeLast() }
+                        queue.append(last)
+                    }
+                    if lines == 1 {
+                        if extent(0, last) <= bound { best[1][end] = (0, 0) }
+                        continue
+                    }
+                    while queue.count > head, extent(queue[head], last) > bound { head += 1 }
+                    if queue.count > head {
+                        best[lines][end] = cost(ofLineFrom: queue[head])
+                        from[lines][end] = queue[head]
+                    }
                 }
             }
-            guard let total = best[count] else { return nil }
-            var lines: [ClosedRange<Int>] = []
-            var end = count
-            while end > 0 {
-                lines.append(from[end]...(end - 1))
-                end = from[end]
+            return (0...most).map { lines in
+                guard lines > 0, lines <= deepest, let total = best[lines][count] else { return nil }
+                var made: [ClosedRange<Int>] = []
+                var end = count
+                for line in stride(from: lines, through: 1, by: -1) {
+                    let first = line == 1 ? 0 : from[line][end]
+                    made.append(first...(end - 1))
+                    end = first
+                }
+                return (total, made.reversed())
             }
-            return (total, lines.reversed())
         }
-        /// The narrowest bound in `low…high` at which `cheapest` still costs
-        /// what `accepts` takes, and its lines (`bisections` halvings;
-        /// `lines`: what `high` gives).
-        func narrowest(_ low: CGFloat, _ high: CGFloat, lines: [ClosedRange<Int>],
+        /// The narrowest bound in `low…high` at which `lines` lines cost what
+        /// `accepts` takes, and those lines (`bisections` halvings; `made`:
+        /// what `high` gives).
+        func narrowest(_ low: CGFloat, _ high: CGFloat, lines: Int, made: [ClosedRange<Int>],
                        accepts: (Cost) -> Bool) -> (bound: CGFloat, lines: [ClosedRange<Int>]) {
-            var low = low, high = high, lines = lines
+            var low = low, high = high, made = made
             for _ in 0..<bisections {
                 let middle = (low + high) / 2
-                if let choice = cheapest(middle), accepts(choice.cost) {
+                if let choice = cheapest(middle, most: lines)[lines], accepts(choice.cost) {
                     high = middle
-                    lines = choice.lines
+                    made = choice.lines
                 } else {
                     low = middle
                 }
             }
-            return (high, lines)
+            return (high, made)
         }
-        // 1. At the wrap width: as few breaks inside parentheses as can be
-        // (round 6's rule: only where nothing else fits), then as few lines.
-        guard let fewest = cheapest(wrapWidth) else { return greedy }
-        let parentheses = fewest.cost.parentheses, target = fewest.cost.lines
+        // 1. At the wrap width: how many lines (`lineCount`), and with them
+        // as few breaks inside parentheses as can be.
+        let atWrap = cheapest(wrapWidth, most: greedy.count + 1)
+        let target = lineCount(filling: greedy.count) { lines in
+            lines < atWrap.count ? atWrap[lines]?.cost.parentheses : nil
+        }
+        guard target < atWrap.count, let chosen = atWrap[target] else { return greedy }
+        let parentheses = chosen.cost.parentheses
         // 2. With those, the narrowest widest line.
-        let balanced = narrowest(0, wrapWidth, lines: fewest.lines) {
-            $0.parentheses == parentheses && $0.lines == target
-        }
+        let balanced = narrowest(0, wrapWidth, lines: target, made: chosen.lines) { $0.parentheses == parentheses }
         // 3. Within `relationSlack` of it, the fewest breaks before binary operators.
         let limit = min(wrapWidth, balanced.bound * (1 + relationSlack))
-        guard let preferred = cheapest(limit), preferred.cost.parentheses == parentheses,
-              preferred.cost.lines == target else { return balanced.lines }
+        guard let preferred = cheapest(limit, most: target)[target], preferred.cost.parentheses == parentheses
+        else { return balanced.lines }
         // 4. Of those as cheap, the narrowest.
-        return narrowest(balanced.bound, limit, lines: preferred.lines) {
-            $0.parentheses == parentheses && $0.lines == target && $0.binary == preferred.cost.binary
+        return narrowest(balanced.bound, limit, lines: target, made: preferred.lines) {
+            $0.parentheses == parentheses && $0.binary == preferred.cost.binary
         }.lines
     }
 
