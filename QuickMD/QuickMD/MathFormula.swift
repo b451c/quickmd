@@ -209,6 +209,17 @@ enum MathColorNames {
         let hex: String?
     }
 
+    /// The longest colour model or value read (`\color[model]{value}`, the
+    /// parts of `\definecolor`): 64 bytes. The longest name is 20; a longer
+    /// text is no colour, and it is never decoded (`Rewriter`).
+    static let maximumColourBytes = 64
+
+    #if DEBUG
+    /// Tests: bytes the colour pass visited, decoded or copied (a work
+    /// counter: a quadratic pass fails a ratio fast instead of hanging).
+    static var prepareWorkForTesting = 0
+    #endif
+
     /// `latex` with every colour command the parser cannot take as it is
     /// rewritten (see the type): ONE pass over its bytes, every brace and
     /// bracket matched before it (`Rewriter`), so its cost is linear in the
@@ -221,6 +232,9 @@ enum MathColorNames {
         guard latex.contains("color") else { return Prepared(latex: latex, defined: [:], mentionsColor: false) }
         var rewriter = Rewriter(Array(latex.utf8), separating: separatingTopLevelSwitches)
         rewriter.run()
+        #if DEBUG
+        prepareWorkForTesting += rewriter.work
+        #endif
         return Prepared(latex: String(decoding: rewriter.out, as: UTF8.self), defined: rewriter.defined,
                         mentionsColor: true, topLevelSwitches: rewriter.switches)
     }
@@ -230,7 +244,11 @@ enum MathColorNames {
     /// brace never closed cost the length of the rest: `\color{` × 20 000
     /// (140 KB) took 2.5 s, × 80 000 40 s, on the main thread, twice per
     /// inline formula. Now `closing` and `nextBracket` are built once, before
-    /// the pass, and every lookup is constant time.
+    /// the pass, and every lookup is constant time; no model or value longer
+    /// than `maximumColourBytes` is decoded, and a command whose argument is
+    /// missing is copied up to where its reading stopped, the pass going on
+    /// after it (round 9: before, `\fcolorbox{` × k then `}` × k decoded
+    /// the same text k times). Each byte is read a bounded number of times.
     private struct Rewriter {
         let bytes: [UInt8]
         let separating: Bool
@@ -246,6 +264,10 @@ enum MathColorNames {
         /// `{`, `\left`, `\begin`): how many switch runs opened in each are
         /// not closed yet.
         private var openRuns = [0]
+        #if DEBUG
+        /// Bytes visited, decoded or copied (`MathColorNames.prepareWorkForTesting`).
+        var work = 0
+        #endif
 
         init(_ bytes: [UInt8], separating: Bool) {
             self.bytes = bytes
@@ -273,9 +295,16 @@ enum MathColorNames {
             out.reserveCapacity(bytes.count + 16)
         }
 
+        private mutating func count(_ amount: Int) {
+            #if DEBUG
+            work += amount
+            #endif
+        }
+
         mutating func run() {
             var index = 0
             while index < bytes.count {
+                count(1)
                 let byte = bytes[index]
                 switch byte {
                 case UInt8(ascii: "\\"):
@@ -301,6 +330,7 @@ enum MathColorNames {
         private mutating func command(at index: Int) -> Int {
             var end = index + 1
             while end < bytes.count, MathColorNames.isLetter(bytes[end]) { end += 1 }
+            count(end - index)
             guard end > index + 1 else {
                 // A control symbol (`\\`, `\{`): copied whole, never read as
                 // a command; `\\` ends a row.
@@ -312,39 +342,50 @@ enum MathColorNames {
             let spelled = bytes[index..<end]
             switch String(decoding: bytes[(index + 1)..<end], as: UTF8.self) {
             case "color":
-                guard let argument = colourArgument(at: end) else { break }
-                if separating, openRuns.count == 1 {
-                    switches.append(TopLevelSwitch(offset: out.count, hex: argument.hex))
-                    return argument.after
+                switch colourArgument(at: end) {
+                case .missing(let after): return copied(from: index, to: after)
+                case .read(let argument):
+                    return switchGoesOn(argument, at: argument.after)
                 }
-                out.append(contentsOf: spelled)
-                out.append(contentsOf: argument.written)
-                out.append(UInt8(ascii: "{"))
-                openRuns[openRuns.count - 1] += 1
-                return argument.after
             case "textcolor", "colorbox":
                 // The content that follows is read as any group.
-                guard let argument = colourArgument(at: end) else { break }
-                out.append(contentsOf: spelled)
-                out.append(contentsOf: argument.written)
-                return argument.after
+                switch colourArgument(at: end) {
+                case .missing(let after): return copied(from: index, to: after)
+                case .read(let argument):
+                    out.append(contentsOf: spelled)
+                    out.append(contentsOf: argument.written)
+                    return argument.after
+                }
             case "fcolorbox":
                 // `\fcolorbox[fmodel]{f}[bmodel]{b}{x}` (the box's model
                 // defaults to the frame's, as MathJax reads it): `\colorbox{b}{x}`.
-                guard let frame = colourArgument(at: end),
-                      let box = colourArgument(at: frame.after, defaultModel: frame.model) else { break }
-                out.append(contentsOf: Array(#"\colorbox"#.utf8))
-                out.append(contentsOf: box.written)
-                return box.after
-            case "definecolor":
-                guard let name = group(at: skipSpaces(from: end)),
-                      let model = group(at: skipSpaces(from: name.end)),
-                      let value = group(at: skipSpaces(from: model.end)) else { break }
-                if let hex = MathColorNames.hex(model: model.text.trimmingCharacters(in: .whitespaces), value: value.text,
-                                 defined: defined) {
-                    defined[name.text.trimmingCharacters(in: .whitespaces)] = hex
+                let frameRead = colourArgument(at: end)
+                guard case .read(let frame) = frameRead else { return copied(from: index, to: frameRead.after) }
+                switch colourArgument(at: frame.after, defaultModel: frame.model) {
+                case .missing(let after): return copied(from: index, to: after)
+                case .read(let box):
+                    out.append(contentsOf: Array(#"\colorbox"#.utf8))
+                    out.append(contentsOf: box.written)
+                    return box.after
                 }
-                return value.end
+            case "definecolor":
+                var at = end
+                var parts: [Range<Int>] = []
+                for _ in 0..<3 {
+                    let start = skipSpaces(from: at)
+                    guard let inside = group(at: start) else { return copied(from: index, to: at) }
+                    parts.append(inside)
+                    at = inside.upperBound + 1
+                }
+                // A name, model or value longer than a colour is never decoded.
+                if parts.allSatisfy({ $0.count <= MathColorNames.maximumColourBytes }) {
+                    let name = decoded(parts[0]).trimmingCharacters(in: .whitespaces)
+                    let model = decoded(parts[1]).trimmingCharacters(in: .whitespaces)
+                    if let hex = MathColorNames.hex(model: model, value: decoded(parts[2]), defined: defined) {
+                        defined[name] = hex
+                    }
+                }
+                return at
             case "left", "begin":
                 out.append(contentsOf: spelled)
                 openRuns.append(0)
@@ -360,50 +401,113 @@ enum MathColorNames {
             default:
                 break
             }
-            // Any other command, and a colour command whose argument is not
-            // there: copied, left to the parser.
+            // Any other command: copied, left to the parser.
             out.append(contentsOf: spelled)
             return end
         }
 
-        /// The colour argument after a colour command (`[model]{value}`,
-        /// spaces allowed before each): as the parser takes it (`{value}`
-        /// when it can read it as written, else `{#RRGGBB}` or `{}`), what
-        /// colour it is, its model and the index after it; nil when no `{`
-        /// follows or it never closes (the command is then left as written).
-        private func colourArgument(at start: Int, defaultModel: String? = nil)
-            -> (written: [UInt8], hex: String?, model: String?, after: Int)? {
+        /// A colour command whose argument is not there: what was read of it
+        /// copied as written (left to the parser) — the pass goes on after
+        /// it, never reading the same text again.
+        private mutating func copied(from start: Int, to end: Int) -> Int {
+            count(end - start)
+            out.append(contentsOf: bytes[start..<end])
+            return end
+        }
+
+        /// The switch's colour, its source going on at `index`: its run
+        /// starts — the rest of the group, wrapped in braces, or (separating,
+        /// the top level) taken out as a `TopLevelSwitch`.
+        private mutating func switchGoesOn(_ argument: Argument, at index: Int) -> Int {
+            if separating, openRuns.count == 1 {
+                switches.append(TopLevelSwitch(offset: out.count, hex: argument.hex))
+                return index
+            }
+            out.append(contentsOf: Array(#"\color"#.utf8))
+            out.append(contentsOf: argument.written)
+            out.append(UInt8(ascii: "{"))
+            openRuns[openRuns.count - 1] += 1
+            return index
+        }
+
+        /// A colour argument as the parser takes it (`{value}` when it can
+        /// read it as written, else `{#RRGGBB}` or `{}`), what colour it is,
+        /// its model and the index after it.
+        struct Argument {
+            let written: [UInt8]
+            let hex: String?
+            let model: String?
+            let after: Int
+        }
+
+        /// What follows a colour command: its argument, or `.missing` with
+        /// the index after what was read of it (a `[model]` with no `{value}`
+        /// after it; the command's end when nothing was).
+        enum ColourArgument {
+            case read(Argument), missing(after: Int)
+            var after: Int {
+                switch self {
+                case .read(let argument): return argument.after
+                case .missing(let after): return after
+                }
+            }
+        }
+
+        /// The colour argument at `start` (`[model]{value}`, spaces allowed
+        /// before each). A model or value longer than
+        /// `MathColorNames.maximumColourBytes` is no colour and is never
+        /// decoded: until round 9 a failing command decoded its whole
+        /// argument and the pass went on inside it, so `\fcolorbox{` × k then
+        /// `}` × k decoded the same text k times (0.28 s at 75 KB, 4.4 s at
+        /// 240 KB).
+        private mutating func colourArgument(at start: Int, defaultModel: String? = nil) -> ColourArgument {
             var at = skipSpaces(from: start)
             var model = defaultModel
+            var readModel = false
             if at < bytes.count, bytes[at] == UInt8(ascii: "[") {
                 let close = nextBracket[at]
-                guard close >= 0 else { return nil }
-                model = MathColorNames.text(bytes[(at + 1)..<close])
+                guard close >= 0 else { return .missing(after: start) }
+                model = close - at - 1 <= MathColorNames.maximumColourBytes
+                    ? MathColorNames.text(bytes[(at + 1)..<close]) : "?"
+                count(min(close - at, MathColorNames.maximumColourBytes))
                 at = skipSpaces(from: close + 1)
+                readModel = true
             }
-            guard let value = group(at: at) else { return nil }
-            let hex = model.map { MathColorNames.hex(model: $0, value: value.text, defined: defined) }
-                ?? MathColorNames.hex(for: value.text.trimmingCharacters(in: .whitespaces), defined: defined)
-            let readable = value.text.utf8.allSatisfy {
+            guard let inside = group(at: at) else { return .missing(after: readModel ? at : start) }
+            let after = inside.upperBound + 1
+            guard inside.count <= MathColorNames.maximumColourBytes else {
+                return .read(Argument(written: Array("{}".utf8), hex: nil, model: model, after: after))
+            }
+            let value = decoded(inside)
+            let hex = model.map { MathColorNames.hex(model: $0, value: value, defined: defined) }
+                ?? MathColorNames.hex(for: value.trimmingCharacters(in: .whitespaces), defined: defined)
+            let readable = bytes[inside].allSatisfy {
                 MathColorNames.isLetter($0) || MathColorNames.isDigit($0) || $0 == UInt8(ascii: "#")
             }
             if model == nil, readable {
                 // The parser takes it; `resolve` reads it.
-                return (Array(bytes[start..<value.end]), hex, nil, value.end)
+                count(after - start)
+                return .read(Argument(written: Array(bytes[start..<after]), hex: hex, model: nil, after: after))
             }
-            return (Array("{\(hex ?? "")}".utf8), hex, model, value.end)
+            return .read(Argument(written: Array("{\(hex ?? "")}".utf8), hex: hex, model: model, after: after))
         }
 
-        /// The text of the `{…}` group that opens at `start` and the index
-        /// after it; nil when none opens there or it never closes.
-        private func group(at start: Int) -> (text: String, end: Int)? {
+        /// The inside of the `{…}` group that opens at `start`; nil when
+        /// none opens there or it never closes.
+        private func group(at start: Int) -> Range<Int>? {
             guard start < bytes.count, bytes[start] == UInt8(ascii: "{"), closing[start] >= 0 else { return nil }
-            return (String(decoding: bytes[(start + 1)..<closing[start]], as: UTF8.self), closing[start] + 1)
+            return (start + 1)..<closing[start]
         }
 
-        private func skipSpaces(from start: Int) -> Int {
+        private mutating func decoded(_ range: Range<Int>) -> String {
+            count(range.count)
+            return String(decoding: bytes[range], as: UTF8.self)
+        }
+
+        private mutating func skipSpaces(from start: Int) -> Int {
             var at = start
             while at < bytes.count, MathColorNames.isSpace(bytes[at]) { at += 1 }
+            count(at - start)
             return at
         }
 

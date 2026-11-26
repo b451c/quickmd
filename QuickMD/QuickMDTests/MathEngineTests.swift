@@ -2513,4 +2513,49 @@ final class MathEngineTests: XCTestCase {
         ]
         for (latex, expected) in cases { XCTAssertEqual(Self.breaks(latex), expected, latex) }
     }
+
+    /// F2: the colour pass reads each byte a bounded number of times, closed
+    /// nested chains too. Until round 9 a command whose second or third
+    /// argument (or the `{` after a `[model]`) was missing decoded its first
+    /// argument and went on INSIDE it, so the next nested command decoded the
+    /// same text again: `\fcolorbox{` × k then `}` × k took 0.28 s at 75 KB
+    /// and 4.4 s at 240 KB. A work counter, not the clock: the bytes the pass
+    /// visits, decodes or copies, for n and 4n (a quadratic pass gives about
+    /// 16×, and fails in milliseconds instead of hanging). Control: without
+    /// `maximumColourBytes` and with the pass going on after the command's
+    /// name, the closed chains grow about 16×.
+    func testTheColourPassReadsEachByteABoundedNumberOfTimes() {
+        let chains: [(String, (Int) -> String)] = [
+            (#"\fcolorbox{"#, { String(repeating: "}", count: $0) }),
+            (#"\fcolorbox{red}{"#, { String(repeating: "}", count: $0) }),
+            (#"\definecolor{"#, { String(repeating: "}", count: $0) }),
+            (#"\definecolor{a}{rgb}{"#, { String(repeating: "}", count: $0) }),
+            (#"\textcolor{"#, { String(repeating: "}", count: $0) }),
+            (#"\colorbox[rgb]{"#, { String(repeating: "}", count: $0) }),
+            (#"\color{"#, { String(repeating: "}", count: $0) }),
+            (#"\color["#, { _ in "]" }),
+            (#"\color{"#, { _ in "" }), (#"\fcolorbox{"#, { _ in "" }), (#"\definecolor{"#, { _ in "" }),
+        ]
+        func work(_ latex: String) -> Int {
+            let before = MathColorNames.prepareWorkForTesting
+            _ = MathColorNames.prepare(latex)
+            return MathColorNames.prepareWorkForTesting - before
+        }
+        for (open, close) in chains {
+            let formula = { (n: Int) in String(repeating: open, count: n) + "x" + close(n) }
+            let small = work(formula(200)), large = work(formula(800))
+            let label = "\(open)…\(close(1))"
+            XCTAssertGreaterThan(small, 0, label)
+            XCTAssertLessThan(Double(large) / Double(small), 5, "\(label): \(small) → \(large)")
+            XCTAssertLessThan(large, 8 * formula(800).utf8.count, "\(label): bytes read at most a few times each")
+        }
+        // A colour longer than any colour is none (drawn in the formula's colour).
+        let long = String(repeating: "a", count: MathColorNames.maximumColourBytes + 1)
+        XCTAssertEqual(MathColorNames.prepare(#"\textcolor{\#(long)}{x}"#).latex, #"\textcolor{}{x}"#)
+        XCTAssertEqual(MathColorNames.prepare(#"\textcolor{red}{x}"#).latex, #"\textcolor{red}{x}"#)
+        // Missing arguments: left as written (the parser decides).
+        for latex in [#"\fcolorbox{red} x"#, #"\color[rgb] x"#, #"\definecolor{a}{rgb} x"#] {
+            XCTAssertEqual(MathColorNames.prepare(latex).latex, latex)
+        }
+    }
 }
