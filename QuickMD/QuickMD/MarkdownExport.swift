@@ -112,7 +112,26 @@ struct FocusedFoldAllActionKey: FocusedValueKey {
     typealias Value = (FoldAllCommand) -> Void
 }
 
+/// Go ▸ Back / Forward (⌘[ / ⌘]), in the FOCUSED document only.
+/// `NavigationMenuState` lives in NavigationPlaces.swift (compiled into the
+/// tests).
+struct FocusedNavigationMenuStateKey: FocusedValueKey {
+    typealias Value = NavigationMenuState
+}
+
+struct FocusedNavigationActionKey: FocusedValueKey {
+    typealias Value = (NavigationCommand) -> Void
+}
+
 extension FocusedValues {
+    var navigationMenuState: NavigationMenuState? {
+        get { self[FocusedNavigationMenuStateKey.self] }
+        set { self[FocusedNavigationMenuStateKey.self] = newValue }
+    }
+    var navigationAction: ((NavigationCommand) -> Void)? {
+        get { self[FocusedNavigationActionKey.self] }
+        set { self[FocusedNavigationActionKey.self] = newValue }
+    }
     var sourceEditState: SourceEditMenuState? {
         get { self[FocusedSourceEditStateKey.self] }
         set { self[FocusedSourceEditStateKey.self] = newValue }
