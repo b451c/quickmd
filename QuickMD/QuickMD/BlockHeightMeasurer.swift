@@ -717,9 +717,9 @@ enum BlockLayout {
         /// that size times `displayScale`, centred: never wider than the
         /// column; as wide as the column when a formula on one line is
         /// scaled; a broken formula's box is usually narrower (its lines at
-        /// `minimumDisplayScale`), and the view draws the layout of the column
-        /// it was sized for (`MathFormulaView.drawingColumn`), so it draws the
-        /// measured lines. Its height, rounded up to a whole point, is the
+        /// `minimumDisplayScale`). The view is handed the column its row was
+        /// measured for (`MathBlockView.columnWidth`), so it draws the
+        /// measured lines at the measured scale. Its height, rounded up to a whole point, is the
         /// row's: a formula that fits keeps its image's size exactly.
         ///
         /// Why our own layout and not the engine's line breaking at the

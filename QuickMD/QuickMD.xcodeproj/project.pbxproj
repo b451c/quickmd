@@ -131,6 +131,7 @@
 		A1B2C3D401000DC2 /* MathInk.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DC1 /* MathInk.swift */; };
 		A1B2C3D401000DC3 /* MathFormula.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DC2 /* MathFormula.swift */; };
 		A1B2C3D401000DC4 /* MathFormula.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DC2 /* MathFormula.swift */; };
+		A1B2C3D401000DC5 /* MathBlockView.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000018 /* MathBlockView.swift */; };
 		A1B2C3D4010000A0 /* InlineSyntaxScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000000A0 /* InlineSyntaxScanner.swift */; };
 		A1B2C3D4010000A1 /* InlineSyntaxScanner.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000000A0 /* InlineSyntaxScanner.swift */; };
 		A1B2C3D401000481 /* InlineEmphasis.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000480 /* InlineEmphasis.swift */; };
@@ -902,6 +903,7 @@
 				A1B2C3D40100004C /* InlineMathSegmenter.swift in Sources (Tests) */,
 				A1B2C3D401000DC2 /* MathInk.swift in Sources (Tests) */,
 				A1B2C3D401000DC4 /* MathFormula.swift in Sources (Tests) */,
+				A1B2C3D401000DC5 /* MathBlockView.swift in Sources (Tests) */,
 				A1B2C3D4010000A1 /* InlineSyntaxScanner.swift in Sources (Tests) */,
 				A1B2C3D401000482 /* InlineEmphasis.swift in Sources (Tests) */,
 				A1B2C3D4010000E1 /* HTMLImageSyntax.swift in Sources (Tests) */,
