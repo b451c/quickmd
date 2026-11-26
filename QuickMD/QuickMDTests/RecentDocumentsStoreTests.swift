@@ -1281,7 +1281,8 @@ final class RecentDocumentsStoreTests: XCTestCase {
         let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
             .parse((0..<10).map { "Paragraph \($0)." }.joined(separator: "\n\n"))
         for name in names {
-            places.save(NavigationPlace(block: blocks[4], row: 4, offset: 20, blockHeight: 80), for: doc(name))
+            places.save(NavigationPlace(block: blocks[4], row: 4, offset: 20, blockHeight: 80), for: doc(name),
+                        key: ReadingPlaces.key(for: doc(name), canonicalPath: nil))
         }
     }
 
@@ -1347,10 +1348,41 @@ final class RecentDocumentsStoreTests: XCTestCase {
         system.resolvePending()
         let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
             .parse("One.\n\nTwo.\n\nThree.")
-        places.save(NavigationPlace(block: blocks[2], row: 2, offset: 5, blockHeight: 20), for: link("x"))
+        // The window on link/x stores under its canonical key (resolved
+        // once at its opening).
+        places.save(NavigationPlace(block: blocks[2], row: 2, offset: 5, blockHeight: 20), for: link("x"),
+                    key: ReadingPlaces.key(for: link("x"), canonicalPath: system.canonical[link("x").path]))
         XCTAssertEqual(places.entries.count, 1)
         store.remove(real("x"))
         XCTAssertEqual(places.entries, [])
+    }
+
+    /// A place stored in an EARLIER launch by a window on a symlinked folder,
+    /// or in another letter case, is forgotten by a remove of the row in any
+    /// spelling (review C2): it was stored under the canonical key, which the
+    /// list's remove forgets at once (the real path) or once resolved (the
+    /// link, the other case). No window of this launch shows the file.
+    func testARemoveInAnySpellingForgetsAPlaceStoredInAnEarlierLaunch() {
+        linkTheFolders(["x"])
+        let upper = URL(fileURLWithPath: "/RecentDocumentsStoreTests/Notes.MD", isDirectory: false)
+        let onDisk = URL(fileURLWithPath: "/RecentDocumentsStoreTests/notes.md", isDirectory: false)
+        system.canonical[upper.path] = onDisk.path
+        system.canonical[onDisk.path] = onDisk.path
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
+            .parse("One.\n\nTwo.\n\nThree.")
+        let place = NavigationPlace(block: blocks[2], row: 2, offset: 5, blockHeight: 20)
+        for (opened, removed) in [(link("x"), real("x")), (real("x"), link("x")), (upper, onDisk), (onDisk, upper)] {
+            // The earlier launch: its window resolved the canonical path.
+            let places = makeReadingPlaces()
+            places.save(place, for: opened, key: ReadingPlaces.key(for: opened, canonicalPath: system.canonical[opened.path]))
+            XCTAssertEqual(places.entries.count, 1)
+            // This launch: the row is removed; nothing of it is open.
+            system.urls = [removed]
+            let store = makeStore()
+            store.remove(removed)
+            system.resolvePending()
+            XCTAssertEqual(places.entries, [], "stored through \(opened.path), removed as \(removed.path)")
+        }
     }
 
     /// A document still open at a clear (or when its row is removed)

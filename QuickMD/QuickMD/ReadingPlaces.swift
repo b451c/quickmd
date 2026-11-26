@@ -36,7 +36,8 @@ struct ReadingPlaces: Equatable {
     /// One document's place — the fields the privacy sentence names, and
     /// no other.
     struct Entry: Codable, Equatable {
-        /// The file's path, standardized (`key(for:)`): the lookup key.
+        /// The file's key (`key(for:canonicalPath:)`): its canonical path in
+        /// the recent list's spelling — one key per FILE, the lookup key.
         let path: String
         /// The 0-based line the block starts on (`MarkdownBlock.sourceLine`).
         let line: Int
@@ -84,10 +85,17 @@ struct ReadingPlaces: Equatable {
 
     // MARK: Keys and fingerprints
 
-    /// THE key of a document: its standardized path — the bookmark key's
-    /// rule (`FolderAccessBroker.bookmarkKeyPath`), called, never copied.
-    static func key(for url: URL) -> String {
-        FolderAccessBroker.bookmarkKeyPath(url)
+    /// THE key of a document (review C2: one key per FILE): its CANONICAL
+    /// path — symlinks resolved, the volume's own letter case
+    /// (`RecentDocumentsStore.resolveCanonicalPath`, the resolution the
+    /// recent list's remove uses, asked once per opening and per rename,
+    /// off the main thread) — in the recent list's spelling
+    /// (`RecentDocumentsStore.fileKey(path:)`). A row removed in any
+    /// spelling reaches the one entry: the list's remove forgets the keys
+    /// it knows at once and the canonical one when it is resolved. `url`'s
+    /// own spelling only when the canonical path cannot be read.
+    static func key(for url: URL, canonicalPath: String?) -> String {
+        RecentDocumentsStore.fileKey(path: canonicalPath ?? url.path)
     }
 
     /// The stored fingerprint of a block: FNV-1a 64 of its
@@ -165,6 +173,18 @@ struct ReadingPlaces: Equatable {
         guard byPath.removeValue(forKey: path) != nil else { return false }
         order.removeAll { $0 == path }
         return true
+    }
+
+    /// The document's file was renamed or moved while it was open: its
+    /// place follows it to the new key (one key per file: the old name's
+    /// entry goes); a place another file had under the new name is
+    /// replaced. True when anything changed.
+    @discardableResult
+    mutating func move(from old: String, to new: String) -> Bool {
+        guard old != new, let entry = byPath[old] else { return false }
+        forget(path: old)
+        return remember(Entry(path: new, line: entry.line, fingerprint: entry.fingerprint,
+                              fraction: entry.fraction, row: entry.row))
     }
 
     /// Forgets every entry whose path `matches`; true when any went.
@@ -311,19 +331,28 @@ final class ReadingPlacesStore {
     /// The remembered entries, most recently read first (tests).
     var entries: [ReadingPlaces.Entry] { places.entries }
 
-    /// The place `url` was left at (one dictionary read; nil for a file
-    /// never read before, or never remembered).
-    func entry(for url: URL) -> ReadingPlaces.Entry? {
+    /// The place the file `url`, keyed `key` (`ReadingPlaces.key`), was
+    /// left at (one dictionary read; nil for a file never read before, or
+    /// never remembered).
+    func entry(for url: URL, key: String) -> ReadingPlaces.Entry? {
         guard mayRemember(url) else { return nil }
-        return places.entry(forPath: ReadingPlaces.key(for: url))
+        return places.entry(forPath: key)
     }
 
-    /// The reader leaves `url` at `place`. Written only when that changed
-    /// the entry; nothing for a file that is never remembered.
-    func save(_ place: NavigationPlace, for url: URL) {
+    /// The reader leaves `url` (keyed `key`) at `place`. Written only when
+    /// that changed the entry; nothing for a file that is never remembered.
+    func save(_ place: NavigationPlace, for url: URL, key: String) {
         guard mayRemember(url) else { return }
         var next = places
-        guard next.save(place, path: ReadingPlaces.key(for: url)) else { return }
+        guard next.save(place, path: key) else { return }
+        places = next
+        write(next)
+    }
+
+    /// A rename while open (`ReadingPlaces.move`).
+    func move(from old: String, to new: String) {
+        var next = places
+        guard next.move(from: old, to: new) else { return }
         places = next
         write(next)
     }
@@ -336,13 +365,14 @@ final class ReadingPlacesStore {
         write(next)
     }
 
-    /// The sidebar's per-row remove: the place of the file in any of these
-    /// spellings (`RecentDocumentsStore.fileKey`s).
+    /// The sidebar's per-row remove: the place of the file under any of
+    /// these keys (`RecentDocumentsStore.fileKey`s: the stored keys are in
+    /// that spelling, `ReadingPlaces.key`).
     func forget(fileKeys: [String]) {
         guard !fileKeys.isEmpty else { return }
         let keys = Set(fileKeys)
         var next = places
-        guard next.forget(where: { keys.contains(RecentDocumentsStore.fileKey(path: $0)) }) else { return }
+        guard next.forget(where: { keys.contains($0) }) else { return }
         places = next
         write(next)
     }

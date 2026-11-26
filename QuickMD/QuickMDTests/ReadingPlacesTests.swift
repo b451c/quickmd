@@ -30,6 +30,11 @@ import AppKit
 /// - the precedence without `overruled` →
 ///   `testAFragmentOrASourceEditLandingWinsOverTheRememberedPlace`;
 /// - files inside the app remembered → `testADocumentInsideTheAppIsNeverRemembered`;
+/// - the key in the URL's own spelling when the canonical path is known →
+///   `testTheKeyIsTheCanonicalPathInTheRecentListsSpelling` (and, in the
+///   recent list's suite, the place stored through a link surviving a
+///   remove by the real path);
+/// - a rename keeping the old name's entry → `testARenameMovesThePlaceToTheNewKey`;
 /// - a place above a block stored or restored as a share of the BLOCK →
 ///   `testAPlaceInTheSpaceAboveABlockIsStoredAsAShareOfThatSpace`.
 final class ReadingPlacesTests: XCTestCase {
@@ -62,6 +67,11 @@ final class ReadingPlacesTests: XCTestCase {
 
     private func url(_ name: String) -> URL {
         URL(fileURLWithPath: "/ReadingPlacesTests/\(name).md", isDirectory: false)
+    }
+
+    /// A file's key when its canonical path is its own (no symlink).
+    private func key(_ url: URL) -> String {
+        ReadingPlaces.key(for: url, canonicalPath: nil)
     }
 
     private func entry(_ path: String, row: Int = 3, fraction: Double = 0.25) -> ReadingPlaces.Entry {
@@ -106,13 +116,35 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(ReadingPlaces.fingerprint(signature: "a"), Int64(bitPattern: 0xaf63_dc4c_8601_ec8c))
     }
 
-    /// The key is the bookmark key's rule (`FolderAccessBroker.bookmarkKeyPath`),
-    /// called, not copied: two spellings of one path are one entry.
-    func testTheKeyIsTheStandardizedPath() {
-        let plain = URL(fileURLWithPath: "/ReadingPlacesTests/folder/notes.md")
-        let dotted = URL(fileURLWithPath: "/ReadingPlacesTests/folder/./sub/../notes.md")
-        XCTAssertEqual(ReadingPlaces.key(for: plain), FolderAccessBroker.bookmarkKeyPath(plain))
-        XCTAssertEqual(ReadingPlaces.key(for: dotted), ReadingPlaces.key(for: plain))
+    /// One key per FILE (review C2): the canonical path in the recent
+    /// list's spelling (`RecentDocumentsStore.fileKey`), so a window on a
+    /// symlinked folder, or in another letter case, stores under the key a
+    /// row removed by the real path forgets. The URL's own spelling only
+    /// when the canonical path cannot be read.
+    func testTheKeyIsTheCanonicalPathInTheRecentListsSpelling() {
+        let link = URL(fileURLWithPath: "/ReadingPlacesTests/link/notes.md")
+        XCTAssertEqual(ReadingPlaces.key(for: link, canonicalPath: "/ReadingPlacesTests/real/notes.md"),
+                       RecentDocumentsStore.fileKey(path: "/ReadingPlacesTests/real/notes.md"))
+        XCTAssertEqual(ReadingPlaces.key(for: link, canonicalPath: nil), RecentDocumentsStore.fileKey(link))
+        // The two Unicode forms of a name, and /private/tmp: one key.
+        XCTAssertEqual(ReadingPlaces.key(for: link, canonicalPath: "/private/tmp/za\u{017C}\u{00F3}\u{0142}\u{0107}.md"),
+                       ReadingPlaces.key(for: link, canonicalPath: "/tmp/za\u{007A}\u{0307}o\u{0301}\u{0142}c\u{0301}.md"))
+    }
+
+    /// The document was renamed while open: its place follows it, the old
+    /// name keeps nothing (one key per file), and a place another file had
+    /// under the new name is replaced.
+    func testARenameMovesThePlaceToTheNewKey() {
+        var places = ReadingPlaces()
+        places.remember(entry("/old.md", row: 4))
+        places.remember(entry("/other.md", row: 2))
+        places.remember(entry("/new.md", row: 9))
+        XCTAssertTrue(places.move(from: "/old.md", to: "/new.md"))
+        XCTAssertNil(places.entry(forPath: "/old.md"))
+        XCTAssertEqual(places.entry(forPath: "/new.md")?.row, 4)
+        XCTAssertEqual(places.order, ["/new.md", "/other.md"])
+        XCTAssertFalse(places.move(from: "/missing.md", to: "/x.md"))
+        XCTAssertFalse(places.move(from: "/new.md", to: "/new.md"))
     }
 
     func testTheStoredFormRoundTripsEveryFieldInOrder() {
@@ -128,11 +160,11 @@ final class ReadingPlacesTests: XCTestCase {
     /// document is found again by its URL.
     func testAPathWithCharactersJSONEscapesIsFoundAgain() {
         let odd = URL(fileURLWithPath: "/ReadingPlacesTests/\"quoted\" \\back\\slash/tab\there\nnew line/zażółć 🚀 \u{2028}.md")
-        let key = ReadingPlaces.key(for: odd)
+        let key = self.key(odd)
         var places = ReadingPlaces()
         places.remember(entry(key))
         let back = ReadingPlaces.decoded(from: places.encoded())
-        XCTAssertEqual(back.entry(forPath: ReadingPlaces.key(for: odd)), entry(key))
+        XCTAssertEqual(back.entry(forPath: self.key(odd)), entry(key))
         XCTAssertEqual(back.entries.map(\.path), [key])
     }
 
@@ -155,9 +187,9 @@ final class ReadingPlacesTests: XCTestCase {
         // next save replaces the garbage.
         suite.defaults.set(Data("garbage".utf8), forKey: ReadingPlacesStore.defaultsKey)
         let places = store()
-        XCTAssertNil(places.entry(for: url("a")))
+        XCTAssertNil(places.entry(for: url("a"), key: key(url("a"))))
         let blocks = parse(paragraphs(5).joined(separator: "\n\n"))
-        places.save(place(2, in: blocks), for: url("a"))
+        places.save(place(2, in: blocks), for: url("a"), key: key(url("a")))
         XCTAssertEqual(ReadingPlaces.decoded(from: suite.defaults.data(forKey: ReadingPlacesStore.defaultsKey)).count, 1)
     }
 
@@ -204,17 +236,17 @@ final class ReadingPlacesTests: XCTestCase {
         let blocks = parse(paragraphs(20).joined(separator: "\n\n"))
         let places = store()
         for _ in 0..<500 {
-            places.save(place(7, in: blocks), for: url("a"))
+            places.save(place(7, in: blocks), for: url("a"), key: key(url("a")))
         }
-        places.save(place(3, in: blocks), for: url("b"))
+        places.save(place(3, in: blocks), for: url("b"), key: key(url("b")))
         #if DEBUG
         XCTAssertEqual(places.writes, 2)
         #endif
         // a again, unchanged: b stays the most recent.
-        places.save(place(7, in: blocks), for: url("a"))
+        places.save(place(7, in: blocks), for: url("a"), key: key(url("a")))
         XCTAssertEqual(places.entries.map(\.path), [url("b").path, url("a").path])
         // a moved on: written, and in front.
-        places.save(place(8, in: blocks), for: url("a"))
+        places.save(place(8, in: blocks), for: url("a"), key: key(url("a")))
         XCTAssertEqual(places.entries.map(\.path), [url("a").path, url("b").path])
         #if DEBUG
         XCTAssertEqual(places.writes, 3)
@@ -237,12 +269,12 @@ final class ReadingPlacesTests: XCTestCase {
         }
 
         let places = store()
-        places.save(place(0, in: blocks, offset: 0), for: url("a"))
+        places.save(place(0, in: blocks, offset: 0), for: url("a"), key: key(url("a")))
         XCTAssertNil(suite.defaults.object(forKey: ReadingPlacesStore.defaultsKey), "nothing written for the top")
-        places.save(place(5, in: blocks), for: url("a"))
-        XCTAssertNotNil(places.entry(for: url("a")))
-        places.save(place(0, in: blocks, offset: 0), for: url("a"))
-        XCTAssertNil(places.entry(for: url("a")))
+        places.save(place(5, in: blocks), for: url("a"), key: key(url("a")))
+        XCTAssertNotNil(places.entry(for: url("a"), key: key(url("a"))))
+        places.save(place(0, in: blocks, offset: 0), for: url("a"), key: key(url("a")))
+        XCTAssertNil(places.entry(for: url("a"), key: key(url("a"))))
         XCTAssertNil(suite.defaults.object(forKey: ReadingPlacesStore.defaultsKey), "the last entry gone = the key gone")
         #if DEBUG
         XCTAssertEqual(places.writes, 2)
@@ -254,16 +286,16 @@ final class ReadingPlacesTests: XCTestCase {
     func testAPlaceWithoutItsBlockHeightKeepsTheStoredOne() {
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
         let places = store()
-        places.save(place(4, in: blocks), for: url("a"))
-        places.save(place(6, in: blocks, height: 0), for: url("a"))
-        XCTAssertEqual(places.entry(for: url("a"))?.row, 4)
+        places.save(place(4, in: blocks), for: url("a"), key: key(url("a")))
+        places.save(place(6, in: blocks, height: 0), for: url("a"), key: key(url("a")))
+        XCTAssertEqual(places.entry(for: url("a"), key: key(url("a")))?.row, 4)
     }
 
     func testForgettingOneDocumentOrAll() {
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
         let places = store()
-        for name in ["a", "b", "c"] { places.save(place(4, in: blocks), for: url(name)) }
-        places.forget(fileKeys: [RecentDocumentsStore.fileKey(url("b"))])
+        for name in ["a", "b", "c"] { places.save(place(4, in: blocks), for: url(name), key: key(url(name))) }
+        places.forget(fileKeys: [key(url("b"))])
         XCTAssertEqual(places.entries.map(\.path), [url("c").path, url("a").path])
         places.forgetAll()
         XCTAssertEqual(places.entries, [])
@@ -271,7 +303,7 @@ final class ReadingPlacesTests: XCTestCase {
         #if DEBUG
         let writes = places.writes
         places.forgetAll()
-        places.forget(fileKeys: [RecentDocumentsStore.fileKey(url("a"))])
+        places.forget(fileKeys: [key(url("a"))])
         XCTAssertEqual(places.writes, writes, "nothing to forget writes nothing")
         #endif
     }
@@ -280,10 +312,10 @@ final class ReadingPlacesTests: XCTestCase {
     /// same defaults) reads them.
     func testThePlacesSurviveARelaunch() {
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
-        store().save(place(6, in: blocks, offset: 80), for: url("a"))
+        store().save(place(6, in: blocks, offset: 80), for: url("a"), key: key(url("a")))
         let relaunched = store()
-        XCTAssertEqual(relaunched.entry(for: url("a"))?.row, 6)
-        XCTAssertEqual(relaunched.entry(for: url("a"))?.fraction, 0.5)
+        XCTAssertEqual(relaunched.entry(for: url("a"), key: key(url("a")))?.row, 6)
+        XCTAssertEqual(relaunched.entry(for: url("a"), key: key(url("a")))?.fraction, 0.5)
     }
 
     // MARK: - Finding the place again (D9.2)
@@ -448,8 +480,8 @@ final class ReadingPlacesTests: XCTestCase {
         let places = ReadingPlacesStore(defaults: suite.defaults,
                                         mayRemember: { ReadingPlaces.isRemembered($0, appBundle: app) })
         let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
-        places.save(place(5, in: blocks), for: bundled)
-        XCTAssertNil(places.entry(for: bundled))
+        places.save(place(5, in: blocks), for: bundled, key: key(bundled))
+        XCTAssertNil(places.entry(for: bundled, key: key(bundled)))
         XCTAssertNil(suite.defaults.object(forKey: ReadingPlacesStore.defaultsKey))
     }
 
@@ -468,13 +500,13 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(tenThousand.count, 10_000)
         let places = store()
         for index in 0..<ReadingPlaces.capacity {
-            places.save(place(index % 90 + 1, in: base), for: url("doc\(index)"))
+            places.save(place(index % 90 + 1, in: base), for: url("doc\(index)"), key: key(url("doc\(index)")))
         }
         let reader = 70
-        places.save(place(reader, in: base), for: url("target"))
+        places.save(place(reader, in: base), for: url("target"), key: key(url("target")))
         let relaunched = store()
-        for _ in 0..<1_000 { _ = relaunched.entry(for: url("doc5")) }
-        let stored = try XCTUnwrap(relaunched.entry(for: url("target")))
+        for _ in 0..<1_000 { _ = relaunched.entry(for: url("doc5"), key: key(url("doc5"))) }
+        let stored = try XCTUnwrap(relaunched.entry(for: url("target"), key: key(url("target"))))
         #if DEBUG
         XCTAssertEqual(relaunched.decodes, 1)
         XCTAssertEqual(relaunched.writes, 0, "looking up writes nothing")

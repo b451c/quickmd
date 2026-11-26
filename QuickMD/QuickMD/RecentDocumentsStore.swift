@@ -260,6 +260,21 @@ final class RecentDocumentsStore: ObservableObject {
         return path
     }
 
+    /// THE resolution of a file's canonical path (symlinks resolved, the
+    /// volume's letter case), for the live store (`Environment.appKit`) and
+    /// for the reading places' key (`ReadingPlaces.key`): off the main
+    /// thread, the answer on the main actor, later; nil when it cannot be
+    /// read. One serial utility queue: a share that went away holds this
+    /// queue until its timeout, never the main thread, and never more than
+    /// one thread of the pool. Answers are only hints (each completion
+    /// checks the state again).
+    nonisolated static func resolveCanonicalPath(_ url: URL, _ done: @escaping @MainActor (String?) -> Void) {
+        canonicalPathQueue.async {
+            let path = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
+            Task { @MainActor in done(path) }
+        }
+    }
+
     /// The stored key of a removed row: FNV-1a 64 of `fileKey`.
     nonisolated static func removalKey(for url: URL) -> UInt64 {
         StableHash.fnv1a64(fileKey(url))
@@ -741,16 +756,7 @@ extension RecentDocumentsStore.Environment {
                 return .init(notes: notes, clears: clears, opens: opens)
             },
             defaults: .standard,
-            resolveCanonicalPath: { url, done in
-                // One serial utility queue: a share that went away holds
-                // this queue until its timeout, never the main thread, and
-                // never more than one thread of the pool. Answers are only
-                // hints (each completion checks the state again).
-                canonicalPathQueue.async {
-                    let path = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
-                    Task { @MainActor in done(path) }
-                }
-            },
+            resolveCanonicalPath: { url, done in RecentDocumentsStore.resolveCanonicalPath(url, done) },
             readingPlaces: .shared)
     }
 }

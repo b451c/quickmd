@@ -169,6 +169,13 @@ struct MarkdownView: View {
     /// Looked up once per window: a tab shown again must not bring an old
     /// place back over where the reader is now.
     @State private var reopenLookedUp = false
+    /// The key of this window's file for its reading place
+    /// (`ReadingPlaces.key`: the canonical path, resolved off the main
+    /// thread once per opening and once per rename); nil until the answer
+    /// comes — nothing is saved before. `readingPlaceURL`: the file whose
+    /// key is being resolved (a late answer for an older name is dropped).
+    @State private var readingPlaceKey: String?
+    @State private var readingPlaceURL: URL?
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
@@ -796,6 +803,9 @@ struct MarkdownView: View {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
             editSession.environment.documentURL = url
+            // The reading place follows the file to its new key (one key per
+            // file: the old name's entry must not survive the rename).
+            if let url { resolveReadingPlaceKey(for: url, lookUp: !reopenLookedUp) }
             startWatching(url)
             if fileMissing {
                 withAnimation(.easeInOut(duration: 0.2)) { fileMissing = false }
@@ -1614,13 +1624,34 @@ struct MarkdownView: View {
 
     // MARK: - Reopen where the reader stopped (v1.17 T2c)
 
-    /// Once per window, at its first appearance: the place this document
-    /// was left at (one dictionary read; nothing for a file never read
-    /// before or never remembered).
+    /// Once per window, at its first appearance: the file's key, then the
+    /// place this document was left at (one dictionary read; nothing for a
+    /// file never read before or never remembered).
     private func lookUpReadingPlace() {
-        guard !reopenLookedUp, let url = documentURL else { return }
-        reopenLookedUp = true
-        pendingReopen = ReadingPlacesStore.shared.entry(for: url)
+        guard readingPlaceURL == nil, let url = documentURL else { return }
+        resolveReadingPlaceKey(for: url, lookUp: true)
+    }
+
+    /// Resolves the key of `url` (`ReadingPlaces.key`) off the main thread.
+    /// A key held before (the file was renamed or moved while open) hands
+    /// its place to the new key — one key per file. `lookUp`: the place is
+    /// looked up under the key when it comes (once per window), and put
+    /// back if the list is ready by then.
+    private func resolveReadingPlaceKey(for url: URL, lookUp: Bool) {
+        let previous = readingPlaceKey
+        readingPlaceKey = nil
+        readingPlaceURL = url
+        RecentDocumentsStore.resolveCanonicalPath(url) { path in
+            // A rename since: that resolution owns the key.
+            guard readingPlaceURL == url else { return }
+            let key = ReadingPlaces.key(for: url, canonicalPath: path)
+            if let previous, previous != key { ReadingPlacesStore.shared.move(from: previous, to: key) }
+            readingPlaceKey = key
+            guard lookUp, !reopenLookedUp else { return }
+            reopenLookedUp = true
+            pendingReopen = ReadingPlacesStore.shared.entry(for: url, key: key)
+            applyPendingReopen()
+        }
     }
 
     /// Puts the reader back at the remembered place (D9.4), at the first
@@ -1683,13 +1714,13 @@ struct MarkdownView: View {
     /// `@MainActor`: it asks the recent list (constraints, older SDK).
     @MainActor
     private func saveReadingPlace() {
-        guard let url = documentURL,
+        guard let url = documentURL, let key = readingPlaceKey, readingPlaceURL == url,
               pendingReopen == nil, !editSession.isActive,
               !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
               installedText == currentText,
               RecentDocumentsStore.shared.keepsReadingPlace(of: url),
               let place = readingPosition.place() else { return }
-        ReadingPlacesStore.shared.save(place, for: url)
+        ReadingPlacesStore.shared.save(place, for: url, key: key)
     }
 
     // MARK: - Block Rendering
