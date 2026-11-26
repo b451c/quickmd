@@ -1071,6 +1071,8 @@ struct MarkdownView: View {
         }
         .onAppear {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
+            // A tab shown again answers the menu at once, before its next body pass.
+            commands.bind { perform($0) }
             configureEditSession()
             bindExportContext()
             if let url = documentURL {
