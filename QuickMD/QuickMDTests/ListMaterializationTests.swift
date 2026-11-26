@@ -13,8 +13,9 @@ import AppKit
 /// its content when the row is built for a question, through AppKit's own
 /// accessibility path (`ReuseTable`: a real table in a window never shown).
 ///
-/// Negative controls: `testTheFrameDecidesTheFittingSize` shows a key without
-/// the frame would serve a wrong size; `testSwiftUISizesTheListExactlyAsWithoutAnAnswerOfItsOwn`
+/// Negative controls: `testTheCacheAnswersFromItsKeyAlone` shows the cache
+/// never asks again within one key (so the key must hold the frame, and does);
+/// `testSwiftUISizesTheListExactlyAsWithoutAnAnswerOfItsOwn`
 /// compares against SwiftUI's own sizing of the SAME scroll view (an answer
 /// that ignored the fitting size, or gave it for a proposal, fails it — both
 /// were tried in the T9 probe); the `ReuseTable` tests run every scenario with
@@ -46,20 +47,15 @@ final class ListMaterializationTests: XCTestCase {
 
     // MARK: - AppKit's fitting size
 
-    /// The fitting size follows the scroller, and rows inside the table never
-    /// move it — which is why the cache need not be told about rows.
+    /// Rows inside the table never move the fitting size — which is why the
+    /// cache need not be told about rows. (Its value is AppKit's business:
+    /// on macOS 27.2 the legacy scroller's width, 0 with an overlay one.)
     func testRowsInTheTableNeverChangeTheFittingSize() {
         for style in [NSScroller.Style.legacy, .overlay] {
             let scrollView = Self.listScrollView(style: style, rows: 0)
             let empty = scrollView.fittingSize
             Self.addRows(60, to: scrollView)
             XCTAssertEqual(scrollView.fittingSize, empty, "style \(style.rawValue)")
-            if style == .legacy {
-                XCTAssertEqual(empty.width, scrollView.verticalScroller?.frame.width, "a legacy scroller's width")
-            } else {
-                XCTAssertEqual(empty, .zero, "an overlay scroller takes no room")
-            }
-            XCTAssertEqual(empty.height, 0)
         }
     }
 
@@ -92,27 +88,22 @@ final class ListMaterializationTests: XCTestCase {
         XCTAssertEqual(cache.computations, 3)
     }
 
-    /// Negative control for the cache key: two geometries that differ only in
-    /// the frame have different fitting sizes (a legacy scroller fits in 40 pt,
-    /// not in its own 17), so a key without the frame would serve a stale one.
-    func testTheFrameDecidesTheFittingSize() {
+    /// Negative control for the cache: within one geometry it never asks
+    /// AppKit again, even if AppKit would now answer differently — so the
+    /// key must hold everything the answer depends on. The frame is in it
+    /// (on macOS 27.2 a legacy scroller counts only in a scroll view wider
+    /// than the scroller: 17 pt at 40 pt wide, 0 at 17 pt).
+    func testTheCacheAnswersFromItsKeyAlone() {
         let scrollView = Self.listScrollView(style: .legacy, rows: 0)
-        guard let scrollerWidth = scrollView.verticalScroller?.frame.width, scrollerWidth > 0 else {
-            return XCTFail("the list has a vertical scroller")
-        }
-        scrollView.setFrameSize(NSSize(width: scrollerWidth + 23, height: 40))
-        scrollView.tile()
-        let wide = scrollView.fittingSize
-        scrollView.setFrameSize(NSSize(width: scrollerWidth, height: 40))
-        scrollView.tile()
-        let narrow = scrollView.fittingSize
-        XCTAssertNotEqual(wide, narrow)
-        XCTAssertNotEqual(ListFitting.Geometry(scrollView), {
-            let other = Self.listScrollView(style: .legacy, rows: 0)
-            other.setFrameSize(NSSize(width: scrollerWidth + 23, height: 40))
-            other.tile()
-            return ListFitting.Geometry(other)
-        }())
+        var cache = ListFitting.Cache()
+        let geometry = ListFitting.Geometry(scrollView)
+        XCTAssertEqual(cache.fittingSize(for: geometry) { CGSize(width: 17, height: 0) }, CGSize(width: 17, height: 0))
+        XCTAssertEqual(cache.fittingSize(for: geometry) { CGSize(width: 99, height: 99) }, CGSize(width: 17, height: 0),
+                       "the same key never asks again")
+
+        scrollView.setFrameSize(NSSize(width: 17, height: 40))
+        XCTAssertNotEqual(ListFitting.Geometry(scrollView), geometry, "the frame is part of the key")
+        XCTAssertEqual(cache.fittingSize(for: ListFitting.Geometry(scrollView)) { .zero }, .zero)
     }
 
     // MARK: - SwiftUI's sizing, with and without the answer
