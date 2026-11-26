@@ -696,11 +696,13 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(boxes.count, 1)
         XCTAssertTrue(Self.same(boxes.first?.localBackgroundColor, NSColor(red: 1, green: 1, blue: 0, alpha: 1)))
         XCTAssertEqual(Self.text(of: boxed), "x")
-        // A colour name the engine does not know: no colour, the argument still drawn.
-        let named = runs(#"\textcolor{red}{12ab}"#)
+        // A name the engine alone reads as no colour: the argument is still
+        // drawn (v1.17: the app reads names, `MathColorNames`; an unknown
+        // one is drawn in the text colour).
+        let named = runs(#"\textcolor{notacolour}{12ab}"#)
         XCTAssertEqual(named.map(\.text).joined(), "12ab")
         XCTAssertTrue(named.allSatisfy { Self.same($0.color, text) })
-        XCTAssertTrue(MathInk.typesetsToSomething(#"\textcolor{red}{12ab}"#))
+        XCTAssertTrue(MathInk.typesetsToSomething(#"\textcolor{notacolour}{12ab}"#))
     }
 
     // MARK: - v1.17: invariants the update keeps (constraint 29)
@@ -999,6 +1001,56 @@ final class MathEngineTests: XCTestCase {
             }
         }
         XCTAssertEqual(checked, 6)
+    }
+
+    /// A colour named the way authors write it is drawn as that colour —
+    /// exactly as its `#RRGGBB` is: xcolor's base names (LaTeX's values),
+    /// the capitalised `dvipsnames` and CSS's names (as GitHub's MathJax
+    /// draws them), `#RGB`; in `\color`, `\textcolor` and `\colorbox`, in
+    /// scripts and cells too. An unknown name draws its argument in the text
+    /// colour; the colour rule still holds for a named colour.
+    func testANamedColourIsDrawnAsItsHexValue() {
+        let theme = Self.lightTheme
+        let text = NSColor(theme.textColor)
+        func runs(_ latex: String) -> [(text: String, color: NSColor?)] {
+            Self.runs(of: MathFormula.typeset(latex, fontSize: 20, textColor: text,
+                                              background: NSColor(theme.backgroundColor))?.display)
+        }
+        func box(_ latex: String) -> NSColor? {
+            Self.all(MTDisplay.self, in: MathFormula.typeset(latex, fontSize: 20, textColor: text,
+                                                             background: NSColor(theme.backgroundColor))?.display)
+                .first { $0.localBackgroundColor != nil }?.localBackgroundColor
+        }
+        let pairs: [(String, String)] = [
+            ("red", "#FF0000"), ("blue", "#0000FF"), ("purple", "#BF0040"), ("teal", "#008080"),
+            ("Red", "#ED1B23"), ("ForestGreen", "#009B55"), ("navy", "#000080"), ("DarkRed", "#8B0000"),
+            ("#F00", "#FF0000"), ("#c06", "#CC0066"), ("#1a5fb4", "#1A5FB4"),
+        ]
+        for (name, hex) in pairs {
+            XCTAssertEqual(MathColorNames.hex(for: name), hex, name)
+            for command in [#"\textcolor"#, #"\color"#] {
+                let named = runs("a + \(command){\(name)}{x}^{\(command){\(name)}{y}}")
+                let written = runs("a + \(command){\(hex)}{x}^{\(command){\(hex)}{y}}")
+                XCTAssertEqual(named.count, written.count, "\(command){\(name)}")
+                for (n, w) in zip(named, written) {
+                    XCTAssertEqual(n.text, w.text)
+                    XCTAssertTrue(Self.same(n.color, w.color ?? .clear), "\(command){\(name)}: \(n) vs \(w)")
+                }
+                XCTAssertFalse(named.contains { $0.text == "x" && Self.same($0.color, text) }, "\(name): not the text colour")
+            }
+            guard let written = box(#"\colorbox{\#(hex)}{x}"#) else { XCTFail(hex); continue }
+            XCTAssertTrue(Self.same(box(#"\colorbox{\#(name)}{x}"#), written), "colorbox \(name)")
+        }
+        // In a table cell.
+        let cell = runs(#"\begin{matrix} \textcolor{red}{x} & y \end{matrix}"#)
+        XCTAssertTrue(Self.same(cell.first { $0.text == "x" }?.color, NSColor(red: 1, green: 0, blue: 0, alpha: 1)))
+        // Unknown: the content in the text colour.
+        XCTAssertNil(MathColorNames.hex(for: "notacolour"))
+        let unknown = runs(#"\textcolor{notacolour}{x}"#)
+        XCTAssertEqual(unknown.map(\.text).joined(), "x")
+        XCTAssertTrue(unknown.allSatisfy { Self.same($0.color, text) })
+        // The rule holds: white on a light page is drawn in the text colour.
+        XCTAssertTrue(runs(#"\textcolor{white}{x}"#).allSatisfy { Self.same($0.color, text) })
     }
 
     /// Text on an author's box follows the rule against the BOX: a white box
