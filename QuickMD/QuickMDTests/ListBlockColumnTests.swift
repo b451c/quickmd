@@ -455,4 +455,54 @@ final class ListBlockColumnTests: XCTestCase {
         XCTAssertEqual(margin?.style?.headIndent, 0)
         XCTAssertEqual(margin?.style?.lineBreakMode, .byClipping)
     }
+
+    // MARK: - Nested markers on one line, empty items
+
+    /// Where the glyph of `needle`'s first character is drawn in `block`'s
+    /// text, laid out as the measurer converted it (wide column: one line each).
+    private func drawnX(of needle: String, in block: MarkdownBlock) throws -> CGFloat {
+        let width: CGFloat = 2000
+        let string = try XCTUnwrap(measure([block], width: width).converted[block.id])
+        let storage = NSTextStorage(attributedString: string)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        let found = (string.string as NSString).range(of: needle)
+        XCTAssertNotEqual(found.location, NSNotFound, needle)
+        let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: found.location, length: 1),
+                                       actualCharacterRange: nil)
+        return layout.boundingRect(forGlyphRange: glyphs, in: container).minX
+    }
+
+    /// The owner of a block is the item whose content it is, read through
+    /// `ownedItem` and `listItemColumn` like a paragraph's (one path), so a
+    /// block under the INNER item of nested markers on one line, or under an
+    /// item whose text starts on the next line, starts where that item's
+    /// text is drawn. GitHub (2026-11-26):
+    /// `- - xxx⏎  - yyy⏎⏎    > quote` → `<ul><li><ul><li><p>xxx</p></li><li><p>yyy</p><blockquote>…</li></ul></li></ul>`;
+    /// `1. - xxx⏎⏎     | a | b |…` → `<ol><li><ul><li><p>xxx</p><table>…</li></ul></li></ol>`;
+    /// `-⏎  ttt⏎⏎  > quote` → `<ul><li><p>ttt</p><blockquote>…</li></ul>`;
+    /// `2.⏎   ttt⏎⏎   > quote` → `<ol start="2"><li><p>ttt</p><blockquote>…</li></ol>`.
+    func testABlockUnderAnInnerOrAnEmptyItemStartsAtItsDrawnText() throws {
+        let cases: [(markdown: String, text: String, kind: String)] = [
+            ("- - xxx\n\n    ```\n    code\n    ```", "xxx", "code"),
+            ("- - xxx\n  - yyy\n\n    > quote", "yyy", "blockquote"),
+            ("1. - xxx\n\n     | a | b |\n     |---|---|\n     | 1 | 2 |", "xxx", "table"),
+            ("-\n  ttt\n\n  > quote", "ttt", "blockquote"),
+            ("2.\n   ttt\n\n   > quote", "ttt", "blockquote"),
+            ("-\n  ttt\n\n  ```\n  code\n  ```", "ttt", "code"),
+        ]
+        for (markdown, text, kind) in cases {
+            let blocks = parse(markdown)
+            XCTAssertEqual(kinds(blocks), ["text", kind], markdown)
+            guard blocks.count == 2 else { continue }
+            XCTAssertGreaterThan(blocks[1].listIndent, 0, markdown)
+            XCTAssertEqual(blocks[1].listIndent, try drawnX(of: text, in: blocks[0]), accuracy: 0.01, markdown)
+        }
+        // The inner item's text, not the outer one's: further in than `- x`'s.
+        let outer = try drawnX(of: "xxx", in: parse("- xxx")[0])
+        XCTAssertGreaterThan(parse("- - xxx\n\n    > quote")[1].listIndent, outer + 1)
+    }
 }
