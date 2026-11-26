@@ -852,12 +852,18 @@ struct MathRendering {
 ///   code-font LaTeX of a display formula), wrapped to that width, as one
 ///   box. Never past the line, never into a neighbouring cell.
 /// Decided in layout from the same string, so the measurer and the view agree
-/// at every width; centred on `capHeight` like any formula. Copy and search
-/// still see the formula (its attachment character and source tag).
+/// at every width; centred on `capHeight` like any formula — by the image's
+/// `alignmentRect` (v1.17): a typeset formula's is the engine's own box
+/// (`MathFormula.Typeset.alignment`), so ink drawn outside that box (a
+/// root's degree) hangs above or below without moving the baseline; any
+/// other image's is the whole image. Copy and search still see the formula
+/// (its attachment character and source tag).
 final class FittingMathAttachment: NSTextAttachment {
     static let minimumScale: CGFloat = 0.5
 
     private let capHeight: CGFloat
+    /// The image's `alignmentRect` when it was attached (image points).
+    private let alignment: CGRect
     private let source: NSAttributedString
 
     /// The underline of the link text a formula is part of (`[$x$](u)`):
@@ -876,25 +882,41 @@ final class FittingMathAttachment: NSTextAttachment {
     /// `drawLinkUnderline`. Its image already comes in the link's colour.
     init(image: NSImage, capHeight: CGFloat, source: NSAttributedString, linkUnderline: LinkUnderline? = nil) {
         self.capHeight = capHeight
+        self.alignment = image.alignmentRect.isEmpty ? CGRect(origin: .zero, size: image.size) : image.alignmentRect
         self.source = source
         self.linkUnderline = linkUnderline
         super.init(data: nil, ofType: nil)
         self.image = image
-        bounds = Self.bounds(for: image.size, capHeight: capHeight, availableWidth: .greatestFiniteMagnitude)
+        bounds = Self.bounds(for: image.size, capHeight: capHeight, availableWidth: .greatestFiniteMagnitude,
+                             alignment: alignment)
     }
 
     required init?(coder: NSCoder) {
         capHeight = 0
+        alignment = .zero
         source = NSAttributedString()
         linkUnderline = nil
         super.init(coder: coder)
     }
 
-    /// `size` scaled to fit `availableWidth` (never up), centred on `capHeight`.
-    static func bounds(for size: NSSize, capHeight: CGFloat, availableWidth: CGFloat) -> CGRect {
+    /// `size` scaled to fit `availableWidth` (never up), its `alignment` box
+    /// (image points; nil = the whole image) centred on `capHeight`. The
+    /// result's `minY` is how far above the baseline the image's bottom lies.
+    static func bounds(for size: NSSize, capHeight: CGFloat, availableWidth: CGFloat,
+                       alignment: CGRect? = nil) -> CGRect {
         let scale = size.width > availableWidth && availableWidth > 0 ? availableWidth / size.width : 1
         let width = size.width * scale, height = size.height * scale
-        return CGRect(x: 0, y: (capHeight - height) / 2, width: width, height: height)
+        let box = alignment ?? CGRect(origin: .zero, size: size)
+        return CGRect(x: 0, y: (capHeight - box.height * scale) / 2 - box.minY * scale, width: width, height: height)
+    }
+
+    /// How far above the baseline this formula's bottom lies when it is laid
+    /// out `size` big (natural or scaled): `bounds(for:)`'s rule, for the
+    /// underline that has to find the line's baseline from the laid-out box.
+    func bottomAboveBaseline(laidOut size: CGSize) -> CGFloat {
+        guard let image, image.size.width > 0 else { return (capHeight - size.height) / 2 }
+        let scale = size.width / image.size.width
+        return (capHeight - alignment.height * scale) / 2 - alignment.minY * scale
     }
 
     /// Whether a formula `width` wide shows its source in `availableWidth`.
@@ -939,7 +961,7 @@ final class FittingMathAttachment: NSTextAttachment {
         if Self.showsSource(width: size.width, availableWidth: available) {
             return sourceBounds(availableWidth: available)
         }
-        return Self.bounds(for: size, capHeight: capHeight, availableWidth: available)
+        return Self.bounds(for: size, capHeight: capHeight, availableWidth: available, alignment: alignment)
     }
 
     /// The formula's image — or, for a box laid out as its source (its
@@ -1143,7 +1165,7 @@ final class FittingMathAttachment: NSTextAttachment {
                 let bottom = origin.y + fragment.minY + location.y
                 let frame = CGRect(x: origin.x + fragment.minX + location.x, y: bottom - size.height,
                                    width: size.width, height: size.height)
-                formula.drawLinkUnderline(frame: frame, baseline: bottom + (formula.capHeight - size.height) / 2,
+                formula.drawLinkUnderline(frame: frame, baseline: bottom + formula.bottomAboveBaseline(laidOut: size),
                                           lineBottom: origin.y + used.maxY)
             }
         }

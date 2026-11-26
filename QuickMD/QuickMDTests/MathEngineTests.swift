@@ -1010,6 +1010,101 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
+    /// An inline formula's baseline does not move because its image grew:
+    /// a root's degree grows `\sqrt[3]{x}`'s image upwards, and the formula
+    /// sits on the line exactly where `\sqrt{x}` sits — and where 1.16 put
+    /// every formula (its engine box, at least half the font size tall,
+    /// centred on the text's cap height), at its natural size and scaled to
+    /// a narrow line. The same attachment rule in a paragraph, a heading, a
+    /// quote and link text (whose underline finds the baseline by it), and
+    /// print's depth below the baseline is not changed by growth above.
+    @MainActor
+    func testAnInlineFormulaKeepsItsBaselineWhenItsImageGrows() {
+        let theme = Self.lightTheme
+        for fontSize: CGFloat in [14, 21, 30] {
+            let cap = theme.fonts.appKit(size: fontSize).capHeight
+            /// The formula's baseline above the text's, laid out at
+            /// `available` points, and the attachment that did it.
+            func baseline(_ latex: String, available: CGFloat = 2000) -> (CGFloat, FittingMathAttachment, CGRect)? {
+                guard let typeset = MathFormula.typeset(latex, fontSize: fontSize, textColor: .black, background: .white,
+                                                        labelMode: .text, textAlignment: .left),
+                      let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: .black,
+                                                        background: .white, labelMode: .text, textAlignment: .left)
+                else { return nil }
+                let attachment = FittingMathAttachment(image: rendered.image, capHeight: cap,
+                                                       source: NSAttributedString(string: latex))
+                let bounds = attachment.attachmentBounds(for: nil, proposedLineFragment: CGRect(x: 0, y: 0, width: available,
+                                                                                               height: 40),
+                                                         glyphPosition: .zero, characterIndex: 0)
+                return (bounds.minY + typeset.display.position.y * bounds.width / rendered.image.size.width,
+                        attachment, bounds)
+            }
+            guard let plain = baseline(#"\sqrt{x}"#), let grown = baseline(#"\sqrt[3]{x}"#),
+                  let plainSum = baseline(#"a + \sqrt{x}"#), let grownSum = baseline(#"a + \sqrt[3]{x}"#)
+            else { return XCTFail("typeset") }
+            XCTAssertGreaterThan(grown.2.height, plain.2.height, "\(fontSize): the degree grows the image")
+            XCTAssertEqual(grown.0, plain.0, accuracy: 0.001, "\(fontSize): same baseline")
+            XCTAssertEqual(grownSum.0, plainSum.0, accuracy: 0.001, "\(fontSize): same baseline")
+            // 1.16's place: the engine's box centred on the cap height.
+            for latex in [#"\sqrt[3]{x}"#, "x", #"\frac{a}{b}"#, #"\sum_{i=1}^{n} x_i"#, #"\ldots"#, #"\vec{F}"#] {
+                var reference = MathImage(latex: latex, fontSize: fontSize, textColor: .black, labelMode: .text,
+                                          textAlignment: .left)
+                guard let info = reference.asImage().2, let ours = baseline(latex) else { XCTFail(latex); continue }
+                let expected = (cap - max(info.ascent + info.descent, fontSize / 2)) / 2 + info.descent
+                XCTAssertEqual(ours.0, expected, accuracy: 0.001, "\(latex) at \(fontSize)")
+                // The underline finds that baseline from the laid-out box.
+                XCTAssertEqual(ours.1.bottomAboveBaseline(laidOut: ours.2.size), ours.2.minY, accuracy: 0.001, latex)
+            }
+            // Scaled to a narrow line: the baseline scales with the formula.
+            if let narrow = baseline(#"a + \sqrt[3]{x}"#, available: grownSum.2.width / 1.5),
+               let narrowPlain = baseline(#"a + \sqrt{x}"#, available: plainSum.2.width / 1.5) {
+                XCTAssertLessThan(narrow.2.width, grownSum.2.width)
+                XCTAssertEqual(narrow.1.bottomAboveBaseline(laidOut: narrow.2.size), narrow.2.minY, accuracy: 0.001)
+                XCTAssertEqual(narrow.0 - narrowPlain.0, 0, accuracy: 0.6, "\(fontSize): scaled alike")
+            } else { XCTFail("narrow") }
+            // Print: the depth below the baseline is the same.
+            XCTAssertEqual(MathFormula.render(#"\sqrt[3]{x}"#, fontSize: fontSize, textColor: .black, background: .white,
+                                              labelMode: .text, textAlignment: .left)?.descent ?? -1,
+                           MathFormula.render(#"\sqrt{x}"#, fontSize: fontSize, textColor: .black, background: .white,
+                                              labelMode: .text, textAlignment: .left)?.descent ?? -2, accuracy: 0.001)
+        }
+        // Every text kind attaches by that rule: in a paragraph, a heading, a
+        // quote and link text, `\sqrt[3]{x}`'s engine box sits where
+        // `\sqrt{x}`'s does (same depth, so the same baseline).
+        let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+        func kinds(_ latex: String) -> [NSAttributedString] {
+            [BlockTextConverter.makeNSAttributedString(from: renderer.renderInline("a $\(latex)$ b"),
+                                                       hasInlineMath: true, theme: theme, fontScale: 1,
+                                                       math: .swiftMath),
+             BlockTextConverter.headingTitle(renderer.renderHeader("A $\(latex)$ b", level: 2), level: 2,
+                                             renderer: renderer, math: .swiftMath),
+             BlockTextConverter.quotedBody(renderer.renderQuotedBody("a $\(latex)$ b"), renderer: renderer,
+                                           math: .swiftMath),
+             BlockTextConverter.makeNSAttributedString(from: renderer.renderInline("[a $\(latex)$](https://e.org)"),
+                                                       hasInlineMath: true, theme: theme, fontScale: 1,
+                                                       math: .swiftMath)]
+        }
+        /// Each kind's formula: its engine box's bottom above the baseline.
+        func engineBottoms(_ latex: String) -> [CGFloat?] {
+            kinds(latex).map { string in
+                var bottom: CGFloat?
+                string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
+                    guard let attachment = value as? FittingMathAttachment, let image = attachment.image else { return }
+                    let bounds = attachment.attachmentBounds(for: nil, proposedLineFragment: CGRect(x: 0, y: 0, width: 2000,
+                                                                                                   height: 40),
+                                                             glyphPosition: .zero, characterIndex: 0)
+                    bottom = bounds.minY + image.alignmentRect.minY
+                }
+                return bottom
+            }
+        }
+        let grownBottoms = engineBottoms(#"\sqrt[3]{x}"#), plainBottoms = engineBottoms(#"\sqrt{x}"#)
+        for kind in 0..<4 {
+            guard let grown = grownBottoms[kind], let plain = plainBottoms[kind] else { XCTFail("kind \(kind)"); continue }
+            XCTAssertEqual(grown, plain, accuracy: 0.001, "kind \(kind)")
+        }
+    }
+
     /// Where a typeset formula draws outside its image, drawn on a larger
     /// canvas at 2× (one pixel of anti-aliasing allowed), or nil.
     private static func inkOutsideImage(_ typeset: MathFormula.Typeset) -> String? {

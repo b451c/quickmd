@@ -97,6 +97,8 @@ enum MathColorRule {
 enum MathFormula {
     struct Rendered {
         /// `ceil` of the formula's width and height; drawn on demand (vector).
+        /// Its `alignmentRect` is `Typeset.alignment`: what a line of text
+        /// centres on its cap height (`FittingMathAttachment`).
         let image: NSImage
         let ascent: CGFloat
         let descent: CGFloat
@@ -118,6 +120,7 @@ enum MathFormula {
             context.restoreGState()
             return true
         }
+        image.alignmentRect = typeset.alignment
         return Rendered(image: image, ascent: typeset.ascent, descent: typeset.descent)
     }
 
@@ -130,6 +133,15 @@ enum MathFormula {
         /// outside its box (`drawnBox`).
         let ascent: CGFloat
         let descent: CGFloat
+        /// The box a line of text places the formula by, in the image's
+        /// coordinates: from the formula's baseline down by the ENGINE's
+        /// depth, as tall as the engine's box but at least half the font size
+        /// (MathImage's rule) — not the image, which also holds the ink the
+        /// engine draws outside its box. An inline formula is centred on the
+        /// text's cap height by this box (`FittingMathAttachment`), so a root's
+        /// degree that grows the image grows it upwards and the formula's
+        /// baseline stays where 1.16 put it.
+        let alignment: CGRect
     }
 
     /// The display `render` draws, coloured and placed in an image of `size`
@@ -161,7 +173,10 @@ enum MathFormula {
         // that pushed a formula shorter than half the font size (`\ldots`,
         // `.`, `,`, `\_`) below its image, where nothing of it was drawn.
         display.position = CGPoint(x: x - box.minX, y: (size.height - box.height) / 2 - box.minY)
-        return Typeset(display: display, size: size, ascent: box.maxY, descent: -box.minY)
+        let engineBottom = display.position.y - display.descent
+        let alignment = CGRect(x: 0, y: engineBottom, width: size.width,
+                               height: max(display.ascent + display.descent, fontSize / 2))
+        return Typeset(display: display, size: size, ascent: box.maxY, descent: -box.minY, alignment: alignment)
     }
 
     // MARK: Nothing drawn outside the image
