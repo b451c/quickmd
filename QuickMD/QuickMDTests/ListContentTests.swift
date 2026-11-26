@@ -910,14 +910,17 @@ final class ListContentTests: XCTestCase {
 
     // MARK: - Content column
 
+    /// The item's content column (`ListMarker.contentColumn`, the one
+    /// marker reader; `ListNesting.contentColumn(ofItem:)` until 1.17).
     func testContentColumnOfAnItem() {
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "- a"), 2)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "1. a"), 3)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "10) a"), 4)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "  - a"), 4)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "-    a"), 5)   // four spaces: all marker gap
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "-     a"), 2)  // five: one gap + indented content
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "\t- a"), 6)
-        XCTAssertEqual(ListNesting.contentColumn(ofItem: "- [ ] task"), 2)
+        func column(_ line: String) -> Int? { ListMarker.read(line)?.contentColumn }
+        XCTAssertEqual(column("- a"), 2)
+        XCTAssertEqual(column("1. a"), 3)
+        XCTAssertEqual(column("10) a"), 4)
+        XCTAssertEqual(column("  - a"), 4)
+        XCTAssertEqual(column("-    a"), 5)   // four spaces: all marker gap
+        XCTAssertEqual(column("-     a"), 2)  // five: one gap + indented content
+        XCTAssertEqual(column("\t- a"), 6)
+        XCTAssertEqual(column("- [ ] task"), 2)
     }
 }

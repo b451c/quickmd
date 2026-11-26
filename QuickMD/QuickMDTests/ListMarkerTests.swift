@@ -104,7 +104,8 @@ final class ListMarkerTests: XCTestCase {
     /// patterns (the task pattern on the line, `- `/`* `/`+ ` and
     /// `^([0-9]{1,9})[.)][ \t]` on the trimmed line), the drawn text after
     /// the marker, the ordered number and delimiter, `canInterruptParagraph`
-    /// and `ListNesting.contentColumn(ofItem:)` as they were written.
+    /// and `ListNesting.contentColumn(ofItem:)` (now `ListMarker.contentColumn`)
+    /// as they were written.
     private enum Pre117 {
         static let task = try! NSRegularExpression(pattern: #"^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$"#)
         static let header = try! NSRegularExpression(pattern: MarkdownTheme.headerPattern)
@@ -217,7 +218,7 @@ final class ListMarkerTests: XCTestCase {
                            s.debugDescription)
             // A line ListNesting reads as an item: the same content column.
             if Pre117.isListItem(s) {
-                XCTAssertEqual(ListNesting.contentColumn(ofItem: s), Pre117.contentColumn(ofItem: s), s.debugDescription)
+                XCTAssertEqual(ListMarker.read(s)?.contentColumn, Pre117.contentColumn(ofItem: s), s.debugDescription)
             }
             // A line `renderLine` drew as an item (soft-break joined, so
             // without trailing white space): the same text, task and number.

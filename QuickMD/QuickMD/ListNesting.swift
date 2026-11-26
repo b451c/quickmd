@@ -203,16 +203,6 @@ struct ListNesting {
             items.removeLast()
         }
     }
-
-    /// The column an item's content starts at (CommonMark), read by the one
-    /// marker reader (`ListMarker.contentColumn`): its indent, the marker,
-    /// and the one to four columns of white space after it. Five or more
-    /// (or none before the end of the line) count as one: the rest is the
-    /// content's own indentation. A task item's `[ ]` is content — the box
-    /// sits where the text would. 0 for a line that is no item.
-    static func contentColumn(ofItem line: String) -> Int {
-        ListMarker.read(line)?.contentColumn ?? 0
-    }
 }
 
 // MARK: - List item markers (v1.17)
@@ -228,8 +218,8 @@ struct ListNesting {
 /// `listMarker`, `itemMarkers`, `renderLine` with its task box `taskBox`
 /// (once `parseTaskList`), `orderedItem` and so `orderedMarkers`,
 /// `canInterruptParagraph`, `asParagraphText`, `listItemColumn`,
-/// `joinSoftBreaksIndexed`), the nesting (`ListNesting.text`,
-/// `contentColumn(ofItem:)`) and the parser (`isTermCandidate`,
+/// `joinSoftBreaksIndexed`), the nesting (`ListNesting.text`) and the
+/// parser (`isTermCandidate`,
 /// `startsNoBlock` through `isListItem`, the row split in
 /// `flushTextBuffer`, `QuoteTip`). Until 1.16 each had its own pattern:
 /// bullets needed a space (not a tab), the term test knew no `)` and no
@@ -255,8 +245,11 @@ struct ListMarker: Equatable {
     let end: String.Index
     /// The column the marker starts at (a tab runs to the next multiple of 4).
     let column: Int
-    /// The column the item's content starts at (see `ListNesting
-    /// .contentColumn(ofItem:)`).
+    /// The column the item's content starts at (CommonMark): the marker's
+    /// column, the marker, and the one to four columns of white space after
+    /// it. Five or more (or none before the end of the line) count as one:
+    /// the rest is the content's own indentation (indented code). A task
+    /// item's `[ ]` is content — the box sits where the text would.
     let contentColumn: Int
     /// The first character after the white space that follows the marker:
     /// where the content starts when it is within four columns (CommonMark),
