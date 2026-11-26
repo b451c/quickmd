@@ -1324,6 +1324,79 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertNil(suite.defaults.object(forKey: key))
     }
 
+    /// What the preferences FILE holds of the reading places right now, read
+    /// from disk (not through the defaults' in-process cache): what a crash,
+    /// a force quit or a second copy of the app would find.
+    private func placesOnDisk() -> [ReadingPlaces.Entry] {
+        guard let stored = NSDictionary(contentsOf: suite.plistURL),
+              let data = stored[ReadingPlacesStore.defaultsKey] as? Data else { return [] }
+        return ReadingPlaces.decoded(from: data).entries
+    }
+
+    /// Places remembered and on disk (the precondition of every clear below).
+    private func rememberPlacesOnDisk(_ names: [String], in places: ReadingPlacesStore) {
+        rememberPlaces(names, in: places)
+        XCTAssertTrue(CFPreferencesAppSynchronize(suite.suiteName as CFString))
+        XCTAssertEqual(placesOnDisk().count, names.count, "on disk before the clear")
+    }
+
+    /// Every clear reaches the DISK at once (review round 4 G1: the system's
+    /// Clear Menu left the places in the preferences file until the next
+    /// quit): Clear list, our Open Recent's Clear Menu, AppKit's own Clear
+    /// Menu through the gate, a process without the gate — and a row's
+    /// remove for its document's place. Each is written and handed to the
+    /// preferences daemon before the action returns (`flushes`), and the
+    /// file read from disk right after holds nothing of it. (The daemon
+    /// writes a test suite's file promptly either way; the flush count is
+    /// what fails without the fix.)
+    func testEveryClearForgetsTheReadingPlacesOnDiskAtOnce() {
+        let places = makeReadingPlaces()
+        system.urls = [doc("a"), doc("b")]
+        let store = makeStore()
+        var flushes = 0
+        func flushedOnce(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+            #if DEBUG
+            XCTAssertEqual(places.flushes, flushes + 1, label, file: file, line: line)
+            flushes = places.flushes
+            #endif
+        }
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        store.clear()
+        flushedOnce("Clear list")
+        XCTAssertEqual(placesOnDisk(), [], "Clear list")
+
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        store.openRecentMenuEnvironment(open: { _, _ in }, reportFailure: { _ in }).clear()
+        flushedOnce("our Open Recent's Clear Menu")
+        XCTAssertEqual(placesOnDisk(), [], "our Open Recent's Clear Menu")
+
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        system.appKitClears()
+        flushedOnce("AppKit's own Clear Menu")
+        XCTAssertEqual(placesOnDisk(), [], "AppKit's own Clear Menu")
+
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        system.clearGate = nil
+        makeStore(installingGates: false).clear()
+        flushedOnce("no gate")
+        XCTAssertEqual(placesOnDisk(), [], "no gate")
+
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        system.urls = [doc("a"), doc("b")]
+        makeStore().remove(doc("a"))
+        flushedOnce("a row's remove")
+        XCTAssertEqual(placesOnDisk().map(\.path), [ReadingPlaces.key(for: doc("b"), canonicalPath: nil)],
+                       "a row's remove")
+
+        // A clear while this process holds no place at all still removes
+        // what the file holds (another copy of the app wrote it).
+        places.forgetAll()
+        let other = ReadingPlacesStore(defaults: suite.defaults, mayRemember: { _ in true })
+        rememberPlacesOnDisk(["a", "b"], in: other)
+        places.forgetAll()
+        XCTAssertEqual(placesOnDisk(), [], "the other copy's places")
+    }
+
     /// Removing one document's row forgets that document's place only — in
     /// the spelling the row has, and in another spelling of the same file.
     func testRemovingARowForgetsThatDocumentsPlaceOnly() {

@@ -376,10 +376,13 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(places.entries, [])
         XCTAssertNil(suite.defaults.object(forKey: ReadingPlacesStore.defaultsKey))
         #if DEBUG
+        // A clear always reaches the disk (the key may hold another copy's
+        // places); a row's remove with nothing to forget writes nothing.
         let writes = places.writes
         places.forgetAll()
+        XCTAssertEqual(places.writes, writes + 1)
         places.forget(fileKeys: [key(url("a"))])
-        XCTAssertEqual(places.writes, writes, "nothing to forget writes nothing")
+        XCTAssertEqual(places.writes, writes + 1, "nothing to forget writes nothing")
         #endif
     }
 

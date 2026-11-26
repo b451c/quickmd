@@ -453,10 +453,12 @@ final class ReadingPlacesStore {
     /// Windows that store nothing until their document is opened again.
     private var refused: Set<UUID> = []
     #if DEBUG
-    /// Test seams: decodes of the defaults (once per process) and writes
-    /// (only when a place changed).
+    /// Test seams: decodes of the defaults (once per process), writes (only
+    /// when a place changed, and at every clear) and flushes (every
+    /// forgetting).
     private(set) var decodes = 0
     private(set) var writes = 0
+    private(set) var flushes = 0
     #endif
 
     /// `mayRemember`: THE hook for files that are never remembered
@@ -564,13 +566,15 @@ final class ReadingPlacesStore {
     }
 
     /// Clear Menu / Clear list: every place, and every window open now
-    /// stores nothing more until its document is opened again.
+    /// stores nothing more until its document is opened again. ALWAYS
+    /// written and flushed (review round 4 G1), even when this process holds
+    /// nothing: the key may hold what another copy of the app wrote.
     func forgetAll() {
         refused.formUnion(windows(matching: nil))
         var next = places
-        guard next.forgetAll() else { return }
+        next.forgetAll()
         places = next
-        write(next)
+        write(next, flushing: true)
     }
 
     /// The sidebar's per-row remove: the place of the file under any of
@@ -584,10 +588,17 @@ final class ReadingPlacesStore {
         var next = places
         guard next.forget(where: { keys.contains($0) }) else { return }
         places = next
-        write(next)
+        write(next, flushing: true)
     }
 
-    private func write(_ places: ReadingPlaces) {
+    /// `flushing`: a forgetting (a clear, a row's remove) is handed to the
+    /// preferences daemon before this returns (`synchronize`), not whenever
+    /// the process gets round to it — the in-process cache answers at once
+    /// either way, but the file kept a cleared place until the next quit
+    /// (review round 4 G1), which a crash, a force quit or a second copy of
+    /// the app would have found. A save is not flushed: losing one to a
+    /// crash only reopens the document a little further up.
+    private func write(_ places: ReadingPlaces, flushing: Bool = false) {
         #if DEBUG
         writes += 1
         #endif
@@ -596,5 +607,10 @@ final class ReadingPlacesStore {
         } else if let data = places.encoded() {
             defaults.set(data, forKey: Self.defaultsKey)
         }
+        guard flushing else { return }
+        defaults.synchronize()
+        #if DEBUG
+        flushes += 1
+        #endif
     }
 }
