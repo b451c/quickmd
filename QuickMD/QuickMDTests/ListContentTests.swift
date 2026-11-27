@@ -1153,6 +1153,19 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape(parse("- a\n\n  <div>\n  </div>\n\n      code")).last, "C>:code")
     }
 
+    /// Board 3 meets T5o: an indented block of `$ ` lines has no language,
+    /// so the copy button copies its commands without the prompts
+    /// (`CopiedCode` reads the empty language).
+    func testAnIndentedSessionCopiesItsCommands() throws {
+        let blocks = parse("Build it:\n\n    $ meson setup build\n    $ cd build\n    $ ninja")
+        guard case .codeBlock(let code, let language)? = blocks.last?.content else {
+            return XCTFail("no code block: \(shape(blocks))")
+        }
+        let copied = CopiedCode.text(for: code, language: language)
+        XCTAssertEqual(copied.text, "meson setup build\ncd build\nninja")
+        XCTAssertEqual(copied.commands, 3)
+    }
+
     /// The trap of 4-space bullets: who OWNS the line decides first, with
     /// the one ownership rule (`ListNesting.item(reachedBy:)`, the deepest
     /// open item whose content column the line's indentation reaches).
