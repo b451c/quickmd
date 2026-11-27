@@ -1884,6 +1884,39 @@ enum BlockTextConverter {
         return !plainTextLanguages.contains(word.lowercased())
     }
 
+    /// The tokens the generic highlighter colours in `code` (strings,
+    /// comments, numbers, keywords, type names), by ROLE, without
+    /// overlaps, in the order they were found; none for a plain-text
+    /// language (`colorsCodeTokens`). The window's colours
+    /// (`highlightedCode`) and print's (`PrintedCode`, v1.17 T3e) are both
+    /// made from this list, so the two cannot disagree on a token.
+    static func codeTokens(_ code: String, language: String) -> [CodeToken] {
+        guard colorsCodeTokens(language: language) else { return [] }
+        let fullRange = NSRange(location: 0, length: (code as NSString).length)
+        var tokens: [CodeToken] = []
+
+        // IndexSet keeps overlap checks O(log n) per match; the previous
+        // array-of-ranges scan was quadratic on match-heavy blocks.
+        var colored = IndexSet()
+
+        func find(_ regex: NSRegularExpression, _ role: CodeTokenRole) {
+            for match in regex.matches(in: code, range: fullRange) {
+                guard let range = Range(match.range), !range.isEmpty else { continue }
+                guard !colored.intersects(integersIn: range) else { continue }
+                tokens.append(CodeToken(range: match.range, role: role))
+                colored.insert(integersIn: range)
+            }
+        }
+
+        // Same priority as v1.4: strings > comments > others
+        find(CodeHighlightRegex.string, .string)
+        find(CodeHighlightRegex.comment, .comment)
+        find(CodeHighlightRegex.number, .number)
+        find(CodeHighlightRegex.keyword, .keyword)
+        find(CodeHighlightRegex.type, .type)
+        return tokens
+    }
+
     /// `plainCode` with the generic token colours (strings, comments, numbers,
     /// keywords, type names) — what `CodeBlockView` installs once its
     /// background task has built it. Colours only: the characters and fonts
@@ -1892,32 +1925,40 @@ enum BlockTextConverter {
     static func highlightedCode(_ code: String, language: String,
                                 theme: MarkdownTheme, fontScale: CGFloat) -> NSAttributedString {
         let plain = plainCode(code, theme: theme, fontScale: fontScale)
-        guard colorsCodeTokens(language: language) else { return plain }
+        let tokens = codeTokens(code, language: language)
+        guard !tokens.isEmpty else { return plain }
         let result = NSMutableAttributedString(attributedString: plain)
-        let fullRange = NSRange(location: 0, length: (code as NSString).length)
-
-        // IndexSet keeps overlap checks O(log n) per match; the previous
-        // array-of-ranges scan was quadratic on match-heavy blocks.
-        var colored = IndexSet()
-
-        func apply(regex: NSRegularExpression, color: Color) {
-            let nsColor = NSColor(color)
-            for match in regex.matches(in: code, range: fullRange) {
-                guard let range = Range(match.range), !range.isEmpty else { continue }
-                guard !colored.intersects(integersIn: range) else { continue }
-                result.addAttribute(.foregroundColor, value: nsColor, range: match.range)
-                colored.insert(integersIn: range)
-            }
+        var colors: [CodeTokenRole: NSColor] = [:]
+        for token in tokens {
+            let color = colors[token.role] ?? NSColor(token.role.color(in: theme))
+            colors[token.role] = color
+            result.addAttribute(.foregroundColor, value: color, range: token.range)
         }
-
-        // Same priority as v1.4: strings > comments > others
-        apply(regex: CodeHighlightRegex.string, color: theme.stringColor)
-        apply(regex: CodeHighlightRegex.comment, color: theme.commentColor)
-        apply(regex: CodeHighlightRegex.number, color: theme.numberColor)
-        apply(regex: CodeHighlightRegex.keyword, color: theme.keywordColor)
-        apply(regex: CodeHighlightRegex.type, color: theme.typeColor)
         return result
     }
+}
+
+/// What a code token is, for its colour: the theme slot it takes
+/// (`MarkdownTheme.stringColor` …), on screen and on paper.
+enum CodeTokenRole: CaseIterable, Sendable {
+    case string, comment, number, keyword, type
+
+    func color(in theme: MarkdownTheme) -> Color {
+        switch self {
+        case .string: return theme.stringColor
+        case .comment: return theme.commentColor
+        case .number: return theme.numberColor
+        case .keyword: return theme.keywordColor
+        case .type: return theme.typeColor
+        }
+    }
+}
+
+/// One coloured token of a code block (`BlockTextConverter.codeTokens`):
+/// where it is in the code (UTF-16, as NSString counts) and its role.
+struct CodeToken: Equatable, Sendable {
+    let range: NSRange
+    let role: CodeTokenRole
 }
 
 // MARK: - Static Regex Patterns (compiled once, reused)
