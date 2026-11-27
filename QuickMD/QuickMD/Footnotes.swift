@@ -23,9 +23,12 @@ import Foundation
 /// (`angleAutolink`) skipped whole, the `]` from `NextClosingBracket`, and
 /// links through the shared bracket stack (`LinkBrackets` + `linkTail`) — a
 /// link's DESTINATION is skipped (`[t](x[^a])`: no reference, GitHub), its
-/// text is not. An image's `[` opens like a link's, so its destination is
-/// skipped and its alt read (GitHub numbers `![x [^a]](y)`). Without the
-/// document's link definitions here, only inline link tails are known (a
+/// text is not. A picture the renderer draws (`InlineSyntaxScanner.image`
+/// at `![`, with the document's link definitions `references`, as
+/// `tryParseImage`) is skipped whole: its alt is drawn as plain text
+/// ("[Image: …]") or not at all, so `![x [^a]](y)` cites nothing (v1.17;
+/// GitHub numbers it and its ↩ goes nowhere). A `![` that is no picture
+/// opens like a link. Link tails are judged without the definitions (a
 /// reference link has no destination text to hide). A formula is skipped
 /// whole, as the renderer draws it before anything else
 /// (`InlineMathSegmenter.Cursor`): `$x^{[^a]}$` cites nothing. So is an
@@ -33,7 +36,8 @@ import Foundation
 /// (`HTMLBlockSyntax.skippingInlineComment`): `<!-- [^a] -->` cites nothing.
 /// Linear in the text.
 enum FootnoteReferenceScan {
-    static func labels(in text: String, defined: Set<String>) -> [String] {
+    static func labels(in text: String, defined: Set<String>,
+                       references: [String: String] = [:]) -> [String] {
         guard !defined.isEmpty, text.contains("[^") else { return [] }
         var text = text
         text.makeContiguousUTF8()
@@ -80,6 +84,11 @@ enum FootnoteReferenceScan {
                     continue
                 }
             }
+            if byte == UInt8(ascii: "!"), next < text.endIndex, utf8[next] == UInt8(ascii: "["),
+               let image = InlineSyntaxScanner.image(atStartOf: text[index...], references: references, pairs: pairs) {
+                index = image.end
+                continue
+            }
             if byte == UInt8(ascii: "["), next < text.endIndex, utf8[next] == UInt8(ascii: "^") {
                 let labelStart = utf8.index(after: next)
                 if let close = closing.at(orAfter: labelStart), close > labelStart {
@@ -112,25 +121,37 @@ enum FootnoteReferenceScan {
     }
 }
 
-/// Footnote numbers by the order of each footnote's FIRST reference in the
-/// document — not by where or in which order the definitions stand. A
-/// definition's own text is read where the definition stands, so a
-/// reference inside it counts at that point (`[^a]: see[^c]` above the
-/// paragraph that first cites `[^a]` gives c the lower number), also when
-/// nothing references that definition or when it is a duplicate that is
-/// never shown: GitHub drops those from the list but keeps the footnotes
-/// they cite. A footnote that is never referenced gets no number and is
-/// not listed.
+/// Footnote numbers by the order of each footnote's FIRST DRAWN reference
+/// in the document — not by where or in which order the definitions
+/// stand. A listed definition's own text is read where the definition
+/// stands, so a reference inside it counts at that point (`[^a]: see[^c]`
+/// above the paragraph that first cites `[^a]` gives c the lower number).
+/// A reference the reader never sees counts for nothing (v1.17 T2d): one
+/// inside a definition that is not listed (nothing drawn cites it, or a
+/// duplicate, which is never shown) or in a picture's alt
+/// (`FootnoteReferenceScan`). So a footnote cited only from such a place
+/// is not listed — its ↩ would have nowhere to go. GitHub lists it (its ↩
+/// points at a reference that is not on the page; checked 2026-11-27 with
+/// `gh api markdown`). A footnote that is never referenced gets no number
+/// and is not listed.
 ///
-/// The parser hands it the document's kept lines (`keep`) and each
-/// definition's text (`note`) in document order, and asks for the order
+/// The parser hands it the document's kept lines (`keep`), the lines of
+/// containers (`note`) and each definition's text (`noteDefinition`, with
+/// its id, nil for a duplicate) in document order, and asks for the order
 /// once all definitions are known — a reference may stand above its
-/// definition. A paragraph is read as the renderer reads it, its soft
+/// definition, and a definition is listed only once something drawn cites
+/// it. A paragraph is read as the renderer reads it, its soft
 /// breaks joined (`MarkdownRenderer.joinSoftBreaks`): a code span may run
 /// over a line break and hide a `[^a]` on the next line.
 struct FootnoteNumbering {
+    /// Where a text stands: drawn in the body, or the text of a definition
+    /// (drawn only once listed; never, for a duplicate: nil).
+    private enum Owner: Equatable {
+        case body
+        case definition(String?)
+    }
     /// Texts that may hold references (`[^`), in document order.
-    private var texts: [String] = []
+    private var texts: [(text: String, owner: Owner)] = []
     /// The kept lines since the last break, joined when the run ends.
     private var run: [String] = []
     private var runHasReference = false
@@ -147,22 +168,59 @@ struct FootnoteNumbering {
         if line.contains("[^") { runHasReference = true }
     }
 
-    /// A text read on its own (a definition's drawn lines), after the run
-    /// before it.
+    /// A `<br>`-only line, which the block loop makes a hard break on the
+    /// line above it (B8): the run's last line ends in one, so nothing joins
+    /// across it — the drawn rows split there too (review F1). No line of
+    /// its own; nothing when the run is empty.
+    mutating func lineBreak() {
+        guard let last = run.indices.last else { return }
+        run[last] += "  "
+    }
+
+    /// A text of the body read on its own (a container's line), after the
+    /// run before it.
     mutating func note(_ text: String) {
         flush()
         add(text)
     }
 
-    /// The defined labels in the order of their first reference; labels
-    /// never referenced are left out.
-    mutating func order(defined: Set<String>) -> [String] {
+    /// A drawn line of the definition of `id` (nil: a duplicate, never
+    /// shown), after the run before it.
+    mutating func noteDefinition(_ text: String, id: String?) {
         flush()
+        add(text, owner: .definition(id))
+    }
+
+    /// The defined labels in the order of their first drawn reference;
+    /// labels with none are left out. `references`: the document's link
+    /// definitions (a reference picture is a picture).
+    mutating func order(defined: Set<String>, references: [String: String] = [:]) -> [String] {
+        flush()
+        let cited = texts.map { FootnoteReferenceScan.labels(in: $0.text, defined: defined, references: references) }
+        // Listed: cited by the body, then by a listed definition — one walk
+        // over what each definition cites (a chain of any length is linear).
+        var citedBy: [String: [String]] = [:]
+        var listed = Set<String>()
+        var reached: [String] = []
+        for (text, labels) in zip(texts, cited) {
+            switch text.owner {
+            case .body: reached += labels
+            case .definition(let id?): citedBy[id, default: []] += labels
+            case .definition(nil): break
+            }
+        }
+        while let label = reached.popLast() {
+            if listed.insert(label).inserted { reached += citedBy[label] ?? [] }
+        }
         var seen = Set<String>()
         var order: [String] = []
-        for text in texts {
-            for label in FootnoteReferenceScan.labels(in: text, defined: defined)
-            where seen.insert(label).inserted {
+        for (text, labels) in zip(texts, cited) {
+            switch text.owner {
+            case .body: break
+            case .definition(let id?) where listed.contains(id): break
+            case .definition: continue
+            }
+            for label in labels where seen.insert(label).inserted {
                 order.append(label)
             }
         }
@@ -177,8 +235,8 @@ struct FootnoteNumbering {
         runHasReference = false
     }
 
-    private mutating func add(_ text: String) {
-        if text.contains("[^") { texts.append(text) }
+    private mutating func add(_ text: String, owner: Owner = .body) {
+        if text.contains("[^") { texts.append((text, owner)) }
     }
 }
 
