@@ -469,18 +469,19 @@ final class ListMarkerTests: XCTestCase {
         // A bullet always could: <ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul>
         XCTAssertEqual(try rows("- a\n\n  b\n- c"), ["• a", "b", "• c"])
         // Inside a quote, whose body is drawn as its lines, the same lines
-        // (the quote's joining reads the items of its own body):
+        // (the quote's joining reads the items of its own body; a
+        // paragraph's leading spaces are no text since 1.17, `paragraphStart`):
         // <blockquote><ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul></blockquote>
-        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> - c\nlazy"), ["- a", "", "  b", "- c lazy"])
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> - c\nlazy"), ["- a", "", "b", "- c lazy"])
         // <blockquote><ol><li><p>a</p><p>b</p></li><li><p>x</p></li></ol></blockquote>
-        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n> 2. x"), ["1. a", "", "   b", "2. x"])
+        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n> 2. x"), ["1. a", "", "b", "2. x"])
         // <blockquote><ul>…</ul><ol start="2"><li>x</li></ol></blockquote>
-        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 2. x"), ["- a", "", "  b", "2. x"])
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 2. x"), ["- a", "", "b", "2. x"])
         // An empty item too (round 2 fixed it only outside quotes):
         // <blockquote><ul>…</ul><ol><li></li></ol></blockquote>
-        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 1."), ["- a", "", "  b", "1."])
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 1."), ["- a", "", "b", "1."])
         // <blockquote><ol><li><p>a</p><p>b<br>2. x</p></li></ol></blockquote>
-        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n>    2. x"), ["1. a", "", "   b 2. x"])
+        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n>    2. x"), ["1. a", "", "b 2. x"])
         // <blockquote><p>para<br>2. x</p></blockquote>
         XCTAssertEqual(try quoteLines("> para\n> 2. x"), ["para 2. x"])
         // Inside the item's column it is the paragraph's text:

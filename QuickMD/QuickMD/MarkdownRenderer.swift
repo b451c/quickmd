@@ -480,7 +480,11 @@ struct MarkdownRenderer: Sendable {
     /// of it for a quote's or a footnote's body, which holds every line from
     /// its first; a document's text run may start inside an item, and the
     /// parser ends the run before such a line itself.
-    static func joinSoftBreaksIndexed(_ lines: [String]) -> [(line: String, first: Int)] {
+    ///
+    /// A paragraph line loses the white space it starts with
+    /// (`paragraphLine`); `quoteBody`: the lines are a quote's or an alert's
+    /// body, which draws no indented code.
+    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false) -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
         // Inside a paragraph that is not a list item's, until a blank or
@@ -548,8 +552,9 @@ struct MarkdownRenderer: Sendable {
                     if openParagraph {
                         joined[joined.count - 1].line += " " + continuationText(text)
                     } else {
-                        // After a hard break: its own visual line, still text.
-                        joined.append((asParagraphText(text), index))
+                        // After a hard break: its own visual line, still text,
+                        // its leading white space dropped (`paragraphLine`).
+                        joined.append((paragraphLine(text, first: false, quoteBody: quoteBody), index))
                     }
                 } else {
                     joined.append((text, index))
@@ -568,7 +573,8 @@ struct MarkdownRenderer: Sendable {
             } else if openParagraph {
                 joined[joined.count - 1].line += " " + continuationText(text)
             } else {
-                joined.append((text, index))
+                // A paragraph's leading white space is not its text.
+                joined.append((paragraphLine(text, first: !inParagraph, quoteBody: quoteBody), index))
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).
@@ -626,6 +632,22 @@ struct MarkdownRenderer: Sendable {
     /// reason. `MarkdownBlockParser.markerLine` trims with it too.
     static let markerWhitespace = CharacterSet(charactersIn: " \t")
 
+    /// A paragraph line as it is drawn: without the spaces and tabs it was
+    /// written with, which are no text (CommonMark strips them; GitHub draws
+    /// none; until 1.17 a paragraph written 1-3 spaces in stood about 8 pt
+    /// right of its neighbours and a line after a hard break kept them all),
+    /// and text whatever it then starts with (`asParagraphLine`: `␣␣␣␣# x`
+    /// after a definition is no heading). Which line is indented code the
+    /// block parser decided before (D44): what reaches a text row is text.
+    /// A quote's body (`quoteBody`) draws no indented code, so there a
+    /// paragraph's FIRST line indented four columns or more — GitHub's code
+    /// block — stays as it was written. ONE rule for every text row, quote
+    /// body and definition the soft-break join reads (`joinSoftBreaksIndexed`).
+    static func paragraphLine(_ text: String, first: Bool, quoteBody: Bool) -> String {
+        if first && quoteBody && MarkdownBlockParser.indentColumns(text) >= 4 { return text }
+        return asParagraphLine(text)
+    }
+
     /// A continuation line's text: CommonMark strips its leading spaces and
     /// tabs, and nothing else (a no-break space is text).
     private static func continuationText(_ text: String) -> String {
@@ -649,7 +671,8 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// `text` as one line of paragraph TEXT whatever it starts with — for
-    /// text that is HTML content in the source and reaches the text rows
+    /// every paragraph line the soft-break join emits (`paragraphLine`) and
+    /// for text that is HTML content in the source and reaches the text rows
     /// (the rest of a comment block's last line, text beside `<details>`
     /// tags, a `<summary>` outside a container): every reader of a text row
     /// (`flushTextBuffer`, `joinSoftBreaks`, `renderLine`) would otherwise
@@ -1420,7 +1443,7 @@ struct MarkdownRenderer: Sendable {
             joined.map { (isBlankLine($0.line) ? .blank : .text($0.line), start + $0.first) }
         }
         guard content.contains("$$") else {
-            return (raw, shown(joinSoftBreaksIndexed(raw), from: 0))
+            return (raw, shown(joinSoftBreaksIndexed(raw, quoteBody: true), from: 0))
         }
         var result: [(line: QuotedBodyLine, first: Int)] = []
         var paragraph: [String] = []
@@ -1430,7 +1453,7 @@ struct MarkdownRenderer: Sendable {
             if let formulas = displayFormulas(paragraph) {
                 result.append(contentsOf: formulas.map { (.displayMath(latex: $0), paragraphStart) })
             } else {
-                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph), from: paragraphStart))
+                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph, quoteBody: true), from: paragraphStart))
             }
             paragraph = []
         }
