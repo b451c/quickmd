@@ -123,6 +123,20 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(signature(quote), signature(try shown(list)[0]))
     }
 
+    /// The depth rule of the document's lists holds in a quote (one
+    /// `ListLayout`, levels from `ListNesting.itemDepth`, a nested item
+    /// under its parent's text): a list under `1.` / `10.` indented short of
+    /// the text, four-space nesting, a bullet with a wide gap, one-column
+    /// siblings, nested numbers — each drawn in the quote exactly as outside.
+    func testNestingInAQuoteIsTheDocumentsDepthRule() throws {
+        for list in ["1. First\n  - x\n1. Second", "10. a\n   - x\n10. b", "9. a\n  - x\n10. b\n   - y",
+                     "- a\n    - b\n        - c\n    - d", "-   a\n  - b\n-   c", "1. a\n 1. b\n  1. c",
+                     "- a\n  1. one\n  2. two\n     - deep\n- b", "1. 1. a\n   1. b\n2. c"] {
+            let quote = try quoteBody(list.split(separator: "\n").map { "> " + $0 }.joined(separator: "\n"))
+            XCTAssertEqual(signature(quote), signature(try shown(list)[0]), list.debugDescription)
+        }
+    }
+
     /// In a nested quote, in an alert and in a quote under a list item the
     /// body is drawn by the same rule:
     /// `<blockquote><blockquote><ul><li>a</li></ul><ol><li>one</li></ol></blockquote></blockquote>`,
@@ -270,6 +284,27 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(measured.table.heights[0], ink.height + 2 * BlockLayout.Quote.verticalPadding, accuracy: 0.01)
         XCTAssertEqual(lines(string).map { $0.prefix(2) }, ["• ", "1."])
         XCTAssertGreaterThan(ink.height, 6 * 14, "the items wrap")
+    }
+
+    /// A task box inside a quote or an alert keeps the plain line's height,
+    /// as outside one (`TaskBoxLine`): the boxes are tagged in the shown
+    /// string, and the measured rows of `- [ ] a` / `- [x] b` are those of
+    /// `- a` / `- b` — in a quote, an alert and a quote under an item.
+    func testATaskBoxInAQuoteKeepsThePlainLinesHeight() throws {
+        for (task, plain) in [("> - [ ] a\n> - [x] b", "> - a\n> - b"),
+                              ("> [!NOTE]\n> - [ ] a\n> - [x] b", "> [!NOTE]\n> - a\n> - b"),
+                              ("- item\n\n  > - [ ] a\n  > - [x] b", "- item\n\n  > - a\n  > - b")] {
+            let heights = [task, plain].map { markdown -> [CGFloat] in
+                let blocks = parse(markdown)
+                return BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: nil).table.heights
+            }
+            XCTAssertEqual(heights[0], heights[1], task.debugDescription)
+            let body = try quoteBody(task)
+            let boxes = (0..<body.length).filter { body.attribute(.taskBox, at: $0, effectiveRange: nil) as? Bool == true }
+            XCTAssertEqual(boxes.map { (body.string as NSString).substring(with: NSRange(location: $0, length: 1)) },
+                           ["☐", "☑"], task.debugDescription)
+        }
     }
 
     /// One pass over the body: linear in its lines (`CostScaling`).
