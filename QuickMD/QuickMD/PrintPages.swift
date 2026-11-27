@@ -178,16 +178,16 @@ enum PageNumbers {
     /// The least contrast a number may have on its page (WCAG AA for text).
     static let minimumContrast: CGFloat = 4.5
 
-    /// The number's colour (owner's rule, T3c review C3): in a themed export
-    /// the palette's secondary text role when it reads on the page at
-    /// `minimumContrast` or more, else the text role — some themes'
-    /// secondary role is nearly the page (Nord 1.69 : 1, Dracula 3.03 : 1).
-    /// The standard look keeps its grey as decided ("the default light
-    /// export keeps today's grey"), although it reads at 3.98 : 1 only:
-    /// asked back (2026-11-27). Resolved on the page's side.
+    /// The number's colour (owner's rule, T3c review C3; one rule, no
+    /// exception — 2026-11-27): the palette's secondary text role when it
+    /// reads on the page at `minimumContrast` or more, else the text role.
+    /// Some themes' secondary role is nearly the page (Nord 1.69 : 1, Dracula
+    /// 3.03 : 1), and the standard look's grey reads at 3.98 : 1 only, so the
+    /// default page number is in the text role: its smaller size keeps it
+    /// quiet, and a black folio is what print does. Resolved on the page's
+    /// side.
     static func color(options: ExportOptions) -> NSColor {
         let secondary = options.palette.nsColor(options.palette.secondaryText)
-        if options.palette == .standard(theme: options.theme) { return secondary }
         let page = options.palette.nsColor(options.palette.page)
         return contrast(secondary, on: page) >= minimumContrast
             ? secondary : options.palette.nsColor(options.palette.text)

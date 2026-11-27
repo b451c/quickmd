@@ -366,16 +366,25 @@ final class PrintPagesTests: XCTestCase {
         XCTAssertEqual(CGFloat(pixel[2]) / 255, expected.blueComponent, accuracy: 2.0 / 255)
     }
 
-    /// C3 (owner's rule): the number reads on its page — the secondary role
-    /// at 4.5 : 1 or more, else the text role — in every bundled theme on
-    /// both sides and a custom theme whose secondary role is its page; the
-    /// standard look keeps its grey (decided, though it reads at 3.98 : 1).
+    /// C3 (owner's rule, no exception): the number reads on its page — the
+    /// secondary role at 4.5 : 1 or more, else the text role — in every
+    /// bundled theme on both sides, the default print palette and a custom
+    /// theme whose secondary role is its page: none under 4.5 : 1.
     func testThePageNumberReadsOnItsPage() {
+        var underTheBar: Set<String> = []
         func check(_ options: ExportOptions, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
             let page = options.palette.nsColor(options.palette.page)
             let secondary = options.palette.nsColor(options.palette.secondaryText)
             let text = options.palette.nsColor(options.palette.text)
             let chosen = PageNumbers.color(options: options)
+            // Never under the bar — unless the theme's own text is (then the
+            // number is that text: never fainter than the body).
+            let reads = min(PageNumbers.minimumContrast, PageNumbers.contrast(text, on: page))
+            XCTAssertGreaterThanOrEqual(PageNumbers.contrast(chosen, on: page), reads - 0.0001,
+                                        "\(label): the number reads", file: file, line: line)
+            if PageNumbers.contrast(text, on: page) < PageNumbers.minimumContrast {
+                underTheBar.insert(label)
+            }
             if PageNumbers.contrast(secondary, on: page) >= PageNumbers.minimumContrast {
                 XCTAssertEqual(chosen, secondary, "\(label): the secondary role reads", file: file, line: line)
             } else {
@@ -399,13 +408,19 @@ final class PrintPagesTests: XCTestCase {
                                   keywordColor: .purple, stringColor: .brown, commentColor: .gray,
                                   numberColor: .green, typeColor: .blue, checkboxColor: .green)
         check(.documentTheme(faint), "custom")
+        // The default print palette (Export's standard look): its grey reads
+        // at 3.98 : 1 only, so the number is in the text role.
         let standard = ExportOptions.standard()
-        XCTAssertEqual(PageNumbers.color(options: standard), standard.palette.nsColor(standard.palette.secondaryText),
-                       "the standard look keeps its grey (decided)")
-        XCTAssertEqual(PageNumbers.contrast(PageNumbers.color(options: standard),
-                                            on: standard.palette.nsColor(standard.palette.page)), 3.98, accuracy: 0.01,
-                       "below the 4.5 bar: the exception asked back")
+        check(standard, "the default print palette")
+        XCTAssertLessThan(PageNumbers.contrast(standard.palette.nsColor(standard.palette.secondaryText),
+                                               on: standard.palette.nsColor(standard.palette.page)),
+                          PageNumbers.minimumContrast, "its grey is under the bar")
+        XCTAssertEqual(PageNumbers.color(options: standard), standard.palette.nsColor(standard.palette.text),
+                       "so the default number takes the text role")
         XCTAssertEqual(PageNumbers.contrast(.black, on: .white), 21, accuracy: 0.01, "the ratio itself")
+        // The one theme whose own body text reads under 4.5 : 1 on its page
+        // (4.13 : 1): its number is its text, as the rule says.
+        XCTAssertEqual(underTheBar, ["\(ThemeName.solarizedLight) light", "\(ThemeName.solarizedLight) dark"])
     }
 
     // MARK: The options
