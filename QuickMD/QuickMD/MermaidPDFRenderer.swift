@@ -8,30 +8,34 @@ import AppKit
 /// picture only ever comes from a render whose template REPORTED success
 /// (`BlockLayout.Mermaid.RenderReport`), inline or here; a diagram whose last
 /// render failed prints its source and is not rendered again. Slow path:
-/// `OffscreenMermaidRender`, a WKWebView loading the bundled template — the diagram source
-/// travels as JSON via `evaluateJavaScript`, NEVER concatenated into the HTML
-/// (constraints.md). Any failure (timeout, mermaid parse error) yields no
-/// image and the caller keeps the styled-code fallback, so print and export
-/// can never get stuck or embed an error screenshot.
+/// `OffscreenDiagramSession`, ONE offscreen page for the whole job loading the
+/// bundled template once — the diagram source travels as JSON via
+/// `evaluateJavaScript`, NEVER concatenated into the HTML (constraints.md).
+/// Any failure (timeout, mermaid parse error) yields no image and the caller
+/// keeps the styled-code fallback, so print and export can never get stuck
+/// or embed an error screenshot; what had no time is counted
+/// (`DiagramPictures.Collected.outOfTime`) and the window says so.
 @MainActor
 final class MermaidPDFRenderer {
 
-    /// Pictures of the distinct sources that rendered, [source: image].
-    /// Sequential — documents rarely hold more than a handful of diagrams,
-    /// and one WebView at a time keeps memory flat. `totalBudget` caps the
-    /// whole document so a file full of slow diagrams cannot stall print or
-    /// export.
-    static func renderAll(sources: [String], width: CGFloat,
-                          totalBudget: TimeInterval = 20) async -> [String: NSImage] {
-        await DiagramPictures.collect(sources: sources, budget: totalBudget, now: { Date() }) { source, timeout in
-            await renderOffscreen(source: source, width: width, timeout: timeout)
+    /// Pictures of the distinct sources that rendered, in Mermaid's dark
+    /// theme when `isDark` (an export in a dark theme, `ExportOptions.isDark`),
+    /// its light one otherwise, one after another on one page (memory stays
+    /// flat: one web view). `totalBudget` caps the
+    /// document's time WITHOUT an answer, so a file full of diagrams that
+    /// never finish cannot stall print or export, while every diagram that
+    /// does finish is drawn (`DiagramPictures`), within the job's 60 s
+    /// (`DiagramPictures.jobLimit`). The page opens at the first
+    /// diagram that needs a render (none when every picture is cached) and is
+    /// closed before this returns — also when the job was cancelled.
+    static func renderAll(sources: [String], width: CGFloat, isDark: Bool,
+                          totalBudget: TimeInterval = 20) async -> DiagramPictures.Collected {
+        let session = OffscreenDiagramSession(width: width, isDark: isDark)
+        let collected = await DiagramPictures.collect(sources: sources, isDark: isDark, budget: totalBudget,
+                                                      now: { Date() }) { source, timeout in
+            await session.render(source, timeout: timeout)
         }
-    }
-
-    /// `OffscreenMermaidRender.render`: a cancelled task (Print's window
-    /// closed) ends the render in flight at once, as a timeout.
-    private static func renderOffscreen(source: String, width: CGFloat,
-                                        timeout: TimeInterval) async -> DiagramPictures.Outcome {
-        await OffscreenMermaidRender.render(source: source, width: width, timeout: timeout)
+        session.close()
+        return collected
     }
 }

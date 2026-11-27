@@ -368,7 +368,7 @@ final class PrintedTableTests: XCTestCase {
         var builds: [Int: Int] = [:]
         for count in [300, 600] {
             let markdown = "| # | Key |\n|--:|---|\n" + (1...count).map { "| \($0) | k\($0) |" }.joined(separator: "\n")
-            let document = await PDFExportManager.prepare(documentText: markdown)
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
             _ = PrintedGridWork.bands.take()
             let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
             let work = PrintedGridWork.bands.take()
@@ -413,12 +413,12 @@ final class PrintedTableTests: XCTestCase {
                 |----|------|
                 | \(long) | y |
             """
-        let document = await PDFExportManager.prepare(documentText: markdown)
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
         var tables = 0
         for block in document.blocks {
-            guard let table = MarkdownPrintableBlockView.printedTable(block) else { continue }
+            guard let table = MarkdownPrintableBlockView.printedTable(block, options: .standard()) else { continue }
             let bands = table.bandHeights()
-            let view = MarkdownPrintableBlockView(block: block, mermaidImages: [:])
+            let view = MarkdownPrintableBlockView(block: block, mermaidImages: [:], options: .standard())
                 .frame(width: PDFExportManager.contentWidth)
                 .fixedSize(horizontal: false, vertical: true)
             let whole = try XCTUnwrap(PrintedLayout.size(of: view))
@@ -434,7 +434,7 @@ final class PrintedTableTests: XCTestCase {
     /// the grid out exactly as often as drawing it once does.
     func testTheWholeGridIsNeverLaidOutToMeasureATable() async throws {
         let long = "| # | Key |\n|--:|---|\n" + (1...300).map { "| \($0) | k\($0) |" }.joined(separator: "\n")
-        var document = await PDFExportManager.prepare(documentText: long)
+        var document = await PDFExportManager.prepare(documentText: long, options: .standard())
         _ = PrintedGridWork.bands.take()
         XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
         let grids = PrintedGridWork.bands.take().grids
@@ -443,8 +443,8 @@ final class PrintedTableTests: XCTestCase {
         XCTAssertEqual(Set(grids.flatMap { Array($0) }), Set(0..<300), "its pages' slices")
 
         let short = "| # | Key |\n|--:|---|\n" + (1...10).map { "| \($0) | k\($0) |" }.joined(separator: "\n")
-        document = await PDFExportManager.prepare(documentText: short)
-        let view = MarkdownPrintableBlockView(block: document.blocks[0], mermaidImages: [:])
+        document = await PDFExportManager.prepare(documentText: short, options: .standard())
+        let view = MarkdownPrintableBlockView(block: document.blocks[0], mermaidImages: [:], options: document.options)
             .frame(width: PDFExportManager.contentWidth)
             .fixedSize(horizontal: false, vertical: true)
         _ = PrintedGridWork.bands.take()
@@ -467,6 +467,56 @@ final class PrintedTableTests: XCTestCase {
     /// MarkdownExport.swift is not compiled here: its table view is read. It
     /// lays a grid out only through `PrintedGrid` and boxes its front-matter
     /// form through `PrintedTableBox`, never its own clip.
+    /// A long table in a dark theme (H6): every page of rows, the header
+    /// band repeated on each page it continues on, the table's ground and
+    /// the page around it are the export's colours (`ExportOptions`), and no
+    /// white is left anywhere; every row is in the text once, in order.
+    func testALongTableInAThemePrintsEveryPageInItsColours() async throws {
+        let options = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let names = (0..<150).map { String(format: "r%04d", $0) }
+        let document = await PDFExportManager.prepare(
+            documentText: "| Name | Value |\n|---|---|\n" + names.map { "| \($0) | cell |" }.joined(separator: "\n"),
+            options: options)
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+        XCTAssertGreaterThan(pdf.pageCount, 2)
+        let palette = options.palette
+        let page = palette.nsColor(palette.page)
+        let table = MathGround.composite(palette.nsColor(palette.tableBackground), over: page)
+        let header = MathGround.composite(palette.nsColor(palette.tableHeaderBackground), over: table)
+        func rgb(_ color: NSColor) -> [Int] {
+            let c = color.usingColorSpace(.sRGB) ?? color
+            return [c.redComponent, c.greenComponent, c.blueComponent].map { Int(($0 * 255).rounded()) }
+        }
+        XCTAssertNotEqual(rgb(page), [255, 255, 255])
+        var text: [String] = []
+        for index in 0..<pdf.pageCount {
+            let pdfPage = try XCTUnwrap(pdf.page(at: index))
+            let context = try XCTUnwrap(CGContext(data: nil, width: 612, height: 792, bitsPerComponent: 8,
+                                                  bytesPerRow: 612 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            pdfPage.draw(with: .mediaBox, to: context)
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            // Row 0 of the bitmap is the page's top.
+            func pixel(x: Int, y: Int) -> [Int] { (0..<3).map { Int(bytes[(y * 612 + x) * 4 + $0]) } }
+            func near(_ a: [Int], _ b: [Int]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= 4 } }
+            let at = "page \(index + 1)"
+            XCTAssertTrue(near(pixel(x: 8, y: 8), rgb(page)), "\(at): the page in the theme's ground")
+            // Every page starts with the header band (repeated after the first),
+            // in the theme's header colour, between its cells' text.
+            XCTAssertTrue(near(pixel(x: 200, y: 44), rgb(header)), "\(at): the header band \(pixel(x: 200, y: 44))")
+            // The rows' ground: most of a column of empty cell space.
+            let column = (120..<700).map { pixel(x: 200, y: $0) }
+            XCTAssertGreaterThan(column.filter { near($0, rgb(table)) }.count, column.count * 3 / 4,
+                                 "\(at): the rows on the table's ground")
+            var white = 0
+            for offset in stride(from: 0, to: 612 * 792 * 4, by: 4) where bytes[offset] >= 250 && bytes[offset + 1] >= 250
+                && bytes[offset + 2] >= 250 { white += 1 }
+            XCTAssertEqual(white, 0, "\(at): no white left")
+            text += (pdfPage.string ?? "").split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.hasPrefix("r0") }
+        }
+        XCTAssertEqual(text, names, "every row in the text once, in order")
+    }
+
     func testThePrintedTableIsThisGrid() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("QuickMD/MarkdownExport.swift")

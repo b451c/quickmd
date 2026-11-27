@@ -56,7 +56,7 @@ final class PrintedTextTests: XCTestCase {
     /// `markdown` exported as Export as PDF does it, every word's ink.
     private func exportedWords(_ markdown: String, file: StaticString = #filePath, line: UInt = #line) async throws
         -> [Word] {
-        let document = await PDFExportManager.prepare(documentText: markdown)
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
         let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document), file: file, line: line)
         return try words(in: data, file: file, line: line)
     }
@@ -203,10 +203,10 @@ final class PrintedTextTests: XCTestCase {
     /// word tagged `tag` in the ink `reference`.
     private func assertEveryIndent(_ markdown: String, tag: String, count: Int, reference: [Int]? = nil,
                                    file: StaticString = #filePath, line: UInt = #line) async throws {
-        let document = await PDFExportManager.prepare(documentText: markdown)
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
         let block = try XCTUnwrap(document.blocks.first, file: file, line: line)
         for indent in Self.indents {
-            let view = MarkdownPrintableBlockView(block: block)
+            let view = MarkdownPrintableBlockView(block: block, options: .standard())
                 .padding(.leading, indent)
                 .frame(width: PDFExportManager.contentWidth)
                 .fixedSize(horizontal: false, vertical: true)
@@ -461,10 +461,10 @@ final class PrintMeasureTests: XCTestCase {
                                 encoding: .utf8)
         var compared = 0
         for markdown in [everyKind, readme] {
-            let document = await PDFExportManager.prepare(documentText: markdown)
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
             XCTAssertGreaterThan(document.blocks.count, 10)
             for block in document.blocks {
-                let view = MarkdownPrintableBlockView(block: block, mermaidImages: document.diagramImages)
+                let view = MarkdownPrintableBlockView(block: block, mermaidImages: document.diagramImages, options: document.options)
                     .frame(width: PDFExportManager.contentWidth)
                     .fixedSize(horizontal: false, vertical: true)
                 let bitmap = ImageRenderer(content: view)
@@ -481,12 +481,12 @@ final class PrintMeasureTests: XCTestCase {
     /// `PrintedLayout.size` (layout only), and the page generator makes no
     /// bitmap of a view at all.
     func testTheMeasurePassMakesNoBitmap() async throws {
-        let document = await PDFExportManager.prepare(documentText: everyKind)
+        let document = await PDFExportManager.prepare(documentText: everyKind, options: .standard())
         PrintedLayout.measured.reset()
         XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
         // A table is measured by its bands (`PrintRhythm.tableHeight`), every
         // other block by one layout.
-        let tables = document.blocks.filter { MarkdownPrintableBlockView.printedTable($0) != nil }.count
+        let tables = document.blocks.filter { MarkdownPrintableBlockView.printedTable($0, options: .standard()) != nil }.count
         XCTAssertGreaterThan(tables, 0)
         XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count - tables,
                        "one layout per block that is not a table, nothing else")
@@ -506,7 +506,7 @@ final class PrintMeasureTests: XCTestCase {
     func testAFiveThousandRowTableExportsEveryRow() async throws {
         let rows = (1...5000).map { "| \($0) | k\(String(format: "%05d", $0))z | x |" }
         let markdown = "# Rows\n\n| # | Key | X |\n|--:|-----|---|\n" + rows.joined(separator: "\n") + "\n\nEnd.\n"
-        let document = await PDFExportManager.prepare(documentText: markdown)
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
         let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
         let pdf = try XCTUnwrap(PDFDocument(data: data))
         let key = try NSRegularExpression(pattern: #"k(\d{5})z"#)
@@ -528,7 +528,7 @@ final class PrintMeasureTests: XCTestCase {
     /// Print's "Failed to render document for printing"), never a PDF
     /// without the block.
     func testABlockWithoutASizeFailsTheExport() async throws {
-        let document = await PDFExportManager.prepare(documentText: everyKind)
+        let document = await PDFExportManager.prepare(documentText: everyKind, options: .standard())
         PrintedLayout.measured.reset()
         PrintedLayout.failingForTesting = 3
         defer { PrintedLayout.failingForTesting = nil }
@@ -574,14 +574,17 @@ final class PrintCutTests: XCTestCase {
         (0..<count).map { String(format: "%@%04d", tag, $0) }
     }
 
-    /// `markdown` exported as Export as PDF does.
-    private func exported(_ markdown: String) async throws -> PDFDocument {
-        let document = await PDFExportManager.prepare(documentText: markdown)
+    /// `markdown` exported as Export as PDF does (the standard look unless
+    /// `options` say otherwise).
+    private func exported(_ markdown: String, options: ExportOptions = .standard()) async throws -> PDFDocument {
+        let document = await PDFExportManager.prepare(documentText: markdown, options: options)
         return try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
     }
 
     /// Every tagged word of `markdown`'s export: the pages it is PRINTED on
-    /// (its bounds hold dark ink on the page drawn at 2 px per point).
+    /// (its bounds hold ink on the page drawn at 2 px per point: a pixel
+    /// more than half the grey scale away from the page's own ground, dark
+    /// ink on a white page, light ink on a dark theme's).
     private func printedPages(_ markdown: String, words: [String]) async throws -> [String: [Int]] {
         try printedPages(in: try await exported(markdown), words: words)
     }
@@ -612,13 +615,14 @@ final class PrintCutTests: XCTestCase {
                 let index = pdf.index(for: page)
                 let bounds = selection.bounds(for: page).insetBy(dx: 1, dy: 3)
                 let image = try raster(index)
-                var darkest: UInt8 = 255
+                let ground = Int(image.bytes[8 * image.width + 8])   // in the margin
+                var ink = 0
                 for y in Int(bounds.minY * 2)..<Int(bounds.maxY * 2) where y >= 0 && y < image.height {
                     for x in Int(bounds.minX * 2)..<Int(bounds.maxX * 2) where x >= 0 && x < image.width {
-                        darkest = min(darkest, image.bytes[(image.height - 1 - y) * image.width + x])
+                        ink = max(ink, abs(Int(image.bytes[(image.height - 1 - y) * image.width + x]) - ground))
                     }
                 }
-                if darkest < 128 { printed[word, default: []].append(index) }
+                if ink > 127 { printed[word, default: []].append(index) }
             }
         }
         return printed
@@ -721,12 +725,12 @@ final class PrintCutTests: XCTestCase {
     /// a page: none for a document without one, one per tall block.
     func testOnlyATallBlockIsDrawnToReadItsLines() async throws {
         let short = (0..<30).map { "Paragraph \($0) " + words("s", 40).joined(separator: " ") }.joined(separator: "\n\n")
-        var document = await PDFExportManager.prepare(documentText: short)
+        var document = await PDFExportManager.prepare(documentText: short, options: .standard())
         PrintedLineCuts.scratches.reset()
         XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
         XCTAssertEqual(PrintedLineCuts.scratches.count, 0, "pages of short blocks: none")
         document = await PDFExportManager.prepare(documentText: short + "\n\n" + words("l", 900).joined(separator: " ")
-                                                  + "\n\n```\n" + words("c", 90).joined(separator: "\n") + "\n```")
+                                                  + "\n\n```\n" + words("c", 90).joined(separator: "\n") + "\n```", options: .standard())
         PrintedLineCuts.scratches.reset()
         XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
         XCTAssertEqual(PrintedLineCuts.scratches.count, 2, "one per block taller than a page")
@@ -742,7 +746,7 @@ final class PrintCutTests: XCTestCase {
         // under 0.3 pt; at a square edge both start at the same row.
         for (label, markdown, inner) in [("alert", "> [!NOTE]\n> " + words("a", 900).joined(separator: " "), 42.6),
                                          ("quote", "> " + words("q", 900).joined(separator: " "), 60.0)] {
-            let document = await PDFExportManager.prepare(documentText: markdown)
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
             let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
             XCTAssertGreaterThan(pdf.pageCount, 1, label)
             // The ink's lowest and highest row in a column, in points from

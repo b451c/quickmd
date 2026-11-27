@@ -967,12 +967,21 @@ final class RendererTests: XCTestCase {
     /// `plainCode` exactly: one colour (the text colour), the same font, the
     /// same characters. Case and words after the language do not matter
     /// (`text title=a` → `<pre lang="text" data-meta="title=a">`).
+    /// Board 2 (1.17): NO info string is plain too (GitHub: `<pre><code>`,
+    /// no span: log output, directory trees and prose were painted in code
+    /// colours by a guess), and so are the words that say "do not
+    /// highlight": `plain`, `none`, `nohighlight`, `no-highlight`, `output`,
+    /// `log` (GitHub: no span for each, `gh api markdown` 2026-11-27) and
+    /// `txt` (GitHub colours it as Linguist's "Adblock Filter List"; a
+    /// writer means plain text by it).
     func testPlainTextCodeBlocksHaveNoTokenColours() {
         for scheme in [ColorScheme.light, .dark] {
             let theme = MarkdownTheme.cached(for: scheme)
             let plain = BlockTextConverter.plainCode(Self.colourBait, theme: theme, fontScale: 1.25)
             for language in ["text", "plaintext", "Text", "PLAINTEXT", "text title=a", "text\t{.x}",
-                             "fundamental", "parindent"] {
+                             "fundamental", "parindent",
+                             "", " ", "plain", "Plain", "txt", "none", "nohighlight", "no-highlight",
+                             "output", "OUTPUT title=run", "log"] {
                 let shown = BlockTextConverter.highlightedCode(Self.colourBait, language: language,
                                                                theme: theme, fontScale: 1.25)
                 XCTAssertTrue(shown.isEqual(to: plain), "```\(language) (\(scheme)) is plainCode")
@@ -983,15 +992,16 @@ final class RendererTests: XCTestCase {
     }
 
     /// Every other info string keeps the generic colouring, unchanged: real
-    /// languages, and also what GitHub leaves uncoloured or colours its own
-    /// way — no info string, an unknown word, `txt` (GitHub: Adblock Filter
-    /// List), `console` (shell session), `plain`, `textile` (a prefix is not
-    /// the word). Only the colours differ from `plainCode`: characters and
+    /// languages, an unknown word (board 2 leaves it as it was), `console`
+    /// (GitHub colours a shell session), and a word that only STARTS like a
+    /// plain one (`textile`, `plainly`, `logo`, `outputs`: the word, not a
+    /// prefix). Only the colours differ from `plainCode`: characters and
     /// fonts are the same, so the measured height and search are unchanged.
     func testOtherCodeBlocksKeepTheirTokenColours() {
         let theme = MarkdownTheme.cached(for: .light)
         let plain = BlockTextConverter.plainCode(Self.colourBait, theme: theme, fontScale: 1)
-        for language in ["swift", "", "foobar", "txt", "console", "plain", "textile", "python text"] {
+        for language in ["swift", "json", "sh", "foobar", "console", "textile", "plainly", "logo", "outputs",
+                         "python text"] {
             XCTAssertTrue(BlockTextConverter.colorsCodeTokens(language: language), "```\(language)")
             let shown = BlockTextConverter.highlightedCode(Self.colourBait, language: language,
                                                            theme: theme, fontScale: 1)
@@ -1008,6 +1018,71 @@ final class RendererTests: XCTestCase {
                 }
             }
             XCTAssertTrue(fontsMatch, "```\(language): colours only")
+        }
+    }
+
+    /// Board 2 through the parser: a fence with no info string, and code
+    /// indented under a list item (which has none), come out plain; a named
+    /// language keeps its colours.
+    func testBlocksWithoutALanguageAreParsedToPlainCode() {
+        let markdown = "```\nls -la # list \"files\"\n```\n\n- an item\n\n      indented 42 \"x\"\n\n```json\n{\"a\": 1}\n```\n"
+        let languages = MarkdownBlockParser(colorScheme: .light).parse(markdown).compactMap { block -> String? in
+            if case .codeBlock(_, let language) = block.content { return language }
+            return nil
+        }
+        XCTAssertEqual(languages, ["", "", "json"])
+        XCTAssertEqual(languages.map(BlockTextConverter.colorsCodeTokens(language:)), [false, false, true])
+    }
+
+    /// Board 3 meets board 2: top-level indented code (1.17) has no info
+    /// string, so it is drawn plain like a bare fence — the same
+    /// `plainCode`, in both schemes. GitHub: `<pre><code>` with no spans.
+    func testTopLevelIndentedCodeIsPlain() throws {
+        let code = "$ cmake -B build # \"Release\" 42\nReturn Value 0x1F"
+        let blocks = MarkdownBlockParser(colorScheme: .light)
+            .parse("Install:\n\n" + code.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
+        guard case .codeBlock(let parsed, let language)? = blocks.last?.content else {
+            return XCTFail("no top-level code block: \(blocks.map(\.id))")
+        }
+        XCTAssertEqual(parsed, code)
+        XCTAssertEqual(language, "")
+        for scheme in [ColorScheme.light, .dark] {
+            let theme = MarkdownTheme.cached(for: scheme)
+            let shown = BlockTextConverter.highlightedCode(parsed, language: language, theme: theme, fontScale: 1)
+            XCTAssertTrue(shown.isEqual(to: BlockTextConverter.plainCode(parsed, theme: theme, fontScale: 1)), "\(scheme)")
+            XCTAssertEqual(foregroundColours(shown), [NSColor(theme.textColor)], "\(scheme)")
+        }
+    }
+
+    /// Board 2 changes colours only: the same block laid out coloured (as it
+    /// was) and plain (as it is now) has the same lines and every glyph in
+    /// the same place, at a width that wraps — so the row the measurer sizes
+    /// on `plainCode` is the view's either way.
+    func testPlainAndColouredCodeLayOutTheSame() {
+        let code = Self.colourBait + "\n" + String(repeating: "a long line that has to wrap 42 \"x\" ", count: 6)
+        for scheme in [ColorScheme.light, .dark] {
+            let theme = MarkdownTheme.cached(for: scheme)
+            func layout(_ string: NSAttributedString) -> (lines: [NSRect], glyphs: [NSPoint], used: NSRect) {
+                let storage = NSTextStorage(attributedString: string)
+                let manager = NSLayoutManager()
+                let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                manager.addTextContainer(container)
+                storage.addLayoutManager(manager)
+                manager.ensureLayout(for: container)
+                var lines: [NSRect] = []
+                manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { rect, _, _, _, _ in
+                    lines.append(rect)
+                }
+                let glyphs = (0..<manager.numberOfGlyphs).map { manager.location(forGlyphAt: $0) }
+                return (lines, glyphs, manager.usedRect(for: container))
+            }
+            let coloured = layout(BlockTextConverter.highlightedCode(code, language: "swift", theme: theme, fontScale: 1))
+            let plain = layout(BlockTextConverter.highlightedCode(code, language: "", theme: theme, fontScale: 1))
+            XCTAssertGreaterThan(coloured.lines.count, code.split(separator: "\n").count, "the long line wraps")
+            XCTAssertEqual(plain.lines, coloured.lines)
+            XCTAssertEqual(plain.glyphs, coloured.glyphs)
+            XCTAssertEqual(plain.used, coloured.used)
         }
     }
 
@@ -1340,10 +1415,17 @@ extension RendererTests {
                 return line
             }
         }
+        /// The task box's layout tag (`TaskBoxAttribute`, T5h) splits a run
+        /// without changing its look; `FontTests` pins it.
+        func withoutTaskBoxTag(_ attributed: AttributedString) -> AttributedString {
+            var result = attributed
+            result[result.startIndex..<result.endIndex][TaskBoxAttribute.self] = nil
+            return result
+        }
         var lines: [String] = []
         for block in MarkdownBlockParser(theme: theme).parse(markdown) {
             switch block.content {
-            case .text(let attributed): lines += dump("text", attributed)
+            case .text(let attributed): lines += dump("text", withoutTaskBoxTag(attributed))
             case .heading(let level, let title, _): lines += dump("h\(level)", renderer.renderHeader(title, level: level))
             case .blockquote(let content, _): lines += dump("quote", renderer.renderQuotedBody(content))
             case .alert(_, let content): lines += dump("alert", renderer.renderQuotedBody(content))
@@ -1365,7 +1447,9 @@ extension RendererTests {
     /// font at full size. The escapes' tag (`EscapedCharacterAttribute`) is
     /// gone since formulas are decided on the source (v1.15 seam review):
     /// with nothing left to tell them apart, the escaped characters are one
-    /// run with the text around them — same characters, same look.
+    /// run with the text around them — same characters, same look. Changed
+    /// on purpose in 1.17 (S2): the footnote's `*emphasis*` is italic at the
+    /// list's 12 pt — every run of a note was the plain body font before.
     static let ordinaryDocumentDump = #"""
     h1
       "Release notes for QuickMD and " font=32.00 bold fg=text bg=- ui=fc-
@@ -1496,7 +1580,9 @@ extension RendererTests {
       "────────────────────────────────
     " font=12.00 fg=secondary bg=- ui=fc-
       "1. " font=12.00 bold fg=secondary bg=- ui=fc-
-      "The footnote with emphasis." font=12.00 fg=secondary bg=- ui=fc-
+      "The footnote with " font=12.00 fg=secondary bg=- ui=fc-
+      "emphasis" font=12.00 italic fg=secondary bg=- ui=fc-
+      "." font=12.00 fg=secondary bg=- ui=fc-
     """#
 
     func testOrdinaryDocumentRendersExactlyAsBefore() {

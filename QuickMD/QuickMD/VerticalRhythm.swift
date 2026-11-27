@@ -464,6 +464,18 @@ struct ScrollGlide: Equatable {
 
 // MARK: - Print / PDF
 
+extension BlockLayout.Quote {
+    /// A quote's own indent in PRINT, for the quote drawn as in the window
+    /// (a themed export): under a list item the bar starts at the item's
+    /// text, at the margin `leadingInset` — the window's rule. Not
+    /// `leadingInset(listInset:)` of the PRINTED indent: print leaves the
+    /// 16 pt gutter out (`printedListIndent`), so a level-1 item's 11 pt
+    /// left a 5 pt step (the bar at 56, the item's text and its code at 51).
+    static func printedLeadingInset(printedListIndent: CGFloat) -> CGFloat {
+        printedListIndent > 0 ? 0 : leadingInset
+    }
+}
+
 /// The rhythm for print and PDF (`PDFExportManager.generateMultiPagePDF`):
 /// the same `BlockLayout.Spacing` rules, applied to the edges of the PRINTED
 /// views (`MarkdownPrintableBlockView`), which have no outer paddings and no
@@ -479,12 +491,16 @@ enum PrintRhythm {
     /// its frame's edge; a display formula has its vertical padding.
     /// Front matter (either form) is the parser's call: `isFrontMatter`.
     ///
-    /// A printed quote has a background, so unlike the screen's it keeps its
-    /// box edge. A diagram printed as a picture (`diagramIsPicture`; without
-    /// one it prints its source as a code block) starts where its ink does,
+    /// A quote printed in print's box (`quoteBox`, the standard look) keeps
+    /// its box edge; one printed as the window draws it (a themed export) is
+    /// read by its text, as on screen: `Quote.verticalPadding` plus its
+    /// first printed line's ink above, its last line's below
+    /// (`Edges.text(_:padding:)`'s rule, the lines as print sets them). A
+    /// diagram printed as a picture (`diagramIsPicture`; without one it
+    /// prints its source as a code block) starts where its ink does,
     /// `Mermaid.inkInset` inside the picture, as on screen.
     static func row(for block: MarkdownBlock, renderer: MarkdownRenderer, width: CGFloat,
-                    diagramIsPicture: Bool = false) -> BlockLayout.Spacing.Row {
+                    diagramIsPicture: Bool = false, quoteBox: Bool = true) -> BlockLayout.Spacing.Row {
         typealias Spacing = BlockLayout.Spacing
         let role: Spacing.Role
         let edges: Spacing.Edges
@@ -505,12 +521,37 @@ enum PrintRhythm {
         case .mermaidDiagram where diagramIsPicture:
             role = .box
             edges = .box(top: BlockLayout.Mermaid.inkInset, bottom: BlockLayout.Mermaid.inkInset)
+        case .blockquote(let content, let level) where !quoteBox:
+            role = .box
+            edges = windowQuoteEdges(content, level: level, renderer: renderer,
+                                     width: width - BlockLayout.Quote.printedLeadingInset(
+                                        printedListIndent: MarkdownRenderer.printedListIndent(block.listIndent))
+                                        - CGFloat(level) * (BlockLayout.Quote.barWidth + BlockLayout.Quote.barGap))
         case .table, .codeBlock, .blockquote, .alert, .image, .imageRow, .svgImage, .mermaidDiagram:
             role = .box
             edges = .box(top: 0, bottom: 0)
         }
         return Spacing.Row(role: block.isFrontMatter ? .frontMatter : role, edges: edges,
                            joinsPrevious: block.joinsPrevious)
+    }
+
+    /// A quote drawn as in the window, read by its text: padding, then the
+    /// ink of its first printed line above and of its last below
+    /// (`PrintableBlockquoteView` prints each body line as its own `Text`,
+    /// `width` wide); a formula or a blank line at either end is its box.
+    private static func windowQuoteEdges(_ content: String, level: Int, renderer: MarkdownRenderer,
+                                         width: CGFloat) -> BlockLayout.Spacing.Edges {
+        let pad = BlockLayout.Quote.verticalPadding
+        let lines = MarkdownRenderer.quotedBodyLines(content)
+        func ink(_ line: MarkdownRenderer.QuotedBodyLine?) -> BlockLayout.Spacing.TextInk? {
+            guard case .text(let text)? = line else { return nil }
+            return BlockHeightMeasurer.textInk(text: printed(renderer.renderInline(text)), width: width)
+        }
+        let first = ink(lines.first), last = ink(lines.last)
+        return BlockLayout.Spacing.Edges(
+            inkAbove: pad + (first.map { $0.firstBaseline - $0.firstCapHeight } ?? 0),
+            inkBelow: pad + (last.map { $0.height - $0.lastBaseline } ?? 0),
+            boxAbove: pad, boxBelow: pad)
     }
 
     /// The string as SwiftUI `Text` lays it out: no paragraph styles.
@@ -683,6 +724,72 @@ enum PrintRhythm {
     /// The least of a sliced block that has to fit below a heading kept with
     /// it: two lines of body text.
     static let minimumFirstSlice: CGFloat = 40
+
+    /// How far the ink of bare text printed whole may reach above and below
+    /// its frame (`segmentClip`): what real fonts need — SwiftUI gives
+    /// Hiragino Sans a line its Å rises 6 pt above, its g and y fall 2.75 pt
+    /// below — with room to spare. Stacked combining marks reach further and
+    /// are cut here: never over the block above or a table's header, and at
+    /// a page's foot never into the bottom margin's page number (8 pt into a
+    /// 40 pt margin).
+    static let textInkAllowance: CGFloat = 8
+
+    /// Whether `block` prints as bare text (a heading, a paragraph, a list
+    /// item: SwiftUI `Text`, no box), whose glyphs may reach outside its
+    /// frame (`segmentClip`). A box — code, quote, alert, table, front
+    /// matter, picture — keeps its frame's clip: its text sits inside its
+    /// padding, and its border is drawn as it always was.
+    static func inkMayLeaveFrame(_ block: MarkdownBlock) -> Bool {
+        switch block.content {
+        case .heading, .text: return true
+        default: return false
+        }
+    }
+
+    /// Draws one placed segment on its PDF page (`PDFExportManager`): the
+    /// block's view (`render`, `viewHeight` tall) at `yOffset` below the
+    /// top margin, showing its slice `sliceOffset` ..< `sliceOffset +
+    /// sliceHeight`, clipped by `segmentClip`. PDF coordinates: origin at
+    /// the page's bottom left.
+    static func drawSegment(in context: CGContext, pageHeight: CGFloat, margin: CGFloat, contentWidth: CGFloat,
+                            yOffset: CGFloat, viewHeight: CGFloat, sliceOffset: CGFloat, sliceHeight: CGFloat,
+                            inkMayLeaveFrame: Bool, render: (CGContext) -> Void) {
+        context.saveGState()
+        context.clip(to: segmentClip(pageHeight: pageHeight, margin: margin, contentWidth: contentWidth,
+                                     yOffset: yOffset, viewHeight: viewHeight,
+                                     sliceOffset: sliceOffset, sliceHeight: sliceHeight,
+                                     inkMayLeaveFrame: inkMayLeaveFrame))
+        // The view draws upright: ImageRenderer flips it itself.
+        context.translateBy(x: margin, y: pageHeight - margin - yOffset - viewHeight + sliceOffset)
+        render(context)
+        context.restoreGState()
+    }
+
+    /// Where a segment may draw on its page: the column, and
+    /// - bare text printed whole (`inkMayLeaveFrame`): its frame and
+    ///   `textInkAllowance` above and below it, on the page. Its ink may
+    ///   leave its frame — SwiftUI `Text` gives some fonts a line shorter
+    ///   than their glyphs (Hiragino Sans: an H1's g and y 2.75 pt below
+    ///   the frame, the ring of Å 6 pt above it), and clipped to the frame
+    ///   a printed heading lost them (P2 of the T3f review; in 1.16 too).
+    ///   The frame, its height and every block's place stay as they were:
+    ///   only the clip is taller, and the gap to the next block holds the
+    ///   ink. Not the page's height (P3 of the rev-t9 review): stacked marks
+    ///   printed to the page's edge.
+    /// - anything else: its frame, as before; a slice of a block taller than
+    ///   a page: the slice — that cut is the page break.
+    static func segmentClip(pageHeight: CGFloat, margin: CGFloat, contentWidth: CGFloat, yOffset: CGFloat,
+                            viewHeight: CGFloat, sliceOffset: CGFloat, sliceHeight: CGFloat,
+                            inkMayLeaveFrame: Bool) -> CGRect {
+        let frame = CGRect(x: margin, y: pageHeight - margin - yOffset - sliceHeight,
+                           width: contentWidth, height: sliceHeight)
+        let isWhole = sliceOffset <= 0 && sliceHeight >= viewHeight - 0.5
+        guard inkMayLeaveFrame && isWhole else { return frame }
+        // Never past the page's top or bottom edge.
+        let top = min(frame.maxY + textInkAllowance, pageHeight)
+        let bottom = max(frame.minY - textInkAllowance, 0)
+        return CGRect(x: frame.minX, y: bottom, width: frame.width, height: top - bottom)
+    }
 
     /// Lays `blocks` out top to bottom on pages `pageHeight` tall.
     ///

@@ -81,11 +81,65 @@ struct ListNesting {
     /// (the definitions pre-pass: no paragraph is open after it).
     var awaitsItemContent: Bool { emptyItem != nil }
 
+    /// An HTML block runs on: CommonMark kinds 1, 6 and 7 end at the next
+    /// blank line, and a line indented four columns in one is the block's,
+    /// never top-level code — the README logo `<p align="center">⏎
+    /// <picture>⏎    <source …>` stays a picture, `<details>⏎    x` and an
+    /// MDX `<Card …>⏎    text` stay as they were (GitHub keeps the raw
+    /// lines). Set by `readIndentedCode`
+    /// (`MarkdownBlockParser.opensHTMLBlockToBlankLine`), cleared by `blank`.
+    private var htmlBlockOpen = false
+
+    /// An open item as an item LINE sees it when it asks whom it is drawn
+    /// nested under (`drawn`): its marker's column, its content column and
+    /// what the parser records for it.
+    private struct DrawnItem {
+        let markerColumn: Int
+        let contentColumn: Int
+        let owner: Owner
+    }
+
+    /// The open items item lines nest under, which can be more than `items`:
+    /// an item line is drawn nested under the nearest one whose MARKER
+    /// starts at least two columns to its left, whatever that marker's
+    /// width — `1. a⏎  - x` (two columns under `1.`, short of its text) is a
+    /// sub-list, as QuickMD always drew it and counted on past it, where
+    /// CommonMark (`items`) ends the numbered list. That differs from
+    /// CommonMark under any parent whose text starts more than two columns
+    /// after its marker's start: an ordered one (`1.`: three, `10.`: four),
+    /// or a bullet with a wide gap (`-   a`, `-⇥a`: four), whose child
+    /// `  - b` CommonMark puts after the list. Under `- a` (text two columns
+    /// in) the two rules agree. One column is a sibling
+    /// (`1. a⏎ 1. b⏎  1. c` counts 1 2 3). Every other line closes these as
+    /// it closes `items` — by content column — so who OWNS a line or block
+    /// (`text`, `block`) never changes: only where an item line is drawn,
+    /// its level (`itemDepth`) and its parent (`itemParent`).
+    private var drawn: [DrawnItem] = []
+
+    /// The item the item line `text` read last is drawn nested under — the
+    /// nearest open item whose marker starts two or more columns to its left
+    /// (`drawn`; `1. a⏎  - b`, `1. a⏎   - b`: `a`) — nil when that line was
+    /// no item line or is at the top. A nested item's marker never starts
+    /// left of its parent's text (`MarkdownBlockParser.ListOwners.itemParents`).
+    private(set) var itemParent: Owner?
+
+    /// The depth of the item line `text` read last — how many items it is
+    /// drawn nested in (`drawn`; 0: a list at the top, however indented) —
+    /// nil when that line was no item line. An item's list level is this
+    /// depth, never its indentation over two (`ListOwners.itemLevels`): a
+    /// list under `10.`, indented two, three or four columns, is as deep as
+    /// one under `9.`, and four-space indents nest as two-space ones.
+    private(set) var itemDepth: Int?
+
     /// A blank line: closes the open paragraph, never an item — but an empty
     /// item with nothing in it yet is over (`-⏎⏎  b`: `b` is no item's).
     mutating func blank() {
         paragraphOpen = false
-        if emptyItem != nil, !items.isEmpty { items.removeLast() }
+        htmlBlockOpen = false
+        if emptyItem != nil, !items.isEmpty {
+            items.removeLast()
+            if !drawn.isEmpty { drawn.removeLast() }
+        }
         emptyItem = nil
     }
 
@@ -114,6 +168,8 @@ struct ListNesting {
         let indent = MarkdownBlockParser.indentColumns(line)
         let awaiting = emptyItem
         emptyItem = nil
+        itemParent = nil
+        itemDepth = nil
         if isRule {
             close(deeperThan: indent)
             paragraphOpen = false
@@ -142,9 +198,16 @@ struct ListNesting {
             isItem = false
         }
         if isItem, let innermost = markers.last {
-            close(deeperThan: indent)
+            // Who owns what follows: content columns (CommonMark). Whom the
+            // line is drawn under: the nearest marker two columns left.
+            closeItems(deeperThan: indent)
+            while let last = drawn.last, last.markerColumn + 2 > indent { drawn.removeLast() }
+            itemParent = drawn.last?.owner
+            itemDepth = drawn.count
             for (depth, marker) in markers.enumerated() {
                 items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine, depth: depth))
+                drawn.append(DrawnItem(markerColumn: marker.column, contentColumn: marker.contentColumn,
+                                       owner: Owner(line: sourceLine, depth: depth)))
             }
             let owner = Owner(line: sourceLine, depth: markers.count - 1)
             if innermost.isEmpty {
@@ -232,6 +295,22 @@ struct ListNesting {
         return owner
     }
 
+    /// A link definition taken out of the text (review I2): a block start
+    /// for ownership — at the margin it ends a list (`block(startingAt:)`) —
+    /// and the opening text of a paragraph (CommonMark reads definitions off
+    /// a paragraph's start): the next line goes on with that paragraph, so
+    /// `[x]: /u⏎    code` is the text "code" (GitHub), never indented code,
+    /// and the paragraph is in the item the definition stands in. Read the
+    /// same by the definitions pre-pass and the block loop (constraint 21).
+    mutating func definition(startingAt line: String, sourceLine: Int) {
+        block(startingAt: line)
+        paragraphOpen = true
+        plainParagraph = true
+        paragraphOwner = items.last?.owner
+        paragraphItemColumn = items.last?.contentColumn ?? 0
+        paragraphStart = sourceLine
+    }
+
     /// A non-text block (fenced code, `$$`, heading, picture, table, quote,
     /// definition list) starting on `line`. Returns the item it belongs to.
     @discardableResult
@@ -244,16 +323,49 @@ struct ListNesting {
         return items.last?.owner
     }
 
-    /// Whether `line` opens an INDENTED code block inside an item: no
-    /// paragraph is open (an indented line after text is more of that text),
-    /// and the line is indented four or more columns past the content column
-    /// of the deepest item it is inside. Returns that item and the columns to
-    /// take off every code line (content column + 4). Outside a list: nil —
-    /// top-level indented code is not read here.
-    func indentedCode(_ line: String) -> (owner: Owner, columns: Int)? {
+    /// Whether `line` opens an INDENTED code block (CommonMark): no
+    /// paragraph is open (indented code cannot interrupt one: an indented
+    /// line after text is more of that text), and
+    /// - an open item's content column is reached by the line's indentation
+    ///   (`item(reachedBy:)`, the ONE ownership rule): the line is that
+    ///   item's — code only four or more columns past its content column
+    ///   (`- a⏎⏎      code`); `- a⏎⏎    - x` is a nested item, not code;
+    /// - no open item reaches it (no list, or the list has ended): the top
+    ///   level (board 3, 1.17) — four or more columns make code, whatever
+    ///   the line looks like (`Intro⏎⏎    - item` is code, as on GitHub),
+    ///   unless an HTML block runs on (`htmlBlockOpen`).
+    /// Returns the owning item (nil at the top level) and the columns to
+    /// take off every code line. When the line is no code, notes whether it
+    /// opens an HTML block (`htmlBlockOpen`), which the next lines' answer
+    /// depends on. The block loop and the definitions pre-pass both read
+    /// every line they may start a block on through this, so they agree on
+    /// every code block and every HTML block: a definition in such code
+    /// stays code in both.
+    mutating func readIndentedCode(_ line: String) -> (owner: Owner?, columns: Int)? {
+        if let code = indentedCode(line) { return code }
+        if !htmlBlockOpen,
+           MarkdownBlockParser.opensHTMLBlockToBlankLine(line, contentColumn: contentColumn(owning: line),
+                                                         paragraphOpen: paragraphOpen) {
+            htmlBlockOpen = true
+            // At a block start the HTML block is a block of its own: it ends
+            // the items its indent does not reach (`- a⏎⏎<div>`: the list
+            // ends, GitHub; review I3). The block loop draws a line of layout
+            // tags as nothing and told the nesting nothing, so a `<div>`
+            // kept the item open where a comment, a picture or a table
+            // closed it.
+            if !paragraphOpen { block(startingAt: line) }
+        }
+        return nil
+    }
+
+    /// The decision of `readIndentedCode`, which alone asks it.
+    private func indentedCode(_ line: String) -> (owner: Owner?, columns: Int)? {
         guard !paragraphOpen, !MarkdownRenderer.isBlankLine(line) else { return nil }
         let indent = MarkdownBlockParser.indentColumns(line)
-        guard let item = item(reachedBy: indent), indent >= item.contentColumn + 4 else { return nil }
+        guard let item = item(reachedBy: indent) else {
+            return indent >= 4 && !htmlBlockOpen ? (nil, 4) : nil
+        }
+        guard indent >= item.contentColumn + 4 else { return nil }
         return (item.owner, item.contentColumn + 4)
     }
 
@@ -261,7 +373,9 @@ struct ListNesting {
     /// belong to (`item(reachedBy:)`), 0 outside every item: what an HTML
     /// comment's indentation counts from (`HTMLBlockSyntax.commentStart`),
     /// asked by the block loop and the definitions pre-pass alike, each of
-    /// its own nesting. Asks only: nothing is opened or closed.
+    /// its own nesting, and what a definition's `: ` counts from
+    /// (`MarkdownBlockParser.definitionText`). Asks only: nothing is opened
+    /// or closed.
     func contentColumn(owning line: String) -> Int {
         guard !items.isEmpty else { return 0 }
         return item(reachedBy: MarkdownBlockParser.indentColumns(line))?.contentColumn ?? 0
@@ -269,15 +383,23 @@ struct ListNesting {
 
     /// The deepest open item whose content column `indent` reaches: the
     /// item a line starting a block at that indentation belongs to. The ONE
-    /// "which item owns this line" rule, asked by `indentedCode` and
+    /// "which item owns this line" rule, asked by `readIndentedCode` and
     /// `contentColumn(owning:)` (`close(deeperThan:)` leaves exactly this
     /// item last).
     private func item(reachedBy indent: Int) -> Item? {
         items.last(where: { $0.contentColumn <= indent })
     }
 
-    /// Items whose content the column `indent` does not reach are over.
+    /// Items whose content the column `indent` does not reach are over —
+    /// for what a paragraph, a rule or a block starting there sees, and for
+    /// the item lines after it (`drawn`).
     private mutating func close(deeperThan indent: Int) {
+        closeItems(deeperThan: indent)
+        while let last = drawn.last, last.contentColumn > indent { drawn.removeLast() }
+    }
+
+    /// `close` for the owners only: an item line closes `drawn` by markers.
+    private mutating func closeItems(deeperThan indent: Int) {
         while let last = items.last, last.contentColumn > indent {
             items.removeLast()
         }

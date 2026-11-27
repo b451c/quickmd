@@ -21,6 +21,17 @@ private let viewSignpost = OSSignposter(subsystem: "pl.falami.studio.QuickMD", c
 struct MarkdownView: View {
     let document: MarkdownDocument
     let documentURL: URL?
+    /// The document ships inside the app (Help ▸ Acknowledgements;
+    /// `BundledDocuments`): read, never edited — no Edit pill, Edit Source /
+    /// Edit Side by Side / Open in External Editor disabled — and never on a
+    /// recent list (`RecentDocumentsStore`); its reading place is never
+    /// looked up or stored (the store's own hook asks `BundledDocuments`,
+    /// `ReadingPlaces.isRemembered`). A plain value: nothing of
+    /// `BundledDocuments` holds this view, so the document is released at its
+    /// close like any other (T10).
+    /// Asked once per document, never per body: the text answer at init (no
+    /// disk), the full one on appear and when the file moves.
+    @State private var isBundledDocument: Bool
     @Environment(\.colorScheme) private var colorScheme
     /// The text currently displayed. Starts as the document's content and is
     /// refreshed from disk by FileWatcher whenever the file changes (the
@@ -73,9 +84,10 @@ struct MarkdownView: View {
     /// What the menu commands reach (T10): the focused values below hold it
     /// weakly; bound in every body pass, unbound at close.
     @State private var commands = DocumentCommandRelay()
-    @AppStorage("isToCVisible") private var isToCVisible: Bool = false
+    @AppStorage(ColumnFloor.contentsVisibleKey) private var isToCVisible: Bool = false
     @AppStorage(RecentDocumentsSidebar.visibilityDefaultsKey) private var isDocumentListVisible: Bool = false
-    @AppStorage("documentListWidth") private var documentListWidth: Double = 220
+    @AppStorage(ColumnFloor.documentListWidthKey)
+    private var documentListWidth = Double(ColumnFloor.documentListDefaultWidth)
     @State private var headings: [ToCEntry] = []
     /// Transient bottom toast ("Copied 12 characters", "Opened in …"). Nil = hidden.
     @State private var toastText: String?
@@ -204,10 +216,12 @@ struct MarkdownView: View {
     /// Paces the preview's re-parse (debounce, maximum wait, one parse at a
     /// time). A reference, so a keystroke never re-evaluates this body.
     @State private var previewScheduler = PreviewRefreshScheduler()
-    /// The minimum content width while side by side shows — decided with the
-    /// growing (`SideBySideLayout.minimumContentWidth`), never more than the
-    /// window can have.
-    @State private var sideBySideMinimum = SideBySideLayout.standardMinimumWidth
+    /// The window's floor (T5i): both minimums — the viewer's and side by
+    /// side's, never more than the window has, set from the real window at
+    /// the moments the controller names, never derived in the body from a
+    /// stale width (SwiftUI would grow the window past the screen) — its
+    /// growth and the Documents drag stop. ONE place (`ColumnFloorController`).
+    @StateObject private var columnFloor = ColumnFloorController()
     /// "Rendering…" on the preview half only once it has been pending a
     /// moment (not on every step of a live resize or a sidebar drag).
     @State private var showsPreviewPending = false
@@ -234,6 +248,7 @@ struct MarkdownView: View {
     init(document: MarkdownDocument, documentURL: URL?) {
         self.document = document
         self.documentURL = documentURL
+        _isBundledDocument = State(initialValue: BundledDocuments.textuallyContains(documentURL))
         _currentText = State(initialValue: document.text)
         // One read of the Settings default for all three zoom states (SwiftUI
         // keeps only the first view init's values, like any @State initial).
@@ -263,6 +278,18 @@ struct MarkdownView: View {
     /// Resolved theme from user selection + system color scheme + Settings fonts
     private var theme: MarkdownTheme {
         MarkdownTheme.theme(named: selectedThemeName, colorScheme: colorScheme)
+            .resolvingFonts(defaults: DocumentFonts(body: bodyFontFamily, code: codeFontFamily))
+    }
+
+    /// `theme` as Export as PDF reads it, later, through `ExportWindowContext`
+    /// (an export in the document's theme, v1.17): from live state only. The
+    /// bound closure keeps a copy of this view, and a copy's `@Environment`
+    /// value is the one it had when it was bound — so the scheme comes from
+    /// `systemColorScheme` (an Auto window always shows the system's: plain
+    /// or, once forced, explicit — see `windowColorScheme`); a light or dark
+    /// theme ignores it.
+    private var exportedTheme: MarkdownTheme {
+        MarkdownTheme.theme(named: selectedThemeName, colorScheme: systemColorScheme ?? colorScheme)
             .resolvingFonts(defaults: DocumentFonts(body: bodyFontFamily, code: codeFontFamily))
     }
 
@@ -315,7 +342,10 @@ struct MarkdownView: View {
                 }, onOpenFailed: { showToast($0) })
                 .frame(width: documentListWidth)
                 .transition(.move(edge: .leading).combined(with: .opacity))
-                SidebarResizeHandle(width: $documentListWidth, minWidth: 160, maxWidth: 500)
+                SidebarResizeHandle(width: $documentListWidth,
+                                    minWidth: Double(ColumnFloor.documentListWidths.lowerBound),
+                                    maxWidth: Double(ColumnFloor.documentListWidths.upperBound),
+                                    dragLimit: { Double(columnFloor.documentListDragLimit(from: CGFloat($0))) })
             }
 
             // Table of Contents sidebar
@@ -327,7 +357,7 @@ struct MarkdownView: View {
                 }, onCollapse: {
                     withAnimation(.easeInOut(duration: 0.2)) { isToCVisible = false }
                 })
-                .frame(width: 220)
+                .frame(width: ColumnFloor.contentsWidth)
                 Divider()
             }
 
@@ -621,9 +651,13 @@ struct MarkdownView: View {
                     ReloadDocumentButton(theme: theme) {
                         reloadManually()
                     }
-                    EditSourceButton(theme: theme, window: hostWindowRef,
-                                     action: { toggleSourceEdit() },
-                                     sideBySideAction: { toggleSideBySide() })
+                    // Help ▸ Acknowledgements (inside the app's bundle) is
+                    // read, never edited: no pencil.
+                    if !isBundledDocument {
+                        EditSourceButton(theme: theme, window: hostWindowRef,
+                                         action: { toggleSourceEdit() },
+                                         sideBySideAction: { toggleSideBySide() })
+                    }
                 }
                 CopySourceButton(theme: theme) {
                     copyToClipboard(currentText)
@@ -725,13 +759,17 @@ struct MarkdownView: View {
             }
         }
         .background(theme.backgroundColor)
-        .background(WindowConfigurator { window in
+        .background(WindowConfigurator(configure: { window in
             // Tabbing is set up app-wide (WindowTabbing.applyWindowPreferenceAtLaunch); the
             // window keeps SwiftUI's shared tabbingIdentifier.
             // Remembered so the process-global key monitor below can ignore
             // key events addressed to OTHER windows (tabs are separate windows).
             hostWindowRef = WeakWindowRef(window)
-        })
+        }, sized: { window in
+            // Opened or restored narrower than the column's floor for the
+            // sidebars it shows: grown now, with its first size (T5i).
+            columnFloor.attach(window, state: floorState)
+        }))
         .preferredColorScheme(windowColorScheme)
         .background(SystemColorSchemeReader { systemColorScheme = $0 })
         // Keyed on the scheme actually forced, not on the theme name: a custom
@@ -774,7 +812,7 @@ struct MarkdownView: View {
         configuredDocumentStack
         .focusedSceneValue(\.sourceEditState,
                            SourceEditMenuState(isEditing: editSession.isActive, isDirty: editSession.isDirty,
-                                               isSideBySide: isSideBySide))
+                                               isSideBySide: isSideBySide, isBundledDocument: isBundledDocument))
         // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
@@ -798,6 +836,7 @@ struct MarkdownView: View {
         // the old path no longer exists). A "file missing" from the old path
         // no longer applies.
         .onChange(of: documentURL) { url in
+            isBundledDocument = BundledDocuments.contains(url)
             if let url {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
@@ -875,15 +914,13 @@ struct MarkdownView: View {
             return .handled
         })
         // Side by side keeps the width it needs while it shows (entering grew
-        // the window to it); leaving restores the floor, never shrinks.
-        .frame(minWidth: isSideBySideShowing ? sideBySideMinimum : SideBySideLayout.standardMinimumWidth,
+        // the window to it); leaving restores the column's floor (T5i: 400 +
+        // the sidebars shown, never more than the window has), never shrinks.
+        .frame(minWidth: isSideBySideShowing ? columnFloor.sideBySideMinimum : columnFloor.viewerMinimum,
                minHeight: 300)
-        // A sidebar shown, hidden or dragged side by side: the same decision
-        // again — grow if the screen allows, otherwise narrower halves.
-        .onChange(of: visibleSidebarsWidth) { _ in
-            guard isSideBySideShowing else { return }
-            applySideBySideFit(sideBySideFit())
-        }
+        // What only this window knows of its sidebars; the shared settings
+        // reach the controller directly (`ColumnFloorController`).
+        .onChange(of: floorState) { columnFloor.stateChanged($0) }
         .onChange(of: isSideBySideShowing && isPreviewPending) { pending in
             previewPendingWork?.cancel()
             previewPendingWork = nil
@@ -1134,6 +1171,7 @@ struct MarkdownView: View {
         }
         .onAppear {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
+            isBundledDocument = BundledDocuments.contains(documentURL)
             // A tab shown again answers the menu at once, before its next body pass.
             commands.bind { perform($0) }
             configureEditSession()
@@ -1257,9 +1295,11 @@ struct MarkdownView: View {
         // Rating prompt (App Store build only): counts this window's open once
         // its first parse landed (`contentVersion` only grows — reloads, zoom
         // and theme changes don't count again) and may ask after 60 s of
-        // display. Not while Source Edit is up.
+        // display. Not while Source Edit is up; never for Help ▸
+        // Acknowledgements (not counted, not asked over).
         .modifier(ReviewPromptTrigger(isRendered: contentVersion > 0,
                                       isEditing: editSession.isActive,
+                                      isBundledDocument: isBundledDocument,
                                       window: hostWindowRef))
         #endif
     }
@@ -1427,8 +1467,9 @@ struct MarkdownView: View {
     /// ⌘E — hand the document off to the user's configured editor, at the line
     /// the reader is at when that editor documents a line link (v1.11 E-D1).
     private func openInExternalEditor() {
-        // Two editors on one file: not while Source Edit is showing.
-        guard !editSession.isActive, let url = documentURL else { return }
+        // Two editors on one file: not while Source Edit is showing. Never a
+        // document inside the app's bundle (the menu item is disabled too).
+        guard !editSession.isActive, !isBundledDocument, let url = documentURL else { return }
         let line = readingPosition.editorLine()
         if let result = ExternalEditorManager.openInEditor(url, line: line) {
             showToast(ExternalEditorManager.toastText(for: result))
@@ -1483,9 +1524,11 @@ struct MarkdownView: View {
             editSession.requestLeave()
             return
         }
-        guard graphicPreview == nil else { return }
+        // A document inside the app's bundle is never edited (its menu items
+        // are disabled and it has no Edit pill; this covers every other path).
+        guard graphicPreview == nil, !isBundledDocument else { return }
         // Side by side refuses BEFORE entering when the screen has no room.
-        let fit = sideBySide ? sideBySideFit() : .fits
+        let fit = sideBySide ? columnFloor.sideBySideEntryFit() : .fits
         if fit == .tooNarrow {
             showToast(Self.tooNarrowMessage)
             return
@@ -1500,7 +1543,7 @@ struct MarkdownView: View {
         isSideBySide = sideBySide
         // The editor alone never joins a grown group's side-by-side tabs.
         if let fit = SideBySideLayout.fitToApply(enteringSideBySide: sideBySide, fit) {
-            applySideBySideFit(fit)
+            columnFloor.applySideBySideFit(fit)
         }
         // A landing still waiting for a parse belongs to the previous session.
         landing.cancel()
@@ -1519,12 +1562,12 @@ struct MarkdownView: View {
         }
         guard editSession.mayChangeLayout() else { return }
         if !isSideBySide {
-            let fit = sideBySideFit()
+            let fit = columnFloor.sideBySideEntryFit()
             if fit == .tooNarrow {
                 showToast(Self.tooNarrowMessage)
                 return
             }
-            applySideBySideFit(fit)
+            columnFloor.applySideBySideFit(fit)
         }
         isSideBySide.toggle()
         if isSideBySide {
@@ -1540,54 +1583,12 @@ struct MarkdownView: View {
 
     static let tooNarrowMessage = "Window too narrow for side by side"
 
-    /// Points of sidebars beside the document (they keep their widths side
-    /// by side; the editor and the preview share the rest).
-    private var visibleSidebarsWidth: CGFloat {
-        guard !isReadingMode else { return 0 }
-        var width: CGFloat = 0
-        // The recent-documents sidebar and its 6 pt resize handle.
-        if isDocumentListVisible { width += CGFloat(documentListWidth) + 6 }
-        // Contents and its divider.
-        if isToCVisible && !headings.isEmpty { width += 220 + 1 }
-        return width
-    }
-
-    private var sideBySideRequiredWidth: CGFloat {
-        SideBySideLayout.requiredContentWidth(sidebars: visibleSidebarsWidth)
-    }
-
-    private static func contentWidth(of window: NSWindow) -> CGFloat {
-        window.contentView?.frame.width ?? window.frame.width
-    }
-
-    /// Does this window have room for side by side (`SideBySideLayout.fit`)?
-    /// No window yet: nothing to measure, nothing to grow.
-    private func sideBySideFit() -> SideBySideLayout.Fit {
-        guard let window = hostWindow else { return .fits }
-        return SideBySideLayout.fit(windowFrame: window.frame,
-                                    contentWidth: Self.contentWidth(of: window),
-                                    requiredContentWidth: sideBySideRequiredWidth,
-                                    screenFrame: (window.screen ?? NSScreen.main)?.visibleFrame,
-                                    isFullScreen: window.styleMask.contains(.fullScreen))
-    }
-
-    /// Grows the window when `fit` says so (`WindowSizeMemory` owns what the
-    /// growth means for the group: what is remembered, what is given back),
-    /// then sets the minimum from what the window has now.
-    private func applySideBySideFit(_ fit: SideBySideLayout.Fit) {
-        guard let window = hostWindow else {
-            sideBySideMinimum = SideBySideLayout.standardMinimumWidth
-            return
-        }
-        if case .grow(let frame) = fit {
-            let before = window.frame.size
-            window.setFrame(frame, display: true, animate: false)
-            WindowSizeMemory.sideBySideDidGrow(window, from: before)
-        } else {
-            WindowSizeMemory.sideBySideDidShow(window)
-        }
-        sideBySideMinimum = SideBySideLayout.minimumContentWidth(required: sideBySideRequiredWidth,
-                                                                 contentWidth: Self.contentWidth(of: window))
+    /// What only this window knows of its sidebars (T5i,
+    /// `ColumnFloorController`): whether its document has headings (unknown
+    /// until the first parse lands), Reading Mode, side by side.
+    private var floorState: ColumnFloor.WindowState {
+        ColumnFloor.WindowState(headings: contentVersion == 0 ? .unknown : headings.isEmpty ? .none : .some,
+                                isReadingMode: isReadingMode, isSideBySide: isSideBySideShowing)
     }
 
     /// Side by side ended in this tab (toggled off, the session left): the
@@ -1934,7 +1935,7 @@ struct MarkdownView: View {
                 // notification every open document would observe.
                 CodeBlockView(code: code, language: language, theme: theme,
                               fontScale: scale, searchText: searchText, focusedOccurrence: focusedOcc,
-                              onCopy: { copyToClipboard($0) })
+                              onCopy: { copyCode($0) })
                     .padding(.vertical, Metrics.codeOuterVerticalPadding)
 
             case .image(let url, let alt, let width, let link):
@@ -1989,7 +1990,9 @@ struct MarkdownView: View {
                 )
 
             case .mathBlock(let latex):
-                MathBlockView(latex: latex, theme: theme, fontScale: scale)
+                // The column its row was measured in (under a list item, the
+                // item's), as data: the view draws the measured layout.
+                MathBlockView(latex: latex, theme: theme, fontScale: scale, columnWidth: measuredColumn)
                     .padding(.vertical, Metrics.mathOuterVerticalPadding)
 
             case .svgImage(let source):
@@ -2077,13 +2080,22 @@ struct MarkdownView: View {
 
     // MARK: - Clipboard Helpers
 
-    /// Copy Markdown (⌘⇧C, the Copy pill), Copy section (heading button, ToC)
-    /// and the code block's copy button: plain text through the one clipboard
-    /// path, with the same "Copied N characters · M words" toast as a
-    /// selection copy (S-D9) — the count tells the reader WHAT was copied,
-    /// which "Copied!" never did (a section can be one line or fifty).
+    /// Copy Markdown (⌘⇧C, the Copy pill) and Copy section (heading button,
+    /// ToC): plain text through the one clipboard path, with the same
+    /// "Copied N characters · M words" toast as a selection copy (S-D9) —
+    /// the count tells the reader WHAT was copied, which "Copied!" never did
+    /// (a section can be one line or fifty).
     private func copyToClipboard(_ text: String) {
         showToast(DocumentClipboard.write(plain: text, rtf: nil))
+    }
+
+    /// The code block's copy button (T5o): what `CopiedCode` decided, through
+    /// the same clipboard path. Commands copied without their prompts say
+    /// how many ("Copied 3 commands"); a block copied as it is shows the
+    /// toast every copy shows.
+    private func copyCode(_ copied: CopiedCode.Result) {
+        let summary = DocumentClipboard.write(plain: copied.text, rtf: nil)
+        showToast(copied.commands.map { CopiedCode.toast(commands: $0) } ?? summary)
     }
 
     /// Copy section (heading button, Contents ▸ Copy): sliced from the text the
@@ -2140,13 +2152,13 @@ struct MarkdownView: View {
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
             return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
                                                  math: .swiftMath)
-        case .alert(_, let content):
+        case .alert(let kind, let content):
             // The alert's TITLE is chrome, not text: only the body is selectable.
             guard !content.isEmpty else { return nil }
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
             return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                 math: .swiftMath)
+                                                 ground: MathGround.alert(kind, theme: theme), math: .swiftMath)
         case .codeBlock(let code, _):
             // The plain string the view shows until the highlight lands; the
             // highlight changes colours only, never characters.
@@ -2227,9 +2239,9 @@ struct MarkdownView: View {
         if on { showToast(editSession.isActive ? "Reading Mode" : "Reading Mode (Esc to exit)") }
     }
 
-    private func showToast(_ message: String) {
+    private func showToast(_ message: String, for seconds: TimeInterval = 1.5) {
         withAnimation(.easeIn(duration: 0.15)) { toastText = message }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             withAnimation(.easeOut(duration: 0.3)) {
                 if toastText == message { toastText = nil }
             }
@@ -2253,6 +2265,8 @@ struct MarkdownView: View {
         exportContext.currentText = { currentText }
         exportContext.isEditing = { editSession.isActive }
         exportContext.setWaiting = { id, shown in setWaitingToast(id, shown) }
+        exportContext.theme = { exportedTheme }
+        exportContext.showMessage = { message, seconds in showToast(message, for: seconds) }
     }
 
     // MARK: - Virtualized List Plumbing
