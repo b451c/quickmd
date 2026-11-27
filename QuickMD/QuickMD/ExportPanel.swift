@@ -3,19 +3,19 @@ import AppKit
 // MARK: - Export as PDF: the save panel's choices (v1.17)
 //
 // Export as PDF's save panel carries an accessory with the reader's choices
-// for the file (owner, question 21, variant A): for now ONE box, "Use the
-// current theme (<name>)". What the boxes are, their titles and states, what
-// they make of `ExportOptions` and when they are remembered is decided here,
-// in a pure value (`ExportPanelChoices`); the AppKit view only shows it and
-// reports the clicks (`ExportPanelAccessory`). Another box (page numbers,
-// T3c) is one more `Box` here — the view lays out whatever boxes there are.
+// for the file (owner, question 21, variant A): "Use the current theme
+// (<name>)" and "Page numbers". What the boxes are, their titles and states,
+// what they make of `ExportOptions` and when they are remembered is decided
+// here, in a pure value (`ExportPanelChoices`); the AppKit view only shows it
+// and reports the clicks (`ExportPanelAccessory`), laying out whatever boxes
+// there are.
 //
-// The choice is remembered only when the reader SAVES: a Cancel after a
-// click leaves the stored choice as it was (the reader abandoned the export,
-// not the setting). The stored choice is the defaults key that was the
-// temporary switch (`ExportOptions.usesCurrentThemeKey`); read through
-// `UserDefaults`, so the launch-argument form (`-exportPDFUsesCurrentTheme
-// YES`) still wins for a run, as it did.
+// The choices are remembered only when the reader SAVES: a Cancel after a
+// click leaves the stored choices as they were (the reader abandoned the
+// export, not the setting). Each is the defaults key that was its temporary
+// switch (`ExportOptions.usesCurrentThemeKey`, `.pageNumbersKey`); read
+// through `UserDefaults`, so the launch-argument form (`-exportPDFUsesCurrentTheme
+// YES`, `-exportPDFPageNumbers YES`) still wins for a run, as it did.
 //
 // Works the same in the sandboxed build, whose panel runs out of process
 // (powerbox): an accessory view is AppKit's supported way, no entitlement,
@@ -28,6 +28,8 @@ struct ExportPanelChoices: Equatable {
     enum BoxID: Equatable, CaseIterable {
         /// Draw the PDF in the theme the window shows (`ExportOptions.documentTheme`).
         case currentTheme
+        /// Number the pages (T3c, `PageNumbers`).
+        case pageNumbers
     }
 
     struct Box: Equatable {
@@ -43,6 +45,7 @@ struct ExportPanelChoices: Equatable {
             guard name != nil else { return title }
             switch id {
             case .currentTheme: return ExportPanelChoices.currentThemeTitle(shown)
+            case .pageNumbers: return title
             }
         }
     }
@@ -55,25 +58,36 @@ struct ExportPanelChoices: Equatable {
     private(set) var themeName: String?
     /// Draw in the window's theme.
     private(set) var usesCurrentTheme: Bool
+    /// Number the pages (`ExportOptions.pageNumbersKey`).
+    private(set) var pageNumbers: Bool
 
-    init(themeName: String?, usesCurrentTheme: Bool) {
+    init(themeName: String?, usesCurrentTheme: Bool, pageNumbers: Bool = false) {
         self.themeName = themeName
         self.usesCurrentTheme = usesCurrentTheme
+        self.pageNumbers = pageNumbers
     }
 
     /// The choices as the panel opens: the remembered ones, for the theme the
     /// window shows at the command.
     static func atCommand(windowTheme: MarkdownTheme?, defaults: UserDefaults = .standard) -> ExportPanelChoices {
         ExportPanelChoices(themeName: windowTheme?.name,
-                           usesCurrentTheme: ExportOptions.usesCurrentTheme(in: defaults))
+                           usesCurrentTheme: ExportOptions.usesCurrentTheme(in: defaults),
+                           pageNumbers: ExportOptions.pageNumbers(in: defaults))
     }
 
-    /// The boxes, in the panel's order.
+    /// The boxes, in the panel's order: the theme's (only when the window
+    /// can name one), then the page numbers.
     var boxes: [Box] {
-        guard let themeName else { return [] }
-        return [Box(id: .currentTheme, title: Self.currentThemeTitle(themeName), isOn: usesCurrentTheme,
-                    name: themeName)]
+        var boxes: [Box] = []
+        if let themeName {
+            boxes.append(Box(id: .currentTheme, title: Self.currentThemeTitle(themeName), isOn: usesCurrentTheme,
+                             name: themeName))
+        }
+        boxes.append(Box(id: .pageNumbers, title: Self.pageNumbersTitle, isOn: pageNumbers))
+        return boxes
     }
+
+    static let pageNumbersTitle = "Page numbers"
 
     /// "Use the current theme (Nord)": the theme's own name, as Settings
     /// lists it (Auto is "Auto", a custom theme its name).
@@ -94,21 +108,28 @@ struct ExportPanelChoices: Equatable {
     mutating func set(_ id: BoxID, _ isOn: Bool) {
         switch id {
         case .currentTheme: usesCurrentTheme = isOn
+        case .pageNumbers: pageNumbers = isOn
         }
     }
 
     /// The export these choices ask for. `windowTheme`: the theme the window
     /// shows NOW (when the panel closes; the one at the command if it closed
     /// meanwhile). Without a theme to offer there is no box and the export is
-    /// the standard one.
-    func options(windowTheme: MarkdownTheme?) -> ExportOptions {
-        ExportOptions.forExport(usesCurrentTheme: themeName != nil && usesCurrentTheme, windowTheme: windowTheme)
+    /// the standard one. `title`: the PDF's (T3c; nil for the early
+    /// preparation, which a title never changes).
+    func options(windowTheme: MarkdownTheme?, title: String? = nil) -> ExportOptions {
+        ExportOptions.forExport(usesCurrentTheme: themeName != nil && usesCurrentTheme, windowTheme: windowTheme,
+                                pageNumbers: pageNumbers, title: title)
     }
 
-    /// The panel ended: a Save remembers the choices, a Cancel nothing.
+    /// The panel ended: a Save remembers the boxes it showed, a Cancel
+    /// nothing.
     func panelEnded(saving: Bool, defaults: UserDefaults = .standard) {
-        guard saving, themeName != nil else { return }
-        defaults.set(usesCurrentTheme, forKey: ExportOptions.usesCurrentThemeKey)
+        guard saving else { return }
+        if themeName != nil {
+            defaults.set(usesCurrentTheme, forKey: ExportOptions.usesCurrentThemeKey)
+        }
+        defaults.set(pageNumbers, forKey: ExportOptions.pageNumbersKey)
     }
 }
 
@@ -131,7 +152,8 @@ final class ExportPanelAccessory: NSObject {
     /// accessory out again).
     var onResize: (() -> Void)?
 
-    /// Nil when the choices have no box (the panel shows no accessory).
+    /// Nil when the choices have no box (the panel shows no accessory;
+    /// with the page numbers there always is one).
     init?(choices: ExportPanelChoices) {
         guard !choices.boxes.isEmpty else { return nil }
         self.choices = choices
