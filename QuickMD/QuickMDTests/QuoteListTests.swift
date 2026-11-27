@@ -425,6 +425,56 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(Array(printed[2...6]), printedOutside)
     }
 
+    /// Print and Export as PDF, in the standard look and in a document's
+    /// theme (`ExportOptions`, 1.17): the printed quote and alert render
+    /// with the options' theme (`MarkdownRenderer(theme: options.theme)`,
+    /// as `PrintableBlockquoteView` / `PrintableAlertView` do) and draw the
+    /// lines of `printedQuotedBody` — so a list, a task and a hard break are
+    /// all there, every run in a colour ROLE of that theme, as the
+    /// document's list: a checked box in the checkbox colour, its text in the
+    /// secondary colour, an open box and the rest in the text colour
+    /// (constraint 28: roles, never sRGB values).
+    func testAPrintedQuoteListIsInTheExportsThemeColours() throws {
+        let light = MarkdownTheme.cached(for: .light)
+        let dracula = MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .dark)
+        XCTAssertNotEqual(dracula.textColor, light.textColor, "a theme that changes the colours")
+        let body = "> Steps:\n> - [x] done\n> - [ ] open  \n>   after the break\n> 1. one\n> 1. two"
+        for options in [ExportOptions(theme: light, palette: .standard(theme: light)), .documentTheme(dracula)] {
+            let theme = options.theme
+            let renderer = MarkdownRenderer(theme: theme)
+            for markdown in [body, "> [!NOTE]\n" + body] {
+                let tag = "\(theme.isDark ? "themed" : "standard") \(markdown.debugDescription)"
+                guard let block = MarkdownBlockParser(theme: theme).parse(markdown).first else { return XCTFail(tag) }
+                let content: String
+                switch block.content {
+                case .blockquote(let text, _), .alert(_, let text): content = text
+                default: return XCTFail(tag)
+                }
+                let printed: [AttributedString] = renderer.printedQuotedBody(content).compactMap {
+                    if case .text(let text) = $0 { return text }
+                    return nil
+                }
+                XCTAssertEqual(printed.map { String($0.characters) },
+                               ["Steps:", "☑ done", "☐ open", "    after the break", "1. one", "2. two"], tag)
+                let roles: [(String, Color)] = [("text", theme.textColor), ("checkbox", theme.checkboxColor),
+                                                ("secondary", theme.secondaryTextColor)]
+                func role(_ text: AttributedString, _ word: String) -> String? {
+                    guard let range = text.range(of: word),
+                          let color = text[range].runs.first?[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                    else { return nil }
+                    return roles.first { $0.1 == color }?.0
+                }
+                XCTAssertEqual(role(printed[0], "Steps"), "text", tag)
+                XCTAssertEqual(role(printed[1], "☑"), "checkbox", tag)
+                XCTAssertEqual(role(printed[1], "done"), "secondary", tag)
+                XCTAssertEqual(role(printed[2], "☐"), "text", tag)
+                XCTAssertEqual(role(printed[2], "open"), "text", tag)
+                XCTAssertEqual(role(printed[3], "after"), "text", tag)
+                XCTAssertEqual(role(printed[5], "two"), "text", tag)
+            }
+        }
+    }
+
     /// The row is measured with the string the view shows, wrapped items
     /// hanging under their text: a long item in a narrow quote takes the
     /// height of its string laid out at the quote's body width.
