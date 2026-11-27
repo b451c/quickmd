@@ -908,7 +908,11 @@ class PDFExportManager {
         // the identical substitution). Main actor: the engine is main-only.
         let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: document.blocks)
 
-        // Measure each block's size in points
+        // Measure each block's size in points: laid out, nothing drawn
+        // (`PrintedLayout.size`). Never a bitmap to learn a size — one of a
+        // long table is hundreds of MB, and when it could not be made the
+        // block was left out of the PDF (K4) — and never a block left out: a
+        // size that cannot be had fails the export, never a shorter PDF.
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
 
         for block in blocks {
@@ -917,11 +921,9 @@ class PDFExportManager {
                 .frame(width: contentWidth)
                 .fixedSize(horizontal: false, vertical: true)
 
-            let renderer = ImageRenderer(content: blockView)
-            renderer.scale = 1.0
-
-            guard let size = renderer.nsImage?.size else {
-                continue
+            guard let size = PrintedLayout.size(of: blockView) else {
+                logger.error("Failed to measure a block: the export stops")
+                return nil
             }
 
             measuredBlocks.append((block: block, size: size))
@@ -985,7 +987,11 @@ class PDFExportManager {
             return nil
         }
 
-        // Render each page to the PDF context
+        // Render each page to the PDF context. Every placed segment is drawn:
+        // a renderer that hands no drawing fails the export, never a page with
+        // a block missing (K4).
+        let placedCount = pages.reduce(0) { $0 + $1.count }
+        var drawnCount = 0
         for pageSegments in pages {
             pdfContext.beginPDFPage(nil)
 
@@ -1012,6 +1018,7 @@ class PDFExportManager {
                         .frame(width: contentWidth)
                         .fixedSize(horizontal: false, vertical: true)
                     ImageRenderer(content: sliceView).render { size, renderInContext in
+                        drawnCount += 1
                         pdfContext.saveGState()
                         let bottom = pageHeight - margin - placed.yOffset - size.height
                         pdfContext.clip(to: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))
@@ -1028,6 +1035,7 @@ class PDFExportManager {
 
                 let renderer = ImageRenderer(content: blockView)
                 renderer.render { size, renderInContext in
+                    drawnCount += 1
                     // A continued table: its header band first, at the slice's top.
                     if segment.head > 0 {
                         pdfContext.saveGState()
@@ -1061,6 +1069,10 @@ class PDFExportManager {
         }
 
         pdfContext.closePDF()
+        guard drawnCount == placedCount else {
+            logger.error("Drew \(drawnCount) of \(placedCount) blocks: the export stops")
+            return nil
+        }
         return pdfData as Data
     }
 

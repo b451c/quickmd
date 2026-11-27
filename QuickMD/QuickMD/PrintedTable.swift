@@ -273,4 +273,36 @@ enum PrintedLayout {
             .render { size, _ in height = size.height }
         return height
     }
+
+    /// `view`'s size as the page generator lays a block out (`ImageRenderer`
+    /// at scale 1, the scale it draws at): its layout only, nothing drawn —
+    /// no bitmap however tall it is (K4). The same size the bitmap had
+    /// (`PrintedTextTests`). Nil when the renderer hands no layout: the
+    /// export then fails, never leaves the block out.
+    @MainActor static func size(of view: some View) -> CGSize? {
+        #if DEBUG
+        measured.record()
+        if let failing = failingForTesting, measured.count == failing { return nil }
+        #endif
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        var size: CGSize?
+        renderer.render { laidOut, _ in size = laidOut }
+        return size
+    }
+
+    #if DEBUG
+    /// Unit tests only: how many sizes were taken (`size(of:)`), and the one
+    /// (1-based) that is to fail — process-wide, set and restored by a test.
+    static let measured = Count()
+    static var failingForTesting: Int?
+
+    final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        func record() { lock.lock(); value += 1; lock.unlock() }
+        func reset() { lock.lock(); value = 0; lock.unlock() }
+    }
+    #endif
 }

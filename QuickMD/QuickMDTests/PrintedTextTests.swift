@@ -373,3 +373,167 @@ final class PrintedTextTests: XCTestCase {
         XCTAssertFalse(export.contains(".background(Color(white: 0.96))\n        .clipShape"), "the quote")
     }
 }
+
+/// K4: the page generator's measure pass learns a block's size from its
+/// layout alone — it rasterized every block to read a size (a bitmap of
+/// hundreds of MB for a long table) and LEFT THE BLOCK OUT of the PDF when
+/// that bitmap could not be made. No block is ever dropped silently: a size
+/// that cannot be had, or a block the draw pass did not get to draw, fails
+/// the export (the existing error alert), never a shorter PDF.
+@MainActor
+final class PrintMeasureTests: XCTestCase {
+
+    /// The math fonts from the source tree (as `MathEngineTests`): the
+    /// representative set has formulas.
+    override class func setUp() {
+        super.setUp()
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()   // QuickMDTests
+            .deletingLastPathComponent()   // the project folder
+            .appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+    }
+
+    override class func tearDown() {
+        MathFontsBundle.overrideURL = nil
+        super.tearDown()
+    }
+
+    private var folder: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    /// Every kind of printed block, as the representative set.
+    private let everyKind = """
+        ---
+        title: Front matter
+        tags: [a, b]
+        ---
+
+        # Heading one
+
+        A paragraph with **bold**, *italic*, `code`, a [link](https://example.com) and $x^2$.
+
+        > A quote that is long enough to wrap onto a second line in the printed column of the page, surely.
+
+        > [!WARNING]
+        > An alert body.
+
+        ```swift
+        let value = 42 // a code block
+        ```
+
+        | Left | Right |
+        |:-----|------:|
+        | 1.5 | a cell |
+
+        - an item
+          - a nested item
+        1. ordered
+        - [x] a task
+
+        $$\\int_0^1 x^2\\,dx$$
+
+        ![missing](missing.png)
+
+        <details>
+        <summary>Summary</summary>
+
+        Body.
+
+        </details>
+
+        ---
+
+        Text with a footnote[^1].
+
+        [^1]: The note.
+        """
+
+    /// (1) The size the measure pass takes is the size of the bitmap it made
+    /// before, block for block (README and every kind), exactly.
+    func testTheMeasuredSizeIsTheBitmapsSize() async throws {
+        let readme = try String(contentsOf: folder.deletingLastPathComponent().appendingPathComponent("README.md"),
+                                encoding: .utf8)
+        var compared = 0
+        for markdown in [everyKind, readme] {
+            let document = await PDFExportManager.prepare(documentText: markdown)
+            XCTAssertGreaterThan(document.blocks.count, 10)
+            for block in document.blocks {
+                let view = MarkdownPrintableBlockView(block: block, mermaidImages: document.diagramImages)
+                    .frame(width: PDFExportManager.contentWidth)
+                    .fixedSize(horizontal: false, vertical: true)
+                let bitmap = ImageRenderer(content: view)
+                bitmap.scale = 1
+                let old = try XCTUnwrap(bitmap.nsImage?.size)
+                XCTAssertEqual(PrintedLayout.size(of: view), old, "\(block.content)")
+                compared += 1
+            }
+        }
+        XCTAssertGreaterThan(compared, 80)
+    }
+
+    /// (2) The measure pass takes every block's size through
+    /// `PrintedLayout.size` (layout only), and the page generator makes no
+    /// bitmap of a view at all.
+    func testTheMeasurePassMakesNoBitmap() async throws {
+        let document = await PDFExportManager.prepare(documentText: everyKind)
+        PrintedLayout.measured.reset()
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+        XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count, "one layout per block, nothing else")
+        let source = try String(contentsOf: folder.appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "static func generateMultiPagePDF("))
+        let end = try XCTUnwrap(source.range(of: "private static func showError", range: start.upperBound..<source.endIndex))
+        let generator = source[start.lowerBound..<end.lowerBound]
+        for bitmap in [".nsImage", ".cgImage", "cacheDisplay", "bitmapImageRep", "CGContext(data:"] {
+            XCTAssertFalse(generator.contains(bitmap), "no bitmap in the page generator: \(bitmap)")
+        }
+        XCTAssertTrue(generator.contains("guard let size = PrintedLayout.size(of: blockView) else {"))
+        XCTAssertTrue(generator.contains("guard drawnCount == placedCount else {"), "every placed block drawn")
+    }
+
+    /// (3) A 5 000-row table exports every row: each row's own word is in the
+    /// PDF's text, once.
+    func testAFiveThousandRowTableExportsEveryRow() async throws {
+        let rows = (1...5000).map { "| \($0) | k\(String(format: "%05d", $0))z | x |" }
+        let markdown = "# Rows\n\n| # | Key | X |\n|--:|-----|---|\n" + rows.joined(separator: "\n") + "\n\nEnd.\n"
+        let document = await PDFExportManager.prepare(documentText: markdown)
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let key = try NSRegularExpression(pattern: #"k(\d{5})z"#)
+        var found: [Int: Int] = [:]
+        for index in 0..<pdf.pageCount {
+            guard let text = pdf.page(at: index)?.string else { continue }
+            for match in key.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                let number = Int((text as NSString).substring(with: match.range(at: 1))) ?? 0
+                found[number, default: 0] += 1
+            }
+        }
+        XCTAssertEqual(found.count, 5000, "every row printed")
+        XCTAssertEqual(found.values.filter { $0 != 1 }.count, 0, "every row once")
+        XCTAssertTrue(pdf.string?.contains("End.") ?? false, "and the block after it")
+    }
+
+    /// (4) A block whose size cannot be had makes the export report an error
+    /// (`generateMultiPagePDF` nil: Export as PDF's "Failed to generate PDF",
+    /// Print's "Failed to render document for printing"), never a PDF
+    /// without the block.
+    func testABlockWithoutASizeFailsTheExport() async throws {
+        let document = await PDFExportManager.prepare(documentText: everyKind)
+        PrintedLayout.measured.reset()
+        PrintedLayout.failingForTesting = 3
+        defer { PrintedLayout.failingForTesting = nil }
+        XCTAssertNil(PDFExportManager.generateMultiPagePDF(document), "no shorter PDF")
+        PrintedLayout.failingForTesting = nil
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document), "the same document exports")
+        let source = try String(contentsOf: folder.appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("""
+            guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
+                                Self.showError("Failed to generate PDF")
+            """), "Export as PDF reports it")
+        XCTAssertTrue(source.contains("""
+            guard let pdfData = PDFExportManager.generateMultiPagePDF(document, documentURL: documentURL) else {
+                        slot.end()
+                        showError("Failed to render document for printing")
+            """), "Print reports it")
+    }
+}
