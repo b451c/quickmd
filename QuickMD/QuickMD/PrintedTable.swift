@@ -56,22 +56,26 @@ struct PrintedTableBox: ViewModifier {
             // there fall outside) and cut there: a real end is rounded exactly
             // as a whole table (`RoundedRectangle`'s corners —
             // `UnevenRoundedRectangle` is macOS 14), and a cut edge keeps only
-            // its row's rule, never doubled by the translucent box line.
+            // its row's rule, never doubled by the translucent box line. Only
+            // the ground and the lines are cut, never the cells' text (K1).
             let past = 2 * Self.cornerRadius + Self.rule
             content
                 .background(RoundedRectangle(cornerRadius: Self.cornerRadius).fill(background)
-                    .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past))
+                    .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past)
+                    .clipShape(PrintedSliceClip(outset: past)))
                 .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius).stroke(border, lineWidth: 1)
-                    .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past))
+                    .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past)
+                    .clipShape(PrintedSliceClip(outset: past)))
                 .overlay {
                     if closesTop && !roundsTop {
                         // The box's top line, square: a stroke (never a frame
                         // print rounds to a whole point) between the sides'
-                        // lines, so the corner is not painted twice.
+                        // lines, so the corner is not painted twice; its
+                        // outer half cut as the box's.
                         PrintedSliceTopLine(inset: Self.rule / 2).stroke(border, lineWidth: Self.rule)
+                            .clipShape(PrintedSliceClip(outset: past))
                     }
                 }
-                .clipShape(PrintedSliceClip(outset: past))
         }
     }
 }

@@ -430,8 +430,9 @@ struct PrintableCodeBlockView: View {
                 .padding(.vertical, language.isEmpty ? 10 : 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color(white: 0.95))
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        // The rounded shape is the ground's only: a clip over the text drew
+        // its wrapped lines in the label's grey (K1, `PrintedTextTests`).
+        .background(RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.95)))
     }
 }
 
@@ -481,8 +482,9 @@ struct PrintableImageView: View {
                 }
                 .font(.system(size: 11))
                 .padding(8)
-                .background(Color(white: 0.95))
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                // The rounded shape is the ground's only, never a clip over
+                // the label (K1).
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.95)))
             }
 
             if showsCaption && !alt.isEmpty {
@@ -719,8 +721,9 @@ struct PrintableBlockquoteView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color(white: 0.96))
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        // The rounded shape is the ground's only: a clip over the text
+        // printed a quote under a list item white (K1, `PrintedTextTests`).
+        .background(RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.96)))
     }
 }
 
@@ -768,11 +771,16 @@ struct PrintableAlertView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(accent.opacity(0.06))
-        .overlay(alignment: .leading) {
-            Rectangle().fill(accent).frame(width: 3)
+        // The tint and the bar, rounded together inside the ground: a clip
+        // over the text printed its lines after the first in the accent (K1,
+        // `PrintedTextTests`). The bar lies in the padding, under no text.
+        .background {
+            ZStack(alignment: .leading) {
+                Rectangle().fill(accent.opacity(0.06))
+                Rectangle().fill(accent).frame(width: 3)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 4))
     }
 }
 
