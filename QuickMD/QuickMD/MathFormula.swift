@@ -1951,9 +1951,12 @@ enum MathFormula {
         guard let list = breakableList(latex), !list.breaks.isEmpty else { return nil }
         let font = MathFont.latinModernFont.mtfont(size: fontSize)
         let spaceAfterScript = font.mathTable?.spaceAfterScript ?? 0
+        let muUnit = font.mathTable?.muUnit ?? fontSize / 18
         let starts = list.starts
         var widths: [CGFloat] = [], leads: [CGFloat] = [], joins: [CGFloat] = []
         var leftOverhang: CGFloat = 0, rightOverhang: CGFloat = 0
+        // What the previous piece's box ends past where the next atom starts.
+        var shortfall: CGFloat = 0
         for piece in starts.indices {
             guard let display = line(list.lineList(piece...piece), font: font) else { return nil }
             widths.append(display.width)
@@ -1964,12 +1967,47 @@ enum MathFormula {
             // The engine advances past a script by its space after scripts:
             // a piece ending in one is that much wider when another follows.
             let before = list.atoms[..<starts[piece]].last { $0.type != .space && $0.type != .style }
-            joins.append(piece > 0 && before.map(endsWithScripts) == true ? spaceAfterScript : 0)
+            let afterScript = piece > 0 && before.map(endsWithScripts) == true ? spaceAfterScript : 0
+            // The engine's box ends at the last atom that draws: the spaces a
+            // piece ends with (`\,`, `\quad` before the next operator) are
+            // drawn only when another piece follows on its line — they
+            // belong to the join (round 10, M1: `a_1 \, + \, a_2 …` was
+            // drawn 3.3 pt wider per join than the lines were filled for).
+            let spaces = piece > 0 ? trailingSpace(of: list.atoms[starts[piece - 1]..<starts[piece]], muUnit: muUnit) : 0
+            // And the engine's box of a glyph is its ink when the ink reaches
+            // past its advance (an italic `z`): the next atom starts at the
+            // advance, so a following piece starts that much earlier.
+            joins.append(afterScript + spaces + (piece > 0 ? shortfall : 0))
+            shortfall = advanceEnd(of: display) - display.width
         }
         // ranks[k]: the break before piece k (the first piece has none).
         let ranks = [MathLineBreaking.Rank.relation] + MathLineBreaking.ranks(of: list.breaks, in: list.atoms)
         return BreakAnalysis(list: list, widths: widths, leads: leads, joins: joins, ranks: ranks,
                              leftOverhang: leftOverhang, rightOverhang: rightOverhang)
+    }
+
+    /// Where the atom after `display`'s last would start: its parts' ends,
+    /// a glyph run's by its advance (the engine sizes a glyph run by its
+    /// ink when the ink reaches further, but advances by the advance).
+    static func advanceEnd(of display: MTMathListDisplay) -> CGFloat {
+        display.subDisplays.map { part in
+            if let glyphs = part as? MTCTLineDisplay, let line = glyphs.line {
+                return part.position.x + CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            }
+            return part.position.x + part.width
+        }.max() ?? 0
+    }
+
+    /// The explicit spaces (`MTMathSpace`: `\,` `\;` `\quad` `\!`, in mu)
+    /// `atoms` end with, style changes between them skipped, in points.
+    static func trailingSpace(of atoms: ArraySlice<MTMathAtom>, muUnit: CGFloat) -> CGFloat {
+        var width: CGFloat = 0
+        for atom in atoms.reversed() {
+            if atom.type == .style { continue }
+            guard atom.type == .space, let space = atom as? MTMathSpace else { break }
+            width += space.space * muUnit
+        }
+        return width
     }
 
     /// Whether the engine lays `atom` out as a base with scripts beside it

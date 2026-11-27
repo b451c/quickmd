@@ -2184,10 +2184,12 @@ final class MathEngineTests: XCTestCase {
         XCTAssertLessThan((perPiece.last ?? 0) / (perPiece.first ?? 1), 1.3, "steps grow with the pieces: \(perPiece)")
     }
 
-    /// The pieces' widths add up to the lines the engine typesets: a line of
-    /// pieces i…j is as wide as their widths, the joins between them (the
-    /// space after a script), less the space a continuation line's empty
-    /// first atom leaves — so choosing lines needs no typeset per choice.
+    /// The pieces' widths add up to the lines the engine typesets, exactly: a
+    /// line of pieces i…j is as wide as their widths, the joins between them
+    /// (the space after a script, the spaces a piece ends with, a glyph's
+    /// ink past its advance — round 10, M1), less the space a continuation
+    /// line's empty first atom leaves — so choosing lines needs no typeset
+    /// per choice.
     func testThePiecesAddUpToTheLinesTheEngineTypesets() {
         let formulas = [
             Self.wideBoard[0], Self.wideBoard[1],
@@ -2195,7 +2197,7 @@ final class MathEngineTests: XCTestCase {
             (1...12).map { #"\frac{\#($0)}{x} + \sqrt{y_{\#($0)}}"# }.joined(separator: " = "),
             #"\color{red} "# + Self.wideBoard[0],
             "x = " + (1...10).map { #"\color{blue} a_{\#($0)}^{2} + \color{red} b"# }.joined(separator: " - "),
-        ]
+        ] + Self.spacedFormulas
         let font = MathFont.latinModernFont.mtfont(size: 20)
         for latex in formulas {
             guard let analysis = MathFormula.breakAnalysis(latex, fontSize: 20) else { XCTFail(latex); continue }
@@ -2209,7 +2211,7 @@ final class MathEngineTests: XCTestCase {
                 let actual = display.width - (first > 0 ? MathFormula.lead(of: display) : 0)
                 let model = analysis.widths[range].reduce(0, +) + analysis.joins[(first + 1)...range.upperBound].reduce(0, +)
                     - (first > 0 ? analysis.leads[first] : 0)
-                XCTAssertEqual(actual, model, accuracy: 0.01, "\(latex.prefix(30)) pieces \(range)")
+                XCTAssertEqual(actual, model, accuracy: 0.0001, "\(latex.prefix(30)) pieces \(range)")
             }
         }
     }
@@ -3639,6 +3641,85 @@ final class MathEngineTests: XCTestCase {
             let scale = BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width,
                                                       isBroken: block.layout.lineCount > 1, columnWidth: column)
             XCTAssertEqual(fontSize * scale, type, accuracy: 0.05, "\(latex.prefix(16)) ×\(Int(zoom)) at \(Int(column))")
+        }
+    }
+
+    /// Formulas with explicit spaces next to their operators (round 10, M1):
+    /// `\,` `\;` `\quad` `\ ` `~` and a negative `\!` around `+` and `=`,
+    /// spaces around `\left … \right`, a relation in a script.
+    private static var spacedFormulas: [String] {
+        [
+            (1...26).map { "a_{\($0)}" }.joined(separator: #" \, + \, "#),
+            #"x \quad = \quad y \, + \, z \quad + \quad w \; = \; v+u+t+s"#,
+            (1...14).map { "b_{\($0)}" }.joined(separator: #" \; = \; "#),
+            (1...14).map { "c_{\($0)}" }.joined(separator: #" \quad + \quad "#),
+            (1...16).map { "d_{\($0)}" }.joined(separator: #" \ + \ "#),
+            (1...16).map { "e_{\($0)}" }.joined(separator: " ~+~ "),
+            (1...20).map { "f_{\($0)}" }.joined(separator: #" \! + \! "#),
+            (1...8).map { #"\left( g_{\#($0)} + h \right) \,"# }.joined(separator: #" + \; "#) + #" = k^{a = b}"#,
+        ]
+    }
+
+    /// Round 10, M1: a piece's trailing spaces belong to the next join. The
+    /// engine's box ends at its last ink-bearing atom, so a piece typeset
+    /// alone does not count the `\,` or `\quad` before the next operator,
+    /// and a line of pieces came out narrower in the model than drawn:
+    /// `a_1 \, + \, a_2 …` was drawn at 13.95 pt at 256 pt (14 at 255) and
+    /// 13.69 at 480 pt, 2 lines at 14 pt at 927 pt and 1 line at 13.43 at
+    /// 928; `x \quad = \quad y …` (pieces 307 pt, natural 356) one line at
+    /// 12.6 pt at 224–249 but 2 lines at 14 at 223; at 200 % 42 → 37.8 pt
+    /// from 671 to 672. Every 1 pt from 150 to 1000 at 100 and 200 %: the
+    /// type never drops as the column widens, the lines never rise, and a
+    /// broken formula whose widest line fits is drawn at exactly 0.7.
+    /// And at both sizes every line of two neighbouring pieces, the whole
+    /// formula and all but its head are as wide as the line breaker's
+    /// extent says. A relation inside a script or inside `\left … \right`
+    /// is no break point. Controls: the joins without the trailing spaces;
+    /// without a glyph's ink past its advance.
+    @MainActor
+    func testSpacesNextToAnOperatorCountInTheLines() {
+        // Seven `+` and one `=` at the top: nine pieces; `k^{a = b}` and the `+` inside each group stay whole.
+        XCTAssertEqual(MathFormula.breakAnalysis(Self.spacedFormulas[7], fontSize: BlockLayout.Math.fontSize)?
+            .widths.count, 9)
+        for latex in Self.spacedFormulas {
+            for zoom: CGFloat in [1, 2] {
+                let fontSize = BlockLayout.Math.fontSize * zoom
+                guard let pieces = MathFormula.breakAnalysis(latex, fontSize: fontSize) else { XCTFail(latex); continue }
+                let font = MathFont.latinModernFont.mtfont(size: fontSize)
+                let count = pieces.widths.count
+                let extent = MathLineBreaking.lineExtent(widths: pieces.widths, leads: pieces.leads,
+                                                         joins: pieces.joins, indent: 0)
+                for range in (1..<count).map({ ($0 - 1)...$0 }) + [0...(count - 1), 1...(count - 1)] {
+                    guard let display = MathFormula.line(pieces.list.lineList(range), font: font) else {
+                        XCTFail(latex); continue
+                    }
+                    let drawn = display.width - (range.lowerBound > 0 ? MathFormula.lead(of: display) : 0)
+                    XCTAssertEqual(drawn, extent(range.lowerBound, range.upperBound), accuracy: 0.0001,
+                                   "\(latex.prefix(24))… ×\(Int(zoom)) pieces \(range): extent == drawn")
+                }
+                let narrowest = MathLineBreaking.narrowestLine(
+                    widths: pieces.widths, leads: pieces.leads, joins: pieces.joins,
+                    indent: BlockLayout.Math.continuationIndent * fontSize) + pieces.leftOverhang + pieces.rightOverhang
+                var previous: (type: CGFloat, lines: Int)?
+                for column in stride(from: CGFloat(150), through: 1000, by: 1) {
+                    let label = "\(latex.prefix(24))… ×\(Int(zoom)) at \(Int(column))"
+                    guard let block = MathFormula.displayBlock(latex, fontSize: fontSize, textColor: .black,
+                                                               background: .white, columnWidth: column)
+                    else { XCTFail(label); continue }
+                    let lines = block.layout.lineCount
+                    let scale = BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width, isBroken: lines > 1,
+                                                              columnWidth: column)
+                    let type = fontSize * scale
+                    if lines > 1, narrowest <= BlockLayout.Math.wrapWidth(columnWidth: column).rounded(.down) {
+                        XCTAssertEqual(scale, BlockLayout.Math.minimumDisplayScale, "\(label): exactly 0.7")
+                    }
+                    if let previous {
+                        XCTAssertGreaterThanOrEqual(type, previous.type, "\(label): never smaller when wider")
+                        XCTAssertLessThanOrEqual(lines, previous.lines, "\(label): never more lines when wider")
+                    }
+                    previous = (type, lines)
+                }
+            }
         }
     }
 }
