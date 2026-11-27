@@ -697,7 +697,15 @@ struct PrintableBlockquoteView: View {
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
     var body: some View {
-        let renderer = renderer
+        if options.palette.quoteBox {
+            boxed
+        } else {
+            asInTheWindow
+        }
+    }
+
+    /// Print's own quote (the standard look): bars and text in a box.
+    private var boxed: some View {
         HStack(spacing: 0) {
             // Left border bars for each nesting level
             ForEach(0..<level, id: \.self) { _ in
@@ -707,34 +715,58 @@ struct PrintableBlockquoteView: View {
                     .padding(.trailing, 8)
             }
 
-            // Same soft-break pre-pass as the on-screen BlockquoteView, so a
-            // quote written one sentence per line prints as one paragraph.
-            // Display formulas (v1.15) are the screen's: `quotedBodyLines`.
-            VStack(alignment: .leading, spacing: 4) {
-                let lines = MarkdownRenderer.quotedBodyLines(content)
-                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                    switch line {
-                    case .blank:
-                        Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
-                    case .text(let text):
-                        PrintableMath.text(from: renderer.renderInline(text), palette: options.palette,
-                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
-                                                                                     listIndent: listIndent))
-                            .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
-                            .foregroundColor(options.palette.quoteText)
-                    case .displayMath(let latex):
-                        PrintableQuotedFormula(latex: latex, palette: options.palette,
-                                               maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
-                                                                                         listIndent: listIndent),
-                                               followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
-                    }
-                }
-            }
+            quoteBody(maxWidth: PrintableQuotedFormula.bodyWidth(level: level, listIndent: listIndent))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(options.palette.quoteBackground)
         .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
+    /// The quote as the window draws it (`BlockquoteView`, a themed
+    /// export): no box, the bars an overlay along the body, the window's
+    /// indent (under a list item: the item's text x) and vertical padding.
+    private var asInTheWindow: some View {
+        typealias Metrics = BlockLayout.Quote
+        return quoteBody(maxWidth: PrintableQuotedFormula.bodyWidth(level: level, listIndent: listIndent,
+                                                                    boxed: false))
+            .padding(.leading, CGFloat(level) * (Metrics.barWidth + Metrics.barGap))
+            .overlay(alignment: .leading) {
+                HStack(spacing: Metrics.barGap) {
+                    ForEach(0..<level, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(options.palette.quoteBar)
+                            .frame(width: Metrics.barWidth)
+                    }
+                }
+            }
+            .padding(.leading, Metrics.leadingInset(listInset: listIndent))
+            .padding(.vertical, Metrics.verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Same soft-break pre-pass as the on-screen BlockquoteView, so a quote
+    /// written one sentence per line prints as one paragraph. Display
+    /// formulas (v1.15) are the screen's: `quotedBodyLines`. `maxWidth`:
+    /// the body's printed width.
+    private func quoteBody(maxWidth: CGFloat) -> some View {
+        let renderer = renderer
+        return VStack(alignment: .leading, spacing: 4) {
+            let lines = MarkdownRenderer.quotedBodyLines(content)
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                switch line {
+                case .blank:
+                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                case .text(let text):
+                    PrintableMath.text(from: renderer.renderInline(text), palette: options.palette, maxWidth: maxWidth)
+                        .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
+                        .foregroundColor(options.palette.quoteText)
+                case .displayMath(let latex):
+                    PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth,
+                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
+                }
+            }
+        }
     }
 }
 
@@ -959,7 +991,8 @@ class PDFExportManager {
         let printRenderer = MarkdownRenderer(theme: options.theme)
         let rhythm = measuredBlocks.map { measured in
             PrintRhythm.row(for: measured.block, renderer: printRenderer, width: contentWidth,
-                            diagramIsPicture: document.diagramImage(for: measured.block) != nil)
+                            diagramIsPicture: document.diagramImage(for: measured.block) != nil,
+                            quoteBox: options.palette.quoteBox)
         }
         let spacing = BlockLayout.Spacing.column(rhythm, fontScale: 1)
 
@@ -1384,10 +1417,12 @@ struct PrintableQuotedFormula: View {
     var followsDisplay = false
 
     /// A quote's (or alert's, level 0) body width in print: the column less
-    /// the box's 2 × 12 padding and 3 + 8 per level bar, and less the
-    /// printed indent of the list item that owns the block.
-    static func bodyWidth(level: Int, listIndent: CGFloat = 0) -> CGFloat {
-        PrintableMath.columnWidth - listIndent - 24 - CGFloat(level) * 11
+    /// the box's 2 × 12 padding — or, for a quote drawn as in the window
+    /// (`boxed` false), the window's indent — and 3 + 8 per level bar, and
+    /// less the printed indent of the list item that owns the block.
+    static func bodyWidth(level: Int, listIndent: CGFloat = 0, boxed: Bool = true) -> CGFloat {
+        let inset = boxed ? 24 : BlockLayout.Quote.leadingInset(listInset: listIndent)
+        return PrintableMath.columnWidth - listIndent - inset - CGFloat(level) * 11
     }
 
     var body: some View {

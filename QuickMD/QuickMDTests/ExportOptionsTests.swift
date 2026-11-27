@@ -37,6 +37,11 @@ import AppKit
 /// `beginPage` without the fill → `testThePageFillCoversTheMediaBoxInThePagesColour`;
 /// `printedBlock` without the scheme → `testBothPassesRenderABlockOnTheExportsSide`;
 /// `forPrint` themed → `PrintPreparationTests.testEveryPreparationOfAPrintIsTheStandardLook`.
+/// F2 (a themed quote as the window draws it): the rhythm not told how the
+/// quote is drawn → `testThePrintPathTakesItsDecisionsFromTheOptions`; a
+/// themed palette with the box → `testEveryRoleOfAThemedExportIsTheThemesOwn`;
+/// the window quote's edges as a box →
+/// `VerticalRhythmTests.testAQuoteDrawnAsInTheWindowIsReadByItsTextInPrint`.
 /// The same three mutants of the export itself are checked on real PDFs by
 /// the harness (`check-pdf-look.sh --mutants`, outside the repository).
 @MainActor
@@ -104,7 +109,7 @@ final class ExportOptionsTests: XCTestCase {
         case .codeText: return theme.textColor
         case .quoteBar: return theme.blockquoteColor.opacity(0.5)
         case .quoteText: return theme.textColor
-        case .quoteBackground: return theme.codeBackgroundColor
+        case .quoteBackground: return .clear     // no box: the quote is the window's
         case .alertText: return theme.textColor
         case .tableBackground: return .clear
         case .tableBorder: return theme.borderColor
@@ -183,6 +188,7 @@ final class ExportOptionsTests: XCTestCase {
         }
         XCTAssertEqual(standard.palette.mathText, NSColor.black, "formulas print black, as before")
         XCTAssertNil(standard.palette.appearanceName, "colours convert as before 1.17")
+        XCTAssertTrue(standard.palette.quoteBox, "the quote keeps print's box")
     }
 
     /// The default is the standard look; the window's theme only when the
@@ -240,6 +246,7 @@ final class ExportOptionsTests: XCTestCase {
             assertSameColour(components(options.palette.mathText), resolved(theme.textColor, dark: theme.isDark),
                              "\(name): formulas in the text colour")
             XCTAssertEqual(options.palette.appearanceName, theme.isDark ? .darkAqua : .aqua, name)
+            XCTAssertFalse(options.palette.quoteBox, "\(name): a quote as the window draws it, no box")
         }
     }
 
@@ -629,6 +636,11 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertEqual(count(#"options\.beginPage\(pdfContext, mediaBox: mediaBox\)"#, in: code), 1)
         XCTAssertEqual(count(#"beginPDFPage"#, in: code), 0, "no page begun without its fill")
         XCTAssertEqual(count(#"fillPage\("#, in: code), 0, "the fill only through beginPage")
+        // The gaps read the quote's real layout (a themed quote has no box).
+        XCTAssertEqual(count(#"quoteBox: options\.palette\.quoteBox\)"#, in: code), 1,
+                       "PrintRhythm.row is told how the quote is drawn")
+        XCTAssertEqual(count(#"if options\.palette\.quoteBox \{"#, in: code), 1,
+                       "the quote view draws what the palette says")
         // Print: the job decides (`preparePrint` → `forPrint`), the command
         // hands it the export's own preparation, untouched.
         XCTAssertEqual(count(#"prepare: PDFExportManager\.prepare\(documentText:options:\),"#, in: code), 1)

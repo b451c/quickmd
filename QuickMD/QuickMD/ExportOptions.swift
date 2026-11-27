@@ -133,6 +133,14 @@ struct PrintPalette {
     let quoteBar: Color
     let quoteText: Color
     let quoteBackground: Color
+    /// A quote prints in print's own box, in `quoteBackground` (the standard
+    /// look of 1.0–1.16), or — false — as the window draws it: its bars
+    /// only, the window's indent and padding (`BlockLayout.Quote`). Print's
+    /// box lowered a themed quote's contrast (review of T3b: Solarized text
+    /// on the code background 3.64, links 3.00), and "as in the window" is
+    /// what the option promises. `PrintRhythm.row` reads it too, so the
+    /// gaps follow the layout the quote really has.
+    let quoteBox: Bool
     /// An alert's body fallback text (its accent: `alertAccent`).
     let alertText: Color
     /// Inside a table's outline; the rules and the header band.
@@ -226,6 +234,7 @@ struct PrintPalette {
             quoteBar: Color.gray.opacity(0.4),              // PrintableBlockquoteView
             quoteText: Color(white: 0.3),
             quoteBackground: Color(white: 0.96),
+            quoteBox: true,                                 // print's box, as always
             alertText: Color(white: 0.2),                   // PrintableAlertView
             tableBackground: .white,                        // PrintableTableView
             tableBorder: theme.borderColor,
@@ -241,9 +250,8 @@ struct PrintPalette {
     /// code boxes and placeholders the code background; quote bars the
     /// quote colour at the screen's half opacity; table rules and header
     /// band the theme's (the screen's table background IS the document's,
-    /// so a printed table lets the page show through). A printed quote keeps
-    /// print's box, in the code background (the screen draws none; the box
-    /// is print's layout, its height is the same in every look).
+    /// so a printed table lets the page show through). A printed quote is
+    /// the window's: bars only, no box (`quoteBox` false, so no background).
     static func themed(_ theme: MarkdownTheme) -> PrintPalette {
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         return PrintPalette(
@@ -255,7 +263,8 @@ struct PrintPalette {
             codeText: theme.textColor,
             quoteBar: theme.blockquoteColor.opacity(0.5),
             quoteText: theme.textColor,
-            quoteBackground: theme.codeBackgroundColor,
+            quoteBackground: .clear,
+            quoteBox: false,
             alertText: theme.textColor,
             tableBackground: .clear,
             tableBorder: theme.borderColor,
