@@ -419,7 +419,8 @@ struct MarkdownBlockParser: Sendable {
             } else {
                 lines.append(line)
                 lineMap.append(originalIndex)
-                if let quoteComment = placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn) {
+                if let quoteComment = placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn,
+                                                     containerColumn: definitionNesting.contentColumn(owning: line)) {
                     // A line of a comment block in a quote: only the text
                     // beside the comments is drawn (a paragraph of its own).
                     footnoteNumbering.note((quoteComment.shown ?? quoteComment.containerTail)
@@ -675,7 +676,7 @@ struct MarkdownBlockParser: Sendable {
                     i = turnStart + 1
                 }
             }
-            let line = lines[i]
+            var line = lines[i]
             // Original-document line of the block that starts here (definition
             // lines were dropped from `lines`, so `i` alone is not the answer).
             let sourceLine = lineMap[i]
@@ -693,6 +694,15 @@ struct MarkdownBlockParser: Sendable {
                         nesting.block(startingAt: allLines[removed])
                     }
                 }
+            }
+
+            // A rule's shape four or more columns past the content of the
+            // item the line reaches (the margin outside lists) is no rule:
+            // text under a paragraph, indented code below without one. Made
+            // text here, once, before anything reads it
+            // (`MarkdownRenderer.indentedRuleAsText`).
+            if let text = MarkdownRenderer.indentedRuleAsText(line, containerColumn: nesting.contentColumn(owning: line)) {
+                line = text
             }
 
             // A container's first line of content that is not its summary:
@@ -908,7 +918,8 @@ struct MarkdownBlockParser: Sendable {
             // paragraph can start, and only when the paragraph ends with its
             // images: text before or after keeps the lines below.
             if i >= imageParagraphSkip, Self.noParagraphOpen(textBuffer) {
-                switch imageParagraph(at: i, in: lines, references: referenceDefinitions) {
+                switch imageParagraph(at: i, in: lines, references: referenceDefinitions,
+                                      containerColumn: nesting.contentColumn(owning: line)) {
                 case .images(let images, let end):
                     notePictured(i..<end)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
@@ -1754,7 +1765,7 @@ struct MarkdownBlockParser: Sendable {
         #endif
         let blank = CharacterSet.whitespacesAndNewlines
         guard let first = lines.firstIndex(where: isQuoteTextLine) else { return "" }
-        let body = keepingHardBreaks(Array(lines[first...])).joined(separator: "\n").unicodeScalars
+        let body = keepingHardBreaks(indentedRulesAsText(Array(lines[first...]))).joined(separator: "\n").unicodeScalars
         // There is text: a scalar that is not white space.
         let start = MarkdownRenderer.isListItem(lines[first])
             ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
@@ -1765,6 +1776,38 @@ struct MarkdownBlockParser: Sendable {
             end = body.index(after: end)
         }
         return String(body[start...end])
+    }
+
+    /// A quote's or an alert's body lines with each rule-shaped line four or
+    /// more columns past its container made text
+    /// (`MarkdownRenderer.indentedRuleAsText`), read as the block loop reads
+    /// the document: the container is the body (column 0) or the item of
+    /// the body's own the line reaches (`ListNesting`); a fence's lines are
+    /// code and stay. No body draws indented code, so such a line is text
+    /// with or without a paragraph above it (until 1.17 it stood on a line
+    /// of its own: `> c⏎>␣␣␣␣␣***⏎> d` showed "c", "***", "d").
+    static func indentedRulesAsText(_ lines: [String]) -> [String] {
+        guard lines.contains(where: { MarkdownRenderer.isThematicBreak($0) }) else { return lines }
+        var result = lines
+        var nesting = ListNesting()
+        var fence: Fence?
+        for (index, line) in lines.enumerated() {
+            let marker = markerLine(line)
+            if let open = fence {
+                if closesFence(marker, open) { fence = nil }
+                continue
+            }
+            if let opening = fenceOpening(marker) {
+                fence = opening
+                nesting.block(startingAt: line)
+                continue
+            }
+            if let text = MarkdownRenderer.indentedRuleAsText(line, containerColumn: nesting.contentColumn(owning: line)) {
+                result[index] = text
+            }
+            nesting.read(result[index], sourceLine: index)
+        }
+        return result
     }
 
     /// Whether a quote line holds text: a scalar that is no white space or
@@ -1889,7 +1932,7 @@ struct MarkdownBlockParser: Sendable {
     /// a rule, a bullet or an item numbered 1 with text
     /// (`canInterruptParagraph`), an HTML block of kinds 1-6, a table (row
     /// and separator). A setext underline makes the line a heading instead.
-    private func paragraphEnds(after index: Int, in lines: [String]) -> Bool {
+    private func paragraphEnds(after index: Int, in lines: [String], containerColumn: Int) -> Bool {
         guard index + 1 < lines.count else { return true }
         let next = lines[index + 1]
         if Self.isBlank(next) { return true }
@@ -1899,7 +1942,7 @@ struct MarkdownBlockParser: Sendable {
         }
         if Self.fenceOpening(marker) != nil || Self.startsMathBlock(marker) || marker.hasPrefix(">") { return true }
         if Self.headerRegex.firstMatch(in: next, range: NSRange(next.startIndex..., in: next)) != nil { return true }
-        if MarkdownRenderer.isThematicBreak(next) { return true }
+        if MarkdownRenderer.isThematicBreak(next, containerColumn: containerColumn) { return true }
         if MarkdownRenderer.isListItem(next) { return MarkdownRenderer.canInterruptParagraph(next) }
         if Self.startsHTMLBlock(next, marker: marker, interruptingParagraph: true) { return true }
         return Self.pipeCount(next) >= 2 && index + 2 < lines.count && isTableSeparator(lines[index + 2])
@@ -1938,7 +1981,11 @@ struct MarkdownBlockParser: Sendable {
     /// HTML block (`<img src="a">` alone, `<p …><img></p>`) takes no
     /// Markdown image line after it: GitHub shows that line as literal text
     /// inside the HTML block; QuickMD keeps its pre-1.15 picture blocks.
-    func imageParagraph(at start: Int, in lines: [String], references: [String: String]) -> ImageParagraph {
+    /// `containerColumn`: where the content of the item the paragraph is in
+    /// starts (0 outside lists): what a rule line under it is measured from
+    /// (`paragraphEnds`).
+    func imageParagraph(at start: Int, in lines: [String], references: [String: String],
+                        containerColumn: Int = 0) -> ImageParagraph {
         var images: [RowImage] = []
         var lineBreakBefore = false
         var startsHTMLBlock = false
@@ -1947,7 +1994,7 @@ struct MarkdownBlockParser: Sendable {
             #if DEBUG
             Self.imageParagraphLineScans.add()
             #endif
-            if index > start, paragraphEnds(after: index - 1, in: lines) {
+            if index > start, paragraphEnds(after: index - 1, in: lines, containerColumn: containerColumn) {
                 // A `\` hard break needs a line after it IN the paragraph.
                 return Self.endsWithBackslashBreak(lines[index - 1])
                     ? .notImages(checkedUntil: index) : .images(images, end: index)
@@ -2476,13 +2523,13 @@ struct MarkdownBlockParser: Sendable {
         /// must be inside that item — `- a⏎⏎  b⏎--` is lazy text, `- a⏎⏎  b⏎-`
         /// the next item — and less than four columns past its content —
         /// `foo⏎    --` is text (round 2 of 1.17; `===` as well, which 1.16
-        /// read as a heading at any indent). Three or more dashes keep
-        /// 1.16's reading at any indent past the content: without the
-        /// heading the line would be a rule (`isThematicBreak` has no indent
-        /// limit), not the paragraph's text.
+        /// read as a heading at any indent), and so is `foo⏎    ---`: four
+        /// columns past its container such a line is no rule either
+        /// (`MarkdownRenderer.isThematicBreak(_:containerColumn:)`; 1.16 and
+        /// round 2 made it a heading, as text there would have been a rule).
         func underlines(ownerColumn: Int) -> Bool {
             let reach = indent - ownerColumn
-            return reach >= 0 && (reach < 4 || (level == 2 && length >= 3))
+            return reach >= 0 && reach < 4
         }
     }
 
@@ -2966,7 +3013,7 @@ struct MarkdownBlockParser: Sendable {
             }
             let nsRange = NSRange(content.startIndex..., in: content)
             if MarkdownBlockParser.headerRegex.firstMatch(in: content, range: nsRange) != nil
-                || MarkdownRenderer.isThematicBreak(content) {
+                || MarkdownRenderer.isThematicBreak(content, containerColumn: 0) {
                 endsInParagraph = false
                 return
             }
@@ -3037,7 +3084,9 @@ struct MarkdownBlockParser: Sendable {
         // A list item, empty ones too (`-`, `1.`): checked against the
         // document, an empty item starts a list (`> a⏎1.` is a quote and an
         // empty item, GitHub).
-        if MarkdownRenderer.isThematicBreak(line) || MarkdownRenderer.isListItem(line) { return false }
+        if MarkdownRenderer.isThematicBreak(line, containerColumn: 0) || MarkdownRenderer.isListItem(line) {
+            return false
+        }
         if startsHTMLBlock(line, marker: marker) { return false }
         // A footnote definition starts a block (GFM): `> > a` then
         // `> [^m]: note` is the outer quote's footnote, not lazy text.
@@ -3207,7 +3256,8 @@ struct MarkdownBlockParser: Sendable {
         /// `ownerColumn`: the content column of the item the open paragraph
         /// is in (`ListNesting.openParagraphColumn`, read before this line),
         /// which a Setext underline must reach, as in the block loop.
-        mutating func kept(_ line: String, ownerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
+        mutating func kept(_ line: String, ownerColumn: Int = 0,
+                           containerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.markerLine(line)
                 let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
@@ -3255,7 +3305,7 @@ struct MarkdownBlockParser: Sendable {
             quote = nil
             let nsRange = NSRange(line.startIndex..., in: line)
             if MarkdownBlockParser.headerRegex.firstMatch(in: line, range: nsRange) != nil
-                || MarkdownRenderer.isThematicBreak(line)
+                || MarkdownRenderer.isThematicBreak(line, containerColumn: containerColumn)
                 || (paragraphOpen && !itemParagraph
                     && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
                 paragraphOpen = false

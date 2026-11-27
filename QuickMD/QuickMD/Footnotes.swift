@@ -347,10 +347,13 @@ struct FootnoteDefinitionBody {
             onlyDefinitions = true
             return .linkDefinition(text)
         }
-        lines.append(text)
+        // A rule's shape four columns past the note's content is its text
+        // (`MarkdownRenderer.indentedRuleAsText`).
+        lines.append(MarkdownRenderer.indentedRuleAsText(text, containerColumn: 0) ?? text)
         let range = NSRange(marker.startIndex..., in: marker)
         let closesParagraph = MarkdownBlockParser.headerRegex.firstMatch(in: marker, range: range) != nil
-            || MarkdownRenderer.isThematicBreak(marker) || MarkdownBlockParser.startsHTMLBlock(text, marker: marker)
+            || MarkdownRenderer.isThematicBreak(text, containerColumn: 0)
+            || MarkdownBlockParser.startsHTMLBlock(text, marker: marker)
         paragraphOpen = !closesParagraph
         onlyDefinitions = false
         return .taken

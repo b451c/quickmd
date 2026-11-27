@@ -162,7 +162,10 @@ struct ListNesting {
     /// (`emptyItemContinuesParagraph`). A line holding nested markers
     /// (`- - x`) opens one item per marker.
     mutating func text(_ line: String, sourceLine: Int) -> Owner? {
-        text(line, sourceLine: sourceLine, isRule: MarkdownRenderer.isThematicBreak(line),
+        // A rule's shape four columns past the content of the item the line
+        // reaches is no rule (`isThematicBreak(_:containerColumn:)`).
+        text(line, sourceLine: sourceLine,
+             isRule: MarkdownRenderer.isThematicBreak(line, containerColumn: contentColumn(owning: line)),
              markers: MarkdownRenderer.itemMarkers(line))
     }
 
@@ -289,6 +292,10 @@ struct ListNesting {
         if MarkdownRenderer.isBlankLine(line) {
             blank()
             return nil
+        } else if MarkdownRenderer.isThematicBreak(line, containerColumn: contentColumn(owning: line)) {
+            // A rule in the item its indent reaches (`- a⏎    ***`), which
+            // `startsNoBlock`, read against the margin, takes for text.
+            return block(startingAt: line)
         } else if MarkdownRenderer.isListItem(line)
                     || (MarkdownBlockParser.startsNoBlock(line) && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
             return text(line, sourceLine: sourceLine)
