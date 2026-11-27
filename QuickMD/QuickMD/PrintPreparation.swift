@@ -57,20 +57,64 @@ enum PrintPreparation {
     }
 
     /// Parses `documentText` for print and renders its diagrams — the ONE
-    /// preparation Print and Export as PDF share. `renderDiagrams` is
+    /// preparation Print and Export as PDF share. The parse runs off the
+    /// main thread (`printBlocks`); `renderDiagrams` is
     /// `MermaidPDFRenderer.renderAll` in the app: asynchronous (one offscreen
-    /// page for the job, at most 20 s per document), so the main thread stays
-    /// free while it runs. A document without diagrams never asks it.
+    /// page for the job), so the main thread stays free while it runs. A
+    /// document without diagrams never asks it.
     @MainActor
     static func prepare(documentText: String,
                         renderDiagrams: @MainActor ([String]) async -> DiagramPictures.Collected) async
         -> PrintableDocument {
-        let blocks = MarkdownBlockParser(colorScheme: .light).parse(documentText)
+        let blocks = await printBlocks(of: documentText)
         let sources = diagramSources(in: blocks)
         let collected = sources.isEmpty ? DiagramPictures.Collected() : await renderDiagrams(sources)
         return PrintableDocument(blocks: blocks, diagramImages: collected.pictures,
                                  diagramsOutOfTime: collected.outOfTime)
     }
+
+    /// The light parse at actual size, OFF the main thread (R1 of the T3f
+    /// review): a 1.1 MB document takes about 1 s, and the GitHub build's
+    /// save panel runs in our process — up while Export prepares, it froze
+    /// while the reader typed a name. The same parser runs off main for the
+    /// window (`MarkdownView`'s detached parse). Not the window's own blocks:
+    /// they carry its theme, zoom and fonts; print's are the light export
+    /// theme at actual size (`testThePrintParseIsLightAtActualSize`).
+    static func printBlocks(of text: String) async -> [MarkdownBlock] {
+        await Task.detached(priority: .userInitiated) {
+            #if DEBUG
+            printParseThreadsForTesting.record()
+            #endif
+            return MarkdownBlockParser(colorScheme: .light).parse(text)
+        }.value
+    }
+
+    #if DEBUG
+    /// Unit tests only: for each print parse, whether it ran on the main
+    /// thread.
+    static let printParseThreadsForTesting = ThreadLog()
+
+    final class ThreadLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var onMain: [Bool] = []
+
+        func record() {
+            lock.lock()
+            onMain.append(Thread.isMainThread)
+            lock.unlock()
+        }
+
+        /// What was recorded since the last call.
+        func take() -> [Bool] {
+            lock.lock()
+            defer {
+                onMain = []
+                lock.unlock()
+            }
+            return onMain
+        }
+    }
+    #endif
 
     // MARK: Print: the window when the pages are ready
 

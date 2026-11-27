@@ -151,6 +151,17 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertFalse(prepared.blocks.isEmpty)
     }
 
+    /// The light parse runs OFF the main thread (R1 of the T3f review): a
+    /// 1.1 MB document takes about 1 s, and the GitHub build's save panel —
+    /// up while Export prepares — runs in our process: on the main thread it
+    /// froze while the reader typed a name. One parse per preparation.
+    func testThePrintParseRunsOffTheMainThread() async {
+        _ = PrintPreparation.printParseThreadsForTesting.take()
+        let prepared = await PrintPreparation.prepare(documentText: Self.document) { _ in DiagramPictures.Collected() }
+        XCTAssertEqual(PrintPreparation.printParseThreadsForTesting.take(), [false], "one parse, not on main")
+        XCTAssertEqual(prepared.blocks.map(\.id), MarkdownBlockParser(colorScheme: .light).parse(Self.document).map(\.id))
+    }
+
     /// Print stays light at 1.0 zoom with the Settings fonts: the prepared
     /// blocks are exactly what `MarkdownBlockParser(colorScheme: .light)`
     /// makes, and the dump below tells that parse from a dark and a zoomed
