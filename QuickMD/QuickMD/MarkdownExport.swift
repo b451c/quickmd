@@ -1412,7 +1412,8 @@ enum PrintableMath {
         let ground = ground ?? palette.formulaPage
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
-        let attributed = MarkdownRenderer.printedLines(source)
+        // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
+        let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
         guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
 
         var result = Text("")

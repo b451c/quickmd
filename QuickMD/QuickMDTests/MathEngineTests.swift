@@ -4130,8 +4130,8 @@ final class MathEngineTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasSuffix("more text") }, "the hard break: \(lines)")
         XCTAssertFalse(shown.string.contains("- item"), "drawn as a list: \(lines)")
         guard case .text(let list)? = blocks.last?.content else { return XCTFail("no list") }
-        XCTAssertEqual(String(list.characters).components(separatedBy: "\n").dropFirst(), ["1. a"],
-                       "b is cited only inside the formula")
+        XCTAssertEqual(String(FootnoteLinks.removingBackLinks(list).characters).components(separatedBy: "\n")
+            .dropFirst(), ["1. a"], "b is cited only inside the formula")
     }
 
     /// A bitmap of `image` drawn `size` big (1 px per point), for pixel comparisons.

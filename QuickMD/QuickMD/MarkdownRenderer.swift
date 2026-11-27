@@ -9,8 +9,9 @@ import AppKit
 //    read the SwiftUI-scope attributes;
 //  • NSTextView (TextBlockView, TableTextView) — text/heading/blockquote
 //    blocks and on-screen table cells (since v1.13) convert via
-//    `NSAttributedString(_, including: \.appKit)`, which only carries
-//    AppKit-scope (+ Foundation) attributes.
+//    `NSAttributedString(_, including: \.documentText)`
+//    (`BlockTextConverter`), which only carries AppKit-scope (+ Foundation)
+//    attributes and the footnote marks, which draw nothing.
 // Every style the renderer sets MUST stamp both scopes, or one pipeline
 // silently loses formatting. Use these helpers — never set `.font` /
 // `.foregroundColor` directly in renderer code.
@@ -3002,27 +3003,26 @@ struct MarkdownRenderer: Sendable {
             return nil // Unknown footnote reference, don't parse
         }
 
-        // Render as superscript number
-        let superscriptDigits: [Character: Character] = [
-            "0": "\u{2070}", "1": "\u{00B9}", "2": "\u{00B2}", "3": "\u{00B3}",
-            "4": "\u{2074}", "5": "\u{2075}", "6": "\u{2076}", "7": "\u{2077}",
-            "8": "\u{2078}", "9": "\u{2079}"
-        ]
-        let superscript = String(String(number).map { superscriptDigits[$0] ?? $0 })
-
-        var attr = AttributedString(superscript)
+        // Render as superscript number, a link to its note (v1.17 T2d): in
+        // the link colour as before, no underline — only the link is new
+        // (`FootnoteLinks`; a click goes through `handleLinkActivation`).
+        var attr = AttributedString(FootnoteLinks.superscript(number))
         attr[FootnoteNumberAttribute.self] = number
         attr.setDualFont(size: scaled(11), bold: true, fonts: theme.fonts)
         attr.setDualForeground(theme.linkColor)
+        attr.link = FootnoteLinks.noteURL(number)
+        // VoiceOver: "Footnote 2", not "superscript two".
+        FootnoteLinks.tellAccessibility(&attr, FootnoteLinks.referenceWords(number))
         return (attr, afterBracket[afterBracket.index(after: closeIndex)...])
     }
 
 }
 
 /// The number a footnote reference draws as superscript digits, for
-/// `headingAnchorText` (GitHub's heading id reads it as plain digits). Not
-/// part of the AppKit scope, so an installed NSAttributedString never
-/// carries it.
+/// `headingAnchorText` (GitHub's heading id reads it as plain digits), and
+/// what tells a reference in a text view's string (v1.17 T2d,
+/// `AttributeScopes.DocumentTextAttributes`): also one inside an outer
+/// link's text, whose link it carries. Draws nothing.
 enum FootnoteNumberAttribute: AttributedStringKey {
     typealias Value = Int
     static let name = "qmdFootnoteNumber"

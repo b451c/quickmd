@@ -405,14 +405,17 @@ final class ExportOptionsTests: XCTestCase {
             + "- [x] done\n\n[^1]: A note.\n"
         let options = ExportOptions.documentTheme(dracula)
         let prepared = await PrintPreparation.prepare(documentText: text, options: options) { _ in DiagramPictures.Collected() }
-        XCTAssertEqual(dump(prepared.blocks), dump(MarkdownBlockParser(theme: dracula, fontScale: 1).parse(text)))
+        // As paper shows it: the footnote list without its back links (T2d).
+        XCTAssertEqual(dump(prepared.blocks),
+                       dump(PrintPreparation.printable(MarkdownBlockParser(theme: dracula, fontScale: 1).parse(text))))
         XCTAssertNotEqual(dump(prepared.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
                           "the dump sees the theme")
         XCTAssertEqual(prepared.options.theme.name, ThemeName.dracula)
         XCTAssertTrue(prepared.options.isDark)
 
         let standard = await PrintPreparation.prepare(documentText: text, options: .standard()) { _ in DiagramPictures.Collected() }
-        XCTAssertEqual(dump(standard.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
+        XCTAssertEqual(dump(standard.blocks),
+                       dump(PrintPreparation.printable(MarkdownBlockParser(colorScheme: .light).parse(text))),
                        "Print and the default export: the light parse, as before")
         XCTAssertFalse(standard.options.isDark)
     }

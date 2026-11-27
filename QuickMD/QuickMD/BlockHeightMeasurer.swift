@@ -1679,6 +1679,11 @@ enum BlockTextConverter {
     /// A string with display formula lines (the footnote list, v1.17 T5c)
     /// is converted line by line as a quote's is (`makeMathString`); every
     /// other string is converted here exactly as before.
+    ///
+    /// Converted with `\.documentText` (`DocumentTextAttributes.swift`):
+    /// AppKit's attributes, the task box's tag (`TaskBoxLine`) and the
+    /// footnote marks (where a reference or a note sits in what the view laid
+    /// out, `FootnoteLinks`), which `\.appKit` alone would drop.
     static func makeNSAttributedString(from attributed: AttributedString,
                                        hasInlineMath: Bool,
                                        theme: MarkdownTheme,
@@ -1686,8 +1691,6 @@ enum BlockTextConverter {
                                        mathFontSize: CGFloat? = nil,
                                        ground: NSColor? = nil,
                                        math: MathRendering) -> NSAttributedString {
-        // `documentText`: AppKit's attributes and the task box's tag
-        // (`TaskBoxLine`), which `\.appKit` alone would drop.
         guard hasInlineMath else {
             return (try? NSAttributedString(attributed, including: \.documentText))
                 ?? NSAttributedString(string: String(attributed.characters))
