@@ -279,6 +279,9 @@ struct VirtualBlockList: NSViewRepresentable {
 
         let scrollView = BlockScrollView()
         scrollView.hasVerticalScroller = true
+        // A scroller that says when it moves the document (`ReaderScroller`):
+        // the scroller set through accessibility posts no live scroll.
+        scrollView.verticalScroller = ReaderScroller()
         scrollView.hasHorizontalScroller = false
         // Deliberately NOT autohiding: with the system set to "Show scroll bars:
         // Always" a scroller that appears and disappears changes the clip width,
@@ -470,6 +473,9 @@ struct VirtualBlockList: NSViewRepresentable {
         /// for: how far it moved the reader is told when it lands
         /// (`onFootnoteLanded`; one that moved nothing is no jump).
         private var footnoteJumpStartTop: CGFloat?
+        /// The clip's moves: a landing mark goes when the view is no longer
+        /// where the list put it (`clipMovedUnderLandingMark`).
+        private var boundsObserver: NSObjectProtocol?
         var onFootnoteLanded: (FootnoteAim, CGFloat) -> Void = { _, _ in }
         /// Scroller drags and trackpad scrolls (`PendingMatchAim.readerScrolled`).
         private var liveScrollObserver: NSObjectProtocol?
@@ -555,6 +561,7 @@ struct VirtualBlockList: NSViewRepresentable {
             widthWork?.cancel()
             if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
             if let liveScrollObserver { NotificationCenter.default.removeObserver(liveScrollObserver) }
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
             #if DEBUG
             debugObservers.forEach { NotificationCenter.default.removeObserver($0) }
             #endif
@@ -571,6 +578,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 self?.clipFrameChanged(afterLiveResize: true)
             }
             scrollView.onReaderScroll = { [weak self] in self?.readerScrolled() }
+            (scrollView.verticalScroller as? ReaderScroller)?.onAction = { [weak self] in self?.readerScrolled() }
             scrollView.onScrollWheel = { [weak self] event in self?.scrollWheel(event) }
             liveScrollObserver = NotificationCenter.default.addObserver(
                 forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: nil
@@ -591,6 +599,12 @@ struct VirtualBlockList: NSViewRepresentable {
                 object: scrollView.contentView, queue: nil
             ) { [weak self] _ in
                 self?.clipFrameChanged(afterLiveResize: false)
+            }
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView, queue: nil
+            ) { [weak self] _ in
+                self?.clipMovedUnderLandingMark()
             }
             #if DEBUG
             observeClipMoves(scrollView)
@@ -994,6 +1008,15 @@ struct VirtualBlockList: NSViewRepresentable {
             landingMark?.cancel()
         }
 
+        /// The clip moved: with a landing mark on screen, a view no longer
+        /// where the list put it (`FootnoteLandingMarkState.viewStays`) was
+        /// moved by the reader — by any means — and the mark goes. The
+        /// list's own glide is not looked at until it ends.
+        private func clipMovedUnderLandingMark() {
+            guard landingMarks.shown != nil, !isJumping else { return }
+            if !landingMarks.viewStays(at: contentTopY()) { landingMark?.cancel() }
+        }
+
         /// A jump has landed — no glide running, nothing left to aim at: a
         /// footnote jump's mark goes on now, on what the text view of its
         /// block shows (`FootnoteLandingMark.range`), so its time starts
@@ -1001,13 +1024,18 @@ struct VirtualBlockList: NSViewRepresentable {
         /// history (`onFootnoteLanded`: one that moved nothing is no jump).
         private func jumpSettled() {
             guard matchAim.blockId == nil, !isJumping, let target = landingMarks.landed() else { return }
-            let movedBy = footnoteJumpStartTop.map { abs(contentTopY() - $0) } ?? .infinity
+            let top = contentTopY()
+            // Not where this list put it: the reader moved the view while
+            // the jump was on its way. No mark; the jump is one (it moved
+            // them).
+            let readerMoved = !landingMarks.viewStays(at: top)
+            let movedBy = readerMoved ? .infinity : footnoteJumpStartTop.map { abs(top - $0) } ?? .infinity
             footnoteJumpStartTop = nil
             // A turn later: this can run inside the SwiftUI update that
             // handed over the request (nothing to glide), where the history
             // must not change.
             DispatchQueue.main.async { [weak self] in self?.onFootnoteLanded(target.aim, movedBy) }
-            guard let tableView, let landingMark,
+            guard !readerMoved, let tableView, let landingMark,
                   let textView = selection.displayedTextView(for: target.blockId, in: tableView),
                   let storage = textView.textStorage,
                   let range = FootnoteLandingMark.range(for: target.aim, in: storage) else {
@@ -1398,6 +1426,7 @@ struct VirtualBlockList: NSViewRepresentable {
             listLog.debug("setContentTop: documentY=\(documentY, format: .fixed(precision: 1)) tableOrigin=\(tableView.frame.origin.y, format: .fixed(precision: 1)) tableH=\(tableView.frame.height, format: .fixed(precision: 1)) clipOrigin=\(clipView.bounds.origin.y, format: .fixed(precision: 1)) clipH=\(clipView.bounds.height, format: .fixed(precision: 1)) insetTop=\(scrollView.contentInsets.top, format: .fixed(precision: 1)) rawY=\(rawY, format: .fixed(precision: 1)) constrained=\(constrained.y, format: .fixed(precision: 1)) animated=\(animated)")
             #endif
             let reached = constrained.y - tableView.frame.origin.y + scrollView.contentInsets.top
+            landingMarks.listMoved(to: reached)
             guard abs(constrained.y - clipView.bounds.origin.y) > 0.01
                     || abs(constrained.x - clipView.bounds.origin.x) > 0.01 else {
                 completion?()

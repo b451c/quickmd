@@ -129,6 +129,68 @@ final class FootnoteLandingMarkTests: XCTestCase {
         XCTAssertNil(state.shown)
     }
 
+    /// A mark shows only where the list put the view (T2d X4): the reader
+    /// who moves it while the jump is on its way — by any means: the
+    /// scroller set through accessibility posts no live scroll and no wheel
+    /// event — gets no mark when the jump ends, and a shown mark goes once
+    /// the view is away from where the list put it; the list's own moves (a
+    /// height report re-placing the reader) keep it. Within a point is
+    /// "there" (a glide ends on a device pixel).
+    func testAMarkShowsOnlyWhereTheListPutTheView() {
+        let note = FootnoteLandingMarkState.Target(blockId: "text-40", aim: .note(3))
+        var state = FootnoteLandingMarkState()
+        state.requested(note)
+        state.listMoved(to: 752.34)
+        XCTAssertEqual(state.landed(), note)
+        XCTAssertTrue(state.viewStays(at: 752.5))
+        XCTAssertEqual(state.shown, note)
+
+        state.listMoved(to: 760)
+        XCTAssertTrue(state.viewStays(at: 760), "the list's own move")
+        XCTAssertEqual(state.shown, note)
+        XCTAssertFalse(state.viewStays(at: 378), "moved away by the reader")
+        XCTAssertNil(state.shown)
+
+        state.requested(note)
+        state.listMoved(to: 692.5)
+        XCTAssertFalse(state.viewStays(at: 378), "the scroller set during the glide")
+        XCTAssertNil(state.landed(), "no mark where the reader went")
+
+        state.requested(note)
+        state.listMoved(to: 692.5)
+        state.dropped()
+        XCTAssertTrue(state.viewStays(at: 10), "a new table: put nowhere yet")
+        XCTAssertEqual(state, FootnoteLandingMarkState())
+    }
+
+    /// The document's scroller says when it moves the document, before the
+    /// scroll view scrolls by it — a value set through accessibility (as
+    /// VoiceOver or an assistive app sets it) posts no live scroll — and the
+    /// reader's value stands when what it is told (stopping a jump in
+    /// flight) puts the knob back where the clip is.
+    func testTheScrollerSaysWhenTheReaderMovesTheDocument() throws {
+        _ = NSApplication.shared
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        scrollView.hasVerticalScroller = true
+        let scroller = ReaderScroller()
+        scrollView.verticalScroller = scroller
+        scrollView.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 2300))
+        scrollView.tile()
+        var told: [Double] = []
+        scroller.onAction = {
+            told.append(scroller.doubleValue)
+            scrollView.reflectScrolledClipView(scrollView.contentView)   // what stopping a glide does
+        }
+        let before = scrollView.contentView.bounds.origin.y
+        scroller.setAccessibilityValue(NSNumber(value: 0.5))
+        XCTAssertEqual(told.count, 1, "told once, by the accessibility set alone")
+        XCTAssertEqual(try XCTUnwrap(told.first), 0.5, accuracy: 0.001)
+        let maxY = 2300 - scrollView.contentView.bounds.height
+        XCTAssertNotEqual(scrollView.contentView.bounds.origin.y, before)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, maxY * 0.5, accuracy: 1,
+                       "the document went where the reader set the scroller")
+    }
+
     /// Full strength for `hold`, then down to nothing over `fade`; with
     /// Reduce Motion, shown and then removed without a fade.
     func testTheMarkHoldsThenFadesOrWithReduceMotionJustGoes() throws {

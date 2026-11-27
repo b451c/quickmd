@@ -481,6 +481,8 @@ struct FootnoteLandingMarkState: Equatable {
     private(set) var pending: Target?
     /// The mark on screen.
     private(set) var shown: Target?
+    /// Where the list itself last put the content top (`listMoved(to:)`).
+    private(set) var listTop: CGFloat?
 
     /// A scroll request: `target` for a footnote jump, nil for any other.
     mutating func requested(_ target: Target?) {
@@ -500,7 +502,24 @@ struct FootnoteLandingMarkState: Equatable {
     mutating func readerScrolled() { clear() }
 
     /// A new table, or the window closes.
-    mutating func dropped() { clear() }
+    mutating func dropped() {
+        clear()
+        listTop = nil
+    }
+
+    /// The list put the content top at `top` (`setContentTop`).
+    mutating func listMoved(to top: CGFloat) { listTop = top }
+
+    /// The content top is at `top`: true while that is where the list put
+    /// it (within a point: a glide ends on a device pixel). Else the reader
+    /// moved the view — by any means: the scroller set through
+    /// accessibility posts no live scroll and no wheel event — and the mark
+    /// due or shown is dropped: never a mark where the view is not.
+    mutating func viewStays(at top: CGFloat) -> Bool {
+        guard let listTop, abs(top - listTop) > 1 else { return true }
+        clear()
+        return false
+    }
 
     /// The mark faded out (or could not be drawn).
     mutating func gone() { shown = nil }
