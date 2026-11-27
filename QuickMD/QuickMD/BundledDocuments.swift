@@ -17,8 +17,10 @@ import Foundation
 ///   the reader's own folder, where a save would break the app's signature.
 /// - The App Store rating prompt neither counts it nor appears over it
 ///   (`ReviewPromptEligibility`).
-/// - Spec T2c (reopen where the reader stopped) asks `contains` before it
-///   stores a place: a bundled document's place is never remembered.
+/// - Its reading place (spec T2c, `ReadingPlacesStore`, key
+///   `readingPositions`) is never looked up and never stored: the store's
+///   hook, `ReadingPlaces.isRemembered`, asks `contains` at the opening's
+///   lookup and at every save.
 ///
 /// How `contains` decides, for any spelling the system may report:
 /// 1. Text, no disk: a path without `..` that lies inside the bundle's own
@@ -40,8 +42,9 @@ import Foundation
 /// are one entry: ONE resolve per document, at its first question (AppKit's
 /// note as it opens, while the file was just read, or the window's
 /// appearance). Later questions — the window, `RecentDocumentsStore.register`,
-/// the close note, a re-open — are a lookup, so the main thread never touches
-/// a network volume again for it, even one that went away meanwhile. Left as
+/// the reading place's lookup and saves, the close note, a re-open — are a
+/// lookup, so the main thread never touches a network volume again for it,
+/// even one that went away meanwhile. Left as
 /// it is: the answer lasts the session, so a path that later becomes another
 /// file (a bundle file replaced by an ordinary one at the same path, or the
 /// reverse) keeps its first answer until the app quits.
