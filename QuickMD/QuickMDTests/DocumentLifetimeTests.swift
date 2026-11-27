@@ -437,6 +437,7 @@ final class DocumentLifetimeTests: XCTestCase {
             weakContent = content
             context.currentText = { content.knowsWindow ? "seen" : "text" }
             context.isEditing = { content.knowsWindow }
+            context.showMessage = { _, _ in _ = content.knowsWindow }
             XCTAssertEqual(context.currentText(), "text")
             context.unbind()
         }

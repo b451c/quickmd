@@ -404,14 +404,14 @@ final class ExportOptionsTests: XCTestCase {
         let text = "# Title\n\nBody with a [link](https://example.com), `code`[^1] and a rule.\n\n---\n\n"
             + "- [x] done\n\n[^1]: A note.\n"
         let options = ExportOptions.documentTheme(dracula)
-        let prepared = await PrintPreparation.prepare(documentText: text, options: options) { _ in [:] }
+        let prepared = await PrintPreparation.prepare(documentText: text, options: options) { _ in DiagramPictures.Collected() }
         XCTAssertEqual(dump(prepared.blocks), dump(MarkdownBlockParser(theme: dracula, fontScale: 1).parse(text)))
         XCTAssertNotEqual(dump(prepared.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
                           "the dump sees the theme")
         XCTAssertEqual(prepared.options.theme.name, ThemeName.dracula)
         XCTAssertTrue(prepared.options.isDark)
 
-        let standard = await PrintPreparation.prepare(documentText: text, options: .standard()) { _ in [:] }
+        let standard = await PrintPreparation.prepare(documentText: text, options: .standard()) { _ in DiagramPictures.Collected() }
         XCTAssertEqual(dump(standard.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
                        "Print and the default export: the light parse, as before")
         XCTAssertFalse(standard.options.isDark)
@@ -459,7 +459,7 @@ final class ExportOptionsTests: XCTestCase {
             return source == good ? .rendered(rendered) : .failed
         }
         XCTAssertEqual(asked, [good, broken], "the dark side renders its own: no light picture, no light mark")
-        XCTAssertTrue(dark[good] === rendered)
+        XCTAssertTrue(dark.pictures[good] === rendered)
         XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: good, isDark: true), .picture(rendered))
         XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: broken, isDark: true), .failed)
         XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: good), .picture(lightPicture),
@@ -472,8 +472,8 @@ final class ExportOptionsTests: XCTestCase {
             return .timedOut
         }
         XCTAssertEqual(asked, [], "the light side uses its picture and skips its own failure")
-        XCTAssertTrue(light[good] === lightPicture)
-        XCTAssertNil(light[broken])
+        XCTAssertTrue(light.pictures[good] === lightPicture)
+        XCTAssertNil(light.pictures[broken])
     }
 
     /// The offscreen render of a dark export asks Mermaid for its dark
@@ -485,8 +485,10 @@ final class ExportOptionsTests: XCTestCase {
         let template = resources.appendingPathComponent("mermaid-template.html")
         let source = "graph LR\n    A[Open file] --> B{Has diagrams?}\n    B -->|yes| C[Render pictures]"
         func meanLuminance(isDark: Bool) async throws -> CGFloat {
-            let outcome = await OffscreenMermaidRender.render(source: source, width: 532, isDark: isDark, timeout: 40,
-                                                              templateURL: template, resourcesURL: resources)
+            let session = OffscreenDiagramSession(width: 532, isDark: isDark,
+                                                  templateURL: template, resourcesURL: resources)
+            let outcome = await session.render(source, timeout: 40)
+            session.close()
             guard case .rendered(let image) = outcome else {
                 XCTFail("no picture (isDark \(isDark)): needs WebKit's web content process and \(resources.path)")
                 return 0

@@ -1370,8 +1370,10 @@ enum BlockTextConverter {
                                        mathFontSize: CGFloat? = nil,
                                        math: MathRendering) -> NSAttributedString {
         let mathFontSize = mathFontSize ?? 14 * fontScale
+        // `documentText`: AppKit's attributes and the task box's tag
+        // (`TaskBoxLine`), which `\.appKit` alone would drop.
         guard hasInlineMath else {
-            return (try? NSAttributedString(attributed, including: \.appKit))
+            return (try? NSAttributedString(attributed, including: \.documentText))
                 ?? NSAttributedString(string: String(attributed.characters))
         }
 
@@ -1384,7 +1386,7 @@ enum BlockTextConverter {
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     let slice = AttributedString(attributed[attrIndex..<end])
-                    if let ns = try? NSAttributedString(slice, including: \.appKit) {
+                    if let ns = try? NSAttributedString(slice, including: \.documentText) {
                         result.append(ns)
                     } else {
                         result.append(NSAttributedString(string: str))
@@ -1742,8 +1744,28 @@ extension NSTextView {
         usesFindBar = false
         // Touch the TextKit 1 layout manager up front (macOS 12+ text views
         // start in TextKit 2 and switch on first access) so display and
-        // measurement share one text storage from the start.
-        _ = layoutManager
+        // measurement share one text storage from the start, and give it the
+        // document's line rule (a task box never raises its line), as the
+        // measurer's stack has (`BlockHeightMeasurer.laidOut`).
+        layoutManager?.delegate = TaskBoxLine.rule
+    }
+
+    /// A second TextKit 1 stack on this view's own text storage, to measure
+    /// the text at a proposed width without touching the display container
+    /// (`SelfSizingTextView.measuredHeight`): the container's width is set
+    /// per measurement, its height unbounded, no padding, and the document's
+    /// line rule (`TaskBoxLine`) — the recipe `BlockHeightMeasurer.exactHeight`
+    /// runs, so a row reports the height it is measured at and drawn at.
+    func addMeasuringStack() -> (layoutManager: NSLayoutManager, container: NSTextContainer) {
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        let layoutManager = NSLayoutManager()
+        layoutManager.delegate = TaskBoxLine.rule
+        layoutManager.addTextContainer(container)
+        textStorage?.addLayoutManager(layoutManager)
+        return (layoutManager, container)
     }
 }
 
@@ -1928,6 +1950,18 @@ enum MermaidGeometryStore {
             BlockLayout.Mermaid.diagramHeight($0, fontScale: fontScale, contentWidth: contentWidth)
         }
     }
+
+    #if DEBUG
+    /// Unit tests only: puts back the entry a test found before it `set` one
+    /// (nil: there was none), so the process-wide store is left as it was
+    /// (constraint 28: a later test never sees this one's diagram).
+    static func restoreForTesting(_ geometry: BlockLayout.Mermaid.Geometry?, source: String, isDark: Bool) {
+        let key = key(source: source, isDark: isDark)
+        lock.lock()
+        defer { lock.unlock() }
+        geometries[key] = geometry
+    }
+    #endif
 }
 
 // MARK: - Mermaid snapshots
@@ -2182,9 +2216,9 @@ enum BlockHeightMeasurer {
     /// Height of `ns` laid out at `width` by a standalone TextKit 1 stack.
     ///
     /// Deliberately the same recipe `SelfSizingTextView.measuredHeight` runs on
-    /// its measuring layout manager: `lineFragmentPadding = 0`, an unbounded
-    /// container height, `ensureLayout`, `ceil(usedRect.height)`. Anything else
-    /// here breaks parity.
+    /// its measuring stack (`addMeasuringStack`): `lineFragmentPadding = 0`, an unbounded
+    /// container height, the line rule (`TaskBoxLine`), `ensureLayout`,
+    /// `ceil(usedRect.height)`. Anything else here breaks parity.
     static func exactHeight(text ns: NSAttributedString, width: CGFloat) -> CGFloat {
         autoreleasepool {
             let (layoutManager, container, storage) = laidOut(ns, width: width)
@@ -2235,6 +2269,8 @@ enum BlockHeightMeasurer {
         -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: ns)
         let layoutManager = NSLayoutManager()
+        // The text views' line rule (`configureForSelfSizing`).
+        layoutManager.delegate = TaskBoxLine.rule
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
