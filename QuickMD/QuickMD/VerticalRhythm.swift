@@ -468,6 +468,18 @@ struct ScrollGlide: Equatable {
 /// the same `BlockLayout.Spacing` rules, applied to the edges of the PRINTED
 /// views (`MarkdownPrintableBlockView`), which have no outer paddings and no
 /// heading copy button.
+extension BlockLayout.Quote {
+    /// A quote's own indent in PRINT, for the quote drawn as in the window
+    /// (a themed export): under a list item the bar starts at the item's
+    /// text, at the margin `leadingInset` — the window's rule. Not
+    /// `leadingInset(listInset:)` of the PRINTED indent: print leaves the
+    /// 16 pt gutter out (`printedListIndent`), so a level-1 item's 11 pt
+    /// left a 5 pt step (the bar at 56, the item's text and its code at 51).
+    static func printedLeadingInset(printedListIndent: CGFloat) -> CGFloat {
+        printedListIndent > 0 ? 0 : leadingInset
+    }
+}
+
 enum PrintRhythm {
 
     /// Role and edges of `block` as `MarkdownPrintableBlockView` prints it at
@@ -512,8 +524,8 @@ enum PrintRhythm {
         case .blockquote(let content, let level) where !quoteBox:
             role = .box
             edges = windowQuoteEdges(content, level: level, renderer: renderer,
-                                     width: width - BlockLayout.Quote.leadingInset(
-                                        listInset: MarkdownRenderer.printedListIndent(block.listIndent))
+                                     width: width - BlockLayout.Quote.printedLeadingInset(
+                                        printedListIndent: MarkdownRenderer.printedListIndent(block.listIndent))
                                         - CGFloat(level) * (BlockLayout.Quote.barWidth + BlockLayout.Quote.barGap))
         case .table, .codeBlock, .blockquote, .alert, .image, .imageRow, .svgImage, .mermaidDiagram:
             role = .box

@@ -740,7 +740,7 @@ struct PrintableBlockquoteView: View {
                     }
                 }
             }
-            .padding(.leading, Metrics.leadingInset(listInset: listIndent))
+            .padding(.leading, Metrics.printedLeadingInset(printedListIndent: listIndent))
             .padding(.vertical, Metrics.verticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1457,7 +1457,7 @@ struct PrintableQuotedFormula: View {
     /// (`boxed` false), the window's indent — and 3 + 8 per level bar, and
     /// less the printed indent of the list item that owns the block.
     static func bodyWidth(level: Int, listIndent: CGFloat = 0, boxed: Bool = true) -> CGFloat {
-        let inset = boxed ? 24 : BlockLayout.Quote.leadingInset(listInset: listIndent)
+        let inset = boxed ? 24 : BlockLayout.Quote.printedLeadingInset(printedListIndent: listIndent)
         return PrintableMath.columnWidth - listIndent - inset - CGFloat(level) * 11
     }
 
