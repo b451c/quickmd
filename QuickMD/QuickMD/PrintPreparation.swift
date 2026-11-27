@@ -43,6 +43,14 @@ struct PrintableDocument {
         self.options = options
     }
 
+    /// The same blocks and pictures, drawn in `options` — whose theme
+    /// prepares alike (`ExportOptions.preparesLike`): Export as PDF writes the
+    /// look chosen at Save, never the one of the early preparation.
+    fileprivate func drawn(in options: ExportOptions) -> PrintableDocument {
+        PrintableDocument(blocks: blocks, diagramImages: diagramImages, diagramsOutOfTime: diagramsOutOfTime,
+                          options: options)
+    }
+
     /// The picture `block` prints as; nil when it prints its source instead —
     /// it is not a diagram, or its render failed or timed out (the styled code
     /// block, as before; the rest of the document prints either way).
@@ -255,24 +263,24 @@ enum PrintPreparation {
         return window.currentText ?? captured
     }
 
-    /// Export as PDF prepares its pages from the moment its save panel
+    /// Export as PDF prepares its document from the moment its save panel
     /// OPENS, with the text and the options at the command (T3f): the
     /// diagrams render while the reader picks a place. After the panel, the
-    /// pages to write.
+    /// document to write — always drawn in the options at Save.
     enum ExportPreparation: Equatable {
-        /// The one started with the panel: the same text, options that draw
-        /// the same.
+        /// The one started with the panel: the same text, a theme that
+        /// prepares alike (`ExportOptions.preparesLike`).
         case early
         /// Again with this text and the options at Save: the text changed (a
-        /// reload or a Source Edit save while the panel was up) or the
-        /// options did (a box in the panel, the window's theme); diagrams
-        /// that did not change are cached by then.
+        /// reload or a Source Edit save while the panel was up) or the theme
+        /// did (the panel's box, the window's theme); diagrams that did not
+        /// change are cached by then.
         case again(String)
     }
 
     static func exportPreparation(captured: String, capturedOptions: ExportOptions,
                                   starting: String, options: ExportOptions) -> ExportPreparation {
-        SourceEditSession.isSameText(captured, starting) && options.drawsLike(capturedOptions)
+        SourceEditSession.isSameText(captured, starting) && options.preparesLike(capturedOptions)
             ? .early : .again(starting)
     }
 
@@ -358,9 +366,9 @@ enum PrintPreparation {
 /// Export as PDF's preparation from the moment its save panel OPENS (T3f),
 /// and what the panel's end makes of it: Cancel stops it (no render starts
 /// after, the one in flight ends and the page closes), Save takes its pages
-/// — or prepares again when the text or the options changed meanwhile
-/// (`exportPreparation`): a box clicked in the panel never writes the early
-/// look. Both ends are ONE call, `pages(afterPanelSaving:options:)`, so the
+/// — drawn in the options at Save, prepared again when the text or the
+/// theme changed meanwhile (`exportPreparation`): a box clicked in the panel
+/// never writes the early look. Both ends are ONE call, `pages(afterPanelSaving:options:)`, so the
 /// app cannot take the pages without also stopping them on Cancel (R2 of
 /// the review: without the cancel, Cancel rendered on for up to 20 s and no
 /// test saw it).
@@ -392,7 +400,7 @@ final class EarlyExportPreparation {
         switch PrintPreparation.exportPreparation(captured: captured, capturedOptions: capturedOptions,
                                                   starting: text, options: options) {
         case .early:
-            return await early.value
+            return await early.value.drawn(in: options)
         case .again(let current):
             // What the early one drew is cached; what it still draws is not
             // needed.

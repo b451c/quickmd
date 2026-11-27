@@ -70,25 +70,26 @@ struct ExportOptions {
     }
 }
 
-// MARK: - Same look
+// MARK: - Same preparation
 
-// Export as PDF prepares its pages while the save panel is up, from the
+// Export as PDF prepares its document while the save panel is up, from the
 // options at the command; the reader may change them in the panel (a box),
-// or the window's theme may change meanwhile. Save writes the early pages
-// only when the options at Save would draw exactly the same
-// (`PrintPreparation.exportPreparation`), else it prepares again — never
-// the early look for a changed choice.
+// or the window's theme may change meanwhile. What a preparation makes
+// depends on the THEME only — the parse stamps its colours and fonts, the
+// diagrams render on its side — while the palette, page numbers, outline and
+// title are applied when the pages are drawn. So Save always draws in the
+// options at Save (never the early look), and prepares again only when their
+// theme differs (`PrintPreparation.exportPreparation`).
 extension ExportOptions {
-    /// Would `other` draw the same pages: the same theme, palette and page
-    /// furniture. Every stored value is compared (a test counts them).
-    func drawsLike(_ other: ExportOptions) -> Bool {
-        theme.drawsLike(other.theme) && palette == other.palette
-            && pageNumbers == other.pageNumbers && outline == other.outline
+    /// Would `other` prepare the same document: the same theme, every stored
+    /// value of it (`MarkdownTheme.drawsLike`).
+    func preparesLike(_ other: ExportOptions) -> Bool {
+        theme.drawsLike(other.theme)
     }
 }
 
 extension MarkdownTheme {
-    /// Every stored value of the theme, compared (`ExportOptions.drawsLike`;
+    /// Every stored value of the theme, compared (`ExportOptions.preparesLike`;
     /// a test counts them, so a new one cannot be missed). Not `Equatable`:
     /// SwiftUI compares the views' inputs, and the theme stays out of that.
     func drawsLike(_ other: MarkdownTheme) -> Bool {
@@ -103,6 +104,7 @@ extension MarkdownTheme {
     }
 }
 
+/// Tests compare a written look with the one asked for, role by role.
 extension PrintPalette: Equatable {}
 
 // MARK: - The page generator's decisions

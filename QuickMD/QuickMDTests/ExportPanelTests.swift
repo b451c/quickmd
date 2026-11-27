@@ -8,7 +8,8 @@ import SwiftUI
 /// choices at Save draw the same, else prepared again (`EarlyExportPreparation`).
 ///
 /// Negative controls (each made by hand once, each fails a test here):
-/// `exportPreparation` ignoring the options → `testABoxClickedInThePanelIsPreparedAgainNeverTheEarlyLook`
+/// `exportPreparation` ignoring the theme, or the early document written in
+/// its own look → `testABoxClickedInThePanelIsPreparedAgainNeverTheEarlyLook`
 /// and `testAnOptionsChangeIsPreparedAgain`; `panelEnded` storing on Cancel →
 /// `testOnlyASaveRemembersTheChoice`; the accessory's middle shortening
 /// dropped → `testALongThemeNameNeverWidensThePanel`; the export's choices
@@ -19,6 +20,13 @@ final class ExportPanelTests: XCTestCase {
 
     private func theme(_ name: String, _ scheme: ColorScheme = .light) -> MarkdownTheme {
         MarkdownTheme.theme(named: name, colorScheme: scheme).resolvingFonts(defaults: .system)
+    }
+
+    /// The written look is the one asked for: the theme, the palette and the
+    /// page furniture.
+    private func same(_ a: ExportOptions, _ b: ExportOptions) -> Bool {
+        a.theme.drawsLike(b.theme) && a.palette == b.palette && a.pageNumbers == b.pageNumbers
+            && a.outline == b.outline
     }
 
     // MARK: - The choices
@@ -46,12 +54,12 @@ final class ExportPanelTests: XCTestCase {
     func testTheBoxDecidesTheLook() {
         var choices = ExportPanelChoices(themeName: "Dracula", usesCurrentTheme: false)
         let dracula = theme("Dracula")
-        XCTAssertTrue(choices.options(windowTheme: dracula).drawsLike(.standard()))
+        XCTAssertTrue(same(choices.options(windowTheme: dracula), .standard()))
         choices.set(.currentTheme, true)
-        XCTAssertTrue(choices.options(windowTheme: dracula).drawsLike(.documentTheme(dracula)))
-        XCTAssertTrue(choices.options(windowTheme: nil).drawsLike(.standard()), "no theme to draw: standard")
+        XCTAssertTrue(same(choices.options(windowTheme: dracula), .documentTheme(dracula)))
+        XCTAssertTrue(same(choices.options(windowTheme: nil), .standard()), "no theme to draw: standard")
         let none = ExportPanelChoices(themeName: nil, usesCurrentTheme: true)
-        XCTAssertTrue(none.options(windowTheme: dracula).drawsLike(.standard()), "no box, no theme")
+        XCTAssertTrue(same(none.options(windowTheme: dracula), .standard()), "no box, no theme")
     }
 
     /// The choice is remembered on Save only: a Cancel after a click leaves
@@ -140,28 +148,28 @@ final class ExportPanelTests: XCTestCase {
 
     // MARK: - Same look
 
-    /// `drawsLike` compares every stored value of the options and of the
-    /// theme: a new one must be added there (or this count changes).
-    func testDrawsLikeComparesEveryStoredValue() {
+    /// A preparation depends on the theme only, every stored value of it (a
+    /// test counts them: a new one must be compared in `drawsLike`); the
+    /// standard look and Auto's light theme prepare alike, page numbers
+    /// never need a new preparation.
+    func testPreparesLikeComparesTheWholeTheme() {
         XCTAssertEqual(Mirror(reflecting: theme("Nord")).children.count, 17,
                        "MarkdownTheme gained a stored value: compare it in drawsLike")
-        XCTAssertEqual(Mirror(reflecting: ExportOptions.standard()).children.count, 4,
-                       "ExportOptions gained a stored value: compare it in drawsLike")
-        XCTAssertTrue(ExportOptions.standard(fonts: .system).drawsLike(.standard(fonts: .system)))
-        XCTAssertFalse(ExportOptions.standard(fonts: .system).drawsLike(.standard(fonts: DocumentFonts(body: "Another family"))),
-                       "other fonts")
-        XCTAssertFalse(ExportOptions.documentTheme(theme("Nord")).drawsLike(.documentTheme(theme("Dracula"))))
+        XCTAssertTrue(ExportOptions.standard(fonts: .system).preparesLike(.standard(fonts: .system)))
+        XCTAssertFalse(ExportOptions.standard(fonts: .system)
+            .preparesLike(.standard(fonts: DocumentFonts(body: "Another family"))), "other fonts")
+        XCTAssertFalse(ExportOptions.documentTheme(theme("Nord")).preparesLike(.documentTheme(theme("Dracula"))))
         XCTAssertFalse(ExportOptions.documentTheme(theme(ThemeName.auto, .light))
-            .drawsLike(.documentTheme(theme(ThemeName.auto, .dark))), "Auto's two sides")
-        XCTAssertFalse(ExportOptions.standard(fonts: .system).drawsLike(.documentTheme(theme(ThemeName.auto))),
-                       "the standard look is not Auto's theme")
+            .preparesLike(.documentTheme(theme(ThemeName.auto, .dark))), "Auto's two sides")
+        XCTAssertTrue(ExportOptions.standard(fonts: .system).preparesLike(.documentTheme(theme(ThemeName.auto))),
+                      "the standard look parses in Auto's light theme: one preparation for both")
         var numbered = ExportOptions.standard(fonts: .system)
         numbered.pageNumbers = true
-        XCTAssertFalse(numbered.drawsLike(.standard(fonts: .system)))
+        XCTAssertTrue(numbered.preparesLike(.standard(fonts: .system)), "page numbers are drawn, not prepared")
     }
 
-    /// The same text in options that draw the same: the early pages; a
-    /// changed text OR changed options: prepared again.
+    /// The same text in a theme that prepares alike: the early document; a
+    /// changed text OR theme: prepared again.
     func testAnOptionsChangeIsPreparedAgain() {
         let standard = ExportOptions.standard(fonts: .system), nord = ExportOptions.documentTheme(theme("Nord"))
         XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", capturedOptions: standard,
@@ -190,28 +198,36 @@ final class ExportPanelTests: XCTestCase {
     }
 
     /// S2: the box clicked while the panel is up — on, off, twice back —
-    /// and Cancel. The pages written are always in the look chosen at Save;
-    /// a choice back where it started reuses the early pages.
+    /// and Cancel. The document written is always drawn in the look chosen
+    /// at Save; a theme that prepares alike (back where it started, or
+    /// Auto's light side against the standard look) reuses the early
+    /// preparation, another theme prepares again.
     func testABoxClickedInThePanelIsPreparedAgainNeverTheEarlyLook() async throws {
-        let text = "# Title\n\nBody.\n", nord = theme("Nord")
-        for (start, clicks) in [(false, 1), (true, 1), (false, 2), (true, 2)] {
-            var choices = ExportPanelChoices(themeName: nord.name, usesCurrentTheme: start)
+        let text = "# Title\n\nBody.\n"
+        for (window, start, clicks, preparations) in [(theme("Nord"), false, 1, 2), (theme("Nord"), true, 1, 2),
+                                                      (theme("Nord"), false, 2, 1), (theme("Nord"), true, 2, 1),
+                                                      (theme(ThemeName.auto), false, 1, 1),
+                                                      (theme(ThemeName.auto), true, 1, 1)] {
+            var choices = ExportPanelChoices(themeName: window.name, usesCurrentTheme: start)
             let log = Preparations()
-            let preparation = early(text, choices.options(windowTheme: nord), log)
+            let preparation = early(text, choices.options(windowTheme: window), log)
+            let atCommand = choices.options(windowTheme: window)
             for _ in 0..<clicks { choices.set(.currentTheme, !choices.usesCurrentTheme) }
-            let atSave = choices.options(windowTheme: nord)
+            let atSave = choices.options(windowTheme: window)
             let written = await preparation.pages(afterPanelSaving: text, options: atSave)
             let pages = try XCTUnwrap(written)
-            let label = "start \(start), \(clicks) click(s)"
-            XCTAssertTrue(pages.options.drawsLike(atSave), "\(label): the look chosen at Save is written")
-            XCTAssertEqual(log.looks.count, clicks == 2 ? 1 : 2,
-                           "\(label): \(clicks == 2 ? "back where it started: reused" : "prepared again")")
+            let label = "\(window.name), start \(start), \(clicks) click(s)"
+            XCTAssertTrue(same(pages.options, atSave), "\(label): the look chosen at Save is written")
+            if clicks == 1 {
+                XCTAssertFalse(same(pages.options, atCommand), "\(label): never the early look")
+            }
+            XCTAssertEqual(log.looks.count, preparations, "\(label): preparations")
         }
         let log = Preparations()
-        var choices = ExportPanelChoices(themeName: nord.name, usesCurrentTheme: false)
-        let preparation = early(text, choices.options(windowTheme: nord), log)
+        var choices = ExportPanelChoices(themeName: "Nord", usesCurrentTheme: false)
+        let preparation = early(text, choices.options(windowTheme: theme("Nord")), log)
         choices.set(.currentTheme, true)
-        let cancelled = await preparation.pages(afterPanelSaving: nil, options: choices.options(windowTheme: nord))
+        let cancelled = await preparation.pages(afterPanelSaving: nil, options: choices.options(windowTheme: theme("Nord")))
         XCTAssertNil(cancelled, "Cancel after a click writes nothing")
         _ = await preparation.earlyPagesForTesting()
         XCTAssertEqual(log.looks.count, 1, "and prepares nothing more")
@@ -226,7 +242,7 @@ final class ExportPanelTests: XCTestCase {
         let atSave = choices.options(windowTheme: theme("Dracula"))
         let written = await preparation.pages(afterPanelSaving: text, options: atSave)
         let pages = try XCTUnwrap(written)
-        XCTAssertTrue(pages.options.drawsLike(.documentTheme(theme("Dracula"))))
+        XCTAssertTrue(same(pages.options, .documentTheme(theme("Dracula"))))
         XCTAssertEqual(log.looks.count, 2)
     }
 
