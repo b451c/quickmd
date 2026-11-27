@@ -2611,13 +2611,14 @@ final class VerticalRhythmTests: XCTestCase {
     func testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame() {
         let bar = Color.black.frame(width: 600, height: 100).frame(width: 532, height: 20)
         let column: ClosedRange<CGFloat> = 40...572
-        func check(_ name: String, _ markdown: String, freed: Bool, slice: (offset: CGFloat, height: CGFloat)? = nil) {
+        func check(_ name: String, _ markdown: String, freed: Bool, yOffset: CGFloat = 100,
+                   slice: (offset: CGFloat, height: CGFloat)? = nil) {
             guard let block = MarkdownBlockParser(colorScheme: .light).parse(markdown).first else {
                 return XCTFail("\(name): no block")
             }
             XCTAssertEqual(PrintRhythm.inkMayLeaveFrame(block), freed, name)
             guard let printed = Self.printedSegment(bar, inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(block),
-                                                    slice: slice),
+                                                    yOffset: yOffset, slice: slice),
                   let ink = printed.ink else { return XCTFail("\(name): nothing drawn") }
             let segment = printed.segment
             // In x: the column, always.
@@ -2643,6 +2644,14 @@ final class VerticalRhythmTests: XCTestCase {
         check("formula", "$$\nx^2\n$$", freed: false)
         check("picture", "![alt](a.png)", freed: false)
         check("rule", "***", freed: true)
+        // First on a page and last on a page: the allowance reaches into the
+        // margins (the lead's reading (b) of P3): an accent over a capital at
+        // a page's top and a descender on its last line keep their ink. At
+        // the foot the lowest ink is the column's bottom + 8 = 32 pt above
+        // the page's edge; the page number (feat/pdf-outline-pages) sits
+        // lower, centred in the 40 pt margin.
+        check("heading first on a page", "# Title", freed: true, yOffset: 0)
+        check("paragraph last on a page", "A paragraph.", freed: true, yOffset: 712 - 20)
         // Never past the page's edges, even with a margin narrower than the
         // allowance (PDF space: origin at the page's bottom left).
         func clip(yOffset: CGFloat) -> CGRect {
@@ -2689,6 +2698,36 @@ final class VerticalRhythmTests: XCTestCase {
                   let ink = printed.ink else { return XCTFail("\(yOffset): nothing drawn") }
             XCTAssertGreaterThanOrEqual(ink.minY, printed.segment.minY - Self.inkAllowance - 0.5, "\(yOffset): above")
             XCTAssertLessThanOrEqual(ink.maxY, printed.segment.maxY + Self.inkAllowance + 0.5, "\(yOffset): below")
+        }
+    }
+
+    /// The lead's pin (2) for P3: a Polish H1 first on a page keeps the ink
+    /// of its accents above the top margin's line — the clip reaches into
+    /// the margin (frame + `PrintRhythm.textInkAllowance`), it does not stop
+    /// at the content area. Its printed ink is the screen's, for the system
+    /// font and each Settings font this Mac has (one that is not installed
+    /// is skipped; the exact cut at a page's top, font-free:
+    /// `testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame`).
+    @MainActor
+    func testAPolishHeadingFirstOnAPageKeepsItsAccents() {
+        let scale: CGFloat = 4
+        let installed = Set(NSFontManager.shared.availableFontFamilies)
+        for family in [nil, "Hiragino Sans", "Georgia"] as [String?] {
+            if let family, !installed.contains(family) { continue }
+            let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family, code: nil))
+            let title = MarkdownRenderer(theme: theme).renderHeader("ŻŚĆ", level: 1)
+            let view = Text(title).foregroundColor(.black)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white)
+                .frame(width: 532)
+                .fixedSize(horizontal: false, vertical: true)
+            guard let screen = Self.screenInk(title, scale: scale),
+                  let printed = Self.printedSegment(view, inkMayLeaveFrame: true, yOffset: 0, scale: scale, band: 20),
+                  let ink = printed.ink else {
+                return XCTFail("\(family ?? "system"): nothing drawn")
+            }
+            XCTAssertEqual(ink.height, screen.height, accuracy: 1 / scale,
+                           "\(family ?? "system"): the heading's accents print whole at the top of a page")
         }
     }
 }
