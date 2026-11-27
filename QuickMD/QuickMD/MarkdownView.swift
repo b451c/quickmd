@@ -216,6 +216,9 @@ struct MarkdownView: View {
     @State private var columnFloorMinimum = ColumnFloor.listWidth
     /// Between will- and did-Enter/Exit full screen (`ColumnFloor.Room`).
     @State private var isChangingFullScreen = false
+    /// The reader drags this window's Documents sidebar (`SidebarResizeHandle`):
+    /// the drag stops at the column's floor and never grows the window.
+    @State private var isDraggingDocumentList = false
     /// "Rendering…" on the preview half only once it has been pending a
     /// moment (not on every step of a live resize or a sidebar drag).
     @State private var showsPreviewPending = false
@@ -323,7 +326,11 @@ struct MarkdownView: View {
                 }, onOpenFailed: { showToast($0) })
                 .frame(width: documentListWidth)
                 .transition(.move(edge: .leading).combined(with: .opacity))
-                SidebarResizeHandle(width: $documentListWidth, minWidth: 160, maxWidth: 500)
+                SidebarResizeHandle(width: $documentListWidth,
+                                    minWidth: Double(ColumnFloor.documentListWidths.lowerBound),
+                                    maxWidth: Double(ColumnFloor.documentListWidths.upperBound),
+                                    dragLimit: { Double(documentListDragLimit(from: CGFloat($0))) },
+                                    isDragging: $isDraggingDocumentList)
             }
 
             // Table of Contents sidebar
@@ -917,7 +924,10 @@ struct MarkdownView: View {
         // column needs where the screen allows (side by side: 700 + the
         // sidebars, otherwise the column's floor), otherwise a narrower column.
         .onChange(of: visibleSidebarsWidth) { _ in
-            updateColumnFloor(at: .sidebarsChanged(byDragHere: false))
+            // A drag cut short by the sidebar going away never ends.
+            let byDragHere = isDraggingDocumentList && isDocumentListVisible && !isReadingMode
+            if isDraggingDocumentList && !byDragHere { isDraggingDocumentList = false }
+            updateColumnFloor(at: .sidebarsChanged(byDragHere: byDragHere))
         }
         .onChange(of: isSideBySideShowing && isPreviewPending) { pending in
             previewPendingWork?.cancel()
@@ -1607,6 +1617,17 @@ struct MarkdownView: View {
             }
         }
         updateMinimums(of: window, visibleTab: visibleTab)
+    }
+
+    /// How wide a drag of the Documents sidebar starting at `start` may make
+    /// it: where the column would drop under its floor — 400, or side by
+    /// side's 700 — beside Contents (`ColumnFloor.documentListDragLimit`).
+    private func documentListDragLimit(from start: CGFloat) -> CGFloat {
+        guard let window = hostWindow else { return ColumnFloor.documentListWidths.upperBound }
+        let contents = ColumnFloor.sidebarsWidth(documentList: nil, contents: isToCVisible && !headings.isEmpty)
+        return ColumnFloor.documentListDragLimit(
+            startWidth: start, contentWidth: Self.contentWidth(of: window), otherSidebars: contents,
+            columnWidth: isSideBySideShowing ? SideBySideLayout.minimumDocumentWidth : ColumnFloor.listWidth)
     }
 
     /// Both minimums from what `window` has now (`ColumnFloor.minimumContentWidth`:

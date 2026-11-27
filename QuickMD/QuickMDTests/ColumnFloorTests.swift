@@ -185,6 +185,41 @@ final class ColumnFloorTests: XCTestCase {
                                             isChangingFullScreen: false))
     }
 
+    // MARK: - Dragging the Documents sidebar
+
+    private func limit(start: CGFloat, window: CGFloat, contents: Bool = false,
+                       column: CGFloat = ColumnFloor.listWidth) -> CGFloat {
+        ColumnFloor.documentListDragLimit(startWidth: start, contentWidth: window,
+                                          otherSidebars: ColumnFloor.sidebarsWidth(documentList: nil,
+                                                                                   contents: contents),
+                                          columnWidth: column)
+    }
+
+    func testTheDragStopsWhereTheColumnReachesItsFloor() {
+        // 900 pt window: 400 for the column, 6 for the handle, the rest is the sidebar's.
+        XCTAssertEqual(limit(start: 220, window: 900), 494)
+        // Beside Contents.
+        XCTAssertEqual(limit(start: 220, window: 1100, contents: true), 1100 - 400 - 6 - 221)
+        // A window exactly at the floor: no wider than now.
+        XCTAssertEqual(limit(start: 220, window: 626), 220)
+    }
+
+    func testTheDragKeepsItsOwnRange() {
+        XCTAssertEqual(limit(start: 220, window: 3000), ColumnFloor.documentListWidths.upperBound)
+        XCTAssertEqual(ColumnFloor.documentListWidths, 160...500)
+    }
+
+    func testUnderTheFloorTheSidebarMayGetNarrowerButNotWider() {
+        // A window that could not grow (a screen too small, a tab switched into).
+        XCTAssertEqual(limit(start: 220, window: 500), 220)
+        XCTAssertEqual(limit(start: 160, window: 400), ColumnFloor.documentListWidths.lowerBound)
+    }
+
+    func testSideBySideStopsTheDragAtItsOwnRule() {
+        XCTAssertEqual(limit(start: 220, window: 1150, contents: true, column: SideBySideLayout.minimumDocumentWidth),
+                       1150 - 700 - 6 - 221)
+    }
+
     // MARK: - Side by side's give-back
 
     func testTheWidthGivenBackKeepsTheWindowsMinimum() {

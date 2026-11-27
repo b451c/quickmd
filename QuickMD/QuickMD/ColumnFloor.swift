@@ -26,6 +26,8 @@ import AppKit
 ///   on a screen too small the window gets the screen's width and the column
 ///   takes what is left. Hiding gives nothing back (no state is kept: the
 ///   size is the reader's from then on).
+/// - Dragging the Documents sidebar never grows the window: the drag stops
+///   where the column would drop under its floor (`documentListDragLimit`).
 /// - Tabs: AppKit hands the group's frame to a tab when it is selected
 ///   (measured), and SwiftUI then grows that window to its own minimum —
 ///   so only the SELECTED tab carries its minimum and may grow the window;
@@ -41,6 +43,8 @@ enum ColumnFloor {
 
     /// The Documents sidebar's resize handle (`SidebarResizeHandle`).
     static let documentListHandleWidth: CGFloat = 6
+    /// How wide the reader may drag the Documents sidebar.
+    static let documentListWidths: ClosedRange<CGFloat> = 160...500
     /// The Contents sidebar and the divider after it.
     static let contentsWidth: CGFloat = 220
     static let contentsDividerWidth: CGFloat = 1
@@ -127,6 +131,19 @@ enum ColumnFloor {
             if frame.minX < screen.minX { frame.origin.x = screen.minX }
         }
         return frame.width > windowFrame.width ? frame : nil
+    }
+
+    /// The widest a drag that starts at `startWidth` may make the Documents
+    /// sidebar in a window with content `contentWidth` wide, beside
+    /// `otherSidebars` points (Contents), for a column that needs
+    /// `columnWidth` (400; side by side 700). Where the column is already
+    /// under its floor (a screen too small, a tab switched into) the
+    /// sidebar may get narrower but not wider.
+    static func documentListDragLimit(startWidth: CGFloat, contentWidth: CGFloat, otherSidebars: CGFloat,
+                                      columnWidth: CGFloat) -> CGFloat {
+        let room = contentWidth - columnWidth - otherSidebars - documentListHandleWidth
+        let limit = max(room, min(startWidth, documentListWidths.upperBound))
+        return min(max(limit, documentListWidths.lowerBound), documentListWidths.upperBound)
     }
 }
 
