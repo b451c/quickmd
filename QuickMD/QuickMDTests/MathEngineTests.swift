@@ -2135,23 +2135,21 @@ final class MathEngineTests: XCTestCase {
         ranks[14] = .binary
         XCTAssertEqual(lines(twenty, ranks, wrap: 90), [0...13, 14...19], "70 wide, 40 % past the narrowest")
         XCTAssertEqual(lines(twenty, [Rank](repeating: .insideParentheses, count: 20), wrap: 90), [0...9, 10...19])
-        // A piece wider than a line widens the lines to it (B2).
+        // A piece wider than a line widens the lines to it (B2), with no
+        // threshold: what stands before it may be left alone on the first
+        // line (`A` above `= matrix`: 20 + 40 is wider than the indented 55;
+        // accepted, round 10).
         XCTAssertEqual(lines([10, 40, 10], wrap: 35), [0...0, 1...1, 2...2])
         XCTAssertEqual(lines([40, 10, 10, 10], wrap: 35, indent: 5), [0...0, 1...3])
-        // No breaking: a single piece, all fits, or breaking saves less
-        // than a continuation line's indent (the widest piece, indented, is
-        // within it of the whole: 50 − 55, 60 − 55), at any wrap width.
+        XCTAssertEqual(lines([20, 40], wrap: 35, indent: 15), [0...0, 1...1])
+        XCTAssertEqual(lines([22, 50, 10, 10, 10], wrap: 30, indent: 20), [0...0, 1...1, 2...4])
+        XCTAssertEqual(MathLineBreaking.widestPiece(widths: [22, 50, 10, 10, 10], leads: [0, 0, 0, 0, 0],
+                                                    joins: [0, 0, 0, 0, 0], indent: 20), 70)
+        // No breaking: a single piece, or all of it on one line (10 + 40 is
+        // narrower than the indented 55).
         XCTAssertNil(lines([10], wrap: 35))
         XCTAssertNil(lines([10, 10], wrap: 35))
         XCTAssertNil(lines([10, 40], wrap: 35, indent: 15))
-        XCTAssertNil(lines([20, 40], wrap: 35, indent: 15))
-        XCTAssertNil(lines([20, 40], wrap: 20, indent: 15))
-        XCTAssertEqual(lines([40, 40], wrap: 35, indent: 15), [0...0, 1...1], "saves 25")
-        // What comes before the widest piece shares its line when breaking it
-        // off would save less than the indent (72 − 70): never a lone head.
-        XCTAssertEqual(lines([22, 50, 10, 10, 10], wrap: 30, indent: 20), [0...1, 2...4])
-        XCTAssertEqual(MathLineBreaking.narrowestLine(widths: [22, 50, 10, 10, 10], leads: [0, 0, 0, 0, 0],
-                                                      joins: [0, 0, 0, 0, 0], indent: 20), 72)
         // Past `maximumBalancedPieces`: the filled lines.
         let many = [CGFloat](repeating: 1, count: MathLineBreaking.maximumBalancedPieces + 1) + [0.5]
         XCTAssertEqual(lines(many, wrap: 100), filled(many, wrap: 100))
@@ -2345,14 +2343,24 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// What cannot break shrinks below the floor to the column, keeping its
-    /// own layout: a matrix after `A =` (broken before `=`, the matrix's
-    /// line would be as wide as all of it), `aligned`, a wide fraction, a
-    /// run of `\text`, a formula without a break point. Nothing is ever
-    /// wider than the column.
+    /// own layout: `aligned`, a wide fraction, a run of `\text`, a formula
+    /// without a break point. Nothing is ever wider than the column. A
+    /// matrix after `A =` DOES break (B2, no threshold, round 10): `A` alone,
+    /// then `= matrix`, the whole drawn so the matrix's line fits — the
+    /// accepted cost of a rule that never flips with the width.
     @MainActor
     func testAFormulaThatCannotBreakShrinksToTheColumn() {
         let fontSize = BlockLayout.Math.fontSize
-        let unbreakable = Array(Self.wideBoard.suffix(3)) + [
+        for column: CGFloat in [610, 285, 120] {
+            let label = "the matrix in \(column)"
+            guard let block = MathFormula.displayBlock(Self.wideBoard[2], fontSize: fontSize, textColor: .black,
+                                                       background: .white, columnWidth: column) else { XCTFail(label); continue }
+            XCTAssertEqual(block.layout.lineCount, 2, "\(label): A, then = matrix")
+            XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width, isBroken: true,
+                                                         columnWidth: column), column / block.layout.size.width, label)
+            XCTAssertEqual(block.box.width, column, "\(label): shrunk to the column")
+        }
+        let unbreakable = Array(Self.wideBoard.suffix(2)) + [
             #"\text{"# + String(repeating: "a long sentence of words ", count: 8) + "}",
             String(repeating: "x y z ", count: 60),
         ]
@@ -3109,9 +3117,9 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(brokenColumns, 1000, "the range exercises broken layouts")
         XCTAssertGreaterThan(widened, 50, "the range exercises pieces wider than the column at 0.7")
-        // `E` shares the first line with `= \left(…\right)^2` (round 10: it stood alone).
+        // The accepted cost (round 10): `E` alone above `= \left(…\right)^2`.
         XCTAssertEqual(MathFormula.displayLayout(wideParenthesis, fontSize: 20, textColor: .black, background: .white,
-                                                 columnWidth: 400)?.lineCount, 2, "E = (…)², then the b's")
+                                                 columnWidth: 400)?.lineCount, 3, "E, = (…)², the b's")
         // Control: the broken formula scaled to fill its column, as rounds 6–9 drew it.
         var drops = 0
         for latex in Self.wideBoard.prefix(2) {
@@ -3148,8 +3156,8 @@ final class MathEngineTests: XCTestCase {
             for zoom: CGFloat in [1, 2, 3] {
                 let fontSize = BlockLayout.Math.fontSize * zoom
                 guard let pieces = MathFormula.breakAnalysis(latex, fontSize: fontSize) else { XCTFail(latex); continue }
-                // The narrowest widest line, as drawn.
-                let widestPiece = MathLineBreaking.narrowestLine(
+                // The widest piece on a line of its own, as drawn.
+                let widestPiece = MathLineBreaking.widestPiece(
                     widths: pieces.widths, leads: pieces.leads, joins: pieces.joins,
                     indent: BlockLayout.Math.continuationIndent * fontSize) + pieces.leftOverhang + pieces.rightOverhang
                 for column in stride(from: CGFloat(60) * zoom, through: 900, by: 1) {
@@ -3283,8 +3291,21 @@ final class MathEngineTests: XCTestCase {
                     XCTAssertEqual(drew.lineCount, expected.layout.lineCount, "\(label): the measured lines")
                     if expected.layout.lineCount > 1 {
                         broken += 1
-                        XCTAssertEqual(drew.scale * BlockLayout.Math.fontSize * fontScale, 14 * fontScale,
-                                       accuracy: 0.001, "\(label): the body text's size")
+                        // 0.7 × 20 pt × zoom exactly, unless one piece is wider
+                        // than the column at 0.7 (B2: the matrix after `A =`).
+                        let fontSize = BlockLayout.Math.fontSize * fontScale
+                        let pieces = MathFormula.breakAnalysis(latex, fontSize: fontSize)
+                        let widestPiece = pieces.map {
+                            MathLineBreaking.widestPiece(widths: $0.widths, leads: $0.leads, joins: $0.joins,
+                                                         indent: BlockLayout.Math.continuationIndent * fontSize)
+                                + $0.leftOverhang + $0.rightOverhang
+                        } ?? .infinity
+                        if widestPiece <= BlockLayout.Math.wrapWidth(columnWidth: column).rounded(.down) {
+                            XCTAssertEqual(drew.scale * fontSize, 14 * fontScale, "\(label): the body text's size")
+                        } else {
+                            XCTAssertEqual(drew.scale, column / expected.layout.size.width, accuracy: 0.000_001,
+                                           "\(label): the widest piece fits the column")
+                        }
                     }
                     XCTAssertGreaterThanOrEqual(ink.minY, rowRect.minY - 0.5, "\(label): nothing below the row")
                     XCTAssertLessThanOrEqual(ink.maxY, rowRect.maxY + 0.5, "\(label): nothing above the row")
