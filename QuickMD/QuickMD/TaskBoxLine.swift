@@ -44,7 +44,7 @@ extension AttributeScopes {
 /// tagged box (`TaskBoxAttribute`) changes: it loses the height the box adds
 /// to it, and its baseline moves by what the box moves it (nothing, for every
 /// font measured: the box only adds below the baseline). What the box adds
-/// is measured by TextKit 1 itself on two one-line probes, the line's fonts
+/// is measured by TextKit 1 itself on two one-line probes, the line's runs
 /// with and without the box (one character per run): its line height is not
 /// a plain function of the font metrics. So a box line is exactly as tall as
 /// the same line in a plain item, also when the line holds code, an emoji,
@@ -57,7 +57,7 @@ extension AttributeScopes {
 /// (`addMeasuringStack`) and the measurer (`BlockHeightMeasurer.laidOut`)
 /// make it their layout manager's delegate, so the measured row is the drawn
 /// one (constraint 1). A line without a tag costs two attribute lookups;
-/// a box line's change is cached per run of fonts (`FontRuns`).
+/// a box line's change is cached per runs of metrics (`LineRuns`).
 final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable {
 
     /// The one instance every stack uses (a layout manager holds its
@@ -82,7 +82,8 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable 
         guard let storage = layoutManager.textStorage else { return false }
         let line = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         guard let box = Self.box(in: storage, line: line) else { return false }
-        let change = change(in: storage, line: line, box: box)
+        let change = change(in: storage, line: line, box: box, lineFragment: lineFragmentRect.pointee,
+                            container: textContainer)
         guard change.height > 0 else { return false }
         lineFragmentRect.pointee.size.height -= change.height
         lineFragmentUsedRect.pointee.size.height -= change.height
@@ -103,22 +104,22 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable 
         return storage.attribute(.taskBox, at: next, longestEffectiveRange: &run, in: line) != nil ? run : nil
     }
 
-    /// What the box in `box` adds to `line` (characters of `storage`).
-    func change(in storage: NSAttributedString, line: NSRange, box: NSRange) -> Change {
+    /// What the box in `box` adds to `line` (characters of `storage`), laid
+    /// out on `lineFragment` in `container` (where an attachment on the line
+    /// gets its size). Cached per `LineRuns`: a document's box lines share a
+    /// handful.
+    func change(in storage: NSAttributedString, line: NSRange, box: NSRange,
+                lineFragment: NSRect, container: NSTextContainer?) -> Change {
         let text = storage.string as NSString
-        guard let (runs, starts) = Self.fontRuns(of: storage, text: text, line: line, box: box) else {
-            // A formula, a footnote mark or a raised run on the line: measured
-            // every time (the cache must not keep a document's formulas alive).
-            return Self.measured(Self.probes(of: storage, text: text, line: line, box: box))
-        }
+        let (runs, starts) = Self.lineRuns(of: storage, text: text, line: line, box: box,
+                                           lineFragment: lineFragment, container: container)
         // The box shares its font with the text (the system font has "☑"):
         // it adds nothing.
         guard runs.box >= 0 else { return .zero }
         if let known = cache.change(for: runs) { return known }
         let with = NSMutableAttributedString(), without = NSMutableAttributedString()
-        for (index, font) in runs.fonts.enumerated() {
-            let character = text.substring(with: text.rangeOfComposedCharacterSequence(at: starts[index]))
-            let piece = NSAttributedString(string: character, attributes: [.font: font])
+        for (index, run) in runs.runs.enumerated() {
+            let piece = run.probe(text.substring(with: text.rangeOfComposedCharacterSequence(at: starts[index])))
             with.append(piece)
             if index != runs.box { without.append(piece) }
         }
@@ -127,69 +128,108 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable 
         return change
     }
 
-    /// A line of plain text, as far as its height goes: its fonts run by run
-    /// (one per run of one font, in order) and which of them is the box's (-1:
-    /// the box's font is the text's too). The cache's key.
-    private struct FontRuns: Hashable {
-        let fonts: [NSFont]
+    /// What one run brings to a line's height: its font, a baseline offset,
+    /// a superscript, the box an attachment is laid out in. Values only, so
+    /// the cache keeps no document object (a formula) alive.
+    private struct RunMetrics: Hashable {
+        var font: NSFont?
+        var baselineOffset: CGFloat?
+        var superscript: Int?
+        var attachment: AttachmentBox?
+
+        /// `character` (the run's first) with these metrics; an attachment
+        /// is a stand-in laid out in the same box.
+        func probe(_ character: String) -> NSAttributedString {
+            var attributes: [NSAttributedString.Key: Any] = [:]
+            if let font { attributes[.font] = font }
+            if let baselineOffset { attributes[.baselineOffset] = baselineOffset }
+            if let superscript { attributes[.superscript] = superscript }
+            if let attachment { attributes[.attachment] = StandInAttachment(attachment.rect) }
+            return NSAttributedString(string: character, attributes: attributes)
+        }
+    }
+
+    /// An attachment's laid-out box (`attachmentBounds`).
+    private struct AttachmentBox: Hashable {
+        let x, y, width, height: CGFloat
+
+        init(_ rect: CGRect) { (x, y, width, height) = (rect.minX, rect.minY, rect.width, rect.height) }
+
+        var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+    }
+
+    /// Lays out in a fixed box: an attachment of the line, in a probe.
+    private final class StandInAttachment: NSTextAttachment {
+        private let box: CGRect
+
+        init(_ box: CGRect) {
+            self.box = box
+            super.init(data: nil, ofType: nil)
+            if box.width > 0, box.height > 0 { image = NSImage(size: box.size) }
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect,
+                                       glyphPosition position: CGPoint, characterIndex charIndex: Int) -> CGRect {
+            box
+        }
+    }
+
+    /// A line, as far as its height goes: its runs' metrics in order (one
+    /// per run of equal metrics) and which of them is the box's (-1: the
+    /// box's font is the text's too). The cache's key.
+    private struct LineRuns: Hashable {
+        let runs: [RunMetrics]
         let box: Int
     }
 
-    /// `line`'s `FontRuns` and where each run starts, or nil when anything
-    /// but fonts moves the line too (an attachment, a baseline offset, a
-    /// superscript). The paragraph's end is left out: TextKit does not count
-    /// its font in the line (measured: an item's trailing "\n" has none of its
-    /// own).
-    private static func fontRuns(of storage: NSAttributedString, text: NSString, line: NSRange, box: NSRange)
-        -> (FontRuns, [Int])? {
-        for key in [NSAttributedString.Key.attachment, .baselineOffset, .superscript] {
+    /// `line`'s `LineRuns` and where each run starts. A line of fonts alone
+    /// (nearly every one) is read run of font by run of font; one with an
+    /// attachment, a baseline offset or a superscript run by run, an
+    /// attachment's box asked of the attachment as TextKit asks it. The
+    /// paragraph's end is left out: TextKit does not count its font in the
+    /// line (measured: an item's trailing "\n" has none of its own).
+    private static func lineRuns(of storage: NSAttributedString, text: NSString, line: NSRange, box: NSRange,
+                                 lineFragment: NSRect, container: NSTextContainer?) -> (LineRuns, [Int]) {
+        var runs: [RunMetrics] = [], starts: [Int] = [], boxIndex = -1
+        let fontsAlone = [NSAttributedString.Key.attachment, .baselineOffset, .superscript].allSatisfy { key in
             var run = NSRange()
-            if storage.attribute(key, at: line.location, longestEffectiveRange: &run, in: line) != nil
-                || NSMaxRange(run) < NSMaxRange(line) { return nil }
+            return storage.attribute(key, at: line.location, longestEffectiveRange: &run, in: line) == nil
+                && NSMaxRange(run) >= NSMaxRange(line)
         }
-        var fonts: [NSFont] = [], starts: [Int] = [], boxIndex = -1
-        var location = line.location
-        while location < NSMaxRange(line) {
-            var run = NSRange()
-            let font = storage.attribute(.font, at: location, longestEffectiveRange: &run, in: line) as? NSFont
-            location = NSMaxRange(run)
-            guard !isNewline(text, at: run.location) else { continue }
-            guard let font else { return nil }
-            if run == box { boxIndex = fonts.count }
-            fonts.append(font)
-            starts.append(run.location)
+        if fontsAlone {
+            var location = line.location
+            while location < NSMaxRange(line) {
+                var run = NSRange()
+                let font = storage.attribute(.font, at: location, longestEffectiveRange: &run, in: line) as? NSFont
+                location = NSMaxRange(run)
+                guard !isNewline(text, at: run.location) else { continue }
+                if run == box { boxIndex = runs.count }
+                runs.append(RunMetrics(font: font))
+                starts.append(run.location)
+            }
+        } else {
+            storage.enumerateAttributes(in: line, options: []) { attributes, range, _ in
+                guard !isNewline(text, at: range.location) else { return }
+                var metrics = RunMetrics(font: attributes[.font] as? NSFont)
+                metrics.baselineOffset = (attributes[.baselineOffset] as? NSNumber).map { CGFloat($0.doubleValue) }
+                metrics.superscript = (attributes[.superscript] as? NSNumber)?.intValue
+                if let attachment = attributes[.attachment] as? NSTextAttachment {
+                    metrics.attachment = AttachmentBox(attachment.attachmentBounds(
+                        for: container, proposedLineFragment: lineFragment, glyphPosition: .zero,
+                        characterIndex: range.location))
+                }
+                let isBox = NSIntersectionRange(range, box).length > 0
+                // A change of colour, link or the like adds nothing.
+                if !isBox, boxIndex != runs.count - 1, metrics == runs.last { return }
+                if isBox { boxIndex = runs.count }
+                runs.append(metrics)
+                starts.append(range.location)
+            }
         }
-        return (FontRuns(fonts: fonts, box: boxIndex), starts)
+        return (LineRuns(runs: runs, box: boxIndex), starts)
     }
-
-    /// The probes for a line `fontRuns` cannot describe: one character per
-    /// run of distinct metric attributes (the run's first, so a fallback
-    /// font keeps a character it has), with and without the box's run.
-    private static func probes(of storage: NSAttributedString, text: NSString, line: NSRange, box: NSRange)
-        -> (with: NSAttributedString, without: NSAttributedString) {
-        let with = NSMutableAttributedString(), without = NSMutableAttributedString()
-        // A run whose metrics equal the previous one's in the same probe
-        // (a change of colour, link or the like) adds nothing to it.
-        var lastWith: [NSAttributedString.Key: NSObject]?, lastWithout: [NSAttributedString.Key: NSObject]?
-        storage.enumerateAttributes(in: line, options: []) { attributes, range, _ in
-            guard !isNewline(text, at: range.location) else { return }
-            var metrics: [NSAttributedString.Key: NSObject] = [:]
-            for key in metricKeys { if let value = attributes[key] as? NSObject { metrics[key] = value } }
-            let isBox = NSIntersectionRange(range, box).length > 0
-            let intoWith = isBox || metrics != lastWith, intoWithout = !isBox && metrics != lastWithout
-            guard intoWith || intoWithout else { return }
-            let character = text.substring(with: text.rangeOfComposedCharacterSequence(at: range.location))
-            let piece = NSAttributedString(string: character, attributes: metrics)
-            if intoWith { with.append(piece); lastWith = metrics }
-            if intoWithout { without.append(piece); lastWithout = metrics }
-        }
-        return (with, without)
-    }
-
-    /// The attributes that decide a TextKit 1 line's height and baseline.
-    /// (Paragraph style is left out: both probes would carry the same, and
-    /// what the box adds is their difference.)
-    private static let metricKeys: [NSAttributedString.Key] = [.font, .baselineOffset, .superscript, .attachment]
 
     private static func isNewline(_ text: NSString, at index: Int) -> Bool {
         guard let scalar = Unicode.Scalar(text.character(at: index)) else { return false }
@@ -209,7 +249,10 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable 
     /// baseline's distance from that line's top. A private stack: safe off
     /// the main thread, where the measurer runs.
     private static func lineBox(of probe: NSAttributedString) -> (height: CGFloat, baseline: CGFloat) {
-        autoreleasepool {
+        #if DEBUG
+        countProbe()
+        #endif
+        return autoreleasepool {
             guard probe.length > 0 else { return (0, 0) }
             let storage = NSTextStorage(attributedString: probe)
             let layoutManager = NSLayoutManager()
@@ -224,26 +267,45 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable 
         }
     }
 
+    #if DEBUG
+    private static let probeCountLock = NSLock()
+    private static var probesLaidOut = 0
+
+    private static func countProbe() {
+        probeCountLock.lock()
+        probesLaidOut += 1
+        probeCountLock.unlock()
+    }
+
+    /// Tests: probes laid out so far, process-wide (a work counter: one
+    /// TextKit stack each).
+    static var probesLaidOutForTesting: Int {
+        probeCountLock.lock()
+        defer { probeCountLock.unlock() }
+        return probesLaidOut
+    }
+    #endif
+
     // MARK: Cache
 
     private let cache = ChangeCache()
 
-    /// One measurement per distinct `FontRuns` (a handful in a document:
-    /// the body font and the box, a code or emoji run now and then, per
-    /// size), lock-guarded: the measurer runs off the main thread. Dropped
-    /// wholesale past `limit`.
+    /// One measurement per distinct `LineRuns` (a handful in a document:
+    /// the body font and the box, a code, emoji or formula run now and then,
+    /// per size), lock-guarded: the measurer runs off the main thread.
+    /// Dropped wholesale past `limit`.
     private final class ChangeCache: @unchecked Sendable {
         static let limit = 512
         private let lock = NSLock()
-        private var changes: [FontRuns: Change] = [:]
+        private var changes: [LineRuns: Change] = [:]
 
-        func change(for runs: FontRuns) -> Change? {
+        func change(for runs: LineRuns) -> Change? {
             lock.lock()
             defer { lock.unlock() }
             return changes[runs]
         }
 
-        func store(_ change: Change, for runs: FontRuns) {
+        func store(_ change: Change, for runs: LineRuns) {
             lock.lock()
             defer { lock.unlock() }
             if changes.count >= Self.limit { changes.removeAll() }

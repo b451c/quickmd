@@ -249,6 +249,10 @@ final class FontTests: XCTestCase {
         let attributed = MarkdownRenderer(theme: theme, fontScale: fontScale).render(markdown)
         let text = BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
                                                              fontScale: fontScale, math: Self.noMath)
+        return documentView(text: text, width: width)
+    }
+
+    private func documentView(text: NSAttributedString, width: CGFloat) -> NSTextView {
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
         view.configureForSelfSizing()
         view.installDocumentSelectionLayoutManager()
@@ -369,6 +373,53 @@ final class FontTests: XCTestCase {
             XCTAssertFalse(laidOut(line("☐", extra), rule: false)[0].matches(plain[0]),
                            "\(name): without the rule the box raises the line (the test sees it)")
         }
+    }
+
+    /// A formula on a box line (`FittingMathAttachment`) at its natural
+    /// size, taller than the text, or scaled down to fit: the line is
+    /// exactly as tall as with a plain marker in the box's place (same
+    /// indents, so the same fit), its baseline in the same place. And such
+    /// lines are cached like any other: 1000 identical formula tasks lay out
+    /// a bounded number of probes, not two TextKit stacks per line.
+    func testFormulaTaskLinesKeepThePlainLineAndAreCached() {
+        let theme = theme(body: nil)
+        func converted(_ markdown: String, _ math: MathRendering) -> NSAttributedString {
+            let attributed = MarkdownRenderer(theme: theme).render(markdown)
+            XCTAssertTrue(BlockTextConverter.containsInlineMath(attributed))
+            return BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: true, theme: theme,
+                                                             fontScale: 1, math: math)
+        }
+        /// `task` with every box a plain bullet in its place, untagged.
+        func twin(_ task: NSAttributedString) -> NSAttributedString {
+            let twin = NSMutableAttributedString(attributedString: task)
+            while case let index = (twin.string as NSString).range(of: "☐").location, index != NSNotFound {
+                twin.replaceCharacters(in: NSRange(location: index, length: 1), with: "•")
+            }
+            twin.removeAttribute(.taskBox, range: NSRange(location: 0, length: twin.length))
+            return twin
+        }
+        func formulas(width: CGFloat, height: CGFloat) -> MathRendering {
+            MathRendering(inlineImage: { _, _, size in NSImage(size: NSSize(width: size * width, height: size * height)) },
+                          displayHeight: { _, _, _ in 0 })
+        }
+        for (name, math) in [("natural", formulas(width: 2, height: 1)), ("taller", formulas(width: 2, height: 2.4)),
+                             ("scaled to fit", formulas(width: 36, height: 1.4))] {
+            let task = converted("- [ ] $x^2$ opens a task line", math)
+            XCTAssertNotNil(task.attribute(.attachment, at: (task.string as NSString).range(of: "\u{FFFC}").location,
+                                           effectiveRange: nil) as? FittingMathAttachment, name)
+            let laidOut = lineBoxes(documentView(text: task, width: 400))
+            let plain = lineBoxes(documentView(text: twin(task), width: 400))
+            XCTAssertEqual(laidOut.count, plain.count, name)
+            for (line, expected) in zip(laidOut, plain) {
+                XCTAssertTrue(line.matches(expected), "\(name): task \(laidOut) plain \(plain)")
+            }
+        }
+        let math = formulas(width: 2, height: 1)
+        let list = converted(String(repeating: "- [ ] $x^2$ opens a task line\n", count: 1000), math)
+        let before = TaskBoxLine.probesLaidOutForTesting
+        let height = BlockHeightMeasurer.exactHeight(text: list, width: 400)
+        XCTAssertLessThanOrEqual(TaskBoxLine.probesLaidOutForTesting - before, 4, "probes for 1000 formula tasks")
+        XCTAssertEqual(height, BlockHeightMeasurer.exactHeight(text: twin(list), width: 400))
     }
 
     /// A line of nothing but a box (no item makes one: its markers put a
