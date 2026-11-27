@@ -421,6 +421,8 @@ struct SidebarResizeHandle: View {
     /// that clears the two above — a cancelled drag must not hand its start
     /// and limit to the next one.
     @GestureState private var isDragging = false
+    /// Right to left the sidebar is at the right, its handle on its left.
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         ZStack {
@@ -452,6 +454,7 @@ struct SidebarResizeHandle: View {
                             }
                             width = ColumnFloor.draggedWidth(start: startWidth ?? width,
                                                              travel: Double(value.translation.width),
+                                                             direction: layoutDirection,
                                                              range: minWidth...maxWidth, limit: limit ?? maxWidth)
                         }
                 )
