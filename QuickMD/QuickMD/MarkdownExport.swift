@@ -354,7 +354,8 @@ struct PrintableTableView: View, TableAlignmentProvider {
                     ForEach(0..<columnCount, id: \.self) { index in
                         PrintableMath.text(from: TableTextBuilder.printableCell(
                             index < headers.count ? headers[index] : "", isHeader: true, renderer: renderer),
-                                           maxWidth: printedCellWidth)
+                                           maxWidth: printedCellWidth,
+                                           ground: MathGround.tableHeader(theme, page: .white))
                             .foregroundColor(.black)
                             .multilineTextAlignment(textAlignmentFor(index))
                             .frame(maxWidth: .infinity, alignment: alignmentFor(index))
@@ -612,7 +613,7 @@ struct MarkdownPrintableBlockView: View {
                     .foregroundColor(.black)
 
             case .mathBlock(let latex):
-                PrintableMathBlockView(latex: latex)
+                PrintableMathBlockView(latex: latex, column: PrintableMath.columnWidth - listIndent)
 
             case .mermaidDiagram(let source):
                 if let image = mermaidImages[source] {
@@ -722,6 +723,8 @@ struct PrintableAlertView: View {
     private let renderer = MarkdownRenderer(colorScheme: .light)
 
     private var accent: Color { kind.accentColor(isDark: false) }
+    /// What its formulas are printed on: the tint over white paper.
+    private var ground: NSColor { MathGround.alert(kind, theme: renderer.theme, page: .white) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -742,20 +745,22 @@ struct PrintableAlertView: View {
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
                     PrintableMath.text(from: renderer.renderInline(text),
-                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent))
+                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
+                                       ground: ground)
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(Color(white: 0.2))
                 case .displayMath(let latex):
                     PrintableQuotedFormula(latex: latex,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
-                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
+                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index),
+                                           ground: ground)
                 }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(accent.opacity(0.06))
+        .background(accent.opacity(BlockLayout.Alert.tintOpacity))
         .overlay(alignment: .leading) {
             Rectangle().fill(accent).frame(width: 3)
         }
@@ -818,6 +823,9 @@ class PDFExportManager {
         savePanel.title = "Export as PDF"
         savePanel.message = "Choose a location to save the PDF"
         savePanels[key] = savePanel
+        // The pages are prepared while the reader picks a place (T3f): from
+        // the moment the panel opens, with the text at the command.
+        let early = EarlyExportPreparation(text: documentText) { await Self.prepare(documentText: $0) }
 
         savePanel.begin { response in
             let url = response == .OK ? savePanel.url : nil
@@ -825,14 +833,18 @@ class PDFExportManager {
             Task { @MainActor in
                 savePanels[key] = nil
                 defer { exporting.end(key) }
-                guard let url else { return }
-                let text = PrintPreparation.startingText(captured: documentText, window: target.state())
-                let toast = target.waitingToast()
-                waitingToasts[key] = toast
+                // Save: the text the window has now. Cancel: nil, and the
+                // ONE call below stops the early work (its renders, its page).
+                let text = url.map { _ in PrintPreparation.startingText(captured: documentText, window: target.state()) }
+                let toast = text == nil ? nil : target.waitingToast()
+                if let toast {
+                    waitingToasts[key] = toast
+                    toast.begin()
+                }
                 defer { waitingToasts[key] = nil }
-                toast.begin()
-                let document = await Self.prepare(documentText: text)
-                toast.end()
+                let pages = await early.pages(afterPanelSaving: text)
+                toast?.end()
+                guard let url, let document = pages else { return }
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
                     Self.showError("Failed to generate PDF")
                     return
@@ -841,6 +853,10 @@ class PDFExportManager {
                     try pdfData.write(to: url)
                 } catch {
                     Self.showError("Failed to save PDF: \(error.localizedDescription)")
+                    return
+                }
+                if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: true) {
+                    target.showMessage(message)
                 }
             }
         }
@@ -1075,6 +1091,11 @@ class PrintManager {
                 slot.end()
                 return
             }
+            // Diagrams that print as code only for lack of time: said in the
+            // window, under the panel (T3f).
+            if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: false) {
+                target.showMessage(message)
+            }
             // On its window (the reader's by now); nil = no document window:
             // the app-modal panel, as before.
             present(document, documentURL: documentURL, on: target.window, slot: slot)
@@ -1204,6 +1225,13 @@ struct ExportTarget {
         })
     }
 
+    /// A message in the window's toast (`DiagramPictures.outOfTimeMessage`);
+    /// nothing once the window closed.
+    func showMessage(_ message: String, for seconds: TimeInterval = DiagramPictures.outOfTimeMessageDuration) {
+        guard !closeWatch.didClose else { return }
+        context?.showMessage(message, seconds)
+    }
+
     /// The window now: closed, editing (its own session — not a path
     /// lookup, which a rename would fool), its text, whether the reader sees
     /// it and may type into it — the decision is `WindowState.isReadersWindow`
@@ -1229,28 +1257,33 @@ struct ExportTarget {
 
 /// `ImageRenderer` (vector PDF, print) draws any `NSViewRepresentable` as a
 /// yellow "unsupported" placeholder, so the printable views must never host
-/// `MTMathUILabel`; and SwiftUI `Text` drops `NSTextAttachment`, so inline math
+/// an AppKit view; and SwiftUI `Text` drops `NSTextAttachment`, so inline math
 /// cannot ride the attachment the on-screen `NSTextView` uses either. Both go
-/// through `MathImage` → SwiftUI `Image` instead: display math as a centred
-/// image block, inline math as `Text(Image)` runs interpolated into the
-/// paragraph, sitting on the text baseline.
+/// through `MathFormula.render` (the screen's entry, with its colour rule) →
+/// SwiftUI `Image` instead: display math as a centred image block, inline
+/// math as `Text(Image)` runs interpolated into the paragraph, sitting on the
+/// text baseline. Print is black on white paper (`background`), so an
+/// author's white prints black (`MathColorRule`).
 enum PrintableMath {
-    static func displayImage(_ latex: String) -> NSImage? {
-        var mathImage = MathImage(latex: latex, fontSize: BlockLayout.Math.fontSize, textColor: .black)
-        let (error, image, _) = mathImage.asImage()
-        return error == nil ? image : nil
+    /// A display formula's image on one line (a formula inside a quote or
+    /// an alert; a `$$` block takes its layout in the printed column,
+    /// `PrintableMathBlockView`).
+    static func displayImage(_ latex: String, textColor: NSColor = .black,
+                             background: NSColor = .white) -> NSImage? {
+        MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
+                                  background: background, columnWidth: 0)
+            .map { MathFormula.rendered($0).image }
     }
 
     /// `color`: a formula that is link text prints in the link's colour
     /// (v1.16, as on screen); black otherwise.
-    static func inlineImage(_ latex: String, fontSize: CGFloat = 14,
-                            color: NSColor = .black) -> (image: NSImage, descent: CGFloat)? {
-        var mathImage = MathImage(latex: latex, fontSize: fontSize, textColor: color,
-                                  labelMode: .text, textAlignment: .left)
-        let (error, image, info) = mathImage.asImage()
-        // Nothing drawn: the italic literal, as on screen (`MathInk`).
-        guard error == nil, let image, MathInk.drawsSomething(latex, image: image) else { return nil }
-        return (image, info?.descent ?? 0)
+    static func inlineImage(_ latex: String, fontSize: CGFloat = 14, color: NSColor = .black,
+                            background: NSColor = .white) -> (image: NSImage, descent: CGFloat)? {
+        guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color, background: background,
+                                                labelMode: .text, textAlignment: .left),
+              // Nothing drawn: the italic literal, as on screen (`MathInk`).
+              MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
+        return (rendered.image, rendered.descent)
     }
 
     /// The paragraph as SwiftUI `Text`, with every `$…$` segment replaced by its
@@ -1275,8 +1308,11 @@ enum PrintableMath {
 
     /// `maxWidth`: the printed width of the text the formulas sit in (a
     /// table cell's, a quote body's; the column by default).
-    static func text(from attributed: AttributedString, fontSize: CGFloat = 14,
-                     maxWidth: CGFloat = columnWidth) -> Text {
+    static func text(from source: AttributedString, fontSize: CGFloat = 14,
+                     maxWidth: CGFloat = columnWidth, ground: NSColor = .white) -> Text {
+        // A `<br>` line in an item or a definition starts where a hard
+        // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
+        let attributed = MarkdownRenderer.printedLines(source)
         guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
 
         var result = Text("")
@@ -1302,7 +1338,7 @@ enum PrintableMath {
                     index = end
                 }
                 if let rendered = inlineImage(latex, fontSize: fontSize,
-                                              color: linkColor.map { NSColor($0) } ?? .black),
+                                              color: linkColor.map { NSColor($0) } ?? .black, background: ground),
                    let image = fitted(rendered.image, maxWidth: maxWidth) {
                     // Sit the image on the baseline: its own descent goes below.
                     let descent = rendered.descent * image.size.height / rendered.image.size.height
@@ -1331,6 +1367,8 @@ struct PrintableQuotedFormula: View {
     /// Right after another display formula: one padding between them, as
     /// on screen (the body's `VStack` spacing of 4 is taken back).
     var followsDisplay = false
+    /// What it is printed on (an alert's tint; white paper otherwise).
+    var ground: NSColor = .white
 
     /// A quote's (or alert's, level 0) body width in print: the column less
     /// the box's 2 × 12 padding and 3 + 8 per level bar, and less the
@@ -1340,7 +1378,7 @@ struct PrintableQuotedFormula: View {
     }
 
     var body: some View {
-        if let typeset = PrintableMath.displayImage(latex),
+        if let typeset = PrintableMath.displayImage(latex, background: ground),
            let image = PrintableMath.fitted(typeset, maxWidth: maxWidth) {
             // Never wider than the body: scaled down to fit, never below 50 %
             // — then the source, as on screen (`FittingMathAttachment`).
@@ -1361,15 +1399,27 @@ struct PrintableQuotedFormula: View {
 }
 
 /// Display math for print / PDF (see `PrintableMath`). Falls back to the
-/// LaTeX source in monospace when SwiftMath cannot typeset it.
+/// LaTeX source in monospace when SwiftMath cannot typeset it. Laid out and
+/// placed by the screen's rule against the printed column
+/// (`MathFormula.displayBlock`): scaled down to fit on one line, to 0.7 at
+/// most; past that broken into lines drawn at 0.7, or shrunk to the column
+/// when it cannot break; centred — never wider than the column, so never
+/// drawn into the page margin and never cut.
 struct PrintableMathBlockView: View {
     let latex: String
+    /// The printed column: the page's, or under a list item the item's
+    /// (`PrintableBlockView` pads the block by the item's indent).
+    var column: CGFloat = PrintableMath.columnWidth
 
     var body: some View {
         Group {
-            if let image = PrintableMath.displayImage(latex) {
+            if let block = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
+                                                    background: .white, columnWidth: column) {
+                let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .resizable()
+                    .frame(width: box.width, height: image.size.height * box.width / max(image.size.width, 1))
+                    .frame(width: column, height: box.height)
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))

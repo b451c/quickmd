@@ -387,6 +387,9 @@ enum BlockLayout {
     // MARK: GFM alerts
 
     enum Alert {
+        /// The alert's tint: its accent colour at this opacity over the page
+        /// (screen and print; what its formulas are drawn on, `MathGround`).
+        static let tintOpacity: CGFloat = 0.06
         static let horizontalPadding: CGFloat = 12
         static let verticalPadding: CGFloat = 10
         /// VStack spacing between the icon/title row and the body.
@@ -814,6 +817,106 @@ enum BlockLayout {
         /// header), until `measureMathRows` replaces it on the main actor. The
         /// same 100 pt an unloaded image starts at.
         static let placeholderHeight: CGFloat = 100
+
+        /// The least a `$$` formula is scaled to fit its column on one line,
+        /// and the scale a BROKEN formula is drawn at: 0.7 of the `$$` size
+        /// (20 pt), i.e. 14 pt, the body text (`VerticalRhythm.bodySize`), at
+        /// every zoom. A formula that would need less breaks into lines
+        /// (`MathLineBreaking`) and stays at this scale: lines are added, the
+        /// type never shrinks further and never grows back while broken; one
+        /// that cannot break shrinks below it to the column (owner, board 3,
+        /// 2026-11-26: nothing is ever cut). Why "continuous" (owner, board 1
+        /// of round 9, candidate D): a broken formula that grew to fill its
+        /// column made the type jump DOWN when the window widened (a saw of
+        /// up to 9 pt at the half-size floor, 5.5 pt at 0.7); held at the
+        /// floor, a wider window never shows a smaller formula. Inline
+        /// formulas keep their own floor (`FittingMathAttachment.minimumScale`).
+        static let minimumDisplayScale: CGFloat = 0.7
+
+        /// Whether a `$$` formula `formulaWidth` wide at its natural size must
+        /// break to fit a column `columnWidth` wide: it does not fit even at
+        /// `minimumDisplayScale`. A column of 0 (not laid out yet) breaks nothing.
+        static func needsBreaking(formulaWidth: CGFloat, columnWidth: CGFloat) -> Bool {
+            columnWidth > 0 && formulaWidth * minimumDisplayScale > columnWidth
+        }
+
+        /// The column widths a broken formula is laid out for are rounded down
+        /// to a multiple of this: a live resize breaks a formula anew (and
+        /// typesets its lines) only when the column crosses a multiple of 32
+        /// points. The lines chosen are kept per bucket (`MathFormula.displayGeometry`).
+        /// A broken formula's type is the same at every width
+        /// (`minimumDisplayScale`), so a bucket edge can change its lines but
+        /// never its type; a line is added at most one bucket before the
+        /// column alone would need it.
+        static let wrapBucket: CGFloat = 32
+
+        /// How wide (at the formula's natural size) the lines of a formula
+        /// broken for a column `columnWidth` wide are filled: the column, in
+        /// whole `wrapBucket`s (at least one), at `minimumDisplayScale`.
+        static func wrapWidth(columnWidth: CGFloat) -> CGFloat {
+            max(wrapBucket, (columnWidth / wrapBucket).rounded(.down) * wrapBucket) / minimumDisplayScale
+        }
+
+        /// The lines of a broken formula: baselines at least this many ems of
+        /// the formula's font apart (TeX's baselineskip, 1.2 × the size) …
+        static let brokenLineSpacing: CGFloat = 1.2
+        /// … and at least this many ems between the ink of one line and the
+        /// next, so the limits of a sum or a tall fraction keep clear of the
+        /// line above (the engine's own fitter let them touch, board W3).
+        static let brokenLineGap: CGFloat = 0.25
+        /// The first line starts at the column's left edge; the lines after it
+        /// start this many ems (a quad) further right, so a continuation reads
+        /// as one (owner's board, round 6).
+        static let continuationIndent: CGFloat = 1
+
+        /// How a `$$` formula whose layout (`MathFormula.displayLayout`) is
+        /// `formulaWidth` wide is scaled in a column `columnWidth` wide — THE
+        /// one place that decides it:
+        /// - on one line: 1 when it fits, else down to the column (the layout
+        ///   already decided that this is `minimumDisplayScale` or more, or
+        ///   less only when it cannot break);
+        /// - broken (`isBroken`): `minimumDisplayScale`, whatever room the
+        ///   column leaves (its lines are filled for it, `wrapWidth`), less
+        ///   only if a line were wider than the column at that scale.
+        /// A column of 0 (not laid out yet) scales nothing.
+        static func displayScale(formulaWidth: CGFloat, isBroken: Bool, columnWidth: CGFloat) -> CGFloat {
+            guard columnWidth > 0 else { return 1 }
+            let fit = formulaWidth > columnWidth ? columnWidth / formulaWidth : 1
+            return isBroken ? min(minimumDisplayScale, fit) : fit
+        }
+
+        /// Where a `$$` formula goes in a column `columnWidth` wide — ONE rule
+        /// for the view (`MathFormulaView`), the measurer
+        /// (`MathRendering.displayFormulaHeight`) and print
+        /// (`PrintableMathBlockView`, against the printed column), all through
+        /// `MathFormula.displayBlock`, as the inline formulas have
+        /// `FittingMathAttachment` (v1.17). `size` is the size of the
+        /// formula's layout in that column (`MathFormula.displayLayout`),
+        /// `isBroken` whether that layout is broken into lines; the box is
+        /// that size times `displayScale`, centred: never wider than the
+        /// column; as wide as the column when a formula on one line is
+        /// scaled; a broken formula's box is usually narrower (its lines at
+        /// `minimumDisplayScale`). The view is handed the column its row was
+        /// measured for (`MathBlockView.columnWidth`), so it draws the
+        /// measured lines at the measured scale. Its height, rounded up to a whole point, is the
+        /// row's: a formula that fits keeps its image's size exactly.
+        ///
+        /// Why our own layout and not the engine's line breaking at the
+        /// view's width: until 1.17 the view (`MTMathUILabel`) typeset at its
+        /// frame's width while the measurer typeset at 0. A frame rounded a
+        /// fraction of a point narrower than the formula broke its last atoms
+        /// onto a second line below the measured row, under the next block;
+        /// and the engine's fitter breaks between juxtaposed factors.
+        static func displayFrame(formula size: CGSize, isBroken: Bool, columnWidth: CGFloat) -> CGRect {
+            let scale = displayScale(formulaWidth: size.width, isBroken: isBroken, columnWidth: columnWidth)
+            // The 0.001 keeps a product like 13.0000001 from adding a point;
+            // a box scaled to the column is the column exactly.
+            let fills = size.width * scale >= columnWidth - 0.001
+            let box = scale < 1
+                ? CGSize(width: fills ? columnWidth : size.width * scale, height: ceil(size.height * scale - 0.001))
+                : size
+            return CGRect(x: (columnWidth - box.width) / 2, y: 0, width: box.width, height: box.height)
+        }
     }
 
     // MARK: Mermaid
@@ -944,7 +1047,7 @@ enum BlockLayout {
 /// The two things measurement needs from the math engine. Injected rather than
 /// called directly so this file stays free of the vendored SwiftMath sources
 /// (see the file header): production installs `MathRendering.swiftMath`
-/// (`MathBlockView.swift`), the parity tests install a deterministic stub.
+/// (`MathFormula.swift`), the parity tests install a deterministic stub.
 ///
 /// `MathRendering.swiftMath` is MAIN-ACTOR-ONLY — see the thread rule in the
 /// file header. An off-main `measure` takes `math: nil` and defers those rows.
@@ -955,29 +1058,56 @@ struct MathRendering {
     /// colour, or nil when the LaTeX does not typeset (the caller then falls
     /// back to an italic literal).
     let inlineImage: (_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat) -> NSImage?
-    /// Height `MTMathUILabel` will take for a display-math block.
+    /// Height of the formula a `$$` block draws at its natural size. Rows ask
+    /// `displayFormulaHeight`, which takes the box in the column when the
+    /// engine also gives `displayBox`; a stub without it is as tall at every
+    /// width.
     let displayHeight: (_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat) -> CGFloat
     /// False when the engine cannot typeset this display formula at all (an
-    /// unsupported command such as `\not\le`). `MTMathUILabel` would draw an
+    /// unsupported command such as `\not\le`). The `$$` view would draw an
     /// empty row for it, so `substitutingUntypesettableMath` shows the source
     /// instead. Defaults to "always typesets" so stubs keep their old behaviour.
     var typesets: (_ latex: String) -> Bool = { _ in true }
     /// Renders a display formula inside a quote or alert body
-    /// (`DisplayMathAttribute`) at `fontSize` points, display style, or nil
-    /// when it does not typeset. nil = `inlineImage` stands in (stubs, the
-    /// search placeholder: only the attachment character matters there).
-    var displayImage: ((_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat) -> NSImage?)?
-    /// Renders one inline formula as `inlineImage` does, in `color` instead of
-    /// the theme's text colour: a formula that is link text (`[$x$](u)`) takes
-    /// the link's colour (v1.16). The colour is an INPUT of the image, so the
-    /// engine is not touched. nil = `inlineImage` stands in (stubs, the search
+    /// (`DisplayMathAttribute`) at `fontSize` points, display style, on
+    /// `ground` (`MathGround`: the page, an alert's tint), or nil when it does
+    /// not typeset. nil = `inlineImage` stands in (stubs, the search
     /// placeholder: only the attachment character matters there).
-    var inlineImageInColor: ((_ latex: String, _ fontSize: CGFloat, _ color: NSColor) -> NSImage?)?
+    var displayImage: ((_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat,
+                        _ ground: NSColor) -> NSImage?)?
+    /// Renders one inline formula as `inlineImage` does, in `color` instead of
+    /// the theme's text colour — a formula that is link text (`[$x$](u)`)
+    /// takes the link's colour (v1.16) — drawn on `ground` instead of the
+    /// page (v1.17: a table's header band, an alert's tint, `MathGround`; the
+    /// colours an author wrote are judged against it, `MathColorRule`). Both
+    /// are INPUTS of the image, so the engine is not touched. nil =
+    /// `inlineImage` stands in (stubs, the search placeholder: only the
+    /// attachment character matters there).
+    var inlineImageInColor: ((_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat,
+                              _ color: NSColor, _ ground: NSColor) -> NSImage?)?
+    /// The box a `$$` block's formula takes in a column `columnWidth` wide
+    /// (v1.17, `MathFormula.displayBlock`: its layout there, one line or
+    /// broken, scaled by `BlockLayout.Math.displayFrame`), the box
+    /// `MathFormulaView` draws in. nil (stubs) = `displayHeight` at every width.
+    var displayBox: ((_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat,
+                      _ columnWidth: CGFloat) -> CGSize)?
+
+    /// The height of a `$$` block's formula in a column `columnWidth` wide
+    /// (`displayBox`).
+    func displayFormulaHeight(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
+                              columnWidth: CGFloat) -> CGFloat {
+        guard let displayBox else { return displayHeight(latex, theme, fontScale) }
+        return displayBox(latex, theme, fontScale, columnWidth).height
+    }
 
     /// The image an inline formula is drawn with: in `color` when it is link
-    /// text (`inlineImageInColor`), else in the theme's text colour.
-    func formulaImage(_ latex: String, theme: MarkdownTheme, fontSize: CGFloat, color: NSColor?) -> NSImage? {
-        if let color, let inColor = inlineImageInColor { return inColor(latex, fontSize, color) }
+    /// text, on `ground` when it is not on the page (`inlineImageInColor`),
+    /// else in the theme's text colour on its page (`inlineImage`).
+    func formulaImage(_ latex: String, theme: MarkdownTheme, fontSize: CGFloat, color: NSColor?,
+                      ground: NSColor? = nil) -> NSImage? {
+        if color != nil || ground != nil, let inColor = inlineImageInColor {
+            return inColor(latex, theme, fontSize, color ?? NSColor(theme.textColor), ground ?? MathGround.page(theme))
+        }
         return inlineImage(latex, theme, fontSize)
     }
 
@@ -1014,6 +1144,44 @@ struct MathRendering {
 
 // MARK: - Formula attachments
 
+// MARK: - What a formula is drawn on (v1.17)
+
+/// The colour a formula of each text kind is drawn on: what `MathColorRule`
+/// judges the colours an author wrote against. The page is not always it —
+/// Auto light's header band and alert tints are darker than its page, so a
+/// grey that reads on the page at 4.5 : 1 is below it there and is drawn
+/// darker. The ONE place that knows each kind's background:
+/// the converters take it as `ground` (nil = the page), and the view, the
+/// measurer, selection and print of that kind all pass it.
+enum MathGround {
+    /// The page: paragraphs, headings, quotes, table body cells, `$$` blocks.
+    static func page(_ theme: MarkdownTheme) -> NSColor { NSColor(theme.backgroundColor) }
+
+    /// A table's header band (`headerBackgroundColor`, `TableTextBuilder` and
+    /// the printed table) over `page` (nil = the theme's; print: white).
+    static func tableHeader(_ theme: MarkdownTheme, page: NSColor? = nil) -> NSColor {
+        composite(NSColor(theme.headerBackgroundColor), over: page ?? self.page(theme))
+    }
+
+    /// An alert's body: its accent at `BlockLayout.Alert.tintOpacity` over
+    /// `page` (`AlertBlockView`; print: white).
+    static func alert(_ kind: AlertKind, theme: MarkdownTheme, page: NSColor? = nil) -> NSColor {
+        let accent = NSColor(kind.accentColor(isDark: theme.isDark))
+        return composite(accent.withAlphaComponent(accent.alphaComponent * BlockLayout.Alert.tintOpacity),
+                         over: page ?? self.page(theme))
+    }
+
+    /// `color` (translucent or not) painted over `ground`, in sRGB.
+    static func composite(_ color: NSColor, over ground: NSColor) -> NSColor {
+        guard let front = color.usingColorSpace(.sRGB), let back = ground.usingColorSpace(.sRGB) else { return ground }
+        let alpha = front.alphaComponent
+        func blend(_ f: CGFloat, _ b: CGFloat) -> CGFloat { f * alpha + b * (1 - alpha) }
+        return NSColor(srgbRed: blend(front.redComponent, back.redComponent),
+                       green: blend(front.greenComponent, back.greenComponent),
+                       blue: blend(front.blueComponent, back.blueComponent), alpha: 1)
+    }
+}
+
 /// The attachment a typeset formula is embedded as (inline and quote display
 /// formulas, every kind). An attachment cannot wrap, so the width it may take
 /// is the line it sits on — the line fragment TextKit offers (the text's or
@@ -1028,12 +1196,18 @@ struct MathRendering {
 ///   code-font LaTeX of a display formula), wrapped to that width, as one
 ///   box. Never past the line, never into a neighbouring cell.
 /// Decided in layout from the same string, so the measurer and the view agree
-/// at every width; centred on `capHeight` like any formula. Copy and search
-/// still see the formula (its attachment character and source tag).
+/// at every width; centred on `capHeight` like any formula — by the image's
+/// `alignmentRect` (v1.17): a typeset formula's is the engine's own box
+/// (`MathFormula.Typeset.alignment`), so ink drawn outside that box (a
+/// root's degree) hangs above or below without moving the baseline; any
+/// other image's is the whole image. Copy and search still see the formula
+/// (its attachment character and source tag).
 final class FittingMathAttachment: NSTextAttachment {
     static let minimumScale: CGFloat = 0.5
 
     private let capHeight: CGFloat
+    /// The image's `alignmentRect` when it was attached (image points).
+    private let alignment: CGRect
     private let source: NSAttributedString
 
     /// The underline of the link text a formula is part of (`[$x$](u)`):
@@ -1052,25 +1226,41 @@ final class FittingMathAttachment: NSTextAttachment {
     /// `drawLinkUnderline`. Its image already comes in the link's colour.
     init(image: NSImage, capHeight: CGFloat, source: NSAttributedString, linkUnderline: LinkUnderline? = nil) {
         self.capHeight = capHeight
+        self.alignment = image.alignmentRect.isEmpty ? CGRect(origin: .zero, size: image.size) : image.alignmentRect
         self.source = source
         self.linkUnderline = linkUnderline
         super.init(data: nil, ofType: nil)
         self.image = image
-        bounds = Self.bounds(for: image.size, capHeight: capHeight, availableWidth: .greatestFiniteMagnitude)
+        bounds = Self.bounds(for: image.size, capHeight: capHeight, availableWidth: .greatestFiniteMagnitude,
+                             alignment: alignment)
     }
 
     required init?(coder: NSCoder) {
         capHeight = 0
+        alignment = .zero
         source = NSAttributedString()
         linkUnderline = nil
         super.init(coder: coder)
     }
 
-    /// `size` scaled to fit `availableWidth` (never up), centred on `capHeight`.
-    static func bounds(for size: NSSize, capHeight: CGFloat, availableWidth: CGFloat) -> CGRect {
+    /// `size` scaled to fit `availableWidth` (never up), its `alignment` box
+    /// (image points; nil = the whole image) centred on `capHeight`. The
+    /// result's `minY` is how far above the baseline the image's bottom lies.
+    static func bounds(for size: NSSize, capHeight: CGFloat, availableWidth: CGFloat,
+                       alignment: CGRect? = nil) -> CGRect {
         let scale = size.width > availableWidth && availableWidth > 0 ? availableWidth / size.width : 1
         let width = size.width * scale, height = size.height * scale
-        return CGRect(x: 0, y: (capHeight - height) / 2, width: width, height: height)
+        let box = alignment ?? CGRect(origin: .zero, size: size)
+        return CGRect(x: 0, y: (capHeight - box.height * scale) / 2 - box.minY * scale, width: width, height: height)
+    }
+
+    /// How far above the baseline this formula's bottom lies when it is laid
+    /// out `size` big (natural or scaled): `bounds(for:)`'s rule, for the
+    /// underline that has to find the line's baseline from the laid-out box.
+    func bottomAboveBaseline(laidOut size: CGSize) -> CGFloat {
+        guard let image, image.size.width > 0 else { return (capHeight - size.height) / 2 }
+        let scale = size.width / image.size.width
+        return (capHeight - alignment.height * scale) / 2 - alignment.minY * scale
     }
 
     /// Whether a formula `width` wide shows its source in `availableWidth`.
@@ -1115,7 +1305,7 @@ final class FittingMathAttachment: NSTextAttachment {
         if Self.showsSource(width: size.width, availableWidth: available) {
             return sourceBounds(availableWidth: available)
         }
-        return Self.bounds(for: size, capHeight: capHeight, availableWidth: available)
+        return Self.bounds(for: size, capHeight: capHeight, availableWidth: available, alignment: alignment)
     }
 
     /// The formula's image — or, for a box laid out as its source (its
@@ -1319,7 +1509,7 @@ final class FittingMathAttachment: NSTextAttachment {
                 let bottom = origin.y + fragment.minY + location.y
                 let frame = CGRect(x: origin.x + fragment.minX + location.x, y: bottom - size.height,
                                    width: size.width, height: size.height)
-                formula.drawLinkUnderline(frame: frame, baseline: bottom + (formula.capHeight - size.height) / 2,
+                formula.drawLinkUnderline(frame: frame, baseline: bottom + formula.bottomAboveBaseline(laidOut: size),
                                           lineBottom: origin.y + used.maxY)
             }
         }
@@ -1362,16 +1552,20 @@ enum BlockTextConverter {
     ///
     /// `mathFontSize`: the size formulas are typeset at and centred against —
     /// nil is the body text's, 14 × `fontScale` (paragraphs, quotes, table
-    /// cells); a heading passes its own (`makeMathString`).
+    /// cells); a heading passes its own (`makeMathString`). `ground`: what
+    /// the formulas are drawn on when it is not the page (`MathGround`).
     static func makeNSAttributedString(from attributed: AttributedString,
                                        hasInlineMath: Bool,
                                        theme: MarkdownTheme,
                                        fontScale: CGFloat,
                                        mathFontSize: CGFloat? = nil,
+                                       ground: NSColor? = nil,
                                        math: MathRendering) -> NSAttributedString {
         let mathFontSize = mathFontSize ?? 14 * fontScale
+        // `documentText`: AppKit's attributes and the task box's tag
+        // (`TaskBoxLine`), which `\.appKit` alone would drop.
         guard hasInlineMath else {
-            return (try? NSAttributedString(attributed, including: \.appKit))
+            return (try? NSAttributedString(attributed, including: \.documentText))
                 ?? NSAttributedString(string: String(attributed.characters))
         }
 
@@ -1384,7 +1578,7 @@ enum BlockTextConverter {
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     let slice = AttributedString(attributed[attrIndex..<end])
-                    if let ns = try? NSAttributedString(slice, including: \.appKit) {
+                    if let ns = try? NSAttributedString(slice, including: \.documentText) {
                         result.append(ns)
                     } else {
                         result.append(NSAttributedString(string: str))
@@ -1401,7 +1595,8 @@ enum BlockTextConverter {
                     attrIndex = end
                 }
 
-                if let image = math.formulaImage(latex, theme: theme, fontSize: mathFontSize, color: link?.color) {
+                if let image = math.formulaImage(latex, theme: theme, fontSize: mathFontSize, color: link?.color,
+                                                 ground: ground) {
                     // Centred against the cap height of the text around it
                     // (14 pt body × zoom, or the heading's); scaled down when
                     // wider than the line, its source when even half its size
@@ -1531,12 +1726,15 @@ enum BlockTextConverter {
     /// in runs, as one string.
     ///
     /// `mathFontSize`: inline formulas' size (nil = body text; a heading
-    /// passes its own). Same thread rule as every converter call: pass the
-    /// real engine only on the main thread.
+    /// passes its own). `ground`: what the formulas are drawn on when it is
+    /// not the page (`MathGround`: an alert's tint, a table's header band).
+    /// Same thread rule as every converter call: pass the real engine only
+    /// on the main thread.
     static func makeMathString(from attributed: AttributedString,
                                mathFontSize: CGFloat? = nil,
                                theme: MarkdownTheme,
                                fontScale: CGFloat,
+                               ground: NSColor? = nil,
                                math: MathRendering) -> NSAttributedString {
         guard needsMath(attributed) else {
             return makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
@@ -1564,11 +1762,11 @@ enum BlockTextConverter {
                     if let display {
                         isDisplay = true
                         result.append(displayFormula(display, theme: theme, fontScale: fontScale,
-                                                     followsDisplay: previousWasDisplay, math: math))
+                                                     followsDisplay: previousWasDisplay, ground: ground, math: math))
                     } else {
                         result.append(makeNSAttributedString(from: line, hasInlineMath: true, theme: theme,
                                                              fontScale: fontScale, mathFontSize: mathFontSize,
-                                                             math: math))
+                                                             ground: ground, math: math))
                     }
                     plainStart = lineEnd
                 }
@@ -1582,10 +1780,12 @@ enum BlockTextConverter {
     }
 
     /// A quote or alert body as its text view shows it: `renderQuotedBody`'s
-    /// output (`attributed`) through `makeMathString` at the body size.
+    /// output (`attributed`) through `makeMathString` at the body size; an
+    /// alert's formulas on its tint (`ground`, `MathGround.alert`).
     static func quotedBody(_ attributed: AttributedString, renderer: MarkdownRenderer,
-                           math: MathRendering) -> NSAttributedString {
-        makeMathString(from: attributed, theme: renderer.theme, fontScale: renderer.fontScale, math: math)
+                           ground: NSColor? = nil, math: MathRendering) -> NSAttributedString {
+        makeMathString(from: attributed, theme: renderer.theme, fontScale: renderer.fontScale, ground: ground,
+                       math: math)
     }
 
     /// A heading title as its text view shows it: `renderHeader`'s output
@@ -1598,8 +1798,11 @@ enum BlockTextConverter {
 
     /// One display formula of a quote or alert body (see `makeMathString`).
     private static func displayFormula(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
-                                       followsDisplay: Bool, math: MathRendering) -> NSAttributedString {
-        let render = math.displayImage ?? math.inlineImage
+                                       followsDisplay: Bool, ground: NSColor?, math: MathRendering) -> NSAttributedString {
+        let ground = ground ?? MathGround.page(theme)
+        let render: (String, MarkdownTheme, CGFloat) -> NSImage? = math.displayImage.map { display in
+            { latex, theme, size in display(latex, theme, size, ground) }
+        } ?? math.inlineImage
         // Fallback limits (accepted, as for a `$$` block that becomes a
         // ```latex block): the LaTeX keeps its own line breaks, so one body
         // line can show as several; the search fallback before the first
@@ -1650,21 +1853,31 @@ enum BlockTextConverter {
     }
 
     /// Info strings that mean "plain text": the block shows no token colours.
-    /// `text` is GitHub Linguist's "Text" language (`tm_scope: none`), and
-    /// `fundamental` / `parindent` its one-word aliases; `plaintext` is the
-    /// plain-text id of highlight.js, Prism and VS Code. GitHub draws all four
-    /// uncoloured (`gh api markdown`: `<pre lang="text"><code>…` with no
-    /// `pl-*` spans). Deliberately NOT here: `txt` (GitHub colours it as
-    /// Linguist's "Adblock Filter List"), `console` (shell session), and
-    /// unknown words / no info string, which keep the generic colouring.
-    static let plainTextLanguages: Set<String> = ["text", "plaintext", "fundamental", "parindent"]
+    /// - `text` is GitHub Linguist's "Text" language (`tm_scope: none`), and
+    ///   `fundamental` / `parindent` its one-word aliases; `plaintext` is the
+    ///   plain-text id of highlight.js, Prism and VS Code (1.15).
+    /// - Board 2 (1.17), the words writers use for "do not highlight this":
+    ///   `plain`, `none`, `nohighlight` / `no-highlight` (highlight.js's own
+    ///   opt-out), `output` and `log` (a program's output, a log file).
+    ///   GitHub draws every one uncoloured (`gh api markdown`, no `pl-*`
+    ///   span, 2026-11-27).
+    /// - `txt`: GitHub colours it as Linguist's "Adblock Filter List", but a
+    ///   writer who names a block `txt` means a text file; plain here.
+    /// Deliberately NOT here: `console` (GitHub colours a shell session) and
+    /// any other unknown word, which keeps the generic colouring.
+    static let plainTextLanguages: Set<String> = ["text", "plaintext", "fundamental", "parindent",
+                                                   "plain", "none", "nohighlight", "no-highlight",
+                                                   "output", "log", "txt"]
 
     /// Whether a fenced block with info string `language` gets token colours.
     /// The language is the info string's first word, case-insensitive
     /// (Linguist matches names and aliases that way; ```` ```text title=x ````
-    /// is still text).
+    /// is still text). No info string — a bare fence, and code indented
+    /// under a list item — is plain (board 2, 1.17): GitHub draws it without
+    /// colours, and the generic highlighter's guess painted log output,
+    /// directory trees, ASCII tables and prose in code colours.
     static func colorsCodeTokens(language: String) -> Bool {
-        let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first ?? ""
+        guard let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first else { return false }
         return !plainTextLanguages.contains(word.lowercased())
     }
 
@@ -1742,8 +1955,28 @@ extension NSTextView {
         usesFindBar = false
         // Touch the TextKit 1 layout manager up front (macOS 12+ text views
         // start in TextKit 2 and switch on first access) so display and
-        // measurement share one text storage from the start.
-        _ = layoutManager
+        // measurement share one text storage from the start, and give it the
+        // document's line rule (a task box never raises its line), as the
+        // measurer's stack has (`BlockHeightMeasurer.laidOut`).
+        layoutManager?.delegate = TaskBoxLine.rule
+    }
+
+    /// A second TextKit 1 stack on this view's own text storage, to measure
+    /// the text at a proposed width without touching the display container
+    /// (`SelfSizingTextView.measuredHeight`): the container's width is set
+    /// per measurement, its height unbounded, no padding, and the document's
+    /// line rule (`TaskBoxLine`) — the recipe `BlockHeightMeasurer.exactHeight`
+    /// runs, so a row reports the height it is measured at and drawn at.
+    func addMeasuringStack() -> (layoutManager: NSLayoutManager, container: NSTextContainer) {
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        let layoutManager = NSLayoutManager()
+        layoutManager.delegate = TaskBoxLine.rule
+        layoutManager.addTextContainer(container)
+        textStorage?.addLayoutManager(layoutManager)
+        return (layoutManager, container)
     }
 }
 
@@ -1924,6 +2157,18 @@ enum MermaidGeometryStore {
             BlockLayout.Mermaid.diagramHeight($0, fontScale: fontScale, contentWidth: contentWidth)
         }
     }
+
+    #if DEBUG
+    /// Unit tests only: puts back the entry a test found before it `set` one
+    /// (nil: there was none), so the process-wide store is left as it was
+    /// (constraint 28: a later test never sees this one's diagram).
+    static func restoreForTesting(_ geometry: BlockLayout.Mermaid.Geometry?, source: String, isDark: Bool) {
+        let key = key(source: source, isDark: isDark)
+        lock.lock()
+        defer { lock.unlock() }
+        geometries[key] = geometry
+    }
+    #endif
 }
 
 // MARK: - Mermaid snapshots
@@ -2173,9 +2418,9 @@ enum BlockHeightMeasurer {
     /// Height of `ns` laid out at `width` by a standalone TextKit 1 stack.
     ///
     /// Deliberately the same recipe `SelfSizingTextView.measuredHeight` runs on
-    /// its measuring layout manager: `lineFragmentPadding = 0`, an unbounded
-    /// container height, `ensureLayout`, `ceil(usedRect.height)`. Anything else
-    /// here breaks parity.
+    /// its measuring stack (`addMeasuringStack`): `lineFragmentPadding = 0`, an unbounded
+    /// container height, the line rule (`TaskBoxLine`), `ensureLayout`,
+    /// `ceil(usedRect.height)`. Anything else here breaks parity.
     static func exactHeight(text ns: NSAttributedString, width: CGFloat) -> CGFloat {
         autoreleasepool {
             let (layoutManager, container, storage) = laidOut(ns, width: width)
@@ -2226,6 +2471,8 @@ enum BlockHeightMeasurer {
         -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: ns)
         let layoutManager = NSLayoutManager()
+        // The text views' line rule (`configureForSelfSizing`).
+        layoutManager.delegate = TaskBoxLine.rule
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -2374,13 +2621,14 @@ enum BlockHeightMeasurer {
                 heights.append(ink.height + 2 * BlockLayout.Quote.verticalPadding)
                 kinds.append(.exact)
 
-            case .alert(_, let content):
+            case .alert(let kind, let content):
                 var height = alertTitleRowHeight
                     + 2 * BlockLayout.Alert.verticalPadding
                     + 2 * BlockLayout.Document.alertOuterVerticalPadding
                 if !content.isEmpty {
-                    // As a quote body (deferred when it has formulas).
+                    // As a quote body (deferred when it has formulas), on the tint.
                     if let ns = quotedBodyString(content, block: block, renderer: renderer,
+                                                 ground: MathGround.alert(kind, theme: theme),
                                                  reusing: reusing, math: math) {
                         converted[block.id] = ns
                         height += BlockLayout.Alert.stackSpacing
@@ -2442,7 +2690,9 @@ enum BlockHeightMeasurer {
 
             case .mathBlock(let latex):
                 if let math {
-                    heights.append(math.displayHeight(latex, theme, fontScale) + mathChrome)
+                    // Fitted to its column: under a list item, the item's.
+                    heights.append(math.displayFormulaHeight(latex, theme: theme, fontScale: fontScale,
+                                                             columnWidth: column) + mathChrome)
                 } else {
                     mathPendingRows.append(heights.count)
                     heights.append(BlockLayout.Math.placeholderHeight + mathChrome)
@@ -2687,10 +2937,10 @@ enum BlockHeightMeasurer {
                 heights[index] = ink.height + 2 * BlockLayout.Quote.verticalPadding
                 rhythm[index] = boxRhythm(block, fontScale: fontScale, quoteInk: ink)
 
-            case .alert(_, let content):
+            case .alert(let kind, let content):
                 let ns = reusing[block.id]
                     ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                     math: math)
+                                                     ground: MathGround.alert(kind, theme: theme), math: math)
                 converted[block.id] = ns
                 heights[index] = BlockLayout.Alert.titleRowHeight(theme: theme, fontScale: fontScale)
                     + 2 * BlockLayout.Alert.verticalPadding
@@ -2720,7 +2970,13 @@ enum BlockHeightMeasurer {
                     + 2 * BlockLayout.Document.tableOuterVerticalPadding
 
             case .mathBlock(let latex):
-                heights[index] = math.displayHeight(latex, theme, fontScale)
+                // At this width: the formula's layout comes from the one
+                // typeset (`MathFormula.cachedDisplay`, shared with the view
+                // and every width) or, past the floor, the broken layout kept
+                // for this width's bucket; the scale is arithmetic
+                // (`Math.displayFrame`). Its column: under a list item, the item's.
+                heights[index] = math.displayFormulaHeight(latex, theme: theme, fontScale: fontScale,
+                                                           columnWidth: column)
                     + 2 * BlockLayout.Math.verticalPadding
                     + 2 * BlockLayout.Document.mathOuterVerticalPadding
 
@@ -2761,6 +3017,7 @@ enum BlockHeightMeasurer {
     /// holds formula images and this pass is off-main: then the main-actor
     /// step lays it out (`measureMathRows` reuses it too).
     private static func quotedBodyString(_ content: String, block: MarkdownBlock, renderer: MarkdownRenderer,
+                                         ground: NSColor? = nil,
                                          reusing: [String: NSAttributedString],
                                          math: MathRendering?) -> NSAttributedString? {
         if let reused = reusing[block.id] {
@@ -2771,7 +3028,7 @@ enum BlockHeightMeasurer {
             return BlockTextConverter.needsMath(attributed) ? nil
                 : BlockTextConverter.quotedBody(attributed, renderer: renderer, math: .none)
         }
-        return BlockTextConverter.quotedBody(attributed, renderer: renderer, math: math)
+        return BlockTextConverter.quotedBody(attributed, renderer: renderer, ground: ground, math: math)
     }
 
     // MARK: - Headings

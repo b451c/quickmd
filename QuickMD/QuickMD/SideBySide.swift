@@ -352,18 +352,18 @@ enum SideBySideLayout {
     /// What entering side by side does to a window whose frame is
     /// `windowFrame` with `contentWidth` points of content. Grows to the right
     /// and keeps the top edge; moves left only as far as the screen's visible
-    /// frame requires. A full-screen window cannot grow.
+    /// frame requires (`ColumnFloor.grownFrame`, the one growth). A
+    /// full-screen window cannot grow, and a screen too small refuses — a
+    /// sidebar shown later is never refused (`ColumnFloor`).
     static func fit(windowFrame: NSRect, contentWidth: CGFloat, requiredContentWidth: CGFloat,
                     screenFrame: NSRect?, isFullScreen: Bool) -> Fit {
         let missing = (requiredContentWidth - contentWidth).rounded(.up)
         guard missing > 0 else { return .fits }
         guard !isFullScreen else { return .tooNarrow }
-        var frame = windowFrame
-        frame.size.width += missing
-        guard let screen = screenFrame else { return .grow(to: frame) }
-        guard frame.width <= screen.width else { return .tooNarrow }
-        if frame.maxX > screen.maxX { frame.origin.x = screen.maxX - frame.width }
-        if frame.minX < screen.minX { frame.origin.x = screen.minX }
+        if let screen = screenFrame, windowFrame.width + missing > screen.width { return .tooNarrow }
+        guard let frame = ColumnFloor.grownFrame(windowFrame: windowFrame, contentWidth: contentWidth,
+                                                 requiredContentWidth: requiredContentWidth,
+                                                 screenFrame: screenFrame) else { return .fits }
         return .grow(to: frame)
     }
 }
@@ -584,10 +584,13 @@ struct SideBySideGrowthState: Equatable {
 
     /// The frame giving `width` back to a window at `current`: the current
     /// origin (never an old position or display), moved only as far as the
-    /// screen's visible frame needs.
-    static func restoredFrame(current: NSRect, width: CGFloat, screen: NSRect?) -> NSRect {
+    /// screen's visible frame needs. Never narrower than `minimumWidth`, the
+    /// window's own minimum now (T5i: a sidebar shown while side by side
+    /// grew the window needs its column's floor after it, too).
+    static func restoredFrame(current: NSRect, width: CGFloat, screen: NSRect?,
+                              minimumWidth: CGFloat = 0) -> NSRect {
         var frame = current
-        frame.size.width = width
+        frame.size.width = max(width, minimumWidth)
         if let screen {
             if frame.maxX > screen.maxX { frame.origin.x = screen.maxX - frame.width }
             if frame.minX < screen.minX { frame.origin.x = screen.minX }

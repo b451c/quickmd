@@ -444,8 +444,12 @@ final class VerticalRhythmTests: XCTestCase {
     /// the cut hung under "8. " and items 9–12 below it under "12. " — two
     /// text edges in one list. The widest marker is the LIST's.
     func testAnOrderedListCutIntoRowsKeepsOneTextEdge() throws {
-        let items = (1...12).map { n in
-            "\(n). item \(n)\n   - sub a\n   - sub b\n   - sub c"
+        // Each sub-list at its item's content column ("10. " is 4 wide): at
+        // three columns under `10.` it would not be the item's (GitHub ends
+        // the list there; the level is the nesting depth since 1.17).
+        let items = (1...12).map { n -> String in
+            let pad = String(repeating: " ", count: "\(n). ".count)
+            return "\(n). item \(n)\n\(pad)- sub a\n\(pad)- sub b\n\(pad)- sub c"
         }
         let blocks = parse(items.joined(separator: "\n"))
         XCTAssertEqual(blocks.count, 2)
@@ -1205,7 +1209,9 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(try quoteShape("  ```\n code\n   code2\nflush\n  ```\n"), ["c:code\n code2\nflush"])
         XCTAssertEqual(try quoteShape("1. Step\n   ```\n   cmd\n   ```\n"), ["t:1. Step", "c:cmd"])
         XCTAssertEqual(try quoteShape("```\n  keep\n```\n"), ["c:  keep"])
-        XCTAssertEqual(try quoteShape("    ~~~\n    a\n\n    b\n    ~~~\n"), ["c:a\n\nb"])
+        // Four spaces at the top level: no fence but indented code, fence
+        // lines included (board 3, 1.17; GitHub: `<pre><code>` with them).
+        XCTAssertEqual(try quoteShape("    ~~~\n    a\n\n    b\n    ~~~\n"), ["c:~~~\na\n\nb\n~~~"])
         // Search counts, and copy reads, what is drawn.
         let blocks = try XCTUnwrap(parseReturning("1. Step\n\n    ```\n    let needle = 1\n    ```\n"))
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "    let").matchBlockIds, [])

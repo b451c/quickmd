@@ -280,8 +280,111 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin)
     }
 
+    /// Where `drawBackground(forGlyphRange:at:)` draws the container: the
+    /// rects `fillBackgroundRectArray` receives are container rects moved by
+    /// it, and so must be the ones `wrappedBackgroundRects` makes.
+    private var backgroundOrigin: NSPoint = .zero
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        backgroundOrigin = origin
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    /// A background run that wraps — an inline `code` chip (the text's
+    /// `.backgroundColor`) or a search match (the find bar's TEMPORARY
+    /// `.backgroundColor`, the focused match's orange too): AppKit computes
+    /// its rects as it computes a SELECTION's, so every line but the last
+    /// runs on to the container's right edge and every line but the first
+    /// starts at its left edge, under a list item's hang (T5g, since 1.11;
+    /// S1 for matches). Here each line fragment gets the rects of the run's
+    /// glyphs on that line alone — exactly what AppKit fills for a run that
+    /// fits on one line, which is left as AppKit draws it (one rect, never
+    /// asked here). A space the line ends with is a glyph of the run and
+    /// stays covered, as print (SwiftUI `Text`) covers it. A line break
+    /// (`MarkdownRenderer.lineBreak`) the line ends with is NOT: a search
+    /// match may run across a `<br>` (B7), and AppKit's rect for the break
+    /// runs on to the right edge, as a selected line end's does — so a run
+    /// on one line that ends with a break is asked here too, and a run that
+    /// is nothing but a break draws nothing.
+    ///
+    /// Nil — draw AppKit's rects — when the fill is not one such run over
+    /// all of `charRange` (a table cell's block background has no background
+    /// attribute; a cell's range also holds its paragraph end). Drawing
+    /// only, no layout: the rects come from the laid-out line fragments, and
+    /// only the run's own lines are visited.
+    func wrappedBackgroundRects(forCharacterRange charRange: NSRange, origin: NSPoint) -> [NSRect]? {
+        guard charRange.length > 0, let storage = textStorage, NSMaxRange(charRange) <= storage.length else {
+            return nil
+        }
+        var run = NSRange()
+        // A temporary background wins where it lies (AppKit draws it instead
+        // of the text's own), so it is the run this fill is for.
+        if temporaryAttribute(.backgroundColor, atCharacterIndex: charRange.location, longestEffectiveRange: &run,
+                              in: charRange) == nil {
+            guard storage.attribute(.backgroundColor, at: charRange.location, longestEffectiveRange: &run,
+                                    in: charRange) != nil else { return nil }
+        }
+        guard run == charRange else { return nil }
+        let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil,
+                                                               withoutAdditionalLayout: true) else { return nil }
+        let characters = storage.string as NSString
+        var rects: [NSRect] = []
+        var leftOutBreak = false
+        var index = glyphs.location
+        while index < NSMaxRange(glyphs) {
+            var line = NSRange()
+            _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
+            let part = NSIntersectionRange(glyphs, line)
+            guard part.length > 0 else { break }
+            var inked = part
+            while inked.length > 0,
+                  characters.character(at: characterIndexForGlyph(at: NSMaxRange(inked) - 1)) == Self.lineBreakUnit {
+                inked.length -= 1
+                leftOutBreak = true
+            }
+            if inked.length > 0 {
+                enumerateEnclosingRects(forGlyphRange: inked, withinSelectedGlyphRange: inked,
+                                        in: container) { rect, _ in
+                    rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
+                }
+            }
+            index = NSMaxRange(line)
+        }
+        // Empty: a run of breaks alone draws nothing; anything else AppKit's.
+        return rects.isEmpty && !leftOutBreak ? nil : rects
+    }
+
+    /// `MarkdownRenderer.lineBreak` as the one UTF-16 unit it is.
+    private static let lineBreakUnit = (MarkdownRenderer.lineBreak as NSString).character(at: 0)
+
+    /// Whether the run `charRange` ends with a line break: AppKit's single
+    /// rect for it would run to the right edge (see `wrappedBackgroundRects`).
+    private func endsWithLineBreak(_ charRange: NSRange) -> Bool {
+        guard charRange.length > 0, let storage = textStorage, NSMaxRange(charRange) <= storage.length else {
+            return false
+        }
+        return (storage.string as NSString).character(at: NSMaxRange(charRange) - 1) == Self.lineBreakUnit
+    }
+
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                           forCharacterRange charRange: NSRange, color: NSColor) {
+        // A run on one line is ONE rect: AppKit's own, untouched — unless it
+        // ends with a line break, whose rect runs to the right edge.
+        if rectCount > 1 || endsWithLineBreak(charRange),
+           let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
+            rects.withUnsafeBufferPointer { buffer in
+                guard let first = buffer.baseAddress else { return }
+                fillOutsideSelection(first, count: buffer.count, forCharacterRange: charRange, color: color)
+            }
+            return
+        }
+        fillOutsideSelection(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+    }
+
+    /// AppKit's fill of `rectArray`, minus the document selection's rects.
+    private func fillOutsideSelection(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
+                                      forCharacterRange charRange: NSRange, color: NSColor) {
         guard let covered = selectionCoveredRange,
               NSIntersectionRange(covered, charRange).length > 0,
               // A temporary background (search highlight) is drawn as is.
@@ -380,8 +483,13 @@ enum SelectionPiece {
     case mermaid(source: String)
 }
 
-/// What a copy writes to the pasteboard. `plain == rtf.string` by construction.
+/// What a copy writes to the pasteboard. `plain` is `rtf.string` with every
+/// `<br>` break (U+2028, `MarkdownRenderer.lineBreak`) as a new line: plain
+/// text has no line inside a paragraph, and every app reads "\n" as one;
+/// RTF keeps U+2028, the break inside its paragraph as drawn (T5n). Every
+/// other character is the same in both.
 struct DocumentCopyOutput {
+    /// What `.string` carries.
     let plain: String
     /// Theme colours removed: pasting a dark-theme selection into Mail must not
     /// produce white text on white paper. Fonts, traits, links and paragraph
@@ -433,7 +541,12 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
-        return DocumentCopyOutput(plain: result.string, rtf: result)
+        // A `<br>` draws U+2028 (`MarkdownRenderer.lineBreak`): plain text
+        // gets a new line, which every app reads as one; RTF keeps the break
+        // inside its paragraph, as drawn.
+        return DocumentCopyOutput(plain: result.string.replacingOccurrences(of: MarkdownRenderer.lineBreak,
+                                                                            with: "\n"),
+                                  rtf: result)
     }
 
     private static func attributed(for piece: SelectionPiece) -> NSAttributedString {

@@ -355,9 +355,12 @@ final class ListContentTests: XCTestCase {
     /// A link definition at the margin ends the list: the indented line
     /// after it is not the item's. GitHub: `<ul><li>a</li></ul><pre><code>  code`
     /// (top-level indented code, which QuickMD keeps as text — out of scope).
+    /// GitHub: `<ul><li>a</li></ul><pre><code>  code` — the definition ends
+    /// the list, so the line is top-level indented code (board 3, 1.17; it
+    /// was text until then).
     func testALinkDefinitionAtTheMarginEndsTheList() {
         let blocks = parse("- a\n\n[x]: http://y\n\n      code")
-        XCTAssertFalse(shape(blocks).contains { $0.hasPrefix("C") }, "\(shape(blocks))")
+        XCTAssertEqual(shape(blocks).last, "C:  code", "\(shape(blocks))")
     }
 
     /// A picture, a table, a quote or a formula under an item is the item's:
@@ -657,13 +660,31 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(try markers(long), (1...5_000).map(String.init).joined(separator: " "))
     }
 
-    /// Kept deviations from GitHub (the pre-existing nesting model: a level
-    /// is 2 columns; quotes, alerts and footnotes draw list lines literally).
+    /// Kept deviations from GitHub (quotes, alerts and footnotes draw list
+    /// lines literally; a nested ordered item may interrupt its parent's
+    /// text; an item line two or more columns right of an item's marker is
+    /// drawn nested under it even when it is short of the item's text —
+    /// under an ordered item or a bullet with a wide gap). Until 1.17 a
+    /// level was 2 columns of indentation: one-column steps are now
+    /// siblings, as on GitHub (checked first).
     func testKnownDeviationsFromGitHub() throws {
-        // GitHub 1 2 3 (`<ol><li>a</li><li>b</li><li>c</li></ol>`); QuickMD nests at 2 columns.
-        XCTAssertEqual(try markers("1. a\n 1. b\n  1. c"), "1 2 [1]")
+        // As GitHub since 1.17: `<ol><li>a</li><li>b</li><li>c</li></ol>`.
+        XCTAssertEqual(try markers("1. a\n 1. b\n  1. c"), "1 2 3")
         // GitHub 1 2 3 4; QuickMD draws 2 columns under `1.` nested, as their own list.
         XCTAssertEqual(try markers("1. a\n  1. b\n  1. c\n1. d"), "1 [1 2] 2")
+        // A bullet short of the ordered item's content column is drawn
+        // nested (two columns right of its marker), so it counts as nested
+        // and the list goes on. GitHub: `<ol><li>a</li></ol><ul><li>x</li></ul><ol><li>b</li></ol>`
+        // and `<ol start="10"><li>a</li></ol><ul><li>x</li></ul><ol start="10"><li>b</li></ol>`.
+        XCTAssertEqual(try markers("1. a\n  - x\n1. b"), "1 [•] 2")
+        XCTAssertEqual(try markers("10. a\n   - x\n10. b"), "10 [•] 11")
+        XCTAssertEqual(try markers("10. a\n  - x\n10. b"), "10 [•] 11")
+        // The same under a bullet whose text is more than one space past it
+        // (`-   a`, `-⇥a`: text four columns in): GitHub `<ul><li>a</li><li>b</li><li>c</li></ul>`
+        // for both and `<ul><li>a</li><li>b</li></ul>` for three spaces; QuickMD nests `b`.
+        XCTAssertEqual(try markers("-   a\n  - b\n-   c"), "• [•] •")
+        XCTAssertEqual(try markers("-\ta\n  - b\n-\tc"), "• [•] •")
+        XCTAssertEqual(try markers("-   a\n   - b"), "• [•]")
         // GitHub `<ol start="2"><li>a<br>5. x<br>5. y</li><li>b</li></ol>`; QuickMD nests them.
         XCTAssertEqual(try markers("2. a\n   5. x\n   5. y\n3. b"), "2 [5 6] 3")
         // GitHub draws checkboxes (`<li><input type="checkbox" disabled=""> a</li>…<li>c</li>`);
@@ -674,12 +695,6 @@ final class ListContentTests: XCTestCase {
         // list may interrupt the item's paragraph only when it starts at 1);
         // QuickMD draws nested ordered items counting from 3.
         XCTAssertEqual(try markers("- a\n  3. x\n  3. y\n- b\n  3. z"), "• [3 4] • [3]")
-        // A bullet short of the ordered item's content column is drawn
-        // nested (a level is 2 columns), so it counts as nested and the
-        // list goes on. GitHub: `<ol><li>a</li></ol><ul><li>x</li></ul><ol><li>b</li></ol>`
-        // and `<ol start="10"><li>a</li></ol><ul><li>x</li></ul><ol start="10"><li>b</li></ol>`.
-        XCTAssertEqual(try markers("1. a\n  - x\n1. b"), "1 [•] 2")
-        XCTAssertEqual(try markers("10. a\n   - x\n10. b"), "10 [•] 11")
         // GitHub `<blockquote><ol start="7">…`; QuickMD keeps a quote's lines literal.
         guard case .blockquote(let quote, _) = try XCTUnwrap(parse("> 7. a\n> 7. b").first).content
         else { return XCTFail("quote") }
@@ -835,12 +850,19 @@ final class ListContentTests: XCTestCase {
         return "?\(value)"
     }
 
-    /// Evaluates one `symbolicIndent` expression with the current font.
+    /// Evaluates one `symbolicIndent` expression with the current font — or
+    /// a longer sum of the same terms, `g+W⟨a⟩+W⟨c⟩-W⟨b⟩…`, as a nested
+    /// item's indents are (its parent's text plus its own marker, 1.17).
     private func evaluateIndent(_ expression: String) -> CGFloat {
         if expression == "0" { return 0 }
-        let parts = expression.components(separatedBy: "⟩-W⟨")
-        let a = String(parts[0].dropFirst("g+W⟨".count)), b = String(parts[1].dropLast())
-        return 16 + (markerWidth(a) - markerWidth(b))
+        var value: CGFloat = 16
+        var rest = expression.dropFirst("g".count)
+        while let sign = rest.first, let close = rest.firstIndex(of: "⟩") {
+            let term = String(rest[rest.index(rest.startIndex, offsetBy: "+W⟨".count)..<close])
+            value += sign == "+" ? markerWidth(term) : -markerWidth(term)
+            rest = rest[rest.index(after: close)...]
+        }
+        return value
     }
 
     /// The per-line shortcuts of the 1.16 review (the rule test only while an
@@ -850,7 +872,12 @@ final class ListContentTests: XCTestCase {
     /// indents were captured as `symbolicIndent` expressions and are
     /// compared by value with the current font. Changed on purpose since:
     /// a rule inside an item (documents 2 and 8) starts at the item's text
-    /// (1.17, T4; GitHub `<li>…<hr></li>`), placed as an item paragraph.
+    /// (1.17, T4; GitHub `<li>…<hr></li>`), placed as an item paragraph; a
+    /// nested item's marker never starts left of its parent's text
+    /// (documents 5 and 8, 1.17, T5f: `• x` under `1.` hanging as `3.`, the
+    /// numbers under `☐`): its marker at the parent's text, its text there
+    /// plus its own marker (the indent spaces' kern is pinned by
+    /// `NestedListColumnTests`).
     func testThePerLineShortcutsChangeNoOutput() throws {
         let captured = [
         """
@@ -874,7 +901,7 @@ final class ListContentTests: XCTestCase {
         text src2 | more
         """,
         """
-        text src0 | 1. a «g+W⟨3. ⟩-W⟨1. ⟩;g+W⟨3. ⟩-W⟨⟩» |     • x «g+W⟨⟩-W⟨⟩;g+W⟨    • ⟩-W⟨⟩» |         1. y «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨        2. ⟩-W⟨⟩» |         2. z «g+W⟨⟩-W⟨⟩;g+W⟨        2. ⟩-W⟨⟩» |     • w «g+W⟨⟩-W⟨⟩;g+W⟨    • ⟩-W⟨⟩» | 2. b «g+W⟨3. ⟩-W⟨2. ⟩;g+W⟨3. ⟩-W⟨⟩»
+        text src0 | 1. a «g+W⟨3. ⟩-W⟨1. ⟩;g+W⟨3. ⟩-W⟨⟩» |     • x «g+W⟨3. ⟩-W⟨    ⟩;g+W⟨3. ⟩+W⟨    • ⟩-W⟨    ⟩» |         1. y «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨        2. ⟩-W⟨⟩» |         2. z «g+W⟨⟩-W⟨⟩;g+W⟨        2. ⟩-W⟨⟩» |     • w «g+W⟨3. ⟩-W⟨    ⟩;g+W⟨3. ⟩+W⟨    • ⟩-W⟨    ⟩» | 2. b «g+W⟨3. ⟩-W⟨2. ⟩;g+W⟨3. ⟩-W⟨⟩»
         text src7 |     text «g+W⟨3. ⟩-W⟨    ⟩;g+W⟨3. ⟩-W⟨⟩»
         text src9 | 3. c «g+W⟨⟩-W⟨⟩;g+W⟨3. ⟩-W⟨⟩»
         """,
@@ -895,7 +922,7 @@ final class ListContentTests: XCTestCase {
         text src9 | 1. d «g+W⟨⟩-W⟨⟩;g+W⟨1. ⟩-W⟨⟩»
         """,
         """
-        text src0 | ☐ t «g+W⟨⟩-W⟨⟩;g+W⟨☐ ⟩-W⟨⟩» |     1. a «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨    2. ⟩-W⟨⟩» |     2. b «g+W⟨⟩-W⟨⟩;g+W⟨    2. ⟩-W⟨⟩»
+        text src0 | ☐ t «g+W⟨⟩-W⟨⟩;g+W⟨☐ ⟩-W⟨⟩» |     1. a «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨☐ ⟩+W⟨    2. ⟩-W⟨    ⟩» |     2. b «g+W⟨⟩-W⟨⟩;g+W⟨☐ ⟩+W⟨    2. ⟩-W⟨    ⟩»
         text src4 |     ──────────────────────────────── «g+W⟨☐ ⟩-W⟨    ⟩;g+W⟨☐ ⟩-W⟨⟩»
         text src5 | ☑ u «g+W⟨⟩-W⟨⟩;g+W⟨☑ ⟩-W⟨⟩»
         """
@@ -904,7 +931,7 @@ final class ListContentTests: XCTestCase {
         for (doc, expected) in zip(Self.shortcutDocuments, captured) {
             let actual = try dump(doc)
             // Structure: the expressions back to holes.
-            let holes = try NSRegularExpression(pattern: "(?<=«|;|li«)(0|g\\+W⟨[^⟩]*⟩-W⟨[^⟩]*⟩)(?=»|;)")
+            let holes = try NSRegularExpression(pattern: "(?<=«|;|li«)(0|g(?:[+-]W⟨[^⟩]*⟩)+)(?=»|;)")
             let range = NSRange(expected.startIndex..., in: expected)
             let expressions = holes.matches(in: expected, range: range).map { (expected as NSString).substring(with: $0.range) }
             let skeleton = holes.stringByReplacingMatches(in: expected, range: range, withTemplate: "#")
@@ -930,5 +957,258 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(column("-     a"), 2)  // five: one gap + indented content
         XCTAssertEqual(column("\t- a"), 6)
         XCTAssertEqual(column("- [ ] task"), 2)
+    }
+
+    // MARK: - Top-level indented code (board 3, 1.17)
+
+    /// The texts of `blocks`' links (`.link` runs), to see whether a
+    /// definition was taken.
+    private func linkedTexts(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.flatMap { block -> [String] in
+            guard case .text(let attributed) = block.content else { return [] }
+            return attributed.runs.compactMap { $0.link == nil ? nil : String(attributed[$0.range].characters) }
+        }
+    }
+
+    /// A line indented four or more columns after a blank line, outside every
+    /// list, is a code block (CommonMark); until 1.17 it was a paragraph.
+    /// Expected values: `gh api markdown -f mode=gfm`, 2026-11-27.
+    func testTopLevelIndentedCodeIsACodeBlock() {
+        // <p>Paragraph.</p><pre><code>code
+        XCTAssertEqual(shape(parse("Paragraph.\n\n    code")), ["T:Paragraph.", "C:code"])
+        // <pre><code>code first
+        XCTAssertEqual(shape(parse("    code first")), ["C:code first"])
+        // <pre><code>a⏎⏎b⏎</code></pre><p>end</p>: blank lines inside are
+        // code, trailing ones are not.
+        XCTAssertEqual(shape(parse("    a\n\n    b\n\nend")), ["C:a\n\nb", "T:end"])
+        // A tab is four columns: <p>Para</p><pre><code>code with tab
+        XCTAssertEqual(shape(parse("Para\n\n\tcode with tab")), ["T:Para", "C:code with tab"])
+        // Whatever it looks like: <pre><code>```⏎x⏎``` and ## not heading.
+        XCTAssertEqual(shape(parse("Intro\n\n    ```\n    x\n    ```")), ["T:Intro", "C:```\nx\n```"])
+        XCTAssertEqual(shape(parse("Intro\n\n    ## not heading")), ["T:Intro", "C:## not heading"])
+        // `$$` in it is code, not a formula: <pre><code>$$⏎x⏎$$
+        XCTAssertEqual(shape(parse("Intro\n\n    $$\n    x\n    $$")), ["T:Intro", "C:$$\nx\n$$"])
+        // A heading is no paragraph: <h1>Heading</h1><pre><code>code after heading
+        XCTAssertEqual(shape(parse("# Heading\n    code after heading")).last, "C:code after heading")
+        // After front matter.
+        XCTAssertEqual(shape(parse("---\ntitle: x\n---\n\n    code after front matter")).last,
+                       "C:code after front matter")
+    }
+
+    /// Indented code cannot interrupt a paragraph, a quote's lazy line or an
+    /// HTML block: those lines go on as before.
+    func testIndentedLinesThatGoOnWithTextAreNoCode() {
+        // <p>Paragraph.<br>not code</p>
+        XCTAssertFalse(shape(parse("Paragraph.\n    not code")).contains { $0.hasPrefix("C") })
+        // <blockquote><p>q<br>x</p></blockquote>
+        XCTAssertFalse(shape(parse("> q\n    x")).contains { $0.hasPrefix("C") })
+        // <details><summary>Details</summary>    x</details>: the HTML block
+        // runs to the next blank line.
+        XCTAssertFalse(shape(parse("<details>\n    x\n</details>")).contains { $0.hasPrefix("C") })
+        // After a blank line inside it, code: <details>…<pre><code>x
+        XCTAssertTrue(shape(parse("<details>\n\n    x\n\n</details>")).contains("C:x"))
+        // A footnote's indented paragraph is the note's: <p>T<sup>1</sup></p>
+        XCTAssertFalse(shape(parse("[^1]: x\n\n    more\n\nT[^1]")).contains { $0.hasPrefix("C") })
+    }
+
+    /// An HTML block runs to the next blank line (CommonMark kinds 1, 6, 7):
+    /// a line indented four columns in it is the block's, never code. The
+    /// README logo is the case that matters: `<p align="center">⏎
+    /// <picture>⏎    <source …>` stays the picture it was in 1.16. GitHub
+    /// keeps every line below raw; a one-line comment or `<pre>…</pre>`
+    /// ends there, and the indented line after it is code.
+    func testAnIndentedLineInAnHTMLBlockIsNoCode() {
+        let logo = parse("""
+        <p align="center">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="https://example.com/dark.png">
+            <img alt="Logo" src="https://example.com/light.png" width="200">
+          </picture>
+        </p>
+
+        Text.
+        """)
+        XCTAssertFalse(shape(logo).contains { $0.hasPrefix("C") }, "\(shape(logo))")
+        XCTAssertTrue(logo.contains { if case .image = $0.content { return true }; return false }, "\(shape(logo))")
+        let linkedLogo = parse("""
+        <p align="center">
+          <a href="https://example.com">
+            <picture>
+              <img alt="Logo" src="https://example.com/light.png">
+            </picture>
+          </a>
+        </p>
+        """)
+        XCTAssertFalse(shape(linkedLogo).contains { $0.hasPrefix("C") }, "\(shape(linkedLogo))")
+        XCTAssertTrue(linkedLogo.contains { if case .image = $0.content { return true }; return false })
+        // Kind 7 (one complete tag on the line), as MDX writes cards; a
+        // quote marker inside it does not end it.
+        let card = parse("<CardGroup cols={3}>\n  <Card\n    title=\"One\"\n  >\n    Card text here.\n  </Card>\n</CardGroup>")
+        XCTAssertFalse(shape(card).contains { $0.hasPrefix("C") }, "\(shape(card))")
+        // Kind 6 goes on past a heading: <div>⏎# H⏎    x</div>
+        XCTAssertFalse(shape(parse("<div>\n# H\n    x")).contains { $0.hasPrefix("C") })
+        // Inline HTML is a paragraph: <p><span>x</span><br>y</p>; an
+        // unfinished tag too: <p>&lt;Card<br>x</p>
+        XCTAssertFalse(shape(parse("<span>x</span>\n    y")).contains { $0.hasPrefix("C") })
+        XCTAssertFalse(shape(parse("<Card\n    x")).contains { $0.hasPrefix("C") })
+        // Ended on their own line: <pre><code>code after both. (QuickMD
+        // reads `<pre>x</pre>` as paragraph text, as before, so the indented
+        // line right under it goes on with that text; after a heading it is
+        // code: <pre>x</pre><h1>H</h1><pre><code>code.)
+        XCTAssertEqual(shape(parse("<!-- c -->\n    code")).last, "C:code")
+        XCTAssertEqual(shape(parse("<pre>x</pre>\n# H\n    code")).last, "C:code")
+        // The blank line ends it: <div>…<pre><code>x
+        XCTAssertEqual(shape(parse("<div>\n\n    x\n\n</div>")).filter { $0.hasPrefix("C") }, ["C:x"])
+        // A table ends at indented code: </table><pre><code>code
+        XCTAssertEqual(shape(parse("| a | b |\n|---|---|\n| 1 | 2 |\n    code")).last, "C:code")
+    }
+
+    /// The definitions pre-pass sees the same HTML blocks: a definition
+    /// indented in one is read as before (no code swallows it), one in
+    /// top-level code after the block's blank line is code.
+    func testThePrePassSeesTheSameHTMLBlocks() {
+        let inBlock = parse("<div>\n    [x]: http://y\n</div>\n\nSee [x].")
+        XCTAssertFalse(shape(inBlock).contains { $0.hasPrefix("C") }, "\(shape(inBlock))")
+        let after = parse("<div>\n\n    [x]: http://y\n\nSee [x].")
+        XCTAssertTrue(shape(after).contains("C:[x]: http://y"), "\(shape(after))")
+        XCTAssertEqual(linkedTexts(after), [])
+    }
+
+    /// Unchanged by board 3, and different from GitHub (recorded limits):
+    /// - a `$$` block's look-ahead takes an indented `$$` as its closer,
+    ///   as it does under a list item (GitHub: `<p>$$<br>a</p><pre><code>$$`);
+    /// - front matter is read before any block (YAML keeps its indentation).
+    func testMathLookAheadAndFrontMatterAreUnchanged() {
+        let math = parse("$$\na\n\n    $$\n\nAfter.")
+        XCTAssertTrue(math.first.map { if case .mathBlock = $0.content { return true }; return false } ?? false,
+                      "\(shape(math))")
+        let yaml = shape(parse("---\ntitle: x\nnotes: |\n  one\n\n    indented yaml\n---\n\nText."))
+        XCTAssertEqual(yaml.first, "C[yaml]:title: x\nnotes: |\n  one\n\n    indented yaml")
+        XCTAssertEqual(yaml.count, 2, "\(yaml)")
+    }
+
+    /// A definition the pre-pass took out between two code lines ends the
+    /// code there: the block loop's run stops where `lineMap` skips a
+    /// non-blank source line (review I1). GitHub: `<pre><code>code1</code>
+    /// </pre><p>code2</p>`, and two code blocks around a definition between
+    /// blank lines. A footnote definition takes every line indented four
+    /// columns past its container (its continuation), so no code run can
+    /// reach past one: pinned with the two shapes GitHub draws as the note's
+    /// text. Fenced code and `$$` runs walk the same filtered lines, but the
+    /// pre-pass takes nothing out of a fence or a `$$` block (verbatim).
+    func testADefinitionTakenOutEndsTheCodeRun() {
+        let tight = shape(parse("    code1\n[x]: /u\n    code2"))
+        XCTAssertEqual(tight.first, "C:code1", "\(tight)")
+        XCTAssertEqual(shape(parse("Intro\n\n    code1\n\n[x]: /u\n\n    code2")), ["T:Intro", "C:code1", "C:code2"])
+        let note = shape(parse("    code1\n\n[^1]: note\n\n    code2\n\nT[^1]"))
+        XCTAssertEqual(note.filter { $0.hasPrefix("C") }, ["C:code1"], "\(note)")
+        XCTAssertTrue(note.last?.hasSuffix("1. note\ncode2") == true, "\(note)")
+        // A definition inside a fence is the fence's code, and the fence one block.
+        XCTAssertEqual(shape(parse("```\na\n[x]: /u\nb\n```")), ["C:a\n[x]: /u\nb"])
+    }
+
+    /// A link definition is the opening text of a paragraph (CommonMark): the
+    /// line after it goes on with that paragraph, and indented code cannot
+    /// interrupt one (review I2). GitHub: `[x]: /u⏎    code` is `<p>code</p>`
+    /// with `x` defined; `[x]: /u⏎    [y]: /v` defines both. A footnote's
+    /// indented line was already its text (GitHub: `<p>note<br>code</p>`).
+    func testTheLineAfterADefinitionGoesOnWithItsParagraph() {
+        // Review I1's first case: the code stops at the definition, and the
+        // line below it is that paragraph's (GitHub: `<p>code2</p>`).
+        let tight = shape(parse("    code1\n[x]: /u\n    code2"))
+        XCTAssertEqual(tight.filter { $0.hasPrefix("C") }, ["C:code1"], "\(tight)")
+        let after = parse("[x]: /u\n    code\n\nSee [x].")
+        XCTAssertFalse(shape(after).contains { $0.hasPrefix("C") }, "\(shape(after))")
+        XCTAssertTrue(shape(after).first?.contains("code") == true, "\(shape(after))")
+        XCTAssertEqual(linkedTexts(after), ["x"])
+        XCTAssertEqual(linkedTexts(parse("[x]: /u\n    [y]: /v\n\nSee [x] [y].")), ["x", "y"])
+        // Under a list item: the item's paragraph, not its code.
+        XCTAssertFalse(shape(parse("- a\n\n  [x]: /u\n      code")).contains { $0.hasPrefix("C") })
+        // A blank line ends the definition's paragraph: code again.
+        XCTAssertEqual(shape(parse("[x]: /u\n\n    code")), ["C:code"])
+        for markdown in ["[^1]: note\n    code\n\nT[^1]", "[^1]: note\nlazy\n    code\n\nT[^1]",
+                         "- a\n\n  [^1]: note\n    code\n\nT[^1]"] {
+            XCTAssertFalse(shape(parse(markdown)).contains { $0.hasPrefix("C") }, markdown)
+        }
+    }
+
+    /// What stands at the margin after a list item ends the list, so the
+    /// indented code below it is top-level code — four columns, not the
+    /// item's six (review I3; constraint 21: `ListNesting` decides, in both
+    /// passes). Each closer was checked with `gh api markdown`: `<ul><li>a
+    /// </li></ul>`, the closer, `<pre><code>code` (and `    code` from eight
+    /// spaces). An HTML block made of layout tags (`<div>`, `<p
+    /// align="center">`, which the block loop draws as nothing) kept the item
+    /// open.
+    func testWhatStandsAtTheMarginAfterAnItemEndsTheList() {
+        let closers = ["<div>\n</div>", "<!-- c -->", "<img src=\"a.png\">", "<section>\n</section>",
+                       "| a |\n|---|\n| 1 |", "```\nx\n```", "$$\nx\n$$", "![i](a.png)",
+                       "<p align=\"center\">\n  <img src=\"a.png\">\n</p>",
+                       "<details>\n<summary>S</summary>\n\nbody\n</details>", "> q", "# H", "***"]
+        for closer in closers {
+            XCTAssertEqual(shape(parse("- a\n\n\(closer)\n\n    code")).last, "C:code", closer)
+            XCTAssertEqual(shape(parse("- a\n\n\(closer)\n\n        code")).last, "C:    code", closer)
+        }
+        // Inside the item (indented to its text) the HTML is the item's, and so is its code.
+        XCTAssertEqual(shape(parse("- a\n\n  <div>\n  </div>\n\n      code")).last, "C>:code")
+    }
+
+    /// Board 3 meets T5o: an indented block of `$ ` lines has no language,
+    /// so the copy button copies its commands without the prompts
+    /// (`CopiedCode` reads the empty language).
+    func testAnIndentedSessionCopiesItsCommands() throws {
+        let blocks = parse("Build it:\n\n    $ meson setup build\n    $ cd build\n    $ ninja")
+        guard case .codeBlock(let code, let language)? = blocks.last?.content else {
+            return XCTFail("no code block: \(shape(blocks))")
+        }
+        let copied = CopiedCode.text(for: code, language: language)
+        XCTAssertEqual(copied.text, "meson setup build\ncd build\nninja")
+        XCTAssertEqual(copied.commands, 3)
+    }
+
+    /// The trap of 4-space bullets: who OWNS the line decides first, with
+    /// the one ownership rule (`ListNesting.item(reachedBy:)`, the deepest
+    /// open item whose content column the line's indentation reaches).
+    /// - An open item reaches it: the item rule — code only from that item's
+    ///   content column + 4; `    - x` under `- a` (content column 2) is a
+    ///   nested item (GitHub: `<li><p>a</p><ul><li>x</li></ul>`).
+    /// - No open item reaches it (no list, or the list ended): four columns
+    ///   make code, whatever the line looks like (GitHub: `<p>Intro</p>
+    ///   <pre><code>- item⏎- item2`).
+    func testFourSpaceBulletsAreNestedItemsInAListAndCodeOutsideOne() {
+        let nested = shape(parse("- a\n\n    - x"))
+        XCTAssertFalse(nested.contains { $0.hasPrefix("C") }, "\(nested)")
+        XCTAssertEqual(shape(parse("Intro.\n\n    - item\n    - item2")), ["T:Intro.", "C:- item\n- item2"])
+        // The list ended at a margin paragraph: <ul>…</ul><p>Text.</p><pre><code>code
+        XCTAssertEqual(shape(parse("- a\n\nText.\n\n    code")).last, "C:code")
+        // Item b's own paragraph: <li><p>b</p><p>c</p></li>
+        XCTAssertFalse(shape(parse("- a\n- b\n\n    c")).contains { $0.hasPrefix("C") })
+        // An item whose text starts five columns in does not reach column
+        // four: <ol><li>a</li></ol><pre><code>b
+        XCTAssertEqual(shape(parse("1.   a\n\n    b")).last, "C:b")
+        // Code under an item is unchanged: the item's (T4).
+        XCTAssertEqual(shape(parse("- a\n\n      code")).last, "C>:code")
+        // A definition list ends at the blank line: <p>Term<br>: def</p><pre><code>code?
+        XCTAssertEqual(shape(parse("Term\n: def\n\n    code?")).last, "C:code?")
+    }
+
+    /// The definitions pre-pass reads top-level indented code as the block
+    /// loop does — verbatim — so a definition in it is code and defines
+    /// nothing (constraint 21: one `ListNesting` rule for both passes;
+    /// constraint 6: footnote definitions first). GitHub: `<pre><code>[x]:
+    /// http://y` then `<p>See [x].</p>`, and the same for `[^1]: note`.
+    func testADefinitionInIndentedCodeIsCodeAndDefinesNothing() {
+        let link = parse("Intro\n\n    [x]: http://y\n\nSee [x].")
+        XCTAssertEqual(shape(link), ["T:Intro", "C:[x]: http://y", "T:See [x]."])
+        XCTAssertEqual(linkedTexts(link), [], "no link: nothing was defined")
+        let note = parse("Intro\n\n    [^1]: note\n\nText[^1].")
+        XCTAssertEqual(shape(note), ["T:Intro", "C:[^1]: note", "T:Text[^1]."])
+    }
+
+    /// A block of indented lines inside a quote stays the quote's text (not
+    /// part of board 3: only the top level; GitHub draws it as code inside
+    /// the quote).
+    func testIndentedLinesInAQuoteAreUnchanged() {
+        XCTAssertFalse(shape(parse("> q\n>\n>     code in quote")).contains { $0.hasPrefix("C") })
     }
 }

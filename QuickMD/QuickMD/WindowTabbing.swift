@@ -17,6 +17,8 @@ import AppKit
 /// already decided by then (see the levers on `WindowTabbing`).
 struct WindowConfigurator: NSViewRepresentable {
     let configure: (NSWindow) -> Void
+    /// Called once the window has its first size (`sizeOnAttach`).
+    var sized: ((NSWindow) -> Void)? = nil
 
     func makeNSView(context: Context) -> NSView {
         let view = TabAwareView()
@@ -24,23 +26,38 @@ struct WindowConfigurator: NSViewRepresentable {
             configure(window)
             WindowTabbing.registerDocumentWindow(window)
             let merged = WindowTabbing.joinExistingTabs(window, among: WindowTabbing.documentWindows)
-            if !merged {
-                // Standalone window (first of the session, or all others closed):
-                // give it the last size the user chose instead of the hardcoded
-                // default. Tabs skip this — they adopt the host window's frame.
-                WindowSizeMemory.apply(to: window)
-                // SwiftUI applies the scene's defaultSize to the window AFTER
-                // this callback (same runloop turn), clobbering the resize
-                // above — verified empirically on macOS 15. Re-apply once
-                // scene setup has finished; apply() is a no-op when the size
-                // already matches, so this never causes a visible double-jump.
-                DispatchQueue.main.async {
-                    WindowSizeMemory.apply(to: window)
-                }
-            }
+            Self.sizeOnAttach(window, merged: merged, sized: sized)
             WindowSizeMemory.track(window)
         }
         return view
+    }
+
+    /// A document window's first size, then `sized` — in the same turn as
+    /// that size, before the window is seen at it (T5i: a window opened or
+    /// restored narrower than its column's floor grows THERE, not later
+    /// with a visible jump). After the second `apply`, which would otherwise
+    /// put the remembered size back over the growth. `defaults`: where the
+    /// size is remembered (tests pass their own suite: constraint 28).
+    static func sizeOnAttach(_ window: NSWindow, merged: Bool, in defaults: UserDefaults = .standard,
+                             sized: ((NSWindow) -> Void)?) {
+        guard !merged else {
+            // A tab has the group's frame.
+            sized?(window)
+            return
+        }
+        // Standalone window (first of the session, or all others closed):
+        // give it the last size the user chose instead of the hardcoded
+        // default. Tabs skip this — they adopt the host window's frame.
+        WindowSizeMemory.apply(to: window, in: defaults)
+        // SwiftUI applies the scene's defaultSize to the window AFTER
+        // this callback (same runloop turn), clobbering the resize
+        // above — verified empirically on macOS 15. Re-apply once
+        // scene setup has finished; apply() is a no-op when the size
+        // already matches, so this never causes a visible double-jump.
+        DispatchQueue.main.async {
+            WindowSizeMemory.apply(to: window, in: defaults)
+            sized?(window)
+        }
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
@@ -177,6 +194,16 @@ enum WindowTabbing {
         registeredDocumentWindows.add(window)
     }
 
+    /// Whether a document window other than `excluded` is open: shown, or
+    /// in the Dock. A closed window is neither (it stays registered until it
+    /// is freed). THE answer to "is a document still open" — the Open Folder
+    /// and Open Recent alerts, the process-wide caches at a close
+    /// (`ClosedDocumentCaches`).
+    static func hasOpenDocumentWindow(besides excluded: NSWindow? = nil,
+                                      among windows: [NSWindow] = documentWindows) -> Bool {
+        windows.contains { $0 !== excluded && ($0.isVisible || $0.isMiniaturized) }
+    }
+
     /// Called once the new window is on screen. Returns true when it ended up
     /// as a tab (so it must keep the group's frame).
     ///
@@ -221,19 +248,29 @@ enum WindowTabbing {
 enum WindowSizeMemory {
     private static let widthKey = "lastWindowFrameWidth"
     private static let heightKey = "lastWindowFrameHeight"
-    /// Floor mirrors MarkdownView's .frame(minWidth: 400, minHeight: 300).
+    /// Floor mirrors MarkdownView's smallest root frame (minWidth 400 =
+    /// `ColumnFloor.listWidth`, minHeight 300); the sidebars shown raise the
+    /// width (`openingSize`).
     private static let minSize = NSSize(width: 400, height: 300)
     static let fallbackSize = NSSize(width: 800, height: 600)
 
     /// Launch-time size for SwiftUI's .defaultSize — saved size or the classic
-    /// 800×600. New windows created mid-session are corrected by apply(to:)
-    /// anyway; this just makes the very first frame land right.
+    /// 800×600, no narrower than the column's floor. New windows created
+    /// mid-session are corrected by apply(to:) anyway; this just makes the
+    /// very first frame land right.
     static var launchDefaultSize: NSSize {
-        savedSize() ?? fallbackSize
+        openingSize(savedSize(in: .standard) ?? fallbackSize, in: .standard)
     }
 
-    private static func savedSize() -> NSSize? {
-        let defaults = UserDefaults.standard
+    /// `size` no narrower than the column's floor for the sidebars a window
+    /// opens with (T5i, `ColumnFloor.openingRequiredContentWidth`), so a
+    /// window opened or restored narrower than that is at its floor from its
+    /// first frame. A document window's frame is as wide as its content.
+    static func openingSize(_ size: NSSize, in defaults: UserDefaults) -> NSSize {
+        NSSize(width: max(size.width, ColumnFloor.openingRequiredContentWidth(in: defaults)), height: size.height)
+    }
+
+    private static func savedSize(in defaults: UserDefaults) -> NSSize? {
         let w = defaults.double(forKey: widthKey)
         let h = defaults.double(forKey: heightKey)
         guard w >= minSize.width, h >= minSize.height else { return nil }
@@ -286,8 +323,13 @@ enum WindowSizeMemory {
                     ?? weakCandidates.lazy.compactMap(\.window).first else { return }
             let target = host.tabGroup?.selectedWindow ?? host
             guard !target.styleMask.contains(.fullScreen) else { return }
+            // The window's minimum now is the viewer's (SwiftUI lowered it in
+            // the update that ended side by side): the column's floor for the
+            // sidebars it shows (`ColumnFloor`).
+            let minimum = target.frameRect(forContentRect: NSRect(origin: .zero, size: target.contentMinSize)).width
             let frame = SideBySideGrowthState.restoredFrame(current: target.frame, width: width,
-                                                           screen: (target.screen ?? NSScreen.main)?.visibleFrame)
+                                                           screen: (target.screen ?? NSScreen.main)?.visibleFrame,
+                                                           minimumWidth: minimum)
             target.setFrame(frame, display: true, animate: false)
             sideBySideGrowth.didGiveBack(group: group(target))
         }
@@ -312,11 +354,13 @@ enum WindowSizeMemory {
         defaults.set(Double(size.height), forKey: heightKey)
     }
 
-    /// Resizes `window` to the remembered size, clamped to the screen's visible
-    /// frame, keeping the top-left corner anchored (so the title bar doesn't
-    /// jump). No-op when nothing is saved or the size already matches.
-    static func apply(to window: NSWindow) {
-        guard !window.styleMask.contains(.fullScreen), var target = savedSize() else { return }
+    /// Resizes `window` to the remembered size (no narrower than the column's
+    /// floor, `openingSize`), clamped to the screen's visible frame, keeping
+    /// the top-left corner anchored (so the title bar doesn't jump). No-op
+    /// when nothing is saved or the size already matches.
+    static func apply(to window: NSWindow, in defaults: UserDefaults = .standard) {
+        guard !window.styleMask.contains(.fullScreen), let saved = savedSize(in: defaults) else { return }
+        var target = openingSize(saved, in: defaults)
         if let screen = window.screen ?? NSScreen.main {
             target.width = min(target.width, screen.visibleFrame.width)
             target.height = min(target.height, screen.visibleFrame.height)
