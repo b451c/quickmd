@@ -133,6 +133,11 @@ struct MarkdownBlockParser: Sendable {
         // destination or title may stand on the lines below it
         // (`linkDefinitionLines`).
         var linkDefinitionEnd = 0
+        // Those lines: the definition's paragraph text, never a block start
+        // (a lazy one at the margin keeps its item open, GitHub), so the
+        // block loop skips them where it tells the nesting about the lines
+        // this pass took out.
+        var definitionContinuations = Set<Int>()
         // A link definition: the FIRST of a label wins (CommonMark, GitHub),
         // character references in the destination decoded, as in an inline
         // link's (`InlineSyntaxScanner.unescaped`). False when `text` is none.
@@ -224,11 +229,11 @@ struct MarkdownBlockParser: Sendable {
         for originalIndex in firstContentLine..<allLines.count {
             let line = allLines[originalIndex]
             // A line a link definition took (its destination or title): gone
-            // like the definition's first line, and told to the nesting as
-            // the block loop tells it every line this pass took out
-            // (`nesting.block(startingAt:)` for the removed lines).
+            // like the definition's first line. It is that definition's
+            // paragraph text, so the nesting is told nothing — nor by the
+            // block loop (`definitionContinuations`).
             if originalIndex < linkDefinitionEnd {
-                definitionNesting.block(startingAt: line)
+                definitionContinuations.insert(originalIndex)
                 footnoteNumbering.note("")
                 continue
             }
@@ -620,9 +625,12 @@ struct MarkdownBlockParser: Sendable {
             let sourceLine = lineMap[i]
             // Definitions the pre-pass took out of the lines before this one
             // started blocks there: at the margin they end a list (GitHub).
+            // Not the lines below a definition it took with it (a title or
+            // destination: that definition's text, `definitionContinuations`).
             let firstRemoved = i > 0 ? lineMap[i - 1] + 1 : firstContentLine
             if firstRemoved < sourceLine {
-                for removed in firstRemoved..<sourceLine where !Self.isBlank(allLines[removed]) {
+                for removed in firstRemoved..<sourceLine
+                where !Self.isBlank(allLines[removed]) && !definitionContinuations.contains(removed) {
                     nesting.block(startingAt: allLines[removed])
                 }
             }

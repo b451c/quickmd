@@ -1713,6 +1713,18 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(drawn(parse("[x]: http://y\n\"t\"\nmore text\n\nSee [x].")), ["more text", "See x."])
     }
 
+    /// A title or destination line is the definition's paragraph text, so
+    /// one at the margin under an item's definition is a lazy line: the
+    /// item goes on below it (GitHub: `<li><p>a</p><p>more</p></li>`, and
+    /// `    [y]: http://z` after it is the item's definition, not code).
+    func testALazyTitleOrDestinationLineKeepsItsItemOpen() {
+        let plain = drawn(parse("- a\n\n  more"))
+        XCTAssertEqual(drawn(parse("- a\n\n  [x]: http://y\n\"title\"\n\n  more")), plain)
+        XCTAssertEqual(drawn(parse("- a\n\n  [x]:\nhttp://y\n\n  more")), plain)
+        let after = parse("- a\n\n  [x]: http://y\n\"title\"\n\n    [y]: http://z\n\nSee [y].")
+        XCTAssertEqual(links(after), ["y->http://z"], "\(drawn(after))")
+    }
+
     /// `[x]:` alone takes its destination from the next line, and then
     /// maybe a title from the one after (CommonMark; GitHub: `<p>See <a
     /// href="http://y">x</a>.</p>`). It was a paragraph `[x]: http://y`.
