@@ -1080,6 +1080,93 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# A\n"), .early)
         XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# B\n"), .again("# B\n"))
     }
+
+    /// A render the test holds: the first one waits until `release`, so a
+    /// Cancel can come while it is in flight; every render is counted.
+    @MainActor
+    private final class RenderGate {
+        private(set) var started = 0
+        private var held: CheckedContinuation<Void, Never>?
+        private var firstStart: CheckedContinuation<Void, Never>?
+
+        func render() async -> DiagramPictures.Outcome {
+            started += 1
+            if started == 1 {
+                firstStart?.resume()
+                firstStart = nil
+                await withCheckedContinuation { held = $0 }
+            }
+            return .rendered(NSImage(size: NSSize(width: 8, height: 8)))
+        }
+
+        func firstRenderStarted() async {
+            guard started == 0 else { return }
+            await withCheckedContinuation { firstStart = $0 }
+        }
+
+        func release() {
+            held?.resume()
+            held = nil
+        }
+    }
+
+    private func mermaidDocument(_ diagrams: [String]) -> String {
+        diagrams.map { "```mermaid\n\($0)\n```\n" }.joined(separator: "\n")
+    }
+
+    /// R2 of the T3f review: Cancel in Export's save panel stops the work
+    /// begun when the panel opened — no render starts after it (the one in
+    /// flight ends: `OffscreenDiagramSession`). Without that, Cancel rendered
+    /// on for up to 20 s. The panel's end is ONE call for Save and Cancel
+    /// (`pages(afterPanelSaving:)`), so the app cannot take the pages without
+    /// also stopping them on Cancel.
+    func testCancellingTheSavePanelStartsNoMoreRenders() async {
+        let diagrams = (0..<3).map { unique("graph TD\n  E\($0)-->F") }
+        let gate = RenderGate()
+        let early = EarlyExportPreparation(text: mermaidDocument(diagrams)) { text in
+            await PrintPreparation.prepare(documentText: text) { sources in
+                await DiagramPictures.collect(sources: sources, budget: 20,
+                                              now: { Date(timeIntervalSinceReferenceDate: 0) }) { _, _ in
+                    await gate.render()
+                }
+            }
+        }
+        let started: Void? = await bounded("the first render of the early preparation") {
+            await gate.firstRenderStarted()
+        }
+        XCTAssertNotNil(started)
+        let pages = await early.pages(afterPanelSaving: nil)
+        XCTAssertNil(pages, "Cancel writes nothing")
+        gate.release()
+        let ended = await bounded("the cancelled preparation") { await early.earlyPagesForTesting() }
+        XCTAssertNotNil(ended)
+        XCTAssertEqual(gate.started, 1, "no render starts after Cancel")
+    }
+
+    /// Save takes the pages prepared while the panel was up; a text that
+    /// changed meanwhile is prepared again, and only its diagrams render.
+    func testSaveTakesTheEarlyPagesOrPreparesTheChangedText() async {
+        let first = unique("graph TD\n  S-->T"), second = unique("graph TD\n  U-->V")
+        var asked: [[String]] = []
+        func preparation(_ text: String) -> EarlyExportPreparation {
+            EarlyExportPreparation(text: text) { text in
+                await PrintPreparation.prepare(documentText: text) { sources in
+                    asked.append(sources)
+                    return DiagramPictures.Collected(pictures: Dictionary(uniqueKeysWithValues: sources.map {
+                        ($0, NSImage(size: NSSize(width: 8, height: 8)))
+                    }))
+                }
+            }
+        }
+        let same = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([first]))
+        XCTAssertEqual(same.map { Set($0.diagramImages.keys) }, [first])
+        XCTAssertEqual(asked, [[first]], "prepared once, when the panel opened")
+
+        asked = []
+        let changed = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([second]))
+        XCTAssertEqual(changed.map { Set($0.diagramImages.keys) }, [second], "the text Save writes")
+        XCTAssertTrue(asked.contains([second]))
+    }
 }
 
 @MainActor

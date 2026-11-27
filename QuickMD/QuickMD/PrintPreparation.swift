@@ -332,6 +332,51 @@ enum PrintPreparation {
     }
 }
 
+/// Export as PDF's preparation from the moment its save panel OPENS (T3f),
+/// and what the panel's end makes of it: Cancel stops it (no render starts
+/// after, the one in flight ends and the page closes), Save takes its pages
+/// — or prepares again when the text changed meanwhile (`exportPreparation`).
+/// Both ends are ONE call, `pages(afterPanelSaving:)`, so the app cannot
+/// take the pages without also stopping them on Cancel (R2 of the review:
+/// without the cancel, Cancel rendered on for up to 20 s and no test saw it).
+@MainActor
+final class EarlyExportPreparation {
+    private let captured: String
+    private let prepare: @MainActor (String) async -> PrintableDocument
+    private let early: Task<PrintableDocument, Never>
+
+    /// Starts preparing `text` (the text at the command) at once.
+    init(text: String, prepare: @escaping @MainActor (String) async -> PrintableDocument) {
+        captured = text
+        self.prepare = prepare
+        early = Task { @MainActor in await prepare(text) }
+    }
+
+    /// The panel closed: `text` is what Save writes (the window's text then,
+    /// `PrintPreparation.startingText`), nil for Cancel — whose work is
+    /// cancelled, and nil comes back.
+    func pages(afterPanelSaving text: String?) async -> PrintableDocument? {
+        guard let text else {
+            early.cancel()
+            return nil
+        }
+        switch PrintPreparation.exportPreparation(captured: captured, starting: text) {
+        case .early:
+            return await early.value
+        case .again(let current):
+            // What the early one drew is cached; what it still draws is not
+            // needed.
+            early.cancel()
+            return await prepare(current)
+        }
+    }
+
+    #if DEBUG
+    /// Unit tests only: the early preparation's own end.
+    func earlyPagesForTesting() async -> PrintableDocument { await early.value }
+    #endif
+}
+
 /// Where print's diagram pictures come from (`MermaidPDFRenderer.renderAll`
 /// runs this with its offscreen web view as `render`): per distinct source,
 /// once —
