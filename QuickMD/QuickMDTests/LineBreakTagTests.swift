@@ -843,6 +843,33 @@ final class HardBreakPlacesTests: XCTestCase {
         }
     }
 
+    /// Select all + Copy reads a cut paragraph as ONE paragraph: its lines in
+    /// order, each once, a line break at every hard break and at every cut
+    /// (a continuation row joins with the line break it replaced), never a
+    /// blank line — in a plain paragraph and in an item's. (An item's
+    /// paragraph carries the item's indent in its characters at the start of
+    /// each row, `renderItemParagraph`, as release did on every line: read
+    /// without it.)
+    func testACutParagraphCopiesAsItsLines() throws {
+        let limit = MarkdownBlockParser.textChunkLineLimit
+        let lines = (0..<(2 * limit + 5)).map { "line \($0) of the paragraph" }
+        for (prefix, indent, head) in [([String](), "", ""), (["1. an item", ""], "   ", "1. an item\n\n")] {
+            let blocks = parse(prefix + lines.map { indent + $0 + "  " })
+            func text(_ block: MarkdownBlock) -> NSAttributedString? {
+                guard case .text(let attributed) = block.content else { return nil }
+                return BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                                                 fontScale: 1, math: .none)
+            }
+            XCTAssertEqual(blocks.filter(\.joinsPrevious).count, 2, "cut into three rows: \(prefix)")
+            let all = try XCTUnwrap(DocumentSelection.selectAll(rowCount: blocks.count) { text(blocks[$0])?.length ?? 1 })
+            let copied = DocumentCopyBuilder.build(parts: SelectionRows.parts(of: all, blocks: blocks, text: text,
+                                                                              table: { _ in nil })).plain
+            let read = copied.trimmingCharacters(in: .newlines).components(separatedBy: "\n")
+                .map { $0.drop(while: { $0 == " " }) }.joined(separator: "\n")
+            XCTAssertEqual(read, head + lines.joined(separator: "\n"), "\(prefix)")
+        }
+    }
+
     /// A line after a hard break is the paragraph's TEXT, also where a cut
     /// starts a row with it, alone or with more lines: `␣␣␣␣# x`,
     /// `␣␣␣␣## y` and `␣␣␣␣---` after a break are no heading and no rule
