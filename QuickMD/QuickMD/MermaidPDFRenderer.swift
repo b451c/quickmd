@@ -18,18 +18,20 @@ import AppKit
 @MainActor
 final class MermaidPDFRenderer {
 
-    /// Pictures of the distinct sources that rendered, one after another on
-    /// one page (memory stays flat: one web view). `totalBudget` caps the
+    /// Pictures of the distinct sources that rendered, in Mermaid's dark
+    /// theme when `isDark` (an export in a dark theme, `ExportOptions.isDark`),
+    /// its light one otherwise, one after another on one page (memory stays
+    /// flat: one web view). `totalBudget` caps the
     /// document's time WITHOUT an answer, so a file full of diagrams that
     /// never finish cannot stall print or export, while every diagram that
     /// does finish is drawn (`DiagramPictures`), within the job's 60 s
     /// (`DiagramPictures.jobLimit`). The page opens at the first
     /// diagram that needs a render (none when every picture is cached) and is
     /// closed before this returns — also when the job was cancelled.
-    static func renderAll(sources: [String], width: CGFloat,
+    static func renderAll(sources: [String], width: CGFloat, isDark: Bool,
                           totalBudget: TimeInterval = 20) async -> DiagramPictures.Collected {
-        let session = OffscreenDiagramSession(width: width)
-        let collected = await DiagramPictures.collect(sources: sources, budget: totalBudget,
+        let session = OffscreenDiagramSession(width: width, isDark: isDark)
+        let collected = await DiagramPictures.collect(sources: sources, isDark: isDark, budget: totalBudget,
                                                       now: { Date() }) { source, timeout in
             await session.render(source, timeout: timeout)
         }

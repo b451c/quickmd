@@ -21,6 +21,17 @@ private let viewSignpost = OSSignposter(subsystem: "pl.falami.studio.QuickMD", c
 struct MarkdownView: View {
     let document: MarkdownDocument
     let documentURL: URL?
+    /// The document ships inside the app (Help ▸ Acknowledgements;
+    /// `BundledDocuments`): read, never edited — no Edit pill, Edit Source /
+    /// Edit Side by Side / Open in External Editor disabled — and never on a
+    /// recent list (`RecentDocumentsStore`); its reading place is never
+    /// looked up or stored (the store's own hook asks `BundledDocuments`,
+    /// `ReadingPlaces.isRemembered`). A plain value: nothing of
+    /// `BundledDocuments` holds this view, so the document is released at its
+    /// close like any other (T10).
+    /// Asked once per document, never per body: the text answer at init (no
+    /// disk), the full one on appear and when the file moves.
+    @State private var isBundledDocument: Bool
     @Environment(\.colorScheme) private var colorScheme
     /// The text currently displayed. Starts as the document's content and is
     /// refreshed from disk by FileWatcher whenever the file changes (the
@@ -237,6 +248,7 @@ struct MarkdownView: View {
     init(document: MarkdownDocument, documentURL: URL?) {
         self.document = document
         self.documentURL = documentURL
+        _isBundledDocument = State(initialValue: BundledDocuments.textuallyContains(documentURL))
         _currentText = State(initialValue: document.text)
         // One read of the Settings default for all three zoom states (SwiftUI
         // keeps only the first view init's values, like any @State initial).
@@ -266,6 +278,18 @@ struct MarkdownView: View {
     /// Resolved theme from user selection + system color scheme + Settings fonts
     private var theme: MarkdownTheme {
         MarkdownTheme.theme(named: selectedThemeName, colorScheme: colorScheme)
+            .resolvingFonts(defaults: DocumentFonts(body: bodyFontFamily, code: codeFontFamily))
+    }
+
+    /// `theme` as Export as PDF reads it, later, through `ExportWindowContext`
+    /// (an export in the document's theme, v1.17): from live state only. The
+    /// bound closure keeps a copy of this view, and a copy's `@Environment`
+    /// value is the one it had when it was bound — so the scheme comes from
+    /// `systemColorScheme` (an Auto window always shows the system's: plain
+    /// or, once forced, explicit — see `windowColorScheme`); a light or dark
+    /// theme ignores it.
+    private var exportedTheme: MarkdownTheme {
+        MarkdownTheme.theme(named: selectedThemeName, colorScheme: systemColorScheme ?? colorScheme)
             .resolvingFonts(defaults: DocumentFonts(body: bodyFontFamily, code: codeFontFamily))
     }
 
@@ -627,9 +651,13 @@ struct MarkdownView: View {
                     ReloadDocumentButton(theme: theme) {
                         reloadManually()
                     }
-                    EditSourceButton(theme: theme, window: hostWindowRef,
-                                     action: { toggleSourceEdit() },
-                                     sideBySideAction: { toggleSideBySide() })
+                    // Help ▸ Acknowledgements (inside the app's bundle) is
+                    // read, never edited: no pencil.
+                    if !isBundledDocument {
+                        EditSourceButton(theme: theme, window: hostWindowRef,
+                                         action: { toggleSourceEdit() },
+                                         sideBySideAction: { toggleSideBySide() })
+                    }
                 }
                 CopySourceButton(theme: theme) {
                     copyToClipboard(currentText)
@@ -784,7 +812,7 @@ struct MarkdownView: View {
         configuredDocumentStack
         .focusedSceneValue(\.sourceEditState,
                            SourceEditMenuState(isEditing: editSession.isActive, isDirty: editSession.isDirty,
-                                               isSideBySide: isSideBySide))
+                                               isSideBySide: isSideBySide, isBundledDocument: isBundledDocument))
         // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
@@ -808,6 +836,7 @@ struct MarkdownView: View {
         // the old path no longer exists). A "file missing" from the old path
         // no longer applies.
         .onChange(of: documentURL) { url in
+            isBundledDocument = BundledDocuments.contains(url)
             if let url {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
@@ -1142,6 +1171,7 @@ struct MarkdownView: View {
         }
         .onAppear {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
+            isBundledDocument = BundledDocuments.contains(documentURL)
             // A tab shown again answers the menu at once, before its next body pass.
             commands.bind { perform($0) }
             configureEditSession()
@@ -1265,9 +1295,11 @@ struct MarkdownView: View {
         // Rating prompt (App Store build only): counts this window's open once
         // its first parse landed (`contentVersion` only grows — reloads, zoom
         // and theme changes don't count again) and may ask after 60 s of
-        // display. Not while Source Edit is up.
+        // display. Not while Source Edit is up; never for Help ▸
+        // Acknowledgements (not counted, not asked over).
         .modifier(ReviewPromptTrigger(isRendered: contentVersion > 0,
                                       isEditing: editSession.isActive,
+                                      isBundledDocument: isBundledDocument,
                                       window: hostWindowRef))
         #endif
     }
@@ -1435,8 +1467,9 @@ struct MarkdownView: View {
     /// ⌘E — hand the document off to the user's configured editor, at the line
     /// the reader is at when that editor documents a line link (v1.11 E-D1).
     private func openInExternalEditor() {
-        // Two editors on one file: not while Source Edit is showing.
-        guard !editSession.isActive, let url = documentURL else { return }
+        // Two editors on one file: not while Source Edit is showing. Never a
+        // document inside the app's bundle (the menu item is disabled too).
+        guard !editSession.isActive, !isBundledDocument, let url = documentURL else { return }
         let line = readingPosition.editorLine()
         if let result = ExternalEditorManager.openInEditor(url, line: line) {
             showToast(ExternalEditorManager.toastText(for: result))
@@ -1491,7 +1524,9 @@ struct MarkdownView: View {
             editSession.requestLeave()
             return
         }
-        guard graphicPreview == nil else { return }
+        // A document inside the app's bundle is never edited (its menu items
+        // are disabled and it has no Edit pill; this covers every other path).
+        guard graphicPreview == nil, !isBundledDocument else { return }
         // Side by side refuses BEFORE entering when the screen has no room.
         let fit = sideBySide ? columnFloor.sideBySideEntryFit() : .fits
         if fit == .tooNarrow {
@@ -1955,7 +1990,9 @@ struct MarkdownView: View {
                 )
 
             case .mathBlock(let latex):
-                MathBlockView(latex: latex, theme: theme, fontScale: scale)
+                // The column its row was measured in (under a list item, the
+                // item's), as data: the view draws the measured layout.
+                MathBlockView(latex: latex, theme: theme, fontScale: scale, columnWidth: measuredColumn)
                     .padding(.vertical, Metrics.mathOuterVerticalPadding)
 
             case .svgImage(let source):
@@ -2115,13 +2152,13 @@ struct MarkdownView: View {
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
             return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
                                                  math: .swiftMath)
-        case .alert(_, let content):
+        case .alert(let kind, let content):
             // The alert's TITLE is chrome, not text: only the body is selectable.
             guard !content.isEmpty else { return nil }
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
             return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                 math: .swiftMath)
+                                                 ground: MathGround.alert(kind, theme: theme), math: .swiftMath)
         case .codeBlock(let code, _):
             // The plain string the view shows until the highlight lands; the
             // highlight changes colours only, never characters.
@@ -2228,6 +2265,7 @@ struct MarkdownView: View {
         exportContext.currentText = { currentText }
         exportContext.isEditing = { editSession.isActive }
         exportContext.setWaiting = { id, shown in setWaitingToast(id, shown) }
+        exportContext.theme = { exportedTheme }
         exportContext.showMessage = { message, seconds in showToast(message, for: seconds) }
     }
 

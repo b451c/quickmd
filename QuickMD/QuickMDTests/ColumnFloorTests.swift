@@ -285,16 +285,37 @@ final class ColumnFloorTests: XCTestCase {
     /// window check's.
     func testTheDraggedEdgeFollowsThePointer() {
         let range = 160.0...500.0
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 200, range: range, limit: 500), 420)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 320, travel: -100, range: range, limit: 500), 220)
+        func dragged(_ start: Double, _ travel: Double, _ limit: Double) -> Double {
+            ColumnFloor.draggedWidth(start: start, travel: travel, direction: .leftToRight, range: range, limit: limit)
+        }
+        XCTAssertEqual(dragged(220, 200, 500), 420)
+        XCTAssertEqual(dragged(320, -100, 500), 220)
         // Another window at 800 pt stops it at 800 - 400 - 6.
         let stop = Double(limit(start: 220, window: 800))
         XCTAssertEqual(stop, 394)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 200, range: range, limit: stop), 394)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 174, range: range, limit: stop), 394)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 173, range: range, limit: stop), 393)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: -500, range: range, limit: 500), 160)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 900, range: range, limit: 900), 500)
+        XCTAssertEqual(dragged(220, 200, stop), 394)
+        XCTAssertEqual(dragged(220, 174, stop), 394)
+        XCTAssertEqual(dragged(220, 173, stop), 393)
+        XCTAssertEqual(dragged(220, -500, 500), 160)
+        XCTAssertEqual(dragged(220, 900, 900), 500)
+    }
+
+    /// Right to left the sidebar stands at the window's right edge with its
+    /// handle on its LEFT, and the window's space (the gesture's) is not
+    /// mirrored (measured: the leading view's global x is 300 of 400 there):
+    /// a pointer moving left widens it, by the whole travel, within the same
+    /// range and stop.
+    func testRightToLeftADragTowardTheLeftWidensTheSidebar() {
+        let range = 160.0...500.0
+        func dragged(_ start: Double, _ travel: Double, _ limit: Double) -> Double {
+            ColumnFloor.draggedWidth(start: start, travel: travel, direction: .rightToLeft, range: range, limit: limit)
+        }
+        XCTAssertEqual(dragged(220, -200, 500), 420)
+        XCTAssertEqual(dragged(320, 100, 500), 220)
+        XCTAssertEqual(dragged(220, -200, 394), 394)
+        XCTAssertEqual(dragged(220, -173, 394), 393)
+        XCTAssertEqual(dragged(220, 500, 500), 160)
+        XCTAssertEqual(dragged(220, -900, 900), 500)
     }
 
     // MARK: - Side by side's give-back
@@ -643,5 +664,61 @@ final class ColumnFloorControllerTests: XCTestCase {
         other = nil
         XCTAssertNil(weakOther)
         XCTAssertEqual(dragged.documentListDragLimit(from: 220), ColumnFloor.documentListWidths.upperBound)
+    }
+}
+
+/// What a REAL window says about being seen (`NSWindow.floorIsSeen`, the
+/// drag stop's "only a window the reader can see limits the drag"), never
+/// on a screen. Measured first: a window never ordered in and one ordered
+/// out are not visible (`isVisible` false — a bare `isVisible` would get
+/// them right too); one ordered in OFF every screen is visible to AppKit yet
+/// seen by no one (`occlusionState` without `.visible`), in the same turn —
+/// the case a bare `isVisible` takes for seen. Miniaturizing a window
+/// animates it into the Dock, so a miniaturized one is a window that
+/// reports it.
+@MainActor
+final class ColumnFloorWindowSeenTests: XCTestCase {
+
+    /// Reports the three states it is given.
+    private final class ReportingWindow: NSWindow {
+        var reportsVisible = true, reportsMiniaturized = false
+        var reportsOcclusion: NSWindow.OcclusionState = .visible
+        override var isVisible: Bool { reportsVisible }
+        override var isMiniaturized: Bool { reportsMiniaturized }
+        override var occlusionState: NSWindow.OcclusionState { reportsOcclusion }
+    }
+
+    private func offScreenWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 300),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        addTeardownBlock { window.orderOut(nil) }
+        return window
+    }
+
+    func testAWindowNoOneCanSeeIsNotSeen() {
+        let window = offScreenWindow()
+        XCTAssertFalse(window.floorIsSeen, "never ordered in")
+        window.orderBack(nil)
+        XCTAssertTrue(window.isVisible, "AppKit: ordered in")
+        XCTAssertFalse(window.occlusionState.contains(.visible), "off every screen")
+        XCTAssertFalse(window.floorIsSeen, "ordered in off screen: no one sees it")
+        window.orderOut(nil)
+        XCTAssertFalse(window.floorIsSeen, "ordered out")
+    }
+
+    func testOnlyAVisibleUnminimizedUncoveredWindowIsSeen() {
+        let window = ReportingWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                     styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        XCTAssertTrue(window.floorIsSeen, "on screen, not minimized, not covered")
+        window.reportsMiniaturized = true
+        XCTAssertFalse(window.floorIsSeen, "minimized")
+        window.reportsMiniaturized = false
+        window.reportsOcclusion = []
+        XCTAssertFalse(window.floorIsSeen, "fully covered, or on another Space")
+        window.reportsOcclusion = .visible
+        window.reportsVisible = false
+        XCTAssertFalse(window.floorIsSeen, "not ordered in")
     }
 }
