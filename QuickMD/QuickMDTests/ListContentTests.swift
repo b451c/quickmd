@@ -660,13 +660,13 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(try markers(long), (1...5_000).map(String.init).joined(separator: " "))
     }
 
-    /// Kept deviations from GitHub (quotes, alerts and footnotes draw list
-    /// lines literally; a nested ordered item may interrupt its parent's
-    /// text; an item line two or more columns right of an item's marker is
-    /// drawn nested under it even when it is short of the item's text —
-    /// under an ordered item or a bullet with a wide gap). Until 1.17 a
-    /// level was 2 columns of indentation: one-column steps are now
-    /// siblings, as on GitHub (checked first).
+    /// Kept deviations from GitHub (footnotes draw list lines literally —
+    /// quotes and alerts did until 1.17, checked last; a nested ordered item
+    /// may interrupt its parent's text; an item line two or more columns
+    /// right of an item's marker is drawn nested under it even when it is
+    /// short of the item's text — under an ordered item or a bullet with a
+    /// wide gap). Until 1.17 a level was 2 columns of indentation: one-column
+    /// steps are now siblings, as on GitHub (checked first).
     func testKnownDeviationsFromGitHub() throws {
         // As GitHub since 1.17: `<ol><li>a</li><li>b</li><li>c</li></ol>`.
         XCTAssertEqual(try markers("1. a\n 1. b\n  1. c"), "1 2 3")
@@ -695,12 +695,11 @@ final class ListContentTests: XCTestCase {
         // list may interrupt the item's paragraph only when it starts at 1);
         // QuickMD draws nested ordered items counting from 3.
         XCTAssertEqual(try markers("- a\n  3. x\n  3. y\n- b\n  3. z"), "• [3 4] • [3]")
-        // GitHub `<blockquote><ol start="7">…`; QuickMD keeps a quote's lines literal.
+        // As GitHub since 1.17: `<blockquote><ol start="7">…`, counted (`QuoteListTests`).
         guard case .blockquote(let quote, _) = try XCTUnwrap(parse("> 7. a\n> 7. b").first).content
         else { return XCTFail("quote") }
         let shown = String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters)
-        XCTAssertEqual(shown.components(separatedBy: "7. ").count - 1, 2, shown)
-        XCTAssertFalse(shown.contains("8."), shown)
+        XCTAssertEqual(shown, "7. a\n8. b")
     }
 
     // MARK: - Thematic breaks with spaces

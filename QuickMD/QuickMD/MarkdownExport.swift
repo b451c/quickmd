@@ -748,23 +748,23 @@ struct PrintableBlockquoteView: View {
 
     /// Same soft-break pre-pass as the on-screen BlockquoteView, so a quote
     /// written one sentence per line prints as one paragraph. Display
-    /// formulas (v1.15) are the screen's: `quotedBodyLines`. `maxWidth`:
-    /// the body's printed width.
+    /// formulas (v1.15) and list lines (1.17) are the screen's:
+    /// `printedQuotedBody` decides every drawn line, in the options' theme.
+    /// `maxWidth`: the body's printed width.
     private func quoteBody(maxWidth: CGFloat) -> some View {
         let renderer = renderer
         return VStack(alignment: .leading, spacing: 4) {
-            let lines = MarkdownRenderer.quotedBodyLines(content)
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
                 switch line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
-                    PrintableMath.text(from: renderer.renderInline(text), palette: options.palette, maxWidth: maxWidth)
+                    PrintableMath.text(from: text, palette: options.palette, maxWidth: maxWidth)
                         .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                         .foregroundColor(options.palette.quoteText)
-                case .displayMath(let latex):
+                case .formula(let latex, let followsDisplay):
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth,
-                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
+                                           followsDisplay: followsDisplay)
                 }
             }
         }
@@ -801,22 +801,22 @@ struct PrintableAlertView: View {
             .foregroundColor(accent)
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
-            // (display formulas too, `quotedBodyLines`).
-            let lines = MarkdownRenderer.quotedBodyLines(content)
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+            // (display formulas and, 1.17, list lines too: every drawn line
+            // is `printedQuotedBody`'s).
+            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
                 switch line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
-                    PrintableMath.text(from: renderer.renderInline(text), palette: options.palette,
+                    PrintableMath.text(from: text, palette: options.palette,
                                        maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
                                        ground: ground)
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(options.palette.alertText)
-                case .displayMath(let latex):
+                case .formula(let latex, let followsDisplay):
                     PrintableQuotedFormula(latex: latex, palette: options.palette,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
-                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index),
+                                           followsDisplay: followsDisplay,
                                            ground: ground)
                 }
             }

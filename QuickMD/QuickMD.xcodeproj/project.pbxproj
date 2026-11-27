@@ -60,6 +60,8 @@
 		A1B2C3D401000422 /* ListContentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000421 /* ListContentTests.swift */; };
 		A1B2C3D401000D60 /* ListBlockColumnTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D60 /* ListBlockColumnTests.swift */; };
 		A1B2C3D401000D61 /* NestedListColumnTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D61 /* NestedListColumnTests.swift */; };
+		A1B2C3D401000D62 /* QuoteListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D62 /* QuoteListTests.swift */; };
+		A1B2C3D401000D63 /* QuoteHardBreakTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D63 /* QuoteHardBreakTests.swift */; };
 		A1B2C3D401000D80 /* ListMarkerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D80 /* ListMarkerTests.swift */; };
 		A1B2C3D401000D88 /* ColumnFloorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D88 /* ColumnFloorTests.swift */; };
 		A1B2C3D401000D89 /* LineBreakTagTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D89 /* LineBreakTagTests.swift */; };
@@ -445,6 +447,8 @@
 		A1B2C3D400000421 /* ListContentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListContentTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D60 /* ListBlockColumnTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListBlockColumnTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D61 /* NestedListColumnTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NestedListColumnTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D62 /* QuoteListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuoteListTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D63 /* QuoteHardBreakTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuoteHardBreakTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D80 /* ListMarkerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListMarkerTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D88 /* ColumnFloorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColumnFloorTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D89 /* LineBreakTagTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LineBreakTagTests.swift; sourceTree = "<group>"; };
@@ -603,6 +607,8 @@
 				A1B2C3D400000421 /* ListContentTests.swift */,
 				A1B2C3D400000D60 /* ListBlockColumnTests.swift */,
 				A1B2C3D400000D61 /* NestedListColumnTests.swift */,
+				A1B2C3D400000D62 /* QuoteListTests.swift */,
+				A1B2C3D400000D63 /* QuoteHardBreakTests.swift */,
 				A1B2C3D400000D80 /* ListMarkerTests.swift */,
 				A1B2C3D400000D88 /* ColumnFloorTests.swift */,
 				A1B2C3D400000D89 /* LineBreakTagTests.swift */,
@@ -1147,6 +1153,8 @@
 				A1B2C3D401000422 /* ListContentTests.swift in Sources */,
 				A1B2C3D401000D60 /* ListBlockColumnTests.swift in Sources */,
 				A1B2C3D401000D61 /* NestedListColumnTests.swift in Sources */,
+				A1B2C3D401000D62 /* QuoteListTests.swift in Sources */,
+				A1B2C3D401000D63 /* QuoteHardBreakTests.swift in Sources */,
 				A1B2C3D401000D80 /* ListMarkerTests.swift in Sources */,
 				A1B2C3D401000D88 /* ColumnFloorTests.swift in Sources */,
 				A1B2C3D401000D89 /* LineBreakTagTests.swift in Sources */,
