@@ -1562,8 +1562,10 @@ enum BlockTextConverter {
                                        ground: NSColor? = nil,
                                        math: MathRendering) -> NSAttributedString {
         let mathFontSize = mathFontSize ?? 14 * fontScale
+        // `documentText`: AppKit's attributes and the task box's tag
+        // (`TaskBoxLine`), which `\.appKit` alone would drop.
         guard hasInlineMath else {
-            return (try? NSAttributedString(attributed, including: \.appKit))
+            return (try? NSAttributedString(attributed, including: \.documentText))
                 ?? NSAttributedString(string: String(attributed.characters))
         }
 
@@ -1576,7 +1578,7 @@ enum BlockTextConverter {
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     let slice = AttributedString(attributed[attrIndex..<end])
-                    if let ns = try? NSAttributedString(slice, including: \.appKit) {
+                    if let ns = try? NSAttributedString(slice, including: \.documentText) {
                         result.append(ns)
                     } else {
                         result.append(NSAttributedString(string: str))
@@ -1851,21 +1853,31 @@ enum BlockTextConverter {
     }
 
     /// Info strings that mean "plain text": the block shows no token colours.
-    /// `text` is GitHub Linguist's "Text" language (`tm_scope: none`), and
-    /// `fundamental` / `parindent` its one-word aliases; `plaintext` is the
-    /// plain-text id of highlight.js, Prism and VS Code. GitHub draws all four
-    /// uncoloured (`gh api markdown`: `<pre lang="text"><code>…` with no
-    /// `pl-*` spans). Deliberately NOT here: `txt` (GitHub colours it as
-    /// Linguist's "Adblock Filter List"), `console` (shell session), and
-    /// unknown words / no info string, which keep the generic colouring.
-    static let plainTextLanguages: Set<String> = ["text", "plaintext", "fundamental", "parindent"]
+    /// - `text` is GitHub Linguist's "Text" language (`tm_scope: none`), and
+    ///   `fundamental` / `parindent` its one-word aliases; `plaintext` is the
+    ///   plain-text id of highlight.js, Prism and VS Code (1.15).
+    /// - Board 2 (1.17), the words writers use for "do not highlight this":
+    ///   `plain`, `none`, `nohighlight` / `no-highlight` (highlight.js's own
+    ///   opt-out), `output` and `log` (a program's output, a log file).
+    ///   GitHub draws every one uncoloured (`gh api markdown`, no `pl-*`
+    ///   span, 2026-11-27).
+    /// - `txt`: GitHub colours it as Linguist's "Adblock Filter List", but a
+    ///   writer who names a block `txt` means a text file; plain here.
+    /// Deliberately NOT here: `console` (GitHub colours a shell session) and
+    /// any other unknown word, which keeps the generic colouring.
+    static let plainTextLanguages: Set<String> = ["text", "plaintext", "fundamental", "parindent",
+                                                   "plain", "none", "nohighlight", "no-highlight",
+                                                   "output", "log", "txt"]
 
     /// Whether a fenced block with info string `language` gets token colours.
     /// The language is the info string's first word, case-insensitive
     /// (Linguist matches names and aliases that way; ```` ```text title=x ````
-    /// is still text).
+    /// is still text). No info string — a bare fence, and code indented
+    /// under a list item — is plain (board 2, 1.17): GitHub draws it without
+    /// colours, and the generic highlighter's guess painted log output,
+    /// directory trees, ASCII tables and prose in code colours.
     static func colorsCodeTokens(language: String) -> Bool {
-        let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first ?? ""
+        guard let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first else { return false }
         return !plainTextLanguages.contains(word.lowercased())
     }
 
@@ -1943,8 +1955,28 @@ extension NSTextView {
         usesFindBar = false
         // Touch the TextKit 1 layout manager up front (macOS 12+ text views
         // start in TextKit 2 and switch on first access) so display and
-        // measurement share one text storage from the start.
-        _ = layoutManager
+        // measurement share one text storage from the start, and give it the
+        // document's line rule (a task box never raises its line), as the
+        // measurer's stack has (`BlockHeightMeasurer.laidOut`).
+        layoutManager?.delegate = TaskBoxLine.rule
+    }
+
+    /// A second TextKit 1 stack on this view's own text storage, to measure
+    /// the text at a proposed width without touching the display container
+    /// (`SelfSizingTextView.measuredHeight`): the container's width is set
+    /// per measurement, its height unbounded, no padding, and the document's
+    /// line rule (`TaskBoxLine`) — the recipe `BlockHeightMeasurer.exactHeight`
+    /// runs, so a row reports the height it is measured at and drawn at.
+    func addMeasuringStack() -> (layoutManager: NSLayoutManager, container: NSTextContainer) {
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        let layoutManager = NSLayoutManager()
+        layoutManager.delegate = TaskBoxLine.rule
+        layoutManager.addTextContainer(container)
+        textStorage?.addLayoutManager(layoutManager)
+        return (layoutManager, container)
     }
 }
 
@@ -2125,6 +2157,18 @@ enum MermaidGeometryStore {
             BlockLayout.Mermaid.diagramHeight($0, fontScale: fontScale, contentWidth: contentWidth)
         }
     }
+
+    #if DEBUG
+    /// Unit tests only: puts back the entry a test found before it `set` one
+    /// (nil: there was none), so the process-wide store is left as it was
+    /// (constraint 28: a later test never sees this one's diagram).
+    static func restoreForTesting(_ geometry: BlockLayout.Mermaid.Geometry?, source: String, isDark: Bool) {
+        let key = key(source: source, isDark: isDark)
+        lock.lock()
+        defer { lock.unlock() }
+        geometries[key] = geometry
+    }
+    #endif
 }
 
 // MARK: - Mermaid snapshots
@@ -2374,9 +2418,9 @@ enum BlockHeightMeasurer {
     /// Height of `ns` laid out at `width` by a standalone TextKit 1 stack.
     ///
     /// Deliberately the same recipe `SelfSizingTextView.measuredHeight` runs on
-    /// its measuring layout manager: `lineFragmentPadding = 0`, an unbounded
-    /// container height, `ensureLayout`, `ceil(usedRect.height)`. Anything else
-    /// here breaks parity.
+    /// its measuring stack (`addMeasuringStack`): `lineFragmentPadding = 0`, an unbounded
+    /// container height, the line rule (`TaskBoxLine`), `ensureLayout`,
+    /// `ceil(usedRect.height)`. Anything else here breaks parity.
     static func exactHeight(text ns: NSAttributedString, width: CGFloat) -> CGFloat {
         autoreleasepool {
             let (layoutManager, container, storage) = laidOut(ns, width: width)
@@ -2427,6 +2471,8 @@ enum BlockHeightMeasurer {
         -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: ns)
         let layoutManager = NSLayoutManager()
+        // The text views' line rule (`configureForSelfSizing`).
+        layoutManager.delegate = TaskBoxLine.rule
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0

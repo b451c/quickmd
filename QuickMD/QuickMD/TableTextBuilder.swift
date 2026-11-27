@@ -460,6 +460,13 @@ enum TableTextBuilder {
     /// `font` at header weight (see `raiseToHeaderWeight`), or `font` itself
     /// when it is already semibold or heavier.
     static func headerWeightFont(_ font: NSFont) -> NSFont {
+        // A slant synthesized for a family without italics
+        // (`DocumentFonts.obliqued`) does not survive the descriptor round
+        // trip below: raise its upright face, then slant that again.
+        if let upright = DocumentFonts.uprightFace(of: font) {
+            let raised = headerWeightFont(upright)
+            return raised === upright ? font : DocumentFonts.obliqued(raised)
+        }
         let semibold = NSFont.Weight.semibold.rawValue
         func weight(of font: NSFont) -> CGFloat {
             let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]

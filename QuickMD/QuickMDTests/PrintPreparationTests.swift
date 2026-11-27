@@ -57,11 +57,13 @@ final class PrintPreparationTests: XCTestCase {
     /// A renderer that answers from `pictures` and records what it was asked.
     private final class FakeRenderer {
         var pictures: [String: NSImage] = [:]
+        var outOfTime = 0
         var requests: [[String]] = []
 
-        func render(_ sources: [String]) -> [String: NSImage] {
+        func render(_ sources: [String]) -> DiagramPictures.Collected {
             requests.append(sources)
-            return pictures.filter { sources.contains($0.key) }
+            return DiagramPictures.Collected(pictures: pictures.filter { sources.contains($0.key) },
+                                             outOfTime: outOfTime)
         }
     }
 
@@ -129,6 +131,18 @@ final class PrintPreparationTests: XCTestCase {
                        "the generator receives no picture for a failed diagram")
     }
 
+    /// What printed as code only for lack of time reaches the window's
+    /// message (T3f), from the renderer's count.
+    func testTheDiagramsWithoutTimeReachTheDocument() async {
+        let renderer = FakeRenderer()
+        renderer.pictures = [Self.first: picture()]
+        renderer.outOfTime = 2
+        let prepared = await PrintPreparation.prepare(documentText: Self.document) { renderer.render($0) }
+        XCTAssertEqual(prepared.diagramsOutOfTime, 2)
+        let none = await PrintPreparation.prepare(documentText: "# Title\n") { renderer.render($0) }
+        XCTAssertEqual(none.diagramsOutOfTime, 0, "no diagrams, nothing to say")
+    }
+
     func testADocumentWithoutDiagramsNeverAsksTheRenderer() async {
         let renderer = FakeRenderer()
         let prepared = await PrintPreparation.prepare(documentText: "# Title\n\nText.\n") { renderer.render($0) }
@@ -137,13 +151,24 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertFalse(prepared.blocks.isEmpty)
     }
 
+    /// The light parse runs OFF the main thread (R1 of the T3f review): a
+    /// 1.1 MB document takes about 1 s, and the GitHub build's save panel —
+    /// up while Export prepares — runs in our process: on the main thread it
+    /// froze while the reader typed a name. One parse per preparation.
+    func testThePrintParseRunsOffTheMainThread() async {
+        _ = PrintPreparation.printParseThreadsForTesting.take()
+        let prepared = await PrintPreparation.prepare(documentText: Self.document) { _ in DiagramPictures.Collected() }
+        XCTAssertEqual(PrintPreparation.printParseThreadsForTesting.take(), [false], "one parse, not on main")
+        XCTAssertEqual(prepared.blocks.map(\.id), MarkdownBlockParser(colorScheme: .light).parse(Self.document).map(\.id))
+    }
+
     /// Print stays light at 1.0 zoom with the Settings fonts: the prepared
     /// blocks are exactly what `MarkdownBlockParser(colorScheme: .light)`
     /// makes, and the dump below tells that parse from a dark and a zoomed
     /// one (compared with each other, never with stored colours or sizes).
     func testThePrintParseIsLightAtActualSize() async {
         let text = "# Title\n\nBody with a [link](https://example.com) and `code`.\n\n> Quote\n"
-        let prepared = await PrintPreparation.prepare(documentText: text) { _ in [:] }
+        let prepared = await PrintPreparation.prepare(documentText: text) { _ in DiagramPictures.Collected() }
 
         func dump(_ blocks: [MarkdownBlock]) -> [String] {
             blocks.flatMap { block -> [String] in
@@ -343,7 +368,7 @@ final class PrintPreparationTests: XCTestCase {
                     beforeEachPreparation()
                     self.clock += self.preparationCost
                     self.prepared.append(text)
-                    return await PrintPreparation.prepare(documentText: text) { _ in [:] }
+                    return await PrintPreparation.prepare(documentText: text) { _ in DiagramPictures.Collected() }
                 },
                 waitForWindow: {
                     self.waits += 1
@@ -863,19 +888,27 @@ final class PrintPreparationTests: XCTestCase {
     }
 
     /// The offscreen renderer's stand-in: outcomes by source, a clock that
-    /// each render advances, and every call recorded.
+    /// each render advances by its cost (`costs`, else `costPerRender`), and
+    /// every call recorded. A render that would cost more than its limit ends
+    /// at the limit without an answer, as `OffscreenDiagramSession` does.
     private final class FakeOffscreen {
         var outcomes: [String: DiagramPictures.Outcome] = [:]
         var calls: [(source: String, timeout: TimeInterval)] = []
         var clock = Date(timeIntervalSinceReferenceDate: 0)
         var costPerRender: TimeInterval = 0
+        var costs: [String: TimeInterval] = [:]
         var onRender: () -> Void = {}
 
-        func collect(_ sources: [String], budget: TimeInterval = 20) async -> [String: NSImage] {
+        func collect(_ sources: [String], budget: TimeInterval = 20) async -> DiagramPictures.Collected {
             await DiagramPictures.collect(sources: sources, budget: budget, now: { self.clock }) { source, timeout in
                 self.calls.append((source, timeout))
                 self.onRender()
-                self.clock += self.costPerRender
+                let cost = self.costs[source] ?? self.costPerRender
+                guard cost <= timeout else {
+                    self.clock += timeout
+                    return .timedOut
+                }
+                self.clock += cost
                 return self.outcomes[source] ?? .timedOut
             }
         }
@@ -887,12 +920,12 @@ final class PrintPreparationTests: XCTestCase {
         let offscreen = FakeOffscreen()
         offscreen.outcomes = [good: .rendered(image), broken: .failed]
 
-        let pictures = await offscreen.collect([good, broken, broken, good])
+        let pictures = await offscreen.collect([good, broken, broken, good]).pictures
         XCTAssertEqual(offscreen.calls.map(\.source), [good, broken], "each distinct diagram once")
         XCTAssertTrue(pictures[good] === image)
         XCTAssertNil(pictures[broken], "the generator gets no picture: it prints the source")
 
-        let again = await offscreen.collect([broken, good])
+        let again = await offscreen.collect([broken, good]).pictures
         XCTAssertEqual(offscreen.calls.count, 2, "the next print renders nothing again")
         XCTAssertTrue(again[good] === image)
         XCTAssertNil(again[broken])
@@ -904,7 +937,7 @@ final class PrintPreparationTests: XCTestCase {
         MermaidSnapshotStore.recordInlineSnapshot(picture(), rendered: false, diagram: broken, isDark: false,
                                                   fontScale: 1, contentWidth: 819)
         let offscreen = FakeOffscreen()
-        let pictures = await offscreen.collect([broken])
+        let pictures = await offscreen.collect([broken]).pictures
         XCTAssertTrue(offscreen.calls.isEmpty)
         XCTAssertNil(pictures[broken])
     }
@@ -916,7 +949,7 @@ final class PrintPreparationTests: XCTestCase {
         MermaidSnapshotStore.recordInlineSnapshot(shot, rendered: true, diagram: diagram, isDark: false,
                                                   fontScale: 1, contentWidth: 819)
         let offscreen = FakeOffscreen()
-        let pictures = await offscreen.collect([diagram])
+        let pictures = await offscreen.collect([diagram]).pictures
         XCTAssertTrue(offscreen.calls.isEmpty)
         XCTAssertTrue(pictures[diagram] === shot)
     }
@@ -925,7 +958,7 @@ final class PrintPreparationTests: XCTestCase {
         let slow = unique("graph TD\n  A-->B")
         let offscreen = FakeOffscreen()
         offscreen.outcomes = [slow: .timedOut]
-        let first = await offscreen.collect([slow])
+        let first = await offscreen.collect([slow]).pictures
         XCTAssertNil(first[slow])
         XCTAssertEqual(printPicture(slow), .unknown, "a timeout is not the diagram's fault")
         _ = await offscreen.collect([slow])
@@ -943,6 +976,46 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(offscreen.calls.map(\.source), [sources[0]])
     }
 
+    /// The 1.17 window run (W1): 30 valid diagrams of about 1.4 s each
+    /// (as the screen draws them) all print as pictures — a render that
+    /// ANSWERS, drawn or failed, takes nothing of the document's budget,
+    /// however long the document. Until now the budget ran out after 14 of
+    /// them and the rest printed as code.
+    func testDiagramsThatAnswerAreAllDrawnHoweverManyThereAre() async {
+        let sources = (0..<30).map { unique("graph TD\n  W\($0)-->X") }
+        let offscreen = FakeOffscreen()
+        offscreen.costPerRender = 1.4
+        for (index, source) in sources.enumerated() {
+            offscreen.outcomes[source] = index % 5 == 4 ? .failed : .rendered(picture())
+        }
+        let collected = await offscreen.collect(sources, budget: 20)
+        XCTAssertEqual(offscreen.calls.map(\.source), sources, "every diagram rendered: 42 s of answers")
+        XCTAssertEqual(Set(offscreen.calls.map(\.timeout)), [DiagramPictures.perDiagramTimeout],
+                       "each with its whole own limit")
+        XCTAssertEqual(collected.pictures.count, 24)
+        XCTAssertEqual(collected.outOfTime, 0)
+    }
+
+    /// One diagram that never answers costs its own limit and nothing more:
+    /// the valid ones after it are drawn.
+    func testADiagramWithoutAnAnswerCostsOnlyItsOwnTime() async {
+        let hang = unique("graph TD\n  H-->I")
+        let valid = (0..<20).map { unique("graph TD\n  V\($0)-->U") }
+        let offscreen = FakeOffscreen()
+        offscreen.costPerRender = 1
+        offscreen.costs[hang] = 60
+        for source in valid { offscreen.outcomes[source] = .rendered(picture()) }
+        let collected = await offscreen.collect([hang] + valid, budget: 20)
+        XCTAssertEqual(offscreen.calls.first?.timeout, DiagramPictures.perDiagramTimeout)
+        XCTAssertEqual(offscreen.calls.dropFirst().map(\.timeout),
+                       Array(repeating: DiagramPictures.perDiagramTimeout, count: 20),
+                       "12 s of the budget stay left: each gets its whole own limit")
+        XCTAssertEqual(collected.pictures.count, 20)
+        XCTAssertEqual(collected.outOfTime, 1, "the one that timed out")
+    }
+
+    /// Time WITHOUT an answer is what the budget bounds: renders that time
+    /// out use it up, then no render starts.
     func testTheDocumentBudgetBoundsTheRenders() async {
         let sources = (0..<4).map { unique("graph TD\n  N\($0)-->M") }
         let offscreen = FakeOffscreen()
@@ -953,6 +1026,163 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(offscreen.calls.map(\.timeout), [DiagramPictures.perDiagramTimeout,
                                                         DiagramPictures.perDiagramTimeout, 6],
                        "a render gets at most its own limit and never more than the budget left")
+    }
+
+    /// A job ends after `jobLimit` (60 s) whatever its diagrams do: 100 that
+    /// answer in 1 s each do not hold Print for minutes with nothing but
+    /// "Preparing diagrams…" — the rest prints as code, and the window says
+    /// so (the lead's addition to W1).
+    func testAJobOfDiagramsThatAnswerEndsAtItsTotalLimit() async {
+        XCTAssertEqual(DiagramPictures.jobLimit, 60)
+        let sources = (0..<100).map { unique("graph TD\n  J\($0)-->K") }
+        let offscreen = FakeOffscreen()
+        offscreen.costPerRender = 1
+        for source in sources { offscreen.outcomes[source] = .rendered(picture()) }
+        let collected = await offscreen.collect(sources, budget: 20)
+        XCTAssertEqual(offscreen.calls.count, 59, "no render starts with a second or less of the 60 s left")
+        XCTAssertEqual(offscreen.calls.last?.timeout, 2, "and none gets more than what is left of them")
+        XCTAssertEqual(collected.pictures.count, 59)
+        XCTAssertEqual(collected.outOfTime, 41)
+    }
+
+    // MARK: What had no time is told (T3f)
+
+    /// A diagram prints as code without a word only when its code is wrong:
+    /// one that timed out, and one the budget left no time for, are counted
+    /// — each distinct diagram once; a cached picture and a failed diagram
+    /// are not.
+    func testWhatHadNoTimeIsCounted() async {
+        let slow = unique("graph TD\n  S-->T"), broken = unique("graph LR\n  A -->")
+        let good = unique("graph TD\n  G-->H"), late = unique("graph TD\n  L-->M")
+        let slower = unique("graph TD\n  P-->R"), slowest = unique("graph TD\n  Y-->Z")
+        let cached = unique("graph TD\n  C-->D")
+        MermaidSnapshotStore.recordOutcome(rendered: true, diagram: cached, isDark: false)
+        MermaidSnapshotStore.recordInlineSnapshot(picture(), rendered: true, diagram: cached, isDark: false,
+                                                  fontScale: 1, contentWidth: 819)
+        let offscreen = FakeOffscreen()
+        offscreen.outcomes = [broken: .failed, good: .rendered(picture()), late: .rendered(picture())]
+        offscreen.costPerRender = 1
+        for hanging in [slow, slower, slowest] { offscreen.costs[hanging] = 60 }
+        let collected = await offscreen.collect([cached, slow, broken, slow, good, slower, slowest, late],
+                                                budget: 20)
+        XCTAssertEqual(offscreen.calls.map(\.source), [slow, broken, good, slower, slowest],
+                       "8 + 8 + 4 s without an answer: no time for the last one")
+        XCTAssertEqual(collected.outOfTime, 4, "the three timeouts and the one with no time left; not the failure")
+        XCTAssertEqual(Set(collected.pictures.keys), [cached, good])
+    }
+
+    /// A job that ends (its window closed, Export's panel cancelled) has no
+    /// one to tell: its renders cut short count nothing.
+    func testACancelledJobCountsNothingOutOfTime() async {
+        let sources = (0..<3).map { unique("graph TD\n  Q\($0)-->R") }
+        let offscreen = FakeOffscreen()
+        offscreen.onRender = { withUnsafeCurrentTask { $0?.cancel() } }
+        let collected = await bounded("the cancelled job") { await offscreen.collect(sources) }
+        XCTAssertEqual(collected?.outOfTime, 0)
+    }
+
+    func testTheOutOfTimeMessageCountsAndNamesTheCommand() {
+        XCTAssertNil(DiagramPictures.outOfTimeMessage(count: 0, exported: false), "nothing to say")
+        XCTAssertEqual(DiagramPictures.outOfTimeMessage(count: 1, exported: false),
+                       "1 diagram printed as code: drawing it took too long")
+        XCTAssertEqual(DiagramPictures.outOfTimeMessage(count: 3, exported: true),
+                       "3 diagrams exported as code: drawing them took too long")
+        XCTAssertGreaterThan(DiagramPictures.outOfTimeMessageDuration, 1.5, "longer than a Copied toast")
+    }
+
+    /// Export prepares from the moment its save panel opens, with the text
+    /// at the command; after the panel the same text writes those pages, a
+    /// changed one is prepared again.
+    func testExportUsesThePagesPreparedWhileItsPanelWasUp() {
+        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# A\n"), .early)
+        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# B\n"), .again("# B\n"))
+    }
+
+    /// A render the test holds: the first one waits until `release`, so a
+    /// Cancel can come while it is in flight; every render is counted.
+    @MainActor
+    private final class RenderGate {
+        private(set) var started = 0
+        private var held: CheckedContinuation<Void, Never>?
+        private var firstStart: CheckedContinuation<Void, Never>?
+
+        func render() async -> DiagramPictures.Outcome {
+            started += 1
+            if started == 1 {
+                firstStart?.resume()
+                firstStart = nil
+                await withCheckedContinuation { held = $0 }
+            }
+            return .rendered(NSImage(size: NSSize(width: 8, height: 8)))
+        }
+
+        func firstRenderStarted() async {
+            guard started == 0 else { return }
+            await withCheckedContinuation { firstStart = $0 }
+        }
+
+        func release() {
+            held?.resume()
+            held = nil
+        }
+    }
+
+    private func mermaidDocument(_ diagrams: [String]) -> String {
+        diagrams.map { "```mermaid\n\($0)\n```\n" }.joined(separator: "\n")
+    }
+
+    /// R2 of the T3f review: Cancel in Export's save panel stops the work
+    /// begun when the panel opened — no render starts after it (the one in
+    /// flight ends: `OffscreenDiagramSession`). Without that, Cancel rendered
+    /// on for up to 20 s. The panel's end is ONE call for Save and Cancel
+    /// (`pages(afterPanelSaving:)`), so the app cannot take the pages without
+    /// also stopping them on Cancel.
+    func testCancellingTheSavePanelStartsNoMoreRenders() async {
+        let diagrams = (0..<3).map { unique("graph TD\n  E\($0)-->F") }
+        let gate = RenderGate()
+        let early = EarlyExportPreparation(text: mermaidDocument(diagrams)) { text in
+            await PrintPreparation.prepare(documentText: text) { sources in
+                await DiagramPictures.collect(sources: sources, budget: 20,
+                                              now: { Date(timeIntervalSinceReferenceDate: 0) }) { _, _ in
+                    await gate.render()
+                }
+            }
+        }
+        let started: Void? = await bounded("the first render of the early preparation") {
+            await gate.firstRenderStarted()
+        }
+        XCTAssertNotNil(started)
+        let pages = await early.pages(afterPanelSaving: nil)
+        XCTAssertNil(pages, "Cancel writes nothing")
+        gate.release()
+        let ended = await bounded("the cancelled preparation") { await early.earlyPagesForTesting() }
+        XCTAssertNotNil(ended)
+        XCTAssertEqual(gate.started, 1, "no render starts after Cancel")
+    }
+
+    /// Save takes the pages prepared while the panel was up; a text that
+    /// changed meanwhile is prepared again, and only its diagrams render.
+    func testSaveTakesTheEarlyPagesOrPreparesTheChangedText() async {
+        let first = unique("graph TD\n  S-->T"), second = unique("graph TD\n  U-->V")
+        var asked: [[String]] = []
+        func preparation(_ text: String) -> EarlyExportPreparation {
+            EarlyExportPreparation(text: text) { text in
+                await PrintPreparation.prepare(documentText: text) { sources in
+                    asked.append(sources)
+                    return DiagramPictures.Collected(pictures: Dictionary(uniqueKeysWithValues: sources.map {
+                        ($0, NSImage(size: NSSize(width: 8, height: 8)))
+                    }))
+                }
+            }
+        }
+        let same = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([first]))
+        XCTAssertEqual(same.map { Set($0.diagramImages.keys) }, [first])
+        XCTAssertEqual(asked, [[first]], "prepared once, when the panel opened")
+
+        asked = []
+        let changed = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([second]))
+        XCTAssertEqual(changed.map { Set($0.diagramImages.keys) }, [second], "the text Save writes")
+        XCTAssertTrue(asked.contains([second]))
     }
 }
 

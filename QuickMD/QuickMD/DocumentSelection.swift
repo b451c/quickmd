@@ -280,8 +280,80 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin)
     }
 
+    /// Where `drawBackground(forGlyphRange:at:)` draws the container: the
+    /// rects `fillBackgroundRectArray` receives are container rects moved by
+    /// it, and so must be the ones `wrappedBackgroundRects` makes.
+    private var backgroundOrigin: NSPoint = .zero
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        backgroundOrigin = origin
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    /// A background run that wraps — an inline `code` chip (the text's
+    /// `.backgroundColor`) or a search match (the find bar's TEMPORARY
+    /// `.backgroundColor`, the focused match's orange too): AppKit computes
+    /// its rects as it computes a SELECTION's, so every line but the last
+    /// runs on to the container's right edge and every line but the first
+    /// starts at its left edge, under a list item's hang (T5g, since 1.11;
+    /// S1 for matches). Here each line fragment gets the rects of the run's
+    /// glyphs on that line alone — exactly what AppKit fills for a run that
+    /// fits on one line, which is left as AppKit draws it (one rect, never
+    /// asked here). A space the line ends with is a glyph of the run and
+    /// stays covered, as print (SwiftUI `Text`) covers it.
+    ///
+    /// Nil — draw AppKit's rects — when the fill is not one such run over
+    /// all of `charRange` (a table cell's block background has no background
+    /// attribute; a cell's range also holds its paragraph end). Drawing
+    /// only, no layout: the rects come from the laid-out line fragments, and
+    /// only the run's own lines are visited.
+    func wrappedBackgroundRects(forCharacterRange charRange: NSRange, origin: NSPoint) -> [NSRect]? {
+        guard charRange.length > 0, let storage = textStorage, NSMaxRange(charRange) <= storage.length else {
+            return nil
+        }
+        var run = NSRange()
+        // A temporary background wins where it lies (AppKit draws it instead
+        // of the text's own), so it is the run this fill is for.
+        if temporaryAttribute(.backgroundColor, atCharacterIndex: charRange.location, longestEffectiveRange: &run,
+                              in: charRange) == nil {
+            guard storage.attribute(.backgroundColor, at: charRange.location, longestEffectiveRange: &run,
+                                    in: charRange) != nil else { return nil }
+        }
+        guard run == charRange else { return nil }
+        let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil,
+                                                               withoutAdditionalLayout: true) else { return nil }
+        var rects: [NSRect] = []
+        var index = glyphs.location
+        while index < NSMaxRange(glyphs) {
+            var line = NSRange()
+            _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
+            let part = NSIntersectionRange(glyphs, line)
+            guard part.length > 0 else { break }
+            enumerateEnclosingRects(forGlyphRange: part, withinSelectedGlyphRange: part, in: container) { rect, _ in
+                rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
+            }
+            index = NSMaxRange(line)
+        }
+        return rects.isEmpty ? nil : rects
+    }
+
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                           forCharacterRange charRange: NSRange, color: NSColor) {
+        // A run on one line is ONE rect: AppKit's own, untouched.
+        if rectCount > 1, let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
+            rects.withUnsafeBufferPointer { buffer in
+                fillOutsideSelection(buffer.baseAddress!, count: buffer.count, forCharacterRange: charRange,
+                                     color: color)
+            }
+            return
+        }
+        fillOutsideSelection(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+    }
+
+    /// AppKit's fill of `rectArray`, minus the document selection's rects.
+    private func fillOutsideSelection(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
+                                      forCharacterRange charRange: NSRange, color: NSColor) {
         guard let covered = selectionCoveredRange,
               NSIntersectionRange(covered, charRange).length > 0,
               // A temporary background (search highlight) is drawn as is.

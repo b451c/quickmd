@@ -823,6 +823,9 @@ class PDFExportManager {
         savePanel.title = "Export as PDF"
         savePanel.message = "Choose a location to save the PDF"
         savePanels[key] = savePanel
+        // The pages are prepared while the reader picks a place (T3f): from
+        // the moment the panel opens, with the text at the command.
+        let early = EarlyExportPreparation(text: documentText) { await Self.prepare(documentText: $0) }
 
         savePanel.begin { response in
             let url = response == .OK ? savePanel.url : nil
@@ -830,14 +833,18 @@ class PDFExportManager {
             Task { @MainActor in
                 savePanels[key] = nil
                 defer { exporting.end(key) }
-                guard let url else { return }
-                let text = PrintPreparation.startingText(captured: documentText, window: target.state())
-                let toast = target.waitingToast()
-                waitingToasts[key] = toast
+                // Save: the text the window has now. Cancel: nil, and the
+                // ONE call below stops the early work (its renders, its page).
+                let text = url.map { _ in PrintPreparation.startingText(captured: documentText, window: target.state()) }
+                let toast = text == nil ? nil : target.waitingToast()
+                if let toast {
+                    waitingToasts[key] = toast
+                    toast.begin()
+                }
                 defer { waitingToasts[key] = nil }
-                toast.begin()
-                let document = await Self.prepare(documentText: text)
-                toast.end()
+                let pages = await early.pages(afterPanelSaving: text)
+                toast?.end()
+                guard let url, let document = pages else { return }
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
                     Self.showError("Failed to generate PDF")
                     return
@@ -846,6 +853,10 @@ class PDFExportManager {
                     try pdfData.write(to: url)
                 } catch {
                     Self.showError("Failed to save PDF: \(error.localizedDescription)")
+                    return
+                }
+                if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: true) {
+                    target.showMessage(message)
                 }
             }
         }
@@ -1080,6 +1091,11 @@ class PrintManager {
                 slot.end()
                 return
             }
+            // Diagrams that print as code only for lack of time: said in the
+            // window, under the panel (T3f).
+            if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: false) {
+                target.showMessage(message)
+            }
             // On its window (the reader's by now); nil = no document window:
             // the app-modal panel, as before.
             present(document, documentURL: documentURL, on: target.window, slot: slot)
@@ -1207,6 +1223,13 @@ struct ExportTarget {
             guard !closeWatch.didClose else { return }
             context?.setWaiting(id, shown)
         })
+    }
+
+    /// A message in the window's toast (`DiagramPictures.outOfTimeMessage`);
+    /// nothing once the window closed.
+    func showMessage(_ message: String, for seconds: TimeInterval = DiagramPictures.outOfTimeMessageDuration) {
+        guard !closeWatch.didClose else { return }
+        context?.showMessage(message, seconds)
     }
 
     /// The window now: closed, editing (its own session — not a path
