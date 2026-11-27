@@ -283,7 +283,10 @@ final class FootnoteHangTests: XCTestCase {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.tailIndent = -4
-        note[try XCTUnwrap(note.range(of: "x\n"))][AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
+        // Through AppKit's dictionary, as `FootnoteHang` does: the typed key
+        // warns that NSParagraphStyle is not Sendable.
+        note[try XCTUnwrap(note.range(of: "x\n"))]
+            .mergeAttributes(try AttributeContainer([.paragraphStyle: style], including: \.appKit))
         FootnoteHang.apply(to: &note, prefixWidth: 10, hang: 16)
         let ns = try NSAttributedString(note, including: \.appKit)
         let first = ns.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
@@ -306,7 +309,8 @@ final class FootnoteHangTests: XCTestCase {
         let item = NSMutableParagraphStyle()
         item.firstLineHeadIndent = 2
         item.headIndent = 12
-        note[try XCTUnwrap(note.range(of: "- an item that wraps\n"))][AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = item
+        note[try XCTUnwrap(note.range(of: "- an item that wraps\n"))]
+            .mergeAttributes(try AttributeContainer([.paragraphStyle: item], including: \.appKit))
         FootnoteHang.apply(to: &note, prefixWidth: 10, hang: 16)
         let ns = try NSAttributedString(note, including: \.appKit)
         let moved = ns.attribute(.paragraphStyle, at: 7, effectiveRange: nil) as? NSParagraphStyle

@@ -39,21 +39,48 @@ enum FootnoteHang {
     static func apply(to note: inout AttributedString, prefixWidth: CGFloat, hang: CGFloat) {
         let characters = note.characters
         let laterStart = characters.firstIndex(of: "\n").map { characters.index(after: $0) } ?? note.endIndex
-        addIndents(in: note.startIndex..<laterStart, of: &note, firstLine: max(0, hang - prefixWidth), head: hang)
+        // Every part is read before anything is written: the characters
+        // never change, so the ranges stay the note's.
+        let appKit = try? NSAttributedString(note, including: \.appKit)
+        var parts = styleParts(of: note, appKit: appKit, in: note.startIndex..<laterStart)
+            .map { (range: $0.range, existing: $0.style, firstLine: max(0, hang - prefixWidth)) }
         if laterStart < note.endIndex {
-            addIndents(in: laterStart..<note.endIndex, of: &note, firstLine: hang, head: hang)
+            parts += styleParts(of: note, appKit: appKit, in: laterStart..<note.endIndex)
+                .map { (range: $0.range, existing: $0.style, firstLine: hang) }
+        }
+        for part in parts {
+            let style = (part.existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            style.firstLineHeadIndent += part.firstLine
+            style.headIndent += hang
+            guard let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) else {
+                continue
+            }
+            note[part.range].mergeAttributes(container, mergePolicy: .keepNew)
         }
     }
 
-    private static func addIndents(in range: Range<AttributedString.Index>, of note: inout AttributedString,
-                                   firstLine: CGFloat, head: CGFloat) {
-        typealias Key = AttributeScopes.AppKitAttributes.ParagraphStyleAttribute
-        let runs = note[range].runs[Key.self].map { ($0.0, $0.1) }
-        for (existing, part) in runs {
-            let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
-            style.firstLineHeadIndent += firstLine
-            style.headIndent += head
-            note[part][Key.self] = style
+    /// The paragraph styles `range` of `note` already has, one part per
+    /// style (nil: none), read from the note's AppKit string (`appKit`).
+    ///
+    /// Read and written (`apply`) through AppKit's dictionary, never
+    /// AttributedString's typed `ParagraphStyleAttribute` key: every typed
+    /// use of that key warns that NSParagraphStyle is not Sendable (an error
+    /// in the Swift 6 language mode); the dictionary carries the same style
+    /// without it.
+    private static func styleParts(of note: AttributedString, appKit: NSAttributedString?,
+                                   in range: Range<AttributedString.Index>)
+        -> [(range: Range<AttributedString.Index>, style: NSParagraphStyle?)] {
+        guard let appKit else { return [(range, nil)] }
+        var parts: [(range: Range<AttributedString.Index>, style: NSParagraphStyle?)] = []
+        var complete = true
+        appKit.enumerateAttribute(.paragraphStyle, in: NSRange(range, in: note)) { value, found, stop in
+            guard let part = Range(found, in: note) else {
+                complete = false
+                stop.pointee = true
+                return
+            }
+            parts.append((part, value as? NSParagraphStyle))
         }
+        return complete && !parts.isEmpty ? parts : [(range, nil)]
     }
 }
