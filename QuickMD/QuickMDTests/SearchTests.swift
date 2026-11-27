@@ -127,11 +127,11 @@ final class SearchTests: XCTestCase {
         return textView
     }
 
-    /// A front-matter key is secondary-colour text; the FOCUSED match on a key
-    /// is drawn in the theme's text colour (on the orange focus the secondary
-    /// colour read poorly), exactly what a focused value shows. Unfocused key
-    /// matches and value matches keep their colours; the next call clears it.
-    func testFocusedMatchOnAPropertiesKeyUsesTheTextColour() throws {
+    /// Every match's text, focused or not, is drawn in the marks' ink — a
+    /// front-matter key (secondary colour) and a value alike (the ink
+    /// replaces 1.17's text-colour focus, which read at 1.65 : 1 on Nord);
+    /// text outside a match keeps its colour; the next call clears the ink.
+    func testEveryMatchOnAPropertiesTableIsDrawnInTheMarksInk() throws {
         let table = onlyTable("---\nauthor: Ann\nnote: by author\n---\n")
         XCTAssertEqual(table.style, .properties)
         let built = build(table)
@@ -139,27 +139,65 @@ final class SearchTests: XCTestCase {
         let layoutManager = try XCTUnwrap(textView.layoutManager)
         let keys = built.layout.firstColumnRanges
         XCTAssertEqual(keys.map { (built.string.string as NSString).substring(with: $0) }, ["author", "note"])
-        let textColor = NSColor(theme.textColor)
         func temporaryForeground(at index: Int) -> NSColor? {
             layoutManager.temporaryAttribute(.foregroundColor, atCharacterIndex: index, effectiveRange: nil) as? NSColor
         }
         let valueMatch = (built.string.string as NSString).range(of: "author", options: .backwards)
+        let outside = (built.string.string as NSString).range(of: "Ann")
+        for focused in [0, 1] {
+            applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: focused)
+            for index in [keys[0].location, NSMaxRange(keys[0]) - 1, valueMatch.location, NSMaxRange(valueMatch) - 1] {
+                XCTAssertEqual(temporaryForeground(at: index), SearchHighlight.ink, "focused \(focused), at \(index)")
+            }
+            XCTAssertNil(temporaryForeground(at: outside.location), "text outside a match keeps its colour")
+            XCTAssertNil(temporaryForeground(at: keys[1].location), "a key without a match keeps its colour")
+        }
+        applyNSSearchHighlight(in: textView, term: "", focusedOccurrence: nil)
+        XCTAssertNil(temporaryForeground(at: keys[0].location), "cleared with the marks")
+    }
 
-        applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: 0,
-                               focusedText: (textColor, keys))
-        XCTAssertEqual(temporaryForeground(at: keys[0].location), textColor, "focused key match")
-        XCTAssertEqual(temporaryForeground(at: NSMaxRange(keys[0]) - 1), textColor)
-        XCTAssertNil(temporaryForeground(at: valueMatch.location), "unfocused value match untouched")
-
-        applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: 1,
-                               focusedText: (textColor, keys))
-        XCTAssertNil(temporaryForeground(at: keys[0].location), "an unfocused key keeps its secondary colour")
-        XCTAssertNil(temporaryForeground(at: valueMatch.location), "a value already has the text colour")
-
-        applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: 0,
-                               focusedText: (textColor, keys))
-        applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: 0)
-        XCTAssertNil(temporaryForeground(at: keys[0].location), "cleared for a view reused by a grid table")
+    /// Text on a match reads in every built-in look (WCAG AA, each palette
+    /// on its own side), whatever drew it: body text, a link, a secondary
+    /// run (a footnote), a heading, inline code and a code block's tokens
+    /// all take the ink, and the ink reads on both marks over the page.
+    func testTextOnAMatchReadsInEveryBuiltInLook() throws {
+        for name in ThemeName.allBuiltIn {
+            for scheme in [ColorScheme.light, .dark] where name == ThemeName.auto || scheme == .light {
+                let theme = MarkdownTheme.theme(named: name, colorScheme: scheme)
+                let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+                var runs = renderer.renderHeader("Find in a heading", level: 2)
+                runs.append(AttributedString("\n"))
+                runs.append(renderer.renderInline("Find in text, [find in a link](https://example.com), `find in code`"))
+                var note = AttributedString("\nFind in a footnote")
+                note.setDualForeground(theme.secondaryTextColor)
+                runs.append(note)
+                runs.append(AttributedString("\n"))
+                let string = NSMutableAttributedString(try NSAttributedString(runs, including: \.appKit))
+                string.append(BlockTextConverter.highlightedCode("let find = \"find\" // find", language: "swift",
+                                                                 theme: theme, fontScale: 1))
+                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 200))
+                textView.textStorage?.setAttributedString(string)
+                let layoutManager = try XCTUnwrap(textView.layoutManager)
+                applyNSSearchHighlight(in: textView, term: "find", focusedOccurrence: 0)
+                let matches = searchMatchRanges(in: string.string, term: "find")
+                XCTAssertEqual(matches.count, 8, "heading, text, link, code span, footnote, three in the code line")
+                for match in matches {
+                    for index in match.location..<NSMaxRange(match) {
+                        XCTAssertEqual(layoutManager.temporaryAttribute(.foregroundColor, atCharacterIndex: index,
+                                                                        effectiveRange: nil) as? NSColor,
+                                       SearchHighlight.ink, "\(name) \(scheme): at \(index)")
+                    }
+                }
+                NSAppearance(named: theme.isDark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                    let page = MathGround.page(theme)
+                    for (mark, what) in [(SearchHighlight.other, "a match"), (SearchHighlight.focused, "the focused match")] {
+                        XCTAssertGreaterThanOrEqual(MathColorRule.contrast(SearchHighlight.ink,
+                                                                           on: MathGround.composite(mark, over: page)) ?? 0,
+                                                    MathColorRule.minimumContrast, "\(theme.name) \(scheme): \(what)")
+                    }
+                }
+            }
+        }
     }
 
     /// The temporary background runs `applyNSSearchHighlight` left, in order.
