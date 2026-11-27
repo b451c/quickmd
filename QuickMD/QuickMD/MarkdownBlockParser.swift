@@ -129,6 +129,20 @@ struct MarkdownBlockParser: Sendable {
         let allNextMath = Self.nextMathLines(allLines)
         // A link definition cannot interrupt a paragraph (`DefinitionPlacement`).
         var placement = DefinitionPlacement()
+        // The source line after the last one a link definition took: its
+        // destination or title may stand on the lines below it
+        // (`linkDefinitionLines`).
+        var linkDefinitionEnd = 0
+        // Those lines: the definition's paragraph text, never a block start
+        // (a lazy one at the margin keeps its item open, GitHub), so the
+        // block loop skips them where it tells the nesting about the lines
+        // this pass took out.
+        var definitionContinuations = Set<Int>()
+        // The source lines of the link definitions taken out (not a quote's,
+        // which stay as markers): each opens the paragraph the definition is
+        // read from (`ListNesting.definition`), so the block loop tells the
+        // nesting the same where it reports the lines this pass took out.
+        var linkDefinitionStarts = Set<Int>()
         // A link definition: the FIRST of a label wins (CommonMark, GitHub),
         // character references in the destination decoded, as in an inline
         // link's (`InlineSyntaxScanner.unescaped`). False when `text` is none.
@@ -219,6 +233,15 @@ struct MarkdownBlockParser: Sendable {
         }
         for originalIndex in firstContentLine..<allLines.count {
             let line = allLines[originalIndex]
+            // A line a link definition took (its destination or title): gone
+            // like the definition's first line. It is that definition's
+            // paragraph text, so the nesting is told nothing — nor by the
+            // block loop (`definitionContinuations`).
+            if originalIndex < linkDefinitionEnd {
+                definitionContinuations.insert(originalIndex)
+                footnoteNumbering.note("")
+                continue
+            }
             // The lines a footnote definition goes on with are its text, read
             // before anything else (an indented fence in it opens no code).
             if var open = openFootnote {
@@ -268,15 +291,16 @@ struct MarkdownBlockParser: Sendable {
             // does not reach, unless a later line holds its `-->`; that line
             // is then read like any other.
             verbatim.endComment(before: line, closerFollows: { commentCloserFollows(originalIndex) })
-            // Indented code under a list item, read as the block loop reads
-            // it (`ListNesting.indentedCode`): its lines are code, a definition
-            // in them too. Not inside a fence or `$$` block.
+            // Indented code, under a list item or at the top level, read as
+            // the block loop reads it (`ListNesting.readIndentedCode`): its lines
+            // are code, a definition in them too. Not inside a fence or `$$`
+            // block.
             if !verbatim.isOpen {
                 if let columns = indentedCodeColumns,
                    !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
                     indentedCodeColumns = nil
                 }
-                if indentedCodeColumns == nil, let code = definitionNesting.indentedCode(line) {
+                if indentedCodeColumns == nil, let code = definitionNesting.readIndentedCode(line) {
                     definitionNesting.block(startingAt: line)
                     indentedCodeColumns = code.columns
                 }
@@ -344,14 +368,26 @@ struct MarkdownBlockParser: Sendable {
                 lines.append(line)
                 lineMap.append(originalIndex)
                 definitionLines.insert(lines.count - 1)
-            } else if let text = placement.linkDefinitionText(trimmed), defineLink(text) {
+            } else if let text = placement.linkDefinitionText(trimmed),
+                      // A quote's definition is one line, as before.
+                      let definition = placement.inQuote || trimmed.hasPrefix(">") ? (text: text, extraLines: 0)
+                        : Self.linkDefinitionLines(text, next: {
+                            originalIndex + $0 < allLines.count ? allLines[originalIndex + $0] : nil
+                        }),
+                      defineLink(definition.text) {
+                linkDefinitionEnd = originalIndex + 1 + definition.extraLines
                 footnoteNumbering.note("")
-                // A definition starts a block: at the margin it ends a list.
-                definitionNesting.block(startingAt: line)
                 if placement.definitionTaken(trimmed) {
+                    // A quote's line, kept as a marker: the quote's block.
+                    definitionNesting.block(startingAt: line)
                     lines.append(line)
                     lineMap.append(originalIndex)
                     definitionLines.insert(lines.count - 1)
+                } else {
+                    // At the margin it ends a list; the line after it goes on
+                    // with its paragraph (`ListNesting.definition`).
+                    definitionNesting.definition(startingAt: line, sourceLine: originalIndex)
+                    linkDefinitionStarts.insert(originalIndex)
                 }
             } else {
                 lines.append(line)
@@ -599,10 +635,17 @@ struct MarkdownBlockParser: Sendable {
             let sourceLine = lineMap[i]
             // Definitions the pre-pass took out of the lines before this one
             // started blocks there: at the margin they end a list (GitHub).
+            // Not the lines below a definition it took with it (a title or
+            // destination: that definition's text, `definitionContinuations`).
             let firstRemoved = i > 0 ? lineMap[i - 1] + 1 : firstContentLine
             if firstRemoved < sourceLine {
-                for removed in firstRemoved..<sourceLine where !Self.isBlank(allLines[removed]) {
-                    nesting.block(startingAt: allLines[removed])
+                for removed in firstRemoved..<sourceLine
+                where !Self.isBlank(allLines[removed]) && !definitionContinuations.contains(removed) {
+                    if linkDefinitionStarts.contains(removed) {
+                        nesting.definition(startingAt: allLines[removed], sourceLine: removed)
+                    } else {
+                        nesting.block(startingAt: allLines[removed])
+                    }
                 }
             }
 
@@ -619,17 +662,26 @@ struct MarkdownBlockParser: Sendable {
             // What every block marker below is looked for in (`markerLine`).
             let trimmedLine = Self.markerLine(line)
 
-            // Indented code under a list item (CommonMark): four columns past
-            // the item's content column, not after paragraph text. FIRST: such
-            // a line is code whatever it looks like (a fence, `#`, `- x`).
-            // Blank lines inside it are code; trailing ones are not.
-            if let code = nesting.indentedCode(line) {
+            // Indented code (CommonMark): under a list item four columns past
+            // the item's content column, at the top level four columns (board
+            // 3, 1.17); never after paragraph text or in an HTML block
+            // (`ListNesting.readIndentedCode`).
+            // FIRST: such a line is code whatever it looks like (a fence, `#`,
+            // `- x`, `$$`). Blank lines inside it are code; trailing ones are not.
+            if let code = nesting.readIndentedCode(line) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 var codeLines: [String] = []
                 var end = i
                 var j = i
                 while j < lines.count {
+                    // A line the pre-pass took out (a link definition) ends the
+                    // code: CommonMark reads it where it stands, so the code
+                    // stops above it (`lines` no longer holds it).
+                    if j > i, lineMap[j] > lineMap[j - 1] + 1,
+                       (lineMap[j - 1] + 1..<lineMap[j]).contains(where: { !Self.isBlank(allLines[$0]) }) {
+                        break
+                    }
                     if Self.isBlank(lines[j]) {
                         codeLines.append(Self.removingIndentation(lines[j], upTo: code.columns))
                     } else if Self.indentColumns(lines[j]) >= code.columns {
@@ -2306,6 +2358,120 @@ struct MarkdownBlockParser: Sendable {
         return result
     }
 
+    /// A link definition whose destination or title stands on the lines
+    /// below it (CommonMark: a definition is a paragraph's opening text, so
+    /// it goes on over lines; GitHub). `text` is what the definition is read
+    /// from (`DefinitionPlacement.linkDefinitionText`), `next(k)` the k-th
+    /// source line after it, nil past the end. Returns the definition as one
+    /// line for `defineLink` and how many lines after the first it takes:
+    /// - `[x]:` and nothing else takes its destination from the next line —
+    ///   `url` or `<url>`, then maybe a title, nothing more — and, without a
+    ///   title there, maybe a title from the lines after (`titleLines`);
+    ///   nil when the next line holds none: `[x]:` stays text;
+    /// - `[x]: url` and nothing after it may take a title from the next
+    ///   lines; any other text is returned as it is (no lines taken).
+    /// Only lines that go on with a paragraph are read
+    /// (`continuesDefinition`): a heading, list item, quote, fence, HTML
+    /// block or Setext underline below ends the definition. QuickMD shows no
+    /// titles; a taken title line only goes.
+    static func linkDefinitionLines(_ text: String, next: (Int) -> String?) -> (text: String, extraLines: Int)? {
+        let marker = markerLine(text)
+        guard marker.hasPrefix("[") else { return (text, 0) }
+        if marker.hasSuffix("]:"), bareLinkLabelRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker)) != nil {
+            guard let below = next(1), continuesDefinition(below),
+                  let destination = destinationAndTitle(markerLine(below)) else { return nil }
+            let definition = marker + " " + destination.destination
+            return (definition, destination.hasTitle ? 1 : 1 + titleLines(from: 2, next: next))
+        }
+        guard let match = refLinkDefRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker)),
+              let end = Range(match.range, in: marker)?.upperBound,
+              marker[end...].allSatisfy({ $0 == " " || $0 == "\t" }) else { return (text, 0) }
+        return (text, titleLines(from: 1, next: next))
+    }
+
+    /// `[label]:` with nothing after the colon (the label as the link
+    /// definition pattern reads it).
+    private static let bareLinkLabelRegex = try! NSRegularExpression(pattern: #"^\[((?:[^\[\]\\]|\\.)+)\]:$"#)
+
+    /// Whether `line` goes on with a link definition's paragraph: not blank,
+    /// no block starts on it (`startsNoBlock`), no quote marker, no Setext
+    /// underline (`[x]:⏎===` is a heading, GitHub).
+    private static func continuesDefinition(_ line: String) -> Bool {
+        startsNoBlock(line) && !markerLine(line).hasPrefix(">") && SetextUnderline(line) == nil
+    }
+
+    /// A destination line (`markerLine`): `url` or `<url>` (no white space
+    /// in either), then nothing or a whole title on the same line.
+    private static func destinationAndTitle(_ marker: String) -> (destination: String, hasTitle: Bool)? {
+        let destination: Substring
+        if marker.hasPrefix("<") {
+            guard let close = marker.firstIndex(of: ">") else { return nil }
+            destination = marker[...close]
+            guard destination.count > 2, !destination.dropFirst().dropLast().contains(where: { $0 == " " || $0 == "\t" || $0 == "<" })
+            else { return nil }
+        } else {
+            destination = marker.prefix(while: { $0 != " " && $0 != "\t" })
+        }
+        let rest = marker[destination.endIndex...]
+        let title = rest.drop(while: { $0 == " " || $0 == "\t" })
+        if title.isEmpty { return (String(destination), false) }
+        guard title.startIndex > rest.startIndex, let opener = title.first, opener == "\"" || opener == "'" || opener == "(",
+              titleRest(title.dropFirst(), opener: opener) == .whole else { return nil }
+        return (String(destination), true)
+    }
+
+    /// How many lines, from `next(first)` on, a title takes: `"…"`, `'…'`
+    /// or `(…)` (no unescaped `(` inside parentheses), over lines that go on
+    /// with the paragraph (`continuesDefinition`), and nothing after its
+    /// closer. 0 when they hold none (`"title" more`, `(a (b) c)`, a blank
+    /// line before the closer): the definition ends above them. One pass
+    /// over each line, stopped by the closer or the first line that cannot
+    /// go on.
+    private static func titleLines(from first: Int, next: (Int) -> String?) -> Int {
+        var opener: Character?
+        var index = first
+        while let line = next(index), continuesDefinition(line) {
+            var text = Substring(markerLine(line))
+            if opener == nil {
+                guard let character = text.first, character == "\"" || character == "'" || character == "(" else { return 0 }
+                opener = character
+                text = text.dropFirst()
+            }
+            switch titleRest(text, opener: opener!) {
+            case .whole: return index - first + 1
+            case .notATitle: return 0
+            case .open: index += 1
+            }
+        }
+        return 0
+    }
+
+    /// One line of a title after its opener (`titleLines`).
+    private enum TitleRest { case whole, notATitle, open }
+
+    /// Reads `text`, a title's line after its opener: `.whole` when the
+    /// closer ends it with only white space after, `.notATitle` when text
+    /// follows the closer or a `(` stands unescaped inside parentheses,
+    /// `.open` when it goes on to the next line.
+    private static func titleRest(_ text: Substring, opener: Character) -> TitleRest {
+        let closer: Character = opener == "(" ? ")" : opener
+        var index = text.startIndex
+        while index < text.endIndex {
+            let character = text[index]
+            if character == "\\" {
+                index = text.index(after: index)
+                if index < text.endIndex { index = text.index(after: index) }
+                continue
+            }
+            if opener == "(", character == "(" { return .notATitle }
+            if character == closer {
+                return text[text.index(after: index)...].allSatisfy({ $0 == " " || $0 == "\t" }) ? .whole : .notATitle
+            }
+            index = text.index(after: index)
+        }
+        return .open
+    }
+
     /// A `$$` line that is paragraph text whatever follows (`$$x$$ text`):
     /// the context-free block-start tests (`paragraphEnds`, laziness, terms)
     /// use it; an unclosed `$$` is only known with the whole document.
@@ -2871,6 +3037,38 @@ struct MarkdownBlockParser: Sendable {
         return marker.range(of: #"^</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>[ \t]*$"#,
                             options: .regularExpression) != nil
     }
+
+    /// Whether `line` opens an HTML block that runs to the next blank line,
+    /// in which no line is top-level indented code (`ListNesting
+    /// .readIndentedCode`; board 3, 1.17): kinds 6 and 7 (`startsHTMLBlock`;
+    /// kind 7 cannot interrupt `paragraphOpen`), and kind 1 (`<pre`,
+    /// `<script`, `<style`, `<textarea`) unless its closing tag is on the
+    /// same line — GitHub ends kind 1 at that tag wherever it is, this at the
+    /// blank line (a `<pre>` over several lines right above an indented
+    /// line, rare). Kinds 2-5 (comments, `<!X`, `<?`) end at their own
+    /// closers, which the comment branch reads as blocks of their own: no.
+    /// Up to three columns past `contentColumn` (four more are code or
+    /// paragraph text). A line that does not start with `<` after its
+    /// indentation costs a byte scan.
+    static func opensHTMLBlockToBlankLine(_ line: String, contentColumn: @autoclosure () -> Int,
+                                          paragraphOpen: Bool) -> Bool {
+        let utf8 = line.utf8
+        var index = utf8.startIndex
+        var columns = 0
+        while index < utf8.endIndex, utf8[index] == UInt8(ascii: " ") || utf8[index] == UInt8(ascii: "\t") {
+            columns += utf8[index] == UInt8(ascii: "\t") ? 4 - columns % 4 : 1
+            index = utf8.index(after: index)
+        }
+        guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<"), columns < contentColumn() + 4 else { return false }
+        let marker = markerLine(line)
+        if marker.hasPrefix("<!") || marker.hasPrefix("<?") { return false }
+        guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return false }
+        let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
+        return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
+    }
+
+    /// CommonMark HTML block kind 1: raw text up to the closing tag.
+    private static let rawHTMLTags: Set<String> = ["pre", "script", "style", "textarea"]
 
     /// CommonMark HTML block kinds 1 and 6.
     private static let htmlBlockTags: Set<String> = [
