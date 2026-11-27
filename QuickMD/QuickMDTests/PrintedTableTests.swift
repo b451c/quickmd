@@ -284,6 +284,33 @@ final class PrintedTableTests: XCTestCase {
         XCTAssertEqual(middle.pixel(x: 100, y: 0.75), whole.pixel(x: 100, y: 0.75), "half a line, as a whole table")
     }
 
+    /// The header's ground stays in its band (K2 of the cells review): it is
+    /// the box's rounded shape run 2 radii below the band and cut there, so
+    /// without the cut the header grey lay over the first row's top. The
+    /// first row's ground right under the header rule is the ground of every
+    /// other row, at the table's top and on a continued page.
+    func testTheHeaderGroundStaysInItsBand() throws {
+        for top in [true, false] {
+            let table = PrintedGrid(columnCount: 2, rows: 0..<3, showsHeader: true, width: 300,
+                                    border: Color(white: 0.7), headerBackground: Color(white: 0.8),
+                                    background: .white, alignment: { _ in .leading }, roundsTop: top) { row, _ in
+                Text(row == nil ? "H" : "r").font(.system(size: 12))
+            }
+            let bands = table.bandHeights()
+            let header = try XCTUnwrap(bands.header)
+            let bitmap = try Bitmap(table)
+            let rule = PrintedTableBox.rule
+            let underHeader = header + rule + 1          // 1 pt into the first row
+            let secondRow = header + rule + bands.rows[0] + rule + 1
+            for x in [CGFloat(120), 280] {               // no text there: "r" sits at the left
+                XCTAssertEqual(bitmap.pixel(x: x, y: underHeader), bitmap.pixel(x: x, y: secondRow),
+                               "rounded top \(top), x \(x): the first row's own ground under the header")
+                XCTAssertNotEqual(bitmap.pixel(x: x, y: header / 2), bitmap.pixel(x: x, y: secondRow),
+                                  "the header has its own ground")
+            }
+        }
+    }
+
     /// A view laid out as print lays it out (1 pt = 1 layout pixel: frames
     /// round to whole points) and drawn at 4 px/pt, read back as RGBA.
     private struct Bitmap {

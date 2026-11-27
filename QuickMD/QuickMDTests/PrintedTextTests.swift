@@ -325,6 +325,11 @@ final class PrintedTextTests: XCTestCase {
         let kinds: [(String, (String) -> String)] = [
             ("P", { $0 }), ("Q", { "> \($0)" }), ("N", { "> > \($0)" }), ("A", { "> [!WARNING]\n> \($0)" }),
             ("C", { "```text\n\($0)\n```" }), ("T", { "| Head | Body |\n|---|---|\n| x | \($0) |" }),
+            // A header that wraps at a fractional x (K2: the cells tests'
+            // header never did): the middle of three equal columns, and the
+            // fifth of six.
+            ("W", { "| A | \($0) | C |\n|---|---|---|\n| x | y | z |" }),
+            ("V", { "| A | B | C | D | \($0) | F |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |" }),
             ("I", { "![\($0)](missing-picture.png)" }), ("H", { "## \($0)" }),
         ]
         for (letter, block) in kinds {
