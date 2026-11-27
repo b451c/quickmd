@@ -610,7 +610,7 @@ struct MarkdownPrintableBlockView: View {
                     .foregroundColor(.black)
 
             case .mathBlock(let latex):
-                PrintableMathBlockView(latex: latex)
+                PrintableMathBlockView(latex: latex, column: PrintableMath.columnWidth - listIndent)
 
             case .mermaidDiagram(let source):
                 if let image = mermaidImages[source] {
@@ -1378,16 +1378,19 @@ struct PrintableQuotedFormula: View {
 /// drawn into the page margin and never cut.
 struct PrintableMathBlockView: View {
     let latex: String
+    /// The printed column: the page's, or under a list item the item's
+    /// (`PrintableBlockView` pads the block by the item's indent).
+    var column: CGFloat = PrintableMath.columnWidth
 
     var body: some View {
         Group {
             if let block = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
-                                                    background: .white, columnWidth: PrintableMath.columnWidth) {
+                                                    background: .white, columnWidth: column) {
                 let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
                     .resizable()
                     .frame(width: box.width, height: image.size.height * box.width / max(image.size.width, 1))
-                    .frame(width: PrintableMath.columnWidth, height: box.height)
+                    .frame(width: column, height: box.height)
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))

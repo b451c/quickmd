@@ -1725,8 +1725,9 @@ struct MarkdownView: View {
                 )
 
             case .mathBlock(let latex):
-                MathBlockView(latex: latex, theme: theme, fontScale: scale,
-                              columnWidth: measured.table.contentWidth)
+                // The column its row was measured in (under a list item, the
+                // item's), as data: the view draws the measured layout.
+                MathBlockView(latex: latex, theme: theme, fontScale: scale, columnWidth: measuredColumn)
                     .padding(.vertical, Metrics.mathOuterVerticalPadding)
 
             case .svgImage(let source):

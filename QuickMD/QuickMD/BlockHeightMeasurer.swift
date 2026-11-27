@@ -2644,8 +2644,9 @@ enum BlockHeightMeasurer {
 
             case .mathBlock(let latex):
                 if let math {
+                    // Fitted to its column: under a list item, the item's.
                     heights.append(math.displayFormulaHeight(latex, theme: theme, fontScale: fontScale,
-                                                             columnWidth: contentWidth) + mathChrome)
+                                                             columnWidth: column) + mathChrome)
                 } else {
                     mathPendingRows.append(heights.count)
                     heights.append(BlockLayout.Math.placeholderHeight + mathChrome)
@@ -2927,9 +2928,9 @@ enum BlockHeightMeasurer {
                 // typeset (`MathFormula.cachedDisplay`, shared with the view
                 // and every width) or, past the floor, the broken layout kept
                 // for this width's bucket; the scale is arithmetic
-                // (`Math.displayFrame`).
+                // (`Math.displayFrame`). Its column: under a list item, the item's.
                 heights[index] = math.displayFormulaHeight(latex, theme: theme, fontScale: fontScale,
-                                                           columnWidth: contentWidth)
+                                                           columnWidth: column)
                     + 2 * BlockLayout.Math.verticalPadding
                     + 2 * BlockLayout.Document.mathOuterVerticalPadding
 

@@ -3422,6 +3422,148 @@ final class MathEngineTests: XCTestCase {
             }
         }
     }
+
+    /// A `$$` its list item owns (T4: it starts at the item's text) is
+    /// fitted, measured, drawn and printed in the ITEM's column — the
+    /// content width less the item's indent — never the whole content width:
+    /// fitted to 819 pt and drawn from the item's text 26 pt in, a formula
+    /// overflowed the column by the indent (and print cut its last points).
+    /// Under a first-level item, under item 10 of an ordered list, three
+    /// levels deep; columns of the 900 / 560 / 330 pt windows and the
+    /// side-by-side half; a formula broken everywhere, one broken only in
+    /// the narrow columns, and one that fits the whole column at 0.7 but not
+    /// the item's (the case that overflowed). Measured by the REAL measurer,
+    /// drawn by the REAL row (`MathBlockView` padded by the item's inset, as
+    /// `MarkdownView` places it), after a wider column first: the drawing is
+    /// the measured layout of the ITEM's column, its ink between the item's
+    /// text and the column's right edge and inside the row. Print: the same
+    /// function at the printed item column (532 pt less `printedListIndent`;
+    /// `PrintableMathBlockView` is compiled only, as `MarkdownExport.swift`
+    /// is not in this target). Control: the whole content width as the column.
+    @MainActor
+    func testADisplayFormulaUnderAListItemFitsTheItemsColumn() {
+        let theme = Self.lightTheme
+        func markdown(_ latex: String) -> String {
+            let ten = (1...10).map { "\($0). item \($0)" }.joined(separator: "\n")
+            return "- first level\n\n  $$\n  \(latex)\n  $$\n\n" + ten + "\n\n    $$\n    \(latex)\n    $$\n\n"
+                + "- one\n  - two\n    - three\n\n      $$\n      \(latex)\n      $$\n"
+        }
+        func mathRows(_ blocks: [MarkdownBlock]) -> [Int] {
+            blocks.indices.filter { if case .mathBlock = blocks[$0].content { return true }; return false }
+        }
+        // The case that overflowed: fits the whole 836 pt column at 0.7, not the first-level item's.
+        let probe = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown("x"))
+        let firstInset = BlockLayout.ListInset.leading(listIndent: probe[mathRows(probe)[0]].listIndent, contentWidth: 836)
+        XCTAssertGreaterThan(firstInset, 10, "the first-level item's text is indented")
+        func natural(_ latex: String) -> CGFloat {
+            MathFormula.cachedDisplay(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black, background: .white)?
+                .size.width ?? 0
+        }
+        let polynomials = (1...40).flatMap { n in (0...6).map { letters in
+            "p(x) = c_{0} + " + (1...n).map { "c_{\($0)} x^{\($0)}" }.joined(separator: " + ")
+                + (letters > 0 ? " + " + String(repeating: "a", count: letters) : "") } }
+        guard let between = polynomials.first(where: {
+            let width = natural($0) * BlockLayout.Math.minimumDisplayScale
+            return width > 836 - firstInset + 1 && width < 835
+        }) else { return XCTFail("no formula between the item's column and the whole one") }
+        let formulas = [Self.wideBoard[0], "p(x) = c_{0} + " + (1...6).map { "c_{\($0)} x^{\($0)}" }.joined(separator: " + "),
+                        between]
+        let margin: CGFloat = 40
+        func formulaView(in view: NSView) -> MathFormulaView? {
+            if let found = view as? MathFormulaView { return found }
+            for subview in view.subviews { if let found = formulaView(in: subview) { return found } }
+            return nil
+        }
+        var rows = 0, broken = 0, unbroken = 0, differs = 0
+        for latex in formulas {
+            for fontScale: CGFloat in [1, 1.25] {
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: fontScale).parse(markdown(latex))
+                let indices = mathRows(blocks)
+                XCTAssertEqual(indices.count, 3, latex)
+                XCTAssertTrue(indices.allSatisfy { blocks[$0].listIndent > 0 }, "every formula is its item's")
+                let launch = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: fontScale,
+                                                         contentWidth: 836, math: .swiftMath)
+                for column: CGFloat in [836, 819, 610, 496, 330, 286, 270] {
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: fontScale,
+                                                               contentWidth: column, math: .swiftMath)
+                    for index in indices {
+                        let label = "\(latex.prefix(16)) block \(index) at \(Int(column)) ×\(fontScale)"
+                        let fontSize = BlockLayout.Math.fontSize * fontScale
+                        let inset = BlockLayout.ListInset.leading(listIndent: blocks[index].listIndent, contentWidth: column)
+                        let itemColumn = column - inset
+                        guard let expected = MathFormula.displayBlock(latex, fontSize: fontSize,
+                                                                      textColor: NSColor(theme.textColor),
+                                                                      background: MathGround.page(theme),
+                                                                      columnWidth: itemColumn),
+                              let whole = MathFormula.displayBlock(latex, fontSize: fontSize,
+                                                                   textColor: NSColor(theme.textColor),
+                                                                   background: MathGround.page(theme),
+                                                                   columnWidth: column)
+                        else { XCTFail(label); continue }
+                        if whole.layout.lineCount != expected.layout.lineCount || whole.box.size != expected.box.size {
+                            differs += 1
+                        }
+                        // The measurer: the item's column.
+                        let chrome = 2 * BlockLayout.Math.verticalPadding + 2 * BlockLayout.Document.mathOuterVerticalPadding
+                        XCTAssertEqual(measured.table.heights[index], expected.box.height + chrome, "\(label): measured")
+                        // The row, as MarkdownView places it, after the launch's wider column.
+                        func row(_ table: BlockHeightTable) -> AnyView {
+                            let rowInset = BlockLayout.ListInset.leading(listIndent: blocks[index].listIndent,
+                                                                         contentWidth: table.contentWidth)
+                            return AnyView(MathBlockView(latex: latex, theme: theme, fontScale: fontScale,
+                                                         columnWidth: table.contentWidth - rowInset)
+                                .padding(.vertical, BlockLayout.Document.mathOuterVerticalPadding)
+                                .padding(.leading, rowInset))
+                        }
+                        let rowHeight = measured.table.heights[index]
+                        let container = PaintedGround(frame: NSRect(x: 0, y: 0, width: 900, height: rowHeight + 2 * margin))
+                        let window = NSWindow(contentRect: container.frame, styleMask: [.borderless],
+                                              backing: .buffered, defer: true)
+                        window.contentView = container
+                        let host = NSHostingView(rootView: row(launch.table))
+                        container.addSubview(host)
+                        host.frame = NSRect(x: 0, y: margin, width: 836, height: launch.table.heights[index])
+                        host.layoutSubtreeIfNeeded()
+                        host.rootView = row(measured.table)
+                        host.frame = NSRect(x: 0, y: margin, width: column, height: rowHeight)
+                        host.layoutSubtreeIfNeeded()
+                        guard let view = formulaView(in: host) else { XCTFail("\(label): no view"); continue }
+                        let frame = view.convert(view.bounds, to: container)
+                        let rep = Self.bitmap(container.bounds.size) {
+                            let context = NSGraphicsContext.current!.cgContext
+                            context.translateBy(x: frame.minX, y: frame.minY)
+                            view.draw(view.bounds)
+                        }
+                        rows += 1
+                        guard let ink = Self.inkBox(rep), let drew = view.lastDrawForTesting else { XCTFail(label); continue }
+                        XCTAssertEqual(drew.lineCount, expected.layout.lineCount, "\(label): the item column's lines")
+                        XCTAssertEqual(drew.scale, BlockLayout.Math.displayScale(
+                            formulaWidth: expected.layout.size.width, isBroken: expected.layout.lineCount > 1,
+                            columnWidth: itemColumn), accuracy: 0.000_001, "\(label): the item column's scale")
+                        if expected.layout.lineCount > 1 { broken += 1 } else { unbroken += 1 }
+                        // The item's inset is fractional; the frame's edge goes on the
+                        // pixel grid and a glyph's antialiased edge takes one pixel more.
+                        XCTAssertGreaterThanOrEqual(ink.minX, inset - 1, "\(label): starts at the item's text")
+                        XCTAssertLessThanOrEqual(ink.maxX, column + 0.5, "\(label): nothing past the column")
+                        XCTAssertGreaterThanOrEqual(ink.minY, margin - 0.5, "\(label): nothing below the row")
+                        XCTAssertLessThanOrEqual(ink.maxY, margin + rowHeight + 0.5, "\(label): nothing above the row")
+                        window.contentView = nil
+                    }
+                }
+                // Print: the printed item column (532 pt less the printed indent).
+                for index in indices {
+                    let printed = 532 - MarkdownRenderer.printedListIndent(blocks[index].listIndent)
+                    let box = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
+                                                       background: .white, columnWidth: printed)?.box
+                    XCTAssertLessThanOrEqual(box?.maxX ?? .infinity, printed + 0.0001, "\(latex.prefix(16)): printed")
+                }
+            }
+        }
+        XCTAssertEqual(rows, 3 * 2 * 7 * 3)
+        XCTAssertGreaterThan(broken, 30, "broken formulas under items")
+        XCTAssertGreaterThan(unbroken, 10, "unbroken formulas under items")
+        XCTAssertGreaterThan(differs, 10, "the item's column changes the layout: the pin is width-dependent")
+    }
 }
 
 /// A view that paints itself white (a row's background, a board's ground).
