@@ -595,6 +595,8 @@ final class FootnoteLinksTests: XCTestCase {
             "Text[^a].\n\n[^a]: A.\n[^b]: Never cited, cites[^c].\n[^c]: Cited only by an unlisted note.\n[^d]: D[^a].\n",
             "Text[^a] first.\n\n![a picture[^p]](x.png)\n\nThen[^z].\n\n[^a]: A.\n[^p]: Cited in alt text only.\n[^z]: Z.\n",
             "[^b]: Cites[^c].\n\nText[^b].\n\n[^c]: Cited only by note b, a later one.\n",
+            "<img src=\"x.png\" alt=\"[^p]\"> <img src=\"y.png\" alt=\"y\">\n\n"
+                + "<picture>\n<img src=\"z.png\" alt=\"[^q]\">\n</picture>\n\nText[^a].\n\n[^p]: P\n[^q]: Q\n[^a]: A\n",
         ]
         var withoutBackLink: [String] = []
         var listedPerDocument: [Int] = []
@@ -625,7 +627,7 @@ final class FootnoteLinksTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(listedPerDocument, [7, 1, 1, 2, 2])
+        XCTAssertEqual(listedPerDocument, [7, 1, 1, 2, 2, 1])
         XCTAssertEqual(withoutBackLink, [])
     }
 

@@ -165,6 +165,38 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(notes(parse("[text[^a]](https://example.com)\n\n[^a]: A\n")), ["1. A"])
     }
 
+    /// Whatever the parser turns into a picture draws no reference (review
+    /// F1 of T2d): an HTML `<img>` alone on its line, a row of them, a
+    /// `<picture>`, a linked HTML picture, and an image row mixing Markdown
+    /// and HTML — an alt holding `[^p]` cites nothing, so note p is not
+    /// listed and the first DRAWN reference is number 1. Decided by the
+    /// parser's own result for those lines (`.image` / `.imageRow`), never
+    /// by a second pattern. Text around an `<img>` keeps the line a
+    /// paragraph: that stays as the renderer draws it.
+    func testAnHTMLPictureCitesNoFootnote() {
+        let tail = "\n\nBody[^b].\n\n[^p]: P\n[^b]: B\n"
+        let pictures = [
+            "<img src=\"x.png\" alt=\"a [^p]\">",
+            "<img src=\"x.png\" alt=\"a [^p]\"> <img src=\"y.png\" alt=\"b\">",
+            "<picture>\n<source srcset=\"x.webp\">\n<img src=\"x.png\" alt=\"a [^p]\">\n</picture>",
+            "<a href=\"https://example.com\"><img src=\"x.png\" alt=\"a [^p]\"></a>",
+            "![m](m.png)\n<img src=\"x.png\" alt=\"a [^p]\">",
+            "<img src=\"x.png\" alt=\"a [^p]\">\n![m [^p]](m.png)",
+        ]
+        for picture in pictures {
+            let blocks = parse(picture + tail)
+            XCTAssertTrue(blocks.contains { block in
+                switch block.content { case .image, .imageRow: return true; default: return false }
+            }, "a picture: \(picture)")
+            XCTAssertEqual(notes(blocks), ["1. B"], picture)
+            XCTAssertTrue(bodyTexts(blocks).contains("Body\u{00B9}."), "\(bodyTexts(blocks)) \(picture)")
+        }
+        // A Markdown picture and a tag on ONE line is a paragraph: the tag
+        // is drawn as text, its reference too — it counts.
+        let drawn = parse("![m](m.png) <img src=\"x.png\" alt=\"a [^p]\">" + tail)
+        XCTAssertEqual(notes(drawn), ["1. P", "2. B"])
+    }
+
     /// GitHub: `` `x[^a]` `` and a fenced `[^a]` are code, `\[^a]` is text —
     /// none is a reference, so `and{b=1}` and only B is listed.
     func testCodeAndEscapesAreNoReferences() {

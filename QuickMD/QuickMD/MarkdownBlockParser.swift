@@ -34,6 +34,22 @@ struct MarkdownBlockParser: Sendable {
     /// - Parameter markdown: Raw markdown string
     /// - Returns: Array of parsed blocks ready for rendering
     func parse(_ markdown: String) -> [MarkdownBlock] {
+        parse(markdown, notCounting: [])
+    }
+
+    /// The parse, footnote references on the source lines `picturedLines`
+    /// left out of the numbering. A picture draws no reference (v1.17 T2d,
+    /// review F1): whatever the block loop turns into `.image` / `.imageRow`
+    /// — Markdown or HTML, a linked picture, a row, a `<picture>` — is known
+    /// only once the loop has decided it, after the numbering was needed.
+    /// So the loop notes each pictured line whose text holds a reference to
+    /// a defined footnote (an HTML alt; a Markdown picture is skipped by the
+    /// scan already), and when it found one not left out yet, the document
+    /// is parsed once more with it left out: the numbers then follow the
+    /// first DRAWN reference. Pictures do not depend on the numbering, so
+    /// the second parse draws the same pictures; a document with no such
+    /// line is parsed once.
+    private func parse(_ markdown: String, notCounting picturedLines: Set<Int>) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var blockIndex = 0  // Stable index for block identity
         let allLines = markdown.components(separatedBy: "\n")
@@ -406,7 +422,8 @@ struct MarkdownBlockParser: Sendable {
                     // nesting nothing, so neither does this pass.
                     footnoteNumbering.note("")
                 } else if !readContainerLine(at: originalIndex, line: line) {
-                    footnoteNumbering.keep(line)
+                    // A pictured line draws no reference (`parse(_:notCounting:)`).
+                    footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
                     definitionNesting.read(line, sourceLine: originalIndex)
                     // The nesting knows whether the line is an empty item or
                     // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
@@ -444,6 +461,17 @@ struct MarkdownBlockParser: Sendable {
         var pendingRows: [PendingTextRow] = []
         // `imageParagraph` is not tried again before this line (see there).
         var imageParagraphSkip = 0
+        // Source lines the loop turned into pictures whose text cites a
+        // footnote (`parse(_:notCounting:)`): every branch that makes an
+        // `.image` / `.imageRow` notes the lines it took.
+        var citingPictureLines = Set<Int>()
+        func notePictured(_ taken: Range<Int>) {
+            guard !footnoteIds.isEmpty else { return }
+            for k in taken where !FootnoteReferenceScan.labels(in: lines[k], defined: footnoteIds,
+                                                               references: referenceDefinitions).isEmpty {
+                citingPictureLines.insert(lineMap[k])
+            }
+        }
         // Which list item owns what (`ListNesting`): the item line (original
         // index) of a paragraph's first line, of a thematic break kept as
         // text, of a nested item line, and of EVERY block an item owns
@@ -860,6 +888,7 @@ struct MarkdownBlockParser: Sendable {
             if i >= imageParagraphSkip, Self.noParagraphOpen(textBuffer) {
                 switch imageParagraph(at: i, in: lines, references: referenceDefinitions) {
                 case .images(let images, let end):
+                    notePictured(i..<end)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Paragraph text for the list nesting, as an image line
                     // always was (an item's paragraph; the picture or row is
@@ -890,6 +919,7 @@ struct MarkdownBlockParser: Sendable {
             // Reached only for a line inside a longer paragraph (text before
             // or after it): the pre-1.15 behaviour, kept.
             if let images = InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) {
+                notePictured(i..<i + 1)
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 // Paragraph text in CommonMark: an item's paragraph goes on.
                 turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
@@ -937,6 +967,7 @@ struct MarkdownBlockParser: Sendable {
                         continue
                     }
                 } else {
+                    notePictured(i..<html.end)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Inline HTML in a paragraph for CommonMark: as an image line.
                     turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
@@ -1424,6 +1455,9 @@ struct MarkdownBlockParser: Sendable {
             blockIndex += 1
         }
 
+        if !citingPictureLines.isSubset(of: picturedLines) {
+            return parse(markdown, notCounting: picturedLines.union(citingPictureLines))
+        }
         return blocks
     }
 
