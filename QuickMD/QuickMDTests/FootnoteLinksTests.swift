@@ -255,4 +255,206 @@ final class FootnoteLinksTests: XCTestCase {
         guard case .text(let preparedList)? = prepared.blocks.last?.content else { return XCTFail("list") }
         XCTAssertFalse(String(preparedList.characters).contains("\u{21A9}"), "Print and Export as PDF")
     }
+
+    // MARK: - Where a link lands
+
+    private func row(of kind: (MarkdownBlock) -> Bool, in blocks: [MarkdownBlock]) throws -> Int {
+        try XCTUnwrap(blocks.firstIndex(where: kind))
+    }
+
+    /// A reference lands on its note in the footnote list; a note's ↩ on the
+    /// first reference the document draws — in a heading, a paragraph (the
+    /// first of two), a list item, a quote, an alert, a table cell, or, for
+    /// a note cited only by another note, inside the list. Anything else is
+    /// no footnote link and goes on to the headings. Before: `#fn:2` beeped
+    /// (no heading has that id).
+    func testAFootnoteLinkLandsOnTheNoteOrOnTheFirstReference() throws {
+        let blocks = parse()
+        let renderer = viewRenderer
+        let listRow = blocks.count - 1
+        for number in 1...7 {
+            let landing = try XCTUnwrap(FootnoteLinks.landing(forFragment: "fn:\(number)", in: blocks, renderer: renderer))
+            XCTAssertEqual(landing.row, listRow)
+            XCTAssertEqual(landing.aim, .note(number))
+        }
+        func returns(_ number: Int) -> Int? {
+            FootnoteLinks.landing(forFragment: "fnref:\(number)", in: blocks, renderer: renderer)?.row
+        }
+        XCTAssertEqual(returns(1), try row(of: { if case .heading = $0.content { return true }; return false }, in: blocks))
+        XCTAssertEqual(returns(2), 1, "the paragraph, the first of its two")
+        XCTAssertEqual(returns(3), try row(of: { $0.anchorSignature.hasPrefix("t|") && $0.anchorSignature.contains("list item") }, in: blocks))
+        XCTAssertEqual(returns(4), try row(of: { if case .blockquote = $0.content { return true }; return false }, in: blocks))
+        XCTAssertEqual(returns(5), try row(of: { if case .alert = $0.content { return true }; return false }, in: blocks))
+        XCTAssertEqual(returns(6), try row(of: { if case .table = $0.content { return true }; return false }, in: blocks))
+        XCTAssertEqual(returns(7), listRow, "cited only by note 4")
+        XCTAssertEqual(FootnoteLinks.landing(forFragment: "fnref:2", in: blocks, renderer: renderer)?.aim, .reference(2))
+
+        for none in ["fn:8", "fnref:8", "fn:0", "notes-on-tides1", "top", ""] {
+            XCTAssertNil(FootnoteLinks.landing(forFragment: none, in: blocks, renderer: renderer), none)
+        }
+        XCTAssertNil(FootnoteLinks.landing(forFragment: "fn:1", in: parse("# fn:1\n\nNo notes.\n"), renderer: renderer))
+    }
+
+    /// The first reference is the first one DRAWN: a `[^a]` in code shows
+    /// its source and cites nothing; a reference inside an outer link's
+    /// text belongs to that link (the link wins, as over an autolink), so
+    /// the note's ↩ returns to the reference after it — or, with none,
+    /// lands nowhere (the link beeps like any unknown id).
+    func testOnlyADrawnReferenceIsReturnedTo() throws {
+        let renderer = viewRenderer
+        let skipping = parse("```\n[^a]\n```\n\nIn `[^a]` code, [linked [^a]](https://example.com), then here[^a].\n\n[^a]: Note.\n")
+        XCTAssertEqual(FootnoteLinks.landing(forFragment: "fnref:1", in: skipping, renderer: renderer)?.row, 1)
+        guard case .text(let paragraph) = skipping[1].content else { return XCTFail("paragraph") }
+        let ns = try NSAttributedString(paragraph, including: \.appKit)
+        let range = try XCTUnwrap(FootnoteLinks.referenceRange(to: 1, in: ns))
+        XCTAssertEqual((ns.string as NSString).substring(with: range), "\u{00B9}")
+        XCTAssertEqual(range.location, (ns.string as NSString).range(of: "here").location + 4, "the drawn one")
+
+        let swallowed = parse("[linked [^a]](https://example.com) only.\n\n[^a]: Note.\n")
+        XCTAssertNil(FootnoteLinks.landing(forFragment: "fnref:1", in: swallowed, renderer: renderer))
+        XCTAssertNotNil(FootnoteLinks.landing(forFragment: "fn:1", in: swallowed, renderer: renderer), "still listed")
+        // A hand-written link to a note is no reference to return to.
+        let handWritten = parse("See [the note](#fn:1) and here[^a].\n\n[^a]: Note.\n")
+        guard case .text(let see) = handWritten[0].content else { return XCTFail("paragraph") }
+        let seeNS = try NSAttributedString(see, including: \.appKit)
+        XCTAssertEqual(FootnoteLinks.referenceRange(to: 1, in: seeNS)?.location,
+                       (seeNS.string as NSString).range(of: "here").location + 4)
+    }
+
+    /// A note is found in the string its view laid out — where formulas are
+    /// attachments and the characters before a note are fewer than in the
+    /// parse — by the back links that end every note: each note's start is
+    /// its "N. ", a note of two paragraphs starts at its first.
+    func testANoteStartsWhereItsViewDrawsItsNumber() throws {
+        let markdown = "One[^a], two[^b], three[^c].\n\n[^a]: Energy $E = mc^2$ and $x^2 + y^2$ here.\n"
+            + "[^b]: Two\n\n    paragraphs.\n[^c]: Three.\n"
+        let list = try list(parse(markdown))
+        let typesetting = MathRendering(inlineImage: { _, _, _ in NSImage(size: NSSize(width: 30, height: 12)) },
+                                        displayHeight: { _, _, _ in 40 }, typesets: { _ in true })
+        let laidOut = BlockTextConverter.makeNSAttributedString(from: list, hasInlineMath: true, theme: theme,
+                                                                fontScale: 1, math: typesetting)
+        XCTAssertTrue(laidOut.string.contains("\u{FFFC}"), "fixture: the formulas are attachments")
+        let plain = try NSAttributedString(list, including: \.appKit)
+        for text in [laidOut, plain] {
+            let string = text.string as NSString
+            for (number, start) in [(1, "1. Energy"), (2, "2. Two"), (3, "3. Three.")] {
+                let index = try XCTUnwrap(FootnoteLinks.noteStart(number, in: text), "note \(number)")
+                XCTAssertEqual(string.substring(from: index).prefix(start.count), Substring(start))
+            }
+            XCTAssertNil(FootnoteLinks.noteStart(4, in: text))
+            XCTAssertNil(FootnoteLinks.noteStart(0, in: text))
+        }
+        let share = try XCTUnwrap(FootnoteLinks.noteShare(3, in: list))
+        XCTAssertGreaterThan(share, 0.5)
+        XCTAssertLessThan(share, 1)
+        XCTAssertEqual(FootnoteLinks.noteShare(1, in: list).map { $0 > 0 && $0 < 0.4 }, true, "after the rule")
+    }
+
+    /// Where the content top goes. A note: its line at the top of the
+    /// content area (as a heading lands); before its view is on display,
+    /// the block at the share of the list before the note, and the line
+    /// when it lands. A reference: search's rule — a block that fits is
+    /// centred whole, a taller one centres the reference's line, the block
+    /// first when the line is not known yet.
+    func testAFootnoteLandingPutsTheLineWhereTheReaderLooks() {
+        let tall = NSRect(x: 0, y: 1000, width: 600, height: 3016)   // block 1016...4016
+        let line = NSRect(x: 0, y: 3200, width: 600, height: 16)
+        let note = FootnoteAim.note(4)
+        XCTAssertEqual(note.contentTop(rowRect: tall, spacingAbove: 16, visibleHeight: 800, line: line).target, 3200)
+        XCTAssertFalse(note.contentTop(rowRect: tall, spacingAbove: 16, visibleHeight: 800, line: line).needsAim)
+        let blind = note.contentTop(rowRect: tall, spacingAbove: 16, visibleHeight: 800, line: nil, noteShare: 0.5)
+        XCTAssertEqual(blind.target, 1016 + 1500)
+        XCTAssertTrue(blind.needsAim)
+        XCTAssertEqual(note.contentTop(rowRect: tall, spacingAbove: 16, visibleHeight: 800, line: nil).target, 1016)
+        XCTAssertEqual(note.contentTop(rowRect: tall, spacingAbove: 16, visibleHeight: 800, line: nil,
+                                       noteShare: 7).target, 4016, "clamped to the block")
+
+        let reference = FootnoteAim.reference(2)
+        let centred = reference.contentTop(rowRect: tall, spacingAbove: 16, visibleHeight: 800, line: line)
+        XCTAssertEqual(centred.target, 3208 - 400)
+        XCTAssertFalse(centred.needsAim)
+        let first = reference.contentTop(rowRect: tall, spacingAbove: 16, visibleHeight: 800, line: nil)
+        XCTAssertEqual(first.target, RowGeometry.centerTarget(rowRect: tall, spacingAbove: 16, visibleHeight: 800))
+        XCTAssertTrue(first.needsAim)
+        let short = NSRect(x: 0, y: 100, width: 500, height: 60)
+        let fits = reference.contentTop(rowRect: short, spacingAbove: 20, visibleHeight: 400, line: nil)
+        XCTAssertEqual(fits.target, -60, "a paragraph that fits: centred whole, nothing to wait for")
+        XCTAssertFalse(fits.needsAim)
+    }
+
+    /// The footnote aim waits like a search match's: kept until the jump
+    /// lands, taken away by the reader's own scroll or a new table, replaced
+    /// by the next jump of either kind.
+    func testAFootnoteAimWaitsForTheJumpAndTheReaderTakesItAway() {
+        var aim = PendingMatchAim()
+        aim.jumped(to: "text-30", aimingAt: .note(3))
+        XCTAssertEqual(aim.blockId, "text-30")
+        XCTAssertEqual(aim.footnote, .note(3))
+        aim.readerScrolled()
+        XCTAssertNil(aim.blockId)
+        XCTAssertNil(aim.footnote)
+        aim.jumped(to: "text-30", aimingAt: .reference(1))
+        aim.jumped(to: "code-3", needsMatch: true)
+        XCTAssertEqual(aim.blockId, "code-3")
+        XCTAssertNil(aim.footnote, "a search jump aims at its match")
+        aim.jumped(to: "text-2", aimingAt: .reference(1))
+        aim.drop()
+        XCTAssertEqual(aim, PendingMatchAim())
+    }
+
+    // MARK: - Back and Forward
+
+    /// A footnote link is a jump: Back returns to where the reader was,
+    /// Forward aims at the note's line again (not the list's top). Inside
+    /// the one footnote list — note 2 citing note 7 — it is a jump too: its
+    /// line is known only once laid out, so the "same block, within a line"
+    /// rule does not apply to it (it still does to a heading jump).
+    func testAFootnoteJumpGoesBackAndForwardToItsLine() throws {
+        let blocks = parse()
+        let listRow = blocks.count - 1
+        let reading = NavigationPlace(block: blocks[1], row: 1, offset: 6)
+        let list = NavigationPlace(block: blocks[listRow], row: listRow)
+        var history = NavigationHistory()
+        XCTAssertTrue(history.record(from: reading, to: list, aim: .note(2)))
+        XCTAssertTrue(history.record(from: list, to: list, aim: .note(7)), "within the list")
+        XCTAssertFalse(history.record(from: list, to: list), "a plain jump to where the reader is: nothing")
+
+        let back = try XCTUnwrap(history.go(.back, in: blocks))
+        XCTAssertEqual(back.row, listRow)
+        XCTAssertNil(back.aim, "Back lands where the reader was")
+        let backAgain = try XCTUnwrap(history.go(.back, in: blocks))
+        XCTAssertEqual(backAgain, .init(row: 1, offset: 6))
+        let forward = try XCTUnwrap(history.go(.forward, in: blocks))
+        XCTAssertEqual(forward.row, listRow)
+        XCTAssertEqual(forward.aim, .note(2))
+
+        // A jump from the list back to the first reference.
+        XCTAssertTrue(history.record(from: list, to: reading, aim: .reference(2)))
+        XCTAssertEqual(history.jumps.last?.aim, .reference(2))
+        XCTAssertEqual(history.jumps.count, 2, "cut after Back, as any jump")
+    }
+
+    /// A reference inside a folded section, a note's ↩ to it: the landing
+    /// names the parse's block, and the one choke point that reveals
+    /// (`requestScroll` → `DocumentContainers.reveal`) unfolds the section,
+    /// as for any landing. The footnote list itself is never folded away.
+    func testTheBackLinkUnfoldsTheSectionHoldingTheReference() throws {
+        let blocks = parse("# One\n\n## Folded\n\nCited here[^a].\n\n## Last\n\nEnd.\n\n[^a]: Note.\n")
+        var state = DocumentContainers()
+        let table = BlockHeightTable(heights: blocks.map { _ in 20 }, kinds: blocks.map { _ in .exact },
+                                     contentWidth: 500, spacingAbove: blocks.indices.map { $0 == 0 ? 0 : 7 })
+        state.install(blocks: blocks, contentVersion: 1, table: table, rhythm: [], fontScale: 1)
+        let folded = try row(of: { $0.anchorSignature == "h|2|Folded" }, in: blocks)
+        let last = try row(of: { $0.anchorSignature == "h|2|Last" }, in: blocks)
+        state.toggleFold(blockId: blocks[folded].id)
+        state.toggleFold(blockId: blocks[last].id)
+        let shown = try XCTUnwrap(state.presentation)
+        XCTAssertTrue(shown.blocks.last?.isFootnoteList == true, "the list stays when the last section folds")
+
+        let landing = try XCTUnwrap(FootnoteLinks.landing(forFragment: "fnref:1", in: blocks, renderer: viewRenderer))
+        XCTAssertFalse(shown.blocks.contains { $0.id == blocks[landing.row].id }, "fixture: hidden")
+        XCTAssertTrue(state.reveal(blockId: blocks[landing.row].id))
+        XCTAssertTrue((state.presentation?.blocks ?? blocks).contains { $0.id == blocks[landing.row].id })
+        XCTAssertFalse(state.isFolded(blockId: blocks[folded].id))
+    }
 }

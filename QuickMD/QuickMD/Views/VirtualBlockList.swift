@@ -81,6 +81,12 @@ struct VirtualBlockList: NSViewRepresentable {
         /// an estimate the anchor keeps the share and places it again when
         /// the block reports its real height (`PlaceShare`, review C6).
         case share(CGFloat)
+        /// A footnote link's line inside the block (v1.17 T2d): a note of
+        /// the one footnote list at the top, the reference it came from in
+        /// the middle (`FootnoteAim.contentTop`). Aimed at once when the
+        /// block's view is on display, else when the jump to the block has
+        /// landed (`PendingMatchAim`, as a search match).
+        case footnote(FootnoteAim)
 
         /// A place's target as a scroll anchor.
         init(_ target: PlaceTarget) {
@@ -1139,12 +1145,32 @@ struct VirtualBlockList: NSViewRepresentable {
                 else { return }
                 offset = search.target - blockTopY(row)
                 needsMatch = search.needsMatch
+            case .footnote(let aim):
+                // The line when the block's view can say where it is; else
+                // the block (a note: the share of the list before it) and
+                // the line once the jump has landed.
+                let insets = scrollView.contentInsets
+                let contentHeight = scrollView.contentView.bounds.height - insets.top - insets.bottom
+                let line = footnoteLine(row: row, aim: aim)
+                var noteShare: CGFloat?
+                if line == nil, case .note(let number) = aim, row < blocks.count,
+                   case .text(let list) = blocks[row].content {
+                    noteShare = FootnoteLinks.noteShare(number, in: list)
+                }
+                let landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
+                                             visibleHeight: contentHeight, line: line, noteShare: noteShare)
+                offset = landing.target - blockTopY(row)
+                needsMatch = landing.needsAim
             }
             #if DEBUG
             listLog.debug("scrollRequest: \(request.blockId, privacy: .public) row \(row) anchor=\(String(describing: request.anchor), privacy: .public) target=\(self.blockTopY(row) + offset, format: .fixed(precision: 1))")
             #endif
             place(row: row, offset: offset, animated: request.animated, share: share)
-            matchAim.jumped(to: request.blockId, needsMatch: needsMatch)
+            if case .footnote(let aim) = request.anchor, needsMatch {
+                matchAim.jumped(to: request.blockId, aimingAt: aim)
+            } else {
+                matchAim.jumped(to: request.blockId, needsMatch: needsMatch)
+            }
             if needsMatch, !isJumping {
                 // No glide to wait for (not animated, or already there).
                 DispatchQueue.main.async { [weak self] in self?.aimAtPendingMatch() }
@@ -1162,11 +1188,35 @@ struct VirtualBlockList: NSViewRepresentable {
             return textView.convert(rect, to: tableView).midY
         }
 
+        /// The line a footnote link aims at in `row` (v1.17 T2d), in the
+        /// list's coordinates: note N's first line in the footnote list, or
+        /// the first reference to note N, found in the string the block's
+        /// text view laid out (`FootnoteLinks.noteStart` / `referenceRange`)
+        /// — nil while that view is not on display, or the line is not in it.
+        private func footnoteLine(row: Int, aim: FootnoteAim) -> NSRect? {
+            guard let tableView, row < blocks.count,
+                  let textView = selection.displayedTextView(for: blocks[row].id, in: tableView),
+                  let storage = textView.textStorage, let layoutManager = textView.layoutManager else { return nil }
+            let index: Int?
+            switch aim {
+            case .note(let number): index = FootnoteLinks.noteStart(number, in: storage)
+            case .reference(let number): index = FootnoteLinks.referenceRange(to: number, in: storage)?.location
+            }
+            guard let index, index < storage.length else { return nil }
+            let glyph = layoutManager.glyphIndexForCharacter(at: index)
+            guard glyph < layoutManager.numberOfGlyphs else { return nil }
+            layoutManager.ensureLayout(forGlyphRange: NSRange(location: glyph, length: 1))
+            let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let origin = textView.textContainerOrigin
+            return textView.convert(line.offsetBy(dx: origin.x, dy: origin.y), to: tableView)
+        }
+
         /// A search jump into a block taller than the content area landed on
         /// the block, whose view was not on display to ask where the match is:
         /// now it is — glide on to the match. The row's cells are built by
         /// the next layout pass; one is forced, and failing that it is asked
-        /// again on the next turns of the run loop.
+        /// again on the next turns of the run loop. A footnote link's jump
+        /// (v1.17 T2d) is aimed the same way, at its line.
         private func aimAtPendingMatch(retries: Int = 2) {
             guard let blockId = matchAim.blockId else { return }
             // Not if the reader has scrolled on meanwhile (their scroll drops
@@ -1176,12 +1226,21 @@ struct VirtualBlockList: NSViewRepresentable {
                 matchAim.drop()
                 return
             }
-            var matchMidY = focusedMatchMidY(row: row)
-            if matchMidY == nil {
-                tableView.layoutSubtreeIfNeeded()
-                matchMidY = focusedMatchMidY(row: row)
+            let insets = scrollView.contentInsets
+            let contentHeight = scrollView.contentView.bounds.height - insets.top - insets.bottom
+            let footnote = matchAim.footnote
+            func aimedTop() -> CGFloat? {
+                guard let footnote else { return focusedMatchMidY(row: row).map { $0 - contentHeight / 2 } }
+                guard let line = footnoteLine(row: row, aim: footnote) else { return nil }
+                return footnote.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
+                                           visibleHeight: contentHeight, line: line).target
             }
-            guard let matchMidY else {
+            var target = aimedTop()
+            if target == nil {
+                tableView.layoutSubtreeIfNeeded()
+                target = aimedTop()
+            }
+            guard let target else {
                 if retries > 0 {
                     DispatchQueue.main.async { [weak self] in self?.aimAtPendingMatch(retries: retries - 1) }
                 } else {
@@ -1190,9 +1249,6 @@ struct VirtualBlockList: NSViewRepresentable {
                 return
             }
             matchAim.drop()
-            let insets = scrollView.contentInsets
-            let contentHeight = scrollView.contentView.bounds.height - insets.top - insets.bottom
-            let target = matchMidY - contentHeight / 2
             guard abs(target - contentTopY()) > 0.5 else { return }
             place(row: row, offset: target - blockTopY(row), animated: true)
         }

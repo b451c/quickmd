@@ -283,17 +283,18 @@ enum NavigationCommand: Equatable {
 
 /// Go ▸ Back / Forward of one tab: the reader's jumps, oldest first.
 ///
-/// A JUMP is a Contents click or an in-document link — to a heading or to
-/// the top (later also a footnote reference and its back-link): what takes
-/// the reader somewhere they did not scroll to. Not a jump: search (Find
+/// A JUMP is a Contents click or an in-document link — to a heading, to
+/// the top, a footnote reference or a note's back link (v1.17 T2d): what
+/// takes the reader somewhere they did not scroll to. Not a jump: search (Find
 /// never adds history, as in Safari), the landing after Source Edit, a
 /// cross-document open, zoom, the list's own anchor restore, scrolling of
 /// any kind.
 ///
 /// Each entry keeps where the reader WAS when they jumped (`from`: the
 /// block and the offset inside it) and where the jump took them (`to`: the
-/// target's top). Back lands on `from` — where the reader was, not the top
-/// of that block — and Forward on `to`, as the jump did. Otherwise as in a
+/// target's top, and for a footnote link the line inside it, `aim`). Back
+/// lands on `from` — where the reader was, not the top of that block — and
+/// Forward on `to`, as the jump did. Otherwise as in a
 /// browser: a new jump after Back cuts the entries ahead; at most
 /// `capacity` are kept, the oldest go first; a jump that would not move the
 /// reader (the same block, within about a line) adds nothing.
@@ -307,6 +308,9 @@ struct NavigationHistory: Equatable {
     struct Jump: Equatable {
         var from: NavigationPlace
         var to: NavigationPlace
+        /// A footnote link's line inside `to`'s block (the footnote list is
+        /// one block): Forward aims at it again, as the jump did.
+        var aim: FootnoteAim? = nil
     }
 
     /// Where Back or Forward lands: the parse's row and the offset below
@@ -320,6 +324,9 @@ struct NavigationHistory: Equatable {
         /// against its own height of the block — and keeps while that height
         /// is an estimate (review C6, `PlaceShare`). Nil above the block.
         var share: CGFloat? = nil
+        /// Forward to a footnote link's target: aim at that line of the
+        /// block (`VirtualBlockList.Anchor.footnote`), not at its top.
+        var aim: FootnoteAim? = nil
 
         /// What the scroll request carries.
         var target: PlaceTarget { share.map { .share($0) } ?? .offset(offset) }
@@ -351,32 +358,38 @@ struct NavigationHistory: Equatable {
     /// does a click on a heading while the content top is in the wider
     /// space above it (more than about a line above its top): the jump
     /// moves the reader by that much, and Back puts them back — kept, on
-    /// purpose, as the one rule.
+    /// purpose, as the one rule. A footnote link (`aim`) always counts:
+    /// its target is a line inside the block, known only once the block is
+    /// laid out — from note 2 to note 9 of the one footnote list is a jump.
     @discardableResult
     mutating func record(from origin: NavigationPlace, to target: NavigationPlace,
-                         stillWithin: CGFloat = NavigationHistory.oneLine(fontScale: 1)) -> Bool {
-        guard !(origin.isSameBlock(as: target) && abs(origin.offset - target.offset) <= stillWithin) else {
+                         stillWithin: CGFloat = NavigationHistory.oneLine(fontScale: 1),
+                         aim: FootnoteAim? = nil) -> Bool {
+        guard aim != nil
+                || !(origin.isSameBlock(as: target) && abs(origin.offset - target.offset) <= stillWithin) else {
             return false
         }
         jumps.removeSubrange(cursor...)
-        jumps.append(Jump(from: origin, to: target))
+        jumps.append(Jump(from: origin, to: target, aim: aim))
         if jumps.count > Self.capacity { jumps.removeFirst(jumps.count - Self.capacity) }
         cursor = jumps.count
         return true
     }
 
     /// A jump to the top of block `targetId` of `blocks` (the installed
-    /// parse), from where `position` says the reader is. The place is asked
-    /// for once, and only for a target this parse has; nil (a window that is
+    /// parse) — or, for a footnote link, to the line `aim` names inside it —
+    /// from where `position` says the reader is. The place is asked for
+    /// once, and only for a target this parse has; nil (a window that is
     /// not laid out has no place) records nothing. `fontScale`: the zoom the
     /// parse is shown at (one line of it is "not moving").
     @discardableResult
     mutating func recordJump(toBlock targetId: String, in blocks: [MarkdownBlock],
-                             from position: DocumentReadingPosition, fontScale: CGFloat) -> Bool {
+                             from position: DocumentReadingPosition, fontScale: CGFloat,
+                             aim: FootnoteAim? = nil) -> Bool {
         guard let row = blocks.firstIndex(where: { $0.id == targetId }),
               let origin = position.place() else { return false }
         return record(from: origin, to: NavigationPlace(block: blocks[row], row: row),
-                      stillWithin: Self.oneLine(fontScale: fontScale))
+                      stillWithin: Self.oneLine(fontScale: fontScale), aim: aim)
     }
 
     /// Back or Forward in `blocks` (the installed parse): where to land, or
@@ -418,7 +431,7 @@ struct NavigationHistory: Equatable {
                 return Landing(row: found.row,
                                offset: jumps[index].to.offset(inBlockOfHeight: blockHeight(found.row),
                                                                 gapAbove: gapAbove(found.row)),
-                               share: jumps[index].to.blockShare)
+                               share: jumps[index].to.blockShare, aim: jumps[index].aim)
             }
         }
         return nil
