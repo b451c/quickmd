@@ -195,6 +195,152 @@ final class FontTests: XCTestCase {
         XCTAssertNotEqual(system ?? -1, serif ?? -1, "hang should track the marker's real width")
     }
 
+    // MARK: - Task boxes keep the plain item's line (T5h)
+
+    private static let boxes: [Character] = ["☐", "☑"]
+
+    private static func drawsItself(_ text: String, in family: String) -> Bool {
+        let font = DocumentFonts(body: family).appKit(size: 14)
+        let characters = Array(text.utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: characters.count)
+        return CTFontGetGlyphsForCharacters(font as CTFont, characters, &glyphs, characters.count)
+    }
+
+    private func theme(body family: String?) -> MarkdownTheme {
+        MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family))
+    }
+
+    /// The heights of the line fragments TextKit 1 lays `text` out in at
+    /// `width`, unrounded (a fraction of a point counts).
+    private func lineHeights(_ text: NSAttributedString, width: CGFloat = 600) -> [CGFloat] {
+        let storage = NSTextStorage(attributedString: text)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        var heights: [CGFloat] = []
+        layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
+            rect, _, _, _, _ in heights.append(rect.height)
+        }
+        return heights
+    }
+
+    private func appKitString(_ markdown: String, theme: MarkdownTheme, fontScale: CGFloat = 1) throws -> NSAttributedString {
+        try NSAttributedString(MarkdownRenderer(theme: theme, fontScale: fontScale).render(markdown), including: \.appKit)
+    }
+
+    /// An unchecked and a checked item's line are exactly as tall as a plain
+    /// item's: with the system font at every zoom step, with every installed
+    /// family at 100 %, and with a serif and a CJK family at every step.
+    /// (Until 1.17 "☐" fell back to a font with a deeper descender and a
+    /// leading: +2.17 pt with the system font; with most other families
+    /// both boxes fell back.)
+    func testTaskBoxesKeepThePlainItemsLineHeight() throws {
+        var cases: [(String?, CGFloat)] = MarkdownZoom.steps.map { (nil, CGFloat($0)) }
+        for family in [Self.body, "Hiragino Sans"] where DocumentFonts.isInstalled(family) {
+            cases += MarkdownZoom.steps.map { (family, CGFloat($0)) }
+        }
+        // Every family that draws a plain item's line itself (its bullet and
+        // letters): in one without them (symbol, music, scripts without
+        // Latin) the plain line is made of fallback fonts too, chosen by
+        // TextKit per context, and the box is fitted as well as it can be.
+        cases += NSFontManager.shared.availableFontFamilies.filter { family in
+            DocumentFonts.isInstalled(family) && Self.drawsItself("• plain item open task done", in: family)
+        }.map { ($0, 1) }
+        var failures: [String] = []
+        for (family, scale) in cases {
+            let theme = theme(body: family)
+            let plain = lineHeights(try appKitString("- plain item", theme: theme, fontScale: scale))
+            let open = lineHeights(try appKitString("- [ ] open task", theme: theme, fontScale: scale))
+            let done = lineHeights(try appKitString("- [x] done task", theme: theme, fontScale: scale))
+            XCTAssertEqual(plain.count, 1)
+            if abs(open[0] - plain[0]) > 0.001 || abs(done[0] - plain[0]) > 0.001 {
+                failures.append("\(family ?? "system") @\(scale): plain \(plain[0]) ☐ \(open[0]) ☑ \(done[0])")
+            }
+        }
+        XCTAssertGreaterThan(cases.count, 30)
+        XCTAssertEqual(failures, [], "\(failures.count) of \(cases.count) cases")
+    }
+
+    /// The document path: the parser's task list is measured exactly as tall
+    /// as the same list without boxes, and the view lays it out at that
+    /// height (constraint 1: the row is `.exact`).
+    func testATaskListIsMeasuredAsTallAsAPlainList() throws {
+        for family in [nil, Self.body] as [String?] {
+            let theme = theme(body: family)
+            func measured(_ markdown: String) -> (CGFloat, NSAttributedString?) {
+                let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                           contentWidth: 500, heightSeeds: [:], math: nil)
+                return (measured.table.heights.reduce(0, +), blocks.first.flatMap { measured.converted[$0.id] })
+            }
+            let (tasks, converted) = measured("- [ ] one\n- [x] two\n- [ ] three\n- four")
+            let (plain, _) = measured("- one\n- two\n- three\n- four")
+            XCTAssertEqual(tasks, plain, "\(family ?? "system")")
+            let text = try XCTUnwrap(converted)
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 10))
+            view.configureForSelfSizing()
+            view.textStorage?.setAttributedString(text)
+            view.layoutManager?.ensureLayout(for: view.textContainer!)
+            XCTAssertEqual(ceil(view.layoutManager!.usedRect(for: view.textContainer!).height),
+                           BlockHeightMeasurer.exactHeight(text: text, width: 500), "\(family ?? "system")")
+        }
+    }
+
+    /// Each box is drawn by a font that has its glyph (TextKit substitutes
+    /// nothing, so no other font's metrics reach the line), and the box takes
+    /// the room it always took: the text after it starts on the item's hang,
+    /// where its wrapped lines start.
+    func testEveryTaskBoxIsDrawnByAFontThatHasItAndKeepsItsRoom() throws {
+        for family in [nil, Self.body, "Hiragino Sans"] as [String?] {
+            let theme = theme(body: family)
+            for box in Self.boxes {
+                let markdown = "- [\(box == "☐" ? " " : "x")] " + String(repeating: "wrapping task words ", count: 12)
+                let text = try appKitString(markdown, theme: theme)
+                let index = (text.string as NSString).range(of: String(box)).location
+                XCTAssertNotEqual(index, NSNotFound)
+                let font = try XCTUnwrap(text.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+                let utf16 = Array(String(box).utf16)
+                var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+                XCTAssertTrue(CTFontGetGlyphsForCharacters(font as CTFont, utf16, &glyphs, utf16.count),
+                              "\(family ?? "system") \(box): its font has it")
+
+                let storage = NSTextStorage(attributedString: text)
+                let layoutManager = NSLayoutManager()
+                let container = NSTextContainer(size: NSSize(width: 360, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                layoutManager.addTextContainer(container)
+                storage.addLayoutManager(layoutManager)
+                layoutManager.ensureLayout(for: container)
+                let textStart = (text.string as NSString).range(of: "wrapping").location
+                var firstLine = NSRange()
+                let first = layoutManager.lineFragmentRect(forGlyphAt: textStart, effectiveRange: &firstLine)
+                let secondStart = NSMaxRange(firstLine)
+                XCTAssertLessThan(secondStart, layoutManager.numberOfGlyphs, "the item wraps")
+                let x1 = first.minX + layoutManager.location(forGlyphAt: layoutManager.glyphIndexForCharacter(at: textStart)).x
+                let second = layoutManager.lineFragmentRect(forGlyphAt: secondStart, effectiveRange: nil)
+                let x2 = second.minX + layoutManager.location(forGlyphAt: secondStart).x
+                XCTAssertEqual(x1, x2, accuracy: 0.01, "\(family ?? "system") \(box): text on the hang")
+            }
+        }
+    }
+
+    /// Print / PDF (SwiftUI `Text`, which never counted a fallback font's
+    /// metrics): a task list prints as tall as a plain one.
+    func testAPrintedTaskListIsAsTallAsAPlainList() throws {
+        for family in [nil, Self.body, "Hiragino Sans"] as [String?] {
+            let renderer = MarkdownRenderer(theme: theme(body: family))
+            func printed(_ markdown: String) -> CGFloat {
+                NSHostingView(rootView: Text(renderer.render(markdown)).frame(width: 500, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+            }
+            XCTAssertEqual(printed("- [ ] one\n- [x] two\n- [ ] three\n- four"),
+                           printed("- one\n- two\n- three\n- four"), "\(family ?? "system")")
+        }
+    }
+
     // MARK: - Custom theme JSON
 
     private func decodeTheme(_ extraFields: String) throws -> CustomThemeDTO {

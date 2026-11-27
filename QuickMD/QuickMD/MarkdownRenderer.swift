@@ -1256,6 +1256,7 @@ struct MarkdownRenderer: Sendable {
                 }
             }
         }
+        if item.task != nil { setTaskBoxLook(&attr) }
         var content = renderInlineFormatting(item.text)
         if item.task == true {
             content.setDualStrikethrough()
@@ -1265,6 +1266,20 @@ struct MarkdownRenderer: Sendable {
         let hangWidth = layout.textXs[layout.textXs.count - 1]
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth)
         return attr
+    }
+
+    /// The task box in `markers` (an item line's markers, its box last) as
+    /// `DocumentFonts.taskBox` draws it when the body font has no such
+    /// glyph: a font that keeps a plain item's line height, kerned to the
+    /// room the box always took (T5h; the line was 2.17 pt taller with an
+    /// unchecked box). AppKit scope only — see `DocumentFonts.TaskBox`; the
+    /// characters, the colours and every x stay as they were.
+    private func setTaskBoxLook(_ markers: inout AttributedString) {
+        guard let index = markers.characters.lastIndex(where: { $0 == "☐" || $0 == "☑" }),
+              let look = theme.fonts.taskBox(markers.characters[index], size: scaled(14)) else { return }
+        let box = index..<markers.characters.index(after: index)
+        markers[box][AttributeScopes.AppKitAttributes.FontAttribute.self] = look.font
+        if abs(look.kern) > 0.001 { markers[box][AttributeScopes.AppKitAttributes.KernAttribute.self] = look.kern }
     }
 
     /// Where a list item's text starts: its nesting level and the x of its
