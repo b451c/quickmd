@@ -1417,13 +1417,22 @@ struct MarkdownBlockParser: Sendable {
             }
             let returnable = FootnoteLinks.returnableNotes(in: blocks, notes: citing, renderer: renderer)
 
-            for (index, def) in footnoteDefinitions.enumerated() {
+            // Each note's "N. ", and the hang: the widest of them drawn
+            // (`FootnoteHang`, board B1), numbers right-aligned in it.
+            let prefixes = footnoteDefinitions.indices.map { index -> AttributedString in
                 let number = index + 1
                 var prefix = AttributedString("\(number). ")
                 prefix.setDualFont(size: renderer.scaled(12), bold: true, fonts: theme.fonts)
                 prefix.setDualForeground(theme.secondaryTextColor)
                 // Where note N starts in the list's string (`FootnoteLinks.noteStart`).
                 prefix[FootnoteNoteAttribute.self] = number
+                return prefix
+            }
+            let prefixWidths = prefixes.map(FootnoteHang.width(of:))
+            let hang = prefixWidths.max() ?? 0
+
+            for (index, def) in footnoteDefinitions.enumerated() {
+                let number = index + 1
 
                 // A multi-line definition: one drawn line per paragraph or
                 // hard break (`FootnoteDefinitionBody.displayLines`).
@@ -1436,14 +1445,16 @@ struct MarkdownBlockParser: Sendable {
                 content = renderer.footnoteLook(content)
                 content.setDualForeground(theme.secondaryTextColor)
 
-                footnoteText.append(prefix)
-                footnoteText.append(content)
+                var note = prefixes[index]
+                note.append(content)
                 // The way back to the reference (v1.17 T2d), the end of the
                 // note's last line; never printed, never copied.
                 if returnable.contains(number) {
-                    footnoteText.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
+                    note.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
                 }
-                footnoteText.append(AttributedString("\n"))
+                note.append(AttributedString("\n"))
+                FootnoteHang.apply(to: &note, prefixWidth: prefixWidths[index], hang: hang)
+                footnoteText.append(note)
             }
 
             // Synthetic block: it renders at the very end regardless of where the
