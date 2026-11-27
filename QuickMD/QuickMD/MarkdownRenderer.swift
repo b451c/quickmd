@@ -1690,8 +1690,8 @@ struct MarkdownRenderer: Sendable {
 
     /// One line of inline Markdown, CommonMark's way: ONE left-to-right pass
     /// cuts the line into nodes — text, finished atoms (escape, code span,
-    /// formula, footnote number, image placeholder, autolink) and delimiter
-    /// runs —
+    /// formula, footnote number, image placeholder, autolink, line break
+    /// `<br>`) and delimiter runs —
     /// while a bracket stack resolves links at their `]` and the delimiter
     /// stack (`InlineDelimiterStack`) resolves emphasis and strikethrough;
     /// then the nodes are drawn with the styles of the spans covering them.
@@ -1811,6 +1811,24 @@ struct MarkdownRenderer: Sendable {
                         continue
                     }
                 }
+                if let end = HTMLBlockSyntax.lineBreakEnd(remaining) {
+                    var rest = text[end...]
+                    if commentSpacesKept {
+                        // A heading's id: the tag is no text of it and the
+                        // spaces around it stay (GitHub: `one <br> two` is
+                        // `one--two`, `a<br>b` is `ab`).
+                        remaining = rest
+                        continue
+                    }
+                    // A browser draws no space at the end of a line nor at
+                    // the start of the next; a break that ends the text
+                    // draws nothing (`<p>s<br></p>`).
+                    parse.dropTrailingSpaces()
+                    rest = rest.drop(while: { $0 == " " || $0 == "\t" })
+                    if !rest.isEmpty { parse.append(.atom(lineBreakAtom(), .body)) }
+                    remaining = rest
+                    continue
+                }
                 if let (attr, rest) = tryParseAngleAutolink(remaining) {
                     parse.append(.atom(attr, .body))
                     remaining = rest
@@ -1873,7 +1891,7 @@ struct MarkdownRenderer: Sendable {
         /// Source text, drawn in the body style (character references decoded).
         case text(Substring)
         /// A finished piece: escape, code span, formula, footnote number,
-        /// image placeholder, autolink — with the font it was drawn in, so
+        /// image placeholder, autolink, line break — with the font it was drawn in, so
         /// emphasis can add its traits to that font (`restyle`).
         case atom(AttributedString, AtomFont)
         /// A delimiter run (index into the stack's runs): the characters no
@@ -2288,6 +2306,21 @@ struct MarkdownRenderer: Sendable {
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
         attr.setDualForeground(theme.textColor)
         return (attr, remaining.dropFirst(2))
+    }
+
+    /// What an inline `<br>` draws (T5n): U+2028 LINE SEPARATOR, a new line
+    /// inside the SAME paragraph — an item's next line keeps the item's text
+    /// column, a table cell stays one paragraph (as a front-matter list's
+    /// items, `FrontMatter.itemLineSeparator`), and the line is exactly as
+    /// tall as after a hard break. Copy writes it as a new line
+    /// (`DocumentCopyBuilder`); the Contents sidebar as a space.
+    static let lineBreak = "\u{2028}"
+
+    private func lineBreakAtom() -> AttributedString {
+        var attr = AttributedString(Self.lineBreak)
+        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
+        attr.setDualForeground(theme.textColor)
+        return attr
     }
 
     /// A CommonMark autolink, `<https://x.example>` or `<a@b.example>`: the

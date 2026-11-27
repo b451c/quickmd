@@ -1,0 +1,310 @@
+//
+//  LineBreakTagTests.swift
+//  QuickMDTests
+//
+//  An inline `<br>` is a line break (T5n, 1.17).
+//
+
+import XCTest
+import SwiftUI
+import AppKit
+
+/// GitHub breaks the line at an inline `<br>` — `<br>`, `<br/>`, `<br />`,
+/// `<BR>`, attributes too — in every text kind, and it is the only way to
+/// write a multi-line table cell; 1.16 drew the tag as text. Every expected
+/// value is GitHub's own output (`gh api markdown -f mode=markdown`,
+/// 2026-11-27, quoted next to the case). A break is U+2028 inside the
+/// text (`MarkdownRenderer.lineBreak`): one paragraph, so an item's next
+/// line keeps the item's text column and a cell stays one paragraph.
+final class LineBreakTagTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+    private var renderer: MarkdownRenderer { MarkdownRenderer(theme: theme) }
+    /// How a test writes the break.
+    private let br = "\u{2028}"
+
+    private func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(markdown)
+    }
+
+    /// The characters of the first text block, without its final newline.
+    private func text(_ markdown: String) -> String {
+        for block in parse(markdown) {
+            if case .text(let attributed) = block.content {
+                var text = String(attributed.characters)
+                while text.hasSuffix("\n") { text.removeLast() }
+                return text
+            }
+        }
+        return "<no text block>"
+    }
+
+    private func check(_ cases: [(markdown: String, expected: String)], file: StaticString = #filePath,
+                       line: UInt = #line) {
+        for (markdown, expected) in cases {
+            XCTAssertEqual(text(markdown), expected, markdown, file: file, line: line)
+        }
+    }
+
+    // MARK: - What a break is
+
+    /// GitHub: `<p>Para one<br>two, slash<br>three, space<br>four, caps<br>five.</p>`.
+    func testEverySpellingBreaksTheLine() {
+        check([
+            ("Para one<br>two, slash<br/>three, space<br />four, caps<BR>five.",
+             "Para one\(br)two, slash\(br)three, space\(br)four, caps\(br)five."),
+            ("a<Br>b", "a\(br)b"),
+        ])
+    }
+
+    /// GitHub: `c<br>d`, `e<br clear="all">f`, `k<br>l`, `m<br>n` — a tag
+    /// with attributes, a tab, or several spaces before `>` is a break.
+    func testAttributesAreABreakToo() {
+        check([
+            ("c<br\tclass=x>d", "c\(br)d"),
+            ("e<br clear=all>f", "e\(br)f"),
+            ("k<br    >l", "k\(br)l"),
+            ("m<br class=\"a\"/>n", "m\(br)n"),
+            ("o<br data-x='1' hidden>p", "o\(br)p"),
+        ])
+    }
+
+    /// GitHub: `o&lt;br =x&gt;p`, `&lt; br&gt;`, `&lt;br/ &gt;`, `<code>a&lt;br&gt;b</code>`,
+    /// `Escaped &lt;br&gt;`. Not a tag, a code span or an escape: text.
+    /// `<brx>` and `<br:x>` are other names (the second an autolink).
+    func testWhatGitHubDrawsAsTextStaysText() {
+        check([
+            ("o<br =x>p", "o<br =x>p"),
+            ("a < br> b", "a < br> b"),
+            ("a<br/ >b", "a<br/ >b"),
+            ("Code `a<br>b` stays.", "Code a<br>b stays."),
+            ("Escaped \\<br> here.", "Escaped <br> here."),
+            ("a<brx>b", "a<brx>b"),
+            ("a&lt;br&gt;b", "a<br>b"),
+            ("an unclosed <br class=\"x\" tag", "an unclosed <br class=\"x\" tag"),
+        ])
+        XCTAssertFalse(text("a<br:x>b").contains(br), "an angle autolink, as before")
+    }
+
+    /// A formula is one opaque atom decided on the source first: a `<br>`
+    /// inside `$…$` is part of the formula (constraint 23).
+    func testABreakInsideAFormulaIsTheFormulas() {
+        XCTAssertFalse(text("Math $a<br>b$ here.").contains(br))
+    }
+
+    /// The characters other scanners have already read never sit inside a
+    /// break: `[`, `]`, `(`, `)`, a backtick, `$` or a backslash in its
+    /// attributes leave the tag as text (GitHub takes it; the pair table,
+    /// the code-span table and the formulas were cut on the line with them).
+    func testATagHoldingCharactersOtherScannersReadStaysText() {
+        check([
+            ("g<br title=\"x(y)\">h", "g<br title=\"x(y)\">h"),
+            ("i<br title=\"[x]\">j", "i<br title=\"[x]\">j"),
+        ])
+        XCTAssertFalse(text("[a<br title=\"]\">b](https://example.com)").contains(br))
+    }
+
+    // MARK: - White space and the ends
+
+    /// GitHub: `<p>q <br> r</p>` — a browser draws no space at the end of a
+    /// line nor at the start of the next.
+    func testSpacesAroundABreakAreNotDrawn() {
+        check([
+            ("q <br> r", "q\(br)r"),
+            ("q\t<br>\tr", "q\t\(br)r"),
+        ])
+    }
+
+    /// GitHub: `<p>s<br></p>` (a break ending the text draws nothing),
+    /// `<p><br>t</p>` (an empty first line), `<p>u<br><br>v</p>` (an empty
+    /// line between).
+    func testTheEnds() {
+        check([
+            ("s<br>", "s"),
+            ("s<br>  ", "s"),
+            ("<br>t", "\(br)t"),
+            ("u<br><br>v", "u\(br)\(br)v"),
+        ])
+    }
+
+    /// GitHub: `<p>Line ending tag<br>\nnext line.</p>` — the soft break after
+    /// the tag is the white space after a break: one break, no space.
+    func testATagEndingASourceLineIsOneBreak() {
+        check([("Line ending tag<br>\nnext line.", "Line ending tag\(br)next line.")])
+    }
+
+    // MARK: - Every text kind
+
+    /// GitHub: `<li>Item one<br>two</li>`; the next line keeps the item's
+    /// text column (one paragraph: the item's hanging indent).
+    func testAListItem() {
+        XCTAssertTrue(text("- Item one<br>two").hasSuffix("Item one\(br)two"), text("- Item one<br>two"))
+        XCTAssertTrue(text("1. First<br/>second").hasSuffix("First\(br)second"), text("1. First<br/>second"))
+    }
+
+    func testAQuoteAndAnAlert() {
+        guard case .blockquote(let quote, _)? = parse("> Quote one<br>two").first?.content else {
+            return XCTFail("a quote")
+        }
+        XCTAssertTrue(String(renderer.renderQuotedBody(quote).characters).hasPrefix("Quote one\(br)two"))
+        guard case .alert(_, let alert)? = parse("> [!NOTE]\n> Alert one<br>two").first?.content else {
+            return XCTFail("an alert")
+        }
+        XCTAssertTrue(String(renderer.renderQuotedBody(alert).characters).hasPrefix("Alert one\(br)two"))
+    }
+
+    /// GitHub: `<h1>Head one<br>two</h1>`.
+    func testAHeading() {
+        guard case .heading(let level, let title, _)? = parse("# Head one<br>two").first?.content else {
+            return XCTFail("a heading")
+        }
+        XCTAssertEqual(String(renderer.renderHeader(title, level: level).characters), "Head one\(br)two")
+    }
+
+    /// GitHub: `<td>first<br>second</td>` — the main case: a multi-line cell,
+    /// still ONE paragraph in the table's string (constraint "Tables").
+    func testATableCell() {
+        let blocks = parse("| Cell | Other |\n|---|---|\n| first<br>second | slash<br/>b |")
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                   contentWidth: 700, math: nil)
+        guard let table = measured.tables[blocks[0].id] else { return XCTFail("no table") }
+        XCTAssertEqual(table.string.string, "Cell\nOther\nfirst\(br)second\nslash\(br)b\n")
+    }
+
+    /// GitHub: `<p>Foot one<br>two ↩</p>` in the footnote list.
+    func testAFootnote() {
+        let blocks = parse("Note ref[^1].\n\n[^1]: Foot one<br>two")
+        guard case .text(let list)? = blocks.last?.content else { return XCTFail("a footnote list") }
+        XCTAssertTrue(String(list.characters).contains("Foot one\(br)two"), String(list.characters))
+    }
+
+    /// GitHub: `<a href="https://example.com">link one<br>two</a>` — the
+    /// break is inside the link: both lines are the link.
+    func testLinkText() {
+        guard case .text(let attributed)? = parse("A [link one<br>two](https://example.com).").first?.content else {
+            return XCTFail("a paragraph")
+        }
+        XCTAssertEqual(InlineSyntaxTests.structure(of: attributed), "A <https://example.com>{link one\(br)two}.")
+    }
+
+    /// GitHub: `<summary>One<br>two</summary>` breaks the caption too.
+    func testADetailsSummary() throws {
+        let blocks = parse("<details>\n<summary>One<br>two <code>a<br>b</code></summary>\n\nbody\n</details>")
+        let summary = try XCTUnwrap(blocks.first { $0.opensContainer != nil })
+        guard case .text(let caption) = summary.content else { return XCTFail("a caption") }
+        XCTAssertEqual(String(caption.characters).trimmingCharacters(in: .newlines), "One\(br)two a b")
+    }
+
+    /// A definition list's definition is inline text too.
+    func testADefinition() {
+        XCTAssertTrue(text("Term\n: one<br>two").contains("one\(br)two"))
+    }
+
+    // MARK: - Heading ids and Contents
+
+    /// GitHub: `head-onetwo-slashthree-spacefour-capsfive`, `one--two`, `ab`,
+    /// `xz` — the tag is no text of the id; the spaces around it stay.
+    func testHeadingIdsDropTheBreak() {
+        let titles = ["Head one<br>two, slash<br/>three, space<br />four, caps<BR>five",
+                      "one <br> two", "a<br/>b", "x<BR class=\"y\">z"]
+        XCTAssertEqual(HeadingAnchors.ids(for: titles.map(renderer.headingAnchorText)),
+                       ["head-onetwo-slashthree-spacefour-capsfive", "one--two", "ab", "xz"])
+    }
+
+    /// The Contents sidebar lists a title on one line: the break reads as a
+    /// space there, as a Setext title's line break does.
+    func testContentsListsTheTitleOnOneLine() {
+        let entries = ToCEntry.entries(of: parse("# Head one<br>two"))
+        XCTAssertEqual(entries.first?.shownTitle(renderer: renderer), "Head one two")
+    }
+
+    // MARK: - Drawn, measured, printed
+
+    /// A break draws exactly as a hard break: the same height in a paragraph,
+    /// an item and a quote at several widths.
+    func testABreakIsAsTallAsAHardBreak() {
+        let pairs = [("Alpha<br>beta gamma", "Alpha  \nbeta gamma"),
+                     ("- Alpha<br>beta gamma", "- Alpha  \n  beta gamma"),
+                     // A quote's two-space hard break is lost before 1.17
+                     // (reported, not this task's): the backslash one.
+                     ("> Alpha<br>beta gamma", "> Alpha\\\n> beta gamma")]
+        for (tag, hard) in pairs {
+            for width in [CGFloat(200), 600] {
+                let a = BlockHeightMeasurer.measure(blocks: parse(tag), theme: theme, fontScale: 1,
+                                                    contentWidth: width, math: nil)
+                let b = BlockHeightMeasurer.measure(blocks: parse(hard), theme: theme, fontScale: 1,
+                                                    contentWidth: width, math: nil)
+                XCTAssertEqual(a.table.heights, b.table.heights, "\(tag) @\(Int(width))")
+            }
+        }
+    }
+
+    /// The cell's second line makes its band taller, and the measured row is
+    /// the height the table takes laid out as `TableTextView` lays it out
+    /// (constraints 1 and 20: measured == drawn).
+    @MainActor
+    func testATableCellWithABreakMeasuresAsDrawn() {
+        let withBreak = parse("| A | B |\n|---|---|\n| first<br>second | x |")
+        let oneLine = parse("| A | B |\n|---|---|\n| first second | x |")
+        for scale in [CGFloat(1), 1.5] {
+            for width in [CGFloat(300), 700] {
+                let measured = BlockHeightMeasurer.measure(blocks: withBreak, theme: theme, fontScale: scale,
+                                                           contentWidth: width, math: nil)
+                let plain = BlockHeightMeasurer.measure(blocks: oneLine, theme: theme, fontScale: scale,
+                                                        contentWidth: width, math: nil)
+                guard let table = measured.tables[withBreak[0].id] else { return XCTFail("no table") }
+                let tag = "@\(Int(width)) ×\(scale)"
+                XCTAssertGreaterThan(measured.table.heights[0], plain.table.heights[0], tag)
+                let row = measured.table.heights[0] - 2 * BlockLayout.Document.tableOuterVerticalPadding
+                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+                textView.configureForSelfSizing()
+                textView.installDocumentSelectionLayoutManager()
+                textView.textStorage?.setAttributedString(table.string)
+                textView.layoutManager?.ensureLayout(for: textView.textContainer!)
+                let live = TableTextBuilder.tableHeight(layoutManager: textView.layoutManager!,
+                                                        container: textView.textContainer!)
+                XCTAssertEqual(row, live, tag)
+            }
+        }
+    }
+
+    /// Print draws the cell as SwiftUI `Text` of the same runs: two lines.
+    @MainActor
+    func testAPrintedCellDrawsTwoLines() throws {
+        func height(_ markdown: String) throws -> Int {
+            let text = Text(TableTextBuilder.printableCell(markdown, isHeader: false, renderer: renderer))
+            let image = try XCTUnwrap(ImageRenderer(content: text.fixedSize()).cgImage)
+            return image.height
+        }
+        let one = try height("first second")
+        let two = try height("first<br>second")
+        XCTAssertGreaterThan(two, one + one / 2, "a second line")
+    }
+
+    // MARK: - Linear
+
+    /// The tag scan stops at the next `<` at the latest: a line of N
+    /// unfinished tags costs N, not N². Counted, never timed.
+    func testTheTagScanIsLinear() {
+        func work(_ line: String) -> Int {
+            var total = 0
+            var index = line.startIndex
+            while index < line.endIndex {
+                if line.utf8[index] == UInt8(ascii: "<") {
+                    var reach = 0
+                    _ = HTMLBlockSyntax.lineBreakEnd(line[index...], reach: &reach)
+                    total += reach
+                }
+                index = line.utf8.index(after: index)
+            }
+            return total
+        }
+        for unit in ["<br a=\"x ", "<br a ", "<br title='", "<br\t", "<br a=b c=d "] {
+            let line = String(repeating: unit, count: 500)
+            let small = work(line)
+            let large = work(String(repeating: unit, count: 2000))
+            XCTAssertLessThanOrEqual(small, 4 * line.utf8.count, "\(unit): \(small) for \(line.utf8.count) bytes")
+            XCTAssertLessThanOrEqual(large, 4 * small + 2_000, "\(unit): N \(small), 4N \(large)")
+        }
+    }
+}
