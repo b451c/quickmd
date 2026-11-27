@@ -825,7 +825,10 @@ class PDFExportManager {
     /// diagrams…" (`WaitingToast`).
     ///
     /// The look (`ExportOptions`) is decided once, when the panel closes,
-    /// with the text: the standard light print look.
+    /// with the text: the standard light print look, or — when the reader
+    /// asked for it (for now the defaults key
+    /// `ExportOptions.usesCurrentThemeKey`) — the theme the window shows
+    /// then (the one it showed at the command if it closed meanwhile).
     static func exportToPDF(documentText: String, suggestedName: String = "document",
                             documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
@@ -847,6 +850,7 @@ class PDFExportManager {
             return
         }
 
+        let themeAtCommand = context?.theme()
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.pdf]
         savePanel.nameFieldStringValue = "\(suggestedName).pdf"
@@ -862,7 +866,8 @@ class PDFExportManager {
                 defer { exporting.end(key) }
                 guard let url else { return }
                 let text = PrintPreparation.startingText(captured: documentText, window: target.state())
-                let options = ExportOptions.standard()
+                let options = ExportOptions.forExport(usesCurrentTheme: ExportOptions.usesCurrentTheme(),
+                                                      windowTheme: target.context?.theme() ?? themeAtCommand)
                 let toast = target.waitingToast()
                 waitingToasts[key] = toast
                 defer { waitingToasts[key] = nil }

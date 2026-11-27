@@ -51,6 +51,23 @@ struct ExportOptions {
         ExportOptions(theme: theme, palette: .themed(theme))
     }
 
+    /// Export as PDF: the window's theme when the reader asked for it and the
+    /// window could say which (it may have closed while the save panel was
+    /// up and never told); the standard look otherwise.
+    static func forExport(usesCurrentTheme: Bool, windowTheme: MarkdownTheme?) -> ExportOptions {
+        guard usesCurrentTheme, let windowTheme else { return .standard() }
+        return .documentTheme(windowTheme)
+    }
+
+    /// TEMPORARY switch until the save panel's control is decided (O7): a
+    /// Bool in the defaults (or `-exportPDFUsesCurrentTheme YES` on the
+    /// command line, the argument domain). Off by default. The control, when
+    /// built, is meant to remember the reader's choice under this key.
+    static let usesCurrentThemeKey = "exportPDFUsesCurrentTheme"
+
+    static func usesCurrentTheme(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: usesCurrentThemeKey)
+    }
 }
 
 // MARK: - Print palette

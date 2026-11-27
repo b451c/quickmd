@@ -29,7 +29,8 @@ import AppKit
 /// the parse back on `.light` → `testAThemedExportParsesInTheThemeAtActualSize`;
 /// `renderDiagram(…, false)` back in the offscreen render →
 /// `testADarkExportRendersItsDiagramsInMermaidsDarkTheme`; the page fill back
-/// to white → `testThePageFillCoversTheMediaBoxInThePagesColour`;.
+/// to white → `testThePageFillCoversTheMediaBoxInThePagesColour`; `unbind`
+/// not resetting `theme` → `testTheExportContextGivesTheWindowsThemeUntilUnbound`.
 @MainActor
 final class ExportOptionsTests: XCTestCase {
 
@@ -174,6 +175,32 @@ final class ExportOptionsTests: XCTestCase {
         }
         XCTAssertEqual(standard.palette.mathText, NSColor.black, "formulas print black, as before")
         XCTAssertNil(standard.palette.appearanceName, "colours convert as before 1.17")
+    }
+
+    /// The default is the standard look; the window's theme only when the
+    /// reader asked for it AND the window could say which.
+    func testTheExportTakesTheWindowsThemeOnlyWhenAsked() {
+        let defaults = suite.defaults
+        XCTAssertFalse(ExportOptions.usesCurrentTheme(in: defaults), "off unless the reader asks")
+        let off = ExportOptions.forExport(usesCurrentTheme: ExportOptions.usesCurrentTheme(in: defaults),
+                                          windowTheme: dracula)
+        XCTAssertFalse(off.isDark)
+        XCTAssertEqual(off.palette.page, .white)
+
+        defaults.set(true, forKey: ExportOptions.usesCurrentThemeKey)
+        XCTAssertTrue(ExportOptions.usesCurrentTheme(in: defaults))
+        let on = ExportOptions.forExport(usesCurrentTheme: ExportOptions.usesCurrentTheme(in: defaults),
+                                         windowTheme: dracula)
+        XCTAssertEqual(on.theme.name, ThemeName.dracula)
+        XCTAssertTrue(on.isDark)
+        XCTAssertEqual(on.colorScheme, .dark)
+        XCTAssertEqual(on.palette.page, dracula.backgroundColor)
+        XCTAssertFalse(on.pageNumbers)
+        XCTAssertFalse(on.outline)
+
+        let unknown = ExportOptions.forExport(usesCurrentTheme: true, windowTheme: nil)
+        XCTAssertFalse(unknown.isDark, "no window theme to take: the standard look")
+        XCTAssertEqual(unknown.palette.page, .white)
     }
 
     /// The window's fonts come with its theme: a custom theme's family
@@ -434,6 +461,26 @@ final class ExportOptionsTests: XCTestCase {
         let light = try await meanLuminance(isDark: false)
         let dark = try await meanLuminance(isDark: true)
         XCTAssertLessThan(dark, light - 0.2, "Mermaid's dark theme: dark boxes, light lines")
+    }
+
+    // MARK: The window's theme
+
+    /// The export context hands Export as PDF the window's theme while the
+    /// window is open, and nothing — holding nothing — once unbound.
+    func testTheExportContextGivesTheWindowsThemeUntilUnbound() {
+        let context = ExportWindowContext()
+        XCTAssertNil(context.theme(), "unbound: no theme")
+        final class Holder { let theme: MarkdownTheme; init(_ theme: MarkdownTheme) { self.theme = theme } }
+        weak var weakHolder: Holder?
+        autoreleasepool {
+            let holder = Holder(dracula)
+            weakHolder = holder
+            context.theme = { holder.theme }
+            XCTAssertEqual(context.theme()?.name, ThemeName.dracula)
+            context.unbind()
+        }
+        XCTAssertNil(weakHolder, "an unbound export context still holds the view's state")
+        XCTAssertNil(context.theme())
     }
 
     // MARK: No colour at a drawing site

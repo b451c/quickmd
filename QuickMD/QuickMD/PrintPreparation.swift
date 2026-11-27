@@ -476,6 +476,10 @@ final class ExportWindowContext: Equatable {
     /// (`WaitingToast.id`): a Print and an Export of the window never clear
     /// each other's.
     var setWaiting: (UUID, Bool) -> Void = { _, _ in }
+    /// The theme the window shows now, its colours and fonts as the window
+    /// resolved them — what Export as PDF draws when the reader asks for the
+    /// document's theme (`ExportOptions.forExport`); nil unbound.
+    var theme: () -> MarkdownTheme? = { nil }
 
     /// The window's view is gone: every closure answers "nothing".
     func unbind() {
@@ -483,6 +487,7 @@ final class ExportWindowContext: Equatable {
         currentText = { nil }
         isEditing = { false }
         setWaiting = { _, _ in }
+        theme = { nil }
     }
 
     static func == (lhs: ExportWindowContext, rhs: ExportWindowContext) -> Bool { lhs === rhs }
