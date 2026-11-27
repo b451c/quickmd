@@ -327,6 +327,94 @@ final class ReadableRolesTests: XCTestCase {
         }
     }
 
+    // MARK: Custom themes
+
+    /// A custom dark theme whose secondary, comment and keyword colours do
+    /// not read (a muted grey meant for chrome, as Nord's was) and a light
+    /// one with pale token colours: once loaded, every role reads; a moved
+    /// role keeps its hue and moves only as far as its worst ground needs;
+    /// a role that read, the grounds, the border, the quote colour and the
+    /// name are as written.
+    func testACustomThemeThatDoesNotReadIsMadeReadableWhenItLoads() throws {
+        let dark = """
+        {"name": "Floor Test Dark", "isDark": true, "textColor": "#D8DEE9", "secondaryTextColor": "#4C566A",
+         "linkColor": "#88C0D0", "blockquoteColor": "#4C566A", "backgroundColor": "#2E3440",
+         "codeBackgroundColor": "#3B4252", "headerBackgroundColor": "#3B4252", "borderColor": "#4C566A80",
+         "keywordColor": "#5E81AC", "stringColor": "#A3BE8C", "commentColor": "#434C5E", "numberColor": "#B48EAD",
+         "typeColor": "#8FBCBB", "checkboxColor": "#3B4252"}
+        """
+        let light = """
+        {"name": "Floor Test Light", "isDark": false, "textColor": "#657B83", "secondaryTextColor": "#93A1A1",
+         "linkColor": "#268BD2", "blockquoteColor": "#93A1A1", "backgroundColor": "#FDF6E3",
+         "codeBackgroundColor": "#EEE8D5", "headerBackgroundColor": "#EEE8D5", "borderColor": "#93A1A1",
+         "keywordColor": "#859900", "stringColor": "#2AA198", "commentColor": "#93A1A1", "numberColor": "#D33682",
+         "typeColor": "#B58900", "checkboxColor": "#EEE8D5"}
+        """
+        for json in [dark, light] {
+            let dto = try JSONDecoder().decode(CustomThemeDTO.self, from: Data(json.utf8))
+            XCTAssertNil(dto.validationError)
+            let theme = dto.toTheme()
+            assertReads(theme)
+            let written: [ReadableRoles.Role: String] = [
+                .text: dto.textColor, .secondaryText: dto.secondaryTextColor, .link: dto.linkColor,
+                .keyword: dto.keywordColor, .string: dto.stringColor, .comment: dto.commentColor,
+                .number: dto.numberColor, .type: dto.typeColor, .checkbox: dto.checkboxColor,
+            ]
+            var moved = 0
+            for role in ReadableRoles.Role.allCases {
+                let hex = try XCTUnwrap(written[role])
+                let before = NSColor(Color(hex: hex)), after = NSColor(ReadableRoles.color(of: role, in: theme))
+                let grounds = ReadableRoles.grounds(of: role, in: theme)
+                let minimum = ReadableRoles.minimumContrast(of: role)
+                if worst(before, grounds) >= minimum {
+                    XCTAssertEqual(ReadableRoles.color(of: role, in: theme), Color(hex: hex), "\(dto.name): \(role) kept")
+                    continue
+                }
+                moved += 1
+                if MathColorRule.OKLCH(before).chroma > 0.02 {
+                    XCTAssertEqual(MathColorRule.OKLCH(after).hue, MathColorRule.OKLCH(before).hue, accuracy: 0.05,
+                                   "\(dto.name): \(role) keeps its hue")
+                }
+                XCTAssertEqual(worst(after, grounds), minimum, accuracy: 0.02,
+                               "\(dto.name): \(role) moves only as far as its worst ground needs")
+            }
+            XCTAssertGreaterThanOrEqual(moved, 3, "\(dto.name): the case has roles that do not read")
+            XCTAssertEqual(theme.backgroundColor, Color(hex: dto.backgroundColor))
+            XCTAssertEqual(theme.codeBackgroundColor, Color(hex: dto.codeBackgroundColor))
+            XCTAssertEqual(theme.headerBackgroundColor, Color(hex: dto.headerBackgroundColor))
+            XCTAssertEqual(theme.borderColor, Color(hex: dto.borderColor))
+            XCTAssertEqual(theme.blockquoteColor, Color(hex: dto.blockquoteColor), "the bars: as written")
+            XCTAssertEqual(theme.name, dto.name)
+            XCTAssertEqual(theme.isDark, dto.isDark)
+        }
+    }
+
+    #if DEBUG
+    /// The floor runs once per theme load, never per block, per row or per
+    /// draw: parsing, measuring and rendering a document in a loaded custom
+    /// theme resolve nothing more (a work counter, never the clock).
+    func testAThemeIsResolvedOncePerLoadNeverPerBlock() throws {
+        let json = """
+        {"name": "Floor Count", "isDark": true, "textColor": "#D8DEE9", "secondaryTextColor": "#4C566A",
+         "linkColor": "#88C0D0", "blockquoteColor": "#4C566A", "backgroundColor": "#2E3440",
+         "codeBackgroundColor": "#3B4252", "headerBackgroundColor": "#3B4252", "borderColor": "#4C566A",
+         "keywordColor": "#5E81AC", "stringColor": "#A3BE8C", "commentColor": "#434C5E", "numberColor": "#B48EAD",
+         "typeColor": "#8FBCBB", "checkboxColor": "#A3BE8C"}
+        """
+        let dto = try JSONDecoder().decode(CustomThemeDTO.self, from: Data(json.utf8))
+        let start = ReadableRoles.resolutionsForTesting
+        let theme = dto.toTheme()
+        XCTAssertEqual(ReadableRoles.resolutionsForTesting, start + 1, "one resolve per load")
+        let document = (0..<40).map { "## Part \($0)\n\nText with [a link](https://example.com)[^\($0)] and `code`.\n\n"
+            + "- [x] done\n\n> [!NOTE]\n> note\n\n```swift\nlet x = \($0) // c\n```\n\n[^\($0)]: a note\n" }
+            .joined(separator: "\n")
+        let blocks = MarkdownBlockParser(theme: theme).parse(document)
+        XCTAssertGreaterThan(blocks.count, 200)
+        _ = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700, math: nil)
+        XCTAssertEqual(ReadableRoles.resolutionsForTesting, start + 1, "nothing more per block")
+    }
+    #endif
+
     /// `readable` moves only the roles that do not read; the grounds, the
     /// border, the quote colour, the name and the fonts are the theme's.
     func testReadableMovesOnlyTheRolesThatDoNotRead() {

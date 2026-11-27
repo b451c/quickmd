@@ -255,8 +255,12 @@ struct CustomThemeDTO: Decodable {
         return trimmed.allSatisfy(\.isHexDigit)
     }
 
+    /// The theme as written, every text role readable on the grounds it is
+    /// drawn on (`ReadableRoles.readable`): once per load, so what
+    /// `MarkdownTheme.theme(named:)`, the views, export and the picker's
+    /// swatches get is the resolved theme, never resolved again per draw.
     func toTheme() -> MarkdownTheme {
-        MarkdownTheme(
+        ReadableRoles.readable(MarkdownTheme(
             name: name,
             isDark: isDark,
             textColor: Color(hex: textColor),
@@ -277,7 +281,7 @@ struct CustomThemeDTO: Decodable {
             // doesn't shadow the user's Settings choice in `resolvingFonts`.
             fonts: DocumentFonts(body: Self.installedOrNil(bodyFontFamily),
                                  code: Self.installedOrNil(codeFontFamily))
-        )
+        ))
     }
 
     private static func installedOrNil(_ family: String?) -> String? {
