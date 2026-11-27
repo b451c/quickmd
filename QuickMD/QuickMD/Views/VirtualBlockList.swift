@@ -212,10 +212,10 @@ struct VirtualBlockList: NSViewRepresentable {
     /// link colour, what the mark is tinted with.
     var landingMark: FootnoteLandingMarkPresenter?
     var landingMarkColor: NSColor = .linkColor
-    /// A footnote jump has landed, the reader at that place: the history
-    /// keeps it, so the same link clicked again from there is no new jump
-    /// (`NavigationHistory.footnoteJumpLanded`).
-    var onFootnoteLanded: (FootnoteAim, NavigationPlace) -> Void = { _, _ in }
+    /// A footnote jump has landed, having moved the content top by that
+    /// much: one that moved the reader nothing is put back out of the
+    /// history (`NavigationHistory.footnoteJumpLanded`).
+    var onFootnoteLanded: (FootnoteAim, CGFloat) -> Void = { _, _ in }
 
     typealias Metrics = BlockLayout.Document
 
@@ -466,7 +466,11 @@ struct VirtualBlockList: NSViewRepresentable {
         private var landingMarks = FootnoteLandingMarkState()
         /// What draws it (the document view's, `VirtualBlockList.landingMark`).
         var landingMark: FootnoteLandingMarkPresenter?
-        var onFootnoteLanded: (FootnoteAim, NavigationPlace) -> Void = { _, _ in }
+        /// The content top when the footnote jump now on its way was asked
+        /// for: how far it moved the reader is told when it lands
+        /// (`onFootnoteLanded`; one that moved nothing is no jump).
+        private var footnoteJumpStartTop: CGFloat?
+        var onFootnoteLanded: (FootnoteAim, CGFloat) -> Void = { _, _ in }
         /// Scroller drags and trackpad scrolls (`PendingMatchAim.readerScrolled`).
         private var liveScrollObserver: NSObjectProtocol?
         #if DEBUG
@@ -710,6 +714,7 @@ struct VirtualBlockList: NSViewRepresentable {
             matchAim.drop()
             landingMarks.dropped()
             landingMark?.cancel()
+            footnoteJumpStartTop = nil
             reportedBlocks = []
 
             blocks = newBlocks
@@ -992,11 +997,16 @@ struct VirtualBlockList: NSViewRepresentable {
         /// A jump has landed — no glide running, nothing left to aim at: a
         /// footnote jump's mark goes on now, on what the text view of its
         /// block shows (`FootnoteLandingMark.range`), so its time starts
-        /// where the reader looks; and where it left the reader goes to the
-        /// history (`onFootnoteLanded`).
+        /// where the reader looks; and how far it moved them goes to the
+        /// history (`onFootnoteLanded`: one that moved nothing is no jump).
         private func jumpSettled() {
             guard matchAim.blockId == nil, !isJumping, let target = landingMarks.landed() else { return }
-            if let place = currentPlace() { onFootnoteLanded(target.aim, place) }
+            let movedBy = footnoteJumpStartTop.map { abs(contentTopY() - $0) } ?? .infinity
+            footnoteJumpStartTop = nil
+            // A turn later: this can run inside the SwiftUI update that
+            // handed over the request (nothing to glide), where the history
+            // must not change.
+            DispatchQueue.main.async { [weak self] in self?.onFootnoteLanded(target.aim, movedBy) }
             guard let tableView, let landingMark,
                   let textView = selection.displayedTextView(for: target.blockId, in: tableView),
                   let storage = textView.textStorage,
@@ -1162,9 +1172,11 @@ struct VirtualBlockList: NSViewRepresentable {
             if case .footnote(let aim) = request.anchor { markTarget = .init(blockId: request.blockId, aim: aim) }
             landingMarks.requested(markTarget)
             landingMark?.cancel()
+            footnoteJumpStartTop = nil
             guard let tableView, let scrollView,
                   let row = rowForBlockId[request.blockId],
                   row < tableView.numberOfRows else { return }
+            if markTarget != nil { footnoteJumpStartTop = contentTopY() }
             // The jump target is the reader's anchor from here on: a block above
             // it that reports its real height while the scroll is in flight, or
             // after it landed, moves the content top with it (`reportHeight`).

@@ -405,7 +405,10 @@ struct MarkdownView: View {
                         column: documentColumn,
                         landingMark: landingMark,
                         landingMarkColor: NSColor(theme.linkColor),
-                        onFootnoteLanded: { aim, place in history.footnoteJumpLanded(aim, at: place) }
+                        onFootnoteLanded: { aim, movedBy in
+                            history.footnoteJumpLanded(aim, movedBy: movedBy,
+                                                       stillWithin: NavigationHistory.oneLine(fontScale: CGFloat(renderedFontScale)))
+                        }
                     )
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .center) {
