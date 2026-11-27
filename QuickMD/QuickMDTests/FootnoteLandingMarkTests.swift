@@ -267,6 +267,29 @@ final class FootnoteLandingMarkTests: XCTestCase {
         (textView.layoutManager as? DocumentSelectionLayoutManager)?.landingMark?.color.alphaComponent
     }
 
+    /// The mark's one colour (owner, question 22: B): the focused search
+    /// match's — what the find bar fills a focused match with, in every
+    /// theme, custom ones too (no theme sets it) — weaker: "what you went
+    /// to find", never a selection's colour. Pinned as that role, in light
+    /// and in dark, never as a colour value.
+    func testTheMarkIsTheFocusedSearchMatchWeaker() throws {
+        let textView = documentTextView(try paragraphText("Find the tide here.\n"))
+        applyNSSearchHighlight(in: textView, term: "tide", focusedOccurrence: 0)
+        let focused = try XCTUnwrap(textView.layoutManager?.temporaryAttribute(
+            .backgroundColor, atCharacterIndex: 9, effectiveRange: nil) as? NSColor)
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            try XCTUnwrap(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
+                guard let mark = FootnoteLandingMark.color.usingColorSpace(.sRGB),
+                      let match = focused.usingColorSpace(.sRGB) else { return XCTFail("no sRGB colour") }
+                XCTAssertEqual(mark.redComponent, match.redComponent, accuracy: 0.002, name.rawValue)
+                XCTAssertEqual(mark.greenComponent, match.greenComponent, accuracy: 0.002, name.rawValue)
+                XCTAssertEqual(mark.blueComponent, match.blueComponent, accuracy: 0.002, name.rawValue)
+                XCTAssertLessThan(mark.alphaComponent, match.alphaComponent / 2, "weaker")
+                XCTAssertGreaterThan(mark.alphaComponent, 0.1, "still seen")
+            }
+        }
+    }
+
     /// Shown at full strength for the hold, faded, then gone — with the
     /// text, its attributes and the selection untouched all along; with
     /// Reduce Motion it goes in one step at the hold's end.
@@ -278,8 +301,7 @@ final class FootnoteLandingMarkTests: XCTestCase {
             textView.setSelectedRange(NSRange(location: 3, length: 4))
             let shownText = NSAttributedString(attributedString: textView.attributedString())
             let clock = ManualClock(), presenter = clock.presenter(reduceMotion: reduceMotion)
-            presenter.linkColor = .systemBlue
-            let full = FootnoteLandingMark.color(linkColor: .systemBlue).alphaComponent
+            let full = FootnoteLandingMark.color.alphaComponent
             var gone = 0
             presenter.show(range, in: textView) { gone += 1 }
             XCTAssertTrue(presenter.isShowing)

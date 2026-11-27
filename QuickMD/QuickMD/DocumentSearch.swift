@@ -65,6 +65,16 @@ func searchMatchRanges(in string: String, term: String) -> [NSRange] {
 /// key is secondary-colour text, which on the orange focus read poorly; the
 /// properties table passes its key cells and the theme's text colour, so a
 /// focused key reads like a focused value.
+/// What the find bar fills a match with — the same in every theme, custom
+/// ones too (no theme sets it). One definition: the footnote landing mark
+/// borrows the focused match's colour (`FootnoteLandingMark.color`).
+enum SearchHighlight {
+    /// The focused match.
+    static let focused = NSColor.systemOrange
+    /// Every other match.
+    static let other = NSColor.systemYellow.withAlphaComponent(0.55)
+}
+
 func applyNSSearchHighlight(in textView: NSTextView, term: String, focusedOccurrence: Int?,
                             focusedText: (color: NSColor, ranges: [NSRange])? = nil) {
     guard let layoutManager = textView.layoutManager,
@@ -74,8 +84,8 @@ func applyNSSearchHighlight(in textView: NSTextView, term: String, focusedOccurr
     // Unconditionally: a reused view may have shown a properties table before.
     layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: fullRange)
 
-    let yellow = NSColor.systemYellow.withAlphaComponent(0.55)
-    let orange = NSColor.systemOrange
+    let yellow = SearchHighlight.other
+    let orange = SearchHighlight.focused
 
     for (occurrenceIndex, found) in searchMatchRanges(in: storage.string, term: term).enumerated() {
         let safeRange = NSIntersectionRange(found, fullRange)

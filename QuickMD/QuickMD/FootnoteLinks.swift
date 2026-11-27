@@ -387,20 +387,6 @@ enum FootnoteLandingMark {
 
     static let referenceReach: ReferenceReach = .word
 
-    /// What the mark is drawn in: a low-alpha tint of a role the app has.
-    /// Both stand on the decision board (T2d); the one not chosen goes.
-    enum Tint: Equatable {
-        /// The theme's link colour. In the default themes it reads as a
-        /// text selection (a light blue fill), which a reader may take for
-        /// one and copy.
-        case link
-        /// The focused search match's orange, weaker: "what you went to
-        /// find", in every theme, and never a selection's colour.
-        case searchMatch
-    }
-
-    static let tint: Tint = .searchMatch
-
     /// Seconds at full strength, then seconds of fading out.
     static let hold: TimeInterval = 1.2
     static let fade: TimeInterval = 0.35
@@ -453,13 +439,11 @@ enum FootnoteLandingMark {
         return CGFloat(1 - (elapsed - hold) / fade)
     }
 
-    /// The fill at full strength for `tint`; `linkColor` is the theme's.
-    static func color(linkColor: NSColor, tint: Tint = tint) -> NSColor {
-        switch tint {
-        case .link: return linkColor.withAlphaComponent(0.22)
-        case .searchMatch: return NSColor.systemOrange.withAlphaComponent(0.30)
-        }
-    }
+    /// The fill at full strength: the focused search match's colour
+    /// (`SearchHighlight.focused`, the same in every theme), weaker — "what
+    /// you went to find", never a selection's colour (owner, T2d question
+    /// 22: B; the theme's link colour read as a selection and went).
+    static var color: NSColor { SearchHighlight.focused.withAlphaComponent(0.30) }
 }
 
 /// When a landing mark is due and when it goes — pure, driven by the list's
@@ -539,9 +523,6 @@ struct FootnoteLandingMarkState: Equatable {
 /// print, the accessibility text and Source Edit never see it, and the
 /// selection is never touched.
 final class FootnoteLandingMarkPresenter {
-    /// The theme's link colour (`FootnoteLandingMark.color`), set by the list.
-    var linkColor: NSColor = .linkColor
-
     /// The clock, the delayed step and the Reduce Motion setting — the
     /// system's; a test drives its own (no wall clock in the suite).
     private let now: () -> TimeInterval
@@ -587,7 +568,7 @@ final class FootnoteLandingMarkPresenter {
         self.layoutManager = layoutManager
         self.range = range
         self.onGone = onGone
-        fill = FootnoteLandingMark.color(linkColor: linkColor)
+        fill = FootnoteLandingMark.color
         reduceMotion = reducesMotion()
         started = now()
         advance()

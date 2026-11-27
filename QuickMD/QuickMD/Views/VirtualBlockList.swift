@@ -208,10 +208,8 @@ struct VirtualBlockList: NSViewRepresentable {
     /// Answers "how wide is the column's room" on demand (`DocumentColumn`).
     var column: DocumentColumn?
     /// Draws a footnote landing's brief mark (v1.17 T2d); the document view
-    /// owns it and cancels it at close. `landingMarkColor`: the theme's
-    /// link colour, what the mark is tinted with.
+    /// owns it and cancels it at close.
     var landingMark: FootnoteLandingMarkPresenter?
-    var landingMarkColor: NSColor = .linkColor
     /// A footnote jump has landed, having moved the content top by that
     /// much: one that moved the reader nothing is put back out of the
     /// history (`NavigationHistory.footnoteJumpLanded`).
@@ -343,7 +341,6 @@ struct VirtualBlockList: NSViewRepresentable {
         readingPosition?.placeProvider = coordinator
         column?.innerWidth = { [weak coordinator] in coordinator?.columnInnerWidth() ?? 0 }
         coordinator.landingMark = landingMark
-        landingMark?.linkColor = landingMarkColor
         coordinator.onFootnoteLanded = onFootnoteLanded
         readingPosition?.selectionProvider = { [weak coordinator] in
             guard let coordinator,

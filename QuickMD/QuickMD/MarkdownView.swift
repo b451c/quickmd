@@ -404,7 +404,6 @@ struct MarkdownView: View {
                         },
                         column: documentColumn,
                         landingMark: landingMark,
-                        landingMarkColor: NSColor(theme.linkColor),
                         onFootnoteLanded: { aim, movedBy in
                             history.footnoteJumpLanded(aim, movedBy: movedBy,
                                                        stillWithin: NavigationHistory.oneLine(fontScale: CGFloat(renderedFontScale)))
