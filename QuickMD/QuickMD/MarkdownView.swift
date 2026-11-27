@@ -73,9 +73,10 @@ struct MarkdownView: View {
     /// What the menu commands reach (T10): the focused values below hold it
     /// weakly; bound in every body pass, unbound at close.
     @State private var commands = DocumentCommandRelay()
-    @AppStorage("isToCVisible") private var isToCVisible: Bool = false
+    @AppStorage(ColumnFloor.contentsVisibleKey) private var isToCVisible: Bool = false
     @AppStorage(RecentDocumentsSidebar.visibilityDefaultsKey) private var isDocumentListVisible: Bool = false
-    @AppStorage("documentListWidth") private var documentListWidth: Double = 220
+    @AppStorage(ColumnFloor.documentListWidthKey)
+    private var documentListWidth = Double(ColumnFloor.documentListDefaultWidth)
     @State private var headings: [ToCEntry] = []
     /// Transient bottom toast ("Copied 12 characters", "Opened in …"). Nil = hidden.
     @State private var toastText: String?
@@ -204,10 +205,12 @@ struct MarkdownView: View {
     /// Paces the preview's re-parse (debounce, maximum wait, one parse at a
     /// time). A reference, so a keystroke never re-evaluates this body.
     @State private var previewScheduler = PreviewRefreshScheduler()
-    /// The minimum content width while side by side shows — decided with the
-    /// growing (`SideBySideLayout.minimumContentWidth`), never more than the
-    /// window can have.
-    @State private var sideBySideMinimum = SideBySideLayout.standardMinimumWidth
+    /// The window's floor (T5i): both minimums — the viewer's and side by
+    /// side's, never more than the window has, set from the real window at
+    /// the moments the controller names, never derived in the body from a
+    /// stale width (SwiftUI would grow the window past the screen) — its
+    /// growth and the Documents drag stop. ONE place (`ColumnFloorController`).
+    @StateObject private var columnFloor = ColumnFloorController()
     /// "Rendering…" on the preview half only once it has been pending a
     /// moment (not on every step of a live resize or a sidebar drag).
     @State private var showsPreviewPending = false
@@ -327,7 +330,10 @@ struct MarkdownView: View {
                 }, onOpenFailed: { showToast($0) })
                 .frame(width: documentListWidth)
                 .transition(.move(edge: .leading).combined(with: .opacity))
-                SidebarResizeHandle(width: $documentListWidth, minWidth: 160, maxWidth: 500)
+                SidebarResizeHandle(width: $documentListWidth,
+                                    minWidth: Double(ColumnFloor.documentListWidths.lowerBound),
+                                    maxWidth: Double(ColumnFloor.documentListWidths.upperBound),
+                                    dragLimit: { Double(columnFloor.documentListDragLimit(from: CGFloat($0))) })
             }
 
             // Table of Contents sidebar
@@ -339,7 +345,7 @@ struct MarkdownView: View {
                 }, onCollapse: {
                     withAnimation(.easeInOut(duration: 0.2)) { isToCVisible = false }
                 })
-                .frame(width: 220)
+                .frame(width: ColumnFloor.contentsWidth)
                 Divider()
             }
 
@@ -737,13 +743,17 @@ struct MarkdownView: View {
             }
         }
         .background(theme.backgroundColor)
-        .background(WindowConfigurator { window in
+        .background(WindowConfigurator(configure: { window in
             // Tabbing is set up app-wide (WindowTabbing.applyWindowPreferenceAtLaunch); the
             // window keeps SwiftUI's shared tabbingIdentifier.
             // Remembered so the process-global key monitor below can ignore
             // key events addressed to OTHER windows (tabs are separate windows).
             hostWindowRef = WeakWindowRef(window)
-        })
+        }, sized: { window in
+            // Opened or restored narrower than the column's floor for the
+            // sidebars it shows: grown now, with its first size (T5i).
+            columnFloor.attach(window, state: floorState)
+        }))
         .preferredColorScheme(windowColorScheme)
         .background(SystemColorSchemeReader { systemColorScheme = $0 })
         // Keyed on the scheme actually forced, not on the theme name: a custom
@@ -887,15 +897,13 @@ struct MarkdownView: View {
             return .handled
         })
         // Side by side keeps the width it needs while it shows (entering grew
-        // the window to it); leaving restores the floor, never shrinks.
-        .frame(minWidth: isSideBySideShowing ? sideBySideMinimum : SideBySideLayout.standardMinimumWidth,
+        // the window to it); leaving restores the column's floor (T5i: 400 +
+        // the sidebars shown, never more than the window has), never shrinks.
+        .frame(minWidth: isSideBySideShowing ? columnFloor.sideBySideMinimum : columnFloor.viewerMinimum,
                minHeight: 300)
-        // A sidebar shown, hidden or dragged side by side: the same decision
-        // again — grow if the screen allows, otherwise narrower halves.
-        .onChange(of: visibleSidebarsWidth) { _ in
-            guard isSideBySideShowing else { return }
-            applySideBySideFit(sideBySideFit())
-        }
+        // What only this window knows of its sidebars; the shared settings
+        // reach the controller directly (`ColumnFloorController`).
+        .onChange(of: floorState) { columnFloor.stateChanged($0) }
         .onChange(of: isSideBySideShowing && isPreviewPending) { pending in
             previewPendingWork?.cancel()
             previewPendingWork = nil
@@ -1497,7 +1505,7 @@ struct MarkdownView: View {
         }
         guard graphicPreview == nil else { return }
         // Side by side refuses BEFORE entering when the screen has no room.
-        let fit = sideBySide ? sideBySideFit() : .fits
+        let fit = sideBySide ? columnFloor.sideBySideEntryFit() : .fits
         if fit == .tooNarrow {
             showToast(Self.tooNarrowMessage)
             return
@@ -1512,7 +1520,7 @@ struct MarkdownView: View {
         isSideBySide = sideBySide
         // The editor alone never joins a grown group's side-by-side tabs.
         if let fit = SideBySideLayout.fitToApply(enteringSideBySide: sideBySide, fit) {
-            applySideBySideFit(fit)
+            columnFloor.applySideBySideFit(fit)
         }
         // A landing still waiting for a parse belongs to the previous session.
         landing.cancel()
@@ -1531,12 +1539,12 @@ struct MarkdownView: View {
         }
         guard editSession.mayChangeLayout() else { return }
         if !isSideBySide {
-            let fit = sideBySideFit()
+            let fit = columnFloor.sideBySideEntryFit()
             if fit == .tooNarrow {
                 showToast(Self.tooNarrowMessage)
                 return
             }
-            applySideBySideFit(fit)
+            columnFloor.applySideBySideFit(fit)
         }
         isSideBySide.toggle()
         if isSideBySide {
@@ -1552,54 +1560,12 @@ struct MarkdownView: View {
 
     static let tooNarrowMessage = "Window too narrow for side by side"
 
-    /// Points of sidebars beside the document (they keep their widths side
-    /// by side; the editor and the preview share the rest).
-    private var visibleSidebarsWidth: CGFloat {
-        guard !isReadingMode else { return 0 }
-        var width: CGFloat = 0
-        // The recent-documents sidebar and its 6 pt resize handle.
-        if isDocumentListVisible { width += CGFloat(documentListWidth) + 6 }
-        // Contents and its divider.
-        if isToCVisible && !headings.isEmpty { width += 220 + 1 }
-        return width
-    }
-
-    private var sideBySideRequiredWidth: CGFloat {
-        SideBySideLayout.requiredContentWidth(sidebars: visibleSidebarsWidth)
-    }
-
-    private static func contentWidth(of window: NSWindow) -> CGFloat {
-        window.contentView?.frame.width ?? window.frame.width
-    }
-
-    /// Does this window have room for side by side (`SideBySideLayout.fit`)?
-    /// No window yet: nothing to measure, nothing to grow.
-    private func sideBySideFit() -> SideBySideLayout.Fit {
-        guard let window = hostWindow else { return .fits }
-        return SideBySideLayout.fit(windowFrame: window.frame,
-                                    contentWidth: Self.contentWidth(of: window),
-                                    requiredContentWidth: sideBySideRequiredWidth,
-                                    screenFrame: (window.screen ?? NSScreen.main)?.visibleFrame,
-                                    isFullScreen: window.styleMask.contains(.fullScreen))
-    }
-
-    /// Grows the window when `fit` says so (`WindowSizeMemory` owns what the
-    /// growth means for the group: what is remembered, what is given back),
-    /// then sets the minimum from what the window has now.
-    private func applySideBySideFit(_ fit: SideBySideLayout.Fit) {
-        guard let window = hostWindow else {
-            sideBySideMinimum = SideBySideLayout.standardMinimumWidth
-            return
-        }
-        if case .grow(let frame) = fit {
-            let before = window.frame.size
-            window.setFrame(frame, display: true, animate: false)
-            WindowSizeMemory.sideBySideDidGrow(window, from: before)
-        } else {
-            WindowSizeMemory.sideBySideDidShow(window)
-        }
-        sideBySideMinimum = SideBySideLayout.minimumContentWidth(required: sideBySideRequiredWidth,
-                                                                 contentWidth: Self.contentWidth(of: window))
+    /// What only this window knows of its sidebars (T5i,
+    /// `ColumnFloorController`): whether its document has headings (unknown
+    /// until the first parse lands), Reading Mode, side by side.
+    private var floorState: ColumnFloor.WindowState {
+        ColumnFloor.WindowState(headings: contentVersion == 0 ? .unknown : headings.isEmpty ? .none : .some,
+                                isReadingMode: isReadingMode, isSideBySide: isSideBySideShowing)
     }
 
     /// Side by side ended in this tab (toggled off, the session left): the
@@ -1946,7 +1912,7 @@ struct MarkdownView: View {
                 // notification every open document would observe.
                 CodeBlockView(code: code, language: language, theme: theme,
                               fontScale: scale, searchText: searchText, focusedOccurrence: focusedOcc,
-                              onCopy: { copyToClipboard($0) })
+                              onCopy: { copyCode($0) })
                     .padding(.vertical, Metrics.codeOuterVerticalPadding)
 
             case .image(let url, let alt, let width, let link):
@@ -2089,13 +2055,22 @@ struct MarkdownView: View {
 
     // MARK: - Clipboard Helpers
 
-    /// Copy Markdown (⌘⇧C, the Copy pill), Copy section (heading button, ToC)
-    /// and the code block's copy button: plain text through the one clipboard
-    /// path, with the same "Copied N characters · M words" toast as a
-    /// selection copy (S-D9) — the count tells the reader WHAT was copied,
-    /// which "Copied!" never did (a section can be one line or fifty).
+    /// Copy Markdown (⌘⇧C, the Copy pill) and Copy section (heading button,
+    /// ToC): plain text through the one clipboard path, with the same
+    /// "Copied N characters · M words" toast as a selection copy (S-D9) —
+    /// the count tells the reader WHAT was copied, which "Copied!" never did
+    /// (a section can be one line or fifty).
     private func copyToClipboard(_ text: String) {
         showToast(DocumentClipboard.write(plain: text, rtf: nil))
+    }
+
+    /// The code block's copy button (T5o): what `CopiedCode` decided, through
+    /// the same clipboard path. Commands copied without their prompts say
+    /// how many ("Copied 3 commands"); a block copied as it is shows the
+    /// toast every copy shows.
+    private func copyCode(_ copied: CopiedCode.Result) {
+        let summary = DocumentClipboard.write(plain: copied.text, rtf: nil)
+        showToast(copied.commands.map { CopiedCode.toast(commands: $0) } ?? summary)
     }
 
     /// Copy section (heading button, Contents ▸ Copy): sliced from the text the

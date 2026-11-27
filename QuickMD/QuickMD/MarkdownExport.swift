@@ -1406,8 +1406,11 @@ enum PrintableMath {
     /// table cell's, a quote body's; the column by default). `palette`: the
     /// export's (`ExportOptions.palette`) — formula ink, and the side a
     /// link's colour resolves on.
-    static func text(from attributed: AttributedString, palette: PrintPalette, fontSize: CGFloat = 14,
+    static func text(from source: AttributedString, palette: PrintPalette, fontSize: CGFloat = 14,
                      maxWidth: CGFloat = columnWidth) -> Text {
+        // A `<br>` line in an item or a definition starts where a hard
+        // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
+        let attributed = MarkdownRenderer.printedLines(source)
         guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
 
         var result = Text("")

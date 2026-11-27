@@ -700,6 +700,89 @@ final class DocumentSelectionTests: XCTestCase {
         }
     }
 
+    /// A match across a `<br>` (B7: the break counts as the query's space)
+    /// is highlighted under its words on both lines: never from the first
+    /// line's last word to the column's right edge, which is where AppKit
+    /// puts the line break's own rect (as it does for a selected line end).
+    /// The same for a match on ONE line that ends with the break (a query
+    /// ending with a space). Every text kind and a table cell, light and
+    /// dark, focused or not; a match of the break alone draws nothing.
+    func testAMatchAcrossALineBreakCoversItsWordsOnly() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        let renderer = MarkdownRenderer(theme: theme)
+        let line = "A line where findme<br>acrossbreak sits"
+        var cell: NSAttributedString?
+        for block in MarkdownBlockParser(theme: theme).parse("| Column | Other |\n|---|---|\n| \(line) | x |\n") {
+            if case .table(let headers, let rows, let alignments, let style) = block.content {
+                cell = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                              theme: theme, fontScale: 1).string
+            }
+        }
+        let kinds: [(String, NSAttributedString)] = [
+            ("paragraph", try NSAttributedString(renderer.render(line), including: \.appKit)),
+            ("bullet item", try NSAttributedString(renderer.render("- \(line)"), including: \.appKit)),
+            ("quote", try NSAttributedString(renderer.renderQuotedBody(line), including: \.appKit)),
+            ("heading", try NSAttributedString(renderer.renderHeader(line, level: 3), including: \.appKit)),
+            ("table cell", try XCTUnwrap(cell)),
+        ]
+        let terms = [("findme acrossbreak", ["findme", "acrossbreak"]), ("where findme ", ["where findme"])]
+        for (name, text) in kinds {
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                for focused in [nil, 0] as [Int?] {
+                    for (term, shown) in terms {
+                        let tag = "\(name) \(appearance.rawValue) focused \(focused != nil) \u{201C}\(term)\u{201D}"
+                        let cellView = name == "table cell" ? DocumentCellTextView(frame: .zero) : nil
+                        let (view, matches) = searched(text, width: 520, focused: focused, appearance: appearance,
+                                                       term: term, view: cellView)
+                        if cellView != nil {
+                            view.frame.size.height = TableTextBuilder.tableHeight(layoutManager: view.layoutManager!,
+                                                                                  container: view.textContainer!)
+                        }
+                        XCTAssertEqual(matches.count, 1, tag)
+                        let string = view.string as NSString
+                        assertHighlightCovers(shown.map { string.range(of: $0) }, in: view, tag)
+                    }
+                }
+            }
+        }
+        // A match that is the break alone (the query " "): no ink to cover.
+        let bare = try NSAttributedString(renderer.render("findme<br>acrossbreak"), including: \.appKit)
+        let (view, matches) = searched(bare, width: 520, focused: 0, appearance: .aqua, term: " ")
+        XCTAssertEqual(matches.count, 1)
+        let rep = drawn(view)
+        var highlighted = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide where isHighlightPixel(rep.colorAt(x: x, y: y)) { highlighted += 1 }
+        }
+        XCTAssertEqual(highlighted, 0, "a break alone draws no highlight")
+    }
+
+    /// Every highlight pixel of `view` lies on the glyphs of `parts` (one
+    /// part per line, half a point of slack), and every part is highlighted.
+    private func assertHighlightCovers(_ parts: [NSRange], in view: NSTextView, _ tag: String,
+                                       file: StaticString = #filePath, line: UInt = #line) {
+        let allowed = glyphRectsPerLine(of: parts, in: view)
+        XCTAssertEqual(allowed.count, parts.count, "\(tag): one part per line", file: file, line: line)
+        guard allowed.count == parts.count else { return }
+        for (above, below) in zip(allowed, allowed.dropFirst()) {
+            XCTAssertGreaterThan(below.minY, above.maxY - 1, "\(tag): a line each", file: file, line: line)
+        }
+        let rep = drawn(view)
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        var stray = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide where isHighlightPixel(rep.colorAt(x: x, y: y)) {
+                let point = NSPoint(x: (CGFloat(x) + 0.5) / scale, y: (CGFloat(y) + 0.5) / scale)
+                if !allowed.contains(where: { $0.insetBy(dx: -0.5, dy: -0.5).contains(point) }) { stray += 1 }
+            }
+        }
+        XCTAssertEqual(stray, 0, "\(tag): highlight outside the words", file: file, line: line)
+        for rect in allowed {
+            let inside = rep.colorAt(x: Int((rect.minX + 1.5) * scale), y: Int((rect.minY + 1) * scale))
+            XCTAssertTrue(isHighlightPixel(inside), "\(tag): highlighted on its line at \(rect)", file: file, line: line)
+        }
+    }
+
     /// A match on one line is drawn exactly as AppKit draws it, focused or not.
     func testAOneLineSearchMatchIsDrawnAsAppKitDrawsIt() throws {
         let text = try NSAttributedString(MarkdownRenderer(theme: .cached(for: .light))
