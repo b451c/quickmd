@@ -413,8 +413,14 @@ struct SidebarResizeHandle: View {
     /// asked once as the drag starts — no window changes during it.
     /// Nil: `maxWidth`.
     var dragLimit: ((Double) -> Double)? = nil
+    /// Where the running drag started and how far it may go.
     @State private var startWidth: Double?
     @State private var limit: Double?
+    /// True while a drag runs. Gesture state: SwiftUI puts it back when the
+    /// drag ends AND when it is cancelled (`onEnded` never runs then), and
+    /// that clears the two above — a cancelled drag must not hand its start
+    /// and limit to the next one.
+    @GestureState private var isDragging = false
 
     var body: some View {
         ZStack {
@@ -435,6 +441,7 @@ struct SidebarResizeHandle: View {
                 }
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($isDragging) { _, dragging, _ in dragging = true }
                         .onChanged { value in
                             if startWidth == nil {
                                 startWidth = width
@@ -443,11 +450,12 @@ struct SidebarResizeHandle: View {
                             let new = (startWidth ?? width) + Double(value.translation.width)
                             width = max(minWidth, min(limit ?? maxWidth, new))
                         }
-                        .onEnded { _ in
-                            startWidth = nil
-                            limit = nil
-                        }
                 )
+                .onChange(of: isDragging) { dragging in
+                    guard !dragging else { return }
+                    startWidth = nil
+                    limit = nil
+                }
         }
         .frame(width: 6)
     }
