@@ -753,19 +753,25 @@ struct PrintableBlockquoteView: View {
     /// Same soft-break pre-pass as the on-screen BlockquoteView, so a quote
     /// written one sentence per line prints as one paragraph. Display
     /// formulas (v1.15) and list lines (1.17) are the screen's:
-    /// `printedQuotedBody` decides every drawn line, in the options' theme.
-    /// `maxWidth`: the body's printed width.
+    /// `printedQuotedBody` decides every drawn line, in the options' theme;
+    /// a list's lines are stacked as one run (`PrintedText.quoteRuns`) and
+    /// hang as in the window (`PrintedTextBlock`), each formula in an item
+    /// fitted to the item's text. `maxWidth`: the body's printed width.
     private func quoteBody(maxWidth: CGFloat) -> some View {
         let renderer = renderer
+        let palette = options.palette
         return VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
+            ForEach(Array(PrintedText.quoteRuns(renderer.printedQuotedBody(content)).enumerated()),
+                    id: \.offset) { _, line in
                 switch line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
-                    PrintableMath.text(from: text, palette: options.palette, maxWidth: maxWidth)
-                        .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
-                        .foregroundColor(options.palette.quoteText)
+                    PrintedTextBlock(attributed: text, column: maxWidth) {
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+                    }
+                    .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
+                    .foregroundColor(palette.quoteText)
                 case .formula(let latex, let followsDisplay):
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth,
                                            followsDisplay: followsDisplay)
@@ -795,6 +801,7 @@ struct PrintableAlertView: View {
 
     var body: some View {
         let renderer = renderer
+        let palette = options.palette
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: kind.symbolName)
@@ -806,17 +813,20 @@ struct PrintableAlertView: View {
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
             // (display formulas and, 1.17, list lines too: every drawn line
-            // is `printedQuotedBody`'s).
-            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
+            // is `printedQuotedBody`'s; a list's lines one hanging run, as
+            // in a quote: `PrintedText.quoteRuns`).
+            ForEach(Array(PrintedText.quoteRuns(renderer.printedQuotedBody(content)).enumerated()),
+                    id: \.offset) { _, line in
                 switch line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
-                    PrintableMath.text(from: text, palette: options.palette,
-                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
-                                       ground: ground)
-                        .font(renderer.theme.fonts.swiftUI(size: 12))
-                        .foregroundColor(options.palette.alertText)
+                    PrintedTextBlock(attributed: text,
+                                     column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)) {
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1, ground: ground)
+                    }
+                    .font(renderer.theme.fonts.swiftUI(size: 12))
+                    .foregroundColor(palette.alertText)
                 case .formula(let latex, let followsDisplay):
                     PrintableQuotedFormula(latex: latex, palette: options.palette,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),

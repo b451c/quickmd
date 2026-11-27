@@ -16,7 +16,8 @@ import AppKit
 // from the characters and never re-computed (constraints 21, 30) — and the
 // other paragraphs between them as they printed before, one `Text` per run.
 // A block with no hanging paragraph prints its single `Text` exactly as
-// before.
+// before. The list lines of a printed quote or alert body go the same way
+// (`quoteRuns`).
 //
 // Why the numbers hold: the renderer builds every hanging paragraph so that
 // `firstLineHeadIndent` + the width of its prefix (kerns included) =
@@ -101,6 +102,39 @@ enum PrintedText {
             ns.removeAttribute(.paragraphStyle, range: NSRange(location: range.location, length: end - range.location))
         }
         return ns
+    }
+
+    /// The drawn lines of a printed quote's or alert's body
+    /// (`printedQuotedBody`, one per shown line) as print stacks them: a
+    /// list's lines — and a line of the quote's text right before or after
+    /// one — joined into ONE `.text`, newline-separated, which
+    /// `PrintedTextBlock` draws hanging and with no stack gap. So a list in a
+    /// quote has the window's columns and its lines are one line height
+    /// apart, as the wrapped lines of the quote's text and as in the window,
+    /// which draws the body as one string (`renderQuotedBody`: `> para⏎> - a`
+    /// is as tall there as `> para\⏎> b`). Every other line stays its own,
+    /// in print's stack 4 pt apart: a quote or an alert without a list line
+    /// prints exactly as before (the newline is bare, as `renderQuotedBody`'s).
+    static func quoteRuns(_ lines: [MarkdownRenderer.PrintedQuoteLine]) -> [MarkdownRenderer.PrintedQuoteLine] {
+        var runs: [MarkdownRenderer.PrintedQuoteLine] = []
+        var previousHangs = false
+        for line in lines {
+            guard case .text(let text) = line else {
+                runs.append(line)
+                previousHangs = false
+                continue
+            }
+            let hangs = hanging(text[text.startIndex..<text.endIndex]) != nil
+            if hangs || previousHangs, case .text(var run)? = runs.last {
+                run.append(AttributedString("\n"))
+                run.append(text)
+                runs[runs.count - 1] = .text(run)
+            } else {
+                runs.append(line)
+            }
+            previousHangs = hangs
+        }
+        return runs
     }
 
     /// The paragraphs of `attributed`, without their newlines; a string

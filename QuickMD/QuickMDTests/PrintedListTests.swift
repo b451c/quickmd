@@ -9,7 +9,9 @@ import AppKit
 /// every paragraph `MarkdownRenderer.applyHangingIndent` styled — prints one
 /// paragraph at a time as [marker column][text] (`PrintedText`,
 /// `PrintedTextBlock`), both numbers read from that paragraph style. Prose
-/// keeps its single `Text`.
+/// keeps its single `Text`. The list lines of a printed quote or alert are
+/// one hanging run (`PrintedText.quoteRuns`): the window's columns, one line
+/// height apart. A themed export keeps its colour roles.
 ///
 /// Print is compared with the window by INK, at 4×: the block as print draws
 /// it (`printed`: `PrintedTextBlock` as `MarkdownPrintableBlockView` places it,
@@ -31,7 +33,8 @@ import AppKit
 ///   the window comparisons, `testTheRendererMarksThePrefixWhereTheHangIs`;
 /// - the first line's start ignored (no `firstLineHeadIndent`) → the
 ///   wrapped, break, ordered and window tests;
-/// - every paragraph split, prose too → `testProsePrintsAsBefore`;
+/// - every paragraph split, prose too → `testProsePrintsAsBefore`,
+///   `testAQuoteWithoutAListPrintsAsBefore`, the Nord pin;
 /// - `PrintRhythm` measuring with every style stripped →
 ///   `testTheMeasurerReadsTheBlockAsPrintDrawsIt`;
 /// - a formula given the column instead of its item's text →
@@ -41,7 +44,19 @@ import AppKit
 ///   (a definition list under an item) and the rewritten pins in
 ///   `ListContentTests` / `ListBlockColumnTests`;
 /// - the renderer marking one character too many →
-///   `testTheRendererMarksThePrefixWhereTheHangIs`, the window comparisons.
+///   `testTheRendererMarksThePrefixWhereTheHangIs`, the window comparisons;
+/// - a quote's list lines not joined (each its own, 4 pt apart) →
+///   `testAPrintedQuotesListHasItsTextsLinePitch`,
+///   `testAQuoteWithoutAListPrintsAsBefore` (its mixed body);
+/// - every pair of a quote's text lines joined →
+///   `testAQuoteWithoutAListPrintsAsBefore`;
+/// - the quote's rhythm reading its lines flush left →
+///   `testTheRhythmReadsAPrintedQuotesListAsPrintDrawsIt`;
+/// - a hanging prefix drawn without its own colours →
+///   `testANordExportPrintsMarkersAndTextInItsColours` (the checked box)
+///   and the window comparisons;
+/// - print as on 7e9554e (every quote line its own `Text`) → the quote
+///   columns, pitch and rhythm tests.
 final class PrintedListTests: XCTestCase {
 
     /// `PDFExportManager.contentWidth`: US Letter less two 40 pt margins.
@@ -97,21 +112,6 @@ final class PrintedListTests: XCTestCase {
         return lines
     }
 
-    /// The pixels of `image` and nothing else: drawn into a cleared bitmap
-    /// whose rows are exactly `width × 4` bytes (an image's own rows may be
-    /// padded with bytes nobody wrote).
-    static func pixels(_ image: CGImage) -> Data? {
-        let width = image.width, height = image.height
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: width * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = context.data else { return nil }
-        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return withExtendedLifetime(context) { Data(bytes: data, count: width * height * 4) }
-    }
-
     /// Where a line's text starts: its first run after a gap of at least
     /// 2.5 pt (a marker's space; the strokes of "10." are closer), or its
     /// first run when it starts with text.
@@ -154,19 +154,33 @@ final class PrintedListTests: XCTestCase {
     /// that leaves. `PrintableMath.text` without a formula is
     /// `Text(printedLines(_:))`.
     @MainActor
-    static func printed(_ block: MarkdownBlock, background: Color = .white,
+    static func printed(_ block: MarkdownBlock, background: Color = .white, ink: Color = .black,
                         text: @escaping (AttributedString, CGFloat) -> Text = { attributed, _ in
                             Text(MarkdownRenderer.printedLines(attributed))
                         }) -> some View {
         guard case .text(let attributed) = block.content else { preconditionFailure("a text block") }
         let indent = MarkdownRenderer.printedListIndent(block.listIndent)
         return PrintedTextBlock(attributed: attributed, column: column - indent, text: text)
-            .foregroundColor(.black)
+            .foregroundColor(ink)
             .padding(.leading, indent)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(background)
             .frame(width: column)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// What every `Text` of a `PrintedTextBlock` is built from, as it draws:
+    /// the string and the width its text closure is handed (SwiftUI may ask
+    /// more than once; every call is kept).
+    @MainActor
+    static func textsBuilt(_ attributed: AttributedString, column: CGFloat) -> [(AttributedString, CGFloat)] {
+        var calls: [(AttributedString, CGFloat)] = []
+        let block = PrintedTextBlock(attributed: attributed, column: column) { text, width in
+            calls.append((text, width))
+            return Text(MarkdownRenderer.printedLines(text))
+        }
+        autoreleasepool { _ = ImageRenderer(content: block.frame(width: column, alignment: .leading)).cgImage }
+        return calls
     }
 
     /// `view` drawn at `scale` (the ink tests need 4×: a quarter point).
@@ -420,9 +434,15 @@ final class PrintedListTests: XCTestCase {
 
     // MARK: - Prose
 
-    /// A block with no hanging paragraph prints its one `Text`, as before —
-    /// the same pixels; one that hangs is split. Every text block of the
-    /// README and the CHANGELOG, and of a prose fixture.
+    /// A block with no hanging paragraph prints its one `Text`, as before:
+    /// every `Text` its printed block builds is built from the block's own
+    /// string in the whole column — `PrintableMath.text` of the same input
+    /// as on 7e9554e; one that hangs is split. Every text block of the
+    /// README and the CHANGELOG, and of a prose fixture. (Not by pixels: the
+    /// same `Text` drawn twice in this process — at another place, or after
+    /// the system settled a font — may differ by a pixel or two, old code
+    /// and new alike; measured. The pixel proof is the printed PDFs, old
+    /// and new, of the documents themselves.)
     @MainActor
     func testProsePrintsAsBefore() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -440,19 +460,11 @@ final class PrintedListTests: XCTestCase {
                     continue
                 }
                 prose += 1
-                guard prose <= 120 else { continue }   // the pixel check on the first 120
-                // At 1×: the same code draws the same pixels at any scale.
-                try autoreleasepool {
-                    let before = Text(MarkdownRenderer.printedLines(attributed))
-                        .foregroundColor(.black)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.white)
-                        .frame(width: Self.column)
-                        .fixedSize(horizontal: false, vertical: true)
-                    let old = try Self.image(before, scale: 1), new = try Self.image(Self.printed(block), scale: 1)
-                    XCTAssertEqual(old.width, new.width, block.id)
-                    XCTAssertEqual(old.height, new.height, block.id)
-                    XCTAssertEqual(Self.pixels(old), Self.pixels(new), "\(block.id): the same pixels")
+                let built = Self.textsBuilt(attributed, column: Self.column)
+                XCTAssertFalse(built.isEmpty, block.id)
+                for (text, width) in built {
+                    XCTAssertEqual(text, attributed, "\(block.id): its own string, whole")
+                    XCTAssertEqual(width, Self.column, "\(block.id): the whole column")
                 }
             }
         }
@@ -629,5 +641,408 @@ final class PrintedListTests: XCTestCase {
         }
         XCTAssertEqual(MarkdownRenderer.printedListIndent(0), 0)
         XCTAssertEqual(MarkdownRenderer.printedListIndent(400), Self.column / 2, "at most half the column")
+    }
+
+    // MARK: - A themed export's colours
+
+    /// The strongest ink of each printed line — the pixel farthest from the
+    /// background — left of `texts[line]` (the marker; its text x, from the
+    /// paragraph style: a check mark may reach into the space after its
+    /// box) and from it on.
+    static func inkColours(_ image: CGImage, background: NSColor,
+                           texts: [CGFloat]) -> [(marker: [CGFloat]?, text: [CGFloat]?)] {
+        let width = image.width, height = image.height
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data else { return [] }
+        defer { withExtendedLifetime(context) {} }
+        let ground = background.usingColorSpace(.sRGB) ?? background
+        context.setFillColor(ground.cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        let reference = [ground.redComponent, ground.greenComponent, ground.blueComponent].map { $0 * 255 }
+        func colour(_ x: Int, _ y: Int) -> [CGFloat] { (0..<3).map { CGFloat(pixels[(y * width + x) * 4 + $0]) } }
+        func distance(_ c: [CGFloat]) -> CGFloat { (0..<3).map { abs(c[$0] - reference[$0]) }.max() ?? 0 }
+        var result: [(marker: [CGFloat]?, text: [CGFloat]?)] = []
+        let lines = inkLines(image, background: background)
+        var y = 0
+        for (number, _) in lines.enumerated() {
+            // The rows of this line: the next band of inked rows.
+            while y < height, !(0..<width).contains(where: { distance(colour($0, y)) > 48 }) { y += 1 }
+            let top = y
+            while y < height, (0..<width).contains(where: { distance(colour($0, y)) > 48 }) { y += 1 }
+            let split = number < texts.count ? Int(((texts[number] - 1) * scale).rounded(.down)) : 0
+            // Any ink of the line's rows counts here, a faint role's too
+            // (a checked task's text is close to its theme's page).
+            func strongest(_ columns: Range<Int>) -> [CGFloat]? {
+                var best: [CGFloat]?, bestDistance: CGFloat = 8
+                for row in top..<y {
+                    for x in columns {
+                        let c = colour(x, row)
+                        let d = distance(c)
+                        if d > bestDistance { best = c; bestDistance = d }
+                    }
+                }
+                return best.map { $0.map { $0 / 255 } }
+            }
+            result.append((split > 0 ? strongest(0..<min(split, width)) : nil, strongest(max(0, split)..<width)))
+        }
+        return result
+    }
+
+    /// `color` in sRGB components 0…1.
+    static func components(_ color: Color) -> [CGFloat] {
+        let ns = NSColor(color).usingColorSpace(.sRGB) ?? .black
+        return [ns.redComponent, ns.greenComponent, ns.blueComponent]
+    }
+
+    static func close(_ a: [CGFloat]?, _ b: [CGFloat], within tolerance: CGFloat = 0.06) -> Bool {
+        guard let a else { return false }
+        return zip(a, b).allSatisfy { abs($0 - $1) <= tolerance }
+    }
+
+    /// A themed export (Nord, `ExportOptions.documentTheme`) prints a
+    /// list's markers and texts in the theme's colour ROLES — markers and
+    /// text in its text colour, a checked box in its checkbox colour and
+    /// the checked text in its secondary colour — never in the standard
+    /// export's ink (constraint 28: the roles read from the themes, no sRGB
+    /// value written here). The printed block is drawn as
+    /// `MarkdownPrintableBlockView` draws it, in the palette's text colour
+    /// on the theme's page.
+    @MainActor
+    func testANordExportPrintsMarkersAndTextInItsColours() throws {
+        let nord = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        let options = ExportOptions.documentTheme(nord)
+        let light = MarkdownTheme.cached(for: .light)
+        let standardInk = Self.components(ExportOptions(theme: light, palette: .standard(theme: light)).palette.text)
+        let page = NSColor(nord.backgroundColor)
+        let text = Self.components(nord.textColor), checkbox = Self.components(nord.checkboxColor)
+        let secondary = Self.components(nord.secondaryTextColor)
+        XCTAssertFalse(Self.close(text, standardInk, within: 0.2), "a theme whose ink is not the standard one")
+        // Per printed line: the marker's role and the text's.
+        let expected: [(String, [CGFloat], [CGFloat])] = [
+            ("bullet", text, text), ("open task", text, text), ("checked task", checkbox, secondary),
+            ("nested bullet", text, text), ("1.", text, text), ("2.", text, text), ("10.", text, text)]
+        let markdown = "- nnn\n- [ ] nnn\n- [x] nnn\n  - nnn\n\nNnn\n\n1. nnn\n2. nnn\n\nNnn\n\n10. nnn"
+        var lines: [(marker: [CGFloat]?, text: [CGFloat]?)] = []
+        for block in Self.parse(markdown, theme: nord) {
+            guard case .text(let attributed) = block.content, PrintedText.pieces(of: attributed) != nil else { continue }
+            let texts = try Self.paragraphs(attributed).compactMap(\.head)
+            lines += try autoreleasepool {
+                Self.inkColours(try Self.image(Self.printed(block, background: Color(nsColor: page),
+                                                            ink: options.palette.text)), background: page, texts: texts)
+            }
+        }
+        XCTAssertEqual(lines.count, expected.count)
+        for ((what, marker, body), line) in zip(expected, lines) {
+            XCTAssertTrue(Self.close(line.marker, marker), "\(what): the marker in its role, \(line.marker ?? [])")
+            XCTAssertTrue(Self.close(line.text, body), "\(what): the text in its role, \(line.text ?? [])")
+            XCTAssertFalse(Self.close(line.marker, standardInk, within: 0.2), "\(what): never the default ink")
+        }
+    }
+
+    // MARK: - Lists in a printed quote or alert
+
+    /// The width a quote's body is drawn in, on paper and in the window
+    /// alike (any width: both sides wrap in the same one).
+    static let quoteWidth: CGFloat = 480
+
+    /// The bodies of every quote and alert in `markdown`, a quote under an
+    /// item included.
+    static func quoteContents(_ markdown: String, theme: MarkdownTheme? = nil) -> [String] {
+        parse(markdown, theme: theme).compactMap { block in
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content): return content
+            default: return nil
+            }
+        }
+    }
+
+    /// A quote's or an alert's body as `PrintableBlockquoteView.quoteBody`
+    /// and `PrintableAlertView` print it: the drawn lines
+    /// (`printedQuotedBody`) stacked as print stacks them
+    /// (`PrintedText.quoteRuns`), 4 pt apart, a run of text a
+    /// `PrintedTextBlock` (`PrintableMath.text` without a formula is
+    /// `Text(printedLines(_:))`), a blank line a 12 pt space.
+    @MainActor
+    static func printedQuote(_ content: String, renderer: MarkdownRenderer, background: Color = .white) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(PrintedText.quoteRuns(renderer.printedQuotedBody(content)).enumerated()),
+                    id: \.offset) { _, line in
+                switch line {
+                case .blank:
+                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                case .text(let text):
+                    PrintedTextBlock(attributed: text, column: quoteWidth) { text, _ in
+                        Text(MarkdownRenderer.printedLines(text))
+                    }
+                case .formula:
+                    EmptyView()
+                }
+            }
+        }
+        .foregroundColor(.black)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(background)
+        .frame(width: quoteWidth)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The same body as the window lays it out and draws it: the shown
+    /// string (`renderQuotedBody`), paragraph styles and all, on the
+    /// measurer's TextKit 1 stack, `quoteWidth` wide.
+    static func windowQuoteInk(_ content: String, renderer: MarkdownRenderer) throws -> [InkLine] {
+        try autoreleasepool {
+            let storage = NSTextStorage(attributedString: try NSAttributedString(renderer.renderQuotedBody(content),
+                                                                                 including: \.appKit))
+            let layoutManager = NSLayoutManager()
+            layoutManager.delegate = TaskBoxLine.rule
+            let container = NSTextContainer(size: NSSize(width: quoteWidth, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            layoutManager.addTextContainer(container)
+            storage.addLayoutManager(layoutManager)
+            layoutManager.ensureLayout(for: container)
+            let height = ceil(layoutManager.usedRect(for: container).height)
+            let width = Int(quoteWidth * scale), pixelHeight = Int(height * scale)
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: pixelHeight, bitsPerComponent: 8,
+                                                  bytesPerRow: 0, space: space,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(NSColor.white.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: pixelHeight))
+            context.translateBy(x: 0, y: CGFloat(pixelHeight))
+            context.scaleBy(x: scale, y: -scale)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+            layoutManager.drawGlyphs(forGlyphRange: layoutManager.glyphRange(for: container), at: .zero)
+            NSGraphicsContext.restoreGraphicsState()
+            return withExtendedLifetime(storage) { inkLines(context.makeImage()!, background: .white) }
+        }
+    }
+
+    @MainActor
+    static func printedQuoteInk(_ content: String, renderer: MarkdownRenderer) throws -> [InkLine] {
+        try autoreleasepool { inkLines(try image(printedQuote(content, renderer: renderer)), background: .white) }
+    }
+
+    /// A printed quote's height, in points, and how many lines it draws.
+    @MainActor
+    static func printedQuoteHeight(_ markdown: String, renderer: MarkdownRenderer) throws -> (lines: Int, height: CGFloat) {
+        let content = try XCTUnwrap(quoteContents(markdown).first, markdown)
+        return try autoreleasepool {
+            let picture = try image(printedQuote(content, renderer: renderer))
+            return (inkLines(picture, background: .white).count, CGFloat(picture.height) / scale)
+        }
+    }
+
+    static let quoteFixture = """
+    > nnn paragraph<br>nnn after the tag
+    > - nnn bullet \(words)
+    > - [ ] nnn task open
+    > - [x] nnn task done
+    >   - nnn nested \(words)
+    >     - nnn third
+    > - nnn hard\u{20}\u{20}
+    >   nnn after the break
+    > - nnn<br>nnn after the tag
+
+    > 1. nnn
+    > 2. nnn \(words)
+    > 3. nnn
+    > 4. nnn
+    > 5. nnn
+    > 6. nnn
+    > 7. nnn
+    > 8. nnn
+    > 9. nnn
+    > 10. nnn \(words)
+    > 11. nnn
+    > 12. nnn
+
+    > - nnn loose
+    >
+    >   nnn a later paragraph \(words)
+    > - nnn after
+
+    > [!IMPORTANT]
+    > nnn before you upload<br>nnn check twice
+    > - [x] nnn alert task done
+    > - [ ] nnn alert task open \(words)
+
+    - nnn an item
+
+      > - nnn quoted list under an item
+      > - nnn second quoted item
+    """
+
+    /// A list in a printed quote or alert has the window's columns — the
+    /// marker, the text, the nested levels, the ordered numbers' hang, an
+    /// item's wrapped lines and the lines after its breaks, an item's later
+    /// paragraph — line by line as the window lays out the quote's shown
+    /// string; in a quote, an alert and a quote under an item.
+    @MainActor
+    func testAListInAPrintedQuoteStandsWhereTheWindowDrawsIt() throws {
+        let renderer = MarkdownRenderer(colorScheme: .light)
+        let bodies = Self.quoteContents(Self.quoteFixture)
+        XCTAssertEqual(bodies.count, 5)
+        for (number, content) in bodies.enumerated() {
+            let paper = try Self.printedQuoteInk(content, renderer: renderer)
+            let window = try Self.windowQuoteInk(content, renderer: renderer)
+            XCTAssertEqual(paper.count, window.count, "quote \(number): as many lines as the window")
+            for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+                XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
+                               "quote \(number) line \(index): where it starts")
+                XCTAssertEqual(Self.textStart(printed) ?? -1, Self.textStart(drawn) ?? -2, accuracy: 0.5,
+                               "quote \(number) line \(index): where its text starts")
+            }
+        }
+    }
+
+    /// The lines of a list in a printed quote or alert are as far apart as
+    /// the wrapped lines of its text: one line height each, no stack gap —
+    /// bullets, tasks, nested and ordered items, an item's hard break, a
+    /// list right under a paragraph line (in the window `> para⏎> - a` is as
+    /// tall as `> para\⏎> b`, `QuoteListTests`). A blank `>` line still
+    /// gives the list the quote's paragraph gap, exactly as between two
+    /// paragraphs.
+    @MainActor
+    func testAPrintedQuotesListHasItsTextsLinePitch() throws {
+        let renderer = MarkdownRenderer(colorScheme: .light)
+        let paragraph = try Self.printedQuoteHeight("> nnn \(Self.words) \(Self.words)", renderer: renderer)
+        XCTAssertGreaterThanOrEqual(paragraph.lines, 3, "the paragraph wraps")
+        let pitch = paragraph.height / CGFloat(paragraph.lines)
+        for markdown in ["> - nnn\n> - nnn\n> - nnn",
+                         "> - [ ] nnn\n> - [x] nnn\n>   - nnn\n>     - nnn",
+                         "> 1. nnn\n> 2. nnn\n> 3. nnn",
+                         "> - nnn hard\u{20}\u{20}\n>   nnn after\n> - nnn<br>nnn",
+                         "> nnn para\n> - nnn\n> - nnn",
+                         "> - nnn \(Self.words)\n> - nnn",
+                         "> [!NOTE]\n> nnn\n> - [ ] nnn\n> - nnn"] {
+            let list = try Self.printedQuoteHeight(markdown, renderer: renderer)
+            XCTAssertEqual(list.height, CGFloat(list.lines) * pitch, accuracy: 0.26,
+                           "\(markdown.debugDescription): \(list.lines) lines")
+        }
+        let spacedList = try Self.printedQuoteHeight("> nnn\n>\n> - nnn", renderer: renderer)
+        let twoParagraphs = try Self.printedQuoteHeight("> nnn\n>\n> nnn", renderer: renderer)
+        XCTAssertEqual(spacedList.height, twoParagraphs.height, accuracy: 0.01, "a blank line: the paragraph gap")
+    }
+
+    /// A quote or an alert without a list line prints exactly as before:
+    /// nothing joined (`quoteRuns` hands back its lines) and every line one
+    /// `Text` of its own string in the body's width, as on 7e9554e — hard
+    /// breaks, `<br>`, blank lines, a setext-looking line, a formula, every
+    /// quote and alert of the README and the CHANGELOG (not by pixels:
+    /// `testProsePrintsAsBefore`). One with a list line joins exactly its
+    /// list's lines and the text lines next to them.
+    @MainActor
+    func testAQuoteWithoutAListPrintsAsBefore() throws {
+        let renderer = MarkdownRenderer(colorScheme: .light)
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let documents = [try String(contentsOf: root.deletingLastPathComponent().appendingPathComponent("README.md"),
+                                    encoding: .utf8),
+                         try String(contentsOf: root.appendingPathComponent("CHANGELOG.md"), encoding: .utf8),
+                         "> nnn \(Self.words)\n\n> nnn hard\u{20}\u{20}\n> nnn\n>\n> nnn<br>nnn\n\n> Title  \n> ===\n\n"
+                            + "> [!NOTE]\n> nnn\n>\n> nnn\n\n> a\\\u{20}\n> b\n\n> nnn $x^2$ nnn `code`\n\n"
+                            + "> > nnn nested\n\n> nnn\n>\n> $$x$$\n>\n> nnn\n\n> [!WARNING]\n> nnn<br>nnn\n> nnn"]
+        var quotes = 0
+        for document in documents {
+            for content in Self.quoteContents(document) {
+                let lines = renderer.printedQuotedBody(content)
+                let hangs = lines.contains { line in
+                    if case .text(let text) = line { return PrintedText.pieces(of: text) != nil }
+                    return false
+                }
+                guard !hangs else { continue }
+                quotes += 1
+                XCTAssertEqual(PrintedText.quoteRuns(lines), lines, content.prefix(24).debugDescription)
+                for case .text(let line) in lines {
+                    let built = Self.textsBuilt(line, column: Self.quoteWidth)
+                    XCTAssertFalse(built.isEmpty)
+                    for (text, width) in built {
+                        XCTAssertEqual(text, line, content.prefix(24).debugDescription)
+                        XCTAssertEqual(width, Self.quoteWidth)
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(quotes, 9, "the fixtures' quotes and alerts")
+        let mixed = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(
+            "> nnn first\n>\n> nnn para\n> - nnn a\n> - nnn b\n> nnn\n>\n> nnn last").first))
+        XCTAssertEqual(PrintedText.quoteRuns(mixed).map { line -> String in
+            if case .text(let text) = line { return String(text.characters) }
+            return "|"
+        }, ["nnn first", "|", "nnn para\n• nnn a\n• nnn b nnn", "|", "nnn last"])
+    }
+
+    /// The rhythm reads a quote printed as the window draws it (a themed
+    /// export) by the lines print DRAWS: its first and its last drawn line
+    /// (`printedQuotedBody`; a list line with its marker and its hang,
+    /// measured with its paragraph style, `PrintedText.measured`), in the
+    /// body's printed width — not the source line rendered flush left.
+    /// Where the hang decides what the first or the last line holds (漢, in
+    /// a taller fallback font, moved to the next line by the narrower text,
+    /// or a word pushed onto a last line of its own), the two differ: found
+    /// among items of 1…60 words, at the margin and under an item.
+    func testTheRhythmReadsAPrintedQuotesListAsPrintDrawsIt() throws {
+        let renderer = MarkdownRenderer(colorScheme: .light)
+        typealias Quote = BlockLayout.Quote
+        func edges(_ block: MarkdownBlock, drawn: Bool) throws -> BlockLayout.Spacing.Edges {
+            guard case .blockquote(let content, let level) = block.content else {
+                throw XCTSkip("not a quote: \(block.id)")
+            }
+            let indent = MarkdownRenderer.printedListIndent(block.listIndent)
+            let width = Self.column - indent - Quote.printedLeadingInset(printedListIndent: indent)
+                - CGFloat(level) * (Quote.barWidth + Quote.barGap)
+            func flush(_ text: AttributedString) throws -> NSAttributedString {
+                let ns = NSMutableAttributedString(attributedString: try NSAttributedString(text, including: \.appKit))
+                ns.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: ns.length))
+                return ns
+            }
+            var lines: [NSAttributedString?]
+            if drawn {
+                lines = renderer.printedQuotedBody(content).map {
+                    if case .text(let text) = $0 { return PrintedText.measured(text) }
+                    return nil
+                }
+            } else {
+                lines = try MarkdownRenderer.quotedBodyLines(content).map {
+                    if case .text(let text) = $0 { return try flush(renderer.renderInline(text)) }
+                    return nil
+                }
+            }
+            let first = lines.first.flatMap { $0 }.map { BlockHeightMeasurer.textInk(text: $0, width: width) }
+            let last = lines.last.flatMap { $0 }.map { BlockHeightMeasurer.textInk(text: $0, width: width) }
+            let pad = Quote.verticalPadding
+            return BlockLayout.Spacing.Edges(inkAbove: pad + (first.map { $0.firstBaseline - $0.firstCapHeight } ?? 0),
+                                             inkBelow: pad + (last.map { $0.height - $0.lastBaseline } ?? 0),
+                                             boxAbove: pad, boxBelow: pad)
+        }
+        func row(_ block: MarkdownBlock) -> BlockLayout.Spacing.Edges {
+            PrintRhythm.row(for: block, renderer: renderer, width: Self.column, quoteBox: false).edges
+        }
+        // A quote without a list line: the drawn lines are the source's.
+        for markdown in ["> nnn \(Self.words)", "> nnn hard\u{20}\u{20}\n> nnn\n>\n> nnn<br>nnn", "> Title  \n> ==="] {
+            let block = try XCTUnwrap(Self.parse(markdown).first)
+            XCTAssertEqual(row(block), try edges(block, drawn: false), markdown.debugDescription)
+            XCTAssertEqual(row(block), try edges(block, drawn: true), markdown.debugDescription)
+        }
+        var decided = 0
+        for count in 1...60 {
+            let words = Array(repeating: "nnnn", count: count).joined(separator: " ")
+            for markdown in ["> - \(words) 漢 \(Self.words)", "> 1. \(words) 漢 nnnn", "> - [ ] nnnn\n> - \(words) 漢 nnnn",
+                             "- nnnn\n\n  > - \(words) 漢 nnnn"] {
+                let block = try XCTUnwrap(Self.parse(markdown).first { block in
+                    if case .blockquote = block.content { return true }
+                    return false
+                })
+                let drawn = try edges(block, drawn: true)
+                if drawn != (try edges(block, drawn: false)) { decided += 1 }
+                XCTAssertEqual(row(block), drawn, "\(count) words: \(markdown.prefix(16))")
+            }
+        }
+        XCTAssertGreaterThan(decided, 0, "some quote's first or last line differs with the hang")
     }
 }

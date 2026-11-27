@@ -541,16 +541,17 @@ enum PrintRhythm {
     }
 
     /// A quote drawn as in the window, read by its text: padding, then the
-    /// ink of its first printed line above and of its last below
-    /// (`PrintableBlockquoteView` prints each body line as its own `Text`,
-    /// `width` wide); a formula or a blank line at either end is its box.
+    /// ink of its first printed line above and of its last below — the
+    /// lines print DRAWS (`printedQuotedBody`: a list line with its marker,
+    /// measured with its hang kept, `PrintedText.measured`), `width` wide; a
+    /// formula or a blank line at either end is its box.
     private static func windowQuoteEdges(_ content: String, level: Int, renderer: MarkdownRenderer,
                                          width: CGFloat) -> BlockLayout.Spacing.Edges {
         let pad = BlockLayout.Quote.verticalPadding
-        let lines = MarkdownRenderer.quotedBodyLines(content)
-        func ink(_ line: MarkdownRenderer.QuotedBodyLine?) -> BlockLayout.Spacing.TextInk? {
+        let lines = renderer.printedQuotedBody(content)
+        func ink(_ line: MarkdownRenderer.PrintedQuoteLine?) -> BlockLayout.Spacing.TextInk? {
             guard case .text(let text)? = line else { return nil }
-            return BlockHeightMeasurer.textInk(text: printed(renderer.renderInline(text)), width: width)
+            return BlockHeightMeasurer.textInk(text: PrintedText.measured(text), width: width)
         }
         let first = ink(lines.first), last = ink(lines.last)
         return BlockLayout.Spacing.Edges(
