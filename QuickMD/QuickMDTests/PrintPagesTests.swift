@@ -312,6 +312,28 @@ final class PrintPagesTests: XCTestCase {
         }
     }
 
+    /// The number and the ink of the text above it never meet: bare text
+    /// printed whole may reach `PrintRhythm.textInkAllowance` into the
+    /// bottom margin (fix/print-heading-descenders), and the number sits
+    /// below that, at every page count a document reaches (three digits)
+    /// and in every look. A 20 pt line of text last on its page: its frame
+    /// ends at the content area's bottom (yOffset 792 - 2 * 40 - 20).
+    func testThePageNumberSitsBelowTheInkTextMayPrintIntoTheMargin() {
+        let lowestInk = PrintRhythm.segmentClip(pageHeight: 792, margin: 40, contentWidth: 532,
+                                                yOffset: 792 - 2 * 40 - 20, viewHeight: 20,
+                                                sliceOffset: 0, sliceHeight: 20, inkMayLeaveFrame: true).minY
+        XCTAssertEqual(lowestInk, 40 - PrintRhythm.textInkAllowance, accuracy: 0.001, "the clip reaches into the margin")
+        let looks = [ExportOptions.standard()] + ThemeName.allBuiltIn.flatMap { name in
+            [ColorScheme.light, .dark].map { ExportOptions.documentTheme(MarkdownTheme.theme(named: name, colorScheme: $0)) }
+        }
+        for options in looks {
+            let number = PageNumbers.attributed(page: 122, options: options)   // "123"
+            XCTAssertEqual(number.string, "123")
+            let rect = PageNumbers.rect(for: number.size(), pageWidth: 612, bottomMargin: 40)
+            XCTAssertLessThan(rect.maxY, lowestInk, "\(options.theme.name): the number below the text's ink")
+        }
+    }
+
     /// Drawn: the number is real text ("3", found by search), inside the
     /// margin, centred, in the options' body font role at the number's size
     /// and in its colour (`PageNumbers.color`) on the page's side.
