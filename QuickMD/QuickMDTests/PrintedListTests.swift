@@ -124,15 +124,17 @@ final class PrintedListTests: XCTestCase {
         return lines
     }
 
-    /// Where a line's text starts: its first run after a gap of at least
-    /// 2.5 pt (a marker's space; the strokes of "10." are closer), or its
-    /// first run when it starts with text.
-    static func textStart(_ line: InkLine) -> CGFloat? {
-        guard let first = line.first else { return nil }
-        for (previous, run) in zip(line, line.dropFirst()) where run.lowerBound - previous.upperBound >= 2.5 {
-            return run.lowerBound
-        }
-        return first.lowerBound
+    /// Where a line's text starts: its first run at or right of `head`
+    /// (less 1 pt), the x its paragraph's text stands on in the window —
+    /// `headIndent` plus the block's inset, which is where the renderer's
+    /// marked prefix ENDS (`firstLineHeadIndent` + the prefix's width). Every
+    /// marker's ink ends a space before it; the text's "n" starts a side
+    /// bearing after it. Never found by a gap: two digits of a number can
+    /// stand as far apart as a marker and its text (SF's "1" and "2": 2.5 pt).
+    /// Ink drawn left of where the window starts the text is not the text:
+    /// print's text there finds a later run, and the comparison fails.
+    static func textStart(_ line: InkLine, head: CGFloat) -> CGFloat? {
+        line.first { $0.lowerBound >= head - 1 }?.lowerBound
     }
 
     // MARK: - The two drawings
@@ -265,6 +267,21 @@ final class PrintedListTests: XCTestCase {
     /// its paragraph (0: none).
     static func windowLines(_ block: MarkdownBlock) throws -> [(startsWithText: Bool, head: CGFloat)] {
         let (layoutManager, container, storage, _) = try windowLayout(block)
+        return lines(layoutManager, container, storage)
+    }
+
+    /// Where the text of each window line of `block` starts — its
+    /// paragraph's `headIndent` plus the block's inset — in ink order: one
+    /// per line with a visible character (an ink line). `textStart`'s split.
+    static func windowHeads(_ block: MarkdownBlock) throws -> [CGFloat] {
+        let (layoutManager, container, storage, inset) = try windowLayout(block)
+        return lines(layoutManager, container, storage).map { inset + $0.head }
+    }
+
+    /// The laid-out lines of `storage` with a visible character, top to
+    /// bottom: whether the first is an "n" and its paragraph's `headIndent`.
+    static func lines(_ layoutManager: NSLayoutManager, _ container: NSTextContainer,
+                      _ storage: NSTextStorage) -> [(startsWithText: Bool, head: CGFloat)] {
         let string = storage.string as NSString
         var lines: [(Bool, CGFloat)] = []
         layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: container)) { _, _, _, glyphs, _ in
@@ -300,12 +317,14 @@ final class PrintedListTests: XCTestCase {
             texts += 1
             let paper = try Self.printedInk(block, background: background)
             let window = try Self.screenInk(block, background: background)
+            let heads = try Self.windowHeads(block)
             XCTAssertEqual(paper.count, window.count, "lines of \(block.id)", file: file, line: line)
-            for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+            XCTAssertEqual(heads.count, window.count, "\(block.id): one text x per ink line", file: file, line: line)
+            for (index, ((printed, drawn), head)) in zip(zip(paper, window), heads).enumerated() {
                 XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
                                "\(block.id) line \(index): where it starts", file: file, line: line)
-                XCTAssertEqual(Self.textStart(printed) ?? -1, Self.textStart(drawn) ?? -2, accuracy: 0.5,
-                               "\(block.id) line \(index): where its text starts", file: file, line: line)
+                XCTAssertEqual(Self.textStart(printed, head: head) ?? -1, Self.textStart(drawn, head: head) ?? -2,
+                               accuracy: 0.5, "\(block.id) line \(index): where its text starts", file: file, line: line)
             }
         }
         XCTAssertGreaterThan(texts, 0, "the fixture has text blocks", file: file, line: line)
@@ -365,26 +384,38 @@ final class PrintedListTests: XCTestCase {
         XCTAssertEqual(checked, 6, "six lines after a break")
     }
 
-    /// (3) Ordered 1–12: the numbers are right-aligned under the widest,
-    /// and every text starts on one edge, the window's.
+    /// (3) Ordered 1–12 and 1–100: the numbers are right-aligned under the
+    /// widest, and every text starts on one edge, the window's — one, two
+    /// and three digits, "11." and "100." among them (digits whose ink
+    /// stands apart). 1–100 also line by line against the window.
     @MainActor
     func testOrderedNumbersAreRightAlignedAndTheirTextsShareOneEdge() throws {
         let bearing = try Self.bearing()
-        let block = try XCTUnwrap(Self.parse((1...12).map { "\($0). nnn" }.joined(separator: "\n")).first)
-        guard case .text(let attributed) = block.content else { return XCTFail("a text block") }
-        let head = try XCTUnwrap(Self.paragraphs(attributed).first?.head)
-        let lines = try Self.printedInk(block)
-        XCTAssertEqual(lines.count, 12)
-        var dots: [CGFloat] = []
-        for (number, line) in zip(1..., lines) {
-            let text = try XCTUnwrap(Self.textStart(line))
-            XCTAssertEqual(text - bearing, head, accuracy: 0.5, "\(number).: its text on the list's edge")
-            let dot = try XCTUnwrap(line.last { $0.upperBound <= text - 2 })
-            dots.append(dot.upperBound)
-        }
-        let first = try XCTUnwrap(dots.first)
-        for (number, dot) in zip(1..., dots) {
-            XCTAssertEqual(dot, first, accuracy: 0.5, "\(number).: its dot under the others")
+        for count in [12, 100] {
+            let markdown = (1...count).map { "\($0). nnn" }.joined(separator: "\n")
+            // A long list is cut into rows (blocks); one hang for all of them.
+            var lines: [InkLine] = []
+            var heads: Set<CGFloat> = []
+            for block in Self.parse(markdown) {
+                guard case .text(let attributed) = block.content else { return XCTFail("text blocks") }
+                heads.insert(try XCTUnwrap(Self.paragraphs(attributed).first?.head))
+                lines += try Self.printedInk(block)
+            }
+            XCTAssertEqual(heads.count, 1, "\(count): one text edge for the whole list")
+            let head = try XCTUnwrap(heads.first)
+            XCTAssertEqual(lines.count, count)
+            var dots: [CGFloat] = []
+            for (number, line) in zip(1..., lines) {
+                let text = try XCTUnwrap(Self.textStart(line, head: head), "\(number).")
+                XCTAssertEqual(text - bearing, head, accuracy: 0.5, "\(number).: its text on the list's edge")
+                let dot = try XCTUnwrap(line.last { $0.upperBound <= text - 2 }, "\(number).")
+                dots.append(dot.upperBound)
+            }
+            let first = try XCTUnwrap(dots.first)
+            for (number, dot) in zip(1..., dots) {
+                XCTAssertEqual(dot, first, accuracy: 0.5, "\(number) of \(count): its dot under the others")
+            }
+            if count == 100 { try assertPrintsAsTheWindowDraws(markdown) }
         }
     }
 
@@ -768,7 +799,8 @@ final class PrintedListTests: XCTestCase {
             for (index, (printed, drawn)) in zip(paper, window).enumerated() {
                 XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
                                "\(prefix) line \(index): where the window starts it")
-                XCTAssertEqual(Self.textStart(printed) ?? -1, Self.textStart(drawn) ?? -2, accuracy: 0.5,
+                XCTAssertEqual(Self.textStart(printed, head: first + width) ?? -1,
+                               Self.textStart(drawn, head: first + width) ?? -2, accuracy: 0.5,
                                "\(prefix) line \(index): where its text starts")
                 if index > 0 {
                     XCTAssertEqual(printed.first?.lowerBound ?? -1, first + width + bearing, accuracy: 0.5,
@@ -971,8 +1003,11 @@ final class PrintedListTests: XCTestCase {
 
     /// The same body as the window lays it out and draws it: the shown
     /// string (`renderQuotedBody`), paragraph styles and all, on the
-    /// measurer's TextKit 1 stack, `quoteWidth` wide.
-    static func windowQuoteInk(_ content: String, renderer: MarkdownRenderer) throws -> [InkLine] {
+    /// measurer's TextKit 1 stack, `quoteWidth` wide — its ink and, per ink
+    /// line, where its text starts (`textStart`'s split: the line's
+    /// paragraph's `headIndent`).
+    static func windowQuote(_ content: String,
+                            renderer: MarkdownRenderer) throws -> (ink: [InkLine], heads: [CGFloat]) {
         try autoreleasepool {
             let storage = NSTextStorage(attributedString: try NSAttributedString(renderer.renderQuotedBody(content),
                                                                                  including: \.appKit))
@@ -997,7 +1032,10 @@ final class PrintedListTests: XCTestCase {
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
             layoutManager.drawGlyphs(forGlyphRange: layoutManager.glyphRange(for: container), at: .zero)
             NSGraphicsContext.restoreGraphicsState()
-            return withExtendedLifetime(storage) { inkLines(context.makeImage()!, background: .white) }
+            return withExtendedLifetime(storage) {
+                (inkLines(context.makeImage()!, background: .white),
+                 lines(layoutManager, container, storage).map(\.head))
+            }
         }
     }
 
@@ -1068,13 +1106,14 @@ final class PrintedListTests: XCTestCase {
         XCTAssertEqual(bodies.count, 5)
         for (number, content) in bodies.enumerated() {
             let paper = try Self.printedQuoteInk(content, renderer: renderer)
-            let window = try Self.windowQuoteInk(content, renderer: renderer)
+            let (window, heads) = try Self.windowQuote(content, renderer: renderer)
             XCTAssertEqual(paper.count, window.count, "quote \(number): as many lines as the window")
-            for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+            XCTAssertEqual(heads.count, window.count, "quote \(number): one text x per ink line")
+            for (index, ((printed, drawn), head)) in zip(zip(paper, window), heads).enumerated() {
                 XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
                                "quote \(number) line \(index): where it starts")
-                XCTAssertEqual(Self.textStart(printed) ?? -1, Self.textStart(drawn) ?? -2, accuracy: 0.5,
-                               "quote \(number) line \(index): where its text starts")
+                XCTAssertEqual(Self.textStart(printed, head: head) ?? -1, Self.textStart(drawn, head: head) ?? -2,
+                               accuracy: 0.5, "quote \(number) line \(index): where its text starts")
             }
         }
     }
