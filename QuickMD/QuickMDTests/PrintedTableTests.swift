@@ -357,22 +357,33 @@ final class PrintedTableTests: XCTestCase {
         func alpha(x: CGFloat, fromBottom y: CGFloat) -> UInt8 { pixel(x: x, fromBottom: y)[3] }
     }
 
-    /// The page loop (MarkdownExport.swift, not compiled here) draws a
-    /// long table's slices by rows: from the kept bands, through
-    /// `PrintRhythm.tableSlice`, clipped only to its own frame; the breaks are checked against
-    /// the measured height (no second whole render).
-    func testThePageLoopDrawsALongTableByRows() throws {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("QuickMD/MarkdownExport.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertTrue(source.contains("total: measured.size.height)"))
-        XCTAssertTrue(source.contains("tableBands[measured.block.id] = bands"))
-        XCTAssertTrue(source.contains("let tableSlice = PrintRhythm.tableSlice(offset: segment.sliceOffset"))
-        XCTAssertTrue(source.contains("documentURL: documentURL, tableSlice: tableSlice)"))
-        XCTAssertTrue(source.contains("pdfContext.clip(to: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))"),
-                      "clipped to its own frame, as every block")
-        XCTAssertTrue(source.contains("if let table = Self.printedTable(block, slice: tableSlice) { table }"))
-        XCTAssertFalse(source.contains("PrintedLayout.height(of: self"), "no second render of the whole table")
+    /// The page loop draws a long table by rows (V1 of the rev-t8 review),
+    /// pinned by what an export DOES, not by its source: through the page
+    /// generator, every row's band is built a few times (measured, drawn on
+    /// its page) plus a header per page — linear in rows and pages,
+    /// never pages x rows (each page drawing the whole table, clipped,
+    /// passed a source scan and every other test). `PrintedGridWork` counts
+    /// the bands built; no clock.
+    func testExportingALongTableBuildsItsRowsNotPagesTimesRows() async throws {
+        var builds: [Int: Int] = [:]
+        for count in [300, 600] {
+            let markdown = "| # | Key |\n|--:|---|\n" + (1...count).map { "| \($0) | k\($0) |" }.joined(separator: "\n")
+            let document = await PDFExportManager.prepare(documentText: markdown)
+            _ = PrintedGridWork.bands.take()
+            let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+            let work = PrintedGridWork.bands.take()
+            let pages = try XCTUnwrap(PDFDocument(data: data)).pageCount
+            XCTAssertGreaterThan(pages, 5, "\(count) rows")
+            XCTAssertEqual(work.rows, Set(0..<count), "\(count) rows: every row built")
+            // A render builds each band twice (SwiftUI evaluates the stack
+            // twice): measuring (the whole grid, its bands alone) and drawing
+            // (each page's rows and header) stay a few builds per row.
+            XCTAssertLessThanOrEqual(work.builds, 6 * (count + 1 + pages),
+                                     "\(count) rows, \(pages) pages: \(work.builds) bands built")
+            builds[count] = work.builds
+        }
+        let ratio = Double(builds[600] ?? 0) / Double(max(1, builds[300] ?? 0))
+        XCTAssertEqual(ratio, 2, accuracy: 0.15, "twice the rows, twice the work (\(builds))")
     }
 
     // MARK: - The printable table uses this grid
