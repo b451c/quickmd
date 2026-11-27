@@ -14,7 +14,7 @@ import WebKit
 ///   no network (the page loads only those two local files) and no screen;
 ///   most page tests use a web view in no window;
 /// - for the width-change test and the offscreen-render tests, a borderless
-///   NSWindow far off screen, as `OffscreenMermaidRender` uses in the app
+///   NSWindow far off screen, as `OffscreenDiagramSession` uses in the app
 ///   (WebKit resizes, paints and snapshots a page as the app sees it only
 ///   for a view in a window) — what other AppKit tests here need.
 ///
@@ -124,7 +124,7 @@ final class MermaidTemplateTests: XCTestCase {
     }
 
     /// `inWindow`: the web view is the content of a borderless window far
-    /// off screen, as in `OffscreenMermaidRender`; else it is in no window.
+    /// off screen, as in `OffscreenDiagramSession`; else it is in no window.
     /// `forwarded`: the page talks to its host through
     /// `WeakScriptMessageHandler`, as the inline diagram does (the page holds
     /// the host strongly, as SwiftUI holds the inline coordinator).
@@ -165,7 +165,8 @@ final class MermaidTemplateTests: XCTestCase {
 
     /// Runs `renderDiagram` as the inline host does and returns the first
     /// report it posts.
-    private func render(_ source: String, on page: Page, scale: CGFloat = 1, fitWindow: Bool = false) -> Any? {
+    private func render(_ source: String, on page: Page, scale: CGFloat = 1, fitWindow: Bool = false,
+                        token: Int? = nil) -> Any? {
         let reported = XCTestExpectation(description: "height reported")
         reported.assertForOverFulfill = false
         let before = page.host.reports.count
@@ -174,7 +175,7 @@ final class MermaidTemplateTests: XCTestCase {
         let data = try! JSONSerialization.data(withJSONObject: source, options: [.fragmentsAllowed])
         var scriptError: String?
         page.webView.evaluateJavaScript(
-            "renderDiagram(\(String(data: data, encoding: .utf8)!), false, \(scale), \(fitWindow)); true") { _, error in
+            "renderDiagram(\(String(data: data, encoding: .utf8)!), false, \(scale), \(fitWindow)\(token.map { ", \($0)" } ?? "")); true") { _, error in
             if let error {
                 scriptError = error.localizedDescription
                 reported.fulfill()
@@ -231,6 +232,20 @@ final class MermaidTemplateTests: XCTestCase {
         let report = render(Self.flowchart, on: page).flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
         XCTAssertEqual(report?.rendered, true)
         XCTAssertGreaterThan(report?.height ?? 0, 10)
+    }
+
+    /// Print's offscreen page renders one diagram after another and names
+    /// each render in its reports (T3f); the inline hosts and the zoom viewer
+    /// pass no token and get exactly the report they always got.
+    func testAReportNamesItsRenderOnlyWhenAskedTo() {
+        let page = load(width: 532)
+        let plain = render(Self.flowchart, on: page) as? [String: Any]
+        XCTAssertEqual(plain.map { Set($0.keys) }, ["height", "rendered"], "the inline host's report, as before")
+        let named = render(Self.flowchart + "\n    C --> D", on: page, token: 7)
+        XCTAssertEqual(named.flatMap(OffscreenDiagramSession.token(of:)), 7)
+        XCTAssertEqual(named.flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))?.rendered, true)
+        let failed = render(Self.broken, on: page, token: 8)
+        XCTAssertEqual(failed.flatMap(OffscreenDiagramSession.token(of:)), 8, "a failed render names itself too")
     }
 
     // MARK: The error text of a broken diagram
@@ -324,88 +339,200 @@ final class MermaidTemplateTests: XCTestCase {
         assertReadable(errorLayout(on: page), reported: report?.height, "viewer")
     }
 
-    // MARK: The offscreen render of print and PDF
+    // MARK: The offscreen page of print and PDF
 
-    /// Runs one `OffscreenMermaidRender` exactly as `MermaidPDFRenderer`
-    /// does — its completion closure holds the render — and returns the
-    /// outcome and whether the render was freed afterwards.
-    private func offscreen(_ source: String, template: URL?) -> (outcome: DiagramPictures.Outcome?, freed: Bool) {
-        weak var weakRender: OffscreenMermaidRender?
-        var outcome: DiagramPictures.Outcome?
-        let finished = XCTestExpectation(description: "offscreen render finished")
+    /// The bundled template in the source tree.
+    private static var template: URL { resources.appendingPathComponent("mermaid-template.html") }
+
+    /// What one `OffscreenDiagramSession` did with `sources`, rendered one
+    /// after another as `MermaidPDFRenderer.renderAll` renders them, then
+    /// closed: the outcomes, the pages it opened, and whether the session,
+    /// its window and its web view were freed afterwards.
+    private struct SessionRun {
+        var outcomes: [DiagramPictures.Outcome] = []
+        var pagesOpened = 0
+        /// What was still alive after the session was closed (bounded wait).
+        var alive: [String] = []
+        var freed: Bool { alive.isEmpty }
+    }
+
+    private func runSession(_ sources: [String], template: URL?, resources: URL? = MermaidTemplateTests.resources,
+                            timeouts: [TimeInterval]? = nil) async -> SessionRun {
+        var run = SessionRun()
+        weak var weakSession: OffscreenDiagramSession?
+        weak var weakWindow: NSWindow?
+        weak var weakWebView: WKWebView?
         do {
-            var render: OffscreenMermaidRender!
-            render = OffscreenMermaidRender(source: source, width: 532, timeout: Self.offscreenRenderTimeout,
-                                            templateURL: template, resourcesURL: Self.resources) { result in
-                // The same capture as `MermaidPDFRenderer.renderOffscreen`.
-                _ = render
-                outcome = result
-                finished.fulfill()
+            let session = OffscreenDiagramSession(width: 532, templateURL: template, resourcesURL: resources)
+            weakSession = session
+            for (index, source) in sources.enumerated() {
+                let timeout = timeouts?[index] ?? Self.offscreenRenderTimeout
+                let outcome = await bounded("diagram \(index) on the session's page (needs an off-screen NSWindow)",
+                                            seconds: timeout + Self.stepTimeout) {
+                    await session.render(source, timeout: timeout)
+                }
+                guard let outcome else {
+                    XCTFail("diagram \(index): the session did not answer within its own timeout. \(Self.needs)")
+                    break
+                }
+                run.outcomes.append(outcome)
+                if weakWindow == nil { weakWindow = session.windowForTesting }
+                if weakWebView == nil { weakWebView = session.webViewForTesting }
             }
-            weakRender = render
-            render.start()
+            run.pagesOpened = session.pagesOpenedForTesting
+            // What the close autoreleases is drained here, as the app's own
+            // turn of the run loop drains it after `MermaidPDFRenderer.renderAll`.
+            autoreleasepool { session.close() }
+            XCTAssertNil(session.windowForTesting, "close takes the window away")
+            XCTAssertNil(session.webViewForTesting, "close takes the web view away")
         }
-        // Longer than the render's own timeout: that answers first.
-        waitFor(finished, step: "offscreen render of a diagram (needs an off-screen NSWindow)", host: nil,
-              timeout: Self.offscreenRenderTimeout + Self.stepTimeout)
-        // WebKit lets go of the message handler and the web view on its own
-        // schedule: wait (bounded) until the render is gone, never a fixed sleep.
+        // WebKit lets go of the web view on its own schedule: wait (bounded)
+        // until everything is gone, never a fixed sleep.
         let deadline = Date().addingTimeInterval(10)
-        while weakRender != nil, Date() < deadline {
+        while weakSession != nil || weakWindow != nil || weakWebView != nil, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
-        return (outcome, weakRender == nil)
+        run.alive = [("session", weakSession != nil), ("window", weakWindow != nil), ("web view", weakWebView != nil)]
+            .filter(\.1).map(\.0)
+        return run
     }
 
-    /// The review of 1.17: the completion closure held the render and the
-    /// render held the closure, so every offscreen diagram leaked one render.
-    func testAnOffscreenRenderOfABrokenDiagramFailsAndIsFreed() {
-        let result = offscreen(Self.broken, template: Self.resources.appendingPathComponent("mermaid-template.html"))
-        XCTAssertEqual(result.outcome, .failed, "the template's explicit report, never a picture")
-        XCTAssertTrue(result.freed, "the render is freed once it has finished")
+    private func picture(_ outcome: DiagramPictures.Outcome?) -> NSImage? {
+        if case .rendered(let image)? = outcome { return image }
+        return nil
     }
 
-    func testAnOffscreenRenderOfADiagramIsItsPictureAndIsFreed() {
-        let result = offscreen(Self.flowchart, template: Self.resources.appendingPathComponent("mermaid-template.html"))
-        guard case .rendered(let image)? = result.outcome else {
-            return XCTFail("no picture: \(String(describing: result.outcome))")
+    func testAnOffscreenRenderOfABrokenDiagramFailsAndTheSessionIsFreed() async {
+        let run = await runSession([Self.broken], template: Self.template)
+        XCTAssertEqual(run.outcomes, [.failed], "the template's explicit report, never a picture")
+        XCTAssertTrue(run.freed, "the session, its window and its web view are freed once it is closed: \(run.alive)")
+    }
+
+    func testAnOffscreenRenderOfADiagramIsItsPictureAndTheSessionIsFreed() async {
+        let run = await runSession([Self.flowchart], template: Self.template)
+        guard let image = picture(run.outcomes.first) else {
+            return XCTFail("no picture: \(run.outcomes)")
         }
         XCTAssertGreaterThan(image.size.width, 0)
         XCTAssertGreaterThan(image.size.height, 10)
-        XCTAssertTrue(result.freed)
+        XCTAssertTrue(run.freed, "still alive: \(run.alive)")
     }
 
-    func testAnOffscreenRenderWithoutItsPageIsNotTheDiagramsFault() {
-        let result = offscreen(Self.flowchart, template: Self.resources.appendingPathComponent("missing.html"))
-        XCTAssertEqual(result.outcome, .timedOut, "nothing is marked failed for it")
-        XCTAssertTrue(result.freed)
+    func testAnOffscreenRenderWithoutItsPageIsNotTheDiagramsFault() async {
+        let run = await runSession([Self.flowchart], template: Self.resources.appendingPathComponent("missing.html"))
+        XCTAssertEqual(run.outcomes, [.timedOut], "nothing is marked failed for it")
+        XCTAssertEqual(run.pagesOpened, 0)
+        XCTAssertTrue(run.freed, "still alive: \(run.alive)")
+    }
+
+    /// T3f: every diagram of the job on ONE page, loaded once — each picture
+    /// its own diagram (a tall one is taller than a wide one, in the order
+    /// asked: a picture of the diagram before would have its shape), and a
+    /// broken diagram in between fails without spoiling the next.
+    func testOneSessionDrawsEveryDiagramOnOnePage() async {
+        let tall = "graph TD\n    A[One] --> B[Two]\n    B --> C[Three]\n    C --> D[Four]\n    D --> E[Five]"
+        let wide = "graph LR\n    A[One] --> B[Two]"
+        let run = await runSession([tall, wide, Self.broken, tall + "\n    E --> F[Six]", wide + "\n    B --> C[Three]"],
+                                   template: Self.template)
+        XCTAssertEqual(run.outcomes.count, 5)
+        XCTAssertEqual(run.outcomes[2], .failed)
+        let heights = [0, 1, 3, 4].map { picture(run.outcomes[$0])?.size.height ?? 0 }
+        XCTAssertTrue(heights.allSatisfy { $0 > 10 }, "four pictures: \(run.outcomes)")
+        XCTAssertGreaterThan(heights[0], heights[1], "the tall diagram, then the wide one")
+        XCTAssertGreaterThan(heights[2], heights[3], "after the broken one: tall, then wide again")
+        XCTAssertEqual(run.pagesOpened, 1, "the template and mermaid.min.js load once for the job")
+        XCTAssertTrue(run.freed, "still alive: \(run.alive)")
+    }
+
+    /// A page of our own for the session: a report it sends at its load
+    /// (`staleReport`) naming a render that is not the session's diagram — as
+    /// a late `resize` report of the previous diagram does — before any
+    /// diagram was asked for; `renderDiagram` draws a box `40 + length of the
+    /// source` tall a moment later and reports it with its token (again on
+    /// every `resize`); the source "hang" is never answered.
+    private func fakePage(staleReport: Bool) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MermaidTemplateTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let page = """
+            <!DOCTYPE html><html><head><meta charset="utf-8">
+            <style>body { margin: 0; background: transparent; overflow: hidden; } #output svg { display: block; }</style>
+            </head><body><div id="output"></div><script>
+            function report(height, rendered, token) {
+              window.webkit.messageHandlers.mermaidHeight.postMessage({ height: height, rendered: rendered, token: token });
+            }
+            var current = null;
+            window.addEventListener('resize', function() { if (current) report(current.h, true, current.token); });
+            \(staleReport ? "report(77, true, 0);" : "")
+            function renderDiagram(source, isDark, scale, fitWindow, token) {
+              current = null;
+              document.getElementById('output').innerHTML = '';
+              if (source === 'hang') return;
+              setTimeout(function() {
+                var h = 40 + source.length;
+                document.getElementById('output').innerHTML =
+                  '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="' + h + '"><rect width="100" height="' + h + '"/></svg>';
+                current = { h: h, token: token };
+                report(h, true, token);
+              }, 30);
+            }
+            </script></body></html>
+            """
+        let url = folder.appendingPathComponent("page.html")
+        try page.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    /// A report naming another render is not the diagram's (sizing the view
+    /// for one snapshot makes the page report the PREVIOUS diagram again, and
+    /// that report can come after the next diagram was asked for): taken as
+    /// its report, the SVG check would find no SVG yet and mark a good
+    /// diagram failed for good — or, with the SVG there, picture it at the
+    /// other diagram's height.
+    func testAReportSentBeforeTheDiagramWasAskedForIsNotItsReport() async throws {
+        let page = try fakePage(staleReport: true)
+        let run = await runSession(["abcd"], template: page, resources: page.deletingLastPathComponent())
+        guard let image = picture(run.outcomes.first) else {
+            return XCTFail("the diagram has no picture: \(run.outcomes)")
+        }
+        XCTAssertEqual(image.size.height, 44, accuracy: 0.5, "its own box, 40 + 4, not the stale report's 77")
+    }
+
+    /// A diagram that times out leaves the page (its render may still land on
+    /// top of the next one): the next diagram is drawn on a fresh page.
+    func testADiagramThatTimesOutLeavesThePageToTheNextOneFresh() async throws {
+        let page = try fakePage(staleReport: false)
+        let run = await runSession(["hang", "abcdef"], template: page, resources: page.deletingLastPathComponent(),
+                                   timeouts: [0.5, Self.offscreenRenderTimeout])
+        XCTAssertEqual(run.outcomes.first, .timedOut)
+        XCTAssertEqual(picture(run.outcomes.last)?.size.height ?? 0, 46, accuracy: 0.5)
+        XCTAssertEqual(run.pagesOpened, 2, "a fresh page after the timeout")
+        XCTAssertTrue(run.freed, "still alive: \(run.alive)")
     }
 
     /// Closing Print's window cancels its job: the render in flight ends at
     /// once as a timeout — no picture, and a broken diagram is NOT marked
     /// failed (a cancel says nothing about the diagram).
     func testACancelledOffscreenRenderIsATimeoutAndMarksNothing() async {
-        let template = Self.resources.appendingPathComponent("mermaid-template.html")
+        let session = OffscreenDiagramSession(width: 532, templateURL: Self.template, resourcesURL: Self.resources)
+        defer { session.close() }
         // Each runs in a task of its own (`bounded`), cancelled as the render
         // starts — the window closing then.
         let outcome = await bounded("a cancelled offscreen render",
                                     seconds: Self.offscreenRenderTimeout + Self.stepTimeout) {
             () -> DiagramPictures.Outcome in
             withUnsafeCurrentTask { $0?.cancel() }
-            return await OffscreenMermaidRender.render(source: Self.flowchart, width: 532,
-                                                       timeout: Self.offscreenRenderTimeout,
-                                                       templateURL: template, resourcesURL: Self.resources)
+            return await session.render(Self.flowchart, timeout: Self.offscreenRenderTimeout)
         }
         XCTAssertEqual(outcome, .timedOut, "not the picture it would have been")
 
         let broken = Self.broken + "\n%% " + UUID().uuidString
         let pictures = await bounded("a cancelled print job",
-                                     seconds: Self.offscreenRenderTimeout + Self.stepTimeout) {
+                                      seconds: Self.offscreenRenderTimeout + Self.stepTimeout) {
             await DiagramPictures.collect(sources: [broken], budget: 60, now: { Date() }) { source, _ in
                 withUnsafeCurrentTask { $0?.cancel() }
-                return await OffscreenMermaidRender.render(source: source, width: 532,
-                                                           timeout: Self.offscreenRenderTimeout,
-                                                           templateURL: template, resourcesURL: Self.resources)
+                return await session.render(source, timeout: Self.offscreenRenderTimeout)
             }
         }
         XCTAssertEqual(pictures?.isEmpty, true)
@@ -455,12 +582,17 @@ final class MermaidTemplateTests: XCTestCase {
         XCTAssertTrue(Self.appListsAnything(of: borderlessWindowWithWebView(accessibilityOff: true)),
                       "control: with the flag alone its web view is listed in its place")
 
-        let render = OffscreenMermaidRender(source: Self.flowchart, width: 532, timeout: Self.offscreenRenderTimeout,
-                                            templateURL: Self.resources.appendingPathComponent("mermaid-template.html"),
-                                            resourcesURL: Self.resources) { _ in }
-        render.start()
-        defer { render.cancel() }
-        guard let window = render.windowForTesting else { return XCTFail("the render has no window") }
+        let session = OffscreenDiagramSession(width: 532, templateURL: Self.template, resourcesURL: Self.resources)
+        let job = Task { @MainActor in await session.render(Self.flowchart, timeout: Self.offscreenRenderTimeout) }
+        defer {
+            job.cancel()
+            session.close()
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while session.windowForTesting == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        guard let window = session.windowForTesting else { return XCTFail("the session has no window") }
         XCTAssertTrue(window.isVisible, "still ordered in: WebKit paints only a view in a window on screen")
         XCTAssertFalse(Self.appListsAnything(of: window))
         XCTAssertFalse(window.canBecomeKey)

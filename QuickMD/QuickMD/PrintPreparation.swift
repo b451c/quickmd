@@ -53,9 +53,9 @@ enum PrintPreparation {
 
     /// Parses `documentText` for print and renders its diagrams — the ONE
     /// preparation Print and Export as PDF share. `renderDiagrams` is
-    /// `MermaidPDFRenderer.renderAll` in the app: asynchronous (an offscreen
-    /// web view per diagram, at most 20 s per document), so the main thread
-    /// stays free while it runs. A document without diagrams never asks it.
+    /// `MermaidPDFRenderer.renderAll` in the app: asynchronous (one offscreen
+    /// page for the job, at most 20 s per document), so the main thread stays
+    /// free while it runs. A document without diagrams never asks it.
     @MainActor
     static func prepare(documentText: String,
                         renderDiagrams: @MainActor ([String]) async -> [String: NSImage]) async
@@ -281,7 +281,7 @@ enum PrintPreparation {
 /// page generator, whichever path produced it.
 enum DiagramPictures {
 
-    /// One offscreen render (`OffscreenMermaidRender`).
+    /// One offscreen render (`OffscreenDiagramSession.render`).
     enum Outcome: Equatable {
         case rendered(NSImage)
         /// The template reported a failed render (Mermaid's error text).
