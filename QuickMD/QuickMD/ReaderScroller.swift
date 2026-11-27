@@ -9,6 +9,11 @@ import AppKit
 final class ReaderScroller: NSScroller {
     var onAction: (() -> Void)?
 
+    /// AppKit takes a scroller subclass for legacy-only unless it says
+    /// otherwise; this one draws nothing of its own, so it stays an overlay
+    /// scroller where the system shows those.
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+
     override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
         // Stopping a jump in flight puts the knob back where the clip is
         // (`reflectScrolledClipView`); the scroll view must scroll to the

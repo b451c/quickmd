@@ -191,6 +191,20 @@ final class FootnoteLandingMarkTests: XCTestCase {
                        "the document went where the reader set the scroller")
     }
 
+    /// The document's scroller is still an overlay scroller where the
+    /// system shows those: AppKit takes a scroller subclass for legacy-only
+    /// unless it says otherwise, which would put an always-visible track in
+    /// every document window and narrow the column.
+    func testTheDocumentsScrollerFollowsTheSystemsScrollerStyle() {
+        XCTAssertTrue(ReaderScroller.isCompatibleWithOverlayScrollers)
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        scrollView.hasVerticalScroller = true
+        scrollView.verticalScroller = ReaderScroller()
+        scrollView.scrollerStyle = .overlay
+        XCTAssertEqual(scrollView.scrollerStyle, .overlay)
+        XCTAssertEqual(scrollView.verticalScroller?.scrollerStyle, .overlay)
+    }
+
     /// Full strength for `hold`, then down to nothing over `fade`; with
     /// Reduce Motion, shown and then removed without a fade.
     func testTheMarkHoldsThenFadesOrWithReduceMotionJustGoes() throws {
