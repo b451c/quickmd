@@ -2353,6 +2353,82 @@ final class VerticalRhythmTests: XCTestCase {
 
     // MARK: - Print / PDF
 
+    /// H2 of the T3h review: a slice of a table broken between rows names
+    /// the rows it draws, with the header band when it starts the table or
+    /// repeats it, the rules it holds and the corners it rounds — and its
+    /// view is exactly the slice (and its head) tall.
+    func testATableSliceNamesItsRows() throws {
+        let header: CGFloat = 30, rule: CGFloat = 1, rows: [CGFloat] = [20, 25, 20, 22]
+        // Bottoms: 51, 77, 98, 121; cuts (under each rule): 52, 78, 99.
+        func view(_ slice: PrintRhythm.TableSlice) -> CGFloat {
+            let bands = slice.rows.map { rows[$0] }.reduce(0, +) + CGFloat(slice.rows.count - 1) * rule
+            return (slice.showsHeader ? header + rule : 0) + (slice.leadingRule ? rule : 0) + bands
+                + (slice.trailingRule ? rule : 0)
+        }
+        let first = try XCTUnwrap(PrintRhythm.tableSlice(offset: 0, height: 78, head: 0, header: header, rows: rows,
+                                                         rule: rule))
+        XCTAssertEqual(first, .init(rows: 0..<2, showsHeader: true, leadingRule: false, trailingRule: true,
+                                    roundsTop: true, roundsBottom: false))
+        XCTAssertEqual(view(first), 78, accuracy: 0.001)
+        let middle = try XCTUnwrap(PrintRhythm.tableSlice(offset: 77, height: 22, head: header, header: header,
+                                                          rows: rows, rule: rule))
+        XCTAssertEqual(middle, .init(rows: 2..<3, showsHeader: true, leadingRule: false, trailingRule: true,
+                                     roundsTop: false, roundsBottom: false))
+        XCTAssertEqual(view(middle), header + 22, accuracy: 0.001, "head + slice")
+        let last = try XCTUnwrap(PrintRhythm.tableSlice(offset: 98, height: 23, head: header, header: header,
+                                                        rows: rows, rule: rule))
+        XCTAssertEqual(last, .init(rows: 3..<4, showsHeader: true, leadingRule: false, trailingRule: false,
+                                   roundsTop: false, roundsBottom: true))
+        XCTAssertEqual(view(last), header + 23, accuracy: 0.001)
+        let unrepeated = try XCTUnwrap(PrintRhythm.tableSlice(offset: 77, height: 44, head: 0, header: header,
+                                                              rows: rows, rule: rule))
+        XCTAssertEqual(unrepeated, .init(rows: 2..<4, showsHeader: false, leadingRule: true, trailingRule: false,
+                                         roundsTop: false, roundsBottom: true), "a header too tall to repeat")
+        XCTAssertEqual(view(unrepeated), 44, accuracy: 0.001)
+        let whole = try XCTUnwrap(PrintRhythm.tableSlice(offset: 0, height: 121, head: 0, header: nil,
+                                                         rows: [30, 50, 39], rule: rule))
+        XCTAssertEqual(whole.rows, 0..<3)
+        XCTAssertFalse(whole.showsHeader)
+        XCTAssertNil(PrintRhythm.tableSlice(offset: 60, height: 18, head: header, header: header, rows: rows, rule: rule),
+                     "a slice that starts inside a row (one taller than a page): drawn clipped, as before")
+        XCTAssertNil(PrintRhythm.tableSlice(offset: 0, height: 60, head: 0, header: header, rows: rows, rule: rule),
+                     "a slice that ends inside a row")
+    }
+
+    /// H4 of the T3h review: with rows of fractional heights a slice ends AT
+    /// the cut and the next starts exactly the overlap above it — the rule
+    /// under the repeated header is never lost — and every slice is a run of
+    /// whole rows (`tableSlice` names it).
+    func testFractionalRowsResumeExactlyAtTheirCut() throws {
+        // Heights where `offset + (cut - offset)` is not `cut` in floating
+        // point (found by search): the table starts low on page 1 (its first
+        // slice ends at 53.47), and the old resume lost the rule after the
+        // next slice. A cut minus less than its half is not exact.
+        let rule: CGFloat = 1, header: CGFloat = 30.1
+        let rows = (0..<150).map { 21.37 + CGFloat($0 % 5) * 0.1 }
+        let total = header + rule + rows.reduce(0, +) + CGFloat(rows.count - 1) * rule
+        let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+        let above = PrintRhythm.Block(height: 624, spacingAbove: 0, keepsWithNext: false)
+        let table = PrintRhythm.Block(height: total, spacingAbove: 10, keepsWithNext: false, cuts: breaks.cuts,
+                                      cutOverlap: breaks.cutOverlap, repeatedHead: breaks.repeatedHead)
+        let slices = PrintRhythm.paginate([above, table], pageHeight: 712).filter { $0.block == 1 }
+        XCTAssertGreaterThan(slices.count, 2)
+        XCTAssertEqual(slices.first?.page, 0, "the table starts under the block above")
+        var covered = 0
+        for (index, slice) in slices.enumerated() {
+            if index > 0 {
+                XCTAssertTrue(breaks.cuts.contains { $0 - rule == slice.offset },
+                              "slice \(index) starts exactly the overlap above a cut: \(slice.offset)")
+            }
+            let named = try XCTUnwrap(PrintRhythm.tableSlice(offset: slice.offset, height: slice.height,
+                                                             head: slice.head, header: header, rows: rows, rule: rule),
+                                      "slice \(index) is whole rows")
+            XCTAssertEqual(named.rows.lowerBound, covered, "every row once, in order")
+            covered = named.rows.upperBound
+        }
+        XCTAssertEqual(covered, rows.count)
+    }
+
     func testPrintGapsMatchTheScreen() {
         let markdown = """
         ---

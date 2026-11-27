@@ -578,6 +578,73 @@ enum PrintRhythm {
         return (cuts, rule, header ?? 0)
     }
 
+    /// The rows of a printed table one slice draws (H2 of the T3h review):
+    /// a slice of a table broken between rows is drawn as a table of ITS
+    /// rows only — never the whole table clipped, which cost every page the
+    /// whole table (quadratic) — with the header band when it starts the
+    /// table or repeats it, and rounded only at the table's real ends.
+    struct TableSlice: Equatable {
+        /// The rows, as indices into the table's rows.
+        let rows: Range<Int>
+        /// The header band above them: the table's first slice, or one that
+        /// repeats it (`Slice.head`).
+        let showsHeader: Bool
+        /// The rule above the first row when no header band is (a continued
+        /// slice of a table whose header is not repeated): the overlap.
+        let leadingRule: Bool
+        /// The rule under the last row: the slice ends at a cut, not at the
+        /// table's end.
+        let trailingRule: Bool
+        /// Rounded corners: only at the table's real top and bottom.
+        let roundsTop: Bool
+        let roundsBottom: Bool
+    }
+
+    /// The rows slice (`offset`, `height`, `head`) of a table whose bands
+    /// are `header`, `rows` and `rule` (`tableBreaks`' input) draws; nil when
+    /// the slice does not start at the table's top or under a row, or does
+    /// not end at a cut or the table's end (a row taller than a page, cut
+    /// where the page ends): that slice is drawn as before, clipped. The
+    /// view it describes is exactly `head + height` tall.
+    static func tableSlice(offset: CGFloat, height: CGFloat, head: CGFloat,
+                           header: CGFloat?, rows: [CGFloat], rule: CGFloat) -> TableSlice? {
+        guard !rows.isEmpty else { return nil }
+        let tolerance: CGFloat = 0.001
+        var bottoms: [CGFloat] = []
+        var y = header.map { $0 + rule } ?? 0
+        for row in rows {
+            y += row
+            bottoms.append(y)
+            y += rule
+        }
+        let total = bottoms[bottoms.count - 1]
+        let first: Int
+        if abs(offset) <= tolerance {
+            first = 0
+        } else if let row = bottoms.firstIndex(where: { abs($0 - offset) <= tolerance }), row + 1 < rows.count {
+            first = row + 1
+        } else {
+            return nil
+        }
+        let end = offset + height
+        let last: Int
+        let closesTable: Bool
+        if abs(end - total) <= tolerance {
+            last = rows.count - 1
+            closesTable = true
+        } else if let row = bottoms.firstIndex(where: { abs($0 + rule - end) <= tolerance }) {
+            last = row
+            closesTable = false
+        } else {
+            return nil
+        }
+        guard last >= first else { return nil }
+        let startsTable = first == 0
+        return TableSlice(rows: first..<(last + 1), showsHeader: startsTable ? header != nil : head > 0,
+                          leadingRule: !startsTable && head <= 0, trailingRule: !closesTable,
+                          roundsTop: startsTable, roundsBottom: closesTable)
+    }
+
     /// The least of a sliced block that has to fit below a heading kept with
     /// it: two lines of body text.
     static let minimumFirstSlice: CGFloat = 40
@@ -617,28 +684,30 @@ enum PrintRhythm {
             bottom = y + head + height
             pageIsEmpty = false
         }
-        /// The first slice of a block taller than a page in `room` below a
-        /// heading run: all of the room, or up to its last cut point that
-        /// fits; nil when less than `minimumFirstSlice` fits.
-        func firstSlice(of block: Block, room: CGFloat) -> CGFloat? {
+        /// Where the first slice of a block taller than a page ends in `room`
+        /// below a heading run: all of the room, or its last cut point that
+        /// fits (`atCut`); nil when less than `minimumFirstSlice` fits.
+        func firstSlice(of block: Block, room: CGFloat) -> (end: CGFloat, atCut: Bool)? {
             let end = block.cuts.isEmpty ? room : block.cuts.last { $0 <= room }
             guard let end, end >= minimumFirstSlice else { return nil }
-            return end
+            return (end, !block.cuts.isEmpty)
         }
-        /// The slice of `block` from `offset` in `room`: the rest when it
-        /// fits; else up to the last cut point that fits (and holds more
-        /// than the overlap, so every slice moves on); else the room.
-        func slice(of block: Block, from offset: CGFloat, room: CGFloat) -> CGFloat {
-            let rest = block.height - offset
-            guard rest > room else { return rest }
+        /// Where the slice of `block` from `offset` in `room` ends: the
+        /// block's end when the rest fits; else the last cut point that fits
+        /// (and holds more than the overlap, so every slice moves on) — the
+        /// cut ITSELF, never `offset` plus a difference that rounds; else the
+        /// room's end.
+        func slice(of block: Block, from offset: CGFloat, room: CGFloat) -> (end: CGFloat, atCut: Bool) {
+            guard block.height - offset > room else { return (block.height, false) }
             if let cut = block.cuts.last(where: { $0 > offset + block.cutOverlap && $0 <= offset + room }) {
-                return cut - offset
+                return (cut, true)
             }
-            return room
+            return (offset + room, false)
         }
-        /// Where the slice after one ending at `end` starts.
-        func resume(_ block: Block, after end: CGFloat) -> CGFloat {
-            block.cuts.contains(end) ? end - block.cutOverlap : end
+        /// Where the slice after one ending at `end` starts: the overlap above
+        /// a cut (the rule under the last row comes again), else `end`.
+        func resume(_ block: Block, after end: (end: CGFloat, atCut: Bool)) -> CGFloat {
+            end.atCut ? end.end - block.cutOverlap : end.end
         }
         func newPage() {
             page += 1
@@ -703,7 +772,7 @@ enum PrintRhythm {
             let top = pageIsEmpty ? 0 : bottom + block.spacingAbove
             let startsHere = !run.isEmpty || (!block.cuts.isEmpty && !pageIsEmpty)
             if startsHere, let first = firstSlice(of: block, room: pageHeight - top) {
-                put(index, height: first, at: top)
+                put(index, height: first.end, at: top)
                 offset = resume(block, after: first)
             }
             // A head that would take half the page is not repeated.
@@ -711,9 +780,9 @@ enum PrintRhythm {
             while offset < block.height {
                 if !pageIsEmpty { newPage() }
                 let repeated = offset > 0 ? head : 0
-                let height = slice(of: block, from: offset, room: pageHeight - repeated)
-                put(index, offset: offset, height: height, head: repeated, at: 0)
-                offset = resume(block, after: offset + height)
+                let end = slice(of: block, from: offset, room: pageHeight - repeated)
+                put(index, offset: offset, height: end.end - offset, head: repeated, at: 0)
+                offset = resume(block, after: end)
             }
         }
         return slices
