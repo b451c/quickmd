@@ -239,14 +239,25 @@ extension PrintedGrid: PrintedBands {
 
 /// Where a block taller than a page may be cut (V3 of the rev-t8 review): a
 /// cut never goes through a line of text, so no word is printed on two
-/// pages. The lines are every line of text the block draws — side by side
-/// ones too (a table row's cells): PDFKit's lines of the block drawn alone
-/// into a one-page PDF. A cut is allowed only in a gap no line crosses,
-/// in its middle.
+/// pages, and no line is in the text of two pages (a search hit or a copy
+/// on a page that does not show it). The lines are every line of text the
+/// block draws — side by side ones too (a table row's cells): PDFKit's
+/// lines of the block drawn alone into a one-page PDF, their ink PDFKit's
+/// character boxes. A cut is allowed only in a gap no line crosses.
 enum PrintedLineCuts {
+    /// How near a page's clip may come to the glyphs of a line the page
+    /// does not draw before PDFKit reads that line into the page's text
+    /// anyway — the WHOLE line, for one glyph in reach. It grows with the
+    /// type; measured 2026-11-27 on macOS 27.2, the same in every font
+    /// tried: 1.15 pt at 9 to 12 pt type, 1.2 at 14, 1.25 at 20, 1.35 at
+    /// 28, 1.5 at 40. From the taller line's box (`lineHeight`, about 1.18
+    /// times the type in the system font, never less than the type): those
+    /// figures plus 0.1 pt or more at every size measured.
+    static func textReach(lineHeight: CGFloat) -> CGFloat { 1.12 + lineHeight / 80 }
+
     /// Draws a block (`draw`, its render closure) alone into a one-page PDF
-    /// of `size` and reads where it may be cut: offsets from its top.
-    static func cuts(drawing draw: (CGContext) -> Void, size: CGSize) -> [CGFloat] {
+    /// of `size` and reads where it may be cut, from its top.
+    static func cuts(drawing draw: (CGContext) -> Void, size: CGSize) -> [PrintRhythm.LineCut] {
         #if DEBUG
         scratches.record()
         #endif
@@ -261,13 +272,24 @@ enum PrintedLineCuts {
         guard let page = PDFDocument(data: data as Data)?.page(at: 0),
               let all = page.selection(for: box) else { return [] }
         let lines = all.selectionsByLine().map { $0.bounds(for: page) }.filter { !$0.isEmpty }
-        return cuts(lines: lines, height: size.height)
+        // Only the boxes: past a line break `characterBounds(at:)` does not
+        // index `page.string` (T3k), and no character is looked up here.
+        let glyphs = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }
+        return cuts(lines: lines, glyphs: glyphs, height: size.height)
     }
 
     /// The gaps between `lines` (PDF space: y up, in a block `height` tall)
-    /// that no line crosses, as offsets from the block's top: the middle of
-    /// each gap between the lines' joined vertical extents.
-    static func cuts(lines: [CGRect], height: CGFloat) -> [CGFloat] {
+    /// that no line crosses — between the lines' joined vertical extents —
+    /// as cuts from the block's top. A line's ink is the union of the
+    /// `glyphs` (character boxes) whose middle lies in it, the line itself
+    /// when none does. The slice above ends in the gap's middle, moved up
+    /// to `textReach` above the lower line's ink when nearer; the slice
+    /// below starts there, moved down to `textReach` below the upper line's
+    /// ink; neither edge enters an ink. So the inks need to be `textReach`
+    /// apart, not twice that: 14 pt body text's are about 4 pt. Closer
+    /// (an accented capital under a descender: 0.6 pt): the gap's middle,
+    /// not clean.
+    static func cuts(lines: [CGRect], glyphs: [CGRect], height: CGFloat) -> [PrintRhythm.LineCut] {
         let extents = lines.map { (top: height - $0.maxY, bottom: height - $0.minY) }.sorted { $0.top < $1.top }
         var joined: [(top: CGFloat, bottom: CGFloat)] = []
         for extent in extents {
@@ -277,8 +299,29 @@ enum PrintedLineCuts {
                 joined.append(extent)
             }
         }
-        return zip(joined, joined.dropFirst()).compactMap { upper, lower in
-            lower.top > upper.bottom ? (upper.bottom + lower.top) / 2 : nil
+        var ink: [(top: CGFloat, bottom: CGFloat)?] = Array(repeating: nil, count: joined.count)
+        for glyph in glyphs where glyph.width > 0 && glyph.height > 0 {
+            let top = height - glyph.maxY, bottom = height - glyph.minY, middle = (top + bottom) / 2
+            // The last extent starting at or above the middle.
+            var low = 0, high = joined.count
+            while low < high {
+                let probe = (low + high) / 2
+                if joined[probe].top <= middle { low = probe + 1 } else { high = probe }
+            }
+            guard low > 0, middle <= joined[low - 1].bottom else { continue }
+            ink[low - 1] = ink[low - 1].map { (min($0.top, top), max($0.bottom, bottom)) } ?? (top, bottom)
+        }
+        return joined.indices.dropLast().compactMap { index in
+            let upper = joined[index], lower = joined[index + 1]
+            guard lower.top > upper.bottom else { return nil }
+            let middle = (upper.bottom + lower.top) / 2
+            let above = ink[index]?.bottom ?? upper.bottom, below = ink[index + 1]?.top ?? lower.top
+            let reach = textReach(lineHeight: max(upper.bottom - upper.top, lower.bottom - lower.top))
+            guard below - above >= reach else {
+                return PrintRhythm.LineCut(end: middle, start: middle, isClean: false)
+            }
+            return PrintRhythm.LineCut(end: max(above, min(middle, below - reach)),
+                                       start: min(below, max(middle, above + reach)), isClean: true)
         }
     }
 
@@ -358,14 +401,14 @@ enum PrintedLayout {
     /// its lines (`PrintedLineCuts`) — read from the same render drawn
     /// into a scratch PDF, never a second layout.
     @MainActor static func measure(_ view: some View, cutsPast threshold: CGFloat)
-        -> (size: CGSize, lineCuts: [CGFloat])? {
+        -> (size: CGSize, lineCuts: [PrintRhythm.LineCut])? {
         #if DEBUG
         measured.record()
         if let failing = failingForTesting, measured.count == failing { return nil }
         #endif
         let renderer = ImageRenderer(content: view)
         renderer.scale = 1
-        var result: (size: CGSize, lineCuts: [CGFloat])?
+        var result: (size: CGSize, lineCuts: [PrintRhythm.LineCut])?
         renderer.render { laidOut, draw in
             result = (laidOut, laidOut.height > threshold ? PrintedLineCuts.cuts(drawing: draw, size: laidOut) : [])
         }

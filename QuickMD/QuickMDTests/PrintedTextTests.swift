@@ -574,12 +574,19 @@ final class PrintCutTests: XCTestCase {
         (0..<count).map { String(format: "%@%04d", tag, $0) }
     }
 
+    /// `markdown` exported as Export as PDF does.
+    private func exported(_ markdown: String) async throws -> PDFDocument {
+        let document = await PDFExportManager.prepare(documentText: markdown)
+        return try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+    }
+
     /// Every tagged word of `markdown`'s export: the pages it is PRINTED on
     /// (its bounds hold dark ink on the page drawn at 2 px per point).
     private func printedPages(_ markdown: String, words: [String]) async throws -> [String: [Int]] {
-        let document = await PDFExportManager.prepare(documentText: markdown)
-        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
-        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        try printedPages(in: try await exported(markdown), words: words)
+    }
+
+    private func printedPages(in pdf: PDFDocument, words: [String]) throws -> [String: [Int]] {
         var rasters: [Int: (bytes: [UInt8], width: Int, height: Int)] = [:]
         func raster(_ index: Int) throws -> (bytes: [UInt8], width: Int, height: Int) {
             if let done = rasters[index] { return done }
@@ -617,10 +624,34 @@ final class PrintCutTests: XCTestCase {
         return printed
     }
 
+    /// The text of the pages (PDFKit's `page.string`, page after page:
+    /// what Preview's search finds, what a copy of the whole document
+    /// holds) has each word of every group exactly once, each group in its
+    /// order — never the line at a cut on two pages.
+    private func assertTextHoldsEachOnce(_ label: String, _ pdf: PDFDocument, groups: [[String]],
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        let wanted = Set(groups.joined())
+        let text = (0..<pdf.pageCount).flatMap { index in
+            (pdf.page(at: index)?.string ?? "").split { !$0.isLetter && !$0.isNumber }.map(String.init)
+                .filter(wanted.contains)
+        }
+        let counts = Dictionary(text.map { ($0, 1) }, uniquingKeysWith: +)
+        for group in groups {
+            let wrong = group.filter { counts[$0] != 1 }
+            XCTAssertEqual(wrong.count, 0, "\(label): not once in the pages' text: "
+                           + "\(wrong.prefix(4).map { "\($0) ×\(counts[$0] ?? 0)" })", file: file, line: line)
+            let members = Set(group)
+            XCTAssertTrue(wrong.count > 0 || text.filter(members.contains) == group,
+                          "\(label): the pages' text out of order", file: file, line: line)
+        }
+    }
+
     private func assertEveryWordPrintedOnce(_ label: String, _ markdown: String, _ tags: [String],
                                             count: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
         let all = tags.flatMap { words($0, count) }
-        let printed = try await printedPages(markdown, words: all)
+        let pdf = try await exported(markdown)
+        let printed = try printedPages(in: pdf, words: all)
+        assertTextHoldsEachOnce(label, pdf, groups: tags.map { words($0, count) }, file: file, line: line)
         let pages = Set(printed.values.flatMap { $0 })
         XCTAssertGreaterThan(pages.count, 1, "\(label): taller than a page", file: file, line: line)
         let missing = all.filter { printed[$0] == nil }
@@ -630,22 +661,25 @@ final class PrintCutTests: XCTestCase {
                        file: file, line: line)
     }
 
+    /// Every kind of block that can be taller than a page. The words carry
+    /// an ascender and a descender, as text does: the lines' glyphs come
+    /// as close as in a page of prose (about 4 pt at 14 pt body text).
     func testATallBlockOfTextIsCutBetweenLines() async throws {
-        let p = words("p", 900).joined(separator: " ")
-        try await assertEveryWordPrintedOnce("paragraph", p, ["p"], count: 900)
-        try await assertEveryWordPrintedOnce("list item", "- " + words("i", 900).joined(separator: " "), ["i"], count: 900)
-        try await assertEveryWordPrintedOnce("quote", "> " + words("q", 900).joined(separator: " "), ["q"], count: 900)
-        try await assertEveryWordPrintedOnce("alert", "> [!NOTE]\n> " + words("a", 900).joined(separator: " "),
-                                            ["a"], count: 900)
-        try await assertEveryWordPrintedOnce("summary", "<details>\n<summary>" + words("d", 700).joined(separator: " ")
-                                                + "</summary>\n\nBody.\n\n</details>", ["d"], count: 700)
-        try await assertEveryWordPrintedOnce("footnotes", "Text[^1].\n\n[^1]: " + words("f", 900).joined(separator: " "),
-                                            ["f"], count: 900)
-        try await assertEveryWordPrintedOnce("code", "```\n" + words("c", 90).map { "\($0) a line of code" }
-                                                .joined(separator: "\n") + "\n```", ["c"], count: 90)
+        let p = words("lp", 900).joined(separator: " ")
+        try await assertEveryWordPrintedOnce("paragraph", p, ["lp"], count: 900)
+        try await assertEveryWordPrintedOnce("list item", "- " + words("lj", 900).joined(separator: " "), ["lj"], count: 900)
+        try await assertEveryWordPrintedOnce("quote", "> " + words("lq", 900).joined(separator: " "), ["lq"], count: 900)
+        try await assertEveryWordPrintedOnce("alert", "> [!NOTE]\n> " + words("lg", 900).joined(separator: " "),
+                                            ["lg"], count: 900)
+        try await assertEveryWordPrintedOnce("summary", "<details>\n<summary>" + words("ly", 700).joined(separator: " ")
+                                                + "</summary>\n\nBody.\n\n</details>", ["ly"], count: 700)
+        try await assertEveryWordPrintedOnce("footnotes", "Text[^1].\n\n[^1]: " + words("fp", 900).joined(separator: " "),
+                                            ["fp"], count: 900)
+        try await assertEveryWordPrintedOnce("code", "```\n" + words("cy", 90).map { "\($0) a line of code" }
+                                                .joined(separator: "\n") + "\n```", ["cy"], count: 90)
         try await assertEveryWordPrintedOnce("details body", "<details>\n<summary>More</summary>\n\n"
-                                                + words("b", 900).joined(separator: " ") + "\n\n</details>",
-                                            ["b"], count: 900)
+                                                + words("bg", 900).joined(separator: " ") + "\n\n</details>",
+                                            ["bg"], count: 900)
     }
 
     /// A listing longer than a page (the common case): every line number
@@ -657,14 +691,30 @@ final class PrintCutTests: XCTestCase {
         let markdown = "```\n" + numbers.enumerated().map { index, number in
             "\(number) let x = \(index)" + (index % 13 == 5 ? long.replacingOccurrences(of: "t0", with: "t\(index)x") : "")
         }.joined(separator: "\n") + "\n```"
-        let printed = try await printedPages(markdown, words: numbers)
+        let pdf = try await exported(markdown)
+        let printed = try printedPages(in: pdf, words: numbers)
         XCTAssertEqual(numbers.filter { printed[$0]?.count != 1 }, [], "every line number printed once")
         let pages = numbers.compactMap { printed[$0]?.first }
         XCTAssertEqual(pages, pages.sorted(), "in order")
         XCTAssertGreaterThan(Set(pages).count, 2, "over pages")
         let tails = (0..<200).filter { $0 % 13 == 5 }.flatMap { index in (0..<12).map { String(format: "t%dx%03d", index, $0) } }
-        let wrapped = try await printedPages(markdown, words: tails)
+        let wrapped = try printedPages(in: pdf, words: tails)
         XCTAssertEqual(tails.filter { wrapped[$0]?.count != 1 }, [], "every word of the wrapped lines once")
+        assertTextHoldsEachOnce("code", pdf, groups: [numbers, tails])
+    }
+
+    /// The text of the pages of a long paragraph (the lead's pin, V3
+    /// follow-up): each word once, in order. PDFKit reads a glyph into a
+    /// page's text when the page's clip comes within about 1.2 pt of it,
+    /// drawn or not, and body text's lines are 0.5 pt apart: the line at
+    /// each cut was in the text of both pages (34 words over 4 pages).
+    func testThePagesTextHoldsEveryWordOfALongParagraphOnce() async throws {
+        let paragraph = words("p", 1500)
+        let pdf = try await exported(paragraph.joined(separator: " "))
+        XCTAssertGreaterThan(pdf.pageCount, 2)
+        assertTextHoldsEachOnce("paragraph", pdf, groups: [paragraph])
+        let printed = try printedPages(in: pdf, words: paragraph)
+        XCTAssertEqual(paragraph.filter { printed[$0]?.count != 1 }, [], "every word printed once")
     }
 
     /// The scratch PDF that reads lines is drawn only for a block taller than
@@ -744,49 +794,139 @@ final class PrintCutTests: XCTestCase {
     /// One table row taller than a page: all its cells are cut at one gap
     /// between lines that each of them has — cells of different lengths.
     func testATableRowTallerThanAPageIsCutBetweenLinesOfEveryCell() async throws {
-        let markdown = "| A | B |\n|---|---|\n| before | row |\n| " + words("r", 700).joined(separator: " ")
-            + " | " + words("s", 250).joined(separator: " ") + " |\n| after | row |"
-        let all = words("r", 700) + words("s", 250)
-        let printed = try await printedPages(markdown, words: all)
+        let markdown = "| A | B |\n|---|---|\n| before | row |\n| " + words("rg", 700).joined(separator: " ")
+            + " | " + words("sy", 250).joined(separator: " ") + " |\n| after | row |"
+        let all = words("rg", 700) + words("sy", 250)
+        let pdf = try await exported(markdown)
+        let printed = try printedPages(in: pdf, words: all)
+        assertTextHoldsEachOnce("tall row", pdf, groups: [words("rg", 700), words("sy", 250)])
         XCTAssertGreaterThan(Set(printed.values.flatMap { $0 }).count, 1)
         XCTAssertEqual(all.filter { printed[$0] == nil }, [], "lost")
         XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
     }
 
-    /// The gaps no line crosses, in their middle; lines that overlap (side
-    /// by side cells, a taller line) leave no gap between them.
+    /// The gaps no line crosses; lines that overlap (side by side cells, a
+    /// taller line) leave no gap between them. Without character boxes a
+    /// line's ink is the line: a 1 pt gap is cut in its middle, not clean.
     func testCutsAreTheGapsNoLineCrosses() {
         // PDF space, a block 100 tall: lines at 0-17, 18-35 (from the top),
         // a side-by-side line 30-50, then 60-80.
         let lines = [CGRect(x: 0, y: 83, width: 50, height: 17), CGRect(x: 0, y: 65, width: 50, height: 17),
                      CGRect(x: 60, y: 50, width: 50, height: 20), CGRect(x: 0, y: 20, width: 50, height: 20)]
-        XCTAssertEqual(PrintedLineCuts.cuts(lines: lines, height: 100), [17.5, 55])
-        XCTAssertEqual(PrintedLineCuts.cuts(lines: [], height: 100), [])
+        XCTAssertEqual(PrintedLineCuts.cuts(lines: lines, glyphs: [], height: 100),
+                       [PrintRhythm.LineCut(end: 17.5, start: 17.5, isClean: false),
+                        PrintRhythm.LineCut(end: 55, start: 55, isClean: true)])
+        XCTAssertEqual(PrintedLineCuts.cuts(lines: [], glyphs: [], height: 100), [])
+    }
+
+    /// The cut's edges keep every line out of the text of the page that
+    /// does not draw it, at the sizes print uses and beyond (PDFKit's reach
+    /// grows with the type): one block, drawn into two pages clipped at its
+    /// first clean cut — the upper page to `end`, the lower from `start` —
+    /// and read back. (At 40 pt the system font's line boxes overlap, at 28
+    /// they are 0.01 pt apart: no gap no line crosses, no cut; print draws
+    /// nothing that large in a block that can be taller than a page.)
+    @MainActor
+    func testACutKeepsEachLineOutOfTheOtherPagesTextAtEverySize() throws {
+        for type in [9.0, 11, 12, 14, 20, 28] as [CGFloat] {
+            let tokens = words("lpg", 60)
+            let view = Text(tokens.joined(separator: " ")).font(.system(size: type))
+                .frame(width: 300).fixedSize(horizontal: false, vertical: true)
+            var pages: [String] = []
+            ImageRenderer(content: view).render { size, draw in
+                guard let cut = PrintedLineCuts.cuts(drawing: draw, size: size).first(where: \.isClean) else { return }
+                for clip in [CGRect(x: 0, y: size.height - cut.end, width: size.width, height: cut.end),
+                             CGRect(x: 0, y: 0, width: size.width, height: size.height - cut.start)] {
+                    let data = NSMutableData()
+                    var box = CGRect(origin: .zero, size: size)
+                    guard let consumer = CGDataConsumer(data: data),
+                          let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return }
+                    context.beginPDFPage(nil)
+                    context.clip(to: clip)
+                    draw(context)
+                    context.endPDFPage()
+                    context.closePDF()
+                    pages.append(PDFDocument(data: data as Data)?.page(at: 0)?.string ?? "")
+                }
+            }
+            XCTAssertEqual(pages.count, 2, "\(type) pt: a clean cut")
+            let read = pages.map { Set($0.split { !$0.isLetter && !$0.isNumber }.map(String.init)) }
+            XCTAssertEqual(tokens.filter { token in read.filter { $0.contains(token) }.count != 1 }, [],
+                           "\(type) pt: every word in the text of exactly one page")
+        }
+    }
+
+    /// Body text's lines nearly touch (14 pt: 0.5 pt between their boxes)
+    /// while their glyphs leave about 4 pt: the page above ends at least
+    /// `textReach` above the lower line's glyphs, the page below starts at
+    /// least `textReach` below the upper line's, neither edge in a glyph.
+    /// Glyphs closer than that (an accented capital under a descender): the
+    /// gap's middle, not clean.
+    func testACutKeepsEachLineInTheTextOfItsOwnPage() throws {
+        // From the top of a block 100 tall: lines 0-16.5 and 17-33.5, their
+        // glyphs 3.4-16 and 20.4-33.
+        func box(_ top: CGFloat, _ bottom: CGFloat) -> CGRect {
+            CGRect(x: 0, y: 100 - bottom, width: 50, height: bottom - top)
+        }
+        let lines = [box(0, 16.5), box(17, 33.5)], reach = PrintedLineCuts.textReach(lineHeight: 16.5)
+        let cut = try XCTUnwrap(PrintedLineCuts.cuts(lines: lines, glyphs: [box(3.4, 16), box(20.4, 33)],
+                                                     height: 100).first)
+        XCTAssertTrue(cut.isClean)
+        XCTAssertGreaterThanOrEqual(cut.end, 16, "the upper line's glyphs whole above the cut")
+        XCTAssertLessThanOrEqual(cut.end, 20.4 - reach, "the lower line out of the upper page's text")
+        XCTAssertGreaterThanOrEqual(cut.start, 16 + reach, "the upper line out of the lower page's text")
+        XCTAssertLessThanOrEqual(cut.start, 20.4, "the lower line's glyphs whole below the cut")
+        XCTAssertEqual(cut.end, 16.75, accuracy: 0.001, "the page above ends between the lines' boxes")
+        XCTAssertEqual(PrintedLineCuts.cuts(lines: lines, glyphs: [box(3.4, 16), box(17.1, 33)], height: 100),
+                       [PrintRhythm.LineCut(end: 16.75, start: 16.75, isClean: false)])
+        // A box whose middle lies in no line is no line's ink.
+        XCTAssertEqual(PrintedLineCuts.cuts(lines: lines, glyphs: [box(3.4, 16), box(20.4, 33), box(16.6, 16.9)],
+                                            height: 100).first, cut)
     }
 
     /// Pagination: a block of text ends each slice at the last gap that
     /// fits and resumes right there; a table keeps its row cuts and cuts a
     /// row only where no row cut fits; with no gap at all, the room's end.
     func testSlicesEndAtTheLastLineThatFits() {
-        let gaps = stride(from: CGFloat(17), to: 2000, by: 17).map { $0 }
+        let gaps = stride(from: CGFloat(17), to: 2000, by: 17).map {
+            PrintRhythm.LineCut(end: $0, start: $0 + 1.5, isClean: true)
+        }
         var text = PrintRhythm.Block(height: 2000, spacingAbove: 0, keepsWithNext: false)
         text.lineCuts = gaps
         let slices = PrintRhythm.paginate([text], pageHeight: 700)
         XCTAssertEqual(slices.first?.height, 697)
         for (slice, next) in zip(slices, slices.dropFirst()) {
-            XCTAssertEqual(next.offset, slice.offset + slice.height, "resumes at the cut, no overlap")
-            XCTAssertTrue(gaps.contains(slice.offset + slice.height), "ends at a gap")
+            let cut = gaps.first { $0.end == slice.offset + slice.height }
+            XCTAssertNotNil(cut, "ends at a gap")
+            XCTAssertEqual(next.offset, cut?.start, "the next starts at the cut's start, the strip drawn nowhere")
         }
         XCTAssertEqual(slices.last.map { $0.offset + $0.height }, 2000)
+        // The strip between a cut's edges moves the next room down with it:
+        // every slice ends at the same gap as with single-edge cuts or a
+        // later one, never a page more.
+        var single = text
+        single.lineCuts = gaps.map { PrintRhythm.LineCut(end: $0.end, start: $0.end, isClean: true) }
+        let plainSlices = PrintRhythm.paginate([single], pageHeight: 700)
+        XCTAssertLessThanOrEqual(slices.count, plainSlices.count)
+        for (stripped, plain) in zip(slices, plainSlices) {
+            XCTAssertGreaterThanOrEqual(stripped.offset + stripped.height, plain.offset + plain.height)
+        }
+        // A cut that is not clean is still the cut: the last gap that fits.
+        var mixed = PrintRhythm.Block(height: 2000, spacingAbove: 0, keepsWithNext: false)
+        mixed.lineCuts = [PrintRhythm.LineCut(end: 650, start: 651.6, isClean: true),
+                          PrintRhythm.LineCut(end: 690, start: 690, isClean: false)]
+        XCTAssertEqual(PrintRhythm.paginate([mixed], pageHeight: 700).first?.height, 690)
 
         var table = PrintRhythm.Block(height: 1900, spacingAbove: 0, keepsWithNext: false,
                                       cuts: [100, 200, 1700], cutOverlap: 1, repeatedHead: 30)
-        table.lineCuts = stride(from: CGFloat(217), to: 1700, by: 17).map { $0 }
+        table.lineCuts = stride(from: CGFloat(217), to: 1700, by: 17).map {
+            PrintRhythm.LineCut(end: $0, start: $0, isClean: true)
+        }
         let tableSlices = PrintRhythm.paginate([table], pageHeight: 700)
         XCTAssertEqual(tableSlices[0].height, 200, "the row cut, not a line in the next row")
         XCTAssertEqual(tableSlices[1].offset, 199, "after a row cut: its rule again")
         let inRow = tableSlices[1].offset + tableSlices[1].height
-        XCTAssertTrue(table.lineCuts.contains(inRow), "inside the tall row: a gap between its lines")
+        XCTAssertTrue(table.lineCuts.contains { $0.end == inRow }, "inside the tall row: a gap between its lines")
         XCTAssertEqual(tableSlices[2].offset, inRow, "resumes there, no overlap")
 
         let plain = PrintRhythm.Block(height: 1500, spacingAbove: 0, keepsWithNext: false)

@@ -920,7 +920,7 @@ class PDFExportManager {
         // its lines (`PrintedLineCuts`, V3): no word on two pages.
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
         var bandsByBlock: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat])] = [:]
-        var lineCutsByBlock: [MarkdownBlock.ID: [CGFloat]] = [:]
+        var lineCutsByBlock: [MarkdownBlock.ID: [PrintRhythm.LineCut]] = [:]
 
         for block in blocks {
             if let table = MarkdownPrintableBlockView.printedTable(block) {
@@ -1107,10 +1107,10 @@ class PDFExportManager {
     /// of the row drawn alone, or of a key-value table drawn whole), as
     /// offsets from the table's top. Other rows are never cut.
     private static func rowLineCuts(of block: MarkdownBlock, bands: (header: CGFloat?, rows: [CGFloat]),
-                                    room: CGFloat) -> [CGFloat] {
+                                    room: CGFloat) -> [PrintRhythm.LineCut] {
         let rule = PrintedTableBox.rule
-        var cuts: [CGFloat] = []
-        var whole: [CGFloat]?
+        var cuts: [PrintRhythm.LineCut] = []
+        var whole: [PrintRhythm.LineCut]?
         var top = bands.header.map { $0 + rule } ?? 0
         for (index, height) in bands.rows.enumerated() {
             defer { top += height + rule }
@@ -1121,7 +1121,7 @@ class PDFExportManager {
                 let row = MarkdownPrintableBlockView(block: block, tableSlice: alone)
                     .frame(width: contentWidth)
                     .fixedSize(horizontal: false, vertical: true)
-                cuts += (PrintedLayout.measure(row, cutsPast: 0)?.lineCuts ?? []).map { $0 + top }
+                cuts += (PrintedLayout.measure(row, cutsPast: 0)?.lineCuts ?? []).map { $0.shifted(by: top) }
             } else {
                 if whole == nil {
                     let table = MarkdownPrintableBlockView(block: block)
@@ -1129,7 +1129,7 @@ class PDFExportManager {
                         .fixedSize(horizontal: false, vertical: true)
                     whole = PrintedLayout.measure(table, cutsPast: 0)?.lineCuts ?? []
                 }
-                cuts += (whole ?? []).filter { $0 > top && $0 < top + height }
+                cuts += (whole ?? []).filter { $0.end > top && $0.start < top + height }
             }
         }
         return cuts
