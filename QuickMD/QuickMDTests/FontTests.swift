@@ -341,6 +341,154 @@ final class FontTests: XCTestCase {
         }
     }
 
+    // MARK: - Emphasis in a family without an italic face (T5e)
+
+    /// Whether `font` draws slanted: an italic or oblique face, or a face
+    /// with a skewing text matrix. (A role: never a font name.)
+    private func isSlanted(_ font: NSFont) -> Bool {
+        font.fontDescriptor.symbolicTraits.contains(.italic) || font.textTransform.m21 != 0
+    }
+
+    /// Installed families with no italic or oblique member (Hiragino Sans is
+    /// one on every macOS QuickMD runs on).
+    private static let familiesWithoutItalic: [String] = NSFontManager.shared.availableFontFamilies.filter { family in
+        guard DocumentFonts.isInstalled(family),
+              let members = NSFontManager.shared.availableMembers(ofFontFamily: family) else { return false }
+        return !members.contains { member in
+            (member.count > 3 ? member[3] as? UInt : nil).map { NSFontTraitMask(rawValue: $0).contains(.italicFontMask) } ?? false
+        }
+    }
+
+    /// Every family without an italic face gets a slanted one for emphasis
+    /// and for bold emphasis: its own upright face (regular, bold) under a
+    /// skew, with the same size, line metrics and glyph advances. Until 1.17
+    /// emphasis came out upright — invisible.
+    func testEmphasisInAFamilyWithoutAnItalicFaceIsSlanted() {
+        XCTAssertFalse(Self.familiesWithoutItalic.isEmpty)
+        for family in Self.familiesWithoutItalic {
+            let fonts = DocumentFonts(body: family, code: family)
+            for weight in [NSFont.Weight.regular, .bold] {
+                for monospaced in [false, true] {
+                    let upright = fonts.appKit(size: 14, weight: weight, monospaced: monospaced)
+                    let italic = fonts.appKit(size: 14, weight: weight, italic: true, monospaced: monospaced)
+                    let label = "\(family) \(weight == .bold ? "bold" : "regular")\(monospaced ? " (code)" : "")"
+                    guard !isSlanted(upright) else { continue }   // an upright face that is italic itself
+                    XCTAssertTrue(isSlanted(italic), "\(label): emphasis is slanted")
+                    XCTAssertEqual(italic.fontName, upright.fontName, "\(label): its own face")
+                    XCTAssertEqual(italic.pointSize, upright.pointSize, "\(label)")
+                    XCTAssertEqual(italic.ascender, upright.ascender, accuracy: 0.001, "\(label)")
+                    XCTAssertEqual(italic.descender, upright.descender, accuracy: 0.001, "\(label)")
+                    // Each glyph keeps its advance (CoreText kerns a pair
+                    // under a text matrix a little tighter: not pinned).
+                    for glyph in ["m", "i", "W", "強"] {
+                        XCTAssertEqual((glyph as NSString).size(withAttributes: [.font: italic]).width,
+                                       (glyph as NSString).size(withAttributes: [.font: upright]).width,
+                                       accuracy: 0.001, "\(label): advance of \(glyph)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// A family that HAS an italic face, and the system fonts, keep it as it
+    /// was: the italic face, no extra matrix.
+    func testAFamilyWithAnItalicFaceKeepsIt() {
+        for fonts in [DocumentFonts.system, DocumentFonts(body: Self.body)] {
+            for weight in [NSFont.Weight.regular, .bold] {
+                let italic = fonts.appKit(size: 14, weight: weight, italic: true)
+                XCTAssertTrue(italic.fontDescriptor.symbolicTraits.contains(.italic), "\(fonts.body ?? "system")")
+                XCTAssertEqual(italic.textTransform.m21, 0, "\(fonts.body ?? "system"): no synthesized slant")
+            }
+        }
+        let systemItalic = DocumentFonts.system.appKit(size: 14, italic: true)
+        let base = NSFont.systemFont(ofSize: 14)
+        XCTAssertEqual(systemItalic.fontName,
+                       NSFont(descriptor: base.fontDescriptor.withSymbolicTraits(.italic), size: 14)?.fontName)
+    }
+
+    /// Emphasis stays slanted in every text kind (headings and table header
+    /// cells re-derive their fonts: bold title, semibold header band) and in
+    /// both attribute scopes.
+    func testEmphasisIsSlantedInEveryTextKind() throws {
+        let family = try XCTUnwrap(["Hiragino Sans"].first(where: Self.familiesWithoutItalic.contains)
+                                   ?? Self.familiesWithoutItalic.first)
+        let theme = theme(body: family)
+        let renderer = MarkdownRenderer(theme: theme)
+        var kinds: [(String, AttributedString)] = [
+            ("paragraph", renderer.render("Plain *emphasis* and ***both*** here.")),
+            ("item", renderer.render("- An item with *emphasis* and ***both***.")),
+            ("quote", renderer.renderQuotedBody("A quote with *emphasis* and ***both***.")),
+            ("heading", renderer.renderHeader("A heading with *emphasis* and ***both***", level: 2)),
+            ("print header cell", TableTextBuilder.printableCell("Head *emphasis* and ***both***", isHeader: true,
+                                                                 renderer: renderer)),
+        ]
+        // (Not the footnote list: it draws its text in one plain 12 pt run,
+        // emphasis and bold dropped, in every family — since before 1.16.)
+        for block in MarkdownBlockParser(theme: theme).parse("*Term emphasis* and ***both***\n: def\n") {
+            if case .text(let text) = block.content, String(text.characters).contains("emphasis") {
+                kinds.append(("parsed \(block.id)", text))
+            }
+        }
+        for (name, attributed) in kinds {
+            var checked = 0
+            for run in attributed.runs {
+                let text = String(attributed[run.range].characters)
+                guard text.contains("emphasis") || text.contains("both") else { continue }
+                let font = try XCTUnwrap(run[AttributeScopes.AppKitAttributes.FontAttribute.self], name)
+                XCTAssertTrue(isSlanted(font), "\(name): \u{201C}\(text)\u{201D} is slanted")
+                XCTAssertNotNil(run.font, "\(name): SwiftUI scope too")
+                checked += 1
+            }
+            XCTAssertGreaterThan(checked, 0, "\(name): found the emphasis")
+        }
+        // The screen table: header cells are raised to semibold run by run.
+        var table: TableText?
+        for block in MarkdownBlockParser(theme: theme).parse("| Head *emphasis* | B |\n|---|---|\n| *cell emphasis* | x |\n") {
+            if case .table(let headers, let rows, let alignments, let style) = block.content {
+                table = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                               theme: theme, fontScale: 1)
+            }
+        }
+        let string = try XCTUnwrap(table).string
+        for word in ["emphasis", "cell emphasis"] {
+            let range = (string.string as NSString).range(of: word)
+            let font = try XCTUnwrap(string.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)
+            XCTAssertTrue(isSlanted(font), "table: \(word)")
+        }
+    }
+
+    /// The slant is DRAWN by both engines: TextKit (screen) and SwiftUI
+    /// `Text` (print, PDF) — the same width, different ink.
+    @MainActor
+    func testASynthesizedSlantIsDrawnOnScreenAndInPrint() throws {
+        let family = try XCTUnwrap(Self.familiesWithoutItalic.first(where: { $0 == "Hiragino Sans" })
+                                   ?? Self.familiesWithoutItalic.first)
+        let renderer = MarkdownRenderer(theme: theme(body: family))
+        let emphasis = renderer.render("*Slanted words*"), plain = renderer.render("Slanted words")
+
+        func screen(_ attributed: AttributedString) throws -> Data {
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+            view.configureForSelfSizing()
+            view.textStorage?.setAttributedString(try NSAttributedString(attributed, including: \.appKit))
+            view.layoutManager?.ensureLayout(for: view.textContainer!)
+            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return Data(bytes: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh)
+        }
+        XCTAssertNotEqual(try screen(emphasis), try screen(plain), "screen")
+
+        func printed(_ attributed: AttributedString) throws -> (CGSize, Data) {
+            let renderer = ImageRenderer(content: Text(attributed).padding(4).background(Color.white))
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.cgImage)
+            let data = try XCTUnwrap(image.dataProvider?.data) as Data
+            return (CGSize(width: image.width, height: image.height), data)
+        }
+        let (slantedSize, slanted) = try printed(emphasis), (uprightSize, upright) = try printed(plain)
+        XCTAssertEqual(slantedSize, uprightSize, "print: same width")
+        XCTAssertNotEqual(slanted, upright, "print: slanted ink")
+    }
+
     // MARK: - Custom theme JSON
 
     private func decodeTheme(_ extraFields: String) throws -> CustomThemeDTO {

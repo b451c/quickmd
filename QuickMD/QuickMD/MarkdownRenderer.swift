@@ -961,8 +961,8 @@ struct MarkdownRenderer: Sendable {
             var piece = AttributedString(title[run.range])
             let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
             let ratio: CGFloat = isCode ? 13.0 / 14.0 : run[FootnoteNumberAttribute.self] != nil ? 11.0 / 14.0 : 1
-            let italic = run[AttributeScopes.AppKitAttributes.FontAttribute.self]?
-                .fontDescriptor.symbolicTraits.contains(.italic) ?? false
+            // A slant synthesized for a family without italics counts too.
+            let italic = run[AttributeScopes.AppKitAttributes.FontAttribute.self].map(DocumentFonts.isItalic) ?? false
             piece.setDualFont(size: size * ratio, bold: true, italic: italic, monospaced: isCode, fonts: theme.fonts)
             result.append(piece)
         }

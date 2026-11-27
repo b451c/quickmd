@@ -244,9 +244,14 @@ struct DocumentFonts: Sendable, Hashable {
 
     /// Family + weight + italic through `NSFontDescriptor`. CoreText returns
     /// nil for an unknown family (→ system fallback) and the closest installed
-    /// face otherwise: a family without an italic or bold cut degrades to its
-    /// regular face rather than to a different family. The family-name check
-    /// guards against a fuzzy match landing in some other family.
+    /// face otherwise: a family without a bold cut degrades to its regular
+    /// face rather than to a different family. The family-name check guards
+    /// against a fuzzy match landing in some other family.
+    ///
+    /// A family without an italic or oblique cut (Hiragino Sans, many CJK
+    /// and display families) degrades the same way, and until 1.17 emphasis
+    /// was then drawn upright — not visible at all. Such a face is slanted
+    /// instead (`obliqued`), as browsers synthesize an oblique.
     private static func resolvedFont(family: String, size: CGFloat, weight: NSFont.Weight,
                                      italic: Bool) -> NSFont? {
         var traits: [NSFontDescriptor.TraitKey: Any] = [.weight: weight.rawValue]
@@ -254,7 +259,42 @@ struct DocumentFonts: Sendable, Hashable {
         let descriptor = NSFontDescriptor(fontAttributes: [.family: family, .traits: traits])
         guard let font = NSFont(descriptor: descriptor, size: size),
               font.familyName?.caseInsensitiveCompare(family) == .orderedSame else { return nil }
-        return font
+        guard italic, !isItalic(font) else { return font }
+        return obliqued(font)
+    }
+
+    // MARK: - Synthesized oblique (T5e)
+
+    /// The slant of a synthesized oblique: about what browsers use, and
+    /// close to the angle of most designed italics.
+    static let obliqueAngle: CGFloat = 12
+
+    /// `font` slanted by `obliqueAngle`: the same face, size, line metrics
+    /// and glyph advances (a skew leaves the baseline and each advance where
+    /// they were; CoreText kerns a pair a little tighter under a matrix), so
+    /// only the ink leans. The skew lives in the font's text matrix (size
+    /// included, as `NSFont` keeps it), which TextKit and SwiftUI `Text`
+    /// (print, PDF: `Font(_ ctFont:)`) both draw. A descriptor round trip
+    /// drops it: derive from `uprightFace(of:)`, then slant again.
+    static func obliqued(_ font: NSFont) -> NSFont {
+        let size = font.pointSize
+        let slant = tan(obliqueAngle * .pi / 180)
+        let matrix = AffineTransform(m11: size, m12: 0, m21: size * slant, m22: size, tX: 0, tY: 0)
+        return NSFont(descriptor: font.fontDescriptor, textTransform: matrix) ?? font
+    }
+
+    /// Whether `font` draws as italic: an italic or oblique face, or a face
+    /// slanted by `obliqued`. What every "is this run italic" question asks
+    /// (a synthesized slant has no italic trait).
+    static func isItalic(_ font: NSFont) -> Bool {
+        font.fontDescriptor.symbolicTraits.contains(.italic) || font.textTransform.m21 != 0
+    }
+
+    /// The upright face of a font slanted by `obliqued` (nil for any other
+    /// font): what to derive another weight from before slanting it again.
+    static func uprightFace(of font: NSFont) -> NSFont? {
+        guard font.textTransform.m21 != 0 else { return nil }
+        return NSFont(descriptor: font.fontDescriptor, size: font.pointSize)
     }
 
     private struct FontKey: Hashable {
