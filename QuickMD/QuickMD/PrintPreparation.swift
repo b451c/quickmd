@@ -51,6 +51,18 @@ enum PrintPreparation {
         }
     }
 
+    /// The parse as paper shows it: the footnote list without its back links
+    /// (v1.17 T2d) — a ↩ on a page goes nowhere, so the notes print as
+    /// they did before the links. A reference prints as before: the same
+    /// superscript in the link colour.
+    static func printable(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
+        blocks.map { block in
+            guard block.isFootnoteList, case .text(let list) = block.content else { return block }
+            return block.replacingContent(.text(FootnoteLinks.removingBackLinks(list)),
+                                          substitutesFormula: block.substitutesFormula)
+        }
+    }
+
     /// Parses `documentText` for print and renders its diagrams — the ONE
     /// preparation Print and Export as PDF share. `renderDiagrams` is
     /// `MermaidPDFRenderer.renderAll` in the app: asynchronous (an offscreen
@@ -60,7 +72,7 @@ enum PrintPreparation {
     static func prepare(documentText: String,
                         renderDiagrams: @MainActor ([String]) async -> [String: NSImage]) async
         -> PrintableDocument {
-        let blocks = MarkdownBlockParser(colorScheme: .light).parse(documentText)
+        let blocks = printable(MarkdownBlockParser(colorScheme: .light).parse(documentText))
         let sources = diagramSources(in: blocks)
         let images = sources.isEmpty ? [:] : await renderDiagrams(sources)
         return PrintableDocument(blocks: blocks, diagramImages: images)

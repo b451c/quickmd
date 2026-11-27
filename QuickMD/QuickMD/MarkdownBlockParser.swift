@@ -1299,6 +1299,9 @@ struct MarkdownBlockParser: Sendable {
 
                 footnoteText.append(prefix)
                 footnoteText.append(content)
+                // The way back to the reference (v1.17 T2d), the end of the
+                // note's last line; never printed, never copied.
+                footnoteText.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
                 footnoteText.append(AttributedString("\n"))
             }
 

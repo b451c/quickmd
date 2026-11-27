@@ -23,8 +23,12 @@ final class FootnoteTests: XCTestCase {
 
     /// The footnote list's entries (the synthetic last block, rule dropped),
     /// or nil when the document lists no footnote.
+    /// Read as copy and print read them: without the back links (v1.17,
+    /// pinned by `FootnoteLinksTests`).
     private func notes(_ blocks: [MarkdownBlock]) -> [String]? {
-        guard let last = blocks.last, let shown = text(last), shown.hasPrefix("─") else { return nil }
+        guard let last = blocks.last, case .text(let list) = last.content,
+              let shown = text(.footnoteList(index: 0, FootnoteLinks.removingBackLinks(list), sourceLine: 0)),
+              shown.hasPrefix("─") else { return nil }
         return Array(shown.components(separatedBy: "\n").dropFirst())
     }
 
@@ -200,7 +204,12 @@ final class FootnoteTests: XCTestCase {
         func shape(_ md: String) -> (body: String?, links: [String], notes: [String]?) {
             let blocks = parse(md)
             guard case .text(let attr) = blocks[0].content else { return (nil, [], notes(blocks)) }
-            return (text(blocks[0]), attr.runs.compactMap { $0.link?.absoluteString }, notes(blocks))
+            // The text's links; the reference's own link to its note (v1.17)
+            // is `FootnoteLinksTests`'.
+            let links = attr.runs.compactMap { run in
+                FootnoteLinks.aim(ofLink: run.link) == nil ? run.link?.absoluteString : nil
+            }
+            return (text(blocks[0]), links, notes(blocks))
         }
         let under = shape("Text[^a] and [x].\n\n[^a]: note\n[x]: https://example.com\n")
         XCTAssertEqual(under.body, "Text\u{00B9} and [x].")

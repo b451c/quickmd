@@ -114,9 +114,12 @@ final class HTMLBlockParsingTests: XCTestCase {
         return out.joined(separator: " ")
     }
 
-    /// The footnote list's entries ("1. text"), empty without one.
+    /// The footnote list's entries ("1. text"), empty without one — as
+    /// copied, without the back links (v1.17, `FootnoteLinksTests`).
     private func footnoteList(_ blocks: [MarkdownBlock]) -> [String] {
-        guard let last = blocks.last, let text = plainText(last), text.hasPrefix("─") else { return [] }
+        guard let last = blocks.last, case .text(let list) = last.content,
+              case let text = String(FootnoteLinks.removingBackLinks(list).characters),
+              text.hasPrefix("─") else { return [] }
         return text.components(separatedBy: "\n").dropFirst().filter { !$0.isEmpty }
     }
 

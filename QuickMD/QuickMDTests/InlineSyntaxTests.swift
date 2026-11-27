@@ -285,9 +285,10 @@ final class InlineSyntaxTests: XCTestCase {
         XCTAssertEqual(structure("[a [b][r] c][r]" + definitions),
                        "[a <https://r.example>{b} c]<https://r.example>{r}")
         // A footnote reference inside `~~…~~` / `***…***` is a reference
-        // (their content is parsed since 1.15); inside code it is text.
+        // (their content is parsed since 1.15) and a link to its note
+        // (v1.17); inside code it is text.
         XCTAssertEqual(structure("~~x[^n]~~ and ***y[^n]*** and `[^n]`" + definitions),
-                       "S{x}BS{\u{00B9}} and BI{y\u{00B9}} and C{[^n]}")
+                       "S{x}BS<#fn:1>{\u{00B9}} and BI{y}BI<#fn:1>{\u{00B9}} and C{[^n]}")
     }
 
     // MARK: - Autolinks

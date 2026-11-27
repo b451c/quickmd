@@ -404,7 +404,7 @@ final class ListMarkerTests: XCTestCase {
         // <ol><li></li></ol><p>x<sup>1</sup></p>… the note is "a"
         let footnote = try rows("[^1]: a\n1.\n\nx[^1]")
         XCTAssertEqual(footnote.first, "1.")
-        XCTAssertTrue(footnote.last?.hasSuffix("1. a") == true, "\(footnote)")
+        XCTAssertTrue(footnote.last?.hasSuffix("1. a" + FootnoteLinks.backLinkText) == true, "\(footnote)")   // v1.17
     }
 
     /// An empty item cannot interrupt a paragraph: under plain text it is

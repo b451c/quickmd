@@ -440,6 +440,8 @@ enum DocumentCopyBuilder {
         switch piece {
         case .text(let text):
             let cleaned = replacingAttachments(in: text)
+            // A note's ↩ is the view's way back, not the note's text (v1.17).
+            FootnoteLinks.removeBackLinks(from: cleaned)
             trimBlankLines(cleaned)
             emptyWhitespaceLines(cleaned)
             collapseBlankLineRuns(cleaned)
