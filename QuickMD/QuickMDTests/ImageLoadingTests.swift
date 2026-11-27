@@ -292,6 +292,35 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertNil(ImageLoader.loadSync(raw: raw, source: source, maxPixel: ImageLoader.printMaxPixel))
     }
 
+    /// Print / Export draw a picture from the network that the window
+    /// already shows from the window's own cache — no request at print time,
+    /// no waiting — and one the window never loaded keeps its placeholder
+    /// text (`loadSync` → nil). The window's fetch is answered by a stub
+    /// protocol for `quickmd.test` only, registered for this test alone: no
+    /// network.
+    func testPrintDrawsThePictureTheWindowLoaded() async throws {
+        URLProtocol.registerClass(StubImageProtocol.self)
+        StubImageProtocol.reset(body: pngData)
+        defer {
+            URLProtocol.unregisterClass(StubImageProtocol.self)
+            StubImageProtocol.reset(body: nil)
+        }
+        let raw = "https://quickmd.test/shown.png"
+        let source = try XCTUnwrap(ImageSource.resolve(raw, documentURL: nil))
+        XCTAssertNil(ImageLoader.loadSync(raw: raw, source: source, maxPixel: ImageLoader.printMaxPixel),
+                     "not shown yet: the placeholder")
+
+        let shown = try await ImageLoader.load(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel).get()
+        XCTAssertEqual(StubImageProtocol.requests, ["/shown.png"], "the window's one request")
+
+        let printed = ImageLoader.loadSync(raw: raw, source: source, maxPixel: ImageLoader.printMaxPixel)
+        XCTAssertTrue(printed === shown, "print draws the window's picture")
+        let never = "https://quickmd.test/never.png"
+        XCTAssertNil(ImageLoader.loadSync(raw: never, source: try XCTUnwrap(ImageSource.resolve(never, documentURL: nil)),
+                                          maxPixel: ImageLoader.printMaxPixel), "never shown: the placeholder")
+        XCTAssertEqual(StubImageProtocol.requests, ["/shown.png"], "no request at print time")
+    }
+
     func testAsyncLoadOfDataURIAndFailures() async throws {
         let raw = "data:image/png;base64,\(pngBase64) "
         let source = try XCTUnwrap(ImageSource.resolve(raw, documentURL: nil))
@@ -618,4 +647,43 @@ private extension Result {
         if case .failure(let failure) = self { return failure }
         return nil
     }
+}
+
+/// Answers `https://quickmd.test/…` with `body` (a PNG) and records each
+/// request's path; any other host is not its business.
+private final class StubImageProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var body: Data?
+    private static var paths: [String] = []
+
+    static var requests: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return paths
+    }
+
+    static func reset(body: Data?) {
+        lock.lock(); defer { lock.unlock() }
+        self.body = body
+        paths = []
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "quickmd.test" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        Self.lock.lock()
+        Self.paths.append(url.path)
+        let body = Self.body ?? Data()
+        Self.lock.unlock()
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["Content-Type": "image/png", "Content-Length": "\(body.count)"])
+        if let response {
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        }
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
