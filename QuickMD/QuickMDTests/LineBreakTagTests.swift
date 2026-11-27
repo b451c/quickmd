@@ -547,6 +547,35 @@ final class LineBreakTagTests: XCTestCase {
         }
     }
 
+    /// Copy writes a line of space as an EMPTY line (review nit c: it wrote
+    /// a space, or nothing): between two paragraphs, inside a quote, two
+    /// tags as two empty lines; no space anywhere, plain text and RTF.
+    func testALineOfSpaceCopiesAsAnEmptyLine() throws {
+        func copied(_ markdown: String) throws -> (plain: String, rtf: String) {
+            let pieces = try parse(markdown).map { block -> SelectionPiece in
+                switch block.content {
+                case .text(let text):
+                    return .text(try NSAttributedString(text, including: \.documentText))
+                case .blockquote(let content, _):
+                    return .text(try NSAttributedString(renderer.renderQuotedBody(content), including: \.documentText))
+                default:
+                    throw XCTSkip("not text: \(block.id)")
+                }
+            }
+            let output = DocumentCopyBuilder.build(pieces)
+            return (output.plain, output.rtf.string.replacingOccurrences(of: br, with: "\n"))
+        }
+        let cases = [("para one\n\n<br>\n\npara two", "para one\n\n\n\npara two"),
+                     ("para one\n\n<br><br>\n\npara two", "para one\n\n\n\n\npara two"),
+                     ("> one\n>\n> <br>\n>\n> two", "one\n\n\n\ntwo"),
+                     ("> one\n>\n> two", "one\n\ntwo")]
+        for (markdown, expected) in cases {
+            let copy = try copied(markdown)
+            XCTAssertEqual(copy.plain, expected, markdown)
+            XCTAssertEqual(copy.rtf, expected, "RTF: \(markdown)")
+        }
+    }
+
     // MARK: - Linear
 
     /// The tag scan stops at the next `<` at the latest: a line of N

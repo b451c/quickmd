@@ -2390,7 +2390,9 @@ struct MarkdownRenderer: Sendable {
     /// while TextKit lays out one more line after it, and a line without a
     /// character is no line in print at all.
     func emptyLines(_ count: Int) -> AttributedString {
-        bodyCharacters(Array(repeating: " ", count: max(1, count)).joined(separator: Self.lineBreak))
+        var lines = bodyCharacters(Array(repeating: " ", count: max(1, count)).joined(separator: Self.lineBreak))
+        lines[EmptyLineAttribute.self] = true
+        return lines
     }
 
     /// Marks every break in `content` (an item's or a definition's text)
@@ -2714,6 +2716,20 @@ struct MarkdownRenderer: Sendable {
 enum FootnoteNumberAttribute: AttributedStringKey {
     typealias Value = Int
     static let name = "qmdFootnoteNumber"
+}
+
+/// On the characters of a line of space (`MarkdownRenderer.emptyLines`, a
+/// standing `<br>`): they hold the line, they are no text. Copy writes the
+/// line EMPTY (`DocumentCopyBuilder`); a text view receives it through
+/// `AttributeScopes.DocumentTextAttributes`.
+enum EmptyLineAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "qmdEmptyLine"
+}
+
+extension NSAttributedString.Key {
+    /// `EmptyLineAttribute` in an installed string.
+    static let emptyLine = NSAttributedString.Key(EmptyLineAttribute.name)
 }
 
 /// On a break inside a list item or a definition: the characters a printed

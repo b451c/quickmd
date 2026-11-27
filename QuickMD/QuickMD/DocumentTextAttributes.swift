@@ -19,6 +19,8 @@ extension AttributeScopes {
         /// A task item's box (`TaskBoxLine`: its line is as tall as a plain
         /// item's).
         let taskBox: TaskBoxAttribute
+        /// A line of space (`MarkdownRenderer.emptyLines`): copied empty.
+        let emptyLine: EmptyLineAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }

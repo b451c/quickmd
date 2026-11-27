@@ -541,6 +541,10 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
+        // A line of space is copied EMPTY: its stand-ins held it through
+        // the clean-up (`holdEmptyLines`).
+        result.mutableString.replaceOccurrences(of: emptyLineStandIn, with: "", options: [],
+                                                range: NSRange(location: 0, length: result.length))
         // A `<br>` draws U+2028 (`MarkdownRenderer.lineBreak`): plain text
         // gets a new line, which every app reads as one; RTF keeps the break
         // inside its paragraph, as drawn.
@@ -553,6 +557,7 @@ enum DocumentCopyBuilder {
         switch piece {
         case .text(let text):
             let cleaned = replacingAttachments(in: text)
+            holdEmptyLines(cleaned)
             trimBlankLines(cleaned)
             emptyWhitespaceLines(cleaned)
             collapseBlankLineRuns(cleaned)
@@ -699,6 +704,25 @@ enum DocumentCopyBuilder {
         let matches = whitespaceLine.matches(in: text.string, range: NSRange(location: 0, length: text.length))
         for match in matches.reversed() {
             text.replaceCharacters(in: match.range, with: "")
+        }
+    }
+
+    /// What a line of space (`.emptyLine`, a standing `<br>`) holds while
+    /// the clean-up runs: no white space, so no blank-line rule takes the
+    /// line (they are for layout lines, and a line of space is the reader's);
+    /// `build` removes it, so the line is copied EMPTY, never as a space.
+    private static let emptyLineStandIn = "\u{E000}"
+
+    /// Each space of a line of space becomes `emptyLineStandIn`; its breaks
+    /// stay (one line per tag).
+    private static func holdEmptyLines(_ text: NSMutableAttributedString) {
+        var marked: [NSRange] = []
+        text.enumerateAttribute(.emptyLine, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if (value as? Bool) == true { marked.append(range) }
+        }
+        let characters = text.mutableString
+        for range in marked.reversed() {
+            characters.replaceOccurrences(of: " ", with: emptyLineStandIn, options: [], range: range)
         }
     }
 
