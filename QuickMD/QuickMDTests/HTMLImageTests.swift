@@ -188,9 +188,11 @@ final class HTMLImageTests: XCTestCase {
     }
 
     func testWrapperOnlyLinesProduceNoBlocks() {
+        // A `<br>` line alone is a line of space since 1.17 (B8); among
+        // other wrappers it is still none.
         for line in ["<p align=\"center\">", "</p>", "<div>", "<div class=\"x\">", "</div>", "<center>",
-                     "</center>", "<picture>", "</picture>", "<source srcset=\"a.png\">", "<br>", "<br/>",
-                     "<br />", "<a href=\"https://x.org\">", "</a>", "  <P>  </P>  ", "<CENTER><BR></CENTER>"] {
+                     "</center>", "<picture>", "</picture>", "<source srcset=\"a.png\">",
+                     "<a href=\"https://x.org\">", "</a>", "  <P>  </P>  ", "<CENTER><BR></CENTER>"] {
             XCTAssertTrue(parse(line).isEmpty, "\(line) → \(parse(line).map(\.id))")
         }
     }
@@ -220,13 +222,15 @@ final class HTMLImageTests: XCTestCase {
         XCTAssertEqual(plainText(parse("a\nb\n<br>\nc\nd")[0]), "a b\nc d")
     }
 
-    /// At a block boundary a `<br>` line stays a no-op: no block, no break
-    /// added to anything, nothing literal.
-    func testLineBreakOnlyLineAtABlockBoundaryIsANoOp() {
-        XCTAssertTrue(parse("<br>").isEmpty)
+    /// At a block boundary a `<br>` line that does not stand alone (a blank
+    /// line or the document's edge on BOTH sides) stays a no-op: no block,
+    /// no break added to anything, nothing literal. Standing alone it is a
+    /// line of space since 1.17 (B8, `LineBreakTagTests`).
+    func testLineBreakOnlyLineNotStandingAloneIsANoOp() {
+        XCTAssertEqual(kinds(parse("<br>\nfirst")), ["text"])
         XCTAssertEqual(plainText(parse("<br>\nfirst")[0]), "first")
-        // Renders exactly as if the `<br>` line were not there.
-        XCTAssertEqual(plainText(parse("para\n\n<br>\n\nnext")[0]), plainText(parse("para\n\n\nnext")[0]))
+        XCTAssertEqual(kinds(parse("para\n\n<br>\nnext")), ["text", "text"])
+        XCTAssertEqual(plainText(parse("para\n\n<br>\nnext")[1]), "next")
         let afterHeading = parse("# Title\n<br>\ntext")
         XCTAssertEqual(kinds(afterHeading), ["heading", "text"])
         XCTAssertEqual(plainText(afterHeading[1]), "text")

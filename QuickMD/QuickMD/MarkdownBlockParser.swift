@@ -858,16 +858,28 @@ struct MarkdownBlockParser: Sendable {
             // NOT flush the text buffer either: it is a no-op, as if the line
             // were not there. So a `</p>` between two list items or two
             // paragraph lines does not split them, and it never shows up as
-            // literal text. The one exception is a `<br>`-only line right
-            // after buffered text: GitHub renders it as a line break, so it
-            // becomes a CommonMark hard break (two trailing spaces) on that
-            // line. At a block boundary (empty buffer, or a blank line last)
-            // it stays a no-op. The definition-list forward scans skip
-            // wrapper lines the same way (`wrapperOnlyLine`).
+            // literal text. The exceptions are `<br>`-only lines: right after
+            // buffered text GitHub renders one as a line break, so it becomes
+            // a CommonMark hard break (two trailing spaces) on that line; a
+            // run of them standing ALONE (`standingLineBreaks`: a blank line
+            // or the document's edge on both sides) is a line of space per
+            // tag (B8). Anywhere else (next to a picture line) it stays a
+            // no-op. The definition-list forward scans skip wrapper lines the
+            // same way (`wrapperOnlyLine`).
             if let html = htmlImageLine(lines, at: i) {
                 if html.images.isEmpty {
                     if html.lineBreakOnly, let last = textBuffer.indices.last, !Self.isBlank(textBuffer[last].line) {
                         textBuffer[last].line += "  "
+                    } else if html.lineBreakOnly,
+                              let run = Self.standingLineBreaks(lines, at: i, lineMap: lineMap, allLines: allLines,
+                                                                firstContentLine: firstContentLine) {
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                        turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
+                        blocks.append(.text(index: blockIndex, renderer.emptyLines(run.breaks), sourceLine: sourceLine,
+                                            joinsPrevious: false))
+                        blockIndex += 1
+                        i = run.end
+                        continue
                     }
                 } else {
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
@@ -1787,6 +1799,31 @@ struct MarkdownBlockParser: Sendable {
         guard case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
               images.isEmpty else { return nil }
         return lineBreakOnly
+    }
+
+    /// A run of lines of nothing but `<br>` tags (`HTMLBlockSyntax
+    /// .lineBreakCount`) starting at `index` that stands ALONE: a blank line
+    /// or the document's edge (its first line after the front matter, its
+    /// end) right before it and right after it, in the original lines. GitHub
+    /// draws one line of space per tag there (`<br>` alone is an HTML block,
+    /// `<br><br>` a paragraph of two breaks), so it is ONE paragraph of that
+    /// many empty lines (B8). Its tag count and the first line after it; nil
+    /// when it does not stand alone (a `<br>` line under a picture line is
+    /// the pictures' paragraph's, GitHub's one `<p>`).
+    private static func standingLineBreaks(_ lines: [String], at index: Int, lineMap: [Int], allLines: [String],
+                                           firstContentLine: Int) -> (breaks: Int, end: Int)? {
+        let before = lineMap[index] - 1
+        guard before < firstContentLine || isBlank(allLines[before]) else { return nil }
+        var breaks = 0
+        var end = index
+        while end < lines.count, let count = HTMLBlockSyntax.lineBreakCount(lines[end][...]) {
+            breaks += count
+            end += 1
+        }
+        guard breaks > 0 else { return nil }
+        let after = lineMap[end - 1] + 1
+        guard after >= allLines.count || isBlank(allLines[after]) else { return nil }
+        return (breaks, end)
     }
 
     /// How many lines AFTER an unterminated `<img` line may complete the tag.

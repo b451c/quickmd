@@ -2360,6 +2360,17 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
+    /// A paragraph of `count` empty lines: a run of `<br>` tags standing
+    /// alone between blank lines (B8, `MarkdownBlockParser
+    /// .standingLineBreaks`), where GitHub draws a line of space per tag.
+    /// Each line holds one space in the body font, the lines joined by
+    /// breaks: a break ending a text draws nothing in print (SwiftUI `Text`)
+    /// while TextKit lays out one more line after it, and a line without a
+    /// character is no line in print at all.
+    func emptyLines(_ count: Int) -> AttributedString {
+        bodyCharacters(Array(repeating: " ", count: max(1, count)).joined(separator: Self.lineBreak))
+    }
+
     /// Marks every break in `content` (an item's or a definition's text)
     /// with `lead`: the characters a line after a HARD break starts with
     /// there, as that line has them (`bodyCharacters` of

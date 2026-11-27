@@ -938,6 +938,21 @@ enum HTMLBlockSyntax {
         }
     }
 
+    /// How many `<br>` tags (`lineBreakEnd`'s) `line` holds when it holds
+    /// nothing else but spaces and tabs; nil otherwise (no tag, or anything
+    /// else on the line). Linear, as `lineBreakEnd` is.
+    static func lineBreakCount(_ line: Substring) -> Int? {
+        var count = 0
+        var rest = line
+        while true {
+            rest = rest.drop(while: { $0 == " " || $0 == "\t" })
+            guard !rest.isEmpty else { return count > 0 ? count : nil }
+            guard let end = lineBreakEnd(rest) else { return nil }
+            count += 1
+            rest = rest[end...]
+        }
+    }
+
     static func lineBreakEnd(_ text: Substring) -> Substring.Index? {
         var reach = 0
         return lineBreakEnd(text, reach: &reach)

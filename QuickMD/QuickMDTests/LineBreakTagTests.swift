@@ -421,6 +421,87 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(NSAttributedString(rtf: rtf, documentAttributes: nil)?.string, "one\(br)two\(br)three")
     }
 
+    // MARK: - A `<br>` line standing alone (B8)
+
+    /// Each block of `markdown`: a text block as its characters, any other
+    /// kind as its id's kind (`image`, `heading`, …).
+    private func shape(_ markdown: String) -> [String] {
+        parse(markdown).map { block in
+            if case .text(let text) = block.content { return String(text.characters) }
+            return "<" + String(block.id.prefix { $0 != "-" }) + ">"
+        }
+    }
+
+    /// GitHub (`gh api markdown`, a README): `para⏎<br>⏎para` is ONE
+    /// paragraph with a line break; a `<br>` alone between blank lines is a
+    /// line of space between the paragraphs (`</p><br><p>`), `<br><br>`
+    /// there a paragraph of two empty lines (`<p><br><br></p>`). Here a run
+    /// of lines of nothing but `<br>` tags with a blank line or the
+    /// document's edge on BOTH sides is a paragraph of one empty line per tag
+    /// (before 1.17 the run was dropped: no space at all). Each empty line
+    /// holds a space, joined by breaks: a break ending a text draws nothing.
+    func testABreakLineStandingAloneIsALineOfSpace() {
+        let one = " ", two = " \(br) ", three = " \(br) \(br) "
+        let cases: [(String, [String])] = [
+            ("para one\n<br>\npara two", ["para one\npara two"]),
+            ("para one\n\n<br>\n\npara two", ["para one", one, "para two"]),
+            ("para one\n\n<br><br>\n\npara two", ["para one", two, "para two"]),
+            ("para one\n\n<br>\n<br>\n\npara two", ["para one", two, "para two"]),
+            ("para one\n\n<br> <br>\n<br/>\n\npara two", ["para one", three, "para two"]),
+            ("para one\n\n  <BR>  \n\npara two", ["para one", one, "para two"]),
+            ("para one\n\n</br>\n\npara two", ["para one", one, "para two"]),
+            ("para one\n\n<br class=\"x\" />\n\npara two", ["para one", one, "para two"]),
+            ("<br>\n\npara", [one, "para"]),
+            ("para\n\n<br>", ["para", one]),
+            ("<br>", [one]),
+            ("# Title\n\n<br>\n\n## Next", ["<heading>", one, "<heading>"]),
+            // Not standing alone: as before.
+            ("![a](a.png)\n<br>\n![b](b.png)", ["<image>", "<image>"]),
+            ("para\n\n<br>\n![b](b.png)", ["para", "<image>"]),
+            ("![a](a.png)\n<br>\n\npara", ["<image>", "para"]),
+            ("para\n\n<br>text after\n\nnext", ["para", "\(br)text after", "next"]),
+            ("para\n\n<br></p>\n\nnext", ["para", "next"]),
+        ]
+        for (markdown, expected) in cases {
+            let shown = shape(markdown)
+            XCTAssertEqual(shown, expected, markdown.replacingOccurrences(of: "\n", with: "⏎"))
+            XCTAssertFalse(shown.contains { $0.lowercased().contains("br") && !$0.contains("text after") },
+                           "never the tag's text: \(markdown)")
+        }
+    }
+
+    /// The space is a paragraph's: as tall as a one-line paragraph (two
+    /// tags: a two-line one) on screen and in print, its gaps the ones
+    /// between two paragraphs; an item's ordered list goes on past it.
+    @MainActor
+    func testAStandingBreakLineIsAsTallAsAParagraphOfItsLines() throws {
+        for (tags, lines) in [("<br>", "x"), ("<br><br>", "x<br>y"), ("<br>\n<br>\n<br>", "x<br>y<br>z")] {
+            let spaced = parse("para one\n\n\(tags)\n\npara two")
+            let twin = parse("para one\n\n\(lines)\n\npara two")
+            for width in [CGFloat(200), 600] {
+                XCTAssertEqual(BlockHeightMeasurer.measure(blocks: spaced, theme: theme, fontScale: 1, contentWidth: width,
+                                                           math: nil).table.heights,
+                               BlockHeightMeasurer.measure(blocks: twin, theme: theme, fontScale: 1, contentWidth: width,
+                                                           math: nil).table.heights, "\(tags) @\(Int(width))")
+            }
+            func printedHeight(_ block: MarkdownBlock) throws -> Int {
+                guard case .text(let text) = block.content else { throw XCTSkip("not text") }
+                let view = Text(MarkdownRenderer.printedLines(text)).foregroundColor(.black).fixedSize()
+                return try XCTUnwrap(ImageRenderer(content: view).cgImage).height
+            }
+            XCTAssertEqual(spaced.count, 3, tags)
+            XCTAssertEqual(try printedHeight(spaced[1]), try printedHeight(twin[1]), "printed: \(tags)")
+        }
+        // An ordered list keeps counting past a space inside its item (the
+        // second item is numbered by its place, not by its `1.`).
+        let list = parse("1. one\n\n   <br>\n\n1. two")
+        let numbers = list.compactMap { block -> String? in
+            guard case .text(let text) = block.content else { return nil }
+            return String(text.characters).first(where: \.isNumber).map(String.init)
+        }
+        XCTAssertEqual(numbers, ["1", "2"])
+    }
+
     // MARK: - Linear
 
     /// The tag scan stops at the next `<` at the latest: a line of N
@@ -461,6 +542,26 @@ final class LineBreakTagTests: XCTestCase {
             }
             XCTAssertLessThan(cost.ratio, 24, "\(unit): \(cost)")
         }
+    }
+
+    /// A run of `<br>` lines is read once (B8): standing alone or followed by
+    /// text, and a line of many tags; CPU cost at n and 8n, never the clock.
+    func testStandingBreakLinesAreReadOnce() {
+        let parser = MarkdownBlockParser(theme: theme)
+        for (head, tail) in [("para\n\n", "\n\nnext"), ("para\n\n", "\nnext"), ("", "")] {
+            let cost = CostScaling.compare(small: 300, limit: 24) { count in
+                let markdown = head + String(repeating: "<br>\n", count: count) + "<br>" + tail
+                return { _ = parser.parse(markdown) }
+            }
+            XCTAssertLessThan(cost.ratio, 24, "lines \(head.count)/\(tail.count): \(cost)")
+        }
+        let cost = CostScaling.compare(small: 400, limit: 24) { count in
+            let markdown = "para\n\n" + String(repeating: "<br> ", count: count) + "\n\nnext"
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThan(cost.ratio, 24, "one line: \(cost)")
+        XCTAssertEqual(HTMLBlockSyntax.lineBreakCount(String(repeating: "<br> ", count: 1000)[...]), 1000)
+        XCTAssertNil(HTMLBlockSyntax.lineBreakCount((String(repeating: "<br> ", count: 1000) + "x")[...]))
     }
 
     /// Each byte another inline scanner reads ends a tag as text — quoted
