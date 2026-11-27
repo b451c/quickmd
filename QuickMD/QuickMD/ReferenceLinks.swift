@@ -105,7 +105,12 @@ enum ReferenceLinks {
     /// leaves alone keeps its original lines, a changed one becomes its joined
     /// line (plus "  " when it ended in a hard break), which the renderer's
     /// join reproduces exactly. Otherwise (a table cell: one line, no soft
-    /// breaks) every line is scanned as is.
+    /// breaks) every line is scanned as is. A paragraph made only of `$$…$$`
+    /// formulas — display formulas, read on these raw lines
+    /// (`MarkdownRenderer.displayFormulaLines`, `quotedBodyLines`) — is kept
+    /// as written: a formula cites nothing and links nothing, in a quote as
+    /// at the top level (v1.17, T5c; until then `x[^b]` in one became the
+    /// number marker inside the LaTeX).
     ///
     /// Footnote references (`[^note]`) become `[^<marker>N]`
     /// (`MarkdownRenderer.numberedFootnoteMarker` + the number): Markdown has
@@ -120,9 +125,14 @@ enum ReferenceLinks {
             return lines.map { inlinedLine($0, sources: sources) }.joined(separator: "\n")
         }
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines)
+        let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
         var out: [String] = []
         for (index, group) in groups.enumerated() {
             let end = index + 1 < groups.count ? groups[index + 1].first : lines.count
+            if formulaLines.contains(group.first) {
+                out.append(contentsOf: lines[group.first..<end])
+                continue
+            }
             let rewritten = inlinedLine(group.line, sources: sources)
             if rewritten == group.line {
                 out.append(contentsOf: lines[group.first..<end])

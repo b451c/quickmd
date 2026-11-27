@@ -585,6 +585,29 @@ final class MathInTextKindsTests: XCTestCase {
                        2 * BlockLayout.Math.verticalPadding, accuracy: 0.5, "the air is laid out, so measured")
     }
 
+    /// A quote's display formula keeps its source as written: `[^b]` in it
+    /// is LaTeX, never the footnote number marker, and `[a][r]` never a link
+    /// (v1.17, T5c; QuickMD's rule, as for a `$$` block and an inline
+    /// formula: a formula cites nothing. GitHub instead stops reading the
+    /// `$$` as math: `$$<br>x<sup>1</sup><br>$$`). Before, the quote's
+    /// `$$` lines were joined and rewritten, so the drawn LaTeX held the
+    /// marker. The quote's text around it is still inlined.
+    func testAQuotesDisplayFormulaKeepsItsSourceAsWritten() {
+        let blocks = parse("T[^b]\n\n> See [a][r] and[^b]\n>\n> $$\n> x[^b] + [a][r]\n> $$\n\n[r]: https://example.com\n[^b]: note\n")
+        guard blocks.count > 1, case .blockquote(let content, _) = blocks[1].content else {
+            return XCTFail("no quote: \(blocks.map(\.content))")
+        }
+        let lines = MarkdownRenderer.quotedBodyLines(content)
+        XCTAssertEqual(lines.last, .displayMath(latex: "x[^b] + [a][r]"))
+        guard case .text(let text)? = lines.first else { return XCTFail("\(lines)") }
+        XCTAssertTrue(text.contains("[a](<https://example.com>)"), text)
+        XCTAssertFalse(text.contains("[^b]"), text)
+        // The same in one line, and in an alert.
+        let one = parse("T[^b]\n\n> [!NOTE]\n> $$x[^b]$$\n\n[^b]: note\n")
+        guard one.count > 1, case .alert(_, let alert) = one[1].content else { return XCTFail("no alert") }
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(alert), [.displayMath(latex: "x[^b]")])
+    }
+
     // MARK: - A note's display formula (v1.17, T5c)
 
     /// The footnote list with a display formula in a note (`$$` paragraphs,
