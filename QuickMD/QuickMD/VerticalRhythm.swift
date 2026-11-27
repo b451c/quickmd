@@ -464,10 +464,6 @@ struct ScrollGlide: Equatable {
 
 // MARK: - Print / PDF
 
-/// The rhythm for print and PDF (`PDFExportManager.generateMultiPagePDF`):
-/// the same `BlockLayout.Spacing` rules, applied to the edges of the PRINTED
-/// views (`MarkdownPrintableBlockView`), which have no outer paddings and no
-/// heading copy button.
 extension BlockLayout.Quote {
     /// A quote's own indent in PRINT, for the quote drawn as in the window
     /// (a themed export): under a list item the bar starts at the item's
@@ -480,6 +476,10 @@ extension BlockLayout.Quote {
     }
 }
 
+/// The rhythm for print and PDF (`PDFExportManager.generateMultiPagePDF`):
+/// the same `BlockLayout.Spacing` rules, applied to the edges of the PRINTED
+/// views (`MarkdownPrintableBlockView`), which have no outer paddings and no
+/// heading copy button.
 enum PrintRhythm {
 
     /// Role and edges of `block` as `MarkdownPrintableBlockView` prints it at
