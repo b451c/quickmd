@@ -38,15 +38,19 @@ final class ExportPanelTests: XCTestCase {
         defer { suite.remove() }
         let fresh = ExportPanelChoices.atCommand(windowTheme: theme("Nord"), defaults: suite.defaults)
         XCTAssertEqual(fresh.boxes, [ExportPanelChoices.Box(id: .currentTheme, title: "Use the current theme (Nord)",
-                                                            isOn: false, name: "Nord")])
+                                                            isOn: false, name: "Nord"),
+                                     ExportPanelChoices.Box(id: .pageNumbers, title: "Page numbers", isOn: false)])
         XCTAssertEqual(ExportPanelChoices.atCommand(windowTheme: theme(ThemeName.auto, .dark),
                                                     defaults: suite.defaults).boxes.first?.title,
                        "Use the current theme (Auto)", "Auto is Auto, on either side")
         suite.defaults.set(true, forKey: ExportOptions.usesCurrentThemeKey)
         XCTAssertEqual(ExportPanelChoices.atCommand(windowTheme: theme("Nord"), defaults: suite.defaults)
             .boxes.first?.isOn, true, "as last saved")
-        XCTAssertEqual(ExportPanelChoices.atCommand(windowTheme: nil, defaults: suite.defaults).boxes, [],
-                       "a window that cannot say its theme offers no box")
+        XCTAssertEqual(ExportPanelChoices.atCommand(windowTheme: nil, defaults: suite.defaults).boxes.map(\.id),
+                       [.pageNumbers], "a window that cannot say its theme offers no theme box")
+        suite.defaults.set(true, forKey: ExportOptions.pageNumbersKey)
+        XCTAssertEqual(ExportPanelChoices.atCommand(windowTheme: theme("Nord"), defaults: suite.defaults)
+            .boxes.last?.isOn, true, "page numbers as last saved")
     }
 
     /// Off: the standard look; on: the window's theme, as the window shows it
@@ -76,6 +80,29 @@ final class ExportPanelTests: XCTestCase {
         choices.set(.currentTheme, false)
         choices.panelEnded(saving: true, defaults: suite.defaults)
         XCTAssertFalse(ExportOptions.usesCurrentTheme(in: suite.defaults), "and remembers it off")
+
+        choices.set(.pageNumbers, true)
+        choices.panelEnded(saving: false, defaults: suite.defaults)
+        XCTAssertFalse(ExportOptions.pageNumbers(in: suite.defaults), "page numbers: Cancel stores nothing")
+        choices.panelEnded(saving: true, defaults: suite.defaults)
+        XCTAssertTrue(ExportOptions.pageNumbers(in: suite.defaults), "page numbers: Save remembers them")
+    }
+
+    /// The page-number box numbers the export's pages; it never needs a new
+    /// preparation (the numbers are drawn, not prepared).
+    func testThePageNumberBoxNumbersThePages() async throws {
+        var choices = ExportPanelChoices(themeName: "Nord", usesCurrentTheme: false)
+        XCTAssertFalse(choices.options(windowTheme: theme("Nord")).pageNumbers)
+        let log = Preparations()
+        let preparation = early("# Title\n", choices.options(windowTheme: theme("Nord")), log)
+        choices.set(.pageNumbers, true)
+        let atSave = choices.options(windowTheme: theme("Nord"), title: "Plan")
+        XCTAssertTrue(atSave.pageNumbers)
+        let written = await preparation.pages(afterPanelSaving: "# Title\n", options: atSave)
+        let pages = try XCTUnwrap(written)
+        XCTAssertTrue(pages.options.pageNumbers, "numbered as chosen at Save")
+        XCTAssertEqual(pages.options.title, "Plan")
+        XCTAssertEqual(log.looks.count, 1, "no second preparation")
     }
 
     // MARK: - The accessory
@@ -94,8 +121,15 @@ final class ExportPanelTests: XCTestCase {
         XCTAssertEqual(accessory.choices.usesCurrentTheme, true)
         box.performClick(nil)
         XCTAssertEqual(accessory.choices.usesCurrentTheme, false)
-        XCTAssertNil(ExportPanelAccessory(choices: ExportPanelChoices(themeName: nil, usesCurrentTheme: true)),
-                     "no box, no accessory")
+        let numbers = try XCTUnwrap(accessory.button(.pageNumbers))
+        XCTAssertEqual(numbers.title, "Page numbers")
+        XCTAssertGreaterThan(box.frame.minY, numbers.frame.maxY, "the theme's box above the page numbers'")
+        numbers.performClick(nil)
+        XCTAssertEqual(accessory.choices.pageNumbers, true)
+        let noTheme = try XCTUnwrap(ExportPanelAccessory(choices: ExportPanelChoices(themeName: nil,
+                                                                                     usesCurrentTheme: true)))
+        XCTAssertNil(noTheme.button(.currentTheme), "no theme to name: no theme box")
+        XCTAssertNotNil(noTheme.button(.pageNumbers))
     }
 
     /// A long custom theme name is shortened in the middle (its end and the

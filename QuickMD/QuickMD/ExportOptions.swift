@@ -84,8 +84,8 @@ struct ExportOptions {
         defaults.bool(forKey: usesCurrentThemeKey)
     }
 
-    /// TEMPORARY switch for page numbers, like `usesCurrentThemeKey` (O7:
-    /// the save panel's "Page numbers" is meant to remember it here). Off.
+    /// The save panel's "Page numbers" box, as the reader last SAVED it
+    /// (`ExportPanelChoices`), like `usesCurrentThemeKey`. Off by default.
     static let pageNumbersKey = "exportPDFPageNumbers"
 
     static func pageNumbers(in defaults: UserDefaults = .standard) -> Bool {
