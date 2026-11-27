@@ -130,12 +130,20 @@ struct MarkdownTheme: Sendable, Identifiable {
 
     // MARK: - Static Theme Instances
 
+    // Every text role reads on each ground it is drawn on, as hand-picked
+    // values: the floor never runs for a built-in palette (`ReadableRoles`,
+    // pinned). Where a palette's published colour did not read (audit of
+    // 2026-11-27), the palette's own published tone that does (Gruvbox's
+    // fg3, GitHub's gray-6), else the same hue with only its lightness moved
+    // (Nord's muted roles, Dracula's comment, the system blue of Auto). The
+    // quote colour draws the bars only and is left as the palette has it.
+
     private static let _autoLight = MarkdownTheme(
         name: ThemeName.auto,
         isDark: false,
         textColor: .black,
         secondaryTextColor: Color(white: 0.4),
-        linkColor: .blue,
+        linkColor: Color(hex: "0066C3"),
         blockquoteColor: .gray,
         backgroundColor: Color(white: 0.98),
         codeBackgroundColor: Color(white: 0.95),
@@ -144,9 +152,9 @@ struct MarkdownTheme: Sendable, Identifiable {
         keywordColor: Color(red: 0.6, green: 0.1, blue: 0.6),
         stringColor: Color(red: 0.6, green: 0.3, blue: 0.1),
         commentColor: Color(white: 0.4),
-        numberColor: Color(red: 0.2, green: 0.5, blue: 0.2),
+        numberColor: Color(hex: "317D31"),
         typeColor: Color(red: 0.1, green: 0.4, blue: 0.6),
-        checkboxColor: .green
+        checkboxColor: Color(hex: "00A73F")
     )
 
     private static let _autoDark = MarkdownTheme(
@@ -154,13 +162,13 @@ struct MarkdownTheme: Sendable, Identifiable {
         isDark: true,
         textColor: .white,
         secondaryTextColor: .gray,
-        linkColor: .blue,
+        linkColor: Color(hex: "3A9EFF"),
         blockquoteColor: .gray,
         backgroundColor: Color(white: 0.12),
         codeBackgroundColor: Color(white: 0.18),
         headerBackgroundColor: Color(white: 0.2),
         borderColor: Color.gray.opacity(0.5),
-        keywordColor: Color(red: 0.8, green: 0.4, blue: 0.8),
+        keywordColor: Color(hex: "D46ED4"),
         stringColor: Color(red: 0.8, green: 0.6, blue: 0.4),
         commentColor: .gray,
         numberColor: Color(red: 0.6, green: 0.8, blue: 0.6),
@@ -213,17 +221,17 @@ struct MarkdownTheme: Sendable, Identifiable {
         name: ThemeName.dracula,
         isDark: true,
         textColor: Color(hex: "F8F8F2"),
-        secondaryTextColor: Color(hex: "6272A4"),
+        secondaryTextColor: Color(hex: "A3B6EC"),
         linkColor: Color(hex: "8BE9FD"),
         blockquoteColor: Color(hex: "6272A4"),
         backgroundColor: Color(hex: "282A36"),
         codeBackgroundColor: Color(hex: "44475A"),
         headerBackgroundColor: Color(hex: "44475A"),
         borderColor: Color(hex: "6272A4").opacity(0.5),
-        keywordColor: Color(hex: "FF79C6"),
+        keywordColor: Color(hex: "FF94CF"),
         stringColor: Color(hex: "F1FA8C"),
-        commentColor: Color(hex: "6272A4"),
-        numberColor: Color(hex: "BD93F9"),
+        commentColor: Color(hex: "A3B6EC"),
+        numberColor: Color(hex: "C9A6FF"),
         typeColor: Color(hex: "8BE9FD"),
         checkboxColor: Color(hex: "50FA7B")
     )
@@ -242,7 +250,7 @@ struct MarkdownTheme: Sendable, Identifiable {
         borderColor: Color(hex: "D0D7DE"),
         keywordColor: Color(hex: "CF222E"),
         stringColor: Color(hex: "0A3069"),
-        commentColor: Color(hex: "6E7781"),
+        commentColor: Color(hex: "57606A"),
         numberColor: Color(hex: "0550AE"),
         typeColor: Color(hex: "8250DF"),
         checkboxColor: Color(hex: "1A7F37")
@@ -253,17 +261,17 @@ struct MarkdownTheme: Sendable, Identifiable {
         name: ThemeName.gruvboxDark,
         isDark: true,
         textColor: Color(hex: "EBDBB2"),
-        secondaryTextColor: Color(hex: "A89984"),
-        linkColor: Color(hex: "83A598"),
+        secondaryTextColor: Color(hex: "BDAE93"),
+        linkColor: Color(hex: "87AA9D"),
         blockquoteColor: Color(hex: "A89984"),
         backgroundColor: Color(hex: "282828"),
         codeBackgroundColor: Color(hex: "3C3836"),
         headerBackgroundColor: Color(hex: "3C3836"),
         borderColor: Color(hex: "504945").opacity(0.7),
-        keywordColor: Color(hex: "FB4934"),
+        keywordColor: Color(hex: "FF7A65"),
         stringColor: Color(hex: "B8BB26"),
-        commentColor: Color(hex: "928374"),
-        numberColor: Color(hex: "D3869B"),
+        commentColor: Color(hex: "BDAE93"),
+        numberColor: Color(hex: "DA8CA1"),
         typeColor: Color(hex: "FABD2F"),
         checkboxColor: Color(hex: "B8BB26")
     )
@@ -273,17 +281,17 @@ struct MarkdownTheme: Sendable, Identifiable {
         name: ThemeName.nord,
         isDark: true,
         textColor: Color(hex: "D8DEE9"),
-        secondaryTextColor: Color(hex: "4C566A"),
+        secondaryTextColor: Color(hex: "A3AFC5"),
         linkColor: Color(hex: "88C0D0"),
         blockquoteColor: Color(hex: "4C566A"),
         backgroundColor: Color(hex: "2E3440"),
         codeBackgroundColor: Color(hex: "3B4252"),
         headerBackgroundColor: Color(hex: "3B4252"),
         borderColor: Color(hex: "4C566A").opacity(0.5),
-        keywordColor: Color(hex: "81A1C1"),
+        keywordColor: Color(hex: "91B2D2"),
         stringColor: Color(hex: "A3BE8C"),
-        commentColor: Color(hex: "616E88"),
-        numberColor: Color(hex: "B48EAD"),
+        commentColor: Color(hex: "A0AFCB"),
+        numberColor: Color(hex: "CAA3C2"),
         typeColor: Color(hex: "8FBCBB"),
         checkboxColor: Color(hex: "A3BE8C")
     )

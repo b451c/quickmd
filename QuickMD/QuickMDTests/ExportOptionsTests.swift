@@ -276,8 +276,9 @@ final class ExportOptionsTests: XCTestCase {
         }
     }
 
-    /// The Auto palettes use system colours (`.blue` links, `.gray`
-    /// quotes): AppKit resolves them under the current appearance unless
+    /// The Auto palettes use system colours (`.gray` quotes, Auto dark's
+    /// `.gray` secondary and `.green` box; `.blue` here as the clearest
+    /// case): AppKit resolves them under the current appearance unless
     /// told. A themed palette resolves them on ITS side; the standard one
     /// converts as before 1.17.
     func testSystemColoursResolveOnTheExportsSide() {

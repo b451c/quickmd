@@ -232,6 +232,39 @@ final class ReadableRolesTests: XCTestCase {
         XCTAssertEqual(ReadableRoles.grounds(of: .checkbox, in: theme), [page])
     }
 
+    // MARK: The built-in palettes
+
+    /// What a built-in palette still draws below the minimum, by name, until
+    /// the owner's board decides it (empty: none).
+    let pendingBuiltInRoles: [String: Set<ReadableRoles.Role>] = [
+        ThemeName.solarizedLight: Set(ReadableRoles.Role.allCases),
+        ThemeName.solarizedDark: Set(ReadableRoles.Role.allCases),
+    ]
+
+    /// Every text role of every built-in palette reads on each ground it is
+    /// drawn on, as written (the checked box at 3 : 1).
+    func testEveryRoleOfABuiltInThemeReadsOnEachOfItsGrounds() {
+        let themes = builtInThemes()
+        XCTAssertEqual(themes.count, ThemeName.allBuiltIn.count + 1, "Auto counts twice: light and dark")
+        for theme in themes {
+            onItsSide(theme) { assertReads(theme, exempt: pendingBuiltInRoles[theme.name] ?? []) }
+        }
+    }
+
+    /// So the floor never fires for a built-in palette: what it draws is
+    /// what its values (and the picker's swatches) say.
+    func testNoBuiltInThemeNeedsTheFloor() {
+        for theme in builtInThemes() {
+            onItsSide(theme) {
+                let made = ReadableRoles.readable(theme)
+                for role in ReadableRoles.Role.allCases where !(pendingBuiltInRoles[theme.name] ?? []).contains(role) {
+                    XCTAssertEqual(ReadableRoles.color(of: role, in: made), ReadableRoles.color(of: role, in: theme),
+                                   "\(label(theme)): \(role)")
+                }
+            }
+        }
+    }
+
     // MARK: Alert titles
 
     /// An alert's title reads on its tint in every built-in look; where

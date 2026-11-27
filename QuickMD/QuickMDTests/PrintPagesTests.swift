@@ -338,9 +338,18 @@ final class PrintPagesTests: XCTestCase {
     /// margin, centred, in the options' body font role at the number's size
     /// and in its colour (`PageNumbers.color`) on the page's side.
     func testThePageNumberIsDrawnInItsColour() throws {
-        // Nord: its secondary role is too faint, the number takes the text
-        // role — a number drawn in the plain secondary role shows here.
-        let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        // Nord with a secondary role as faint as its code box (as Nord's own
+        // was before 1.17: 1.69 : 1): the number takes the text role — a
+        // number drawn in the plain secondary role shows here.
+        let nord = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        let theme = MarkdownTheme(name: "Faint Nord", isDark: true, textColor: nord.textColor,
+                                  secondaryTextColor: nord.codeBackgroundColor, linkColor: nord.linkColor,
+                                  blockquoteColor: nord.blockquoteColor, backgroundColor: nord.backgroundColor,
+                                  codeBackgroundColor: nord.codeBackgroundColor,
+                                  headerBackgroundColor: nord.headerBackgroundColor, borderColor: nord.borderColor,
+                                  keywordColor: nord.keywordColor, stringColor: nord.stringColor,
+                                  commentColor: nord.commentColor, numberColor: nord.numberColor,
+                                  typeColor: nord.typeColor, checkboxColor: nord.checkboxColor)
             .resolvingFonts(defaults: .system)
         let options = ExportOptions.documentTheme(theme)
         XCTAssertEqual(PageNumbers.color(options: options), options.palette.nsColor(options.palette.text))
@@ -418,11 +427,13 @@ final class PrintPagesTests: XCTestCase {
                 check(.documentTheme(MarkdownTheme.theme(named: name, colorScheme: scheme)), "\(name) \(scheme)")
             }
         }
+        // Nord's and Dracula's secondary roles read since 1.17 (1.69 and
+        // 3.03 : 1 before): their numbers are in it.
         let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
-        XCTAssertEqual(PageNumbers.color(options: nord), nord.palette.nsColor(nord.palette.text), "Nord: 1.69 : 1")
+        XCTAssertEqual(PageNumbers.color(options: nord), nord.palette.nsColor(nord.palette.secondaryText), "Nord")
         let dracula = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .dark))
-        XCTAssertEqual(PageNumbers.color(options: dracula), dracula.palette.nsColor(dracula.palette.text),
-                       "Dracula: 3.03 : 1")
+        XCTAssertEqual(PageNumbers.color(options: dracula), dracula.palette.nsColor(dracula.palette.secondaryText),
+                       "Dracula")
         let faint = MarkdownTheme(name: "Faint", isDark: false, textColor: .black,
                                   secondaryTextColor: Color(white: 0.96), linkColor: .blue, blockquoteColor: .gray,
                                   backgroundColor: .white, codeBackgroundColor: Color(white: 0.95),
