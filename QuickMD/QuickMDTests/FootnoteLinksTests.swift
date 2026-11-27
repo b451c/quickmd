@@ -686,6 +686,13 @@ final class FootnoteLinksTests: XCTestCase {
         XCTAssertTrue(history.record(from: reading, to: NavigationPlace(block: blocks[0], row: 0), stillWithin: line))
         history.footnoteJumpLanded(.note(7), movedBy: 0, stillWithin: line)
         XCTAssertEqual(history.jumps.count, 4)
+
+        // Back before the jump's landing was told: the landing changes nothing.
+        XCTAssertTrue(history.record(from: reading, to: list, stillWithin: line, aim: .note(8)))
+        XCTAssertNotNil(history.go(.back, in: blocks))
+        history.footnoteJumpLanded(.note(8), movedBy: 0, stillWithin: line)
+        XCTAssertEqual(history.jumps.count, 5)
+        XCTAssertTrue(history.canGoForward, "Back stands")
     }
 
     /// A reference inside a folded section, a note's ↩ to it: the landing
