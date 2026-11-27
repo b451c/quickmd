@@ -242,8 +242,9 @@ protocol ColumnFloorWindow: AnyObject {
     var floorIsSelectedTab: Bool { get }
     /// Full screen or a Split View tile.
     var floorIsFullScreen: Bool { get }
-    /// On screen (a minimized window is not; one on another Space is).
-    var floorIsVisible: Bool { get }
+    /// The reader can see it: on screen, not minimized, on the current
+    /// Space and not fully covered (`occlusionState`).
+    var floorIsSeen: Bool { get }
     /// The visible frame of the screen it is on (the main one when it is on
     /// none yet); nil without a screen.
     var floorScreenFrame: NSRect? { get }
@@ -255,7 +256,7 @@ extension NSWindow: ColumnFloorWindow {
     var floorContentWidth: CGFloat { contentView?.frame.width ?? frame.width }
     var floorIsSelectedTab: Bool { (tabGroup?.selectedWindow ?? self) === self }
     var floorIsFullScreen: Bool { styleMask.contains(.fullScreen) }
-    var floorIsVisible: Bool { isVisible }
+    var floorIsSeen: Bool { isVisible && !isMiniaturized && occlusionState.contains(.visible) }
     var floorScreenFrame: NSRect? { (screen ?? NSScreen.main)?.visibleFrame }
     var floorGroup: [AnyObject]? { tabbedWindows }
 }
@@ -527,8 +528,13 @@ final class ColumnFloorController: NSObject, ObservableObject {
     /// window showing the sidebar would drop under its floor — 400, or side
     /// by side's 700, beside its Contents (`ColumnFloor.documentListDragLimit`
     /// per window, the smallest wins). Asked once as the drag starts: no
-    /// window changes during it. A hidden tab is not asked (N4: selected, it
-    /// gets what its group has); a minimized window neither.
+    /// window changes during it. Only a window the reader can SEE is asked
+    /// (F7): a hidden tab, a minimized window, one on another Space or
+    /// fully covered is not — one window at its floor out of sight must not
+    /// freeze the handle everywhere. Such a window is N4's case: when it
+    /// comes back it keeps its frame (becoming key never resizes), its
+    /// column is narrower until a sidebar is shown or hidden or the reader
+    /// widens it, and its minimum is what it has.
     func documentListDragLimit(from start: CGFloat) -> CGFloat {
         let limits = Self.live.allObjects.filter { $0.settings === settings }.compactMap { $0.dragLimit(from: start) }
         return limits.min() ?? ColumnFloor.documentListWidths.upperBound
@@ -537,7 +543,7 @@ final class ColumnFloorController: NSObject, ObservableObject {
     /// This window's own stop for a drag from `start`, nil when the drag
     /// does not reach its column.
     private func dragLimit(from start: CGFloat) -> CGFloat? {
-        guard let window, window.floorIsVisible, window.floorIsSelectedTab, layout.documentList != nil else {
+        guard let window, window.floorIsSeen, window.floorIsSelectedTab, layout.documentList != nil else {
             return nil
         }
         return ColumnFloor.documentListDragLimit(

@@ -332,7 +332,7 @@ final class ColumnFloorControllerTests: XCTestCase {
         var floorScreenFrame: NSRect? = NSRect(x: 0, y: 0, width: 1440, height: 900)
         var floorIsSelectedTab = true
         var floorIsFullScreen = false
-        var floorIsVisible = true
+        var floorIsSeen = true
         var floorGroup: [AnyObject]?
         private(set) var frameChanges = 0
         var floorContentWidth: CGFloat { frame.width }
@@ -565,7 +565,7 @@ final class ColumnFloorControllerTests: XCTestCase {
         reading.isReadingMode = true
         let dragged = attached(StandInWindow(width: 1200))
         let minimized = StandInWindow(width: 626)
-        minimized.floorIsVisible = false
+        minimized.floorIsSeen = false
         let hiddenTab = StandInWindow(width: 626)
         hiddenTab.floorIsSelectedTab = false
         let others = [attached(minimized), attached(hiddenTab), attached(StandInWindow(width: 450), state: reading)]
@@ -584,6 +584,39 @@ final class ColumnFloorControllerTests: XCTestCase {
         let stranger = ColumnFloorController(settings: elsewhere.defaults, notifications: center)
         stranger.attach(strangersWindow, state: withHeadings)
         XCTAssertEqual(dragged.documentListDragLimit(from: 220), ColumnFloor.documentListWidths.upperBound)
+    }
+
+    /// A window the reader cannot see (on another Space, fully covered)
+    /// does not stop the drag (F7): one window at its floor must not freeze
+    /// the handle in every other one.
+    func testAWindowTheReaderCannotSeeDoesNotStopTheDrag() {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        let dragged = attached(StandInWindow(width: 1400))
+        let unseen = StandInWindow(width: 626)
+        unseen.floorIsSeen = false
+        let unseenController = attached(unseen)
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), ColumnFloor.documentListWidths.upperBound)
+        unseen.floorIsSeen = true
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), 220, "seen again, it stops the drag")
+        XCTAssertNotNil(unseenController.window)
+    }
+
+    /// An unseen window is a hidden tab's case (N4): the drag widened the
+    /// sidebar past its floor, and when it comes back — seen, key — it keeps
+    /// its frame; its column is narrower until a sidebar is shown or hidden
+    /// or the reader widens the window, and its minimum is what it has.
+    func testAnUnseenWindowNeverResizesWhenItComesBack() {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        let unseen = StandInWindow(width: 626)
+        unseen.floorIsSeen = false
+        let controller = attached(unseen)
+        settings.set(400.0, forKey: ColumnFloor.documentListWidthKey)
+        XCTAssertEqual(unseen.frameChanges, 0)
+        XCTAssertEqual(controller.viewerMinimum, 626, "never more than it has")
+        unseen.floorIsSeen = true
+        center.post(name: NSWindow.didBecomeKeyNotification, object: unseen)
+        XCTAssertEqual(unseen.frameChanges, 0, "becoming key never resizes")
+        XCTAssertEqual(controller.viewerMinimum, 626)
     }
 
     /// Nothing is kept alive or observed after the controller goes.
