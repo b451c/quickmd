@@ -145,15 +145,16 @@ struct MarkdownBlockParser: Sendable {
             return true
         }
         // The open footnote definition is complete: store its text (first
-        // definition of an id only; every one's references count), give the
-        // blank lines after it back. `ending`: the line that ended it.
+        // definition of an id only; its references count once it is listed,
+        // a duplicate's never), give the blank lines after it back.
+        // `ending`: the line that ended it.
         func closeFootnote(ending: String?) {
             guard let open = openFootnote else { return }
             if let id = open.id {
                 footnoteDefinitions.append((id: id, content: open.body.content))
             }
             for drawn in FootnoteDefinitionBody.displayLines(of: open.body.content) {
-                footnoteNumbering.note(drawn)
+                footnoteNumbering.noteDefinition(drawn, id: open.id)
             }
             openFootnote = nil
             // A definition that interrupted a paragraph ends it (GitHub): the
@@ -335,10 +336,11 @@ struct MarkdownBlockParser: Sendable {
                 // A quote's footnote: before the link pattern here too. One
                 // line (its lazy lines stay the quote's).
                 let fnId = ReferenceLabel.normalized(text[idRange])
-                if footnoteIds.insert(fnId).inserted {
+                let isNew = footnoteIds.insert(fnId).inserted
+                if isNew {
                     footnoteDefinitions.append((id: fnId, content: String(text[contentRange])))
                 }
-                footnoteNumbering.note(String(text[contentRange]))
+                footnoteNumbering.noteDefinition(String(text[contentRange]), id: isNew ? fnId : nil)
                 definitionNesting.block(startingAt: line)
                 _ = placement.definitionTaken(trimmed)
                 lines.append(line)
@@ -382,7 +384,7 @@ struct MarkdownBlockParser: Sendable {
         // referenced are listed (`FootnoteNumbering`, GitHub): the renderers
         // number a reference by its definition's position in this list.
         if !footnoteDefinitions.isEmpty {
-            let order = footnoteNumbering.order(defined: footnoteIds)
+            let order = footnoteNumbering.order(defined: footnoteIds, references: referenceDefinitions)
             let contents = Dictionary(footnoteDefinitions.map { ($0.id, $0.content) },
                                       uniquingKeysWith: { first, _ in first })
             footnoteDefinitions = order.compactMap { id in contents[id].map { (id: id, content: $0) } }

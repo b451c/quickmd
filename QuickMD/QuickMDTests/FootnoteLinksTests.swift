@@ -556,11 +556,12 @@ final class FootnoteLinksTests: XCTestCase {
     }
 
     /// Every ↩ the list draws lands, every drawn reference's note is listed
-    /// and lands, and a note whose only reference is nowhere drawn — cited
-    /// only by an unlisted definition, or in a picture's alt text — is
-    /// listed WITHOUT a ↩ (it would go nowhere); it is still found by its
-    /// number, as is the note after it, and a note cited only by a LATER
-    /// note keeps its ↩ (it returns into the list).
+    /// and lands, and every listed note has its ↩: a note whose only
+    /// reference is nowhere drawn — cited only by an unlisted definition, or
+    /// in a picture's alt text — is not listed at all (`FootnoteNumbering`;
+    /// 1.16 listed it, and this list drew it without a ↩); the notes after
+    /// it are found by their numbers, and a note cited only by a LATER note
+    /// keeps its ↩ (it returns into the list).
     func testNoBackLinkGoesNowhere() throws {
         let documents = [
             Self.document,
@@ -598,8 +599,8 @@ final class FootnoteLinksTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(listedPerDocument, [7, 1, 2, 3, 2])
-        XCTAssertEqual(withoutBackLink, ["2. Cited only by an unlisted note.", "2. Cited in alt text only."])
+        XCTAssertEqual(listedPerDocument, [7, 1, 1, 2, 2])
+        XCTAssertEqual(withoutBackLink, [])
     }
 
     // MARK: - Back and Forward
