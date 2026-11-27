@@ -290,28 +290,36 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
 
-    /// A text background run (an inline `code` chip) that wraps: AppKit
-    /// computes its rects as it computes a SELECTION's, so every line but the
-    /// last runs on to the container's right edge and every line but the
-    /// first starts at its left edge, under a list item's hang (T5g, since
-    /// 1.11). Here each line fragment gets the rects of the run's glyphs on
-    /// that line alone — exactly what AppKit fills for a run that fits on
-    /// one line, which is left as AppKit draws it (one rect, never asked
-    /// here). A space the line ends with is a glyph of the run and stays
-    /// covered, as print (SwiftUI `Text`) covers it.
+    /// A background run that wraps — an inline `code` chip (the text's
+    /// `.backgroundColor`) or a search match (the find bar's TEMPORARY
+    /// `.backgroundColor`, the focused match's orange too): AppKit computes
+    /// its rects as it computes a SELECTION's, so every line but the last
+    /// runs on to the container's right edge and every line but the first
+    /// starts at its left edge, under a list item's hang (T5g, since 1.11;
+    /// S1 for matches). Here each line fragment gets the rects of the run's
+    /// glyphs on that line alone — exactly what AppKit fills for a run that
+    /// fits on one line, which is left as AppKit draws it (one rect, never
+    /// asked here). A space the line ends with is a glyph of the run and
+    /// stays covered, as print (SwiftUI `Text`) covers it.
     ///
-    /// Nil — draw AppKit's rects — when the fill is not a run of the text's
-    /// own `.backgroundColor` (a search highlight is a temporary attribute;
-    /// a table cell's block background has no such attribute). Drawing only,
-    /// no layout: the rects come from the laid-out line fragments, and only
-    /// the run's own lines are visited.
+    /// Nil — draw AppKit's rects — when the fill is not one such run over
+    /// all of `charRange` (a table cell's block background has no background
+    /// attribute; a cell's range also holds its paragraph end). Drawing
+    /// only, no layout: the rects come from the laid-out line fragments, and
+    /// only the run's own lines are visited.
     func wrappedBackgroundRects(forCharacterRange charRange: NSRange, origin: NSPoint) -> [NSRect]? {
-        guard charRange.length > 0, let storage = textStorage, NSMaxRange(charRange) <= storage.length,
-              temporaryAttribute(.backgroundColor, atCharacterIndex: charRange.location, effectiveRange: nil) == nil
-        else { return nil }
+        guard charRange.length > 0, let storage = textStorage, NSMaxRange(charRange) <= storage.length else {
+            return nil
+        }
         var run = NSRange()
-        guard storage.attribute(.backgroundColor, at: charRange.location, longestEffectiveRange: &run,
-                                in: charRange) != nil, run == charRange else { return nil }
+        // A temporary background wins where it lies (AppKit draws it instead
+        // of the text's own), so it is the run this fill is for.
+        if temporaryAttribute(.backgroundColor, atCharacterIndex: charRange.location, longestEffectiveRange: &run,
+                              in: charRange) == nil {
+            guard storage.attribute(.backgroundColor, at: charRange.location, longestEffectiveRange: &run,
+                                    in: charRange) != nil else { return nil }
+        }
+        guard run == charRange else { return nil }
         let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil,
                                                                withoutAdditionalLayout: true) else { return nil }

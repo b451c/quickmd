@@ -487,7 +487,9 @@ final class DocumentSelectionTests: XCTestCase {
     /// pixels, and at least one chip wraps. Returns the stray pixel count.
     @discardableResult
     private func assertChipsCoverTheirGlyphsOnly(_ textView: NSTextView, chips: [NSRange], _ name: String,
+                                                 marks: ((NSColor?) -> Bool)? = nil,
                                                  file: StaticString = #filePath, line: UInt = #line) -> Int {
+        let isChipPixel = marks ?? self.isChipPixel
         let allowed = glyphRectsPerLine(of: chips, in: textView)
         XCTAssertGreaterThan(allowed.count, chips.count, "\(name): a chip wraps", file: file, line: line)
         let rep = drawn(textView)
@@ -588,6 +590,100 @@ final class DocumentSelectionTests: XCTestCase {
             XCTAssertFalse(isChipPixel(rep.colorAt(x: Int((rect.minX + 1.5) * scale), y: Int((rect.minY + 1) * scale))),
                            "selected chip line at \(rect) shows the selection")
         }
+    }
+
+    // MARK: - A wrapped search match covers its own glyphs only (S1)
+
+    private static let phrase = "jumps over the lazy dog while the band plays on"
+
+    /// A search highlight pixel: the yellow of a match or the orange of the
+    /// focused one (opaque enough, warm, no blue; glyph ink is dark).
+    private func isHighlightPixel(_ color: NSColor?) -> Bool {
+        guard let color = color?.usingColorSpace(.sRGB) else { return false }
+        return color.alphaComponent > 0.3 && color.redComponent > 0.6
+            && color.greenComponent > 0.3 && color.blueComponent < 0.3
+    }
+
+    /// `text` laid out at `width` with `phrase` highlighted as the find bar
+    /// does it (`applyNSSearchHighlight`), the first match focused or not.
+    private func searched(_ text: NSAttributedString, width: CGFloat, focused: Int?, appearance: NSAppearance.Name,
+                          selectionLayoutManager: Bool = true, view: NSTextView? = nil) -> (NSTextView, [NSRange]) {
+        let textView = laidOut(text, width: width, selectionLayoutManager: selectionLayoutManager, view: view)
+        textView.appearance = NSAppearance(named: appearance)
+        applyNSSearchHighlight(in: textView, term: Self.phrase, focusedOccurrence: focused)
+        return (textView, searchMatchRanges(in: textView.string, term: Self.phrase))
+    }
+
+    /// The find bar's highlight of a match that wraps (also the focused
+    /// match's orange) covers the match's glyphs on each line, in every text
+    /// kind, never the column up to its edges (S1: the T5g rule).
+    func testAWrappedSearchMatchCoversItsGlyphsOnly() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        let renderer = MarkdownRenderer(theme: theme)
+        let kinds: [(String, AttributedString)] = [
+            ("paragraph", renderer.render("The quick brown fox \(Self.phrase) and on.")),
+            ("bullet item", renderer.render("- An item where the fox \(Self.phrase) under its hang.")),
+            ("quote", renderer.renderQuotedBody("A quote where the fox \(Self.phrase) here.")),
+            ("heading", renderer.renderHeader("The fox \(Self.phrase)", level: 3)),
+            ("code chip", renderer.render("A chip `\(Self.phrase)` in a line.")),
+        ]
+        for (name, attributed) in kinds {
+            let text = try NSAttributedString(attributed, including: \.appKit)
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                for focused in [nil, 0] as [Int?] {
+                    for width: CGFloat in [180, 240] {
+                        let (view, matches) = searched(text, width: width, focused: focused, appearance: appearance)
+                        XCTAssertEqual(matches.count, 1, name)
+                        assertChipsCoverTheirGlyphsOnly(view, chips: matches,
+                                                        "\(name) \(appearance.rawValue) focused \(focused != nil) at \(width)",
+                                                        marks: isHighlightPixel)
+                    }
+                }
+            }
+        }
+    }
+
+    func testAWrappedSearchMatchInATableCellCoversItsGlyphsOnly() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        var table: TableText?
+        for block in MarkdownBlockParser(theme: theme).parse("| Column | Other |\n|---|---|\n| The fox \(Self.phrase) | x |\n") {
+            if case .table(let headers, let rows, let alignments, let style) = block.content {
+                table = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                               theme: theme, fontScale: 1)
+            }
+        }
+        let built = try XCTUnwrap(table)
+        let (view, matches) = searched(built.string, width: 420, focused: 0, appearance: .aqua,
+                                       view: DocumentCellTextView(frame: .zero))
+        view.frame.size.height = TableTextBuilder.tableHeight(layoutManager: view.layoutManager!,
+                                                              container: view.textContainer!)
+        XCTAssertEqual(matches.count, 1)
+        assertChipsCoverTheirGlyphsOnly(view, chips: matches, "table cell", marks: isHighlightPixel)
+    }
+
+    /// A match on one line is drawn exactly as AppKit draws it, focused or not.
+    func testAOneLineSearchMatchIsDrawnAsAppKitDrawsIt() throws {
+        let text = try NSAttributedString(MarkdownRenderer(theme: .cached(for: .light))
+            .render("Before \(Self.phrase), `code` after."), including: \.appKit)
+        for focused in [nil, 0] as [Int?] {
+            let ours = searched(text, width: 600, focused: focused, appearance: .aqua).0
+            let appKit = searched(text, width: 600, focused: focused, appearance: .aqua, selectionLayoutManager: false).0
+            XCTAssertEqual(glyphRectsPerLine(of: searchMatchRanges(in: ours.string, term: Self.phrase), in: ours).count, 1)
+            XCTAssertEqual(pixels(drawn(ours)), pixels(drawn(appKit)), "focused \(focused != nil)")
+        }
+    }
+
+    /// Over a selection the wrapped match still draws on top, on both lines,
+    /// and nothing of it spills.
+    func testASelectedWrappedSearchMatchStaysOnTopOnBothLines() throws {
+        let text = try NSAttributedString(MarkdownRenderer(theme: .cached(for: .light))
+            .render("- An item where the fox \(Self.phrase) under its hang."), including: \.appKit)
+        // The focused match: its orange is opaque, so it reads the same over
+        // the selection (the translucent yellow mixes with it).
+        let (view, matches) = searched(text, width: 180, focused: 0, appearance: .aqua)
+        let layoutManager = try XCTUnwrap(view.layoutManager as? DocumentSelectionLayoutManager)
+        layoutManager.selectionCoveredRange = NSRange(location: 0, length: text.length)
+        assertChipsCoverTheirGlyphsOnly(view, chips: matches, "selected", marks: isHighlightPixel)
     }
 
     // MARK: - Autoscroll at the screen edge
