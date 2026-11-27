@@ -1652,21 +1652,31 @@ enum BlockTextConverter {
     }
 
     /// Info strings that mean "plain text": the block shows no token colours.
-    /// `text` is GitHub Linguist's "Text" language (`tm_scope: none`), and
-    /// `fundamental` / `parindent` its one-word aliases; `plaintext` is the
-    /// plain-text id of highlight.js, Prism and VS Code. GitHub draws all four
-    /// uncoloured (`gh api markdown`: `<pre lang="text"><code>…` with no
-    /// `pl-*` spans). Deliberately NOT here: `txt` (GitHub colours it as
-    /// Linguist's "Adblock Filter List"), `console` (shell session), and
-    /// unknown words / no info string, which keep the generic colouring.
-    static let plainTextLanguages: Set<String> = ["text", "plaintext", "fundamental", "parindent"]
+    /// - `text` is GitHub Linguist's "Text" language (`tm_scope: none`), and
+    ///   `fundamental` / `parindent` its one-word aliases; `plaintext` is the
+    ///   plain-text id of highlight.js, Prism and VS Code (1.15).
+    /// - Board 2 (1.17), the words writers use for "do not highlight this":
+    ///   `plain`, `none`, `nohighlight` / `no-highlight` (highlight.js's own
+    ///   opt-out), `output` and `log` (a program's output, a log file).
+    ///   GitHub draws every one uncoloured (`gh api markdown`, no `pl-*`
+    ///   span, 2026-11-27).
+    /// - `txt`: GitHub colours it as Linguist's "Adblock Filter List", but a
+    ///   writer who names a block `txt` means a text file; plain here.
+    /// Deliberately NOT here: `console` (GitHub colours a shell session) and
+    /// any other unknown word, which keeps the generic colouring.
+    static let plainTextLanguages: Set<String> = ["text", "plaintext", "fundamental", "parindent",
+                                                   "plain", "none", "nohighlight", "no-highlight",
+                                                   "output", "log", "txt"]
 
     /// Whether a fenced block with info string `language` gets token colours.
     /// The language is the info string's first word, case-insensitive
     /// (Linguist matches names and aliases that way; ```` ```text title=x ````
-    /// is still text).
+    /// is still text). No info string — a bare fence, and code indented
+    /// under a list item — is plain (board 2, 1.17): GitHub draws it without
+    /// colours, and the generic highlighter's guess painted log output,
+    /// directory trees, ASCII tables and prose in code colours.
     static func colorsCodeTokens(language: String) -> Bool {
-        let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first ?? ""
+        guard let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first else { return false }
         return !plainTextLanguages.contains(word.lowercased())
     }
 
