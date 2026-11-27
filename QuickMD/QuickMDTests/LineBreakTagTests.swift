@@ -384,6 +384,8 @@ final class LineBreakTagTests: XCTestCase {
                       "- [Item br](https://example.com)\\\n  [second](https://example.com)"),
                      ("- [x] Done br<br>second", "- [x] Done br\\\n  ~~second~~"),
                      ("- a<br>`code` rest", "- a\\\n  `code` rest"),
+                     ("- a<br>`code`", "- a\\\n  `code`"),
+                     ("- **a<br>`code`**", "- **a**\\\n  **`code`**"),
                      ("Term\n: **Def br<br>second**", "Term\n: **Def br**\\\n**second**")]
         for (tag, hard) in pairs {
             let expected = try printedSecondLine(hard)
