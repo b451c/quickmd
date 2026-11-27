@@ -167,7 +167,7 @@ enum PrintedText {
     /// (a rule) is one line on paper as in the window (`Hanging.wraps`).
     private static func hanging(_ paragraph: AttributedSubstring) -> Hanging? {
         guard let first = paragraph.runs.first,
-              let style = first[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self],
+              let style = paragraphStyle(of: paragraph[first.range]),
               style.headIndent > 0 else { return nil }
         let wraps = style.lineBreakMode != .byClipping
         guard first[HangingPrefixAttribute.self] == true else {
@@ -187,6 +187,16 @@ enum PrintedText {
         return Hanging(firstLineIndent: style.firstLineHeadIndent, textIndent: style.headIndent,
                        prefix: AttributedString(paragraph[paragraph.startIndex..<prefixEnd]), text: text,
                        wraps: wraps)
+    }
+
+    /// The paragraph style `run` carries, read through AppKit's dictionary
+    /// (as `FootnoteHang` reads it): every typed use of the
+    /// `ParagraphStyleAttribute` key warns that NSParagraphStyle is not
+    /// Sendable (an error in the Swift 6 language mode).
+    private static func paragraphStyle(of run: AttributedSubstring) -> NSParagraphStyle? {
+        guard let appKit = try? NSAttributedString(AttributedString(run), including: \.appKit),
+              appKit.length > 0 else { return nil }
+        return appKit.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
     }
 
     /// Paragraphs `range` (newlines between them included) as one piece.

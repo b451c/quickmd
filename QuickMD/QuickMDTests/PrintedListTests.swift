@@ -753,7 +753,7 @@ final class PrintedListTests: XCTestCase {
     /// characters before it marked as the first line's own
     /// (`HangingPrefixAttribute`), as the renderer marks an item's markers.
     static func styledBlock(_ paragraphs: [(text: String, prefix: String?, first: CGFloat, head: CGFloat)?],
-                            prose: String = "Nnn prose at the margin.") -> MarkdownBlock {
+                            prose: String = "Nnn prose at the margin.") throws -> MarkdownBlock {
         let renderer = MarkdownRenderer(colorScheme: .light)
         var result = AttributedString()
         for (index, paragraph) in paragraphs.enumerated() {
@@ -772,7 +772,10 @@ final class PrintedListTests: XCTestCase {
             let style = NSMutableParagraphStyle()
             style.firstLineHeadIndent = paragraph.first
             style.headIndent = paragraph.head
-            line[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
+            // Through AppKit's dictionary: the typed key warns that
+            // NSParagraphStyle is not Sendable.
+            line.mergeAttributes(try AttributeContainer([.paragraphStyle: style], including: \.appKit),
+                                 mergePolicy: .keepNew)
             result.append(line)
         }
         return MarkdownBlock(id: "styled", content: .text(result), sourceLine: 0)
@@ -787,7 +790,7 @@ final class PrintedListTests: XCTestCase {
     func testAParagraphIndentedWithoutAPrefixPrintsAtItsIndent() throws {
         let bearing = try Self.bearing()
         for indent: CGFloat in [16, 30.5, 61] {
-            let block = Self.styledBlock([nil, ("nnn \(Self.words)", nil, indent, indent), nil])
+            let block = try Self.styledBlock([nil, ("nnn \(Self.words)", nil, indent, indent), nil])
             guard case .text(let attributed) = block.content else { return XCTFail("text") }
             XCTAssertNotNil(PrintedText.pieces(of: attributed), "it prints apart from the prose: \(indent)")
             let paper = try Self.printedInk(block)
@@ -820,7 +823,7 @@ final class PrintedListTests: XCTestCase {
         for (prefix, first) in [("1.\u{00A0}", CGFloat(0)), ("12.\u{00A0}", 8), ("☐ ", 24)] {
             let width = try NSAttributedString(MarkdownRenderer(colorScheme: .light).renderInline(prefix),
                                                including: \.appKit).size().width
-            let block = Self.styledBlock([("nnn \(Self.words)", prefix, first, first + width)])
+            let block = try Self.styledBlock([("nnn \(Self.words)", prefix, first, first + width)])
             let paper = try Self.printedInk(block)
             let window = try Self.screenInk(block)
             XCTAssertEqual(paper.count, window.count, "\(prefix): as many lines as the window")
