@@ -1226,6 +1226,53 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape(parse("- a\n  <div>\n  </div>\n\n      code")).last, "C>:code")
     }
 
+    /// Both passes end a paragraph at the same HTML start (review F1,
+    /// constraint 22): the definitions pre-pass counts the references the
+    /// block loop draws, so a code span may not join the text above the
+    /// start to the text below it in one pass only. Probe: `lead `x⏎closer⏎
+    /// b` [^c] `d⏎⏎[^c]: C`. A note is listed exactly when a reference to it
+    /// is drawn.
+    private func assertPassesAgreeOnTheParagraphEnd(_ lead: String, _ closer: String,
+                                                    file: StaticString = #filePath, line: UInt = #line) {
+        let blocks = parse("\(lead) `x\n\(closer)\nb` [^c] `d\n\n[^c]: C")
+        let listed = blocks.contains(where: \.isFootnoteList)
+        let drawn = blocks.contains { block in
+            guard !block.isFootnoteList, case .text(let attributed) = block.content else { return false }
+            return String(attributed.characters).contains("\u{00B9}")
+        }
+        XCTAssertEqual(listed, drawn, "\(lead) / \(closer): listed \(listed), drawn \(drawn): \(shape(blocks))",
+                       file: file, line: line)
+    }
+
+    /// Review F1: "Text `a⏎<div>⏎b` [^c] `d⏎⏎[^c]: C" drew "Text `a" and
+    /// "b[^c]d" with the reference inside a code span, yet listed "1. C":
+    /// the pre-pass joined the lines across the tag. GitHub lists nothing
+    /// (the paragraph ends at `<div>`; what follows is the HTML block's).
+    /// Now nothing is listed, top level and under an item, and both passes
+    /// agree for every start of the I4 tests — `<br>` too: the pre-pass
+    /// reads a `<br>`-only line as the hard break the block loop makes of
+    /// it (`FootnoteNumbering.lineBreak`), so a code span no longer runs
+    /// across it in one pass only.
+    func testAnHTMLStartEndsTheParagraphInBothPasses() {
+        for lead in ["Text", "- a"] {
+            let blocks = parse("\(lead) `a\n<div>\nb` [^c] `d\n\n[^c]: C")
+            XCTAssertFalse(blocks.contains(where: \.isFootnoteList), "\(lead): \(shape(blocks))")
+        }
+        let starts = ["<div>\n</div>", "<section>\n</section>", "<p align=\"center\">\n</p>", "<pre>\n</pre>",
+                      "<table>\n<tr><td>x</td></tr>\n</table>", "<!-- c -->",
+                      "<details>\n<summary>S</summary>\n\nbody\n</details>", "</p>", "<p>",
+                      "<span class=\"note\">\n</span>", "<img src=\"a.png\">", "<br>", "  <div>\n  </div>"]
+        for lead in ["Text", "- a", "- a\n\n  b"] {
+            // Not checked: `<img>` inside a top-level paragraph, which the block
+            // loop draws as a picture block of its own while the pre-pass
+            // counts across it (no HTML start: kind 7 cannot interrupt that
+            // paragraph); reported apart, it predates I4.
+            for start in starts where !(lead == "Text" && start.hasPrefix("<img")) {
+                assertPassesAgreeOnTheParagraphEnd(lead, start)
+            }
+        }
+    }
+
     /// Board 3 meets T5o: an indented block of `$ ` lines has no language,
     /// so the copy button copies its commands without the prompts
     /// (`CopiedCode` reads the empty language).

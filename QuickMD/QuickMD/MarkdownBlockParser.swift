@@ -317,9 +317,18 @@ struct MarkdownBlockParser: Sendable {
                    !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
                     indentedCodeColumns = nil
                 }
-                if indentedCodeColumns == nil, let code = definitionNesting.readIndentedCode(line) {
-                    definitionNesting.block(startingAt: line)
-                    indentedCodeColumns = code.columns
+                if indentedCodeColumns == nil {
+                    if let code = definitionNesting.readIndentedCode(line) {
+                        definitionNesting.block(startingAt: line)
+                        indentedCodeColumns = code.columns
+                    } else if definitionNesting.htmlBlockEndedParagraph {
+                        // An HTML block right under paragraph text ends that
+                        // paragraph, as the block loop's text run ends there
+                        // (review I4): the references above and below it are
+                        // counted apart, so a code span never joins them
+                        // (review F1, constraint 22).
+                        footnoteNumbering.note("")
+                    }
                 }
                 if indentedCodeColumns != nil {
                     lines.append(line)
@@ -422,8 +431,14 @@ struct MarkdownBlockParser: Sendable {
                     // nesting nothing, so neither does this pass.
                     footnoteNumbering.note("")
                 } else if !readContainerLine(at: originalIndex, line: line) {
-                    // A pictured line draws no reference (`parse(_:notCounting:)`).
-                    footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
+                    if Self.wrapperOnlyLine(line) == true {
+                        // A `<br>`-only line: the hard break the block loop
+                        // puts on the line above (review F1).
+                        footnoteNumbering.lineBreak()
+                    } else {
+                        // A pictured line draws no reference (`parse(_:notCounting:)`).
+                        footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
+                    }
                     definitionNesting.read(line, sourceLine: originalIndex)
                     // The nesting knows whether the line is an empty item or
                     // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
@@ -946,11 +961,13 @@ struct MarkdownBlockParser: Sendable {
             // `<img` tag spread over several lines. Each `<img>` is an
             // `.image` block on the line its tag STARTS on.
             //
-            // A wrapper-only line produces no block and — deliberately — does
-            // NOT flush the text buffer either: it is a no-op, as if the line
-            // were not there. So a `</p>` between two list items or two
-            // paragraph lines does not split them, and it never shows up as
-            // literal text. The exceptions are `<br>`-only lines: right after
+            // A wrapper-only line produces no block and never shows up as
+            // literal text. One that starts an HTML block right under
+            // paragraph text (`</p>`, `<div …>`: kind 6) has ended that
+            // paragraph above (`htmlBlockEndedParagraph`, review I4, as on
+            // GitHub); any other (`<a …>`, `</a>` inside a paragraph) is a
+            // no-op, as if the line were not there. The exceptions are
+            // `<br>`-only lines: right after
             // buffered text GitHub renders one as a line break, so it becomes
             // a CommonMark hard break (two trailing spaces) on that line; a
             // run of them standing ALONE (`standingLineBreaks`: a blank line
