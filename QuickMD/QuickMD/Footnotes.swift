@@ -142,7 +142,10 @@ enum FootnoteReferenceScan {
 /// definition, and a definition is listed only once something drawn cites
 /// it. A paragraph is read as the renderer reads it, its soft
 /// breaks joined (`MarkdownRenderer.joinSoftBreaks`): a code span may run
-/// over a line break and hide a `[^a]` on the next line.
+/// over a line break and hide a `[^a]` on the next line. A quote is read
+/// as it is drawn (`keepQuoted`): its body's shown lines, so a display
+/// formula's `[^b]` cites nothing (v1.17, T5c; QuickMD's rule for a `$$`
+/// block and an inline formula, now in a quote too).
 struct FootnoteNumbering {
     /// Where a text stands: drawn in the body, or the text of a definition
     /// (drawn only once listed; never, for a duplicate: nil).
@@ -155,10 +158,15 @@ struct FootnoteNumbering {
     /// The kept lines since the last break, joined when the run ends.
     private var run: [String] = []
     private var runHasReference = false
+    /// The quote group being read (`keepQuoted`): its lines as the block
+    /// loop's group gathers them, its level and which group it is.
+    private var quote: (lines: [String], level: Int, group: Int)?
+    private var quoteHasReference = false
 
     /// A line the block loop gets. Table rows are read alone (cells never
     /// share a code span); a blank line ends the run.
     mutating func keep(_ line: String) {
+        flushQuote()
         if MarkdownRenderer.isBlankLine(line) || line.contains("|") {
             flush()
             add(line)
@@ -166,6 +174,21 @@ struct FootnoteNumbering {
         }
         run.append(line)
         if line.contains("[^") { runHasReference = true }
+    }
+
+    /// A line of a quote's body (`MarkdownBlockParser.DefinitionPlacement
+    /// .quoteLine`): `text` as the block loop's group gathers it, the
+    /// group's `level`, and which `group` it belongs to. A group is read
+    /// when it ends, as the quote draws it (`quoteBodyDrawn`,
+    /// `MarkdownRenderer.quotedBodyLines`): its lines of text, soft breaks
+    /// joined — not its display formulas, which cite nothing.
+    mutating func keepQuoted(_ text: String, level: Int, group: Int) {
+        if quote?.group != group {
+            flush()
+            quote = ([], level, group)
+        }
+        quote?.lines.append(text)
+        if text.contains("[^") { quoteHasReference = true }
     }
 
     /// A `<br>`-only line, which the block loop makes a hard break on the
@@ -228,11 +251,23 @@ struct FootnoteNumbering {
     }
 
     private mutating func flush() {
+        flushQuote()
         if runHasReference {
             for joined in MarkdownRenderer.joinSoftBreaks(run) { add(joined) }
         }
         run.removeAll()
         runHasReference = false
+    }
+
+    private mutating func flushQuote() {
+        guard let open = quote else { return }
+        quote = nil
+        defer { quoteHasReference = false }
+        guard quoteHasReference else { return }
+        let body = MarkdownBlockParser.quoteBodyDrawn(open.lines, level: open.level)
+        for line in MarkdownRenderer.quotedBodyLines(body) {
+            if case .text(let text) = line { add(text) }
+        }
     }
 
     private mutating func add(_ text: String, owner: Owner = .body) {
@@ -383,13 +418,32 @@ struct FootnoteDefinitionBody {
         return out + "  "
     }
 
-    /// The footnote as the list draws it: each paragraph's lines joined by
-    /// the paragraph rules (`MarkdownRenderer.joinSoftBreaks`: a soft break
-    /// is a space, a hard break the line ending the inline pass draws as the
-    /// `<br>` atom), leading indentation dropped, one entry per paragraph.
+    /// The footnote as the list draws it, one entry per paragraph: each
+    /// paragraph's lines joined by the paragraph rules
+    /// (`MarkdownRenderer.joinSoftBreaks`: a soft break is a space, a hard
+    /// break the line ending the inline pass draws as the `<br>` atom),
+    /// leading indentation dropped — or, for a paragraph made only of
+    /// `$$…$$` formulas, each formula as a display formula (v1.17, T5c),
+    /// read on the RAW lines as a quote's are
+    /// (`MarkdownRenderer.quotedBodyLines`, one rule for both: a paragraph
+    /// of only `<br>` lines is a line of space there, `.emptyLines`). A code
+    /// line is never one: its `$` are escaped (`codeLine`).
+    static func shownLines(of content: String) -> [MarkdownRenderer.QuotedBodyLine] {
+        MarkdownRenderer.quotedBodyLines(content).compactMap { line in
+            guard case .text(let text) = line else { return line == .blank ? nil : line }
+            guard !MarkdownRenderer.isBlankLine(text) else { return nil }
+            return .text(String(text.drop(while: { $0 == " " || $0 == "\t" })))
+        }
+    }
+
+    /// The footnote's drawn lines of TEXT (`shownLines` without its display
+    /// formulas and lines of space): what may cite another footnote. A
+    /// formula cites nothing, as a `$$` block or an inline formula does not
+    /// (`FootnoteNumbering` reads these; the list draws `shownLines`).
     static func displayLines(of content: String) -> [String] {
-        MarkdownRenderer.joinSoftBreaks(content.components(separatedBy: "\n"))
-            .filter { !MarkdownRenderer.isBlankLine($0) }
-            .map { String($0.drop(while: { $0 == " " || $0 == "\t" })) }
+        shownLines(of: content).compactMap { line in
+            guard case .text(let text) = line else { return nil }
+            return text
+        }
     }
 }

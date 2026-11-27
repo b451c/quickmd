@@ -110,7 +110,12 @@ enum ReferenceLinks {
     /// (`- [x] done`) is not scanned: the box is decided on the line before
     /// its references, as the document's items decide it
     /// (`MarkdownRenderer.taskTextStart`), so `[x]: url` never turns a
-    /// quote's box into a link.
+    /// quote's box into a link. A paragraph made only of `$$…$$` formulas —
+    /// display formulas, read on these raw lines
+    /// (`MarkdownRenderer.displayFormulaLines`, `quotedBodyLines`) — is kept
+    /// as written: a formula cites nothing and links nothing, in a quote as
+    /// at the top level (v1.17, T5c; until then `x[^b]` in one became the
+    /// number marker inside the LaTeX).
     ///
     /// Footnote references (`[^note]`) become `[^<marker>N]`
     /// (`MarkdownRenderer.numberedFootnoteMarker` + the number): Markdown has
@@ -125,9 +130,14 @@ enum ReferenceLinks {
             return lines.map { inlinedLine($0, sources: sources) }.joined(separator: "\n")
         }
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines, quoteBody: true)
+        let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
         var out: [String] = []
         for (index, group) in groups.enumerated() {
             let end = index + 1 < groups.count ? groups[index + 1].first : lines.count
+            if formulaLines.contains(group.first) {
+                out.append(contentsOf: lines[group.first..<end])
+                continue
+            }
             // The group's first line keeps its indentation in the body, which
             // the quote's nesting reads (an item's paragraph is the item's by
             // it); the join drops a paragraph's (`paragraphLine`) and the
