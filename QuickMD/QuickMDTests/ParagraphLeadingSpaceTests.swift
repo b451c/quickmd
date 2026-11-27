@@ -164,7 +164,9 @@ final class ParagraphLeadingSpaceTests: XCTestCase {
         XCTAssertEqual(try allLines("- a\n\n   b"), try allLines("- a\n\n  b"))
         XCTAssertEqual(try allLines("Para\n   continued"), ["Para continued"])
         XCTAssertEqual(try allLines("- a\n  - b"), ["• a", "    • b"])
+        // Read without the note's back link (v1.17), as copy and print read it.
         let note = try allLines("Text[^1].\n\n[^1]:   note\n\n       more")
+            .map { $0.replacingOccurrences(of: FootnoteLinks.backLinkText, with: "") }
         XCTAssertTrue(note.contains("more"), "\(note)")
     }
 }

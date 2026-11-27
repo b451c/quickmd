@@ -19,6 +19,13 @@ extension AttributeScopes {
         /// A task item's box (`TaskBoxLine`: its line is as tall as a plain
         /// item's).
         let taskBox: TaskBoxAttribute
+        /// A footnote reference's note number (`tryParseFootnoteRef`; kept
+        /// inside an outer link's text, `FootnoteLinks`). RTF and plain
+        /// copies leave it out.
+        let footnoteNumber: FootnoteNumberAttribute
+        /// The note a footnote list line starts (`FootnoteNoteAttribute`,
+        /// set by the parser on the note's "N. ").
+        let footnoteNote: FootnoteNoteAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }

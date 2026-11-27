@@ -1102,7 +1102,8 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape(parse("Intro\n\n    code1\n\n[x]: /u\n\n    code2")), ["T:Intro", "C:code1", "C:code2"])
         let note = shape(parse("    code1\n\n[^1]: note\n\n    code2\n\nT[^1]"))
         XCTAssertEqual(note.filter { $0.hasPrefix("C") }, ["C:code1"], "\(note)")
-        XCTAssertTrue(note.last?.hasSuffix("1. note\ncode2") == true, "\(note)")
+        // The note ends with its way back (v1.17 T2d).
+        XCTAssertTrue(note.last?.hasSuffix("1. note\ncode2" + FootnoteLinks.backLinkText) == true, "\(note)")
         // A definition inside a fence is the fence's code, and the fence one block.
         XCTAssertEqual(shape(parse("```\na\n[x]: /u\nb\n```")), ["C:a\n[x]: /u\nb"])
     }
@@ -1151,6 +1152,126 @@ final class ListContentTests: XCTestCase {
         }
         // Inside the item (indented to its text) the HTML is the item's, and so is its code.
         XCTAssertEqual(shape(parse("- a\n\n  <div>\n  </div>\n\n      code")).last, "C>:code")
+    }
+
+    /// An HTML block that may interrupt a paragraph (CommonMark kinds 1 and
+    /// 6: `<div>`, `<section>`, `<p …>`, `<pre>`, `<table>`) right under an
+    /// item's text, with no blank line, ends the list too (review I4;
+    /// `ListNesting.readIndentedCode`). Checked with `gh api markdown`
+    /// (2026-11-27): `- a⏎<div>⏎</div>⏎⏎        code` is `<ul><li>a</li>
+    /// </ul><div></div><pre><code>    code`; `- a⏎<div>⏎x⏎</div>⏎- b` is
+    /// the list, then the HTML block (whose raw "- b" stays an item here:
+    /// lines inside an HTML block are read as Markdown, the recorded
+    /// limit). The item's text was joined with the tag line (`• a
+    /// <section> x </section>`) or the item stayed open (`<div>`); at the
+    /// top level `a⏎<div>⏎x⏎</div>` was the one paragraph "a x". A line that
+    /// is one complete other tag (kind 7: `<span class="note">`) cannot
+    /// interrupt a paragraph it stands inside, as on GitHub.
+    func testAnHTMLBlockRightUnderAnItemsTextEndsTheList() {
+        let closers = ["<div>\n</div>", "<section>\n</section>", "<p align=\"center\">\n</p>", "<pre>\n</pre>",
+                       "<table>\n<tr><td>x</td></tr>\n</table>", "<!-- c -->",
+                       "<details>\n<summary>S</summary>\n\nbody\n</details>"]
+        for closer in closers {
+            let shallow = shape(parse("- a\n\(closer)\n\n    code"))
+            XCTAssertEqual(shallow.first, "T:• a", closer)
+            XCTAssertEqual(shallow.last, "C:code", closer)
+            XCTAssertEqual(shape(parse("- a\n\(closer)\n\n        code")).last, "C:    code", closer)
+        }
+        XCTAssertEqual(shape(parse("- a\n<div>\nx\n</div>\n- b")), ["T:• a", "T:x", "T:• b"])
+        // At the top level the paragraph ends at the tag line (`<p>a</p><div>`).
+        XCTAssertEqual(shape(parse("a\n<div>\nx\n</div>")), ["T:a", "T:x"])
+        // Kind 7 (a line that is one complete tag) cannot interrupt a
+        // paragraph it stands inside: a top-level one goes on (GitHub:
+        // `<p>a⏎<span>⏎more</span></p>`), and so does an item's under a line
+        // indented to its text (`<li>a⏎<span>⏎more</span></li>`).
+        XCTAssertEqual(shape(parse("a\n<span class=\"note\">\nmore</span>")).count, 1)
+        XCTAssertEqual(shape(parse("- a\n  <span class=\"note\">\n  more</span>")).count, 1)
+        // At the margin right after an item's text it ends the list (GitHub:
+        // `<ul><li>a</li></ul><span>⏎more</span>`: cmark reads the lazy line
+        // against the item's parent), after the item's later paragraph too.
+        let kind7 = shape(parse("- a\n<span class=\"note\">\n</span>\n\n    code"))
+        XCTAssertEqual(kind7.first, "T:• a")
+        XCTAssertEqual(kind7.last, "C:code")
+        XCTAssertEqual(shape(parse("- a\n\n  b\n<span class=\"note\">\n</span>\n\n    code")).last, "C:code")
+        // `<img>` there is the image block the parser gives it anywhere
+        // (constraint 24), outside the list now; indented to the item's text
+        // it stays the item's.
+        let picture = parse("- a\n<img src=\"a.png\">\n\n    code")
+        XCTAssertEqual(shape(picture).first, "T:• a")
+        XCTAssertEqual(shape(picture).last, "C:code")
+        guard picture.count == 3, case .image(let url, _, _, _) = picture[1].content else {
+            return XCTFail("no image block: \(shape(picture))")
+        }
+        XCTAssertEqual(url, "a.png")
+        XCTAssertEqual(picture[1].listIndent, 0)
+        // A `<br>` alone under an item's text is its line break, not kind 7
+        // here (GitHub ends the list there; release draws the break): one
+        // list.
+        XCTAssertEqual(shape(parse("- one\n<br>\n- two")).count, 1)
+        // An ordered list split by such a line: the second list counts from
+        // its own first number, 2 (constraint 30). GitHub: `<ol><li>a</li>
+        // </ol>` and the raw text "2. b" (inside the HTML block; ours is an
+        // item, the recorded limit), and with a blank line `<ol start="2">`.
+        XCTAssertEqual(shape(parse("1. a\n</p>\n2. b")), ["T:1. a", "T:2. b"])
+        XCTAssertEqual(shape(parse("1. a\n</p>\n\n2. b")), ["T:1. a", "T:2. b"])
+        // Both passes read it (constraint 21): after the list has ended, a
+        // definition indented four columns is top-level code, so the
+        // definitions pre-pass does not take it out (GitHub: `<pre><code>[x]:
+        // /u</code></pre><p>See [x].</p>`), for kind 6 and kind 7 alike.
+        for opener in ["<div>\n</div>", "<span class=\"n\">\n</span>"] {
+            let blocks = parse("- a\n\(opener)\n\n    [x]: /u\n\nSee [x].")
+            XCTAssertTrue(shape(blocks).contains("C:[x]: /u"), "\(opener): \(shape(blocks))")
+            XCTAssertEqual(linkedTexts(blocks), [], opener)
+        }
+        // Indented to the item's text, the HTML block is the item's, and so is its code.
+        XCTAssertEqual(shape(parse("- a\n  <div>\n  </div>\n\n      code")).last, "C>:code")
+    }
+
+    /// Both passes end a paragraph at the same HTML start (review F1,
+    /// constraint 22): the definitions pre-pass counts the references the
+    /// block loop draws, so a code span may not join the text above the
+    /// start to the text below it in one pass only. Probe: `lead `x⏎closer⏎
+    /// b` [^c] `d⏎⏎[^c]: C`. A note is listed exactly when a reference to it
+    /// is drawn.
+    private func assertPassesAgreeOnTheParagraphEnd(_ lead: String, _ closer: String,
+                                                    file: StaticString = #filePath, line: UInt = #line) {
+        let blocks = parse("\(lead) `x\n\(closer)\nb` [^c] `d\n\n[^c]: C")
+        let listed = blocks.contains(where: \.isFootnoteList)
+        let drawn = blocks.contains { block in
+            guard !block.isFootnoteList, case .text(let attributed) = block.content else { return false }
+            return String(attributed.characters).contains("\u{00B9}")
+        }
+        XCTAssertEqual(listed, drawn, "\(lead) / \(closer): listed \(listed), drawn \(drawn): \(shape(blocks))",
+                       file: file, line: line)
+    }
+
+    /// Review F1: "Text `a⏎<div>⏎b` [^c] `d⏎⏎[^c]: C" drew "Text `a" and
+    /// "b[^c]d" with the reference inside a code span, yet listed "1. C":
+    /// the pre-pass joined the lines across the tag. GitHub lists nothing
+    /// (the paragraph ends at `<div>`; what follows is the HTML block's).
+    /// Now nothing is listed, top level and under an item, and both passes
+    /// agree for every start of the I4 tests — `<br>` too: the pre-pass
+    /// reads a `<br>`-only line as the hard break the block loop makes of
+    /// it (`FootnoteNumbering.lineBreak`), so a code span no longer runs
+    /// across it in one pass only.
+    func testAnHTMLStartEndsTheParagraphInBothPasses() {
+        for lead in ["Text", "- a"] {
+            let blocks = parse("\(lead) `a\n<div>\nb` [^c] `d\n\n[^c]: C")
+            XCTAssertFalse(blocks.contains(where: \.isFootnoteList), "\(lead): \(shape(blocks))")
+        }
+        let starts = ["<div>\n</div>", "<section>\n</section>", "<p align=\"center\">\n</p>", "<pre>\n</pre>",
+                      "<table>\n<tr><td>x</td></tr>\n</table>", "<!-- c -->",
+                      "<details>\n<summary>S</summary>\n\nbody\n</details>", "</p>", "<p>",
+                      "<span class=\"note\">\n</span>", "<img src=\"a.png\">", "<br>", "  <div>\n  </div>"]
+        for lead in ["Text", "- a", "- a\n\n  b"] {
+            // Not checked: `<img>` inside a top-level paragraph, which the block
+            // loop draws as a picture block of its own while the pre-pass
+            // counts across it (no HTML start: kind 7 cannot interrupt that
+            // paragraph); reported apart, it predates I4.
+            for start in starts where !(lead == "Text" && start.hasPrefix("<img")) {
+                assertPassesAgreeOnTheParagraphEnd(lead, start)
+            }
+        }
     }
 
     /// Board 3 meets T5o: an indented block of `$ ` lines has no language,

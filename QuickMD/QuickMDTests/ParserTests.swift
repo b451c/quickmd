@@ -315,8 +315,9 @@ final class ParserTests: XCTestCase {
         guard case .text(let attr) = blocks[0].content else {
             return XCTFail("expected text block first")
         }
+        // The footnote reference is a link to its note (v1.17), then the link.
         let links = attr.runs.compactMap(\.link)
-        XCTAssertEqual(links.first?.absoluteString, "https://example.com")
+        XCTAssertEqual(links.map(\.absoluteString), [FootnoteLinks.noteURL(1).absoluteString, "https://example.com"])
     }
 
     // MARK: - Tables
@@ -337,6 +338,41 @@ final class ParserTests: XCTestCase {
         // Short row padded, long row trimmed — always exactly 3 columns
         XCTAssertEqual(rows.count, 2)
         XCTAssertTrue(rows.allSatisfy { $0.count == 3 })
+    }
+
+    /// DELIBERATE DEVIATION from GitHub (owner's decision, 2026-11-27): a
+    /// line with no pipe right after a table's last row, starting no block,
+    /// is a paragraph under the table. GitHub (GFM: a table ends only at a
+    /// blank line or a block start) makes it one more row, the whole line
+    /// in the first cell — `<tr><td><strong>Note:</strong> pick A.</td>
+    /// <td></td></tr>`, checked with `gh api markdown` on a synthetic copy.
+    /// 670 tables in 379 of 3 778 Markdown files on the owner's Mac are
+    /// written so, every one a note or prose under the table, never a row.
+    /// A line WITH a pipe still continues the table, and a blank line ends
+    /// it as before.
+    func testDeviationAPipelessLineAfterATableIsAParagraphNotARow() {
+        func rowsAndText(_ markdown: String) -> (rows: [[String]], text: [String]) {
+            var rows: [[String]] = [], text: [String] = []
+            for block in parse(markdown) {
+                switch block.content {
+                case .table(_, let body, _, _): rows += body
+                case .text(let attributed):
+                    text.append(String(attributed.characters).trimmingCharacters(in: .whitespacesAndNewlines))
+                default: break
+                }
+            }
+            return (rows, text)
+        }
+        let table = "| Provider | Fee |\n|---|---|\n| A | 5% |\n"
+        let tail = rowsAndText(table + "**Note:** pick A.")
+        XCTAssertEqual(tail.rows, [["A", "5%"]])
+        XCTAssertEqual(tail.text, ["Note: pick A."])
+        let piped = rowsAndText(table + "B | 3%")
+        XCTAssertEqual(piped.rows, [["A", "5%"], ["B", "3%"]])
+        XCTAssertEqual(piped.text, [])
+        let blank = rowsAndText(table + "\nAfter.")
+        XCTAssertEqual(blank.rows, [["A", "5%"]])
+        XCTAssertEqual(blank.text, ["After."])
     }
 
     /// GFM spec (tables extension, example 204): "The remainder of the table's
@@ -700,7 +736,9 @@ final class ParserTests: XCTestCase {
         let links = shown.runs.compactMap { run -> String? in
             run.link.map { "\(String(shown[run.range].characters))=\($0.absoluteString)" }
         }
-        XCTAssertEqual(links, ["q=https://e.x/a&b", "the guide=https://e.x/d&e", "q=https://e.x/a&b"])
+        XCTAssertEqual(links, ["q=https://e.x/a&b", "the guide=https://e.x/d&e",
+                               "\u{00B9}=\(FootnoteLinks.noteURL(1).absoluteString)",   // v1.17: a link to its note
+                               "q=https://e.x/a&b"])
         // First reference of the document: footnote 1 (GitHub `guide{b=1}`).
         XCTAssertTrue(String(shown.characters).contains("guide\u{00B9}."), String(shown.characters))
         XCTAssertFalse(quote.contains("\n\n\n"), "one paragraph break per blank run")
@@ -730,11 +768,14 @@ final class ParserTests: XCTestCase {
               case .text(let body) = blocks[2].content else { return XCTFail("blocks: \(blocks.map(\.content))") }
         let shownQuote = renderer.renderQuotedBody(quote)
         XCTAssertEqual(String(shownQuote.characters), "Text\u{00B9} and r and\u{00B2}.")
-        XCTAssertEqual(shownQuote.runs.compactMap { $0.link?.absoluteString }, ["https://e.x/r"])
+        XCTAssertEqual(shownQuote.runs.compactMap { $0.link?.absoluteString },
+                       [FootnoteLinks.noteURL(1), URL(string: "https://e.x/r")!, FootnoteLinks.noteURL(2)]
+                        .map(\.absoluteString), "each reference links to its note (v1.17)")
         XCTAssertEqual(String(renderer.renderQuotedBody(alert).characters), "Tip\u{00B2} r.")
         XCTAssertEqual(String(body.characters), "Body\u{00B2}\u{00B9}.")
         guard case .text(let notes) = blocks.last?.content else { return XCTFail("footnotes block") }
-        XCTAssertTrue(String(notes.characters).contains("1. Quoted note.\n2. Second."), String(notes.characters))
+        let listed = String(FootnoteLinks.removingBackLinks(notes).characters)   // as copied (v1.17)
+        XCTAssertTrue(listed.contains("1. Quoted note.\n2. Second."), listed)
     }
 
     /// R21a: footnote labels match like link labels (`ReferenceLabel`):
@@ -770,7 +811,7 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(String(paragraph.characters), "A\u{00B9} B\u{00B9} C\u{00B9} D\u{00B2} E\u{00B3}")
         XCTAssertEqual(String(renderer.renderQuotedBody(quote).characters), "Q\u{00B9} \u{00B2}")
         XCTAssertEqual(String(renderer.renderInline(rows[0][0]).characters), "T\u{00B9}")
-        let listed = String(notes.characters)
+        let listed = String(FootnoteLinks.removingBackLinks(notes).characters)   // as copied (v1.17)
         XCTAssertTrue(listed.hasSuffix("1. First.\n2. Dup one.\n3. Fold."), listed)
         XCTAssertFalse(listed.contains("Dup two"), listed)
     }
@@ -1758,7 +1799,8 @@ final class ParserTests: XCTestCase {
         // "http://y").
         let note = parse("See [^x].\n\n[^x]:\n    http://y")
         XCTAssertEqual(drawn(note).first, "See ¹.")
-        XCTAssertTrue(drawn(note).last?.hasSuffix("1. http://y") == true, "\(drawn(note))")
+        // The note ends with its way back (v1.17 T2d).
+        XCTAssertTrue(drawn(note).last?.hasSuffix("1. http://y" + FootnoteLinks.backLinkText) == true, "\(drawn(note))")
     }
 
 }
