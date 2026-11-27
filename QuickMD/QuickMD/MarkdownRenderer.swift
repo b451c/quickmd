@@ -1256,7 +1256,7 @@ struct MarkdownRenderer: Sendable {
                 }
             }
         }
-        if item.task != nil { setTaskBoxLook(&attr) }
+        if let checked = item.task { setTaskBoxLook(&attr, box: checked ? "☑" : "☐") }
         var content = renderInlineFormatting(item.text)
         if item.task == true {
             content.setDualStrikethrough()
@@ -1274,12 +1274,13 @@ struct MarkdownRenderer: Sendable {
     /// room the box always took (T5h; the line was 2.17 pt taller with an
     /// unchecked box). AppKit scope only — see `DocumentFonts.TaskBox`; the
     /// characters, the colours and every x stay as they were.
-    private func setTaskBoxLook(_ markers: inout AttributedString) {
-        guard let index = markers.characters.lastIndex(where: { $0 == "☐" || $0 == "☑" }),
-              let look = theme.fonts.taskBox(markers.characters[index], size: scaled(14)) else { return }
-        let box = index..<markers.characters.index(after: index)
-        markers[box][AttributeScopes.AppKitAttributes.FontAttribute.self] = look.font
-        if abs(look.kern) > 0.001 { markers[box][AttributeScopes.AppKitAttributes.KernAttribute.self] = look.kern }
+    private func setTaskBoxLook(_ markers: inout AttributedString, box: Character) {
+        guard let look = theme.fonts.taskBox(box, size: scaled(14)),
+              let index = markers.characters.lastIndex(of: box) else { return }
+        var container = AttributeContainer()
+        container[AttributeScopes.AppKitAttributes.FontAttribute.self] = look.font
+        if abs(look.kern) > 0.001 { container[AttributeScopes.AppKitAttributes.KernAttribute.self] = look.kern }
+        markers[index..<markers.characters.index(after: index)].mergeAttributes(container)
     }
 
     /// Where a list item's text starts: its nesting level and the x of its
