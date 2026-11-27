@@ -1034,6 +1034,38 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(languages.map(BlockTextConverter.colorsCodeTokens(language:)), [false, false, true])
     }
 
+    /// Board 2 changes colours only: the same block laid out coloured (as it
+    /// was) and plain (as it is now) has the same lines and every glyph in
+    /// the same place, at a width that wraps — so the row the measurer sizes
+    /// on `plainCode` is the view's either way.
+    func testPlainAndColouredCodeLayOutTheSame() {
+        let code = Self.colourBait + "\n" + String(repeating: "a long line that has to wrap 42 \"x\" ", count: 6)
+        for scheme in [ColorScheme.light, .dark] {
+            let theme = MarkdownTheme.cached(for: scheme)
+            func layout(_ string: NSAttributedString) -> (lines: [NSRect], glyphs: [NSPoint], used: NSRect) {
+                let storage = NSTextStorage(attributedString: string)
+                let manager = NSLayoutManager()
+                let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                manager.addTextContainer(container)
+                storage.addLayoutManager(manager)
+                manager.ensureLayout(for: container)
+                var lines: [NSRect] = []
+                manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { rect, _, _, _, _ in
+                    lines.append(rect)
+                }
+                let glyphs = (0..<manager.numberOfGlyphs).map { manager.location(forGlyphAt: $0) }
+                return (lines, glyphs, manager.usedRect(for: container))
+            }
+            let coloured = layout(BlockTextConverter.highlightedCode(code, language: "swift", theme: theme, fontScale: 1))
+            let plain = layout(BlockTextConverter.highlightedCode(code, language: "", theme: theme, fontScale: 1))
+            XCTAssertGreaterThan(coloured.lines.count, code.split(separator: "\n").count, "the long line wraps")
+            XCTAssertEqual(plain.lines, coloured.lines)
+            XCTAssertEqual(plain.glyphs, coloured.glyphs)
+            XCTAssertEqual(plain.used, coloured.used)
+        }
+    }
+
     // MARK: - Code spans outrank brackets (review R16)
 
     /// A `]` or `[` inside a code span pairs with nothing (CommonMark); cases
