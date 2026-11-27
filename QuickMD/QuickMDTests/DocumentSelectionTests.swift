@@ -400,6 +400,331 @@ final class DocumentSelectionTests: XCTestCase {
         }
     }
 
+    // MARK: - A wrapped code chip covers its own glyphs only (T5g)
+
+    /// A test colour for the chips, so a chip pixel cannot be mistaken for
+    /// anything else the view draws.
+    private let chipRed = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+
+    private static let longSpan = "`Screenshot 2026-10-01 at 10.00.00.png and some more words`"
+
+    /// `text` with every `.backgroundColor` run (the inline code chips)
+    /// painted `chipRed`, and those runs.
+    private func redChips(_ text: NSAttributedString) -> (NSAttributedString, [NSRange]) {
+        let result = NSMutableAttributedString(attributedString: text)
+        var chips: [NSRange] = []
+        text.enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard value != nil else { return }
+            result.addAttribute(.backgroundColor, value: chipRed, range: range)
+            chips.append(range)
+        }
+        return (result, chips)
+    }
+
+    /// A document-configured text view showing `text` at `width`, as tall as
+    /// its text. `selectionLayoutManager: false` keeps AppKit's own layout
+    /// manager (the reference for "drawn as AppKit draws it").
+    private func laidOut(_ text: NSAttributedString, width: CGFloat, selectionLayoutManager: Bool = true,
+                         view: NSTextView? = nil) -> NSTextView {
+        let textView = view ?? SelectionDrawingTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        textView.frame = NSRect(x: 0, y: 0, width: width, height: 10)
+        textView.configureForSelfSizing()
+        if selectionLayoutManager { textView.installDocumentSelectionLayoutManager() }
+        textView.textStorage?.setAttributedString(text)
+        let layoutManager = textView.layoutManager!, container = textView.textContainer!
+        layoutManager.ensureLayout(for: container)
+        let height = ceil(max(layoutManager.usedRect(for: container).maxY,
+                              layoutManager.extraLineFragmentRect.minY))
+        textView.frame = NSRect(x: 0, y: 0, width: width, height: max(height, 1))
+        layoutManager.ensureLayout(for: container)
+        return textView
+    }
+
+    private func drawn(_ view: NSView, backing: Int = 2) -> NSBitmapImageRep {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * backing,
+                                   pixelsHigh: Int(view.bounds.height) * backing, bitsPerSample: 8,
+                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
+    private func pixels(_ rep: NSBitmapImageRep) -> Data {
+        Data(bytes: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh)
+    }
+
+    /// Per chip, per line fragment it is on: the bounding rect of its glyphs
+    /// on that line (view coordinates). What a chip may cover.
+    private func glyphRectsPerLine(of chips: [NSRange], in textView: NSTextView) -> [NSRect] {
+        let layoutManager = textView.layoutManager!, container = textView.textContainer!
+        let origin = textView.textContainerOrigin
+        var rects: [NSRect] = []
+        for chip in chips {
+            let glyphs = layoutManager.glyphRange(forCharacterRange: chip, actualCharacterRange: nil)
+            var index = glyphs.location
+            while index < NSMaxRange(glyphs) {
+                var line = NSRange()
+                _ = layoutManager.lineFragmentRect(forGlyphAt: index, effectiveRange: &line)
+                let part = NSIntersectionRange(glyphs, line)
+                guard part.length > 0 else { break }
+                rects.append(layoutManager.boundingRect(forGlyphRange: part, in: container)
+                    .offsetBy(dx: origin.x, dy: origin.y))
+                index = NSMaxRange(line)
+            }
+        }
+        return rects
+    }
+
+    private func isChipPixel(_ color: NSColor?) -> Bool {
+        guard let color = color?.usingColorSpace(.sRGB) else { return false }
+        return color.alphaComponent > 0.3 && color.redComponent > 0.5
+            && color.greenComponent < 0.35 && color.blueComponent < 0.35
+    }
+
+    /// Every chip pixel lies inside the glyph rects of its line (half a point
+    /// of slack for the edge pixels), every line a chip is on has chip
+    /// pixels, and at least one chip wraps. Returns the stray pixel count.
+    /// `onEveryLine: false` skips the last check, for runs another fill
+    /// covers in part (a search match over a chip).
+    @discardableResult
+    private func assertChipsCoverTheirGlyphsOnly(_ textView: NSTextView, chips: [NSRange], _ name: String,
+                                                 marks: ((NSColor?) -> Bool)? = nil, onEveryLine: Bool = true,
+                                                 file: StaticString = #filePath, line: UInt = #line) -> Int {
+        let isChipPixel = marks ?? self.isChipPixel
+        let allowed = glyphRectsPerLine(of: chips, in: textView)
+        XCTAssertGreaterThan(allowed.count, chips.count, "\(name): a chip wraps", file: file, line: line)
+        let rep = drawn(textView)
+        let scale = CGFloat(rep.pixelsWide) / textView.bounds.width
+        var stray = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide where isChipPixel(rep.colorAt(x: x, y: y)) {
+                let point = NSPoint(x: (CGFloat(x) + 0.5) / scale, y: (CGFloat(y) + 0.5) / scale)
+                if !allowed.contains(where: { $0.insetBy(dx: -0.5, dy: -0.5).contains(point) }) { stray += 1 }
+            }
+        }
+        XCTAssertEqual(stray, 0, "\(name): chip pixels outside the chip's glyphs", file: file, line: line)
+        for rect in allowed where onEveryLine {
+            XCTAssertTrue(isChipPixel(rep.colorAt(x: Int((rect.minX + 1.5) * scale), y: Int((rect.minY + 1) * scale))),
+                          "\(name): the chip is drawn on its line at \(rect)", file: file, line: line)
+        }
+        return stray
+    }
+
+    func testAWrappedCodeChipCoversItsGlyphsOnlyInEveryTextKind() throws {
+        for theme in [MarkdownTheme.cached(for: .light), .cached(for: .dark)] {
+            let renderer = MarkdownRenderer(theme: theme)
+            var kinds: [(String, AttributedString)] = [
+                ("paragraph", renderer.render("A paragraph with a long code span \(Self.longSpan) that wraps.")),
+                ("bullet item", renderer.render("- An item with \(Self.longSpan) under its hang.")),
+                ("ordered item", renderer.render("1. An ordered item with \(Self.longSpan) in it.")),
+                ("task item", renderer.render("- [ ] A task with \(Self.longSpan) in it.")),
+                ("quote", renderer.renderQuotedBody("A quote with \(Self.longSpan) here.")),
+                ("heading", renderer.renderHeader("A heading with \(Self.longSpan)", level: 3)),
+            ]
+            // Definition lists and the footnote list are `.text` blocks the
+            // parser builds.
+            let parsed = MarkdownBlockParser(theme: theme).parse(
+                "Term\n: A definition with \(Self.longSpan) in it.\n\nNote[^n].\n\n[^n]: A footnote with \(Self.longSpan) in it.\n")
+            for block in parsed {
+                if case .text(let text) = block.content, text.runs.contains(where: {
+                    $0[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+                }) { kinds.append(("parsed text block \(block.id)", text)) }
+            }
+            XCTAssertEqual(kinds.count, 8, "definition list and footnote list found")
+            for (name, attributed) in kinds {
+                let (text, chips) = redChips(try NSAttributedString(attributed, including: \.appKit))
+                XCTAssertFalse(chips.isEmpty, "\(name): has a chip")
+                let label = "\(name) (\(theme.isDark ? "dark" : "light"))"
+                for width: CGFloat in [260, 330] {
+                    assertChipsCoverTheirGlyphsOnly(laidOut(text, width: width), chips: chips, "\(label) at \(width)")
+                }
+            }
+        }
+    }
+
+    func testAWrappedCodeChipInATableCellCoversItsGlyphsOnly() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        var table: TableText?
+        for block in MarkdownBlockParser(theme: theme).parse("| Column | Other |\n|---|---|\n| A cell with \(Self.longSpan) | x |\n") {
+            if case .table(let headers, let rows, let alignments, let style) = block.content {
+                table = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                               theme: theme, fontScale: 1)
+            }
+        }
+        let built = try XCTUnwrap(table)
+        let (text, chips) = redChips(built.string)
+        XCTAssertFalse(chips.isEmpty)
+        let view = laidOut(text, width: 420, view: DocumentCellTextView(frame: .zero))
+        view.frame.size.height = TableTextBuilder.tableHeight(layoutManager: view.layoutManager!,
+                                                              container: view.textContainer!)
+        assertChipsCoverTheirGlyphsOnly(view, chips: chips, "table cell")
+    }
+
+    /// A chip on one line is drawn exactly as AppKit draws it (same pixels),
+    /// alone and next to a wrapped one; selected or not.
+    func testAOneLineCodeChipIsDrawnAsAppKitDrawsIt() throws {
+        let renderer = MarkdownRenderer(theme: .cached(for: .light))
+        for markdown in ["Plain `short` span and `another one` here.",
+                         "- An item with `short` and `x` chips.",
+                         "### A `code` heading"] {
+            let text = try NSAttributedString(renderer.render(markdown), including: \.appKit)
+            let ours = drawn(laidOut(text, width: 400))
+            let appKit = drawn(laidOut(text, width: 400, selectionLayoutManager: false))
+            XCTAssertEqual(pixels(ours), pixels(appKit), markdown)
+        }
+    }
+
+    /// The selection still shows through a wrapped chip (its rects are cut
+    /// out of the chip on both lines), and nothing of the chip spills.
+    func testASelectedWrappedChipShowsTheSelectionOnBothLines() throws {
+        let renderer = MarkdownRenderer(theme: .cached(for: .light))
+        let (text, chips) = redChips(try NSAttributedString(
+            renderer.render("- An item with \(Self.longSpan) under its hang."), including: \.appKit))
+        let view = laidOut(text, width: 260)
+        let layoutManager = try XCTUnwrap(view.layoutManager as? DocumentSelectionLayoutManager)
+        layoutManager.selectionCoveredRange = NSRange(location: 0, length: text.length)
+        let rep = drawn(view)
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        let lines = glyphRectsPerLine(of: chips, in: view)
+        XCTAssertGreaterThan(lines.count, 1)
+        for rect in lines {
+            XCTAssertFalse(isChipPixel(rep.colorAt(x: Int((rect.minX + 1.5) * scale), y: Int((rect.minY + 1) * scale))),
+                           "selected chip line at \(rect) shows the selection")
+        }
+    }
+
+    // MARK: - A wrapped search match covers its own glyphs only (S1)
+
+    private static let phrase = "jumps over the lazy dog while the band plays on"
+
+    /// A search highlight pixel: the yellow of a match or the orange of the
+    /// focused one (opaque enough, warm, no blue; glyph ink is dark).
+    private func isHighlightPixel(_ color: NSColor?) -> Bool {
+        guard let color = color?.usingColorSpace(.sRGB) else { return false }
+        return color.alphaComponent > 0.3 && color.redComponent > 0.6
+            && color.greenComponent > 0.3 && color.blueComponent < 0.3
+    }
+
+    /// `text` laid out at `width` with `phrase` highlighted as the find bar
+    /// does it (`applyNSSearchHighlight`), the first match focused or not.
+    private func searched(_ text: NSAttributedString, width: CGFloat, focused: Int?, appearance: NSAppearance.Name,
+                          term: String = phrase, selectionLayoutManager: Bool = true,
+                          view: NSTextView? = nil) -> (NSTextView, [NSRange]) {
+        let textView = laidOut(text, width: width, selectionLayoutManager: selectionLayoutManager, view: view)
+        textView.appearance = NSAppearance(named: appearance)
+        applyNSSearchHighlight(in: textView, term: term, focusedOccurrence: focused)
+        return (textView, searchMatchRanges(in: textView.string, term: term))
+    }
+
+    /// The find bar's highlight of a match that wraps (also the focused
+    /// match's orange) covers the match's glyphs on each line, in every text
+    /// kind, never the column up to its edges (S1: the T5g rule).
+    func testAWrappedSearchMatchCoversItsGlyphsOnly() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        let renderer = MarkdownRenderer(theme: theme)
+        let kinds: [(String, AttributedString)] = [
+            ("paragraph", renderer.render("The quick brown fox \(Self.phrase) and on.")),
+            ("bullet item", renderer.render("- An item where the fox \(Self.phrase) under its hang.")),
+            ("quote", renderer.renderQuotedBody("A quote where the fox \(Self.phrase) here.")),
+            ("heading", renderer.renderHeader("The fox \(Self.phrase)", level: 3)),
+            ("code chip", renderer.render("A chip `\(Self.phrase)` in a line.")),
+        ]
+        for (name, attributed) in kinds {
+            let text = try NSAttributedString(attributed, including: \.appKit)
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                for focused in [nil, 0] as [Int?] {
+                    for width: CGFloat in [180, 240] {
+                        let (view, matches) = searched(text, width: width, focused: focused, appearance: appearance)
+                        XCTAssertEqual(matches.count, 1, name)
+                        assertChipsCoverTheirGlyphsOnly(view, chips: matches,
+                                                        "\(name) \(appearance.rawValue) focused \(focused != nil) at \(width)",
+                                                        marks: isHighlightPixel)
+                    }
+                }
+            }
+        }
+    }
+
+    func testAWrappedSearchMatchInATableCellCoversItsGlyphsOnly() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        var table: TableText?
+        for block in MarkdownBlockParser(theme: theme).parse("| Column | Other |\n|---|---|\n| The fox \(Self.phrase) | x |\n") {
+            if case .table(let headers, let rows, let alignments, let style) = block.content {
+                table = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                               theme: theme, fontScale: 1)
+            }
+        }
+        let built = try XCTUnwrap(table)
+        let (view, matches) = searched(built.string, width: 420, focused: 0, appearance: .aqua,
+                                       view: DocumentCellTextView(frame: .zero))
+        view.frame.size.height = TableTextBuilder.tableHeight(layoutManager: view.layoutManager!,
+                                                              container: view.textContainer!)
+        XCTAssertEqual(matches.count, 1)
+        assertChipsCoverTheirGlyphsOnly(view, chips: matches, "table cell", marks: isHighlightPixel)
+    }
+
+    /// A match inside a wrapped code chip, running into one or out of one:
+    /// where the match lies its highlight is the fill (AppKit draws it
+    /// instead of the chip), so the match covers its own glyphs on each line
+    /// and the chip's rest covers the chip's glyphs; neither runs to the
+    /// column's edges. (Until S1 a highlight was drawn with AppKit's rects,
+    /// in a chip too.)
+    func testASearchMatchInOrAcrossAWrappedChipCoversItsGlyphsOnly() throws {
+        let markdown = "Some plain words `inside a code chip that runs on and on` and words after it."
+        for theme in [MarkdownTheme.cached(for: .light), .cached(for: .dark)] {
+            let (text, chips) = redChips(try NSAttributedString(MarkdownRenderer(theme: theme).render(markdown),
+                                                                including: \.appKit))
+            XCTAssertEqual(chips.count, 1)
+            for term in ["a code chip that runs on", "plain words inside a code chip that",
+                         "chip that runs on and on and words after"] {
+                for focused in [nil, 0] as [Int?] {
+                    for width: CGFloat in [150, 200] {
+                        let (view, matches) = searched(text, width: width, focused: focused,
+                                                       appearance: theme.isDark ? .darkAqua : .aqua, term: term)
+                        let name = "\(theme.isDark ? "dark" : "light") \u{201C}\(term)\u{201D} focused \(focused != nil) at \(width)"
+                        XCTAssertEqual(matches.count, 1, name)
+                        XCTAssertGreaterThan(NSIntersectionRange(matches[0], chips[0]).length, 0, name)
+                        assertChipsCoverTheirGlyphsOnly(view, chips: matches, name, marks: isHighlightPixel)
+                        // The chip's red, never the focused match's orange
+                        // over the glyphs' ink (its green is half its red).
+                        assertChipsCoverTheirGlyphsOnly(view, chips: chips, "\(name): the chip", marks: { color in
+                            guard let color = color?.usingColorSpace(.sRGB) else { return false }
+                            return color.alphaComponent > 0.3 && color.redComponent > 0.5
+                                && color.greenComponent < 0.25 * color.redComponent
+                                && color.blueComponent < 0.25 * color.redComponent
+                        }, onEveryLine: false)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A match on one line is drawn exactly as AppKit draws it, focused or not.
+    func testAOneLineSearchMatchIsDrawnAsAppKitDrawsIt() throws {
+        let text = try NSAttributedString(MarkdownRenderer(theme: .cached(for: .light))
+            .render("Before \(Self.phrase), `code` after."), including: \.appKit)
+        for focused in [nil, 0] as [Int?] {
+            let ours = searched(text, width: 600, focused: focused, appearance: .aqua).0
+            let appKit = searched(text, width: 600, focused: focused, appearance: .aqua, selectionLayoutManager: false).0
+            XCTAssertEqual(glyphRectsPerLine(of: searchMatchRanges(in: ours.string, term: Self.phrase), in: ours).count, 1)
+            XCTAssertEqual(pixels(drawn(ours)), pixels(drawn(appKit)), "focused \(focused != nil)")
+        }
+    }
+
+    /// Over a selection the wrapped match still draws on top, on both lines,
+    /// and nothing of it spills.
+    func testASelectedWrappedSearchMatchStaysOnTopOnBothLines() throws {
+        let text = try NSAttributedString(MarkdownRenderer(theme: .cached(for: .light))
+            .render("- An item where the fox \(Self.phrase) under its hang."), including: \.appKit)
+        // The focused match: its orange is opaque, so it reads the same over
+        // the selection (the translucent yellow mixes with it).
+        let (view, matches) = searched(text, width: 180, focused: 0, appearance: .aqua)
+        let layoutManager = try XCTUnwrap(view.layoutManager as? DocumentSelectionLayoutManager)
+        layoutManager.selectionCoveredRange = NSRange(location: 0, length: text.length)
+        assertChipsCoverTheirGlyphsOnly(view, chips: matches, "selected", marks: isHighlightPixel)
+    }
+
     // MARK: - Autoscroll at the screen edge
 
     func testScreenEdgeZoneOnlyWhereTheClipTouchesTheScreen() {

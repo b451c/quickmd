@@ -26,14 +26,20 @@ struct PrintableDocument {
     /// returns them (in `options.isDark`'s Mermaid theme). A source without
     /// an entry failed or ran out of time.
     let diagramImages: [String: NSImage]
+    /// Distinct diagrams that print as their source only because there was
+    /// not time to draw them (`DiagramPictures.Collected.outOfTime`): the
+    /// window says so (`DiagramPictures.outOfTimeMessage`).
+    let diagramsOutOfTime: Int
     /// The look of the pages (`ExportOptions`).
     let options: ExportOptions
 
     /// Only `PrintPreparation.prepare` builds one, so no caller can reach the
     /// generator with diagrams that were never asked for.
-    fileprivate init(blocks: [MarkdownBlock], diagramImages: [String: NSImage], options: ExportOptions) {
+    fileprivate init(blocks: [MarkdownBlock], diagramImages: [String: NSImage], diagramsOutOfTime: Int,
+                     options: ExportOptions) {
         self.blocks = blocks
         self.diagramImages = diagramImages
+        self.diagramsOutOfTime = diagramsOutOfTime
         self.options = options
     }
 
@@ -63,20 +69,66 @@ enum PrintPreparation {
     /// preparation Print and Export as PDF share. `options`: the look, built
     /// once per command (Print: `preparePrint`'s `ExportOptions.forPrint()`;
     /// Export as PDF: `ExportOptions.forExport`); the parse takes its theme
-    /// at 1.0 zoom. `renderDiagrams` is `MermaidPDFRenderer.renderAll` in
-    /// the app, asked for `options.isDark`'s Mermaid theme: asynchronous (an
-    /// offscreen web view per diagram, at most 20 s per document), so the
-    /// main thread stays free while it runs. A document without diagrams
-    /// never asks it.
+    /// at 1.0 zoom and runs off the main thread (`printBlocks`).
+    /// `renderDiagrams` is `MermaidPDFRenderer.renderAll` in the app, asked
+    /// for `options.isDark`'s Mermaid theme: asynchronous (one offscreen
+    /// page for the job), so the main thread stays free while it runs. A
+    /// document without diagrams never asks it.
     @MainActor
     static func prepare(documentText: String, options: ExportOptions = .standard(),
-                        renderDiagrams: @MainActor ([String]) async -> [String: NSImage]) async
+                        renderDiagrams: @MainActor ([String]) async -> DiagramPictures.Collected) async
         -> PrintableDocument {
-        let blocks = MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(documentText)
+        let blocks = await printBlocks(of: documentText, theme: options.theme)
         let sources = diagramSources(in: blocks)
-        let images = sources.isEmpty ? [:] : await renderDiagrams(sources)
-        return PrintableDocument(blocks: blocks, diagramImages: images, options: options)
+        let collected = sources.isEmpty ? DiagramPictures.Collected() : await renderDiagrams(sources)
+        return PrintableDocument(blocks: blocks, diagramImages: collected.pictures,
+                                 diagramsOutOfTime: collected.outOfTime, options: options)
     }
+
+    /// The parse in `theme` at actual size, OFF the main thread (R1 of the
+    /// T3f review): a 1.1 MB document takes about 1 s, and the GitHub build's
+    /// save panel runs in our process — up while Export prepares, it froze
+    /// while the reader typed a name. The same parser runs off main for the
+    /// window (`MarkdownView`'s detached parse). Not the window's own blocks:
+    /// they carry its zoom; print's are at actual size, in the light export
+    /// theme for Print and the default export (`ExportOptions.standard`,
+    /// `testThePrintParseIsLightAtActualSize`), the window's theme for an
+    /// export that asked for it.
+    static func printBlocks(of text: String, theme: MarkdownTheme) async -> [MarkdownBlock] {
+        await Task.detached(priority: .userInitiated) {
+            #if DEBUG
+            printParseThreadsForTesting.record()
+            #endif
+            return MarkdownBlockParser(theme: theme, fontScale: 1).parse(text)
+        }.value
+    }
+
+    #if DEBUG
+    /// Unit tests only: for each print parse, whether it ran on the main
+    /// thread.
+    static let printParseThreadsForTesting = ThreadLog()
+
+    final class ThreadLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var onMain: [Bool] = []
+
+        func record() {
+            lock.lock()
+            onMain.append(Thread.isMainThread)
+            lock.unlock()
+        }
+
+        /// What was recorded since the last call.
+        func take() -> [Bool] {
+            lock.lock()
+            defer {
+                onMain = []
+                lock.unlock()
+            }
+            return onMain
+        }
+    }
+    #endif
 
     // MARK: Print: the window when the pages are ready
 
@@ -203,6 +255,21 @@ enum PrintPreparation {
         return window.currentText ?? captured
     }
 
+    /// Export as PDF prepares its pages from the moment its save panel
+    /// OPENS, with the text at the command (T3f): the diagrams render while
+    /// the reader picks a place. After the panel, the pages to write.
+    enum ExportPreparation: Equatable {
+        /// The one started with the panel: the text is the same.
+        case early
+        /// Again with this text (a reload or a Source Edit save while the
+        /// panel was up); its diagrams that did not change are cached by then.
+        case again(String)
+    }
+
+    static func exportPreparation(captured: String, starting: String) -> ExportPreparation {
+        SourceEditSession.isSameText(captured, starting) ? .early : .again(starting)
+    }
+
     /// Print: prepares `text` and asks `next` about the window until the
     /// panel can be shown — the document — or nil (dropped). `waitForWindow`
     /// waits for the window to change (it becomes key, a sheet ends, it
@@ -282,6 +349,51 @@ enum PrintPreparation {
     }
 }
 
+/// Export as PDF's preparation from the moment its save panel OPENS (T3f),
+/// and what the panel's end makes of it: Cancel stops it (no render starts
+/// after, the one in flight ends and the page closes), Save takes its pages
+/// — or prepares again when the text changed meanwhile (`exportPreparation`).
+/// Both ends are ONE call, `pages(afterPanelSaving:)`, so the app cannot
+/// take the pages without also stopping them on Cancel (R2 of the review:
+/// without the cancel, Cancel rendered on for up to 20 s and no test saw it).
+@MainActor
+final class EarlyExportPreparation {
+    private let captured: String
+    private let prepare: @MainActor (String) async -> PrintableDocument
+    private let early: Task<PrintableDocument, Never>
+
+    /// Starts preparing `text` (the text at the command) at once.
+    init(text: String, prepare: @escaping @MainActor (String) async -> PrintableDocument) {
+        captured = text
+        self.prepare = prepare
+        early = Task { @MainActor in await prepare(text) }
+    }
+
+    /// The panel closed: `text` is what Save writes (the window's text then,
+    /// `PrintPreparation.startingText`), nil for Cancel — whose work is
+    /// cancelled, and nil comes back.
+    func pages(afterPanelSaving text: String?) async -> PrintableDocument? {
+        guard let text else {
+            early.cancel()
+            return nil
+        }
+        switch PrintPreparation.exportPreparation(captured: captured, starting: text) {
+        case .early:
+            return await early.value
+        case .again(let current):
+            // What the early one drew is cached; what it still draws is not
+            // needed.
+            early.cancel()
+            return await prepare(current)
+        }
+    }
+
+    #if DEBUG
+    /// Unit tests only: the early preparation's own end.
+    func earlyPagesForTesting() async -> PrintableDocument { await early.value }
+    #endif
+}
+
 /// Where print's diagram pictures come from (`MermaidPDFRenderer.renderAll`
 /// runs this with its offscreen web view as `render`), in one Mermaid theme
 /// (`isDark`: a dark export's; light for Print and the default export — the
@@ -291,14 +403,33 @@ enum PrintPreparation {
 ///    explicit signal) prints its source and is not rendered again;
 /// 2. a picture print may use (`MermaidSnapshotStore.printPicture`: only ever
 ///    from a render that reported success) is used as is;
-/// 3. otherwise it renders offscreen within the document's budget; the
-///    outcome is recorded — a success as a print picture, a failure as a
-///    mark. A timeout records nothing: a busy machine may manage it later.
+/// 3. otherwise it renders offscreen within its own limit and the
+///    document's budget; the outcome is recorded — a success as a print
+///    picture, a failure as a mark. A timeout records nothing: a busy
+///    machine may manage it later.
+/// The budget bounds the time WITHOUT an answer (the 1.17 window run, W1):
+/// a render that answers — drawn or failed — takes nothing of it, however
+/// long the document, so every diagram the screen can draw prints; renders
+/// that time out use it up, then the rest prints as source (and is told).
+/// Whatever the answers, the whole job ends after `jobLimit` (60 s): no
+/// render starts later, the rest prints as source and is told.
 /// Only `.rendered` pictures are returned, so a failure can never reach the
-/// page generator, whichever path produced it.
+/// page generator, whichever path produced it. What printed as source only
+/// for lack of time is counted, so the reader is told (`outOfTime`).
 enum DiagramPictures {
 
-    /// One offscreen render (`OffscreenMermaidRender`).
+    /// What `collect` found.
+    struct Collected {
+        /// Pictures of the distinct sources that rendered, by source.
+        var pictures: [String: NSImage] = [:]
+        /// Distinct diagrams without a picture only for lack of time: the
+        /// budget (time without an answer) or the job's limit ran out before
+        /// their render, or it timed out. A diagram that FAILED is not
+        /// counted (it prints its source, as always).
+        var outOfTime = 0
+    }
+
+    /// One offscreen render (`OffscreenDiagramSession.render`).
     enum Outcome: Equatable {
         case rendered(NSImage)
         /// The template reported a failed render (Mermaid's error text).
@@ -307,45 +438,72 @@ enum DiagramPictures {
         case timedOut
     }
 
-    /// Longest offscreen render of one diagram.
+    /// What the window says after a Print or an Export in which `count`
+    /// diagrams printed as their source only for lack of time; nil for none.
+    /// Accepted for 1.17 (2026-11-27; the owner may still change the words).
+    static func outOfTimeMessage(count: Int, exported: Bool) -> String? {
+        guard count > 0 else { return nil }
+        let diagrams = count == 1 ? "1 diagram" : "\(count) diagrams"
+        return "\(diagrams) \(exported ? "exported" : "printed") as code: drawing \(count == 1 ? "it" : "them") took too long"
+    }
+
+    /// How long that message stays: longer than a "Copied" toast, it is a
+    /// sentence to read.
+    static let outOfTimeMessageDuration: TimeInterval = 4
+
+    /// Longest offscreen render of one diagram (the 420-edge flowchart of
+    /// the window run: 0.6 s offscreen, 1.4 s on screen).
     static let perDiagramTimeout: TimeInterval = 8
     /// A render is not started with less than this left of the budget.
     static let minimumTimeLeft: TimeInterval = 1
+    /// The whole job's limit, answers or not: a document of 100 slow but
+    /// answering diagrams must not hold Print for minutes with nothing but
+    /// "Preparing diagrams…" (the rest prints as code, and is told).
+    static let jobLimit: TimeInterval = 60
 
     @MainActor
-    static func collect(sources: [String], isDark: Bool = false, budget: TimeInterval, now: () -> Date,
+    static func collect(sources: [String], isDark: Bool = false, budget: TimeInterval,
+                        jobLimit: TimeInterval = jobLimit, now: () -> Date,
                         render: @MainActor (_ source: String, _ timeout: TimeInterval) async -> Outcome) async
-        -> [String: NSImage] {
-        var pictures: [String: NSImage] = [:]
+        -> Collected {
+        var collected = Collected()
         var seen: Set<String> = []
-        guard !sources.isEmpty else { return pictures }
-        let deadline = now().addingTimeInterval(budget)
+        guard !sources.isEmpty else { return collected }
+        let jobEnd = now().addingTimeInterval(jobLimit)
+        // Time spent on renders that gave no answer (`.timedOut`).
+        var withoutAnswer: TimeInterval = 0
         for source in sources where seen.insert(source).inserted {
             switch MermaidSnapshotStore.printPicture(diagram: source, isDark: isDark) {
             case .picture(let image):
-                pictures[source] = image
+                collected.pictures[source] = image
                 continue
             case .failed:
                 continue
             case .unknown:
                 break
             }
-            // The print's window closed: no more renders for it.
+            // The job ended (Print's window closed, Export's panel
+            // cancelled): no more renders, nothing to tell.
             if Task.isCancelled { break }
-            let remaining = deadline.timeIntervalSince(now())
-            guard remaining > minimumTimeLeft else { continue }
+            let remaining = min(budget - withoutAnswer, jobEnd.timeIntervalSince(now()))
+            guard remaining > minimumTimeLeft else {
+                collected.outOfTime += 1
+                continue
+            }
+            let started = now()
             switch await render(source, min(perDiagramTimeout, remaining)) {
             case .rendered(let image):
-                pictures[source] = image
+                collected.pictures[source] = image
                 MermaidSnapshotStore.setPrintPicture(image, diagram: source, isDark: isDark)
                 MermaidSnapshotStore.recordOutcome(rendered: true, diagram: source, isDark: isDark)
             case .failed:
                 MermaidSnapshotStore.recordOutcome(rendered: false, diagram: source, isDark: isDark)
             case .timedOut:
-                break
+                withoutAnswer += now().timeIntervalSince(started)
+                if !Task.isCancelled { collected.outOfTime += 1 }
             }
         }
-        return pictures
+        return collected
     }
 }
 
@@ -484,6 +642,9 @@ final class ExportWindowContext: Equatable {
     /// resolved them — what Export as PDF draws when the reader asks for the
     /// document's theme (`ExportOptions.forExport`); nil unbound.
     var theme: () -> MarkdownTheme? = { nil }
+    /// Shows a message in the window's toast for that many seconds
+    /// (`DiagramPictures.outOfTimeMessage`).
+    var showMessage: (String, TimeInterval) -> Void = { _, _ in }
 
     /// The window's view is gone: every closure answers "nothing".
     func unbind() {
@@ -492,6 +653,7 @@ final class ExportWindowContext: Equatable {
         isEditing = { false }
         setWaiting = { _, _ in }
         theme = { nil }
+        showMessage = { _, _ in }
     }
 
     static func == (lhs: ExportWindowContext, rhs: ExportWindowContext) -> Bool { lhs === rhs }

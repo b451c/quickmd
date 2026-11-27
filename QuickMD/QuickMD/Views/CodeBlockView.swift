@@ -282,7 +282,7 @@ private struct CodeTextView: NSViewRepresentable {
 /// piece of the selection plumbing with the text rows.
 ///
 /// Measurement runs on a *second* layout manager attached to the same text
-/// storage (`measureLayoutManager`), never on the display container: the
+/// storage (`measuring`, built by `addMeasuringStack`), never on the display container: the
 /// display container keeps AppKit's default `widthTracksTextView`, so it always
 /// wraps at the frame SwiftUI gave us, and a proposal probe at some other width
 /// can neither reflow the visible text nor leave the container at a stale
@@ -310,20 +310,10 @@ class SelfSizingTextView: DocumentCellTextView {
     private var measuredWidth: CGFloat = -1
     private var measuredHeight: CGFloat = 0
 
-    private lazy var measureContainer: NSTextContainer = {
-        let tc = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-        tc.lineFragmentPadding = 0
-        tc.widthTracksTextView = false
-        tc.heightTracksTextView = false
-        return tc
-    }()
-
-    private lazy var measureLayoutManager: NSLayoutManager = {
-        let lm = NSLayoutManager()
-        lm.addTextContainer(measureContainer)
-        textStorage?.addLayoutManager(lm)
-        return lm
-    }()
+    /// The measuring stack on this view's text storage, made on the first
+    /// measurement (`addMeasuringStack`, BlockHeightMeasurer.swift, where the
+    /// parity tests reach it).
+    private lazy var measuring = addMeasuringStack()
 
     // One-time setup lives on NSTextView as `configureForSelfSizing()`
     // (BlockHeightMeasurer.swift) so the parity tests can reproduce a block's
@@ -339,10 +329,10 @@ class SelfSizingTextView: DocumentCellTextView {
     /// `BlockHeightMeasurerTests`).
     func measuredHeight(forWidth width: CGFloat) -> CGFloat {
         if abs(width - measuredWidth) < 0.5 { return measuredHeight }
-        let lm = measureLayoutManager
-        measureContainer.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-        lm.ensureLayout(for: measureContainer)
-        measuredHeight = layoutHeight(layoutManager: lm, container: measureContainer)
+        let (lm, container) = measuring
+        container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        lm.ensureLayout(for: container)
+        measuredHeight = layoutHeight(layoutManager: lm, container: container)
         measuredWidth = width
         return measuredHeight
     }

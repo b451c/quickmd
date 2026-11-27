@@ -25,7 +25,7 @@
     if (resizeDiagram) resizeDiagram();
   });
 
-  function renderDiagram(source, isDark, scale = 1, fitWindow = false) {
+  function renderDiagram(source, isDark, scale = 1, fitWindow = false, token) {
     // renderDiagram may run repeatedly on this page (theme switches re-render
     // in place). mermaid.render can leave its temp element behind after a
     // failed render — remove it or the next render throws on a duplicate id.
@@ -66,12 +66,18 @@
     // handler -- the report must never break rendering (an unguarded
     // postMessage throws, and the catch() below would replace a perfectly
     // good SVG with the error text).
+    // `token`: print's offscreen page renders one diagram after another and
+    // must tell a late report of the previous one (its `resize`) from this
+    // one's, so every report names its render. The inline hosts and the zoom
+    // viewer pass none: their reports are exactly as before.
     function reportHeight(rendered) {
       try {
-        window.webkit.messageHandlers.mermaidHeight.postMessage({
+        var report = {
           height: container.getBoundingClientRect().height,
           rendered: rendered
-        });
+        };
+        if (token !== undefined) report.token = token;
+        window.webkit.messageHandlers.mermaidHeight.postMessage(report);
       } catch (e) { /* no handler in this host -- fine */ }
     }
 

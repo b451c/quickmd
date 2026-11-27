@@ -2239,9 +2239,9 @@ struct MarkdownView: View {
         if on { showToast(editSession.isActive ? "Reading Mode" : "Reading Mode (Esc to exit)") }
     }
 
-    private func showToast(_ message: String) {
+    private func showToast(_ message: String, for seconds: TimeInterval = 1.5) {
         withAnimation(.easeIn(duration: 0.15)) { toastText = message }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             withAnimation(.easeOut(duration: 0.3)) {
                 if toastText == message { toastText = nil }
             }
@@ -2266,6 +2266,7 @@ struct MarkdownView: View {
         exportContext.isEditing = { editSession.isActive }
         exportContext.setWaiting = { id, shown in setWaitingToast(id, shown) }
         exportContext.theme = { exportedTheme }
+        exportContext.showMessage = { message, seconds in showToast(message, for: seconds) }
     }
 
     // MARK: - Virtualized List Plumbing
