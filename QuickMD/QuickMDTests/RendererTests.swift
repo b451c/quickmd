@@ -1340,31 +1340,17 @@ extension RendererTests {
                 return line
             }
         }
-        /// A task box's own AppKit font and kern (T5h; and the SwiftUI
-        /// kerning that keeps that kern out of print) follow from whether
-        /// the system font has its glyph — an OS-resolved fact (constraint
-        /// 28); `FontTests` pins them by role. Here a box reads as the
-        /// character after it, which it was until 1.17.
-        func withoutTaskBoxLook(_ attributed: AttributedString) -> AttributedString {
+        /// The task box's layout tag (`TaskBoxAttribute`, T5h) splits a run
+        /// without changing its look; `FontTests` pins it.
+        func withoutTaskBoxTag(_ attributed: AttributedString) -> AttributedString {
             var result = attributed
-            var index = result.startIndex
-            while index < result.endIndex {
-                let next = result.characters.index(after: index)
-                if "☐☑".contains(result.characters[index]), next < result.endIndex {
-                    let after = result.characters.index(after: next)
-                    result[index..<next][AttributeScopes.AppKitAttributes.FontAttribute.self] =
-                        result[next..<after][AttributeScopes.AppKitAttributes.FontAttribute.self]
-                    result[index..<next][AttributeScopes.AppKitAttributes.KernAttribute.self] = nil
-                    result[index..<next][AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = nil
-                }
-                index = next
-            }
+            result[result.startIndex..<result.endIndex][TaskBoxAttribute.self] = nil
             return result
         }
         var lines: [String] = []
         for block in MarkdownBlockParser(theme: theme).parse(markdown) {
             switch block.content {
-            case .text(let attributed): lines += dump("text", withoutTaskBoxLook(attributed))
+            case .text(let attributed): lines += dump("text", withoutTaskBoxTag(attributed))
             case .heading(let level, let title, _): lines += dump("h\(level)", renderer.renderHeader(title, level: level))
             case .blockquote(let content, _): lines += dump("quote", renderer.renderQuotedBody(content))
             case .alert(_, let content): lines += dump("alert", renderer.renderQuotedBody(content))

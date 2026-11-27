@@ -320,6 +320,9 @@ class SelfSizingTextView: DocumentCellTextView {
 
     private lazy var measureLayoutManager: NSLayoutManager = {
         let lm = NSLayoutManager()
+        // The line rule the displaying layout manager follows
+        // (`configureForSelfSizing`) and the measurer's stack too.
+        lm.delegate = TaskBoxLine.rule
         lm.addTextContainer(measureContainer)
         textStorage?.addLayoutManager(lm)
         return lm

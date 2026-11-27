@@ -1284,7 +1284,7 @@ struct MarkdownRenderer: Sendable {
                 }
             }
         }
-        if let checked = item.task { setTaskBoxLook(&attr, box: checked ? "☑" : "☐") }
+        if let checked = item.task { tagTaskBox(&attr, box: checked ? "☑" : "☐") }
         var content = renderInlineFormatting(item.text)
         if item.task == true {
             content.setDualStrikethrough()
@@ -1296,25 +1296,14 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
-    /// The task box in `markers` (an item line's markers, its box last) as
-    /// `DocumentFonts.taskBox` draws it when the body font has no such
-    /// glyph: a font that keeps a plain item's line height, kerned to the
-    /// room the box always took (T5h; the line was 2.17 pt taller with an
-    /// unchecked box). AppKit scope only — see `DocumentFonts.TaskBox`; the
-    /// characters, the colours and every x stay as they were.
-    private func setTaskBoxLook(_ markers: inout AttributedString, box: Character) {
-        guard let look = theme.fonts.taskBox(box, size: scaled(14)),
-              let index = markers.characters.lastIndex(of: box) else { return }
-        var container = AttributeContainer()
-        container[AttributeScopes.AppKitAttributes.FontAttribute.self] = look.font
-        if abs(look.kern) > 0.001 {
-            container[AttributeScopes.AppKitAttributes.KernAttribute.self] = look.kern
-            // SwiftUI `Text` reads the AppKit kern when its own kerning is
-            // unset (measured), so print would move the text by it; its own
-            // 0 keeps print exactly as it was.
-            container[AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = 0
-        }
-        markers[index..<markers.characters.index(after: index)].mergeAttributes(container)
+    /// Tags the task box in `markers` (an item line's markers, its box last)
+    /// for `TaskBoxLine`: the box keeps TextKit's own glyph and font, and its
+    /// line is laid out as tall as a plain item's (T5h; the fallback font
+    /// that draws "☐" made it 2.17 pt taller). Characters, colours, fonts and
+    /// every x stay as they were; print never sees the tag.
+    private func tagTaskBox(_ markers: inout AttributedString, box: Character) {
+        guard let index = markers.characters.lastIndex(of: box) else { return }
+        markers[index..<markers.characters.index(after: index)][TaskBoxAttribute.self] = true
     }
 
     /// Where a list item's text starts: its nesting level and the x of its

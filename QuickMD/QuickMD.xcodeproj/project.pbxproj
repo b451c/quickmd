@@ -10,9 +10,11 @@
 		A1B2C3D401000060 /* AlertBlockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000060 /* AlertBlockView.swift */; };
 		A1B2C3D401000061 /* MermaidPDFRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000061 /* MermaidPDFRenderer.swift */; };
 		A1B2C3D401000062 /* DocumentFonts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000062 /* DocumentFonts.swift */; };
+		A1B2C3D401000D82 /* TaskBoxLine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D82 /* TaskBoxLine.swift */; };
 		A1B2C3D401000063 /* FontPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000063 /* FontPickerView.swift */; };
 		A1B2C3D401000064 /* FontTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000064 /* FontTests.swift */; };
 		A1B2C3D401000065 /* DocumentFonts.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000062 /* DocumentFonts.swift */; };
+		A1B2C3D401000D83 /* TaskBoxLine.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D82 /* TaskBoxLine.swift */; };
 		A1B2C3D401000001 /* QuickMDApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000001 /* QuickMDApp.swift */; };
 		A1B2C3D401000002 /* MarkdownDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000002 /* MarkdownDocument.swift */; };
 		A1B2C3D401000003 /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000003 /* MarkdownView.swift */; };
@@ -285,6 +287,7 @@
 		A1B2C3D400000060 /* AlertBlockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertBlockView.swift; sourceTree = "<group>"; };
 		A1B2C3D400000061 /* MermaidPDFRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MermaidPDFRenderer.swift; sourceTree = "<group>"; };
 		A1B2C3D400000062 /* DocumentFonts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentFonts.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D82 /* TaskBoxLine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskBoxLine.swift; sourceTree = "<group>"; };
 		A1B2C3D400000063 /* FontPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FontPickerView.swift; sourceTree = "<group>"; };
 		A1B2C3D400000064 /* FontTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FontTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000069 /* BlockHeightMeasurer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockHeightMeasurer.swift; sourceTree = "<group>"; };
@@ -634,6 +637,7 @@
 				A1B2C3D40000000C /* MarkdownExport.swift */,
 				A1B2C3D400000061 /* MermaidPDFRenderer.swift */,
 				A1B2C3D400000062 /* DocumentFonts.swift */,
+				A1B2C3D400000D82 /* TaskBoxLine.swift */,
 				A1B2C3D400000017 /* SandboxAccessManager.swift */,
 				A1B2C3D40000003A /* CustomThemeStore.swift */,
 				A1B2C3D40000003B /* RecentDocumentsStore.swift */,
@@ -906,6 +910,7 @@
 				A1B2C3D40100004F /* ExternalEditorPickerView.swift in Sources */,
 				A1B2C3D401000050 /* SettingsView.swift in Sources */,
 				A1B2C3D401000062 /* DocumentFonts.swift in Sources */,
+				A1B2C3D401000D82 /* TaskBoxLine.swift in Sources */,
 				A1B2C3D401000063 /* FontPickerView.swift in Sources */,
 				A1B2C3D401000069 /* BlockHeightMeasurer.swift in Sources */,
 				A1B2C3D4010001B0 /* TableTextBuilder.swift in Sources */,
@@ -981,6 +986,7 @@
 				A1B2C3D401000053 /* ExternalEditorManager.swift in Sources (Tests) */,
 				A1B2C3D401000064 /* FontTests.swift in Sources */,
 				A1B2C3D401000065 /* DocumentFonts.swift in Sources (Tests) */,
+				A1B2C3D401000D83 /* TaskBoxLine.swift in Sources (Tests) */,
 				A1B2C3D401000067 /* ChromeHoverTests.swift in Sources */,
 				A1B2C3D401000068 /* ChromeHoverState.swift in Sources (Tests) */,
 				A1B2C3D40100006A /* BlockHeightMeasurerTests.swift in Sources */,
