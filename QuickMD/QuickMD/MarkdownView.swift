@@ -24,8 +24,11 @@ struct MarkdownView: View {
     /// The document ships inside the app (Help ▸ Acknowledgements;
     /// `BundledDocuments`): read, never edited — no Edit pill, Edit Source /
     /// Edit Side by Side / Open in External Editor disabled — and never on a
-    /// recent list (`RecentDocumentsStore`). Spec T2c: the reading-position
-    /// save asks this too, so a bundled document's place is never remembered.
+    /// recent list (`RecentDocumentsStore`); its reading place is never
+    /// looked up or stored (the store's own hook asks `BundledDocuments`,
+    /// `ReadingPlaces.isRemembered`). A plain value: nothing of
+    /// `BundledDocuments` holds this view, so the document is released at its
+    /// close like any other (T10).
     /// Asked once per document, never per body: the text answer at init (no
     /// disk), the full one on appear and when the file moves.
     @State private var isBundledDocument: Bool

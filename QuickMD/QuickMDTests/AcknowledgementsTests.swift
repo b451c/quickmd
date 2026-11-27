@@ -761,6 +761,36 @@ final class AcknowledgementsTests: XCTestCase {
         XCTAssertEqual(resolves, 2, "a `..` spelling is resolved on its own")
     }
 
+    /// A bundled document is released at its close like any other (T10):
+    /// nothing of `BundledDocuments` can hold its view. What it keeps for
+    /// the session — the bundle's `Location` and the `Memo` of answers — is
+    /// strings and Bools (the memo's lock aside), and the view's own answer
+    /// reaches the menu as a plain Bool (`SourceEditMenuState`, a key the
+    /// focused-value registry lists as plain values). A stored property
+    /// added to either fails here until it is judged. Walker:
+    /// `DocumentLifetimeTests.referenceOrClosure`. Negative control (checked
+    /// by breaking the code on purpose): a closure stored in `Location` →
+    /// fails.
+    func testWhatBundledDocumentsKeepsHoldsNoDocument() throws {
+        let (folder, bundle) = try makeFakeBundle()
+        let location = BundledDocuments.Location(bundle)
+        XCTAssertNil(DocumentLifetimeTests.referenceOrClosure(in: location))
+
+        let memo = BundledDocuments.Memo()
+        XCTAssertTrue(BundledDocuments.contains(bundle.appendingPathComponent("Contents/Resources/a.md"),
+                                                in: location, memo: memo))
+        XCTAssertFalse(BundledDocuments.contains(folder.appendingPathComponent("b.md"), in: location, memo: memo))
+        let stored = Mirror(reflecting: memo).children.map { ($0.label ?? "_", $0.value) }
+        XCTAssertEqual(stored.map(\.0), ["lock", "answers"], "a property added to the memo: judge it here")
+        for (label, value) in stored where label != "lock" {
+            XCTAssertNil(DocumentLifetimeTests.referenceOrClosure(in: value), "Memo.\(label)")
+        }
+        XCTAssertTrue(stored.first { $0.0 == "lock" }?.1 is NSLock)
+
+        XCTAssertNil(DocumentLifetimeTests.referenceOrClosure(
+            in: SourceEditMenuState(isEditing: false, isDirty: false, isSideBySide: false, isBundledDocument: true)))
+    }
+
     /// The text step is exact only because the app's bundle has no symbolic
     /// link that could lead a path written inside it out of it.
     func testTheAppHoldsNoSymbolicLink() throws {
