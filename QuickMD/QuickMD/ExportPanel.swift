@@ -50,9 +50,12 @@ struct ExportPanelChoices: Equatable {
         }
     }
 
-    /// The window's theme name at the command, for the box's title; nil when
-    /// the window could not say (then there is no theme to offer: no box).
-    let themeName: String?
+    /// The name of the theme the window shows, for the box's title: the one
+    /// at the command, then whichever the window shows while the panel is up
+    /// (`windowShows`) — the box names the theme the export at Save draws
+    /// in. Nil when the window could not say at the command (then there is
+    /// no theme to offer: no box).
+    private(set) var themeName: String?
     /// Draw in the window's theme.
     private(set) var usesCurrentTheme: Bool
     /// Number the pages (`ExportOptions.pageNumbersKey`).
@@ -90,6 +93,15 @@ struct ExportPanelChoices: Equatable {
     /// lists it (Auto is "Auto", a custom theme its name).
     static func currentThemeTitle(_ themeName: String) -> String {
         "Use the current theme (\(themeName))"
+    }
+
+    /// The window shows the theme `name` now (switched while the panel is
+    /// up; T1 of the delta review): the box names it. Auto stays "Auto" while
+    /// its side follows the system. Nil (the window closed) keeps the last
+    /// name; a panel without the box never gets one.
+    mutating func windowShows(themeName name: String?) {
+        guard themeName != nil, let name else { return }
+        themeName = name
     }
 
     /// The reader clicked `id` to `isOn`.
@@ -136,6 +148,9 @@ final class ExportPanelAccessory: NSObject {
     /// Narrower than the save panel at its smallest.
     static let maximumWidth: CGFloat = 360
     static let inset: CGFloat = 12
+    /// Called when a new title made the accessory wider (the panel lays its
+    /// accessory out again).
+    var onResize: (() -> Void)?
 
     /// Nil when the choices have no box (the panel shows no accessory;
     /// with the page numbers there always is one).
@@ -149,28 +164,56 @@ final class ExportPanelAccessory: NSObject {
         for box in choices.boxes.reversed() {
             let button = NSButton(checkboxWithTitle: box.title, target: self, action: #selector(toggled(_:)))
             button.state = box.isOn ? .on : .off
-            let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
-            button.sizeToFit()
-            // A checkbox draws a title too long for it truncated at the END,
-            // whatever its line break mode (tried: the cell's mode, an
-            // attributed title's paragraph style): the theme's NAME is
-            // shortened in its middle here, so the words around it, the
-            // name's start and end and the closing parenthesis stay
-            // readable. VoiceOver and the tooltip get the whole title.
-            let room = Self.maximumWidth - 2 * Self.inset
-            let chrome = button.frame.width - Self.width(of: box.title, font: font)
-            button.title = Self.fittedTitle(box, font: font, width: room - chrome)
-            button.setAccessibilityTitle(box.title)
-            button.toolTip = box.title
-            button.sizeToFit()
-            let fitted = min(button.frame.width, room)
-            button.frame = NSRect(x: Self.inset, y: y, width: fitted, height: button.frame.height)
+            let fitted = Self.title(button, box)
+            button.frame.origin = NSPoint(x: Self.inset, y: y)
             view.addSubview(button)
             buttons.insert((box.id, button), at: 0)
             y += button.frame.height + 6
             width = max(width, fitted)
         }
         view.frame = NSRect(x: 0, y: 0, width: width + 2 * Self.inset, height: y - 6 + Self.inset)
+    }
+
+    /// Titles `button` for `box` and sizes it: its width, never past the
+    /// accessory's room. A checkbox draws a title too long for it truncated
+    /// at the END, whatever its line break mode (tried: the cell's mode, an
+    /// attributed title's paragraph style): the theme's NAME is shortened in
+    /// its middle here, so the words around it, the name's start and end and
+    /// the closing parenthesis stay readable. VoiceOver and the tooltip get
+    /// the whole title.
+    @discardableResult
+    private static func title(_ button: NSButton, _ box: ExportPanelChoices.Box) -> CGFloat {
+        let origin = button.frame.origin
+        button.title = box.title
+        let font = button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        button.sizeToFit()
+        let room = maximumWidth - 2 * inset
+        let chrome = button.frame.width - width(of: box.title, font: font)
+        button.title = fittedTitle(box, font: font, width: room - chrome)
+        button.setAccessibilityTitle(box.title)
+        button.toolTip = box.title
+        button.sizeToFit()
+        let fitted = min(button.frame.width, room)
+        button.frame = NSRect(x: origin.x, y: origin.y, width: fitted, height: button.frame.height)
+        return fitted
+    }
+
+    /// The window shows `theme` now (switched while the panel is up): the
+    /// box names it — the same fitted title, the whole one for VoiceOver and
+    /// the tooltip — and the accessory grows if it must (never past
+    /// `maximumWidth`). Nil (the window closed) keeps the name.
+    func windowShows(_ theme: MarkdownTheme?) {
+        let before = choices.themeName
+        choices.windowShows(themeName: theme?.name)
+        guard choices.themeName != before,
+              let box = choices.boxes.first(where: { $0.id == .currentTheme }),
+              let button = button(.currentTheme) else { return }
+        Self.title(button, box)
+        let needed = (buttons.map { $0.1.frame.width }.max() ?? 0) + 2 * Self.inset
+        if needed > view.frame.width {
+            view.setFrameSize(NSSize(width: needed, height: view.frame.height))
+            onResize?()
+        }
     }
 
     /// `title` as drawn in `font`.
