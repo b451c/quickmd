@@ -72,7 +72,7 @@ struct MarkdownView: View {
     @State private var isClosed = false
     /// What the menu commands reach (T10): the focused values below hold it
     /// weakly; bound in every body pass, unbound at close.
-    @State private var commands = DocumentCommandRelay<DocumentCommand>()
+    @State private var commands = DocumentCommandRelay()
     @AppStorage("isToCVisible") private var isToCVisible: Bool = false
     @AppStorage(RecentDocumentsSidebar.visibilityDefaultsKey) private var isDocumentListVisible: Bool = false
     @AppStorage("documentListWidth") private var documentListWidth: Double = 220
@@ -743,7 +743,7 @@ struct MarkdownView: View {
         .focusedSceneValue(\.openInExternalEditorAction, commands.action(.openInExternalEditor))
         .focusedSceneValue(\.reloadDocumentAction, commands.action(.reload))
         .focusedSceneValue(\.toggleDocumentListAction, commands.action(.toggleDocumentList))
-        .focusedSceneValue(\.zoomAction, commands.action(DocumentCommand.zoom))
+        .focusedSceneValue(\.zoomAction, commands.action(taking: MarkdownZoom.self))
         // Settings ▸ Fonts ▸ Default zoom changed: a window still at the old
         // default follows (no toast — the user is looking at Settings), a
         // window zoomed elsewhere keeps its size. Single-parameter onChange:
@@ -770,11 +770,11 @@ struct MarkdownView: View {
         // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
-        .focusedSceneValue(\.foldAllAction, commands.action(DocumentCommand.foldAll))
+        .focusedSceneValue(\.foldAllAction, commands.action(taking: FoldAllCommand.self))
         // Go ▸ Back / Forward (⌘[ / ⌘]): per tab, off while editing or
         // while the picture preview covers the document.
         .focusedSceneValue(\.navigationMenuState, navigationMenuState)
-        .focusedSceneValue(\.navigationAction, commands.action(DocumentCommand.navigate))
+        .focusedSceneValue(\.navigationAction, commands.action(taking: NavigationCommand.self))
         .focusedSceneValue(\.toggleSourceEditAction, commands.action(.toggleSourceEdit))
         .focusedSceneValue(\.toggleSideBySideAction, commands.action(.toggleSideBySide))
         .focusedSceneValue(\.saveSourceAction, commands.action(.saveSource))
@@ -1243,14 +1243,7 @@ struct MarkdownView: View {
 
     // MARK: - Menu commands
 
-    /// What the app's menu commands ask of the focused document (constraint
-    /// 10: per tab through focused values, never an NSEvent monitor).
-    enum DocumentCommand {
-        case find, toggleContents, copyMarkdown, openInExternalEditor, reload, toggleDocumentList
-        case zoom(MarkdownZoom), toggleReadingMode, foldAll(FoldAllCommand), navigate(NavigationCommand)
-        case toggleSourceEdit, toggleSideBySide, saveSource, discardSourceChanges
-    }
-
+    /// What a menu command (`DocumentCommand`, through `commands`) does here.
     private func perform(_ command: DocumentCommand) {
         switch command {
         case .find:

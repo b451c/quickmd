@@ -15,13 +15,15 @@ import AppKit
 /// - `WeakWindowRef` holding the window strongly →
 ///   `testAViewThatKnowsItsWindowLetsTheClosedWindowGo`;
 /// - `DocumentWindowClosing` calling `onClose` inside the post instead of
-///   after it → `testTheCloseRunsOnceAfterEveryObserverOfTheWindowsClose`;
+///   after it → `testTheCloseRunsOnceAfterTheGuardAndTheReadingPlace`;
 /// - `DocumentWindowClosing.isClosing` answering no →
 ///   `testAMonitorTheViewInstalledGoesWhenItsWindowCloses`;
 ///   answering yes for any window →
 ///   `testOnlyTheViewsOwnWindowClosingCounts`;
-/// - `DocumentCommandRelay.action` holding the relay strongly →
-///   `testWhatTheMenuKeepsOfAClosedWindowReachesNothing`.
+/// - `FocusedDocumentAction` holding the relay strongly →
+///   `testWhatTheMenuKeepsOfAClosedWindowReachesNothing`;
+/// - a closure or a reference stored in a published value →
+///   `testWhatTheDocumentPublishesForTheMenuIsAWeakRelayAndPlainValues`.
 final class DocumentLifetimeTests: XCTestCase {
 
     // MARK: - The window, held weakly
@@ -51,26 +53,54 @@ final class DocumentLifetimeTests: XCTestCase {
     // MARK: - The one close point
 
     /// The close runs once, on the turn after the window's `willClose` —
-    /// after an observer registered later than the view (the Source Edit
-    /// guard is installed only once the buffer is dirty, and resolves the
-    /// unsaved text inside the post).
+    /// after the Source Edit guard resolved unsaved text inside the post (the
+    /// real `EditCloseGuard`, installed after the view appeared, as the
+    /// session installs it once the buffer is dirty) and after a reading
+    /// place was stored inside the post (T2c's observer is synchronous).
     @MainActor
-    func testTheCloseRunsOnceAfterEveryObserverOfTheWindowsClose() {
+    func testTheCloseRunsOnceAfterTheGuardAndTheReadingPlace() {
         let recorder = CloseRecorder()
         let window = Self.offscreenWindow()
-        window.contentView = NSHostingView(rootView: ClosingDocument(recorder: recorder))
+        window.contentView = NSHostingView(rootView: ClosingDocument(recorder: recorder, storesPlace: true))
         Self.spin(until: { recorder.knowsWindow }, window: window)
         XCTAssertTrue(recorder.knowsWindow)
-        let lateObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification, object: window, queue: nil) { _ in
-            recorder.events.append("guard")
-        }
-        defer { NotificationCenter.default.removeObserver(lateObserver) }
+        let closeGuard = EditCloseGuard.install(on: window, handlers: EditCloseGuard.Handlers(
+            isDirty: { true },
+            confirm: { _, completion in completion(false) },
+            resolveSynchronously: { _ in recorder.events.append("guard") }))
         window.close()
-        XCTAssertEqual(recorder.events, ["guard"], "nothing of the view's close inside the post")
-        Self.spin(until: { recorder.events.count >= 2 })
+        XCTAssertEqual(Set(recorder.events), ["guard", "place"], "nothing of the view's close inside the post")
+        Self.spin(until: { recorder.events.count >= 3 })
         Self.turnRunLoop(for: 0.2)
-        XCTAssertEqual(recorder.events, ["guard", "close"])
+        XCTAssertEqual(recorder.events.count, 3)
+        XCTAssertEqual(recorder.events.last, "close", "the close ran before the guard or the place, or twice")
+        XCTAssertTrue(closeGuard.isClosed)
+    }
+
+    /// A close the Source Edit guard cancels (the reader chose Cancel in the
+    /// unsaved-changes sheet) posts no `willClose`: the view keeps its
+    /// document and its monitor. Then a clean close releases them.
+    @MainActor
+    func testACloseTheGuardCancelsReleasesNothing() {
+        let recorder = CloseRecorder()
+        var isDirty = true
+        let window = Self.offscreenWindow()
+        window.contentView = NSHostingView(rootView: MonitoringDocument(parse: DocumentContentStandIn(),
+                                                                        recorder: recorder))
+        Self.spin(until: { recorder.monitorInstalled }, window: window)
+        let closeGuard = EditCloseGuard.install(on: window, handlers: EditCloseGuard.Handlers(
+            isDirty: { isDirty },
+            confirm: { _, completion in completion(false) },
+            resolveSynchronously: { _ in }))
+        XCTAssertFalse(closeGuard.windowShouldClose(window), "the guard let a dirty window close")
+        Self.turnRunLoop(for: 0.2, window: window)
+        XCTAssertTrue(recorder.monitorInstalled, "a cancelled close released the document")
+
+        isDirty = false
+        XCTAssertTrue(closeGuard.windowShouldClose(window))
+        window.close()
+        Self.spin(until: { !recorder.monitorInstalled })
+        XCTAssertFalse(recorder.monitorInstalled)
     }
 
     /// Only the `willClose` of the view's own window counts: hiding it, a
@@ -125,62 +155,119 @@ final class DocumentLifetimeTests: XCTestCase {
 
     /// A command reaches the document its relay is bound to, never another
     /// one's (one relay per window: constraint 10's per-tab routing), and
-    /// nothing once the relay is unbound.
+    /// nothing once the relay is unbound. An argument names its own command.
     func testACommandReachesItsOwnDocumentOnlyWhileBound() {
-        let first = DocumentCommandRelay<StandInCommand>(), second = DocumentCommandRelay<StandInCommand>()
-        var received: [String] = []
-        first.bind { received.append("first \($0)") }
-        second.bind { received.append("second \($0)") }
+        let first = DocumentCommandRelay(), second = DocumentCommandRelay()
+        var toFirst: [DocumentCommand] = [], toSecond: [DocumentCommand] = []
+        first.bind { toFirst.append($0) }
+        second.bind { toSecond.append($0) }
         let find = first.action(.find)
-        let zoom = second.action(StandInCommand.zoom)
+        let zoom = second.action(taking: MarkdownZoom.self)
+        let back = first.action(taking: NavigationCommand.self)
         find()
-        zoom(2)
-        XCTAssertEqual(received, ["first find", "second zoom(2)"])
+        zoom(.bigger)
+        back(.back)
+        XCTAssertEqual(toFirst, [.find, .navigate(.back)])
+        XCTAssertEqual(toSecond, [.zoom(.bigger)])
         XCTAssertTrue(first.isBound)
 
         first.unbind()
         find()
-        zoom(3)
+        zoom(.smaller)
         XCTAssertFalse(first.isBound)
-        XCTAssertEqual(received, ["first find", "second zoom(2)", "second zoom(3)"])
+        XCTAssertEqual(toFirst, [.find, .navigate(.back)], "an unbound relay ran a command")
+        XCTAssertEqual(toSecond, [.zoom(.bigger), .zoom(.smaller)])
     }
 
-    /// The menu keeps the closures a closed window published (its cached
-    /// items) beyond the window. Once the window's state is gone — the relay
-    /// with it, unbound at close — such a closure reaches neither the relay
-    /// nor the document it was bound to, and calling it does nothing.
+    /// The menu keeps what a closed window published (its cached items)
+    /// beyond the window. Once the window's state is gone — the relay with
+    /// it, unbound at close — such a value reaches neither the relay nor the
+    /// document it was bound to, and calling it does nothing.
     func testWhatTheMenuKeepsOfAClosedWindowReachesNothing() {
-        weak var weakRelay: DocumentCommandRelay<StandInCommand>?
+        weak var weakRelay: DocumentCommandRelay?
         weak var weakParse: DocumentContentStandIn?
-        var keptByTheMenu: (() -> Void)?
-        var keptZoom: ((Int) -> Void)?
+        var keptByTheMenu: FocusedDocumentAction?
+        var keptZoom: FocusedDocumentArgumentAction<MarkdownZoom>?
         var calls = 0
         autoreleasepool {
             let parse = DocumentContentStandIn()
             weakParse = parse
             // The window's state: the relay, bound to a view that holds the parse.
-            var relay: DocumentCommandRelay<StandInCommand>? = DocumentCommandRelay()
+            var relay: DocumentCommandRelay? = DocumentCommandRelay()
             weakRelay = relay
             relay?.bind { _ in
                 _ = parse.knowsWindow
                 calls += 1
             }
             keptByTheMenu = relay?.action(.find)
-            keptZoom = relay?.action(StandInCommand.zoom)
+            keptZoom = relay?.action(taking: MarkdownZoom.self)
             keptByTheMenu?()
             XCTAssertEqual(calls, 1)
             // The window closes: the relay is unbound, its state goes.
             relay?.unbind()
             relay = nil
         }
-        XCTAssertNil(weakRelay, "a closure the menu kept holds the relay")
-        XCTAssertNil(weakParse, "a closure the menu kept reaches the document")
+        XCTAssertNil(weakRelay, "a value the menu kept holds the relay")
+        XCTAssertNil(weakParse, "a value the menu kept reaches the document")
         keptByTheMenu?()
-        keptZoom?(1)
+        keptZoom?(.bigger)
         XCTAssertEqual(calls, 1, "a closed window's command ran")
     }
 
+    /// The type-level rule behind "a focused value captures no content": the
+    /// command keys carry `FocusedDocumentAction` / its argument variant (a
+    /// closure does not compile there), and those hold nothing but the relay
+    /// — weakly, `testWhatTheMenuKeepsOfAClosedWindowReachesNothing` — and
+    /// plain values. Every other value the document publishes for the menu
+    /// (its menu states) is plain values too. A stored property added to any
+    /// of them that is a reference or a closure fails here.
+    func testWhatTheDocumentPublishesForTheMenuIsAWeakRelayAndPlainValues() {
+        let relay = DocumentCommandRelay()
+        XCTAssertEqual(Self.storedProperties(of: relay.action(.find)), ["relay", "command"])
+        XCTAssertEqual(Self.storedProperties(of: relay.action(taking: MarkdownZoom.self)), ["relay"])
+        XCTAssertEqual(Self.storedProperties(of: relay.action(taking: FoldAllCommand.self)), ["relay"])
+        XCTAssertEqual(Self.storedProperties(of: relay.action(taking: NavigationCommand.self)), ["relay"])
+
+        let commands: [DocumentCommand] = [
+            .find, .toggleContents, .copyMarkdown, .openInExternalEditor, .reload, .toggleDocumentList,
+            .zoom(.bigger), .zoom(.smaller), .zoom(.actualSize), .toggleReadingMode,
+            .foldAll(.foldAll), .foldAll(.unfoldAll), .navigate(.back), .navigate(.forward),
+            .toggleSourceEdit, .toggleSideBySide, .saveSource, .discardSourceChanges,
+        ]
+        for command in commands {
+            XCTAssertNil(Self.referenceOrClosure(in: relay.action(command), allowing: ["relay"]), "\(command)")
+        }
+        let states: [Any] = [
+            SourceEditMenuState(isEditing: true, isDirty: true, isSideBySide: true),
+            FoldMenuState(canFoldAll: true, hasFolds: true, isEditing: false, isSideBySide: false),
+            NavigationMenuState(history: NavigationHistory(), isEditing: false, isCovered: false),
+        ]
+        for state in states {
+            XCTAssertNil(Self.referenceOrClosure(in: state), "\(type(of: state))")
+        }
+    }
+
     // MARK: - Fixtures
+
+    /// The labels of a value's stored properties.
+    static func storedProperties(of value: Any) -> [String] {
+        Mirror(reflecting: value).children.compactMap(\.label)
+    }
+
+    /// Where inside `value` a reference (a class instance) or a function is
+    /// stored, as a path of property labels; nil when it holds plain values
+    /// only. Top-level labels in `allowing` are skipped.
+    static func referenceOrClosure(in value: Any, allowing: Set<String> = [], path: String = "") -> String? {
+        let mirror = Mirror(reflecting: value)
+        if mirror.displayStyle == .class { return path.isEmpty ? "self" : path }
+        if String(describing: type(of: value)).contains("->") { return path.isEmpty ? "self" : path }
+        for child in mirror.children {
+            let label = child.label ?? "_"
+            if path.isEmpty, allowing.contains(label) { continue }
+            if let found = referenceOrClosure(in: child.value, path: path + "." + label) { return found }
+        }
+        return nil
+    }
 
     /// Turns the run loop for `seconds` before a NEGATIVE assertion only: a
     /// close that must not come is queued on the main queue inside the post,
@@ -276,6 +363,9 @@ private final class CloseRecorder {
 /// A view with the document view's close point and nothing else.
 private struct ClosingDocument: View {
     let recorder: CloseRecorder
+    /// Also stores a "reading place" inside the post, as T2c's synchronous
+    /// `willClose` observer does.
+    var storesPlace = false
     @State private var window = WeakWindowRef()
 
     var body: some View {
@@ -284,6 +374,10 @@ private struct ClosingDocument: View {
                 self.window = WeakWindowRef(window)
                 recorder.knowsWindow = true
             })
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+                guard storesPlace, note.object as? NSWindow === window.window else { return }
+                recorder.events.append("place")
+            }
             .modifier(DocumentWindowClosing(window: { window.window }, onClose: {
                 recorder.events.append("close")
             }))
@@ -324,18 +418,5 @@ private struct MonitoringDocument: View {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         recorder.monitorInstalled = false
-    }
-}
-
-/// The document view's command set, in small.
-private enum StandInCommand: CustomStringConvertible {
-    case find
-    case zoom(Int)
-
-    var description: String {
-        switch self {
-        case .find: return "find"
-        case .zoom(let step): return "zoom(\(step))"
-        }
     }
 }

@@ -67,27 +67,54 @@ struct DocumentWindowClosing: ViewModifier {
     }
 }
 
-/// The focused document's menu commands as SwiftUI publishes them
-/// (`focusedSceneValue`, constraint 10), without letting the menu keep the
-/// document.
+/// What the app's menu commands ask of the focused document (constraint 10:
+/// per tab, through focused values, never an NSEvent monitor). Plain values
+/// only: the arguments are payload-free enums.
+enum DocumentCommand: Equatable {
+    case find, toggleContents, copyMarkdown, openInExternalEditor, reload, toggleDocumentList
+    case zoom(MarkdownZoom), toggleReadingMode, foldAll(FoldAllCommand), navigate(NavigationCommand)
+    case toggleSourceEdit, toggleSideBySide, saveSource, discardSourceChanges
+}
+
+/// The argument of a menu command that takes one (the zoom step, Fold All or
+/// Unfold All, Back or Forward) names the command it makes — no closure.
+protocol DocumentCommandArgument {
+    var documentCommand: DocumentCommand { get }
+}
+
+extension MarkdownZoom: DocumentCommandArgument {
+    var documentCommand: DocumentCommand { .zoom(self) }
+}
+
+extension FoldAllCommand: DocumentCommandArgument {
+    var documentCommand: DocumentCommand { .foldAll(self) }
+}
+
+extension NavigationCommand: DocumentCommandArgument {
+    var documentCommand: DocumentCommand { .navigate(self) }
+}
+
+/// The focused document's menu commands as SwiftUI publishes them, without
+/// letting the menu keep the document.
 ///
 /// SwiftUI keeps what a view published — in the window's focused values, and
 /// in the main menu's cached items until the menu is rebuilt — beyond the
-/// window. A closure built in the view's body captures the whole view, and
+/// window. A closure built in the view's body captured the whole view, and
 /// with it every @State storage: the parse, the tables, the closures that
-/// reach the window. The closures `action` returns hold this relay WEAKLY,
-/// and the relay holds what the view gave it only until `unbind` (at close):
-/// what SwiftUI keeps afterwards reaches nothing. One relay per window, kept
-/// in the view's @State; the view binds it again in every body pass, as it
-/// re-created its closures before, so a command always runs against the
-/// view as it is now (its file URL after a rename, its environment).
-final class DocumentCommandRelay<Command> {
-    private var perform: ((Command) -> Void)?
+/// reach the window. What is published now is a value
+/// (`FocusedDocumentAction`) holding this relay WEAKLY, and the relay holds
+/// what the view gave it only until `unbind` (at close): what SwiftUI keeps
+/// afterwards reaches nothing. One relay per window, kept in the view's
+/// @State; the view binds it again in every body pass, as it re-created its
+/// closures before, so a command always runs against the view as it is now
+/// (its file URL after a rename, what it reads from SwiftUI).
+final class DocumentCommandRelay {
+    private var perform: ((DocumentCommand) -> Void)?
 
     /// Bound to a view now.
     var isBound: Bool { perform != nil }
 
-    func bind(_ perform: @escaping (Command) -> Void) {
+    func bind(_ perform: @escaping (DocumentCommand) -> Void) {
         self.perform = perform
     }
 
@@ -95,13 +122,59 @@ final class DocumentCommandRelay<Command> {
         perform = nil
     }
 
-    /// A command without an argument, for a `() -> Void` focused value.
-    func action(_ command: Command) -> () -> Void {
-        { [weak self] in self?.perform?(command) }
+    func run(_ command: DocumentCommand) {
+        perform?(command)
     }
 
-    /// A command with an argument (zoom, fold all).
-    func action<Argument>(_ command: @escaping (Argument) -> Command) -> (Argument) -> Void {
-        { [weak self] argument in self?.perform?(command(argument)) }
+    /// The focused value for a command without an argument.
+    func action(_ command: DocumentCommand) -> FocusedDocumentAction {
+        FocusedDocumentAction(relay: self, command: command)
+    }
+
+    /// The focused value for a command with an argument.
+    func action<Argument: DocumentCommandArgument>(taking _: Argument.Type) -> FocusedDocumentArgumentAction<Argument> {
+        FocusedDocumentArgumentAction(relay: self)
+    }
+}
+
+/// A menu command as a focused value: the document's relay, WEAKLY, and the
+/// command — a value, never a closure, so nothing a view publishes for the
+/// menu can capture the view (the keys are typed with it: a closure does not
+/// compile there). Called like the closure it replaced (`action?()`). Equal
+/// when it names the same relay and command, so a body pass that changes
+/// nothing about the commands invalidates no menu item.
+struct FocusedDocumentAction: Equatable {
+    private(set) weak var relay: DocumentCommandRelay?
+    let command: DocumentCommand
+
+    init(relay: DocumentCommandRelay, command: DocumentCommand) {
+        self.relay = relay
+        self.command = command
+    }
+
+    func callAsFunction() {
+        relay?.run(command)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.relay === rhs.relay && lhs.command == rhs.command
+    }
+}
+
+/// `FocusedDocumentAction` for a command with an argument (`action?(.bigger)`):
+/// only the relay, weakly — the argument names its command.
+struct FocusedDocumentArgumentAction<Argument: DocumentCommandArgument>: Equatable {
+    private(set) weak var relay: DocumentCommandRelay?
+
+    init(relay: DocumentCommandRelay) {
+        self.relay = relay
+    }
+
+    func callAsFunction(_ argument: Argument) {
+        relay?.run(argument.documentCommand)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.relay === rhs.relay
     }
 }
