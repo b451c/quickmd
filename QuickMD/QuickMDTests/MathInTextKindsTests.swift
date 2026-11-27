@@ -585,6 +585,53 @@ final class MathInTextKindsTests: XCTestCase {
                        2 * BlockLayout.Math.verticalPadding, accuracy: 0.5, "the air is laid out, so measured")
     }
 
+    // MARK: - A note's display formula (v1.17, T5c)
+
+    /// The footnote list with a display formula in a note (`$$` paragraphs,
+    /// `FootnoteDefinitionBody.shownLines`) needs the engine: its row waits
+    /// for the main actor like a paragraph's formula, each display formula
+    /// becomes its own centred line with the `$$` block's air, typeset at
+    /// the note's size (20 x 12/14: the notes are 12 pt where the body is
+    /// 14), its inline formula at the note's 12 pt; a copy writes the display
+    /// formula back as a `$$` block and search sees one character for it.
+    /// Before 1.17 both formulas were inline at the body's 14 pt.
+    @MainActor
+    func testANotesDisplayFormulaIsItsOwnLineAtTheNotesSize() {
+        let recorder = Recorder()
+        let blocks = parse("T[^1]\n\n[^1]: Note with $y$ and\n\n    $$\n    \\frac{a}{b}\n    $$\n")
+        guard let list = blocks.last, case .text(let attributed) = list.content else { return XCTFail("no list") }
+        XCTAssertTrue(BlockTextConverter.containsInlineMath(attributed), "the list's row needs the engine")
+        let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
+        XCTAssertTrue(raw.mathPendingRows.contains(blocks.count - 1), "measured on the main actor")
+        let measured = measure(blocks, math: engine(recorder))
+        let shown = measured.converted[list.id] ?? NSAttributedString()
+        XCTAssertEqual(shown.string, "────────────────────────────────\n1. Note with \u{FFFC} and\n\u{FFFC}")
+        XCTAssertEqual(recorder.latex, ["y", "\\frac{a}{b}"])
+        // Inline: the note's 12 pt; display: the `$$` size at the note's ratio.
+        XCTAssertEqual(recorder.calls.map { ($0.size * 1000).rounded() / 1000 }, [12, (20 * 12 / 14 * 1000).rounded() / 1000])
+        let at = (shown.string as NSString).range(of: "\u{FFFC}", options: .backwards).location
+        let style = shown.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(style?.alignment, .center)
+        XCTAssertEqual(style?.paragraphSpacingBefore, BlockLayout.Math.verticalPadding)
+        XCTAssertEqual(style?.paragraphSpacing, BlockLayout.Math.verticalPadding)
+        XCTAssertEqual(DocumentCopyBuilder.build([.text(shown)]).plain,
+                       "────────────────────────────────\n1. Note with $y$ and\n$$\n\\frac{a}{b}\n$$")
+        let searched = DocumentSearch.displayedString(of: list, converted: [:],
+                                                      renderer: MarkdownRenderer(theme: theme, fontScale: 1))
+        XCTAssertEqual(searched, shown.string, "search, before the first layout, sees the same characters")
+        // At another zoom the sizes follow it; a quote's are the body's and the `$$` block's, exactly.
+        let zoomed = Recorder()
+        let big = parse("T[^1]\n\n[^1]: $$x$$ and $w$\n\n    $$v$$\n\n> $$z$$\n>\n> and $u$\n", fontScale: 1.5)
+        _ = measure(big, math: engine(zoomed), fontScale: 1.5)
+        XCTAssertEqual(zoomed.latex.sorted(), ["u", "v", "w", "x", "z"])
+        let expected: [String: CGFloat] = ["x": 18, "w": 18, "v": 30 * 12 / 14, "z": 30, "u": 21]
+        for call in zoomed.calls {
+            XCTAssertEqual(call.size, expected[call.latex] ?? 0, accuracy: 0.0001, call.latex)
+        }
+        XCTAssertEqual(zoomed.calls.first { $0.latex == "z" }?.size, 30, "exactly the `$$` size")
+        XCTAssertEqual(zoomed.calls.first { $0.latex == "u" }?.size, 21, "exactly the body's size")
+    }
+
     /// Lays `string` out in a TextKit 1 stack `width` wide, as the views do.
     private func layout(_ string: NSAttributedString,
                         width: CGFloat) -> (storage: NSTextStorage, manager: NSLayoutManager, container: NSTextContainer) {

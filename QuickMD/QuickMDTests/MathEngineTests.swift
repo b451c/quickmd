@@ -472,6 +472,17 @@ final class MathEngineTests: XCTestCase {
 
     /// Pixels of `image` drawn on `background` that read against it
     /// (`MathColorRule.contrast` ≥ 3 : 1): what a reader can see.
+    /// A display formula in text drawn on one line at its natural size (`DisplayMathAttachment`'s drawing).
+    private static func picture(_ formula: MathRendering.DisplayInText?) -> NSImage? {
+        guard let formula else { return nil }
+        let size = formula.naturalSize
+        return NSImage(size: size, flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            formula.draw(size.width, rect, context)
+            return true
+        }
+    }
+
     private static func visiblePixels(_ image: NSImage?, on background: NSColor, above: CGFloat = 3) -> Int {
         guard let image, image.size.width > 0, image.size.height > 0 else { return 0 }
         let rep = bitmap(image.size, background: background) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
@@ -1078,7 +1089,7 @@ final class MathEngineTests: XCTestCase {
         // Each closure of the seam: what is drawn reads on the theme's page.
         let engine = MathRendering.swiftMath
         XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImage(blackX, dark, 14), on: darkBackground), 0, "inline")
-        XCTAssertGreaterThan(Self.visiblePixels(engine.displayImage?(blackX, dark, 20, darkBackground),
+        XCTAssertGreaterThan(Self.visiblePixels(Self.picture(engine.displayInText?(blackX, dark, 20, darkBackground)),
                                                 on: darkBackground), 0, "quote")
         XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImageInColor?(blackX, dark, 14, NSColor(dark.linkColor),
                                                                            darkBackground),
@@ -1140,7 +1151,15 @@ final class MathEngineTests: XCTestCase {
             guard let string else { return [] }
             var found: [NSImage] = []
             string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
-                if let image = (value as? NSTextAttachment)?.image { found.append(image) }
+                if let display = value as? DisplayMathAttachment {
+                    // A display formula draws itself for its line (v1.17): here on one line, natural size.
+                    let box = CGRect(origin: .zero, size: display.box(onLine: 0).size)
+                    if let image = display.image(forBounds: box, textContainer: nil, characterIndex: 0) {
+                        found.append(image)
+                    }
+                } else if let image = (value as? NSTextAttachment)?.image {
+                    found.append(image)
+                }
             }
             return found
         }
@@ -1713,9 +1732,10 @@ final class MathEngineTests: XCTestCase {
 
     /// The engine through the measurer, as the app runs it: in a paragraph
     /// and a quote with display formulas, the row is as tall as its laid-out
-    /// text, every formula is drawn at its own image's size (the column holds
-    /// them), and each lies inside its own line — taller formulas push lines
-    /// apart, they never overlap the next one.
+    /// text, every inline formula is drawn at its own image's size (the
+    /// column holds them) and a display formula in its `$$` box on its line
+    /// (`DisplayMathAttachment`, v1.17), and each lies inside its own line —
+    /// taller formulas push lines apart, they never overlap the next one.
     @MainActor
     func testFormulasInTextAreMeasuredAsDrawnAndNeverOverlapALine() {
         let theme = Self.lightTheme
@@ -1747,13 +1767,20 @@ final class MathEngineTests: XCTestCase {
                            BlockHeightMeasurer.exactHeight(text: string, width: textWidth), "row \(index)")
             var formulas = 0
             storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
-                guard let attachment = value as? FittingMathAttachment, let image = attachment.image else { return }
+                let expected: CGSize
+                if let attachment = value as? FittingMathAttachment, let image = attachment.image {
+                    expected = image.size
+                } else if let display = value as? DisplayMathAttachment,
+                          let line = DisplayMathAttachment.lineWidth(textContainer: container,
+                                                                     characterIndex: range.location) {
+                    expected = display.box(onLine: line).size
+                } else { return }
                 formulas += 1
                 let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
                 let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
                 let size = layoutManager.attachmentSize(forGlyphAt: glyph)
-                XCTAssertEqual(size.width, image.size.width, accuracy: 0.01, "row \(index): natural size")
-                XCTAssertEqual(size.height, image.size.height, accuracy: 0.01, "row \(index): natural size")
+                XCTAssertEqual(size.width, expected.width, accuracy: 0.01, "row \(index): its own size")
+                XCTAssertEqual(size.height, expected.height, accuracy: 0.01, "row \(index): its own size")
                 let bottom = fragment.minY + layoutManager.location(forGlyphAt: glyph).y
                 XCTAssertGreaterThanOrEqual(bottom - size.height, fragment.minY - 0.01, "row \(index): above its line")
                 XCTAssertLessThanOrEqual(bottom, fragment.maxY + 0.01, "row \(index): below its line")
@@ -2531,7 +2558,7 @@ final class MathEngineTests: XCTestCase {
                 let deep = nested(depth)
                 XCTAssertFalse(MathRendering.swiftMath.typesets(deep), "\(name) \(depth): a $$ block shows its source")
                 XCTAssertNil(MathRendering.swiftMath.inlineImage(deep, theme, 14), "\(name) \(depth): the italic literal")
-                XCTAssertNil(MathRendering.swiftMath.displayImage?(deep, theme, 20, MathGround.page(theme)),
+                XCTAssertNil(MathRendering.swiftMath.displayInText?(deep, theme, 20, MathGround.page(theme)),
                              "\(name) \(depth)")
                 XCTAssertNil(MathFormula.render(deep, fontSize: 14, textColor: .black, background: .white),
                              "\(name) \(depth): print")
@@ -4017,6 +4044,146 @@ final class MathEngineTests: XCTestCase {
                 ("\\mathrm of 400 letters", #"\mathrm{"# + run + "}", 738_644),
                 ("a 20 × 20 matrix", matrix, 930_900),
                 ("a plain fraction", #"\frac{a}{b}"#, 4_966)]
+    }
+
+    // MARK: - A note's display formula (v1.17, T5c)
+
+    /// A bitmap of `image` drawn `size` big (1 px per point), for pixel comparisons.
+    private func pixels(_ draw: (CGRect) -> Void, size: CGSize) -> [UInt8] {
+        let width = Int(ceil(size.width)), height = Int(ceil(size.height))
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                                   samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                   bytesPerRow: width * 4, bitsPerPixel: 32)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        CGRect(x: 0, y: 0, width: width, height: height).fill()
+        draw(CGRect(origin: .zero, size: size))
+        NSGraphicsContext.restoreGraphicsState()
+        return Array(UnsafeBufferPointer(start: rep.bitmapData, count: width * height * 4))
+    }
+
+    /// Pixels whose colour differs by more than `tolerance` in a channel
+    /// (antialiasing of the same drawing through an image is not exact).
+    private func differing(_ a: [UInt8], _ b: [UInt8], tolerance: Int = 96) -> Int {
+        guard a.count == b.count else { return Int.max }
+        return stride(from: 0, to: a.count, by: 4).filter { i in
+            (0..<3).contains { abs(Int(a[i + $0]) - Int(b[i + $0])) > tolerance }
+        }.count
+    }
+
+    /// Pixels with ink (darker than mid grey).
+    private func inked(_ a: [UInt8]) -> Int {
+        stride(from: 0, to: a.count, by: 4).filter { Int(a[$0]) + Int(a[$0 + 1]) + Int(a[$0 + 2]) < 3 * 128 }.count
+    }
+
+    /// A display formula in a note (`$$` paragraphs of a footnote) follows
+    /// the `$$` block's rule at the width of its LINE: on one line while it
+    /// fits at 0.7, else broken into lines there — the box the layout gives
+    /// it is `MathFormula.displayBox` at that width, the drawing is that
+    /// width's layout, an indent narrows the line, the view's text view lays
+    /// the list out as tall as the measurer did, and laying it out again at a
+    /// width seen before typesets nothing. Typeset at the note's size, 20 x
+    /// 12/14. Before 1.17 the same LaTeX was raw text in the list.
+    @MainActor
+    func testANotesDisplayFormulaTakesTheBlockRuleAtItsLinesWidth() throws {
+        MathFormula.resetCachesForTesting()
+        defer { MathFormula.resetCachesForTesting() }
+        let theme = MarkdownTheme.cached(for: .light)
+        let wide = (1...16).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{16} a_i"#
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1)
+            .parse("T[^1]\n\n[^1]: Wide:\n\n    $$\n    \(wide)\n    $$\n")
+        let list = try XCTUnwrap(blocks.last)
+        let size: CGFloat = 20 * 12 / 14
+        let ink = NSColor(theme.textColor), page = MathGround.page(theme)
+        let natural = try XCTUnwrap(MathFormula.cachedDisplay(wide, fontSize: size, textColor: ink, background: page)).size
+        var shapes: [String] = []
+        for width in [natural.width + 40, natural.width * 0.85, natural.width * 0.5] {
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                       math: .swiftMath)
+            let shown = try XCTUnwrap(measured.converted[list.id])
+            let textWidth = BlockLayout.clampedWidth(width)
+            // The width a formula's line gives it: whole points (`FittingMathAttachment.availableWidth`).
+            let line = floor(textWidth)
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: textWidth, height: 10))
+            view.configureForSelfSizing()
+            view.textStorage?.setAttributedString(shown)
+            let manager = try XCTUnwrap(view.layoutManager), container = try XCTUnwrap(view.textContainer)
+            manager.ensureLayout(for: container)
+            XCTAssertEqual(ceil(manager.usedRect(for: container).height),
+                           BlockHeightMeasurer.exactHeight(text: shown, width: textWidth), "\(width): measured as laid out")
+            let index = (shown.string as NSString).range(of: "\u{FFFC}").location
+            let attachment = try XCTUnwrap(shown.attribute(.attachment, at: index, effectiveRange: nil)
+                as? DisplayMathAttachment)
+            let laidOut = manager.attachmentSize(forGlyphAt: manager.glyphIndexForCharacter(at: index))
+            let block = try XCTUnwrap(MathFormula.displayBlock(wide, fontSize: size, textColor: ink, background: page,
+                                                               columnWidth: line))
+            XCTAssertEqual(laidOut.width, block.box.width, accuracy: 0.001, "\(width): the block's box at the line")
+            XCTAssertEqual(laidOut.height, block.box.height, accuracy: 0.001, "\(width)")
+            XCTAssertEqual(DisplayMathAttachment.lineWidth(textContainer: container, characterIndex: index), line)
+            XCTAssertEqual(block.layout.lineCount > 1,
+                           BlockLayout.Math.needsBreaking(formulaWidth: natural.width, columnWidth: line), "\(width)")
+            shapes.append(block.layout.lineCount > 1 ? "broken" : laidOut.width < natural.width - 0.5 ? "scaled" : "natural")
+            // What it draws is that width's layout, not another's.
+            let drawn = pixels({ rect in
+                attachment.image(forBounds: rect, textContainer: container, characterIndex: index)?.draw(in: rect)
+            }, size: laidOut)
+            let scale = BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width,
+                                                      isBroken: block.layout.lineCount > 1, columnWidth: line)
+            func direct(_ layout: MathFormula.Typeset, scale: CGFloat) -> [UInt8] {
+                pixels({ rect in
+                    let context = NSGraphicsContext.current!.cgContext
+                    context.translateBy(x: (rect.width - layout.size.width * scale) / 2,
+                                        y: (rect.height - layout.size.height * scale) / 2)
+                    context.scaleBy(x: scale, y: scale)
+                    MathFormula.drawUpright(layout.display, in: context)
+                }, size: laidOut)
+            }
+            let same = direct(block.layout, scale: scale)
+            XCTAssertGreaterThan(inked(drawn), 200, "\(width): something is drawn")
+            XCTAssertLessThan(differing(drawn, same), inked(same) / 50, "\(width): draws the measured layout")
+            // Control: the layout of the other shape, in the same box, is told apart.
+            let other = try XCTUnwrap(MathFormula.displayBlock(wide, fontSize: size, textColor: ink, background: page,
+                                                               columnWidth: block.layout.lineCount > 1 ? 10_000 : 200))
+            let otherScale = min(laidOut.width / other.layout.size.width, laidOut.height / other.layout.size.height)
+            XCTAssertGreaterThan(differing(drawn, direct(other.layout, scale: otherScale)), inked(same) / 5,
+                                 "\(width): the comparison sees a wrong layout")
+            // An indent narrows the line it is laid out on.
+            let indented = NSMutableAttributedString(attributedString: shown)
+            let style = (shown.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
+                .mutableCopy() as? NSMutableParagraphStyle
+            style?.headIndent = 30
+            style?.firstLineHeadIndent = 30
+            indented.addAttribute(.paragraphStyle, value: style!, range: NSRange(location: index, length: 1))
+            let narrow = NSTextView(frame: NSRect(x: 0, y: 0, width: textWidth, height: 10))
+            narrow.configureForSelfSizing()
+            narrow.textStorage?.setAttributedString(indented)
+            narrow.layoutManager?.ensureLayout(for: narrow.textContainer!)
+            let narrowed = narrow.layoutManager!.attachmentSize(forGlyphAt: narrow.layoutManager!.glyphIndexForCharacter(at: index))
+            let box = try XCTUnwrap(MathFormula.displayBox(wide, fontSize: size, textColor: ink, background: page,
+                                                           columnWidth: line - 30))
+            XCTAssertEqual(narrowed.width, box.width, accuracy: 0.001, "\(width): indented")
+        }
+        XCTAssertEqual(shapes, ["natural", "scaled", "broken"])
+        // A width seen before: laid out again, nothing typeset.
+        let typesets = MathFormula.typesetsForTesting
+        for width in [natural.width * 0.5, natural.width + 40] {
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                       math: .swiftMath)
+            _ = BlockHeightMeasurer.exactHeight(text: try XCTUnwrap(measured.converted[list.id]),
+                                                width: BlockLayout.clampedWidth(width))
+        }
+        XCTAssertEqual(MathFormula.typesetsForTesting, typesets, "re-wrap, never re-typeset")
+        // Print: the list's text, then the formula alone at the note's size.
+        guard case .text(let attributed) = list.content else { return XCTFail("no list") }
+        let pieces = BlockTextConverter.printedPieces(of: attributed)
+        XCTAssertEqual(pieces.count, 2)
+        if case .text(let text) = pieces.first {
+            XCTAssertEqual(String(text.characters), "────────────────────────────────\n1. Wide:")
+        } else { XCTFail("text first") }
+        XCTAssertEqual(pieces.last, .formula(latex: wide, fontSize: BlockTextConverter.displayFormulaSize(
+            textSize: 12, fontScale: 1), followsDisplay: false))
+        XCTAssertEqual(BlockTextConverter.displayFormulaSize(textSize: 12, fontScale: 1), size, accuracy: 0.0001)
     }
 }
 

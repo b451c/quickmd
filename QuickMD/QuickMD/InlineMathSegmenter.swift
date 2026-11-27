@@ -12,6 +12,18 @@ enum DisplayMathAttribute: AttributedStringKey {
     static let name = "qmdDisplayMath"
 }
 
+/// The size of the text a formula stands in, where it is not the body's
+/// (v1.17, T5c): the footnote list's notes are 12 × zoom, and
+/// `MarkdownRenderer.footnoteLook` tags their formulas with it, so an inline
+/// formula there is typeset at 12 × zoom instead of 14 and a display formula
+/// at the `$$` size × 12/14 (`BlockTextConverter.inlineFormulaSize`,
+/// `displayFormulaSize`; screen and print alike). Absent everywhere else:
+/// the body's size. Not part of the AppKit scope.
+enum FormulaTextSizeAttribute: AttributedStringKey {
+    typealias Value = CGFloat
+    static let name = "qmdFormulaTextSize"
+}
+
 /// Marks an inline formula in the renderer's output (v1.15): the run's
 /// characters are the formula's SOURCE — its delimiters (`$` or `$$`, a
 /// `&#36;` delimiter written as `$`) around the LaTeX exactly as the author

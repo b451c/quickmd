@@ -511,4 +511,107 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(ceil(view.layoutManager!.usedRect(for: view.textContainer!).height),
                        BlockHeightMeasurer.exactHeight(text: ns, width: 300))
     }
+
+    // MARK: - Display formulas in a note (v1.17, T5c)
+
+    /// The list's lines after the rule, as the converter reads them: a
+    /// display formula line as `display: <its LaTeX>` (`DisplayMathAttribute`,
+    /// line breaks as ⏎), a line with an inline formula marked `{inline}`.
+    private func shownNotes(_ markdown: String) throws -> [String] {
+        guard case .text(let list)? = parse(markdown).last?.content else { return [] }
+        var lines: [String] = []
+        let characters = list.characters
+        var start = list.startIndex
+        while start < list.endIndex {
+            let end = characters[start...].firstIndex(of: "\n") ?? list.endIndex
+            let line = list[start..<end]
+            if let latex = line.runs.compactMap({ $0[DisplayMathAttribute.self] }).first {
+                lines.append("display: " + latex.replacingOccurrences(of: "\n", with: "⏎"))
+            } else {
+                let inline = line.runs.contains { $0[InlineFormulaAttribute.self] != nil }
+                lines.append(String(line.characters) + (inline ? " {inline}" : ""))
+            }
+            guard end < list.endIndex else { break }
+            start = characters.index(after: end)
+        }
+        return Array(lines.dropFirst())
+    }
+
+    /// QuickMD's own behaviour (owner's decision O1, 2026-11-26): a
+    /// paragraph of a note made only of `$$…$$` formulas shows each as a
+    /// display formula on a line of its own — the rule a quote follows
+    /// (`quotedBodyLines`, read on the raw lines). GitHub draws none of it
+    /// (`gh api markdown -f mode=gfm`, 2026-11-27: inside a footnote nothing
+    /// is math, `<p>See</p><p>$$<br>x^2<br>$$ ↩</p>`). Before 1.17: an in-text
+    /// `$$a+b$$` paragraph was an inline formula and `$$⏎…⏎$$` raw text
+    /// (`$$ \frac{a+b}{c} = d $$`).
+    func testANotesFormulaParagraphIsADisplayFormula() throws {
+        let cases: [(String, [String])] = [
+            // In the text: an inline formula, as in any paragraph.
+            ("T[^1]\n\n[^1]: text $$x^2$$ more\n", ["1. text $$x^2$$ more {inline}"]),
+            // `$$` lines in an indented paragraph of the note.
+            ("T[^1]\n\n[^1]: See\n\n    $$\n    \\frac{a+b}{c} = d\n    $$\n",
+             ["1. See", "display: \\frac{a+b}{c} = d"]),
+            // Two formulas: two paragraphs, or one paragraph of two.
+            ("T[^1]\n\n[^1]: Two\n\n    $$a+b$$\n\n    $$c+d$$\n", ["1. Two", "display: a+b", "display: c+d"]),
+            ("T[^1]\n\n[^1]: Two\n\n    $$a+b$$\n    $$c+d$$\n", ["1. Two", "display: a+b", "display: c+d"]),
+            // An inline formula beside one.
+            ("T[^1]\n\n[^1]: inline $y^2$ here\n\n    $$x^2$$\n", ["1. inline $y^2$ here {inline}", "display: x^2"]),
+            // A note that is only a formula: its number on a line of its own.
+            ("T[^1]\n\n[^1]: $$x^2 + y^2 = z^2$$\n", ["1. ", "display: x^2 + y^2 = z^2"]),
+            ("T[^1]\n\n[^1]:\n    $$\n    x^2\n    $$\n", ["1. ", "display: x^2"]),
+            // A LaTeX `\\` at a line's end stays LaTeX (raw lines, not joined).
+            ("T[^1]\n\n[^1]: See\n\n    $$\n    a \\\\\n    b\n    $$\n", ["1. See", "display: a \\\\⏎b"]),
+            // `$$` lines sharing a paragraph with text stay text (as in a quote).
+            ("T[^1]\n\n[^1]: Text\n    $$\n    x\n    $$\n", ["1. Text $$ x $$"]),
+            // A code block in a note is code: drawn literally, never a formula.
+            ("T[^1]\n\n[^1]: Code:\n\n    ```\n    $$x$$\n    ```\n", ["1. Code:", "$$x$$"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(try shownNotes(markdown), expected, markdown)
+        }
+    }
+
+    /// A note's formulas carry the note's size, 12 x zoom
+    /// (`FormulaTextSizeAttribute`): an inline one is typeset at it and a
+    /// display one at the `$$` size x 12/14 (v1.17, T5c; before, 14 pt
+    /// formulas stood in 12 pt notes). No other text's formulas carry one,
+    /// so every paragraph, quote and cell converts exactly as before.
+    func testANotesFormulasCarryTheNotesSize() throws {
+        for scale in [1.0, 2.0] as [CGFloat] {
+            let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: scale)
+                .parse("Body $a$ and[^1].\n\n> Quote $b$\n>\n> $$e$$\n\n[^1]: Note $c$ and\n\n    $$d$$\n")
+            var tagged: [String: CGFloat] = [:]
+            for block in blocks {
+                let text: AttributedString
+                switch block.content {
+                case .text(let attributed): text = attributed
+                case .blockquote(let content, _): text = renderer.renderQuotedBody(content)
+                default: continue
+                }
+                for run in text.runs {
+                    if let size = run[FormulaTextSizeAttribute.self] { tagged[String(text[run.range].characters)] = size }
+                }
+            }
+            XCTAssertEqual(tagged.keys.sorted(), ["$$d$$", "$c$"], "\(scale)")
+            XCTAssertEqual(tagged["$c$"] ?? 0, 12 * scale, accuracy: 0.0001)
+            XCTAssertEqual(tagged["$$d$$"] ?? 0, 12 * scale, accuracy: 0.0001)
+        }
+    }
+
+    /// A formula cites nothing, wherever it stands — a `$$` block, an inline
+    /// formula and now a note's display formula: `[^b]` inside one is LaTeX,
+    /// so b is not listed (its ↩ would have nothing to return to, and the list
+    /// would show a note no one cites). The same `[^b]` in a note's text is
+    /// a reference. Before 1.17 the `$$` lines were raw text with a drawn ².
+    func testAFormulaInANoteCitesNothing() throws {
+        XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: See\n\n    $$\n    x[^b]\n    $$\n[^b]: b\n"),
+                       ["1. See", "display: x[^b]"])
+        XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: $$x[^b]$$\n[^b]: b\n"), ["1. ", "display: x[^b]"])
+        XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: See x[^b]\n[^b]: b\n"), ["1. See x\u{00B2}", "2. b"])
+        // `displayLines` (what the numbering reads) holds the text lines only.
+        XCTAssertEqual(FootnoteDefinitionBody.displayLines(of: "See\n\n$$\nx[^b]\n$$\n\nAfter[^c]"),
+                       ["See", "After[^c]"])
+    }
 }

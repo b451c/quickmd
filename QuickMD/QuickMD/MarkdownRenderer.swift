@@ -1008,21 +1008,27 @@ struct MarkdownRenderer: Sendable {
     /// number at 11/14 — as a paragraph's runs keep theirs at 14 pt. Until
     /// 1.17 the whole note was set in the plain body font (since 1.7), so
     /// `*important*`, `**bold**` and code faces were gone. Fonts only:
-    /// characters, links and colours are untouched.
+    /// characters, links and colours are untouched. A formula's run is
+    /// tagged with the note's size (`FormulaTextSizeAttribute`): its formula
+    /// is typeset to match the note (v1.17, T5c), not the body.
     func footnoteLook(_ text: AttributedString) -> AttributedString {
         let ratio = scaled(12) / scaled(14)
         var result = AttributedString()
         for run in text.runs {
             var piece = AttributedString(text[run.range])
             let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+            let size = run[AttributeScopes.AppKitAttributes.FontAttribute.self].map { $0.pointSize * ratio } ?? scaled(12)
             if let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self] {
                 let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
                 let bold = font.fontDescriptor.symbolicTraits.contains(.bold)
                     || (traits?[.weight] as? CGFloat ?? 0) >= NSFont.Weight.semibold.rawValue
-                piece.setDualFont(size: font.pointSize * ratio, bold: bold, italic: DocumentFonts.isItalic(font),
+                piece.setDualFont(size: size, bold: bold, italic: DocumentFonts.isItalic(font),
                                   monospaced: isCode, fonts: theme.fonts)
             } else {
-                piece.setDualFont(size: scaled(12), monospaced: isCode, fonts: theme.fonts)
+                piece.setDualFont(size: size, monospaced: isCode, fonts: theme.fonts)
+            }
+            if run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil {
+                piece[FormulaTextSizeAttribute.self] = size
             }
             result.append(piece)
         }
@@ -1070,19 +1076,27 @@ struct MarkdownRenderer: Sendable {
             case .text(let text):
                 result.append(renderInline(text))
             case .displayMath(let latex):
-                // One line whatever the source's line breaks: the converter
-                // replaces the whole run, and every other consumer reads lines.
-                var source = AttributedString("$$" + latex.replacingOccurrences(of: "\n", with: " ") + "$$")
-                source.setDualFont(size: scaled(14), fonts: theme.fonts)
-                source.setDualForeground(theme.textColor)
-                source[DisplayMathAttribute.self] = latex
-                result.append(source)
+                result.append(displayMathLine(latex))
             }
             if index < lines.count - 1 {
                 result.append(AttributedString("\n"))
             }
         }
         return result
+    }
+
+    /// A display formula's line in a quote, an alert or the footnote list
+    /// (v1.17): its source on ONE line whatever the source's line breaks
+    /// (`$$` + LaTeX + `$$`: the converter replaces the whole run, and every
+    /// other consumer reads lines), in the body font, tagged
+    /// `DisplayMathAttribute`, which `BlockTextConverter.makeMathString`
+    /// typesets as a display formula.
+    func displayMathLine(_ latex: String) -> AttributedString {
+        var source = AttributedString("$$" + latex.replacingOccurrences(of: "\n", with: " ") + "$$")
+        source.setDualFont(size: scaled(14), fonts: theme.fonts)
+        source.setDualForeground(theme.textColor)
+        source[DisplayMathAttribute.self] = latex
+        return source
     }
 
     /// Whether the line right before `index` is a display formula (two in a

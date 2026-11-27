@@ -580,6 +580,10 @@ struct MarkdownPrintableBlockView: View {
                         caption: PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString)),
                         captionFont: PrintedContainerSummary.captionFont(
                             of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)))
+                } else if BlockTextConverter.containsDisplayMath(attributedString) {
+                    // The footnote list with display formulas (v1.17, T5c).
+                    PrintableTextWithFormulas(attributed: attributedString,
+                                              column: PrintableMath.columnWidth - listIndent)
                 } else {
                     PrintableMath.text(from: attributedString)
                         .foregroundColor(.black)
@@ -1265,16 +1269,6 @@ struct ExportTarget {
 /// text baseline. Print is black on white paper (`background`), so an
 /// author's white prints black (`MathColorRule`).
 enum PrintableMath {
-    /// A display formula's image on one line (a formula inside a quote or
-    /// an alert; a `$$` block takes its layout in the printed column,
-    /// `PrintableMathBlockView`).
-    static func displayImage(_ latex: String, textColor: NSColor = .black,
-                             background: NSColor = .white) -> NSImage? {
-        MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
-                                  background: background, columnWidth: 0)
-            .map { MathFormula.rendered($0).image }
-    }
-
     /// `color`: a formula that is link text prints in the link's colour
     /// (v1.16, as on screen); black otherwise.
     static func inlineImage(_ latex: String, fontSize: CGFloat = 14, color: NSColor = .black,
@@ -1307,8 +1301,10 @@ enum PrintableMath {
     }
 
     /// `maxWidth`: the printed width of the text the formulas sit in (a
-    /// table cell's, a quote body's; the column by default).
-    static func text(from source: AttributedString, fontSize: CGFloat = 14,
+    /// table cell's, a quote body's; the column by default). `fontSize`: the
+    /// formulas' size; nil = the size of the text each stands in, as on
+    /// screen (`BlockTextConverter.inlineFormulaSize`: 14, a note's 12).
+    static func text(from source: AttributedString, fontSize: CGFloat? = nil,
                      maxWidth: CGFloat = columnWidth, ground: NSColor = .white) -> Text {
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
@@ -1330,13 +1326,18 @@ enum PrintableMath {
                 // screen (v1.16). The underline stays the screen's: SwiftUI
                 // `Text` draws none under an image.
                 var linkColor: Color?
+                var textSize: CGFloat?
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
-                    if let run = attributed[index..<end].runs.first, run.link != nil {
-                        linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                    if let run = attributed[index..<end].runs.first {
+                        if run.link != nil {
+                            linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                        }
+                        textSize = run[FormulaTextSizeAttribute.self]
                     }
                     index = end
                 }
+                let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
                 if let rendered = inlineImage(latex, fontSize: fontSize,
                                               color: linkColor.map { NSColor($0) } ?? .black, background: ground),
                    let image = fitted(rendered.image, maxWidth: maxWidth) {
@@ -1356,10 +1357,13 @@ enum PrintableMath {
     }
 }
 
-/// A display formula inside a printed quote or alert body (v1.15): centred
-/// like `PrintableMathBlockView`, with the same `Math.verticalPadding` the
-/// screen gives it as paragraph spacing; the LaTeX in monospace when it does
-/// not typeset.
+/// A display formula inside a printed quote or alert body (v1.15): the
+/// `$$` block's rule at the body's printed width (`PrintableMathBlockView`;
+/// v1.17: broken into lines when it does not fit at 0.7, as on screen —
+/// `DisplayMathAttachment` — where 1.15/1.16 shrank it to 50 % and then
+/// printed its source), centred, with the `Math.verticalPadding` the screen
+/// gives it as paragraph spacing; the LaTeX in monospace when nothing would
+/// be drawn (the screen's test, `MathRendering.displayInText`).
 struct PrintableQuotedFormula: View {
     let latex: String
     /// The body's printed width (`PrintableQuotedFormula.bodyWidth`).
@@ -1378,15 +1382,11 @@ struct PrintableQuotedFormula: View {
     }
 
     var body: some View {
-        if let typeset = PrintableMath.displayImage(latex, background: ground),
-           let image = PrintableMath.fitted(typeset, maxWidth: maxWidth) {
-            // Never wider than the body: scaled down to fit, never below 50 %
-            // — then the source, as on screen (`FittingMathAttachment`).
-            Image(nsImage: image)
-                .frame(maxWidth: .infinity, alignment: .center)
-                // The screen's paragraph spacing around it (`Math.verticalPadding`).
-                .padding(.top, followsDisplay ? -4 : BlockLayout.Math.verticalPadding)
-                .padding(.bottom, BlockLayout.Math.verticalPadding)
+        if MathRendering.displayInText(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
+                                       ground: ground) != nil {
+            // The screen's paragraph spacing around it (`Math.verticalPadding`).
+            PrintableMathBlockView(latex: latex, column: maxWidth, ground: ground,
+                                   topPadding: followsDisplay ? -4 : BlockLayout.Math.verticalPadding)
         } else {
             // The source, at most `FittingMathAttachment.maximumSourceLines`
             // lines, as on screen.
@@ -1410,11 +1410,21 @@ struct PrintableMathBlockView: View {
     /// The printed column: the page's, or under a list item the item's
     /// (`PrintableBlockView` pads the block by the item's indent).
     var column: CGFloat = PrintableMath.columnWidth
+    /// The `$$` block's size; a footnote's display formula is smaller, as
+    /// on screen (`BlockTextConverter.displayFormulaSize`, v1.17 T5c).
+    var fontSize: CGFloat = BlockLayout.Math.fontSize
+    /// What it is printed on: white paper, or an alert's tint (its colours
+    /// are judged against it, `MathColorRule`).
+    var ground: NSColor = .white
+    /// Right after another display formula in a footnote or a quote: one
+    /// padding between them, as on screen (the caller's stack spacing taken
+    /// into account).
+    var topPadding: CGFloat = BlockLayout.Math.verticalPadding
 
     var body: some View {
         Group {
-            if let block = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
-                                                    background: .white, columnWidth: column) {
+            if let block = MathFormula.displayBlock(latex, fontSize: fontSize, textColor: .black,
+                                                    background: ground, columnWidth: column) {
                 let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
                     .resizable()
@@ -1427,7 +1437,34 @@ struct PrintableMathBlockView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.vertical, BlockLayout.Math.verticalPadding)
+        .padding(.top, topPadding)
+        .padding(.bottom, BlockLayout.Math.verticalPadding)
+    }
+}
+
+/// A printed text block with display formula lines — the footnote list
+/// (v1.17, T5c): its runs of text lines as `PrintableMath.text`, each display
+/// formula on a line of its own, centred, by the `$$` block's rule at the
+/// printed column (`PrintableMathBlockView`), at the size the screen gives
+/// it (`BlockTextConverter.printedPieces`). `Text` cannot hold a centred
+/// line, so the block is a stack; a block without one prints as before.
+struct PrintableTextWithFormulas: View {
+    let attributed: AttributedString
+    var column: CGFloat = PrintableMath.columnWidth
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(BlockTextConverter.printedPieces(of: attributed).enumerated()), id: \.offset) { _, piece in
+                switch piece {
+                case .text(let text):
+                    PrintableMath.text(from: text)
+                        .foregroundColor(.black)
+                case .formula(let latex, let fontSize, let followsDisplay):
+                    PrintableMathBlockView(latex: latex, column: column, fontSize: fontSize,
+                                           topPadding: followsDisplay ? 0 : BlockLayout.Math.verticalPadding)
+                }
+            }
+        }
     }
 }
 

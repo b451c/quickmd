@@ -1377,11 +1377,22 @@ struct MarkdownBlockParser: Sendable {
                 prefix.setDualForeground(theme.secondaryTextColor)
 
                 // A multi-line definition: one drawn line per paragraph or
-                // hard break (`FootnoteDefinitionBody.displayLines`).
+                // hard break, and a paragraph of `$$…$$` formulas as display
+                // formulas, each its own line (`FootnoteDefinitionBody.shownLines`;
+                // v1.17, T5c). A note that starts with one keeps its number
+                // on a line of its own: a display line is the formula alone.
                 var content = AttributedString()
-                for (lineIndex, line) in FootnoteDefinitionBody.displayLines(of: def.content).enumerated() {
-                    if lineIndex > 0 { content.append(AttributedString("\n")) }
-                    content.append(activeRenderer.renderInline(line))
+                for (lineIndex, line) in FootnoteDefinitionBody.shownLines(of: def.content).enumerated() {
+                    switch line {
+                    case .text(let text):
+                        if lineIndex > 0 { content.append(AttributedString("\n")) }
+                        content.append(activeRenderer.renderInline(text))
+                    case .displayMath(let latex):
+                        content.append(AttributedString("\n"))
+                        content.append(activeRenderer.displayMathLine(latex))
+                    case .blank:
+                        break
+                    }
                 }
                 // Each run keeps its look (emphasis, bold, code) at 12 pt.
                 content = renderer.footnoteLook(content)
