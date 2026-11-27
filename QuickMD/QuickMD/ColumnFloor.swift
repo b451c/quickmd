@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import SwiftUI
 
 /// The document column is never narrower than a window without sidebars
 /// allows: 400 pt of list, 336 pt of text at every zoom (the list's 32 pt side
@@ -181,9 +182,15 @@ enum ColumnFloor {
     /// travel must be measured in a space that does not move with the
     /// handle (`SidebarResizeHandle`: the window's): the handle sits on the
     /// edge it moves, so in its own space every point of travel counted
-    /// half and the edge fell behind the pointer (F6; 1.16 too).
-    static func draggedWidth(start: Double, travel: Double, range: ClosedRange<Double>, limit: Double) -> Double {
-        max(range.lowerBound, min(min(limit, range.upperBound), start + travel))
+    /// half and the edge fell behind the pointer (F6; 1.16 too). That space
+    /// is not mirrored right to left (measured: SwiftUI puts the leading
+    /// view at the window's right, global x 300 of 400, the same in a named
+    /// space), while the sidebar then stands at the right with its handle on
+    /// its left: moving the pointer LEFT (`travel` < 0) widens it there.
+    static func draggedWidth(start: Double, travel: Double, direction: LayoutDirection,
+                             range: ClosedRange<Double>, limit: Double) -> Double {
+        let outward = direction == .rightToLeft ? -travel : travel
+        return max(range.lowerBound, min(min(limit, range.upperBound), start + outward))
     }
 }
 

@@ -285,16 +285,37 @@ final class ColumnFloorTests: XCTestCase {
     /// window check's.
     func testTheDraggedEdgeFollowsThePointer() {
         let range = 160.0...500.0
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 200, range: range, limit: 500), 420)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 320, travel: -100, range: range, limit: 500), 220)
+        func dragged(_ start: Double, _ travel: Double, _ limit: Double) -> Double {
+            ColumnFloor.draggedWidth(start: start, travel: travel, direction: .leftToRight, range: range, limit: limit)
+        }
+        XCTAssertEqual(dragged(220, 200, 500), 420)
+        XCTAssertEqual(dragged(320, -100, 500), 220)
         // Another window at 800 pt stops it at 800 - 400 - 6.
         let stop = Double(limit(start: 220, window: 800))
         XCTAssertEqual(stop, 394)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 200, range: range, limit: stop), 394)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 174, range: range, limit: stop), 394)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 173, range: range, limit: stop), 393)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: -500, range: range, limit: 500), 160)
-        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 900, range: range, limit: 900), 500)
+        XCTAssertEqual(dragged(220, 200, stop), 394)
+        XCTAssertEqual(dragged(220, 174, stop), 394)
+        XCTAssertEqual(dragged(220, 173, stop), 393)
+        XCTAssertEqual(dragged(220, -500, 500), 160)
+        XCTAssertEqual(dragged(220, 900, 900), 500)
+    }
+
+    /// Right to left the sidebar stands at the window's right edge with its
+    /// handle on its LEFT, and the window's space (the gesture's) is not
+    /// mirrored (measured: the leading view's global x is 300 of 400 there):
+    /// a pointer moving left widens it, by the whole travel, within the same
+    /// range and stop.
+    func testRightToLeftADragTowardTheLeftWidensTheSidebar() {
+        let range = 160.0...500.0
+        func dragged(_ start: Double, _ travel: Double, _ limit: Double) -> Double {
+            ColumnFloor.draggedWidth(start: start, travel: travel, direction: .rightToLeft, range: range, limit: limit)
+        }
+        XCTAssertEqual(dragged(220, -200, 500), 420)
+        XCTAssertEqual(dragged(320, 100, 500), 220)
+        XCTAssertEqual(dragged(220, -200, 394), 394)
+        XCTAssertEqual(dragged(220, -173, 394), 393)
+        XCTAssertEqual(dragged(220, 500, 500), 160)
+        XCTAssertEqual(dragged(220, -900, 900), 500)
     }
 
     // MARK: - Side by side's give-back
