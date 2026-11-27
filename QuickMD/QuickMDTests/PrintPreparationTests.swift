@@ -319,6 +319,8 @@ final class PrintPreparationTests: XCTestCase {
     private final class Job {
         var states: [State]
         var prepared: [String] = []
+        /// The look each preparation was asked for.
+        var looks: [ExportOptions] = []
         /// Waits for the window.
         var waits = 0
         /// Pauses for the reader's typing, in seconds; each advances `clock`.
@@ -339,11 +341,12 @@ final class PrintPreparationTests: XCTestCase {
                 window: { self.states.count > 1 ? self.states.removeFirst() : self.states[0] },
                 toast: toast,
                 now: { self.clock },
-                prepare: { text in
+                prepare: { text, options in
                     beforeEachPreparation()
                     self.clock += self.preparationCost
                     self.prepared.append(text)
-                    return await PrintPreparation.prepare(documentText: text) { _ in [:] }
+                    self.looks.append(options)
+                    return await PrintPreparation.prepare(documentText: text, options: options) { _ in [:] }
                 },
                 waitForWindow: {
                     self.waits += 1
@@ -367,6 +370,27 @@ final class PrintPreparationTests: XCTestCase {
         let last = await keepsChanging.run(text: "# A")
         XCTAssertEqual(keepsChanging.prepared, ["# A", "# B", "# C"], "at most three preparations")
         XCTAssertNotNil(last, "then what was prepared last")
+    }
+
+    /// Print's look is decided by the print job itself and is the standard
+    /// one: the job takes no theme from anyone (review of T3b: Print built
+    /// from the window's theme printed dark in a Dracula window).
+    func testEveryPreparationOfAPrintIsTheStandardLook() async {
+        let job = Job([State(currentText: "# B"), State(currentText: "# C"), State(currentText: "# C")])
+        _ = await job.run(text: "# A")
+        XCTAssertEqual(job.looks.count, 3, "every preparation is told the look")
+        let standard = ExportOptions.standard()
+        for look in job.looks {
+            XCTAssertFalse(look.isDark)
+            XCTAssertFalse(look.pageNumbers)
+            XCTAssertFalse(look.outline)
+            XCTAssertEqual(look.theme.name, standard.theme.name)
+            XCTAssertEqual(look.theme.fonts, standard.theme.fonts)
+            for role in PrintPalette.Role.allCases {
+                XCTAssertEqual(look.palette.color(for: role), standard.palette.color(for: role), "\(role)")
+            }
+            XCTAssertNil(look.palette.appearanceName, "the 1.16 print look, not a themed one")
+        }
     }
 
     func testAPrintWaitsForItsWindowThenPresents() async {

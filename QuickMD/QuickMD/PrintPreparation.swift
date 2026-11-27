@@ -61,7 +61,8 @@ enum PrintPreparation {
 
     /// Parses `documentText` for print and renders its diagrams — the ONE
     /// preparation Print and Export as PDF share. `options`: the look, built
-    /// once by the command (Print: `.standard()`); the parse takes its theme
+    /// once per command (Print: `preparePrint`'s `ExportOptions.forPrint()`;
+    /// Export as PDF: `ExportOptions.forExport`); the parse takes its theme
     /// at 1.0 zoom. `renderDiagrams` is `MermaidPDFRenderer.renderAll` in
     /// the app, asked for `options.isDark`'s Mermaid theme: asynchronous (an
     /// offscreen web view per diagram, at most 20 s per document), so the
@@ -210,20 +211,23 @@ enum PrintPreparation {
     /// seconds on a clock that only moves forward (`monotonicSeconds`), read
     /// only when the loop wakes, never through a timer. `toast` ("Preparing
     /// diagrams…") is up while diagrams render — not while the panel waits,
-    /// and never after the result.
+    /// and never after the result. Print's look is decided HERE, once per
+    /// print: `prepare` gets `ExportOptions.forPrint()` (the standard look,
+    /// whatever the window shows) with every text it prepares.
     @MainActor
     static func preparePrint(text: String,
                              window: @MainActor () -> WindowState,
                              toast: WaitingToast? = nil,
                              now: @MainActor () -> TimeInterval,
-                             prepare: @MainActor (String) async -> PrintableDocument,
+                             prepare: @MainActor (String, ExportOptions) async -> PrintableDocument,
                              waitForWindow: @MainActor () async -> Void,
                              pause: @MainActor (TimeInterval) async -> Void) async -> PrintableDocument? {
         defer { toast?.end() }
+        let options = ExportOptions.forPrint()
         let started = now()
         var text = text
         toast?.begin()
-        var document = await prepare(text)
+        var document = await prepare(text, options)
         var ready = now()
         var startOrReturn = started
         var typingPaused: TimeInterval = 0
@@ -239,7 +243,7 @@ enum PrintPreparation {
             case .prepareAgain(let current):
                 text = current
                 toast?.begin()
-                document = await prepare(current)
+                document = await prepare(current, options)
                 ready = now()
                 preparations += 1
             case .wait:

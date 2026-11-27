@@ -93,6 +93,42 @@ struct ExportOptions {
     }
 }
 
+// MARK: - The page generator's decisions
+
+// `PDFExportManager.generateMultiPagePDF` and `PrintManager` (MarkdownExport.swift,
+// outside the test target) take these instead of deciding themselves, so a
+// wrong call there is one `ExportOptionsTests` sees: the scan requires these
+// call sites and forbids the raw ones (`testThePrintPathTakesItsDecisionsFromTheOptions`).
+extension ExportOptions {
+
+    /// Print's look, decided here and nowhere else (`PrintPreparation.preparePrint`
+    /// builds it once per ⌘P): always the standard one, whatever the window
+    /// shows — no theme, no page numbers, no outline.
+    static func forPrint(fonts: DocumentFonts = .fromUserDefaults()) -> ExportOptions {
+        .standard(fonts: fonts)
+    }
+
+    /// A printable block as BOTH passes of the page generator take it — the
+    /// measuring one and the drawing one: at `width`, its own height, under
+    /// the options' colour scheme. One function for both, so they cannot
+    /// differ (`ImageRenderer` starts from a light environment: a pass
+    /// without the scheme drew an Auto-dark export's system colours light).
+    func printedBlock<Content: View>(_ content: Content, width: CGFloat) -> some View {
+        content
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.colorScheme, colorScheme)
+    }
+
+    /// Begins a PDF page and paints it (`PrintPalette.fillPage`): the
+    /// generator begins its pages only here, so no page can miss its colour
+    /// (a dark export with white margins, or white behind clear blocks).
+    func beginPage(_ context: CGContext, mediaBox: CGRect) {
+        context.beginPDFPage(nil)
+        palette.fillPage(context, mediaBox: mediaBox)
+    }
+}
+
 // MARK: - Print palette
 
 /// Every colour print draws itself, by ROLE — never a literal at a drawing
@@ -120,6 +156,14 @@ struct PrintPalette {
     let quoteBar: Color
     let quoteText: Color
     let quoteBackground: Color
+    /// A quote prints in print's own box, in `quoteBackground` (the standard
+    /// look of 1.0–1.16), or — false — as the window draws it: its bars
+    /// only, the window's indent and padding (`BlockLayout.Quote`). Print's
+    /// box lowered a themed quote's contrast (review of T3b: Solarized text
+    /// on the code background 3.64, links 3.00), and "as in the window" is
+    /// what the option promises. `PrintRhythm.row` reads it too, so the
+    /// gaps follow the layout the quote really has.
+    let quoteBox: Bool
     /// An alert's body fallback text (its accent: `alertAccent`).
     let alertText: Color
     /// Inside a table's outline; the rules and the header band.
@@ -213,6 +257,7 @@ struct PrintPalette {
             quoteBar: Color.gray.opacity(0.4),              // PrintableBlockquoteView
             quoteText: Color(white: 0.3),
             quoteBackground: Color(white: 0.96),
+            quoteBox: true,                                 // print's box, as always
             alertText: Color(white: 0.2),                   // PrintableAlertView
             tableBackground: .white,                        // PrintableTableView
             tableBorder: theme.borderColor,
@@ -228,9 +273,8 @@ struct PrintPalette {
     /// code boxes and placeholders the code background; quote bars the
     /// quote colour at the screen's half opacity; table rules and header
     /// band the theme's (the screen's table background IS the document's,
-    /// so a printed table lets the page show through). A printed quote keeps
-    /// print's box, in the code background (the screen draws none; the box
-    /// is print's layout, its height is the same in every look).
+    /// so a printed table lets the page show through). A printed quote is
+    /// the window's: bars only, no box (`quoteBox` false, so no background).
     static func themed(_ theme: MarkdownTheme) -> PrintPalette {
         let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
         return PrintPalette(
@@ -242,7 +286,8 @@ struct PrintPalette {
             codeText: theme.textColor,
             quoteBar: theme.blockquoteColor.opacity(0.5),
             quoteText: theme.textColor,
-            quoteBackground: theme.codeBackgroundColor,
+            quoteBackground: .clear,
+            quoteBox: false,
             alertText: theme.textColor,
             tableBackground: .clear,
             tableBorder: theme.borderColor,

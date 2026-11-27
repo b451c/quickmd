@@ -2353,6 +2353,30 @@ final class VerticalRhythmTests: XCTestCase {
 
     // MARK: - Print / PDF
 
+    /// A themed export prints a quote as the window draws it (review of
+    /// T3b, F2): no box, so it is read by its text, exactly as on screen —
+    /// its edges are the screen quote's, a paragraph's plus the quote's
+    /// padding. The standard look keeps print's box and its box edge.
+    func testAQuoteDrawnAsInTheWindowIsReadByItsTextInPrint() throws {
+        let blocks = parse("Text before.\n\n> A quote of one line.\n\nText after.")
+        let index = try XCTUnwrap(blocks.firstIndex { if case .blockquote = $0.content { true } else { false } })
+        let renderer = MarkdownRenderer(theme: theme)
+        let boxed = PrintRhythm.row(for: blocks[index], renderer: renderer, width: 532)
+        XCTAssertEqual(boxed.edges, .box(top: 0, bottom: 0), "print's box: its edge")
+        let window = PrintRhythm.row(for: blocks[index], renderer: renderer, width: 532, quoteBox: false)
+        XCTAssertEqual(window.role, .box)
+        let paragraph = PrintRhythm.row(for: parse("A quote of one line.")[0], renderer: renderer, width: 532)
+        let pad = BlockLayout.Quote.verticalPadding
+        XCTAssertEqual(window.edges.inkAbove, paragraph.edges.inkAbove + pad, accuracy: 0.01)
+        XCTAssertEqual(window.edges.inkBelow, paragraph.edges.inkBelow + pad, accuracy: 0.01)
+        XCTAssertEqual(window.edges.boxAbove, pad)
+        XCTAssertEqual(window.edges.boxBelow, pad)
+        // As the screen reads its quote (`BlockHeightMeasurer.boxRhythm`).
+        let screen = measure(blocks, width: 532).rhythm[index]
+        XCTAssertEqual(window.edges.inkAbove, screen.edges.inkAbove, accuracy: tolerance)
+        XCTAssertEqual(window.edges.inkBelow, screen.edges.inkBelow, accuracy: tolerance)
+    }
+
     func testPrintGapsMatchTheScreen() {
         let markdown = """
         ---
