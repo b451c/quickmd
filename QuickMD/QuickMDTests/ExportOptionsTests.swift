@@ -31,6 +31,14 @@ import AppKit
 /// `testADarkExportRendersItsDiagramsInMermaidsDarkTheme`; the page fill back
 /// to white → `testThePageFillCoversTheMediaBoxInThePagesColour`; `unbind`
 /// not resetting `theme` → `testTheExportContextGivesTheWindowsThemeUntilUnbound`.
+/// Review of T3b (the wiring in MarkdownExport.swift): a page begun without
+/// `beginPage`, Print's preparation given a theme, a pass rendering its block
+/// without `printedBlock` → `testThePrintPathTakesItsDecisionsFromTheOptions`;
+/// `beginPage` without the fill → `testThePageFillCoversTheMediaBoxInThePagesColour`;
+/// `printedBlock` without the scheme → `testBothPassesRenderABlockOnTheExportsSide`;
+/// `forPrint` themed → `PrintPreparationTests.testEveryPreparationOfAPrintIsTheStandardLook`.
+/// The same three mutants of the export itself are checked on real PDFs by
+/// the harness (`check-pdf-look.sh --mutants`, outside the repository).
 @MainActor
 final class ExportOptionsTests: XCTestCase {
 
@@ -301,15 +309,42 @@ final class ExportOptionsTests: XCTestCase {
 
     // MARK: The page
 
+    /// Both passes of the page generator — measuring and drawing — take a
+    /// block through `printedBlock`: at the column's width, on the export's
+    /// side (review of T3b: a drawing pass without the scheme drew an
+    /// Auto-dark export's system colours light, and no test saw it).
+    func testBothPassesRenderABlockOnTheExportsSide() throws {
+        func rendered(_ options: ExportOptions) throws -> (size: CGSize, colour: [CGFloat]) {
+            let swatch = Rectangle().fill(Color.gray).frame(height: 8)
+            let renderer = ImageRenderer(content: options.printedBlock(swatch, width: 20))
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            let colour = try XCTUnwrap(NSBitmapImageRep(cgImage: image).colorAt(x: 10, y: 4))
+            return (CGSize(width: image.width, height: image.height), components(colour))
+        }
+        func reference(_ scheme: ColorScheme) throws -> [CGFloat] {
+            let renderer = ImageRenderer(content: Rectangle().fill(Color.gray).frame(width: 20, height: 8)
+                .environment(\.colorScheme, scheme))
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            return components(try XCTUnwrap(NSBitmapImageRep(cgImage: image).colorAt(x: 10, y: 4)))
+        }
+        let dark = try rendered(.documentTheme(autoDark))
+        XCTAssertEqual(dark.size, CGSize(width: 20, height: 8), "the column's width, the block's own height")
+        assertSameColour(dark.colour, try reference(.dark), "an Auto-dark export resolves on the dark side")
+        assertSameColour(try rendered(.standard()).colour, try reference(.light), "the standard look on the light side")
+        XCTAssertNotEqual(try reference(.dark), try reference(.light), "the swatch tells the sides apart")
+    }
+
     /// The page fill covers the whole media box, margins included, in the
     /// palette's page colour; the standard page is white as before.
     func testThePageFillCoversTheMediaBoxInThePagesColour() throws {
-        func page(_ palette: PrintPalette) throws -> NSBitmapImageRep {
+        func page(_ options: ExportOptions) throws -> NSBitmapImageRep {
             let data = NSMutableData()
             var box = CGRect(x: 0, y: 0, width: 612, height: 792)
             let context = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &box, nil))
-            context.beginPDFPage(nil)
-            palette.fillPage(context, mediaBox: box)
+            // As the page loop begins every page (`ExportOptions.beginPage`).
+            options.beginPage(context, mediaBox: box)
             context.endPDFPage()
             context.closePDF()
             let document = try XCTUnwrap(CGPDFDocument(XCTUnwrap(CGDataProvider(data: data))))
@@ -326,9 +361,8 @@ final class ExportOptionsTests: XCTestCase {
             return bitmap
         }
         for (theme, name) in try themes() + [(MarkdownTheme.exportTheme(for: .light), "standard")] {
-            let palette = name == "standard" ? ExportOptions.standard().palette
-                : ExportOptions.documentTheme(theme).palette
-            let bitmap = try page(palette)
+            let options = name == "standard" ? ExportOptions.standard() : ExportOptions.documentTheme(theme)
+            let bitmap = try page(options)
             let expected = name == "standard" ? [1, 1, 1, 1] : resolved(theme.backgroundColor, dark: theme.isDark)
             // Corners and the middle of each 40 pt margin, and the content area.
             for (x, y) in [(0, 0), (611, 0), (0, 791), (611, 791), (306, 20), (306, 771), (20, 396), (591, 396),
@@ -568,6 +602,51 @@ final class ExportOptionsTests: XCTestCase {
             }
             XCTAssertTrue(used, "allowed but no longer there (drop it): \(entry.text)")
         }
+    }
+
+    /// The page generator and Print take their decisions from the options
+    /// (review of T3b: dropping the page fill, building Print from the
+    /// window's theme or leaving the colour scheme out of one pass each
+    /// passed every test). MarkdownExport.swift is not compiled here, so its
+    /// call sites are read: each decision is REQUIRED where it belongs and
+    /// the raw call that would bypass it is forbidden.
+    func testThePrintPathTakesItsDecisionsFromTheOptions() throws {
+        let sources = try Self.printPathSources()
+        let export = try XCTUnwrap(sources.first { $0.file == "MarkdownExport.swift" })
+        let preparation = try XCTUnwrap(sources.first { $0.file == "PrintPreparation.swift" })
+        let code = Self.code(export.lines)
+        func count(_ pattern: String, in text: String) -> Int {
+            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
+                in: text, range: NSRange(text.startIndex..., in: text)) ?? -1
+        }
+        // Both passes: every printable block through `printedBlock`.
+        XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 2, "the measuring and the drawing pass")
+        XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\("#, in: code), 2,
+                       "each pass renders its block through printedBlock (width, height, colour scheme)")
+        XCTAssertEqual(count(#"\.environment\(\\\.colorScheme"#, in: code), 0,
+                       "the colour scheme only through printedBlock")
+        // Every page begun in its colour.
+        XCTAssertEqual(count(#"options\.beginPage\(pdfContext, mediaBox: mediaBox\)"#, in: code), 1)
+        XCTAssertEqual(count(#"beginPDFPage"#, in: code), 0, "no page begun without its fill")
+        XCTAssertEqual(count(#"fillPage\("#, in: code), 0, "the fill only through beginPage")
+        // Print: the job decides (`preparePrint` → `forPrint`), the command
+        // hands it the export's own preparation, untouched.
+        XCTAssertEqual(count(#"prepare: PDFExportManager\.prepare\(documentText:options:\),"#, in: code), 1)
+        XCTAssertEqual(count(#"ExportOptions\.forExport\("#, in: code), 1, "only Export as PDF's save panel")
+        XCTAssertEqual(count(#"ExportOptions\.(standard|documentTheme|forPrint)\("#, in: code), 0,
+                       "the export file builds no look of its own")
+        let prepared = Self.code(preparation.lines)
+        XCTAssertEqual(count(#"let options = ExportOptions\.forPrint\(\)"#, in: prepared), 1)
+        XCTAssertEqual(count(#"forExport\(|documentTheme\("#, in: prepared), 0, "Print never takes a theme")
+    }
+
+    /// `lines` as one string, comments left out (as `colourWrites` reads them).
+    static func code(_ lines: [String]) -> String {
+        lines.compactMap { line -> String? in
+            let code = line.trimmingCharacters(in: .whitespaces)
+            if code.hasPrefix("//") { return nil }
+            return code.components(separatedBy: " //").first ?? code
+        }.joined(separator: "\n")
     }
 
     /// The scan finds what it is for, and passes the palette's own words.

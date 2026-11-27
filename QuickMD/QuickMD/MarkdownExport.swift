@@ -934,11 +934,9 @@ class PDFExportManager {
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
 
         for block in blocks {
-            let blockView = MarkdownPrintableBlockView(block: block, mermaidImages: mermaidImages,
-                                                       documentURL: documentURL, options: options)
-                .frame(width: contentWidth)
-                .fixedSize(horizontal: false, vertical: true)
-                .environment(\.colorScheme, options.colorScheme)
+            let blockView = options.printedBlock(MarkdownPrintableBlockView(block: block, mermaidImages: mermaidImages,
+                                                                            documentURL: documentURL, options: options),
+                                                 width: contentWidth)
 
             let renderer = ImageRenderer(content: blockView)
             renderer.scale = 1.0
@@ -997,20 +995,17 @@ class PDFExportManager {
 
         // Render each page to the PDF context
         for pageSegments in pages {
-            pdfContext.beginPDFPage(nil)
-
-            // The page colour over the whole media box, margins included: a
-            // dark page must have no white frame (white in the standard look).
-            options.palette.fillPage(pdfContext, mediaBox: mediaBox)
+            // Begun in the page colour over the whole media box, margins
+            // included: a dark page must have no white frame (white in the
+            // standard look).
+            options.beginPage(pdfContext, mediaBox: mediaBox)
 
             // Draw each placed segment using the vector renderer
             for placed in pageSegments {
                 let segment = placed.segment
-                let blockView = MarkdownPrintableBlockView(block: segment.block, mermaidImages: mermaidImages,
-                                                           documentURL: documentURL, options: options)
-                    .frame(width: contentWidth)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .environment(\.colorScheme, options.colorScheme)
+                let blockView = options.printedBlock(MarkdownPrintableBlockView(
+                    block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
+                                                     width: contentWidth)
 
                 let renderer = ImageRenderer(content: blockView)
                 renderer.render { size, renderInContext in
@@ -1110,14 +1105,13 @@ class PrintManager {
         let slot = PrintSlot(release: { preparing.end(key) })
         let toast = target.waitingToast()
         waitingToasts[key] = toast
-        // Print is always the standard light look, no page numbers, no
-        // outline (`ExportOptions.standard`).
-        let options = ExportOptions.standard()
+        // Print's look is `PrintPreparation.preparePrint`'s to decide
+        // (`ExportOptions.forPrint`: always the standard one).
         let job = Task { @MainActor in
             let document = await PrintPreparation.preparePrint(
                 text: documentText, window: { target.state() }, toast: toast,
                 now: { PrintPreparation.monotonicSeconds() },
-                prepare: { await PDFExportManager.prepare(documentText: $0, options: options) },
+                prepare: PDFExportManager.prepare(documentText:options:),
                 waitForWindow: { await WindowWake.wait(for: target.window) },
                 // A cancelled sleep returns at once; the loop then ends (it
                 // checks the task), so this never spins.

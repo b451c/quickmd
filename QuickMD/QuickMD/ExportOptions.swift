@@ -70,6 +70,42 @@ struct ExportOptions {
     }
 }
 
+// MARK: - The page generator's decisions
+
+// `PDFExportManager.generateMultiPagePDF` and `PrintManager` (MarkdownExport.swift,
+// outside the test target) take these instead of deciding themselves, so a
+// wrong call there is one `ExportOptionsTests` sees: the scan requires these
+// call sites and forbids the raw ones (`testThePrintPathTakesItsDecisionsFromTheOptions`).
+extension ExportOptions {
+
+    /// Print's look, decided here and nowhere else (`PrintPreparation.preparePrint`
+    /// builds it once per ⌘P): always the standard one, whatever the window
+    /// shows — no theme, no page numbers, no outline.
+    static func forPrint(fonts: DocumentFonts = .fromUserDefaults()) -> ExportOptions {
+        .standard(fonts: fonts)
+    }
+
+    /// A printable block as BOTH passes of the page generator take it — the
+    /// measuring one and the drawing one: at `width`, its own height, under
+    /// the options' colour scheme. One function for both, so they cannot
+    /// differ (`ImageRenderer` starts from a light environment: a pass
+    /// without the scheme drew an Auto-dark export's system colours light).
+    func printedBlock<Content: View>(_ content: Content, width: CGFloat) -> some View {
+        content
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.colorScheme, colorScheme)
+    }
+
+    /// Begins a PDF page and paints it (`PrintPalette.fillPage`): the
+    /// generator begins its pages only here, so no page can miss its colour
+    /// (a dark export with white margins, or white behind clear blocks).
+    func beginPage(_ context: CGContext, mediaBox: CGRect) {
+        context.beginPDFPage(nil)
+        palette.fillPage(context, mediaBox: mediaBox)
+    }
+}
+
 // MARK: - Print palette
 
 /// Every colour print draws itself, by ROLE — never a literal at a drawing
