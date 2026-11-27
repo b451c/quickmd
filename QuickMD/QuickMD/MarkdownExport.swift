@@ -411,13 +411,15 @@ struct PrintableTableView: View, TableAlignmentProvider {
 // MARK: - Printable Code Block View
 
 /// A code block in print/PDF: the options' code font, the code text and box
-/// in the palette's code roles. No token colours yet (constraints
-/// "Plain-text code blocks": if print gains them, through `highlightedCode`
-/// with `options.theme` — the theme is here for that).
+/// in the palette's code roles, its tokens coloured as on screen (v1.17,
+/// T3e): `colours` is the block's printed ink, made once per export before
+/// both passes (`PrintedCode.colours`); nil — a plain block, a diagram's
+/// fallback — prints the code as before.
 struct PrintableCodeBlockView: View {
     let code: String
     let language: String
     let options: ExportOptions
+    var colours: AttributedString? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -430,9 +432,7 @@ struct PrintableCodeBlockView: View {
                     .padding(.bottom, 2)
             }
 
-            Text(code)
-                .font(options.theme.fonts.swiftUI(size: 11, monospaced: true))
-                .foregroundColor(options.palette.codeText)
+            PrintedCode.codeText(code, colours: colours, options: options)
                 .padding(.horizontal, 10)
                 .padding(.vertical, language.isEmpty ? 10 : 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -578,6 +578,9 @@ struct MarkdownPrintableBlockView: View {
     var documentURL: URL? = nil
     /// The look: the theme the blocks were parsed in and its palette.
     let options: ExportOptions
+    /// Every code block's printed ink by block id (`PrintedCode.colours`,
+    /// once per export): a block without an entry prints its code as before.
+    var codeColours: [String: AttributedString] = [:]
     private var theme: MarkdownTheme { options.theme }
     private var palette: PrintPalette { options.palette }
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
@@ -611,7 +614,8 @@ struct MarkdownPrintableBlockView: View {
                                    options: options, column: PrintableMath.columnWidth - listIndent)
 
             case .codeBlock(let code, let language):
-                PrintableCodeBlockView(code: code, language: language, options: options)
+                PrintableCodeBlockView(code: code, language: language, options: options,
+                                       colours: codeColours[block.id])
 
             case .image(let url, let alt, let width, _):
                 PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL,
@@ -1003,13 +1007,17 @@ class PDFExportManager {
         // ```latex code block the screen shows (MarkdownView's parse task makes
         // the identical substitution). Main actor: the engine is main-only.
         let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: document.blocks)
+        // Code blocks' token colours (T3e), once for both passes and every
+        // page slice of a tall block.
+        let codeColours = PrintedCode.colours(for: blocks, options: options)
 
         // Measure each block's size in points
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
 
         for block in blocks {
             let blockView = options.printedBlock(MarkdownPrintableBlockView(block: block, mermaidImages: mermaidImages,
-                                                                            documentURL: documentURL, options: options),
+                                                                            documentURL: documentURL, options: options,
+                                                                            codeColours: codeColours),
                                                  width: contentWidth)
 
             let renderer = ImageRenderer(content: blockView)
@@ -1079,7 +1087,8 @@ class PDFExportManager {
             for placed in pageSegments {
                 let segment = placed.segment
                 let blockView = options.printedBlock(MarkdownPrintableBlockView(
-                    block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
+                    block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options,
+                    codeColours: codeColours),
                                                      width: contentWidth)
 
                 let renderer = ImageRenderer(content: blockView)

@@ -327,3 +327,78 @@ struct PrintPalette {
             appearanceName: appearanceName)
     }
 }
+
+// MARK: - Code blocks (T3e)
+
+/// A code block's ink in Print and Export as PDF (v1.17, T3e; the owner's
+/// O10 c): syntax-coloured as on screen. The tokens are the window's
+/// (`BlockTextConverter.codeTokens`, the one highlighter), their colours the
+/// ROLES of the theme the export uses (`ExportOptions.theme`): the light
+/// syntax palette in the standard look (Print, and Export as PDF by
+/// default), the theme's own in a themed export, resolved on the export's
+/// side like every printed colour (`printedBlock`'s scheme). The rest of the
+/// code keeps the palette's code colour, as before.
+///
+/// Ink only: the characters, the font (the `codeText` modifier, as before),
+/// the lines and their boxes are the plain code's, so the code box and the
+/// pages are what they were. What the window draws plain (a bare fence, a
+/// plain-text word: `colorsCodeTokens`) prints `Text(code)` exactly as
+/// before, and so does a diagram's fallback code (the window never shows it
+/// as a coloured code block).
+enum PrintedCode {
+
+    /// `code` with its tokens in `theme`'s roles (SwiftUI colours; nothing
+    /// else set), or nil when it has none: then the block prints as before.
+    /// Built in one pass over the tokens in code order: never an NSRange
+    /// converted into the string per token (a linear walk each, so a
+    /// 3 000-line block would cost tokens × length).
+    static func text(_ code: String, language: String, theme: MarkdownTheme) -> AttributedString? {
+        let tokens = BlockTextConverter.codeTokens(code, language: language)
+            .sorted { $0.range.location < $1.range.location }
+        guard !tokens.isEmpty else { return nil }
+        let source = code as NSString
+        var colours: [CodeTokenRole: Color] = [:]
+        var text = AttributedString()
+        var cursor = 0
+        for token in tokens {
+            if token.range.location > cursor {
+                text.append(AttributedString(source.substring(with:
+                    NSRange(location: cursor, length: token.range.location - cursor))))
+            }
+            let colour = colours[token.role] ?? token.role.color(in: theme)
+            colours[token.role] = colour
+            var piece = AttributedString(source.substring(with: token.range))
+            piece[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = colour
+            text.append(piece)
+            cursor = NSMaxRange(token.range)
+        }
+        if cursor < source.length {
+            text.append(AttributedString(source.substring(from: cursor)))
+        }
+        return text
+    }
+
+    /// Every code block's printed ink, keyed by block id — once per export,
+    /// before the measuring and the drawing pass, so a tall block sliced
+    /// over many pages is coloured once, never per slice. Only `.codeBlock`
+    /// blocks with tokens get an entry.
+    static func colours(for blocks: [MarkdownBlock], options: ExportOptions) -> [String: AttributedString] {
+        var result: [String: AttributedString] = [:]
+        for block in blocks {
+            guard case .codeBlock(let code, let language) = block.content,
+                  let text = text(code, language: language, theme: options.theme) else { continue }
+            result[block.id] = text
+        }
+        return result
+    }
+
+    /// The code text of a printed code box (`PrintableCodeBlockView`): the
+    /// coloured string when there is one, else `code` as before — both in
+    /// the options' code font and the palette's code colour, which the
+    /// tokens' own colours override.
+    static func codeText(_ code: String, colours: AttributedString?, options: ExportOptions) -> some View {
+        (colours.map { Text($0) } ?? Text(code))
+            .font(options.theme.fonts.swiftUI(size: 11, monospaced: true))
+            .foregroundColor(options.palette.codeText)
+    }
+}
