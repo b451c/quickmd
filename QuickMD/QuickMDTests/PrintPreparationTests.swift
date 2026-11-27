@@ -344,6 +344,8 @@ final class PrintPreparationTests: XCTestCase {
     private final class Job {
         var states: [State]
         var prepared: [String] = []
+        /// The look each preparation was asked for.
+        var looks: [ExportOptions] = []
         /// Waits for the window.
         var waits = 0
         /// Pauses for the reader's typing, in seconds; each advances `clock`.
@@ -364,11 +366,14 @@ final class PrintPreparationTests: XCTestCase {
                 window: { self.states.count > 1 ? self.states.removeFirst() : self.states[0] },
                 toast: toast,
                 now: { self.clock },
-                prepare: { text in
+                prepare: { text, options in
                     beforeEachPreparation()
                     self.clock += self.preparationCost
                     self.prepared.append(text)
-                    return await PrintPreparation.prepare(documentText: text) { _ in DiagramPictures.Collected() }
+                    self.looks.append(options)
+                    return await PrintPreparation.prepare(documentText: text, options: options) { _ in
+                        DiagramPictures.Collected()
+                    }
                 },
                 waitForWindow: {
                     self.waits += 1
@@ -392,6 +397,37 @@ final class PrintPreparationTests: XCTestCase {
         let last = await keepsChanging.run(text: "# A")
         XCTAssertEqual(keepsChanging.prepared, ["# A", "# B", "# C"], "at most three preparations")
         XCTAssertNotNil(last, "then what was prepared last")
+    }
+
+    /// Print's look is decided by the print job itself and is the standard
+    /// one: the job takes no theme from anyone (review of T3b: Print built
+    /// from the window's theme printed dark in a Dracula window).
+    /// Run with Export's "Use the current theme" switch ON (a suite added to
+    /// the standard defaults, removed after): a Print that read it would
+    /// show here (D2 of the T3b delta review: with the switch off a Print
+    /// built by `forExport` passed).
+    func testEveryPreparationOfAPrintIsTheStandardLook() async throws {
+        let suite = try TemporaryDefaults("PrintLook")
+        defer { suite.remove() }
+        suite.defaults.set(true, forKey: ExportOptions.usesCurrentThemeKey)
+        UserDefaults.standard.addSuite(named: suite.suiteName)
+        defer { UserDefaults.standard.removeSuite(named: suite.suiteName) }
+        XCTAssertTrue(ExportOptions.usesCurrentTheme(), "the switch is ON while this Print is prepared")
+        let job = Job([State(currentText: "# B"), State(currentText: "# C"), State(currentText: "# C")])
+        _ = await job.run(text: "# A")
+        XCTAssertEqual(job.looks.count, 3, "every preparation is told the look")
+        let standard = ExportOptions.standard()
+        for look in job.looks {
+            XCTAssertFalse(look.isDark)
+            XCTAssertFalse(look.pageNumbers)
+            XCTAssertFalse(look.outline)
+            XCTAssertEqual(look.theme.name, standard.theme.name)
+            XCTAssertEqual(look.theme.fonts, standard.theme.fonts)
+            for role in PrintPalette.Role.allCases {
+                XCTAssertEqual(look.palette.color(for: role), standard.palette.color(for: role), "\(role)")
+            }
+            XCTAssertNil(look.palette.appearanceName, "the 1.16 print look, not a themed one")
+        }
     }
 
     func testAPrintWaitsForItsWindowThenPresents() async {
@@ -1113,8 +1149,11 @@ final class PrintPreparationTests: XCTestCase {
     /// at the command; after the panel the same text writes those pages, a
     /// changed one is prepared again.
     func testExportUsesThePagesPreparedWhileItsPanelWasUp() {
-        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# A\n"), .early)
-        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# B\n"), .again("# B\n"))
+        let options = ExportOptions.standard()
+        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", capturedOptions: options,
+                                                          starting: "# A\n", options: options), .early)
+        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", capturedOptions: options,
+                                                          starting: "# B\n", options: options), .again("# B\n"))
     }
 
     /// A render the test holds: the first one waits until `release`, so a
@@ -1159,8 +1198,8 @@ final class PrintPreparationTests: XCTestCase {
     func testCancellingTheSavePanelStartsNoMoreRenders() async {
         let diagrams = (0..<3).map { unique("graph TD\n  E\($0)-->F") }
         let gate = RenderGate()
-        let early = EarlyExportPreparation(text: mermaidDocument(diagrams)) { text in
-            await PrintPreparation.prepare(documentText: text) { sources in
+        let early = EarlyExportPreparation(text: mermaidDocument(diagrams), options: .standard()) { text, options in
+            await PrintPreparation.prepare(documentText: text, options: options) { sources in
                 await DiagramPictures.collect(sources: sources, budget: 20,
                                               now: { Date(timeIntervalSinceReferenceDate: 0) }) { _, _ in
                     await gate.render()
@@ -1171,7 +1210,7 @@ final class PrintPreparationTests: XCTestCase {
             await gate.firstRenderStarted()
         }
         XCTAssertNotNil(started)
-        let pages = await early.pages(afterPanelSaving: nil)
+        let pages = await early.pages(afterPanelSaving: nil, options: .standard())
         XCTAssertNil(pages, "Cancel writes nothing")
         gate.release()
         let ended = await bounded("the cancelled preparation") { await early.earlyPagesForTesting() }
@@ -1185,8 +1224,8 @@ final class PrintPreparationTests: XCTestCase {
         let first = unique("graph TD\n  S-->T"), second = unique("graph TD\n  U-->V")
         var asked: [[String]] = []
         func preparation(_ text: String) -> EarlyExportPreparation {
-            EarlyExportPreparation(text: text) { text in
-                await PrintPreparation.prepare(documentText: text) { sources in
+            EarlyExportPreparation(text: text, options: .standard()) { text, options in
+                await PrintPreparation.prepare(documentText: text, options: options) { sources in
                     asked.append(sources)
                     return DiagramPictures.Collected(pictures: Dictionary(uniqueKeysWithValues: sources.map {
                         ($0, NSImage(size: NSSize(width: 8, height: 8)))
@@ -1194,12 +1233,12 @@ final class PrintPreparationTests: XCTestCase {
                 }
             }
         }
-        let same = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([first]))
+        let same = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([first]), options: .standard())
         XCTAssertEqual(same.map { Set($0.diagramImages.keys) }, [first])
         XCTAssertEqual(asked, [[first]], "prepared once, when the panel opened")
 
         asked = []
-        let changed = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([second]))
+        let changed = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([second]), options: .standard())
         XCTAssertEqual(changed.map { Set($0.diagramImages.keys) }, [second], "the text Save writes")
         XCTAssertTrue(asked.contains([second]))
     }

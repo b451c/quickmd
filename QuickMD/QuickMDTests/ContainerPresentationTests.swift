@@ -627,7 +627,8 @@ final class ContainerPresentationTests: XCTestCase {
             let view = PrintedContainerSummary(
                 caption: Text(HTMLBlockSyntax.removingToggleLinks(rendered)),
                 captionFont: PrintedContainerSummary.captionFont(
-                    of: rendered, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)))
+                    of: rendered, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)),
+                color: .black)
                 .frame(width: 200, alignment: .leading)
                 .background(Color.white)
             let renderer = ImageRenderer(content: view)

@@ -1108,7 +1108,7 @@ struct MarkdownBlockParser: Sendable {
                     if definitionLines.contains(i) {
                         tip.takeDefinition()
                     } else {
-                        takeGroupLine(String(scanner))
+                        takeGroupLine(Self.quoteLineText(scanner, of: lines[i]))
                     }
                     i += 1
 
@@ -1184,7 +1184,8 @@ struct MarkdownBlockParser: Sendable {
                             if definitionLines.contains(i) {
                                 tip.takeDefinition()
                             } else {
-                                groupLines.append(content)
+                                // Read trimmed above, kept with its hard break.
+                                groupLines.append(Self.quoteLineText(nextScanner, of: lines[i]))
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
                                 tip.takeLazy()
                             }
@@ -1194,7 +1195,7 @@ struct MarkdownBlockParser: Sendable {
                         if definitionLines.contains(i) {
                             tip.takeDefinition()
                         } else {
-                            takeGroupLine(String(nextScanner))
+                            takeGroupLine(Self.quoteLineText(nextScanner, of: lines[i]))
                         }
                         i += 1
                     }
@@ -1204,10 +1205,8 @@ struct MarkdownBlockParser: Sendable {
                     // Quote and alert bodies are rendered later without the
                     // definitions, so references are resolved here, once per
                     // body (`ReferenceLinks`, soft-break groups as one line).
-                    let content = groupLines.joined(separator: "\n")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
                     let footnoteIds = footnoteDefinitions.map(\.id)
-                    if !content.isEmpty, let groupSourceLine {
+                    if groupLines.contains(where: Self.isQuoteTextLine), let groupSourceLine {
                         // GFM alert: level-1 quote whose first line is exactly
                         // `[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` /
                         // `[!CAUTION]` (marker alone on the line, per GitHub spec)
@@ -1221,8 +1220,10 @@ struct MarkdownBlockParser: Sendable {
                         // the body starts after the marker, no empty row.
                         let markerAt = groupLines.firstIndex { !MarkdownRenderer.isBlankLine($0) } ?? 0
                         let alertKind = groupLevel == 1 ? AlertKind(markerLine: groupLines[markerAt]) : nil
-                        let rawBody = groupLines[(markerAt + 1)...].joined(separator: "\n")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        // Each body is built once, and only the one drawn: an
+                        // alert's from the lines after its marker, a quote's
+                        // from all of them (`quoteBody` reads every line).
+                        let rawBody = alertKind == nil ? "" : Self.quoteBody(groupLines[(markerAt + 1)...])
                         // Not after text that ended the run (`textOutside`):
                         // a quote after it is a quote of its own.
                         let nestedQuoteFollows = textOutside == nil && i < lines.count
@@ -1233,7 +1234,8 @@ struct MarkdownBlockParser: Sendable {
                             blocks.append(.alert(index: blockIndex, kind: kind, content: body, sourceLine: groupSourceLine))
                             previousGroupWasQuote = false
                         } else {
-                            let body = ReferenceLinks.inlined(content, definitions: referenceDefinitions,
+                            let body = ReferenceLinks.inlined(Self.quoteBody(groupLines[...]),
+                                                              definitions: referenceDefinitions,
                                                               footnoteIds: footnoteIds, quoteBody: true)
                             blocks.append(.blockquote(index: blockIndex, content: body, level: groupLevel,
                                                       sourceLine: groupSourceLine,
@@ -1635,6 +1637,147 @@ struct MarkdownBlockParser: Sendable {
     /// for one decision once hung the parser (a quote marker after U+00A0).
     static func markerLine(_ line: String) -> String {
         line.trimmingCharacters(in: spacesAndTabs)
+    }
+
+    /// A quote line's text after its `>` markers — `afterMarkers`, read on
+    /// the line's `markerLine` — with the trailing spaces and tabs of the
+    /// source `line` given back. Two of them are a hard break, which a
+    /// quote's or an alert's body reads as a paragraph outside one does
+    /// (`MarkdownRenderer.joinSoftBreaksIndexed`, `endsWithHardBreak`): until
+    /// 1.17 the trimmed marker line was the body's line, so `> a␣␣⏎> b`
+    /// showed "a b" (GitHub: `<p>a<br>b</p>`). Nothing after the markers
+    /// stays nothing (`>␣␣␣` is a blank quote line, as before). The body
+    /// keeps the white space only where it does make a break (`quoteBody`).
+    static func quoteLineText(_ afterMarkers: Substring, of line: String) -> String {
+        guard !afterMarkers.isEmpty else { return "" }
+        let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
+        return trailing.isEmpty ? String(afterMarkers) : String(afterMarkers) + String(trailing.reversed())
+    }
+
+    /// A quote's or an alert's body from its lines (`quoteLineText` each, as
+    /// the quote branch takes them): without the blank lines before its first
+    /// text and the white space after its last, and never an item line's
+    /// indent. Inside the body indentation decides what an item line is
+    /// (`ListNesting`, `renderedQuotedBodyLines`), the first one's as every
+    /// other's: until 1.17 the body was trimmed as one string, which took the
+    /// FIRST line's indent away (harmless while a quote's list lines were
+    /// text), so `>   1. a⏎>   1. b⏎>   1. c` drew 1, then a nested 1 and 2
+    /// (GitHub: 1 2 3). A first line that is no item line — paragraph text,
+    /// whose leading white space is no text (CommonMark), a heading, a fence
+    /// — loses its leading white space as it did, so a quote without a list
+    /// line is the body it always was, byte for byte. Blank and white space
+    /// mean what they meant for that trim (`whitespacesAndNewlines`). A
+    /// line's trailing white space stays only where it is a hard break
+    /// (`keepingHardBreaks`).
+    static func quoteBody(_ lines: ArraySlice<String>) -> String {
+        #if DEBUG
+        quoteBodiesBuiltForTesting += 1
+        #endif
+        let blank = CharacterSet.whitespacesAndNewlines
+        guard let first = lines.firstIndex(where: isQuoteTextLine) else { return "" }
+        let body = keepingHardBreaks(Array(lines[first...])).joined(separator: "\n").unicodeScalars
+        // There is text: a scalar that is not white space.
+        let start = MarkdownRenderer.isListItem(lines[first])
+            ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
+        var end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
+        // A last line `a\␣` keeps the space it was given (`keepingHardBreaks`):
+        // without it the backslash would read as a break and vanish.
+        if endsInOddBackslashes(body[...end]), body.index(after: end) < body.endIndex {
+            end = body.index(after: end)
+        }
+        return String(body[start...end])
+    }
+
+    /// Whether a quote line holds text: a scalar that is no white space or
+    /// line break — the lines a body (`quoteBody`) keeps from its first to
+    /// its last; a group without one draws nothing.
+    static func isQuoteTextLine(_ line: String) -> Bool {
+        !line.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    #if DEBUG
+    /// Tests: how many quote and alert bodies were built (`quoteBody`) —
+    /// one per drawn quote or alert, never two.
+    static var quoteBodiesBuiltForTesting = 0
+    #endif
+
+    /// Whether `scalars` end in an odd run of backslashes — an unescaped
+    /// one last: at a line's end, a hard break (`endsWithHardBreak`).
+    private static func endsInOddBackslashes<S: BidirectionalCollection>(_ scalars: S) -> Bool
+    where S.Element == Unicode.Scalar {
+        scalars.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1
+    }
+
+    /// The body's lines read trimmed of their trailing spaces and tabs, as
+    /// before 1.17, except a line whose trailing white space makes a hard
+    /// break: a text line the soft-break join ends there and joins to the
+    /// next one without it. The join decides (`joinSoftBreaksIndexed`, the
+    /// document's rule, run on the lines with and without the candidates'
+    /// white space), so no second rule says what a break is: a heading or a
+    /// rule line, a paragraph's or the body's last line, a line before an
+    /// item that starts its own line anyway keep nothing, and their shown,
+    /// searched, copied and printed text is what it was. A fence's lines
+    /// (`quoteBodyFences`) are read trimmed whatever they end in, as in 1.16.
+    /// The join runs only for a body with a candidate (two trailing spaces).
+    ///
+    /// Read trimmed, a line ending in a backslash and white space (`a\␣`,
+    /// `a\⇥`) would end in the backslash — a backslash break, where the
+    /// document's own line is no break and shows "a\ b" (GitHub too; 1.16
+    /// broke it in a quote): such a line keeps one space after the
+    /// backslash. And setext headings are not drawn in a quote (nor ATX
+    /// ones), so the line over a line shaped like an underline
+    /// (`SetextUnderline`: `===`, `--`) gets nothing back: `> Title␣␣⏎> ===`
+    /// is the text "Title ===", as in 1.16.
+    private static func keepingHardBreaks(_ lines: [String]) -> [String] {
+        func trimmed(_ line: String) -> String {
+            let scalars = line.unicodeScalars
+            guard let last = scalars.lastIndex(where: { $0 != " " && $0 != "\t" }) else { return "" }
+            return String(scalars[...last])
+        }
+        var bare = lines.map(trimmed)
+        let fences = quoteBodyFences(bare)
+        for index in bare.indices where bare[index].utf8.count < lines[index].utf8.count
+            && !fences.opens[index] && !fences.inside[index] && endsInOddBackslashes(bare[index].unicodeScalars) {
+            bare[index] += " "
+        }
+        let candidates = lines.indices.filter { index in
+            lines[index].hasSuffix("  ") && !fences.opens[index] && !fences.inside[index]
+                && (index + 1 == lines.count || SetextUnderline(lines[index + 1]) == nil)
+        }
+        guard !candidates.isEmpty else { return bare }
+        var withBreaks = bare
+        for index in candidates { withBreaks[index] = lines[index] }
+        let starts = Set(MarkdownRenderer.joinSoftBreaksIndexed(withBreaks).map(\.first))
+        let startsAnyway = Set(MarkdownRenderer.joinSoftBreaksIndexed(bare).map(\.first))
+        var result = bare
+        for index in candidates where starts.contains(index + 1) && !startsAnyway.contains(index + 1) {
+            result[index] = lines[index]
+        }
+        return result
+    }
+
+    /// The fenced blocks of a quote's or an alert's body (its lines, the
+    /// quote markers taken off): `opens[i]`, line `i` opens a fence;
+    /// `inside[i]`, it comes after an opening, the closing line included.
+    /// Read on each line's `markerLine` (`fenceOpening`, `closesFence`), as
+    /// the quote branch's `QuoteTip` reads them — the ONE reader of a body's
+    /// fences for its builder (`quoteBody`) and its list lines
+    /// (`MarkdownRenderer.renderedQuotedBodyLines`).
+    static func quoteBodyFences(_ lines: [String]) -> (opens: [Bool], inside: [Bool]) {
+        var opens = [Bool](repeating: false, count: lines.count)
+        var inside = [Bool](repeating: false, count: lines.count)
+        var fence: Fence?
+        for (index, line) in lines.enumerated() {
+            let marker = markerLine(line)
+            if let open = fence {
+                inside[index] = true
+                if closesFence(marker, open) { fence = nil }
+            } else if let opening = fenceOpening(marker) {
+                fence = opening
+                opens[index] = true
+            }
+        }
+        return (opens, inside)
     }
 
     /// The column an HTML comment starting on `line` counts its indentation
@@ -3180,8 +3323,10 @@ struct MarkdownBlockParser: Sendable {
     /// an item of that list's level or deeper OWNS the block
     /// (`ListOwners.everyBlock`: a step's code block, a picture under an
     /// item), as an owned nested paragraph would. Its indentation alone
-    /// decides nothing since 1.16 (see `renderPendingRows`).
-    private static let blockStandIn = "\u{FFFC}"
+    /// decides nothing since 1.16 (see `renderPendingRows`). A quote's body
+    /// stands its formulas and fenced lines in by it too
+    /// (`MarkdownRenderer.renderedQuotedBodyLines`).
+    static let blockStandIn = "\u{FFFC}"
 
     /// Renders the text rows, every ordered item numbered within ITS list
     /// and hanging under that list's widest marker
@@ -3251,63 +3396,14 @@ struct MarkdownBlockParser: Sendable {
                 lineLevels.append(nil)
             }
         }
-        /// THE one reader of an owner (`ListNesting.Owner`): where its item
-        /// line landed in `lines` and the list level of its marker — the
-        /// line's depth plus the marker's place on it (a nested marker's
-        /// own; `MarkdownRenderer.itemLevel` without a depth). Worked out
-        /// once per owner — an item line can own thousands of paragraphs,
-        /// and reading its markers is as long as the line (`- - - … x`).
-        var ownedItems: [ListNesting.Owner: (row: Int, level: Int)?] = [:]
-        func ownedItem(_ owner: ListNesting.Owner) -> (row: Int, level: Int)? {
-            if let known = ownedItems[owner] { return known }
-            let item = itemLines[owner.line].map { row in
-                (row: row, level: lineLevels[row].map { MarkdownRenderer.listLevel(depth: $0 + owner.depth) }
-                    ?? MarkdownRenderer.itemLevel(lines[row], depth: owner.depth))
-            }
-            ownedItems[owner] = item
-            return item
-        }
-        // What keeps an ordered list going past a line that is not a list
-        // item is OWNERSHIP (`ListNesting`), never its indentation alone: a
-        // paragraph indented two columns under `1.` is not the item's and
-        // ends the list on GitHub, so it must restart the count here too.
-        // The level is the owning marker's: a paragraph of the inner item of
-        // `1. 1. a` keeps the INNER list counting.
-        let ownerLevels: [Int?] = lineOwners.map { owner in owner.flatMap(ownedItem)?.level }
-        let markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels, levels: lineLevels)
-        /// The column of the item that owns the nested item line at a row of
-        /// `lines`: its marker never starts left of that item's text.
-        var parentColumns: [Int: MarkdownRenderer.ListItemColumn] = [:]
-        /// The layout of an item line some column was read from, by row:
-        /// drawn as it is (`render(…layouts:)`), so no line is laid out twice.
-        var layouts: [Int: MarkdownRenderer.ItemLineLayout] = [:]
-        /// The text column of the item `owner`, once per owner — placed
-        /// after the item that owns ITS line, if any (`parentColumns`).
-        var columns: [ListNesting.Owner: MarkdownRenderer.ListItemColumn?] = [:]
-        // The widths these layouts measure, once for the whole pass.
-        let widths = MarkdownRenderer.ItemWidths()
-        func layout(ofRow row: Int) -> MarkdownRenderer.ItemLineLayout? {
-            if let known = layouts[row] { return known }
-            let layout = renderer.itemLineLayout(itemLine: lines[row], marker: markers[row],
-                                                 parent: parentColumns[row], level: lineLevels[row], widths: widths)
-            layouts[row] = layout
-            return layout
-        }
+        // Markers, nested items' parents, item layouts and columns from who
+        // owns which line and how deep each item line is: the one
+        // `ListLayout`, shared with a quote's or an alert's body.
+        let layout = MarkdownRenderer.ListLayout(renderer, lines: lines, owners: lineOwners, itemRows: itemLines,
+                                                 levels: lineLevels, nestedItemRows: nestedItemRows)
+        let markers = layout.markers
         func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
-            if let known = columns[owner] { return known }
-            let column = ownedItem(owner).flatMap { item in
-                layout(ofRow: item.row).map { renderer.listItemColumn($0, depth: owner.depth) }
-            }
-            columns[owner] = column
-            return column
-        }
-        // In document order, so an item's own parent is placed before it:
-        // one walk down the nesting, no recursion however deep it goes, each
-        // item line laid out once — a nested one here, with its parent and
-        // the pass's widths (it measures its indent as well as its marker).
-        for (row, parent) in nestedItemRows {
-            parentColumns[row] = column(ofItem: parent)
-            if parentColumns[row] != nil { _ = layout(ofRow: row) }
+            layout.column(ofItem: owner)
         }
         for (row, start) in zip(pending, starts) {
             let itemColumns = owners.paragraphs.isEmpty && owners.rules.isEmpty ? [] : row.sources.map { source in
@@ -3317,8 +3413,8 @@ struct MarkdownBlockParser: Sendable {
             blocks[row.position] = .text(index: row.index,
                                          renderer.render(joined: row.lines, markers: Array(markers[rows]),
                                                          itemColumns: itemColumns,
-                                                         parents: parentColumns.isEmpty ? [] : rows.map { parentColumns[$0] },
-                                                         layouts: layouts.isEmpty ? [] : rows.map { layouts[$0] },
+                                                         parents: layout.hasParents ? rows.map(layout.parentColumn(atRow:)) : [],
+                                                         layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
                                                          levels: Array(lineLevels[rows])),
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }

@@ -2359,6 +2359,71 @@ final class VerticalRhythmTests: XCTestCase {
 
     // MARK: - Print / PDF
 
+    /// A themed export prints a quote as the window draws it (review of
+    /// T3b, F2): no box, so it is read by its text, exactly as on screen —
+    /// its edges are the screen quote's, a paragraph's plus the quote's
+    /// padding. The standard look keeps print's box and its box edge.
+    func testAQuoteDrawnAsInTheWindowIsReadByItsTextInPrint() throws {
+        let blocks = parse("Text before.\n\n> A quote of one line.\n\nText after.")
+        let index = try XCTUnwrap(blocks.firstIndex { if case .blockquote = $0.content { true } else { false } })
+        let renderer = MarkdownRenderer(theme: theme)
+        let boxed = PrintRhythm.row(for: blocks[index], renderer: renderer, width: 532)
+        XCTAssertEqual(boxed.edges, .box(top: 0, bottom: 0), "print's box: its edge")
+        let window = PrintRhythm.row(for: blocks[index], renderer: renderer, width: 532, quoteBox: false)
+        XCTAssertEqual(window.role, .box)
+        let paragraph = PrintRhythm.row(for: parse("A quote of one line.")[0], renderer: renderer, width: 532)
+        let pad = BlockLayout.Quote.verticalPadding
+        XCTAssertEqual(window.edges.inkAbove, paragraph.edges.inkAbove + pad, accuracy: 0.01)
+        XCTAssertEqual(window.edges.inkBelow, paragraph.edges.inkBelow + pad, accuracy: 0.01)
+        XCTAssertEqual(window.edges.boxAbove, pad)
+        XCTAssertEqual(window.edges.boxBelow, pad)
+        // As the screen reads its quote (`BlockHeightMeasurer.boxRhythm`).
+        let screen = measure(blocks, width: 532).rhythm[index]
+        XCTAssertEqual(window.edges.inkAbove, screen.edges.inkAbove, accuracy: tolerance)
+        XCTAssertEqual(window.edges.inkBelow, screen.edges.inkBelow, accuracy: tolerance)
+    }
+
+    /// D1 (T3b delta review): a quote drawn as in the window starts its bar
+    /// at the x of its list item's text in print — where the item's code
+    /// block starts — at levels 1-3; at the margin the window's indent. The
+    /// boxed quote (the default export) is not drawn by this rule.
+    func testAPrintedQuoteBarStartsAtItsItemsText() throws {
+        for level in 1...3 {
+            let indent = String(repeating: "   ", count: level - 1)
+            var markdown = ""
+            for depth in 0..<level {
+                markdown += String(repeating: "   ", count: depth) + "- Item at level \(depth + 1)\n\n"
+            }
+            markdown += "\(indent)   > A quote under the item.\n\n\(indent)   ```\n\(indent)   code\n\(indent)   ```\n"
+            let blocks = parse(markdown)
+            let quote = try XCTUnwrap(blocks.first { if case .blockquote = $0.content { true } else { false } },
+                                      "level \(level)")
+            let code = try XCTUnwrap(blocks.first { if case .codeBlock = $0.content { true } else { false } },
+                                     "level \(level)")
+            XCTAssertGreaterThan(quote.listIndent, 0, "level \(level): the quote belongs to the item")
+            let quoteIndent = MarkdownRenderer.printedListIndent(quote.listIndent)
+            let bar = quoteIndent + BlockLayout.Quote.printedLeadingInset(printedListIndent: quoteIndent)
+            XCTAssertEqual(bar, MarkdownRenderer.printedListIndent(code.listIndent), accuracy: 0.01,
+                           "level \(level): the bar at the item's text, where its code starts")
+        }
+        XCTAssertEqual(BlockLayout.Quote.printedLeadingInset(printedListIndent: 0), BlockLayout.Quote.leadingInset,
+                       "at the margin: the window's indent")
+    }
+
+    /// The quote's printed indent reaches the view, its body width and the
+    /// rhythm row (MarkdownExport.swift is not compiled here: read).
+    func testThePrintedQuoteIndentIsTheOneRule() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD")
+        let export = try String(contentsOf: app.appendingPathComponent("MarkdownExport.swift"), encoding: .utf8)
+        let rhythm = try String(contentsOf: app.appendingPathComponent("VerticalRhythm.swift"), encoding: .utf8)
+        XCTAssertEqual(export.components(separatedBy: "printedLeadingInset(printedListIndent: listIndent)").count - 1, 2,
+                       "the view's padding and its body width")
+        XCTAssertFalse(export.contains("leadingInset(listInset:"), "never the screen's rule on a printed indent")
+        XCTAssertTrue(rhythm.contains("BlockLayout.Quote.printedLeadingInset(\n"), "the rhythm row's width")
+        XCTAssertFalse(rhythm.contains("BlockLayout.Quote.leadingInset("), "never the screen's rule in print")
+    }
+
     func testPrintGapsMatchTheScreen() {
         let markdown = """
         ---
