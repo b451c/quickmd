@@ -1706,6 +1706,7 @@ final class ParserTests: XCTestCase {
         // and a blank line before it.
         XCTAssertEqual(drawn(parse("[x]: http://y\n\"title\" more\n\nSee [x].")), ["\"title\" more", "See x."])
         XCTAssertEqual(drawn(parse("[x]: http://y\n(a (b) c)\n\nSee [x].")), ["(a (b) c)", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n(a (b)\n\nSee [x].")), ["(a (b)", "See x."])
         XCTAssertEqual(drawn(parse("[x]: http://y\n\"open\n\nnever closed\"\n\nSee [x].")),
                        ["\"open", "never closed\"", "See x."])
         XCTAssertEqual(drawn(parse("[x]: http://y\n\n\"title\"\n\nSee [x].")), ["\"title\"", "See x."])
