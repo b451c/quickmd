@@ -43,7 +43,8 @@ struct ReviewPromptTrigger: ViewModifier {
     let isRendered: Bool
     let isEditing: Bool
     /// The hosting window (`MarkdownView.hostWindow`), nil until attached.
-    let window: NSWindow?
+    /// Weak: this modifier lives in the graph the window owns (T10).
+    let window: WeakWindowRef
 
     static let requiredDisplay: TimeInterval = 60
     private static let tick: UInt64 = 1_000_000_000
@@ -62,7 +63,7 @@ struct ReviewPromptTrigger: ViewModifier {
     func body(content: Content) -> some View {
         content
             .task(id: Arming(isRendered: isRendered, isEditing: isEditing,
-                             window: window.map(ObjectIdentifier.init))) {
+                             window: window.window.map(ObjectIdentifier.init))) {
                 await run()
             }
     }
@@ -77,7 +78,9 @@ struct ReviewPromptTrigger: ViewModifier {
             didRecordOpen = true
             policy.recordDocumentOpened(now: Date())
         }
-        guard !isEditing, let window, Self.canRequest(policy) else { return }
+        // Strong only for this run of the task, which ends when it is
+        // cancelled (`waitUntilKey` returns false) or the prompt is decided.
+        guard !isEditing, let window = window.window, Self.canRequest(policy) else { return }
 
         var countdown = ReviewPromptCountdown(required: Self.requiredDisplay)
         while !Task.isCancelled {
