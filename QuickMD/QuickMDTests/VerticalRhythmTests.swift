@@ -2465,96 +2465,112 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(full.filter { $0.block == 2 }.map(\.height).reduce(0, +), 1500)
     }
 
-    // MARK: A printed heading keeps every glyph (P2)
+    // MARK: A printed segment's clip (P2, P4)
 
-    /// The pixel rows holding ink in `bitmap` (dark enough to be a glyph's
-    /// body, not its antialiased edge): first and last, from the top.
-    private static func inkRows(_ bitmap: NSBitmapImageRep) -> ClosedRange<Int>? {
-        var first: Int?, last: Int?
-        for y in 0..<bitmap.pixelsHigh {
-            for x in 0..<bitmap.pixelsWide {
-                guard let colour = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                let luminance = (colour.redComponent + colour.greenComponent + colour.blueComponent) / 3
-                if colour.alphaComponent > 0.5, luminance < 0.5 {
-                    if first == nil { first = y }
-                    last = y
+    /// Ink in a grey bitmap: the bounds, in points, of the pixels darker
+    /// than mid grey (a glyph's body, not its antialiased edge), read from
+    /// the raw bytes (`colorAt` and a colour conversion per pixel made the
+    /// test take 59 s; P4 of the rev-t9 review). The bitmap's first row is
+    /// the top; `origin` is the point its top left pixel stands for.
+    private static func ink(in bitmap: CGContext, scale: CGFloat, origin: CGPoint) -> CGRect? {
+        guard let data = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        var top: Int?, bottom = 0, left = Int.max, right = 0
+        let width = bitmap.width, words = width / 8
+        for row in 0..<bitmap.height {
+            let line = data + row * bitmap.bytesPerRow
+            // Eight pixels at a time: a byte under 128 has its top bit clear
+            // (the test runs unoptimized). Only the row's own bytes: the
+            // padding after them is not the picture.
+            var inked = false
+            UnsafeRawPointer(line).withMemoryRebound(to: UInt64.self, capacity: words) { word in
+                for index in 0..<words where word[index] & 0x8080_8080_8080_8080 != 0x8080_8080_8080_8080 {
+                    inked = true
                     break
                 }
             }
+            if !inked { inked = (words * 8..<width).contains { line[$0] < 128 } }
+            guard inked, let first = (0..<width).first(where: { line[$0] < 128 }),
+                  let last = (0..<width).last(where: { line[$0] < 128 }) else { continue }
+            if top == nil { top = row }
+            bottom = row
+            left = min(left, first)
+            right = max(right, last)
         }
-        guard let first, let last else { return nil }
-        return first...last
+        guard let top else { return nil }
+        return CGRect(x: origin.x + CGFloat(left) / scale, y: origin.y + CGFloat(top) / scale,
+                      width: CGFloat(right - left + 1) / scale, height: CGFloat(bottom - top + 1) / scale)
     }
 
-    private static func whiteBitmap(width: Int, height: Int) -> NSBitmapImageRep {
-        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
-                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-        NSColor.white.setFill()
-        NSRect(x: 0, y: 0, width: width, height: height).fill()
-        NSGraphicsContext.restoreGraphicsState()
+    /// A white grey bitmap of `size` points at `scale`.
+    private static func greyBitmap(_ size: CGSize, scale: CGFloat) -> CGContext {
+        let width = Int((size.width * scale).rounded(.up)), height = Int((size.height * scale).rounded(.up))
+        let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.scaleBy(x: scale, y: scale)
         return bitmap
     }
 
-    /// `view` printed alone on a US Letter page exactly as Print and Export
-    /// draw `block` (`PrintRhythm.drawSegment`), the page rasterized at
-    /// `scale`: its ink rows.
+    /// What Print and Export draw for one segment (`PrintRhythm.drawSegment`
+    /// on a US Letter page, 40 pt margins, the 532 pt column): `view`
+    /// placed `yOffset` below the top margin, showing `slice` of it (nil:
+    /// the whole view). Rasterized at `scale` in ONE band of the page — its
+    /// full width, `band` pt above and below the segment — not the page.
+    /// `segment`: where the segment stands; `ink`: what it drew; both in
+    /// page points from the page's top left.
     @MainActor
-    private static func printedInkRows<V: View>(_ view: V, of block: MarkdownBlock, scale: CGFloat) -> ClosedRange<Int>? {
-        let data = NSMutableData()
-        var page = CGRect(x: 0, y: 0, width: 612, height: 792)
-        guard let consumer = CGDataConsumer(data: data),
-              let pdf = CGContext(consumer: consumer, mediaBox: &page, nil) else { return nil }
-        pdf.beginPDFPage(nil)
+    private static func printedSegment<V: View>(_ view: V, inkMayLeaveFrame: Bool, yOffset: CGFloat = 100,
+                                                slice: (offset: CGFloat, height: CGFloat)? = nil,
+                                                scale: CGFloat = 2, band: CGFloat = 40)
+        -> (segment: CGRect, ink: CGRect?)? {
+        var result: (segment: CGRect, ink: CGRect?)?
         ImageRenderer(content: view).render { size, renderInContext in
-            PrintRhythm.drawSegment(in: pdf, pageHeight: 792, margin: 40, contentWidth: 532, yOffset: 100,
-                                    viewHeight: size.height, sliceOffset: 0, sliceHeight: size.height,
-                                    inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(block)) {
+            let sliceHeight = slice?.height ?? size.height
+            let segment = CGRect(x: 40, y: 40 + yOffset, width: 532, height: sliceHeight)
+            let bitmap = greyBitmap(CGSize(width: 612, height: sliceHeight + 2 * band), scale: scale)
+            // The bitmap's top row is `band` above the segment (PDF space:
+            // origin at the page's bottom left).
+            let top = segment.minY - band
+            let bottomInPDF = 792 - top - CGFloat(bitmap.height) / scale
+            bitmap.translateBy(x: 0, y: -bottomInPDF)
+            PrintRhythm.drawSegment(in: bitmap, pageHeight: 792, margin: 40, contentWidth: 532, yOffset: yOffset,
+                                    viewHeight: size.height, sliceOffset: slice?.offset ?? 0,
+                                    sliceHeight: sliceHeight, inkMayLeaveFrame: inkMayLeaveFrame) {
                 renderInContext($0)
             }
+            result = (segment, ink(in: bitmap, scale: scale, origin: CGPoint(x: 0, y: top)))
         }
-        pdf.endPDFPage()
-        pdf.closePDF()
-        guard let document = CGPDFDocument(CGDataProvider(data: data as CFData)!),
-              let pdfPage = document.page(at: 1) else { return nil }
-        let bitmap = whiteBitmap(width: Int(612 * scale), height: Int(792 * scale))
-        NSGraphicsContext.saveGraphicsState()
-        let context = NSGraphicsContext(bitmapImageRep: bitmap)!
-        NSGraphicsContext.current = context
-        context.cgContext.scaleBy(x: scale, y: scale)
-        context.cgContext.drawPDFPage(pdfPage)
-        NSGraphicsContext.restoreGraphicsState()
-        return inkRows(bitmap)
+        return result
     }
 
     /// `title` as the screen draws a heading (its AppKit attributes, one
-    /// text layout), with room all round, at `scale`: its ink rows.
-    private static func screenInkRows(_ title: AttributedString, scale: CGFloat) -> ClosedRange<Int>? {
+    /// text layout), with room all round, at `scale`: its ink.
+    private static func screenInk(_ title: AttributedString, scale: CGFloat) -> CGRect? {
         guard let text = try? NSAttributedString(title, including: \.appKit) else { return nil }
-        let bitmap = whiteBitmap(width: Int(600 * scale), height: Int(200 * scale))
+        let bitmap = greyBitmap(CGSize(width: 572, height: 120), scale: scale)
         NSGraphicsContext.saveGraphicsState()
-        let context = NSGraphicsContext(bitmapImageRep: bitmap)!
-        NSGraphicsContext.current = context
-        context.cgContext.scaleBy(x: scale, y: scale)
-        text.draw(with: NSRect(x: 20, y: 40, width: 532, height: 120), options: [.usesLineFragmentOrigin])
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
+        text.draw(with: NSRect(x: 20, y: 30, width: 532, height: 60), options: [.usesLineFragmentOrigin])
         NSGraphicsContext.restoreGraphicsState()
-        return inkRows(bitmap)
+        return ink(in: bitmap, scale: scale, origin: .zero)
     }
 
     /// P2 of the T3f review (in 1.16 too): print drew each block clipped to
     /// its frame, and SwiftUI `Text` gives some fonts a line shorter than
     /// their glyphs, so a printed heading lost the bottom of its g and y (and
-    /// the top of an accent over a capital). Now the ink rows of a printed
-    /// H1 — accent, x-height, descenders — are the screen's at the same size:
-    /// the system font and Settings fonts; one of those fonts reaches outside
-    /// the line SwiftUI gives it (the control: the case is exercised).
+    /// the top of an accent over a capital). The ink of a printed H1 —
+    /// accent, x-height, descenders — is the screen's at the same size, for
+    /// the system font and the Settings fonts this Mac has (a font that is
+    /// not installed is skipped: whether one reaches outside its line is the
+    /// OS's business, so the case is exercised by
+    /// `testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame`).
     @MainActor
     func testAPrintedHeadingKeepsEveryGlyphOfItsFont() {
         let scale: CGFloat = 4
-        var glyphsLeaveTheirLine = false
+        let installed = Set(NSFontManager.shared.availableFontFamilies)
         for family in [nil, "Hiragino Sans", "Georgia"] as [String?] {
+            if let family, !installed.contains(family) { continue }
             // The export theme with that Settings body font (`exportTheme`).
             let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family, code: nil))
             let title = MarkdownRenderer(theme: theme).renderHeader("Ågyp", level: 1)
@@ -2565,16 +2581,67 @@ final class VerticalRhythmTests: XCTestCase {
                 .background(Color.white)
                 .frame(width: 532)
                 .fixedSize(horizontal: false, vertical: true)
-            guard let screen = Self.screenInkRows(title, scale: scale),
-                  let printed = Self.printedInkRows(view, of: block, scale: scale),
-                  let frame = ImageRenderer(content: view).nsImage?.size.height else {
+            guard let screen = Self.screenInk(title, scale: scale),
+                  let printed = Self.printedSegment(view, inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(block),
+                                                    scale: scale, band: 20)?.ink else {
                 return XCTFail("\(family ?? "system"): nothing drawn")
             }
-            XCTAssertEqual(printed.count, screen.count, accuracy: 1,
+            XCTAssertEqual(printed.height, screen.height, accuracy: 1 / scale,
                            "\(family ?? "system"): the printed heading's ink rows are the screen's")
-            if CGFloat(screen.count) / scale > frame + 0.5 { glyphsLeaveTheirLine = true }
         }
-        XCTAssertTrue(glyphsLeaveTheirLine, "control: a font whose glyphs reach outside SwiftUI's line is among them")
+    }
+
+    /// How far, at least, a freed segment's ink reaches past its frame here.
+    private static let freedInk: CGFloat = 4
+
+    /// The print clip by itself, with a synthetic view whose ink is exact: a
+    /// black bar 600 × 100 pt in a 532 × 20 frame — 34 pt past the column on
+    /// each side, 40 pt past the frame above and below (P4 of the rev-t9
+    /// review; the control no longer rests on a font this OS happens to draw
+    /// past its line). Per kind of block:
+    /// - bare text printed whole — heading, paragraph, list item, rule — is freed
+    ///   above and below its frame, never past the column (`inkMayLeaveFrame`);
+    /// - a box (code, quote, alert, table, front matter, formula, picture)
+    ///   keeps its frame;
+    /// - a slice of bare text keeps its slice: that cut is the page break.
+    @MainActor
+    func testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame() {
+        let bar = Color.black.frame(width: 600, height: 100).frame(width: 532, height: 20)
+        let column: ClosedRange<CGFloat> = 40...572
+        func check(_ name: String, _ markdown: String, freed: Bool, slice: (offset: CGFloat, height: CGFloat)? = nil) {
+            guard let block = MarkdownBlockParser(colorScheme: .light).parse(markdown).first else {
+                return XCTFail("\(name): no block")
+            }
+            XCTAssertEqual(PrintRhythm.inkMayLeaveFrame(block), freed, name)
+            guard let printed = Self.printedSegment(bar, inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(block),
+                                                    slice: slice),
+                  let ink = printed.ink else { return XCTFail("\(name): nothing drawn") }
+            let segment = printed.segment
+            // In x: the column, always.
+            XCTAssertEqual(ink.minX, column.lowerBound, accuracy: 0.5, "\(name): left edge")
+            XCTAssertEqual(ink.maxX, column.upperBound, accuracy: 0.5, "\(name): right edge")
+            if freed && slice == nil {
+                XCTAssertLessThan(ink.minY, segment.minY - Self.freedInk, "\(name): freed above its frame")
+                XCTAssertGreaterThan(ink.maxY, segment.maxY + Self.freedInk, "\(name): freed below its frame")
+            } else {
+                XCTAssertEqual(ink.minY, segment.minY, accuracy: 0.5, "\(name): top at the frame")
+                XCTAssertEqual(ink.maxY, segment.maxY, accuracy: 0.5, "\(name): bottom at the frame")
+            }
+        }
+        check("heading", "# Title", freed: true)
+        check("paragraph", "A paragraph.", freed: true)
+        check("list item", "- an item", freed: true)
+        check("code", "```swift\nlet x = 1\n```", freed: false)
+        check("quote", "> A quote.", freed: false)
+        check("alert", "> [!NOTE]\n> A note.", freed: false)
+        check("table", "| a |\n|---|\n| 1 |", freed: false)
+        check("front matter", "---\ntitle: Report\n---\n", freed: false)
+        check("formula", "$$\nx^2\n$$", freed: false)
+        check("picture", "![alt](a.png)", freed: false)
+        check("rule", "***", freed: true)
+        // A paragraph taller than a page prints in slices: each keeps its own.
+        check("paragraph slice", "A paragraph.", freed: true, slice: (offset: 4, height: 12))
+        check("paragraph first slice", "A paragraph.", freed: true, slice: (offset: 0, height: 12))
     }
 
 }
