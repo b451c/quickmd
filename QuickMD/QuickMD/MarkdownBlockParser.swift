@@ -1664,8 +1664,20 @@ struct MarkdownBlockParser: Sendable {
         // There is text: a scalar that is not white space.
         let start = MarkdownRenderer.isListItem(lines[first])
             ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
-        let end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
+        var end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
+        // A last line `a\␣` keeps the space it was given (`keepingHardBreaks`):
+        // without it the backslash would read as a break and vanish.
+        if endsInOddBackslashes(body[...end]), body.index(after: end) < body.endIndex {
+            end = body.index(after: end)
+        }
         return String(body[start...end])
+    }
+
+    /// Whether `scalars` end in an odd run of backslashes — an unescaped
+    /// one last: at a line's end, a hard break (`endsWithHardBreak`).
+    private static func endsInOddBackslashes<S: BidirectionalCollection>(_ scalars: S) -> Bool
+    where S.Element == Unicode.Scalar {
+        scalars.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1
     }
 
     /// The body's lines read trimmed of their trailing spaces and tabs, as
@@ -1679,14 +1691,24 @@ struct MarkdownBlockParser: Sendable {
     /// searched, copied and printed text is what it was. A fence's lines
     /// (`quoteBodyFences`) are read trimmed whatever they end in, as in 1.16.
     /// The join runs only for a body with a candidate (two trailing spaces).
+    ///
+    /// Read trimmed, a line ending in a backslash and white space (`a\␣`,
+    /// `a\⇥`) would end in the backslash — a backslash break, where the
+    /// document's own line is no break and shows "a\ b" (GitHub too; 1.16
+    /// broke it in a quote): such a line keeps one space after the
+    /// backslash.
     private static func keepingHardBreaks(_ lines: [String]) -> [String] {
         func trimmed(_ line: String) -> String {
             let scalars = line.unicodeScalars
             guard let last = scalars.lastIndex(where: { $0 != " " && $0 != "\t" }) else { return "" }
             return String(scalars[...last])
         }
-        let bare = lines.map(trimmed)
+        var bare = lines.map(trimmed)
         let fences = quoteBodyFences(bare)
+        for index in bare.indices where bare[index].utf8.count < lines[index].utf8.count
+            && !fences.opens[index] && !fences.inside[index] && endsInOddBackslashes(bare[index].unicodeScalars) {
+            bare[index] += " "
+        }
         let candidates = lines.indices.filter { index in
             lines[index].hasSuffix("  ") && !fences.opens[index] && !fences.inside[index]
         }

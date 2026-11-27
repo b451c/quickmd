@@ -139,6 +139,34 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(bodies("> a\n>   \n> b"), ["a\n \nb"])
     }
 
+    /// A backslash followed by white space that is no hard break is the
+    /// text the document's own lines make of it: the trim used to leave a
+    /// line-ending backslash, a backslash break (1.16 too), so `> a\␣⏎> b`
+    /// and `> a\⇥⏎> b` drew two lines where the same lines outside a quote
+    /// and GitHub draw "a\ b", and `> a\␣` before a nested quote lost its
+    /// backslash. Such a line keeps one space after the backslash; two
+    /// spaces still break as outside. A fence's lines read as before (Q6).
+    func testABackslashBeforeWhiteSpaceReadsAsOutsideAQuote() throws {
+        func outsideText(_ markdown: String) throws -> String {
+            guard case .text(let text) = try XCTUnwrap(parse(markdown).first).content else {
+                throw XCTSkip("no text in \(markdown.debugDescription)")
+            }
+            var shown = String(text.characters)
+            while shown.hasSuffix("\n") { shown.removeLast() }
+            return shown
+        }
+        for (quote, outside) in [("> a\\ \n> b", "a\\ \nb"), ("> a\\\t\n> b", "a\\\t\nb"),
+                                 ("> a\\  \n> b", "a\\  \nb"), ("> a\\ \n> > b", "a\\ \n> b"),
+                                 ("> [!NOTE]\n> a\\ \n> b", "a\\ \nb"), ("> - a\\ \n> b", "- a\\ \nb"),
+                                 ("> a\\\\ \n> b", "a\\\\ \nb")] {
+            XCTAssertEqual(bodies(quote).first, try outsideText(outside), quote.debugDescription)
+        }
+        XCTAssertEqual(bodies("> a\\ \n> b"), ["a\\ b"])
+        XCTAssertEqual(bodies("> a\\ \n> > b"), ["a\\", "b"])
+        // A fence's lines as in 1.16 (a quote's fence is text there).
+        XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["``` a\n```"])
+    }
+
     /// The trailing white space is kept only where it makes a hard break —
     /// a text line the soft-break join then ends (`joinSoftBreaksIndexed`
     /// decides, compared with the line read trimmed) — and the body is
