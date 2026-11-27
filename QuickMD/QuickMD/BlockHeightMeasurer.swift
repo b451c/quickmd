@@ -1554,6 +1554,11 @@ enum BlockTextConverter {
     /// nil is the body text's, 14 × `fontScale` (paragraphs, quotes, table
     /// cells); a heading passes its own (`makeMathString`). `ground`: what
     /// the formulas are drawn on when it is not the page (`MathGround`).
+    ///
+    /// Converted with `\.documentText` (`DocumentTextAttributes.swift`):
+    /// AppKit's attributes, the task box's tag (`TaskBoxLine`) and the
+    /// footnote marks (where a reference or a note sits in what the view laid
+    /// out, `FootnoteLinks`), which `\.appKit` alone would drop.
     static func makeNSAttributedString(from attributed: AttributedString,
                                        hasInlineMath: Bool,
                                        theme: MarkdownTheme,
@@ -1562,8 +1567,6 @@ enum BlockTextConverter {
                                        ground: NSColor? = nil,
                                        math: MathRendering) -> NSAttributedString {
         let mathFontSize = mathFontSize ?? 14 * fontScale
-        // `documentText`: AppKit's attributes and the task box's tag
-        // (`TaskBoxLine`), which `\.appKit` alone would drop.
         guard hasInlineMath else {
             return (try? NSAttributedString(attributed, including: \.documentText))
                 ?? NSAttributedString(string: String(attributed.characters))

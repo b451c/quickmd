@@ -285,9 +285,10 @@ final class InlineSyntaxTests: XCTestCase {
         XCTAssertEqual(structure("[a [b][r] c][r]" + definitions),
                        "[a <https://r.example>{b} c]<https://r.example>{r}")
         // A footnote reference inside `~~…~~` / `***…***` is a reference
-        // (their content is parsed since 1.15); inside code it is text.
+        // (their content is parsed since 1.15) and a link to its note
+        // (v1.17); inside code it is text.
         XCTAssertEqual(structure("~~x[^n]~~ and ***y[^n]*** and `[^n]`" + definitions),
-                       "S{x}BS{\u{00B9}} and BI{y\u{00B9}} and C{[^n]}")
+                       "S{x}BS<#fn:1>{\u{00B9}} and BI{y}BI<#fn:1>{\u{00B9}} and C{[^n]}")
     }
 
     // MARK: - Autolinks
@@ -493,15 +494,19 @@ final class InlineSyntaxTests: XCTestCase {
     }
 
     /// The footnote numbering scan reads a text as the renderer draws it:
-    /// a link's destination holds no reference, its text and an image's alt
-    /// do. GitHub: `[t](x[^a]) then[^b]` numbers b only (a unlisted);
-    /// `<y [^a]>` destinations too.
+    /// a link's destination holds no reference, its text does; a picture
+    /// the renderer draws holds none (its alt is drawn as plain text, v1.17
+    /// T2d; GitHub numbers it). GitHub: `[t](x[^a]) then[^b]` numbers b only
+    /// (a unlisted); `<y [^a]>` destinations too.
     func testFootnoteScanSkipsLinkDestinations() {
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[t](x[^a]) then[^b] and [u](<y [^a]>)",
                                                     defined: ["a", "b"]), ["b"])
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[![i](img)](u[^a]) x[^b] [t [^a]](v)",
                                                     defined: ["a", "b"]), ["b", "a"])
-        XCTAssertEqual(FootnoteReferenceScan.labels(in: "![x [^a]](y[^b])", defined: ["a", "b"]), ["a"])
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "![x [^a]](y[^b])", defined: ["a", "b"]), [])
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "![x [^a]][pic] and ![y [^b]][none]", defined: ["a", "b"],
+                                                    references: ["pic": "p.png"]), ["b"],
+                       "a reference picture is one only with its definition")
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[a [b](x) c](y[^a])", defined: ["a"]), ["a"],
                        "the inner link wins, so the outer `](y…)` is text")
     }

@@ -23,8 +23,12 @@ final class FootnoteTests: XCTestCase {
 
     /// The footnote list's entries (the synthetic last block, rule dropped),
     /// or nil when the document lists no footnote.
+    /// Read as copy and print read them: without the back links (v1.17,
+    /// pinned by `FootnoteLinksTests`).
     private func notes(_ blocks: [MarkdownBlock]) -> [String]? {
-        guard let last = blocks.last, let shown = text(last), shown.hasPrefix("─") else { return nil }
+        guard let last = blocks.last, case .text(let list) = last.content,
+              let shown = text(.footnoteList(index: 0, FootnoteLinks.removingBackLinks(list), sourceLine: 0)),
+              shown.hasPrefix("─") else { return nil }
         return Array(shown.components(separatedBy: "\n").dropFirst())
     }
 
@@ -122,20 +126,75 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(notes(blocks), ["1. A", "2. B"])
     }
 
-    /// A definition's text counts where the definition STANDS (GitHub walks
-    /// the document): `P1{b=1}`, then `[^a]: A refers{c=2}` above `P2{a=3}`;
-    /// list B, C, A. And a footnote cited only by an UNREFERENCED definition
-    /// is still listed (`P1{b=1}`, list B, Y — X dropped).
+    /// A listed definition's text counts where the definition STANDS (as
+    /// GitHub walks the document): `P1{b=1}`, then `[^a]: A refers{c=2}`
+    /// above `P2{a=3}`; list B, C, A.
     func testReferencesInsideDefinitionsCountWhereTheDefinitionStands() {
         let blocks = parse("P1[^b]\n\n[^a]: A refers[^c].\n\nP2[^a]\n\n[^b]: B\n[^c]: C\n")
         XCTAssertEqual(bodyTexts(blocks), ["P1\u{00B9}", "P2\u{00B3}"])
         XCTAssertEqual(notes(blocks), ["1. B", "2. C", "3. A refers\u{00B2}."])
 
-        let orphan = parse("P1[^b]\n\n[^x]: X refers[^y].\n[^b]: B\n[^y]: Y\n")
-        XCTAssertEqual(notes(orphan), ["1. B", "2. Y"])
-
         // A footnote that cites itself keeps its number (`self{a=1}`).
         XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: self[^a] ref\n")), ["1. self\u{00B9} ref"])
+    }
+
+    /// A note is listed — and numbered — only when the reader can see a
+    /// reference to it (v1.17 T2d, X6): cited only by a definition nothing
+    /// cites (that definition is never drawn), only by a duplicate
+    /// definition (never shown), or only in a picture's alt text (drawn as
+    /// "[Image: …]" with the brackets as written, or not at all), it is
+    /// not listed. A note cited by a LISTED note still is, at that
+    /// definition's place; a citation that does not count gives no number.
+    /// 1.16 listed such notes (as GitHub does, whose back link there goes
+    /// nowhere): `P1{b=1}` listed B, Y.
+    func testANoteCitedOnlyWhereNothingIsDrawnIsNotListed() {
+        XCTAssertEqual(notes(parse("P1[^b]\n\n[^x]: X refers[^y].\n[^b]: B\n[^y]: Y\n")), ["1. B"])
+        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: A\n[^x]: X[^y]\n[^y]: Y[^z]\n[^z]: Z\n")), ["1. A"], "a chain")
+        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: first\n[^a]: second cites[^d]\n[^d]: D\n")), ["1. first"],
+                       "a duplicate")
+        XCTAssertEqual(notes(parse("Text[^a].\n\n![pic[^p]](x.png)\n\nInline ![pic[^q]](y.png) here.\n\n"
+                                   + "![ref pic[^r]][img]\n\n[img]: z.png\n[^a]: A\n[^p]: P\n[^q]: Q\n[^r]: R\n")),
+                       ["1. A"], "alt text")
+        XCTAssertEqual(notes(parse("P[^b]\n\n[^b]: B cites[^c].\n[^c]: C\n")), ["1. B cites\u{00B2}.", "2. C"],
+                       "a listed note's citation counts")
+        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: A[^b]\n[^b]: B[^c]\n[^c]: C\n")),
+                       ["1. A\u{00B2}", "2. B\u{00B3}", "3. C"], "a chain of listed notes")
+        XCTAssertEqual(notes(parse("[^x]: X[^b]\n\nP[^a] and[^b]\n\n[^a]: A\n[^b]: B\n")), ["1. A", "2. B"],
+                       "an uncounted citation above gives no number")
+        // A link's text is drawn: a reference there counts.
+        XCTAssertEqual(notes(parse("[text[^a]](https://example.com)\n\n[^a]: A\n")), ["1. A"])
+    }
+
+    /// Whatever the parser turns into a picture draws no reference (review
+    /// F1 of T2d): an HTML `<img>` alone on its line, a row of them, a
+    /// `<picture>`, a linked HTML picture, and an image row mixing Markdown
+    /// and HTML — an alt holding `[^p]` cites nothing, so note p is not
+    /// listed and the first DRAWN reference is number 1. Decided by the
+    /// parser's own result for those lines (`.image` / `.imageRow`), never
+    /// by a second pattern. Text around an `<img>` keeps the line a
+    /// paragraph: that stays as the renderer draws it.
+    func testAnHTMLPictureCitesNoFootnote() {
+        let tail = "\n\nBody[^b].\n\n[^p]: P\n[^b]: B\n"
+        let pictures = [
+            "<img src=\"x.png\" alt=\"a [^p]\">",
+            "<img src=\"x.png\" alt=\"a [^p]\"> <img src=\"y.png\" alt=\"b\">",
+            "<picture>\n<source srcset=\"x.webp\">\n<img src=\"x.png\" alt=\"a [^p]\">\n</picture>",
+            "<a href=\"https://example.com\"><img src=\"x.png\" alt=\"a [^p]\"></a>",
+            "![m](m.png)\n<img src=\"x.png\" alt=\"a [^p]\">",
+            "<img src=\"x.png\" alt=\"a [^p]\">\n![m [^p]](m.png)",
+        ]
+        for picture in pictures {
+            let blocks = parse(picture + tail)
+            XCTAssertTrue(blocks.contains { block in
+                switch block.content { case .image, .imageRow: return true; default: return false }
+            }, "a picture: \(picture)")
+            XCTAssertEqual(notes(blocks), ["1. B"], picture)
+            XCTAssertTrue(bodyTexts(blocks).contains("Body\u{00B9}."), "\(bodyTexts(blocks)) \(picture)")
+        }
+        // A Markdown picture and a tag on ONE line is a paragraph: the tag
+        // is drawn as text, its reference too — it counts.
+        let drawn = parse("![m](m.png) <img src=\"x.png\" alt=\"a [^p]\">" + tail)
+        XCTAssertEqual(notes(drawn), ["1. P", "2. B"])
     }
 
     /// GitHub: `` `x[^a]` `` and a fenced `[^a]` are code, `\[^a]` is text —
@@ -200,7 +259,12 @@ final class FootnoteTests: XCTestCase {
         func shape(_ md: String) -> (body: String?, links: [String], notes: [String]?) {
             let blocks = parse(md)
             guard case .text(let attr) = blocks[0].content else { return (nil, [], notes(blocks)) }
-            return (text(blocks[0]), attr.runs.compactMap { $0.link?.absoluteString }, notes(blocks))
+            // The text's links; the reference's own link to its note (v1.17)
+            // is `FootnoteLinksTests`'.
+            let links = attr.runs.compactMap { run in
+                FootnoteLinks.aim(ofLink: run.link) == nil ? run.link?.absoluteString : nil
+            }
+            return (text(blocks[0]), links, notes(blocks))
         }
         let under = shape("Text[^a] and [x].\n\n[^a]: note\n[x]: https://example.com\n")
         XCTAssertEqual(under.body, "Text\u{00B9} and [x].")
@@ -360,12 +424,14 @@ final class FootnoteTests: XCTestCase {
                        ["1. A", "2. B", "3. C"])
     }
 
-    /// R4: the references inside a DUPLICATE definition count where it
-    /// stands, though it is not listed (GitHub `Ref{a=1}`, `X{b=3} Y{c=2}`).
-    func testReferencesInADuplicateDefinitionCount() {
+    /// R4: the references inside a DUPLICATE definition, which is never
+    /// shown, count for nothing (v1.17 T2d; GitHub counts them where the
+    /// duplicate stands, `X{b=3} Y{c=2}`, and 1.16 did): `Ref{a=1}`,
+    /// `X{b=2} Y{c=3}`.
+    func testReferencesInADuplicateDefinitionCountForNothing() {
         let blocks = parse("Ref[^a].\n\n[^a]: A\n[^a]: dup see[^c]\n\nX[^b] Y[^c]\n\n[^b]: B\n[^c]: C\n")
-        XCTAssertEqual(bodyTexts(blocks), ["Ref\u{00B9}.", "X\u{00B3} Y\u{00B2}"])
-        XCTAssertEqual(notes(blocks), ["1. A", "2. C", "3. B"])
+        XCTAssertEqual(bodyTexts(blocks), ["Ref\u{00B9}.", "X\u{00B2} Y\u{00B3}"])
+        XCTAssertEqual(notes(blocks), ["1. A", "2. B", "3. C"])
     }
 
     /// R5: after a link definition at the footnote's start a lazy line is
