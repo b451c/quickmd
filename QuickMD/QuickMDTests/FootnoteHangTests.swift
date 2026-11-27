@@ -176,6 +176,51 @@ final class FootnoteHangTests: XCTestCase {
         XCTAssertGreaterThan(checked, 15)
     }
 
+    /// Nothing above the list moves: every block before it is the same —
+    /// its attributed string byte for byte, its id, its line, its measured
+    /// height at two widths — whether the notes need the hang (long notes,
+    /// a second paragraph, a list, code) or are one short line each; and no
+    /// line above carries a head indent (the fixture's heading and paragraph
+    /// have none of their own), so the hang reaches nothing there. The
+    /// window's pixels above the list are checked by the board's probe.
+    func testNothingAboveTheListMovesWhatTheNotesHoldDecidesNothingThere() throws {
+        let prose = Self.document.components(separatedBy: "\n[^1]:").first! + "\n"
+        let oneLine = prose + (1...10).map { "[^\($0)]: Note \($0)." }.joined(separator: "\n") + "\n"
+        let math = MathRendering(inlineImage: { _, _, _ in NSImage(size: NSSize(width: 24, height: 12)) },
+                                 displayHeight: { _, _, _ in 40 })
+        let hung = MarkdownBlockParser(theme: theme, fontScale: 1).parse(Self.document)
+        let flat = MarkdownBlockParser(theme: theme, fontScale: 1).parse(oneLine)
+        XCTAssertTrue(hung.last?.isFootnoteList == true && flat.last?.isFootnoteList == true)
+        XCTAssertEqual(hung.count, flat.count)
+        let above = hung.count - 1
+        XCTAssertGreaterThan(above, 1)
+        for index in 0..<above {
+            let (a, b) = (hung[index], flat[index])
+            XCTAssertEqual(a.id, b.id, "block \(index)")
+            XCTAssertEqual(a.sourceLine, b.sourceLine, "block \(index)")
+            if case .text(let left) = a.content, case .text(let right) = b.content {
+                XCTAssertEqual(left, right, "block \(index)")
+                let leftNS = try NSAttributedString(left, including: \.documentText)
+                let rightNS = try NSAttributedString(right, including: \.documentText)
+                XCTAssertTrue(leftNS.isEqual(to: rightNS), "block \(index), AppKit attributes")
+                leftNS.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: leftNS.length)) { value, _, _ in
+                    guard let style = value as? NSParagraphStyle else { return }
+                    XCTAssertEqual(style.headIndent, 0, "block \(index)")
+                    XCTAssertEqual(style.firstLineHeadIndent, 0, "block \(index)")
+                }
+            } else {
+                XCTAssertEqual(String(describing: a.content), String(describing: b.content), "block \(index)")
+            }
+        }
+        for width: CGFloat in [496, 336] {
+            let left = BlockHeightMeasurer.measure(blocks: hung, theme: theme, fontScale: 1, contentWidth: width, math: math)
+            let right = BlockHeightMeasurer.measure(blocks: flat, theme: theme, fontScale: 1, contentWidth: width, math: math)
+            XCTAssertEqual(Array(left.table.heights.prefix(above)), Array(right.table.heights.prefix(above)), "width \(width)")
+            XCTAssertEqual(Array(left.table.kinds.prefix(above)), Array(right.table.kinds.prefix(above)), "width \(width)")
+            XCTAssertGreaterThan(left.table.heights[above], right.table.heights[above], "the lists differ, width \(width)")
+        }
+    }
+
     /// What the list measures at is what it draws at: the row's height is
     /// the hung text's (the measurer and the view lay out the same string),
     /// and the hang is in it — the hung lines are shorter, so the list never
