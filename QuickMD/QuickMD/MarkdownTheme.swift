@@ -189,11 +189,11 @@ struct MarkdownTheme: Sendable, Identifiable {
         codeBackgroundColor: Color(hex: "EEE8D5"),
         headerBackgroundColor: Color(hex: "EEE8D5"),
         borderColor: Color(hex: "93A1A1").opacity(0.3),
-        keywordColor: Color(hex: "859900"),
-        stringColor: Color(hex: "2AA198"),
-        commentColor: Color(hex: "93A1A1"),
-        numberColor: Color(hex: "D33682"),
-        typeColor: Color(hex: "B58900"),
+        keywordColor: Color(hex: "606F00"),
+        stringColor: Color(hex: "00756E"),
+        commentColor: Color(hex: "5E6B6B"),
+        numberColor: Color(hex: "C22374"),
+        typeColor: Color(hex: "846300"),
         checkboxColor: Color(hex: "849700")
     )
 
@@ -209,11 +209,11 @@ struct MarkdownTheme: Sendable, Identifiable {
         codeBackgroundColor: Color(hex: "073642"),
         headerBackgroundColor: Color(hex: "073642"),
         borderColor: Color(hex: "586E75").opacity(0.5),
-        keywordColor: Color(hex: "859900"),
-        stringColor: Color(hex: "2AA198"),
-        commentColor: Color(hex: "586E75"),
-        numberColor: Color(hex: "D33682"),
-        typeColor: Color(hex: "B58900"),
+        keywordColor: Color(hex: "8DA218"),
+        stringColor: Color(hex: "35A99F"),
+        commentColor: Color(hex: "869DA4"),
+        numberColor: Color(hex: "FD5FA4"),
+        typeColor: Color(hex: "BE9218"),
         checkboxColor: Color(hex: "859900")
     )
 
