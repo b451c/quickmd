@@ -1946,6 +1946,18 @@ enum MermaidGeometryStore {
             BlockLayout.Mermaid.diagramHeight($0, fontScale: fontScale, contentWidth: contentWidth)
         }
     }
+
+    #if DEBUG
+    /// Unit tests only: puts back the entry a test found before it `set` one
+    /// (nil: there was none), so the process-wide store is left as it was
+    /// (constraint 28: a later test never sees this one's diagram).
+    static func restoreForTesting(_ geometry: BlockLayout.Mermaid.Geometry?, source: String, isDark: Bool) {
+        let key = key(source: source, isDark: isDark)
+        lock.lock()
+        defer { lock.unlock() }
+        geometries[key] = geometry
+    }
+    #endif
 }
 
 // MARK: - Mermaid snapshots
