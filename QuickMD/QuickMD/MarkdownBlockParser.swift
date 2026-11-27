@@ -2208,10 +2208,13 @@ struct MarkdownBlockParser: Sendable {
 
     // MARK: - Text Buffer
 
-    /// Cap on joined lines per text row. Large bullet/link lists (e.g. 11K-line
+    /// Cap on drawn lines per text row: a joined line, and one more per hard
+    /// break inside it (T5p). Large bullet/link lists (e.g. 11K-line
     /// bookmark dumps) would otherwise become one ~10000-character row per
     /// heading section — slow to lay out on window resize. A longer block is
-    /// cut into rows of this many lines; every row after the first is marked
+    /// cut into rows of at most this many lines, between joined lines (never
+    /// inside an item); a plain paragraph of more hard-broken lines than this
+    /// is cut at its breaks. Every row after the first is marked
     /// `joinsPrevious`, so the cut adds no space and copies as a plain line break.
     static let textChunkLineLimit = 30
 
@@ -2233,9 +2236,27 @@ struct MarkdownBlockParser: Sendable {
         guard !buffer.isEmpty else { return }
         defer { buffer = [] }
 
-        let joined = MarkdownRenderer.joinSoftBreaksIndexed(buffer.map(\.line))
+        // The lines whose hard break the join took, in order: since T5p such
+        // a break is a drawn line INSIDE its joined line (`hardBreakJoin`).
+        var taken: [Int] = []
+        let joined = MarkdownRenderer.joinSoftBreaksIndexed(buffer.map(\.line), tookHardBreak: { taken.append($0) })
+        var nextTaken = 0
+        /// The buffer index each drawn line of joined line `position` starts
+        /// on: its first, then one after each break it holds. Called once
+        /// per position, in order (one pass over `taken`).
+        func lineStarts(_ position: Int) -> [Int] {
+            let end = position + 1 < joined.count ? joined[position + 1].first : buffer.count
+            var starts = [joined[position].first]
+            while nextTaken < taken.count, taken[nextTaken] < end {
+                starts.append(taken[nextTaken] + 1)
+                nextTaken += 1
+            }
+            return starts
+        }
 
         var row: [String] = []
+        // The lines the row draws (a joined line and one per hard break in it).
+        var rowLines = 0
         // The original line each of the row's lines starts on (`ListOwners`).
         var rowSources: [Int] = []
         var rowSourceLine = 0
@@ -2258,16 +2279,19 @@ struct MarkdownBlockParser: Sendable {
             index += 1
             row = []
             rowSources = []
+            rowLines = 0
             rowJoinsPrevious = false
         }
-        func append(_ position: Int) {
-            if row.isEmpty { rowSourceLine = buffer[joined[position].first].originalIndex }
-            row.append(joined[position].line)
-            rowSources.append(buffer[joined[position].first].originalIndex)
+        func append(_ text: String, from start: Int, lines: Int) {
+            if row.isEmpty { rowSourceLine = buffer[start].originalIndex }
+            row.append(text)
+            rowSources.append(buffer[start].originalIndex)
+            rowLines += lines
         }
 
         for position in joined.indices {
             let line = joined[position].line
+            let starts = lineStarts(position)
             let wasAfterEmptyItem = afterEmptyItem
             afterEmptyItem = false
             if Self.isBlank(line) {
@@ -2277,7 +2301,7 @@ struct MarkdownBlockParser: Sendable {
             }
             if MarkdownRenderer.isThematicBreak(line) {
                 flushRow()
-                append(position)
+                append(line, from: starts[0], lines: 1)
                 flushRow()
                 inList = false
                 continue
@@ -2295,11 +2319,31 @@ struct MarkdownBlockParser: Sendable {
             let startsList = !inList && !markers.isEmpty
                 && (row.isEmpty || MarkdownRenderer.canInterruptParagraph(line))
             if startsList { flushRow() }
-            if row.count >= Self.textChunkLineLimit {
+            if !row.isEmpty, rowLines + starts.count > Self.textChunkLineLimit {
                 flushRow()
                 rowJoinsPrevious = true
             }
-            append(position)
+            let pieces = starts.count > Self.textChunkLineLimit && markers.isEmpty
+                ? line.components(separatedBy: MarkdownRenderer.hardBreakJoin) : []
+            if pieces.count == starts.count {
+                // A paragraph of more hard-broken lines than a row holds: cut
+                // at its breaks into rows of `textChunkLineLimit` lines, as
+                // before T5p (one row would lay the whole paragraph out at
+                // the first paint).
+                var first = 0
+                while first < pieces.count {
+                    let end = min(first + Self.textChunkLineLimit, pieces.count)
+                    if !row.isEmpty {
+                        flushRow()
+                        rowJoinsPrevious = true
+                    }
+                    append(pieces[first..<end].joined(separator: MarkdownRenderer.hardBreakJoin), from: starts[first],
+                           lines: end - first)
+                    first = end
+                }
+            } else {
+                append(line, from: starts[0], lines: starts.count)
+            }
             if startsList { inList = true }
         }
         flushRow()

@@ -288,19 +288,29 @@ final class ListContentTests: XCTestCase {
     /// (`textChunkLineLimit`): every item is one, and "8."/"9." above and
     /// below the cut hang under "12."'s width like the rest.
     func testHardBrokenItemsCutIntoRowsKeepOneTextEdge() throws {
-        // Enough items to be cut into two rows (`textChunkLineLimit` lines).
+        // Enough lines to be cut into rows (`textChunkLineLimit` drawn lines
+        // each, between items: a hard-broken item is never cut).
         let count = MarkdownBlockParser.textChunkLineLimit + 10
         let markdown = (1...count).map { "\($0). item \($0)  \n   line two  \n   line three  \n   line four" }
             .joined(separator: "\n")
         let blocks = parse(markdown)
-        XCTAssertEqual(blocks.map(\.joinsPrevious), [false, true])
+        XCTAssertGreaterThan(blocks.count, 1)
+        XCTAssertEqual(blocks.map(\.joinsPrevious), [false] + Array(repeating: true, count: blocks.count - 1))
         let items = try blocks.flatMap { try paragraphs($0) }.filter { $0.text.first?.isNumber == true }
         XCTAssertEqual(items.count, count)
         XCTAssertEqual(Set(items.map { $0.style?.headIndent ?? -1 }).count, 1)
-        // Every line after a break, in both rows, at the one text edge.
+        // Every row starts at an item; every line after a break, in every
+        // row, at the one text edge.
         let edge = try XCTUnwrap(DrawnLines.x(of: "item 1", in: try XCTUnwrap(text(of: blocks[0]))))
-        XCTAssertEqual(try XCTUnwrap(DrawnLines.x(of: "item \(count)", in: try XCTUnwrap(text(of: blocks[1])))),
-                       edge, accuracy: 0.01)
+        for block in blocks {
+            let lines = DrawnLines.of(block)
+            XCTAssertLessThanOrEqual(lines.count, MarkdownBlockParser.textChunkLineLimit)
+            let first = try XCTUnwrap(lines.first?.text)
+            XCTAssertNotNil(first.wholeMatch(of: /\d+\. item \d+/), first)
+            let number = String(first.prefix { $0.isNumber })
+            XCTAssertEqual(try XCTUnwrap(DrawnLines.x(of: "item \(number)", in: try XCTUnwrap(text(of: block)))),
+                           edge, accuracy: 0.01)
+        }
         let broken = blocks.flatMap { DrawnLines.of($0) }.filter { $0.text.hasPrefix("line") }
         XCTAssertEqual(broken.count, 3 * count)
         for line in broken { XCTAssertEqual(line.x, edge, accuracy: 0.01, "\(line)") }

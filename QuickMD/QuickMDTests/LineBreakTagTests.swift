@@ -751,7 +751,8 @@ final class LineBreakTagTests: XCTestCase {
 
 /// Since T5p a hard break is a line break INSIDE its paragraph, so an item
 /// with hard breaks is one joined line of the text run, and a long list is
-/// cut into rows by items, not by the lines after its breaks. Everything that
+/// cut into rows of at most `textChunkLineLimit` drawn lines BETWEEN items,
+/// never inside one (a long plain paragraph at its breaks). Everything that
 /// maps a source line to a row — the editor's landing and ⌘E, the reopened
 /// place, Back / Forward, the list's own anchor across a re-parse (the
 /// side-by-side preview), Contents, folds, section copy, search and ⌘G —
@@ -789,6 +790,11 @@ final class HardBreakPlacesTests: XCTestCase {
         return String(text)
     }
 
+    private func text(_ block: MarkdownBlock) -> AttributedString? {
+        if case .text(let text) = block.content { return text }
+        return nil
+    }
+
     /// What a row shows, as characters (a heading its title).
     private func shown(_ block: MarkdownBlock) -> String {
         switch block.content {
@@ -800,12 +806,41 @@ final class HardBreakPlacesTests: XCTestCase {
 
     private var footnoteLine: Int { Self.document.firstIndex { $0.hasPrefix("[^n]:") }! }
 
-    /// The list is two rows, the second starting at an item's first line.
-    private func listRows(_ blocks: [MarkdownBlock]) throws -> (first: Int, second: Int) {
-        let first = try XCTUnwrap(blocks.firstIndex { shown($0).hasPrefix("1. item 1") })
-        XCTAssertTrue(blocks[first + 1].joinsPrevious, "cut into two rows")
-        XCTAssertEqual(DrawnLines.of(blocks[first + 1]).first?.text, "31. item 31", "cut between items")
-        return (first, first + 1)
+    /// The list's rows: several, each starting at an item's first line and
+    /// drawing at most `textChunkLineLimit` lines.
+    private func listRows(_ blocks: [MarkdownBlock]) throws -> [Int] {
+        var rows = [try XCTUnwrap(blocks.firstIndex { shown($0).hasPrefix("1. item 1") })]
+        while let last = rows.last, last + 1 < blocks.count, blocks[last + 1].joinsPrevious { rows.append(last + 1) }
+        XCTAssertGreaterThan(rows.count, 1, "cut into rows")
+        for row in rows {
+            let lines = DrawnLines.of(blocks[row])
+            XCTAssertNotNil(lines.first?.text.wholeMatch(of: /\d+\. item \d+/), "cut between items: \(lines.first?.text ?? "")")
+            XCTAssertLessThanOrEqual(lines.count, MarkdownBlockParser.textChunkLineLimit)
+        }
+        return rows
+    }
+
+    /// A plain paragraph of more hard-broken lines than a row holds is cut at
+    /// its breaks into rows of `textChunkLineLimit` lines (as before T5p):
+    /// one row would lay the whole paragraph out at the first paint (10 000
+    /// lines: 1.7x its CPU). Each row starts at its first line's source
+    /// line, draws its lines once and in order at the paragraph's x — an
+    /// item's paragraph at the item's text.
+    func testALongHardBrokenParagraphIsCutAtItsBreaks() throws {
+        let limit = MarkdownBlockParser.textChunkLineLimit
+        let count = 3 * limit + 5
+        let lines = (0..<count).map { "line \($0) of the paragraph  " }
+        for (prefix, indent) in [([String](), ""), (["1. an item", ""], "   ")] {
+            let blocks = parse(prefix + lines.map { indent + $0 })
+            let rows = blocks.indices.filter { shown(blocks[$0]).contains("of the paragraph") }
+            XCTAssertEqual(rows.map { blocks[$0].joinsPrevious }, [false, true, true, true], "\(prefix)")
+            XCTAssertEqual(rows.map { blocks[$0].sourceLine }, (0..<4).map { prefix.count + $0 * limit })
+            let drawn = rows.flatMap { DrawnLines.of(blocks[$0]) }
+            XCTAssertEqual(drawn.map(\.text), lines.map { $0.trimmingCharacters(in: .whitespaces) })
+            for row in rows { XCTAssertEqual(Set(DrawnLines.of(blocks[row]).map(\.paragraph)).count, 1, "\(row)") }
+            let x = prefix.isEmpty ? 0 : try XCTUnwrap(DrawnLines.x(of: "an item", in: try XCTUnwrap(text(blocks[0]))))
+            for line in drawn { XCTAssertEqual(line.x, x, accuracy: 0.01, "\(line)") }
+        }
     }
 
     /// ⌘E's landing and the editor's caret line (`SourceEditSupport
@@ -838,35 +873,36 @@ final class HardBreakPlacesTests: XCTestCase {
     }
 
     /// The reopened place (T2c), Back / Forward and the list's own anchor
-    /// after a re-parse find the second row of the list again; typing a
-    /// hard break into an item above it adds a source line but cuts no
-    /// row differently, so the anchor holds where it was.
+    /// after a re-parse (the side-by-side preview) find the list's second
+    /// row again.
     func testAPlaceInAHardBrokenListIsFoundAgain() throws {
         let blocks = parse(Self.document)
         let rows = try listRows(blocks)
-        let place = NavigationPlace(block: blocks[rows.second], row: rows.second, offset: 40, blockHeight: 400)
+        let second = rows[1]
+        let place = NavigationPlace(block: blocks[second], row: second, offset: 40, blockHeight: 400)
 
         var places = ReadingPlaces()
         _ = places.save(place, path: "/hard-breaks.md")
         let stored = try XCTUnwrap(places.entry(forPath: "/hard-breaks.md"))
         var work = 0
-        XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, work: &work), .init(row: rows.second, match: .hint))
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, work: &work), .init(row: second, match: .hint))
         let inserted = parse(["Added paragraph.", ""] + Self.document)
         XCTAssertEqual(ReadingPlaces.resolve(stored, in: inserted, work: &work),
-                       .init(row: rows.second + 1, match: .hint), "the row at its line holds its fingerprint")
+                       .init(row: second + 1, match: .hint), "the row at its line holds its fingerprint")
 
         var history = NavigationHistory()
         let next = try XCTUnwrap(blocks.firstIndex { shown($0) == "Next" })
         history.record(from: place, to: NavigationPlace(block: blocks[next], row: next))
-        XCTAssertEqual(history.go(.back, in: blocks)?.row, rows.second)
+        XCTAssertEqual(history.go(.back, in: blocks)?.row, second)
 
+        // A word typed into an item of the first row (the preview re-parses
+        // the buffer): the same rows, the anchor where it was.
         var typed = Self.document
         let at = try XCTUnwrap(typed.firstIndex(of: "   line three 5"))
-        typed[at] = "   line three 5  "
-        typed.insert("   line four 5", at: at + 1)
+        typed[at] = "   line three 5 typed"
         let edited = parse(typed)
-        XCTAssertEqual(try listRows(edited).second, rows.second)
-        XCTAssertEqual(AnchorResolver.resolve(place, in: edited), .init(row: rows.second, match: .hint))
+        XCTAssertEqual(try listRows(edited), rows)
+        XCTAssertEqual(AnchorResolver.resolve(place, in: edited), .init(row: second, match: .hint))
     }
 
     /// Contents jumps to each heading's row, a fold hides every row of its
@@ -887,7 +923,7 @@ final class HardBreakPlacesTests: XCTestCase {
         let sections = SectionBounds.sections(of: blocks)
         XCTAssertEqual(sections.map(\.row), [guide, next])
         XCTAssertEqual(sections[0].body, (guide + 1)..<next)
-        XCTAssertTrue(sections[0].body.contains(rows.first) && sections[0].body.contains(rows.second))
+        XCTAssertTrue(rows.allSatisfy(sections[0].body.contains))
 
         let section = try XCTUnwrap(SectionExtractor.extractSection(from: Self.document.joined(separator: "\n"),
                                                                     entry: entries[0], blocks: blocks))
@@ -897,15 +933,16 @@ final class HardBreakPlacesTests: XCTestCase {
     }
 
     /// Search counts every item's line after a break in reading order across
-    /// the two rows, and ⌘G steps from the first row into the second.
+    /// the rows, and ⌘G steps from the first row into the second.
     func testSearchKeepsItsOrderAcrossTheCutRows() throws {
         let blocks = parse(Self.document)
         let rows = try listRows(blocks)
         let ids = DocumentSearch.computeMatches(in: blocks, term: "line two").matchBlockIds
-        XCTAssertEqual(ids, Array(repeating: blocks[rows.first].id, count: 30)
-                       + Array(repeating: blocks[rows.second].id, count: Self.itemCount - 30))
-        let step = try XCTUnwrap(DocumentSearch.focus(in: ids, at: 30))
-        XCTAssertEqual(step.blockId, blocks[rows.second].id)
+        let perRow = rows.map { row in shown(blocks[row]).components(separatedBy: "line two").count - 1 }
+        XCTAssertEqual(perRow.reduce(0, +), Self.itemCount)
+        XCTAssertEqual(ids, zip(rows, perRow).flatMap { Array(repeating: blocks[$0].id, count: $1) })
+        let step = try XCTUnwrap(DocumentSearch.focus(in: ids, at: perRow[0]))
+        XCTAssertEqual(step.blockId, blocks[rows[1]].id)
         XCTAssertEqual(step.occurrence, 0)
         // Across a hard break of the definition and of the footnote.
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "first part second").matchBlockIds.count, 1)

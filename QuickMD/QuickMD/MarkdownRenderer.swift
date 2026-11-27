@@ -498,9 +498,10 @@ struct MarkdownRenderer: Sendable {
         return taken
     }
 
-    /// `tookHardBreak`: told the index of the line whose hard break joined
-    /// the next line to it (`hardBreaksTaken`).
-    private static func joinSoftBreaksIndexed(_ lines: [String], tookHardBreak: ((Int) -> Void)?)
+    /// `tookHardBreak`: told, in order, the index of each line whose hard
+    /// break joined the next line to it (`hardBreaksTaken`; the parser's
+    /// row cut, `MarkdownBlockParser.flushTextBuffer`).
+    static func joinSoftBreaksIndexed(_ lines: [String], tookHardBreak: ((Int) -> Void)?)
         -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
