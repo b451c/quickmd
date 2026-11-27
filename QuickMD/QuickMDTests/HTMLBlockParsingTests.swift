@@ -1226,13 +1226,23 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
     }
 
-    /// The PR reads a container tag after any spaces or tabs, as this parser
-    /// reads a fence. Deviation kept: GitHub makes a top-level tab (four
-    /// columns) indented code (`<pre><code>&lt;details&gt;`); QuickMD reads
-    /// no top-level indented code.
+    /// The PR read a container tag after any spaces or tabs. Since board 3
+    /// (1.17) a top-level tab (four columns) makes the line indented code,
+    /// as on GitHub (`<pre><code>&lt;details&gt;`); up to three spaces it is
+    /// the tag.
     func testTabsBeforeTheTag() {
-        XCTAssertNotNil(parse("\t<details>\n<summary>S</summary>\n</details>").first?.opensContainer)
-        XCTAssertNotNil(parse("  \t<details>\n\t<summary>S</summary>\n</details>").first?.opensContainer)
+        // A tab runs to column four: the line is top-level indented code
+        // (board 3, 1.17), not a container. GitHub: `<pre><code>&lt;details&gt;`
+        // for the first, and both tag lines in the code for the second.
+        for markdown in ["\t<details>\n<summary>S</summary>\n</details>",
+                         "  \t<details>\n\t<summary>S</summary>\n</details>"] {
+            let first = parse(markdown).first
+            XCTAssertNil(first?.opensContainer, markdown)
+            guard case .codeBlock(let code, _)? = first?.content else { return XCTFail("no code: \(markdown)") }
+            XCTAssertTrue(code.hasPrefix("<details>"), code)
+        }
+        // Up to three spaces it is the tag (GitHub: `<details>`).
+        XCTAssertNotNil(parse("   <details>\n<summary>S</summary>\n</details>").first?.opensContainer)
     }
 
     /// GitHub: `<detailsfoo>` is another element (no details; the

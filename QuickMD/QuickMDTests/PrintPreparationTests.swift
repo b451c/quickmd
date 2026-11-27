@@ -1032,6 +1032,25 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(collected.outOfTime, 0)
     }
 
+    /// A FAILED answer takes nothing of the budget either (P1 of the T3f
+    /// delta review: only `.rendered` was pinned): 20 broken diagrams of
+    /// 1.5 s each — 30 s of failures — and the valid one after them is
+    /// still drawn.
+    func testDiagramsThatFailTakeNothingOfTheBudget() async {
+        let broken = (0..<20).map { unique("graph LR\n  B\($0) -->") }
+        let valid = unique("graph TD\n  V-->W")
+        let offscreen = FakeOffscreen()
+        offscreen.costPerRender = 1.5
+        for source in broken { offscreen.outcomes[source] = .failed }
+        offscreen.outcomes[valid] = .rendered(picture())
+        let collected = await offscreen.collect(broken + [valid], budget: 20)
+        XCTAssertEqual(offscreen.calls.map(\.source), broken + [valid], "every one tried")
+        XCTAssertEqual(Set(offscreen.calls.map(\.timeout)), [DiagramPictures.perDiagramTimeout],
+                       "each with its whole own limit")
+        XCTAssertEqual(Set(collected.pictures.keys), [valid])
+        XCTAssertEqual(collected.outOfTime, 0, "a failure prints its source without a word")
+    }
+
     /// One diagram that never answers costs its own limit and nothing more:
     /// the valid ones after it are drawn.
     func testADiagramWithoutAnAnswerCostsOnlyItsOwnTime() async {

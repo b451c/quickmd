@@ -16,7 +16,7 @@ import AppKit
 struct RecentDocumentsSidebar: View {
     /// The `@AppStorage` key of "the Documents sidebar is shown" (all
     /// windows): Open Folder sets it from outside any window.
-    static let visibilityDefaultsKey = "isDocumentListVisible"
+    static let visibilityDefaultsKey = ColumnFloor.documentListVisibleKey
 
     @ObservedObject var store: RecentDocumentsStore = .shared
     @ObservedObject var folders: FolderBrowserStore = .shared
@@ -408,7 +408,21 @@ struct SidebarResizeHandle: View {
     @Binding var width: Double
     let minWidth: Double
     let maxWidth: Double
+    /// The widest a drag starting at the given width may go (T5i: where the
+    /// document column of any visible window would drop under its floor),
+    /// asked once as the drag starts — no window changes during it.
+    /// Nil: `maxWidth`.
+    var dragLimit: ((Double) -> Double)? = nil
+    /// Where the running drag started and how far it may go.
     @State private var startWidth: Double?
+    @State private var limit: Double?
+    /// True while a drag runs. Gesture state: SwiftUI puts it back when the
+    /// drag ends AND when it is cancelled (`onEnded` never runs then), and
+    /// that clears the two above — a cancelled drag must not hand its start
+    /// and limit to the next one.
+    @GestureState private var isDragging = false
+    /// Right to left the sidebar is at the right, its handle on its left.
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         ZStack {
@@ -428,18 +442,27 @@ struct SidebarResizeHandle: View {
                     }
                 }
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    // Measured in the window's space: the handle moves with
+                    // the edge it drags, and in its own space the edge
+                    // followed the pointer at half speed (F6).
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .updating($isDragging) { _, dragging, _ in dragging = true }
                         .onChanged { value in
                             if startWidth == nil {
                                 startWidth = width
+                                limit = min(maxWidth, dragLimit?(width) ?? maxWidth)
                             }
-                            let new = (startWidth ?? width) + Double(value.translation.width)
-                            width = max(minWidth, min(maxWidth, new))
-                        }
-                        .onEnded { _ in
-                            startWidth = nil
+                            width = ColumnFloor.draggedWidth(start: startWidth ?? width,
+                                                             travel: Double(value.translation.width),
+                                                             direction: layoutDirection,
+                                                             range: minWidth...maxWidth, limit: limit ?? maxWidth)
                         }
                 )
+                .onChange(of: isDragging) { dragging in
+                    guard !dragging else { return }
+                    startWidth = nil
+                    limit = nil
+                }
         }
         .frame(width: 6)
     }

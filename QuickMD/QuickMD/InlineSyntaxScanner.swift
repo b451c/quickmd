@@ -377,6 +377,18 @@ enum InlineSyntaxScanner {
         /// Whitespace between this picture and the one before it on the
         /// line (false for the first).
         let spaceBefore: Bool
+        /// An inline `<br>` between this picture and the one before it on
+        /// the line (false for the first): a line break of the row (T5n).
+        var breakBefore = false
+    }
+
+    /// An image-only line (`imageOnlyLine`): its pictures, and whether a
+    /// `<br>` follows the last one — the next line's first picture then
+    /// starts a new line of the row, as after a hard break (one break: a
+    /// tag that ends a source line and the newline are one, as in text).
+    struct ImageLine: Sendable {
+        let images: [LineImage]
+        let endsWithBreak: Bool
     }
 
     /// The pictures of a line that is nothing but images, plain and/or
@@ -386,14 +398,20 @@ enum InlineSyntaxScanner {
     /// image: `[![a](x)](url)` or a full reference `[![a][x]][site]`. The
     /// collapsed and shortcut forms (`[![a][x]][]`, `[![a][x]]`) never
     /// resolve — their label holds brackets, so it is no label (GitHub draws
-    /// them as text too). Spaces inside the brackets allowed. Text,
-    /// two images in one link or a link that does not resolve → nil (the
-    /// line is paragraph text, as before). The parser decides whether the
-    /// line's paragraph is images only (`MarkdownBlockParser.imageParagraph`).
+    /// them as text too). Spaces inside the brackets allowed. Between two
+    /// pictures (or after the last) an inline `<br>` — any spelling
+    /// `HTMLBlockSyntax.lineBreakEnd` takes, spaces around it — is a line
+    /// break of the row (GitHub: `[![CI](…)](u)<br>[![Docs](…)](v)` is two
+    /// pictures one under the other); several in a row are one break, as
+    /// between `<img>` tags (`HTMLImageSyntax`). Text, a tag that is text
+    /// (`<br/ >`), two images in one link or a link that does not resolve →
+    /// nil (the line is paragraph text, as before). The parser decides
+    /// whether the line's paragraph is images only
+    /// (`MarkdownBlockParser.imageParagraph`).
     ///
     /// One pair table per line: linear in the line's length (a `data:` line
-    /// can be megabytes).
-    static func imageOnlyLine(_ line: Substring, references: [String: String]) -> [LineImage]? {
+    /// can be megabytes); a tag scan stops at the next `<`.
+    static func imageOnlyLine(_ line: Substring, references: [String: String]) -> ImageLine? {
         let scalars = line.unicodeScalars
         guard let first = scalars.firstIndex(where: { !$0.properties.isWhitespace }),
               let last = scalars.lastIndex(where: { !$0.properties.isWhitespace }) else { return nil }
@@ -405,6 +423,7 @@ enum InlineSyntaxScanner {
         var images: [LineImage] = []
         var index = text.startIndex
         var spaceBefore = false
+        var breakBefore = false
         while index < text.endIndex {
             let rest = text[index...]
             let found: (alt: String, url: String, link: String?, end: String.Index)?
@@ -418,13 +437,22 @@ enum InlineSyntaxScanner {
             }
             guard let found else { return nil }
             images.append(LineImage(alt: found.alt, url: found.url, link: found.link,
-                                    spaceBefore: !images.isEmpty && spaceBefore))
+                                    spaceBefore: !images.isEmpty && spaceBefore,
+                                    breakBefore: !images.isEmpty && breakBefore))
             index = found.end
-            let afterSpace = text[index...].unicodeScalars.firstIndex { !isWhitespaceScalar($0) } ?? text.endIndex
-            spaceBefore = afterSpace > index
-            index = afterSpace
+            // What stands before the next picture: white space and `<br>`s.
+            spaceBefore = false
+            breakBefore = false
+            while true {
+                let afterSpace = text[index...].unicodeScalars.firstIndex { !isWhitespaceScalar($0) } ?? text.endIndex
+                if afterSpace > index { spaceBefore = true }
+                index = afterSpace
+                guard let end = HTMLBlockSyntax.lineBreakEnd(text[index...]) else { break }
+                breakBefore = true
+                index = end
+            }
         }
-        return images.isEmpty ? nil : images
+        return images.isEmpty ? nil : ImageLine(images: images, endsWithBreak: breakBefore)
     }
 
     /// CommonMark whitespace (`isWhitespace(_: UInt8)`) as a scalar.

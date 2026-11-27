@@ -55,6 +55,9 @@ struct TextBlockView: View {
     /// the parse's `hasInlineMath` flag.
     var typesetsTextKindMath: Bool = false
     var mathFontSize: CGFloat? = nil
+    /// What the formulas are drawn on when it is not the page (an alert's
+    /// tint, `MathGround`) — as the measurer's string has them.
+    var mathGround: NSColor? = nil
     let onLink: (URL) -> Void
     /// The tooltip of a `<details>` summary's toggle link
     /// (`HTMLBlockSyntax.toggleURL`): "Expand" / "Collapse", from the view
@@ -72,6 +75,7 @@ struct TextBlockView: View {
          cacheScope: String = "",
          typesetsTextKindMath: Bool = false,
          mathFontSize: CGFloat? = nil,
+         mathGround: NSColor? = nil,
          onLink: @escaping (URL) -> Void,
          toggleToolTip: ((URL) -> String?)? = nil) {
         self.blockId = blockId
@@ -86,6 +90,7 @@ struct TextBlockView: View {
         self.cacheScope = cacheScope
         self.typesetsTextKindMath = typesetsTextKindMath
         self.mathFontSize = mathFontSize
+        self.mathGround = mathGround
         self.onLink = onLink
         self.toggleToolTip = toggleToolTip
     }
@@ -105,7 +110,7 @@ struct TextBlockView: View {
             ?? (cacheKey == cachedKey ? cachedNS : nil)
             ?? (typesetsTextKindMath
                 ? Self.makeMathString(from: attributed, mathFontSize: mathFontSize, theme: theme,
-                                      fontScale: fontScale)
+                                      fontScale: fontScale, ground: mathGround)
                 : Self.makeNSAttributedString(
                     from: attributed, hasInlineMath: hasInlineMath, theme: theme, fontScale: fontScale))
 
@@ -152,9 +157,10 @@ struct TextBlockView: View {
     /// engine's rule), not actor-isolated for the same reason as
     /// `makeNSAttributedString` (the heading's copy-button helper calls it).
     nonisolated static func makeMathString(from attributed: AttributedString, mathFontSize: CGFloat?,
-                               theme: MarkdownTheme, fontScale: CGFloat) -> NSAttributedString {
+                               theme: MarkdownTheme, fontScale: CGFloat,
+                               ground: NSColor? = nil) -> NSAttributedString {
         BlockTextConverter.makeMathString(from: attributed, mathFontSize: mathFontSize, theme: theme,
-                                          fontScale: fontScale, math: .swiftMath)
+                                          fontScale: fontScale, ground: ground, math: .swiftMath)
     }
 }
 

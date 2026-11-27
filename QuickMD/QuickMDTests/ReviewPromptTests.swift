@@ -212,6 +212,31 @@ final class ReviewPromptTests: XCTestCase {
         XCTAssertTrue(ReviewPrompt.isDayKey(policy.dayKey(for: base)))
     }
 
+    // MARK: - Which windows take part
+
+    /// Help ▸ Acknowledgements (a document inside the app's bundle) is never
+    /// counted as an open and never asked over; any other rendered document
+    /// is counted, and asked over only while not editing. Nothing is
+    /// counted before the first render.
+    func testABundledDocumentIsNeitherCountedNorAskedOver() {
+        func eligibility(rendered: Bool, editing: Bool, bundled: Bool) -> ReviewPromptEligibility {
+            ReviewPromptEligibility(isRendered: rendered, isEditing: editing, isBundledDocument: bundled)
+        }
+        let acknowledgements = eligibility(rendered: true, editing: false, bundled: true)
+        XCTAssertFalse(acknowledgements.countsOpen)
+        XCTAssertFalse(acknowledgements.mayAsk)
+        XCTAssertFalse(eligibility(rendered: true, editing: true, bundled: true).countsOpen)
+
+        let document = eligibility(rendered: true, editing: false, bundled: false)
+        XCTAssertTrue(document.countsOpen)
+        XCTAssertTrue(document.mayAsk)
+        let editing = eligibility(rendered: true, editing: true, bundled: false)
+        XCTAssertTrue(editing.countsOpen, "rendered before editing: the open counts")
+        XCTAssertFalse(editing.mayAsk, "no prompt over the editor")
+        XCTAssertFalse(eligibility(rendered: false, editing: false, bundled: false).countsOpen)
+        XCTAssertFalse(eligibility(rendered: false, editing: false, bundled: false).mayAsk)
+    }
+
     // MARK: - Continuous display countdown
 
     /// Feeds displayed ticks one second apart from `start` through `end`
