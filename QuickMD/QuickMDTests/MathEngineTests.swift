@@ -4048,6 +4048,81 @@ final class MathEngineTests: XCTestCase {
 
     // MARK: - A note's display formula (v1.17, T5c)
 
+    /// A themed export prints a note's and a quote's display formulas as the
+    /// theme's window draws them (Nord): through the palette's one call
+    /// (`PrintPalette.displayFormula`) in the theme's formula ink on its
+    /// page, or on an alert's tint — the same picture, run for run, as the
+    /// window's `$$` layout on the same ground; the standard look prints
+    /// black on white paper.
+    @MainActor
+    func testAThemedExportPrintsDisplayFormulasInItsInkOnItsGround() throws {
+        let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        let palette = ExportOptions.documentTheme(theme).palette
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1)
+            .parse("T[^1]\n\n[^1]: See\n\n    $$x^2 + \\color{#2E3440}{y}$$\n\n> [!NOTE]\n> $$z^2$$\n")
+        guard case .text(let list)? = blocks.last?.content,
+              case .formula(let latex, let size, _)? = BlockTextConverter.printedPieces(of: list).last else {
+            return XCTFail("no note formula")
+        }
+        let window = (ink: NSColor(theme.textColor), page: MathGround.page(theme), alert: MathGround.alert(.note, theme: theme))
+        func colours(_ display: MTDisplay?) -> [String] {
+            Self.runs(of: display).map { run in
+                let c = run.color?.usingColorSpace(.sRGB)
+                return [c?.redComponent, c?.greenComponent, c?.blueComponent].map { String(format: "%.3f", $0 ?? -1) }
+                    .joined(separator: ",")
+            }
+        }
+        let printed = try XCTUnwrap(palette.displayFormula(latex, fontSize: size, column: PrintableColumn.width))
+        let shown = try XCTUnwrap(MathFormula.displayBlock(latex, fontSize: size, textColor: window.ink,
+                                                           background: window.page, columnWidth: PrintableColumn.width))
+        XCTAssertEqual(colours(printed.layout.display), colours(shown.layout.display), "the note's formula, Nord")
+        XCTAssertFalse(colours(printed.layout.display).isEmpty)
+        let onTint = try XCTUnwrap(palette.displayFormula("z^2", ground: palette.formulaAlert(.note),
+                                                          column: PrintableColumn.width))
+        let tintShown = try XCTUnwrap(MathFormula.displayBlock("z^2", fontSize: BlockLayout.Math.fontSize,
+                                                               textColor: window.ink, background: window.alert,
+                                                               columnWidth: PrintableColumn.width))
+        XCTAssertEqual(colours(onTint.layout.display), colours(tintShown.layout.display), "an alert's formula, Nord")
+        XCTAssertTrue(palette.drawsDisplayFormula("z^2", ground: palette.formulaAlert(.note)))
+        XCTAssertFalse(palette.drawsDisplayFormula("\\frac{}{}"), "nothing to draw: its source prints")
+        // The standard look: black ink.
+        let standard = ExportOptions.standard(fonts: .system).palette
+        let black = try XCTUnwrap(standard.displayFormula("z^2", column: PrintableColumn.width))
+        XCTAssertEqual(Set(colours(black.layout.display)), ["0.000,0.000,0.000"])
+    }
+
+    /// The printed column (`PrintableMath.columnWidth`, MarkdownExport.swift is not compiled here).
+    private enum PrintableColumn { static let width: CGFloat = 532 }
+
+    /// A display formula in a quote that also holds a list and a hard break
+    /// (lists in quotes, v1.17): the list lines are drawn as a list, the hard
+    /// break breaks its line, and the formula is a display formula by the
+    /// `$$` block's rule; a `[^b]` in it cites nothing.
+    @MainActor
+    func testADisplayFormulaInAQuoteWithAListAndAHardBreak() throws {
+        let theme = Self.lightTheme
+        let markdown = "T[^a]\n\n> - item one  \n>   more text\n> - item two\n>\n> $$\n> \\frac{a}{b} = c[^b]\n> $$\n\n[^a]: a\n[^b]: b\n"
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        guard let quote = blocks.first(where: { if case .blockquote = $0.content { return true }; return false }),
+              case .blockquote(let content, _) = quote.content else { return XCTFail("no quote") }
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(content).last, .displayMath(latex: "\\frac{a}{b} = c[^b]"))
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 400,
+                                                   math: .swiftMath)
+        let shown = try XCTUnwrap(measured.converted[quote.id])
+        var displays = 0
+        shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { value, _, _ in
+            if value is DisplayMathAttachment { displays += 1 }
+        }
+        XCTAssertEqual(displays, 1)
+        let lines = shown.string.components(separatedBy: "\n")
+        XCTAssertTrue(lines.contains { $0.hasSuffix("item one") }, "\(lines)")
+        XCTAssertTrue(lines.contains { $0.hasSuffix("more text") }, "the hard break: \(lines)")
+        XCTAssertFalse(shown.string.contains("- item"), "drawn as a list: \(lines)")
+        guard case .text(let list)? = blocks.last?.content else { return XCTFail("no list") }
+        XCTAssertEqual(String(list.characters).components(separatedBy: "\n").dropFirst(), ["1. a"],
+                       "b is cited only inside the formula")
+    }
+
     /// A bitmap of `image` drawn `size` big (1 px per point), for pixel comparisons.
     private func pixels(_ draw: (CGRect) -> Void, size: CGSize) -> [UInt8] {
         let width = Int(ceil(size.width)), height = Int(ceil(size.height))

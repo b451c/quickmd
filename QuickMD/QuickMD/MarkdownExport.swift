@@ -1492,8 +1492,7 @@ struct PrintableQuotedFormula: View {
     }
 
     var body: some View {
-        if MathRendering.displayInText(latex, fontSize: BlockLayout.Math.fontSize, textColor: palette.mathText,
-                                       ground: ground ?? palette.formulaPage) != nil {
+        if palette.drawsDisplayFormula(latex, ground: ground) {
             // The screen's paragraph spacing around it (`Math.verticalPadding`).
             PrintableMathBlockView(latex: latex, palette: palette, column: maxWidth, ground: ground,
                                    topPadding: followsDisplay ? -4 : BlockLayout.Math.verticalPadding)
@@ -1535,8 +1534,7 @@ struct PrintableMathBlockView: View {
 
     var body: some View {
         Group {
-            if let block = MathFormula.displayBlock(latex, fontSize: fontSize, textColor: palette.mathText,
-                                                    background: ground ?? palette.formulaPage, columnWidth: column) {
+            if let block = palette.displayFormula(latex, fontSize: fontSize, ground: ground, column: column) {
                 let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
                     .resizable()
