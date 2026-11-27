@@ -209,6 +209,39 @@ final class FootnoteLinksTests: XCTestCase {
         XCTAssertEqual((ns.attribute(.font, at: end - 2, effectiveRange: nil) as? NSFont)?.pointSize, 24)
     }
 
+    /// The ↩ never starts a line of its own, whatever the note ends with —
+    /// at every width from 120 to 700 pt, laid out as the list's view lays
+    /// it out. A hyphen or an en dash allows a break before a no-break
+    /// space (UAX #14: a break after `HY` / `BA`), so the no-break space
+    /// alone let the arrow go down alone after "12-" or "12–" (23 widths of
+    /// 581 each, for this note, before the word joiner).
+    func testTheBackLinkNeverStartsALineAlone() throws {
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 10))
+        textView.configureForSelfSizing()
+        textView.installDocumentSelectionLayoutManager()
+        let layoutManager = try XCTUnwrap(textView.layoutManager), container = try XCTUnwrap(textView.textContainer)
+        var alone: [String: Int] = [:]
+        for ending in ["12-", "12–", "12—", "and/", "(12)", "潮の満ち引き"] {
+            let source = "Text[^a].\n\n[^a]: The tables list the times of high water at the harbour for every day, see pages \(ending)\n"
+            let list = try NSAttributedString(try list(parse(source)), including: \.documentText)
+            textView.textStorage?.setAttributedString(list)
+            let string = list.string as NSString
+            let back = string.range(of: FootnoteLinks.backLinkText)
+            XCTAssertNotEqual(back.location, NSNotFound, ending)
+            let arrow = layoutManager.glyphIndexForCharacter(at: NSMaxRange(back) - 1)
+            let last = layoutManager.glyphIndexForCharacter(at: back.location - 1)
+            for width in 120...700 {
+                textView.frame.size.width = CGFloat(width)
+                container.size = NSSize(width: CGFloat(width), height: 10_000_000)
+                layoutManager.ensureLayout(for: container)
+                let arrowLine = layoutManager.lineFragmentRect(forGlyphAt: arrow, effectiveRange: nil)
+                let lastLine = layoutManager.lineFragmentRect(forGlyphAt: last, effectiveRange: nil)
+                if arrowLine.minY != lastLine.minY { alone[ending, default: 0] += 1 }
+            }
+        }
+        XCTAssertEqual(alone, [:], "widths where the ↩ starts a line, by the note's ending")
+    }
+
     // MARK: - Copy and print
 
     /// A copy reads as before: the ↩ (and its no-break space) is the view's
@@ -222,6 +255,7 @@ final class FootnoteLinksTests: XCTestCase {
         XCTAssertEqual(Array(copied.components(separatedBy: "\n").dropFirst()), Self.notes)
         XCTAssertFalse(copied.contains("\u{21A9}"))
         XCTAssertFalse(copied.contains("\u{00A0}"))
+        XCTAssertFalse(copied.contains("\u{2060}"), "nor the word joiner")
         // The footnote marks the view's string carries stay in the app: the
         // pasted RTF has none.
         let rtf = try output.rtf.data(from: NSRange(location: 0, length: output.rtf.length),

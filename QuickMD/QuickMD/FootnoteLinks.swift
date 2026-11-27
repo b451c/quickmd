@@ -222,9 +222,12 @@ enum FootnoteLinks {
 
     // MARK: The back link
 
-    /// What a back link shows: a no-break space, so the arrow never starts
-    /// a line of its own, and ↩ (U+21A9, as GitHub's), both the link.
-    static let backLinkText = "\u{00A0}\u{21A9}"
+    /// What a back link shows: a word joiner and a no-break space, so the
+    /// arrow never starts a line of its own, and ↩ (U+21A9, as GitHub's),
+    /// all three the link. The no-break space alone is not enough: after a
+    /// hyphen or an en dash (UAX #14 `HY`, `BA`) a line may break before
+    /// it; nothing breaks before a word joiner.
+    static let backLinkText = "\u{2060}\u{00A0}\u{21A9}"
 
     /// Note `number`'s back link, at the end of its last line: the note's
     /// size, the link colour (the note's own text is in the secondary

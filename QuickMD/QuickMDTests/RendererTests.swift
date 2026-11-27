@@ -1500,7 +1500,7 @@ extension RendererTests {
     " font=12.00 fg=secondary bg=- ui=fc-
       "1. " font=12.00 bold fg=secondary bg=- ui=fc-
       "The footnote with emphasis." font=12.00 fg=secondary bg=- ui=fc-
-      " ↩" font=12.00 fg=link bg=- link=#fnref:1 ui=fc-
+      "⁠ ↩" font=12.00 fg=link bg=- link=#fnref:1 ui=fc-
     """#
 
     func testOrdinaryDocumentRendersExactlyAsBefore() {
@@ -1626,7 +1626,7 @@ extension RendererTests {
     " font=12.00 fg=secondary bg=- ui=fc-
       "1. " font=12.00 bold fg=secondary bg=- ui=fc-
       "Note." font=12.00 fg=secondary bg=- ui=fc-
-      " ↩" font=12.00 fg=link bg=- link=#fnref:1 ui=fc-
+      "⁠ ↩" font=12.00 fg=link bg=- link=#fnref:1 ui=fc-
     """#
 
     func testDecidedInlineRulesRenderAsPinned() {
