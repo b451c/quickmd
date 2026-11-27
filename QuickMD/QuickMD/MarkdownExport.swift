@@ -582,9 +582,9 @@ struct MarkdownPrintableBlockView: View {
     private var palette: PrintPalette { options.palette }
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
-    /// A block its list item owns starts at the item's printed text
-    /// (`printedListIndent`): the block is padded by it and its widths —
-    /// formula fit, picture cap — come from the narrower column.
+    /// A block its list item owns starts at the item's text, as in the
+    /// window (`printedListIndent`): the block is padded by it and its
+    /// widths — formula fit, picture cap — come from the narrower column.
     private var listIndent: CGFloat { MarkdownRenderer.printedListIndent(block.listIndent) }
 
     var body: some View {
@@ -602,8 +602,12 @@ struct MarkdownPrintableBlockView: View {
                             of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)),
                         color: palette.text)
                 } else {
-                    PrintableMath.text(from: attributedString, palette: palette)
-                        .foregroundColor(palette.text)
+                    // A list hangs as in the window (`PrintedText`); prose
+                    // is its one `Text`, as before.
+                    PrintedTextBlock(attributed: attributedString, column: PrintableMath.columnWidth - listIndent) {
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+                    }
+                    .foregroundColor(palette.text)
                 }
 
             case .table(let headers, let rows, let alignments, let style):
@@ -653,8 +657,8 @@ struct MarkdownPrintableBlockView: View {
                 PrintableSVGView(source: source, options: options)
             }
         }
-        // Print draws item text through SwiftUI `Text`, without the
-        // on-screen gutter: the block lines up with that text there.
+        // A block an item owns starts at the item's text, where the window
+        // draws it and where print draws it too (`printedListIndent`).
         .padding(.leading, listIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.blockBackground)

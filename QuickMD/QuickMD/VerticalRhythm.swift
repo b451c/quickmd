@@ -467,10 +467,12 @@ struct ScrollGlide: Equatable {
 extension BlockLayout.Quote {
     /// A quote's own indent in PRINT, for the quote drawn as in the window
     /// (a themed export): under a list item the bar starts at the item's
-    /// text, at the margin `leadingInset` — the window's rule. Not
-    /// `leadingInset(listInset:)` of the PRINTED indent: print leaves the
-    /// 16 pt gutter out (`printedListIndent`), so a level-1 item's 11 pt
-    /// left a 5 pt step (the bar at 56, the item's text and its code at 51).
+    /// text, at the margin `leadingInset` — the window's rule. Since print
+    /// moves an owned block in by the window's inset (`printedListIndent`,
+    /// 1.17: the 16 pt gutter included, as print now draws the item's text
+    /// where the window does) this answers what `leadingInset(listInset:)`
+    /// does; before, print left the gutter out and the window's rule on the
+    /// printed indent left a 5 pt step (an item's 11 pt).
     static func printedLeadingInset(printedListIndent: CGFloat) -> CGFloat {
         printedListIndent > 0 ? 0 : leadingInset
     }
@@ -486,7 +488,9 @@ enum PrintRhythm {
     /// `width`, at 1.0 zoom.
     ///
     /// Text and headings print through SwiftUI `Text`, which ignores paragraph
-    /// styles, so their ink is measured without them. Every box (code, quote,
+    /// styles, so their ink is measured without them — except a text block's
+    /// hanging paragraphs (list items, definitions), which print hang as in
+    /// the window: they keep theirs (`PrintedText.measured`). Every box (code, quote,
     /// alert, table, image, diagram) prints its background or its picture from
     /// its frame's edge; a display formula has its vertical padding.
     /// Front matter (either form) is the parser's call: `isFrontMatter`.
@@ -510,7 +514,8 @@ enum PrintRhythm {
         switch block.content {
         case .text(let attributed):
             role = .text
-            edges = .text(BlockHeightMeasurer.textInk(text: printed(attributed), width: width))
+            // A list keeps its hang: print draws it hanging (`PrintedText`).
+            edges = .text(BlockHeightMeasurer.textInk(text: PrintedText.measured(attributed), width: width))
         case .heading(let level, let title, _):
             role = .heading(level: level)
             edges = .text(BlockHeightMeasurer.textInk(text: printed(renderer.renderHeader(title, level: level)),
