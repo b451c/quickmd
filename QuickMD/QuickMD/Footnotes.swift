@@ -168,6 +168,15 @@ struct FootnoteNumbering {
         if line.contains("[^") { runHasReference = true }
     }
 
+    /// A `<br>`-only line, which the block loop makes a hard break on the
+    /// line above it (B8): the run's last line ends in one, so nothing joins
+    /// across it — the drawn rows split there too (review F1). No line of
+    /// its own; nothing when the run is empty.
+    mutating func lineBreak() {
+        guard let last = run.indices.last else { return }
+        run[last] += "  "
+    }
+
     /// A text of the body read on its own (a container's line), after the
     /// run before it.
     mutating func note(_ text: String) {
