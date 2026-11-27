@@ -843,6 +843,43 @@ final class HardBreakPlacesTests: XCTestCase {
         }
     }
 
+    /// A line after a hard break is the paragraph's TEXT, also where a cut
+    /// starts a row with it, alone or with more lines: `␣␣␣␣# x`,
+    /// `␣␣␣␣## y` and `␣␣␣␣---` after a break are no heading and no rule
+    /// (GitHub: `line<br># x`), at the paragraph's size, in a plain
+    /// paragraph and in an item's. (`␣␣␣␣---` as the paragraph's LAST line
+    /// is read as a Setext underline, and `␣␣␣␣***` as a rule, by the block
+    /// loop before any row is cut: not this rule's.)
+    func testARowCutAtABreakStartsWithText() throws {
+        let limit = MarkdownBlockParser.textChunkLineLimit
+        for (written, counts) in [("# x", [2 * limit, limit + 1]), ("## y", [2 * limit, limit + 1]), ("---", [2 * limit])] {
+            for count in counts {
+                var lines = (0..<count).map { "line \($0) of the paragraph  " }
+                lines[limit] = "    \(written)  "
+                for (prefix, indent) in [([String](), ""), (["1. an item", ""], "   ")] {
+                    let blocks = parse(prefix + lines.map { indent + $0 })
+                    let rows = blocks.indices.filter {
+                        shown(blocks[$0]).contains("of the paragraph") || shown(blocks[$0]).contains(written)
+                    }.filter { $0 >= prefix.count / 2 }
+                    let message = "\(written) \(count) \(prefix)"
+                    XCTAssertEqual(rows.count, 2, message)
+                    guard rows.count == 2, let cut = text(blocks[rows[1]]), let first = text(blocks[rows[0]]) else {
+                        continue
+                    }
+                    XCTAssertTrue(blocks[rows[1]].joinsPrevious, message)
+                    XCTAssertEqual(DrawnLines.of(blocks[rows[1]]).first?.text, written, message)
+                    let shownCut = DrawnLines.viewString(cut), shownFirst = DrawnLines.viewString(first)
+                    let size = { (string: NSAttributedString, needle: String) -> CGFloat? in
+                        let found = (string.string as NSString).range(of: needle)
+                        guard found.location != NSNotFound else { return nil }
+                        return (string.attribute(.font, at: found.location, effectiveRange: nil) as? NSFont)?.pointSize
+                    }
+                    XCTAssertEqual(size(shownCut, written), size(shownFirst, "line 0"), "at the paragraph's size: \(message)")
+                }
+            }
+        }
+    }
+
     /// ⌘E's landing and the editor's caret line (`SourceEditSupport
     /// .blockIndex(containingLine:)`): every line of the list, the
     /// definition and the text lands on the row that draws its words.
