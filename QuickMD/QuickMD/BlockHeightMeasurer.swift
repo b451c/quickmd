@@ -1952,8 +1952,16 @@ enum BlockTextConverter {
                         let ink = displayRun.flatMap(textInk(of:))
                         // The line's own style: a note's hang (`FootnoteHang`), a
                         // list item's indent in a quote — kept; the converter
-                        // sets only the alignment and the formula's air.
-                        let lineStyle = displayRun?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
+                        // sets only the alignment and the formula's air. Read
+                        // from the run's AppKit string, never the typed
+                        // `ParagraphStyleAttribute` key (NSParagraphStyle is not
+                        // Sendable: a warning per use, as `FootnoteHang` reads it).
+                        let lineStyle = displayRun.flatMap { run -> NSParagraphStyle? in
+                            guard let appKit = try? NSAttributedString(AttributedString(line[run.range]),
+                                                                       including: \.appKit),
+                                  appKit.length > 0 else { return nil }
+                            return appKit.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+                        }
                         // After the formula's own runs: a note's ↩, the end of its last line.
                         let formulaEnd = line.runs.filter { $0[DisplayMathAttribute.self] != nil }
                             .last?.range.upperBound ?? line.endIndex
