@@ -949,7 +949,8 @@ class PDFExportManager {
                 // the theme the window shows now (the command's if it closed).
                 let choices = accessory?.choices ?? choicesAtCommand
                 choices.panelEnded(saving: url != nil)
-                let options = choices.options(windowTheme: target.context?.theme() ?? themeAtCommand)
+                let options = choices.options(windowTheme: target.context?.theme() ?? themeAtCommand,
+                                              title: url.map(ExportOptions.title(forSavedFile:)))
                 let pages = await early.pages(afterPanelSaving: text, options: options)
                 toast?.end()
                 guard let url, let document = pages else { return }
@@ -997,7 +998,12 @@ class PDFExportManager {
     /// The look is the document's own (`PrintableDocument.options`, the one
     /// its blocks were parsed with): every block view takes its theme and
     /// palette, renders under its colour scheme, and the page fill — the
-    /// whole media box, margins included — is the palette's page.
+    /// whole media box, margins included — is the palette's page. With
+    /// `options.pageNumbers` each page gets its number in the bottom margin
+    /// (`PageNumbers`); with `options.outline` the PDF gets the headings as
+    /// its outline (`PDFOutlinePlan`, `PDFOutlineWriter`), and
+    /// `options.title` as its title. Neither moves a block: both read the
+    /// pagination, neither feeds it.
     static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
         // The 2000 px image tier serves this export's two render passes only.
         defer { ImageLoader.clearPrintCache() }
@@ -1058,6 +1064,14 @@ class PDFExportManager {
                                          keepsWithNext: isHeading)
             },
             pageHeight: contentHeight)
+        // The outline, from where the pagination put the headings: through the
+        // MEASURED blocks (a block whose measure failed is not printed, so
+        // slice indices are not the parse's).
+        let outline = options.outline
+            ? PDFOutlinePlan.plan(headings: PDFOutlinePlan.headings(of: blocks, renderer: printRenderer),
+                                  measuredIDs: measuredBlocks.map(\.block.id), slices: slices)
+            : []
+
         var pages: [[PlacedSegment]] = [[]]
         for slice in slices {
             while pages.count <= slice.page { pages.append([]) }
@@ -1072,13 +1086,15 @@ class PDFExportManager {
         var mediaBox = CGRect(x: 0, y: 0, width: pageWidth, height: pageHeight)
 
         guard let consumer = CGDataConsumer(data: pdfData),
-              let pdfContext = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+              let pdfContext = CGContext(consumer: consumer, mediaBox: &mediaBox,
+                                         PDFOutlineWriter.auxiliaryInfo(title: options.title)) else {
             logger.error("Failed to create PDF context")
             return nil
         }
 
         // Render each page to the PDF context
-        for pageSegments in pages {
+        let numbersPages = options.pageNumbers && PageNumbers.shows(pageCount: pages.count)
+        for (pageIndex, pageSegments) in pages.enumerated() {
             // Begun in the page colour over the whole media box, margins
             // included: a dark page must have no white frame (white in the
             // standard look).
@@ -1104,9 +1120,16 @@ class PDFExportManager {
                 }
             }
 
+            // After the blocks, outside their clips, in the bottom margin.
+            if numbersPages {
+                PageNumbers.draw(page: pageIndex, in: pdfContext, options: options, pageWidth: pageWidth,
+                                 bottomMargin: margin)
+            }
+
             pdfContext.endPDFPage()
         }
 
+        PDFOutlineWriter.write(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin)
         pdfContext.closePDF()
         return pdfData as Data
     }

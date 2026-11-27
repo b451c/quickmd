@@ -21,11 +21,15 @@ struct ExportOptions {
     let theme: MarkdownTheme
     /// The colours the printable views and the page loop draw themselves.
     let palette: PrintPalette
-    /// T3c: page numbers in the bottom margin (off until T3c builds them).
+    /// Page numbers in the bottom margin (`PageNumbers`): off unless the
+    /// reader asks; never in Print.
     var pageNumbers = false
-    /// T3c: the PDF outline from the headings (off until T3c builds it;
-    /// Print never gets one).
+    /// The PDF outline from the headings (`PDFOutlinePlan`): always in
+    /// Export as PDF (O6), never in Print.
     var outline = false
+    /// The PDF's title (its info dictionary): the document's name in Export
+    /// as PDF; none in Print.
+    var title: String?
 
     /// Mermaid's theme and the side every dynamic colour resolves on.
     var isDark: Bool { theme.isDark }
@@ -53,10 +57,21 @@ struct ExportOptions {
 
     /// Export as PDF: the window's theme when the reader asked for it and the
     /// window could say which (it may have closed while the save panel was
-    /// up and never told); the standard look otherwise.
-    static func forExport(usesCurrentTheme: Bool, windowTheme: MarkdownTheme?) -> ExportOptions {
-        guard usesCurrentTheme, let windowTheme else { return .standard() }
-        return .documentTheme(windowTheme)
+    /// up and never told), the standard look otherwise; the outline always
+    /// (it costs the reader nothing and stays hidden until the viewer's
+    /// sidebar is opened); page numbers when asked; `title` as the PDF's.
+    static func forExport(usesCurrentTheme: Bool, windowTheme: MarkdownTheme?, pageNumbers: Bool = false,
+                          title: String? = nil) -> ExportOptions {
+        var options: ExportOptions
+        if usesCurrentTheme, let windowTheme {
+            options = .documentTheme(windowTheme)
+        } else {
+            options = .standard()
+        }
+        options.outline = true
+        options.pageNumbers = pageNumbers
+        options.title = title
+        return options
     }
 
     /// The save panel's "Use the current theme" box, as the reader last
@@ -67,6 +82,25 @@ struct ExportOptions {
 
     static func usesCurrentTheme(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: usesCurrentThemeKey)
+    }
+
+    /// The PDF's title (its info dictionary, shown by browser viewers in the
+    /// tab): the name the reader gave the PDF in the save panel — the saved
+    /// file's name without ".pdf". Never a path, never the SOURCE file's
+    /// name (`salary-draft.md` saved as `Plan.pdf` says "Plan"; owner's rule,
+    /// T3c review C2). CoreGraphics adds only its Producer (the macOS
+    /// version) and the dates; no Author, no Creator.
+    static func title(forSavedFile url: URL) -> String {
+        url.pathExtension.lowercased() == "pdf" ? url.deletingPathExtension().lastPathComponent
+            : url.lastPathComponent
+    }
+
+    /// The save panel's "Page numbers" box, as the reader last SAVED it
+    /// (`ExportPanelChoices`), like `usesCurrentThemeKey`. Off by default.
+    static let pageNumbersKey = "exportPDFPageNumbers"
+
+    static func pageNumbers(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: pageNumbersKey)
     }
 }
 

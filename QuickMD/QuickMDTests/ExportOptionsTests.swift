@@ -209,8 +209,8 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertTrue(on.isDark)
         XCTAssertEqual(on.colorScheme, .dark)
         XCTAssertEqual(on.palette.page, dracula.backgroundColor)
-        XCTAssertFalse(on.pageNumbers)
-        XCTAssertFalse(on.outline)
+        XCTAssertFalse(on.pageNumbers, "page numbers only when asked (PrintPagesTests)")
+        XCTAssertTrue(on.outline, "Export as PDF always writes the outline (PrintPagesTests)")
 
         let unknown = ExportOptions.forExport(usesCurrentTheme: true, windowTheme: nil)
         XCTAssertFalse(unknown.isDark, "no window theme to take: the standard look")
@@ -655,6 +655,21 @@ final class ExportOptionsTests: XCTestCase {
                        "Export as PDF's look comes from its panel's choices (ExportPanelTests)")
         XCTAssertEqual(count(#"ExportOptions\.(standard|documentTheme|forPrint)\("#, in: code), 0,
                        "the export file builds no look of its own")
+        // The outline, the page numbers and the title (T3c review, C1): each
+        // read from the options, where the options say.
+        XCTAssertEqual(count(#"let outline = options\.outline\s*\?\s*PDFOutlinePlan\.plan\("#, in: code), 1,
+                       "the outline planned when the options ask for it")
+        XCTAssertEqual(count(#"PDFOutlineWriter\.write\(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin\)"#,
+                             in: code), 1, "and written into the PDF")
+        XCTAssertEqual(count(#"let numbersPages = options\.pageNumbers && PageNumbers\.shows\(pageCount: pages\.count\)"#,
+                             in: code), 1, "numbers only when asked, never on a one-page document")
+        XCTAssertEqual(count(#"if numbersPages \{"#, in: code), 1)
+        XCTAssertEqual(count(#"PDFOutlineWriter\.auxiliaryInfo\(title: options\.title\)"#, in: code), 1,
+                       "the PDF's title is the options' title")
+        XCTAssertEqual(count(#"title: url\.map\(ExportOptions\.title\(forSavedFile:\)\)\)"#, in: code), 1,
+                       "the options' title is the saved file's name (C2)")
+        XCTAssertEqual(count(#"title: suggestedName|title: url\.path|title: documentURL"#, in: code), 0,
+                       "never the source's name, never a path")
         let prepared = Self.code(preparation.lines)
         XCTAssertEqual(count(#"let options = ExportOptions\.forPrint\(\)"#, in: prepared), 1)
         XCTAssertEqual(count(#"forExport\(|documentTheme\("#, in: prepared), 0, "Print never takes a theme")
