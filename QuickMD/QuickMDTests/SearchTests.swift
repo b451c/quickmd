@@ -660,6 +660,24 @@ final class SearchTests: XCTestCase {
     /// space; ranges stay the original's, also where lowercasing changes the
     /// length ("İ": the case-insensitive search on the original); a query
     /// holding the break itself still finds it.
+    /// A query of nothing but white space never matches a break: " " counts
+    /// the spaces the document draws, as before 1.17, and ⌘G never stops on
+    /// a match that draws nothing (the review: " " went 8 -> 15). A break
+    /// counts as a space only in a match that also holds visible text.
+    func testAQueryOfSpacesAloneNeverMatchesABreak() {
+        let lineBreak = MarkdownRenderer.lineBreak
+        let text = "a b\(lineBreak)c  d\(lineBreak)\(lineBreak)e"
+        XCTAssertEqual(searchMatchRanges(in: text, term: " "),
+                       [NSRange(location: 1, length: 1), NSRange(location: 5, length: 1), NSRange(location: 6, length: 1)])
+        XCTAssertEqual(searchMatchRanges(in: text, term: "  "), [NSRange(location: 5, length: 2)])
+        XCTAssertEqual(searchMatchRanges(in: text, term: "b c"), [NSRange(location: 2, length: 3)])
+        let blocks = parse("one two<br>three\n\n- four<br>five six\n\n| a<br>b | c d |\n|---|---|\n| x | y |")
+        let spaces = blocks.compactMap { shownString(of: $0)?.string }
+            .map { $0.filter { $0 == " " }.count }.reduce(0, +)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: " ").matchBlockIds.count, spaces)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "two three").matchBlockIds.count, 1)
+    }
+
     func testTheMatcherTakesALineBreakForASpace() {
         let lineBreak = MarkdownRenderer.lineBreak
         XCTAssertEqual(searchMatchRanges(in: "a\(lineBreak)b", term: "A B"), [NSRange(location: 0, length: 3)])

@@ -40,7 +40,10 @@ struct ParsedDocument: Sendable {
 /// the original and the highlight covers both lines. Only a query WITH a
 /// space can match across a break, so only then is the text scanned for one,
 /// and only a text that has one is copied (`lineBreaksAsSpaces`) — every
-/// other search costs what it did. A new paragraph ("\n": a hard break, list
+/// other search costs what it did. A query of nothing but white space never
+/// takes a break for a space: such a match would draw nothing, and " "
+/// counts the spaces the document draws (a break counts as a space only in
+/// a match that also holds visible text). A new paragraph ("\n": a hard break, list
 /// items, table cells) is not a break of this kind and stays no space.
 func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     guard !term.isEmpty else { return [] }
@@ -52,7 +55,8 @@ func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     var needle = (lengthPreserved ? term.lowercased() : term) as NSString
     let options: NSString.CompareOptions = lengthPreserved ? [] : .caseInsensitive
     let lineBreak = MarkdownRenderer.lineBreak
-    if term.utf8.contains(UInt8(ascii: " ")), let spaced = lineBreaksAsSpaces(lengthPreserved ? lowered : string) {
+    if term.utf8.contains(UInt8(ascii: " ")), term.contains(where: { !$0.isWhitespace }),
+       let spaced = lineBreaksAsSpaces(lengthPreserved ? lowered : string) {
         haystack = spaced as NSString
         needle = needle.replacingOccurrences(of: lineBreak, with: " ") as NSString
     }
