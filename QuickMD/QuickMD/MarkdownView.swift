@@ -838,10 +838,8 @@ struct MarkdownView: View {
             guard let window = note.object as? NSWindow, window === hostWindow else { return }
             readerLeaves(at: .windowResignsKey)
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            guard let window = note.object as? NSWindow, window === hostWindow else { return }
-            readerLeaves(at: .windowCloses)
-        }
+        // The window closes: stored by the close point (`DocumentWindowClosing`
+        // in `documentBody`), BEFORE the document is released — never here.
         // Automatic termination is on: a quit alone is not a reliable moment.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
             readerLeaves(at: .appResignsActive)
@@ -1245,9 +1243,12 @@ struct MarkdownView: View {
         .onDisappear {
             stopDocumentServices()
         }
-        // The window's `willClose`, after every other observer of it (the
-        // Source Edit guard, a reading place being stored): the document goes.
-        .modifier(DocumentWindowClosing(window: { hostWindow }, onClose: { releaseClosedDocument() }))
+        // The window's `willClose`: the reading place is stored inside the
+        // post, while the list and the blocks are all there; then, after the
+        // post, the document goes (the order: `DocumentWindowClosing`).
+        .modifier(DocumentWindowClosing(window: { hostWindow },
+                                        beforeRelease: { readerLeaves(at: .windowCloses) },
+                                        onClose: { releaseClosedDocument() }))
         #if APPSTORE
         // Rating prompt (App Store build only): counts this window's open once
         // its first parse landed (`contentVersion` only grows — reloads, zoom

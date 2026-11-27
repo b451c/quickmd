@@ -52,18 +52,40 @@ struct WeakWindowRef {
 /// (constraints "Window tabbing", "Source Edit"). Another window's close (a
 /// sheet, another tab) is not this window's.
 ///
-/// `onClose` runs on the next main-queue turn: after every observer of the
-/// post — the Source Edit guard resolves unsaved edits in its own, and a
-/// reading place is stored in another — never before them.
+/// The order of a close, in this one handler (`close(beforeRelease:release:)`):
+/// 1. the Source Edit guard has decided before the post (`windowShouldClose`:
+///    a close it cancels posts nothing, so nothing below runs); its fallback
+///    for closes that skip it resolves inside the post, in its own observer;
+/// 2. `beforeRelease`, INSIDE the post, while the document is all there: what
+///    must read the document as the reader left it — the reading place (T2c),
+///    which reads the list's place and the blocks;
+/// 3. `onClose`, the release, on the next main-queue turn: after every other
+///    observer of the post too.
+/// A release before step 2 would leave the reading place nothing to read:
+/// the place would silently not be stored.
 struct DocumentWindowClosing: ViewModifier {
     let window: () -> NSWindow?
+    let beforeRelease: () -> Void
     let onClose: () -> Void
+
+    init(window: @escaping () -> NSWindow?, beforeRelease: @escaping () -> Void = {},
+         onClose: @escaping () -> Void) {
+        self.window = window
+        self.beforeRelease = beforeRelease
+        self.onClose = onClose
+    }
 
     func body(content: Content) -> some View {
         content.onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             guard Self.isClosing(note.object, window: window()) else { return }
-            DispatchQueue.main.async { onClose() }
+            Self.close(beforeRelease: beforeRelease, release: onClose)
         }
+    }
+
+    /// Steps 2 and 3 above, in that order.
+    static func close(beforeRelease: () -> Void, release: @escaping () -> Void) {
+        beforeRelease()
+        DispatchQueue.main.async { release() }
     }
 
     /// The notification's window is this view's window (both known).

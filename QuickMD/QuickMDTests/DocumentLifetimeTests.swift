@@ -59,8 +59,8 @@ final class DocumentLifetimeTests: XCTestCase {
     /// The close runs once, on the turn after the window's `willClose` —
     /// after the Source Edit guard resolved unsaved text inside the post (the
     /// real `EditCloseGuard`, installed after the view appeared, as the
-    /// session installs it once the buffer is dirty) and after a reading
-    /// place was stored inside the post (T2c's observer is synchronous).
+    /// session installs it once the buffer is dirty) and after the reading
+    /// place was stored inside the post (`beforeRelease`).
     @MainActor
     func testTheCloseRunsOnceAfterTheGuardAndTheReadingPlace() {
         let recorder = CloseRecorder()
@@ -79,6 +79,49 @@ final class DocumentLifetimeTests: XCTestCase {
         XCTAssertEqual(recorder.events.count, 3)
         XCTAssertEqual(recorder.events.last, "close", "the close ran before the guard or the place, or twice")
         XCTAssertTrue(closeGuard.isClosed)
+    }
+
+    /// The reading place of a closed window is stored — in the preferences
+    /// domain, read back by a fresh store over a fresh `UserDefaults` of the
+    /// same suite, as the next launch reads it — AND its document is
+    /// released. The real `ReadingPlacesStore` (over `TemporaryDefaults`);
+    /// the place is read from the content, as the document view reads the
+    /// list: a release before the save would store nothing.
+    @MainActor
+    func testAClosedWindowsPlaceIsStoredAndItsDocumentReleased() throws {
+        let suite = try TemporaryDefaults("DocumentLifetimeTests")
+        defer { suite.remove() }
+        let store = ReadingPlacesStore(defaults: suite.defaults, mayRemember: { _ in true })
+        let url = URL(fileURLWithPath: "/DocumentLifetimeTests/closed.md", isDirectory: false)
+        let key = ReadingPlaces.key(for: url, canonicalPath: nil)
+        let token = UUID()
+        store.windowOpened(token)
+        store.window(token, hasKey: key)
+        let markdown = (0..<40).map { "Paragraph \($0) of the closed document." }.joined(separator: "\n\n")
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1).parse(markdown)
+        let place = NavigationPlace(block: blocks[20], row: 20, offset: 40, blockHeight: 160)
+
+        weak var weakContent: PlacedContentStandIn?
+        weak var weakWindow: NSWindow?
+        autoreleasepool {
+            let content = PlacedContentStandIn(place: place)
+            weakContent = content
+            let window = Self.offscreenWindow()
+            weakWindow = window
+            window.contentView = NSHostingView(rootView: PlaceKeepingDocument(content: content, store: store,
+                                                                             token: token, url: url))
+            Self.spin(until: { content.knowsWindow }, window: window)
+            XCTAssertTrue(content.knowsWindow, "the stand-in learned its window")
+            window.close()
+        }
+        Self.spin(until: { weakContent == nil && weakWindow == nil })
+        XCTAssertNil(weakContent, "the closed window's document was not released")
+
+        let reread = ReadingPlacesStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite.suiteName)),
+                                        mayRemember: { _ in true })
+        let entry = reread.entry(for: url, key: key)
+        XCTAssertNotNil(entry, "the closed window's place was not stored (released before it was read?)")
+        XCTAssertEqual(entry?.line, place.sourceLine)
     }
 
     /// A close the Source Edit guard cancels (the reader chose Cancel in the
@@ -398,8 +441,8 @@ private final class CloseRecorder {
 /// A view with the document view's close point and nothing else.
 private struct ClosingDocument: View {
     let recorder: CloseRecorder
-    /// Also stores a "reading place" inside the post, as T2c's synchronous
-    /// `willClose` observer does.
+    /// Also stores a "reading place" before the release, as the document
+    /// view does (`beforeRelease`).
     var storesPlace = false
     @State private var window = WeakWindowRef()
 
@@ -409,12 +452,52 @@ private struct ClosingDocument: View {
                 self.window = WeakWindowRef(window)
                 recorder.knowsWindow = true
             })
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-                guard storesPlace, note.object as? NSWindow === window.window else { return }
-                recorder.events.append("place")
-            }
-            .modifier(DocumentWindowClosing(window: { window.window }, onClose: {
+            .modifier(DocumentWindowClosing(window: { window.window }, beforeRelease: {
+                if storesPlace { recorder.events.append("place") }
+            }, onClose: {
                 recorder.events.append("close")
+            }))
+    }
+}
+
+/// A document whose reading place is read from its content — as the document
+/// view reads the list's place and its blocks: once the content is dropped,
+/// there is no place to tell.
+private final class PlacedContentStandIn {
+    let place: NavigationPlace
+    var knowsWindow = false
+
+    init(place: NavigationPlace) {
+        self.place = place
+    }
+}
+
+/// The document view's close as it is wired: the reading place told to the
+/// REAL store before the release, the content dropped by the release.
+private struct PlaceKeepingDocument: View {
+    let store: ReadingPlacesStore
+    let token: UUID
+    let url: URL
+    @State private var content: PlacedContentStandIn?
+    @State private var window = WeakWindowRef()
+
+    init(content: PlacedContentStandIn, store: ReadingPlacesStore, token: UUID, url: URL) {
+        self.store = store
+        self.token = token
+        self.url = url
+        _content = State(initialValue: content)
+    }
+
+    var body: some View {
+        Text(content == nil ? "released" : "open")
+            .background(WindowReporter { window in
+                self.window = WeakWindowRef(window)
+                content?.knowsWindow = true
+            })
+            .modifier(DocumentWindowClosing(window: { window.window }, beforeRelease: {
+                store.readerLeaves(token, url: url, place: content?.place, at: .windowCloses)
+            }, onClose: {
+                content = nil
             }))
     }
 }
