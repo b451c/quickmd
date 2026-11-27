@@ -470,6 +470,25 @@ final class LineBreakTagTests: XCTestCase {
         }
     }
 
+    /// Indented code (1.17) keeps a `<br>` as the code's text: inside it, and
+    /// as an indented line of nothing but `<br>` after a blank line — code,
+    /// not a line of space (the code branch reads the line first).
+    func testABreakTagInIndentedCodeIsCode() {
+        func code(_ markdown: String) -> [String] {
+            parse(markdown).compactMap { block in
+                if case .codeBlock(let code, _) = block.content { return code }
+                return nil
+            }
+        }
+        XCTAssertEqual(code("para\n\n    a<br>b\n    <br>\n\nnext"), ["a<br>b\n<br>"])
+        XCTAssertEqual(code("para\n\n    <br>\n\nnext"), ["<br>"])
+        XCTAssertEqual(shape("para\n\n    <br>\n\nnext"), ["para", "<code>", "next"])
+        XCTAssertEqual(code("para\n\n    <br><br>\n\nnext"), ["<br><br>"])
+        // Under a list item: the item's own column decides.
+        XCTAssertEqual(code("- item\n\n      <br>\n\nnext"), ["<br>"])
+        XCTAssertEqual(shape("- item\n\n  <br>\n\nnext"), ["• item", " ", "next"])
+    }
+
     /// The space is a paragraph's: as tall as a one-line paragraph (two
     /// tags: a two-line one) on screen and in print, its gaps the ones
     /// between two paragraphs; an item's ordered list goes on past it.
