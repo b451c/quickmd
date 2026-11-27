@@ -341,6 +341,27 @@ final class FontTests: XCTestCase {
         }
     }
 
+    /// The box's screen look (AppKit font and kern) never reaches print: a
+    /// printed task line is exactly as wide as it was without it.
+    func testThePrintedBoxKeepsItsOldRoom() {
+        for family in [nil, Self.body, "Hiragino Sans"] as [String?] {
+            let renderer = MarkdownRenderer(theme: theme(body: family))
+            for markdown in ["- [ ] open task", "- [x] done task", "- - [ ] nested open task"] {
+                let line = renderer.render(markdown)
+                var before = line
+                for run in line.runs where "☐☑".contains(String(line[run.range].characters)) {
+                    before[run.range][AttributeScopes.AppKitAttributes.FontAttribute.self] = theme(body: family).fonts.appKit(size: 14)
+                    before[run.range][AttributeScopes.AppKitAttributes.KernAttribute.self] = nil
+                    before[run.range][AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = nil
+                }
+                func width(_ text: AttributedString) -> CGFloat {
+                    NSHostingView(rootView: Text(text).fixedSize()).fittingSize.width
+                }
+                XCTAssertEqual(width(line), width(before), "\(family ?? "system"): \(markdown)")
+            }
+        }
+    }
+
     // MARK: - Emphasis in a family without an italic face (T5e)
 
     /// Whether `font` draws slanted: an italic or oblique face, or a face

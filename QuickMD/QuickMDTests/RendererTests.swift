@@ -1340,7 +1340,8 @@ extension RendererTests {
                 return line
             }
         }
-        /// A task box's own AppKit font and kern (T5h) follow from whether
+        /// A task box's own AppKit font and kern (T5h; and the SwiftUI
+        /// kerning that keeps that kern out of print) follow from whether
         /// the system font has its glyph — an OS-resolved fact (constraint
         /// 28); `FontTests` pins them by role. Here a box reads as the
         /// character after it, which it was until 1.17.
@@ -1354,6 +1355,7 @@ extension RendererTests {
                     result[index..<next][AttributeScopes.AppKitAttributes.FontAttribute.self] =
                         result[next..<after][AttributeScopes.AppKitAttributes.FontAttribute.self]
                     result[index..<next][AttributeScopes.AppKitAttributes.KernAttribute.self] = nil
+                    result[index..<next][AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = nil
                 }
                 index = next
             }

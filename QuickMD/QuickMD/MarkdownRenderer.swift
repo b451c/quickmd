@@ -1279,7 +1279,13 @@ struct MarkdownRenderer: Sendable {
               let index = markers.characters.lastIndex(of: box) else { return }
         var container = AttributeContainer()
         container[AttributeScopes.AppKitAttributes.FontAttribute.self] = look.font
-        if abs(look.kern) > 0.001 { container[AttributeScopes.AppKitAttributes.KernAttribute.self] = look.kern }
+        if abs(look.kern) > 0.001 {
+            container[AttributeScopes.AppKitAttributes.KernAttribute.self] = look.kern
+            // SwiftUI `Text` reads the AppKit kern when its own kerning is
+            // unset (measured), so print would move the text by it; its own
+            // 0 keeps print exactly as it was.
+            container[AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = 0
+        }
         markers[index..<markers.characters.index(after: index)].mergeAttributes(container)
     }
 
