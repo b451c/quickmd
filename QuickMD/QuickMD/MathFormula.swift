@@ -2731,14 +2731,6 @@ extension MathRendering {
         // (`MathInk.typesetsToSomething`). No bitmap, so the check costs a
         // fraction of the `displayHeight` call that follows for the same row.
         typesets: { latex in MathInk.typesetsToSomething(latex) },
-        // A display formula inside a quote or alert body (v1.15): display
-        // style, as a `$$` block draws, on the body's ground; nothing drawn →
-        // nil (the body shows the LaTeX instead).
-        displayImage: { latex, theme, fontSize, ground in
-            guard let rendered = displayFormula(latex, fontSize: fontSize, theme: theme, ground: ground),
-                  MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
-            return rendered.image
-        },
         // A formula that is link text, in the link's colour (v1.16), or one
         // not on the page (a header band, an alert: v1.17).
         inlineImageInColor: { latex, theme, fontSize, color, ground in
@@ -2748,8 +2740,48 @@ extension MathRendering {
             MathFormula.displayBox(latex, fontSize: BlockLayout.Math.fontSize * fontScale,
                                    textColor: NSColor(theme.textColor), background: MathGround.page(theme),
                                    columnWidth: columnWidth)?.size ?? .zero
+        },
+        // A display formula on its own line in text — a quote's, an alert's,
+        // a footnote's (v1.17, T5c): the `$$` block's layout at the line's
+        // width, from the same caches (keyed by ink and ground), in the
+        // text's ink (a note's) on the text's ground; nothing drawn → nil
+        // (the text shows the LaTeX instead).
+        displayInText: { latex, theme, fontSize, ink, ground in
+            displayInText(latex, fontSize: fontSize, textColor: ink ?? NSColor(theme.textColor), ground: ground)
         }
     )
+
+    /// One display formula on its own line in text (`DisplayMathAttachment`):
+    /// its natural size, its box on a line of any width and its drawing
+    /// there — the `$$` block's rule (`MathFormula.displayBox` /
+    /// `displayBlock`, `BlockLayout.Math.displayScale`), drawn as
+    /// `MathFormulaView` draws it. nil when nothing would be drawn (a parse
+    /// error, a formula that typesets to nothing).
+    static func displayInText(_ latex: String, fontSize: CGFloat, textColor: NSColor,
+                              ground: NSColor) -> DisplayInText? {
+        guard let natural = MathFormula.cachedDisplay(latex, fontSize: fontSize, textColor: textColor,
+                                                      background: ground),
+              natural.size.width > 0, natural.size.height > 0, MathInk.draws(natural.list) else { return nil }
+        return DisplayInText(
+            naturalSize: natural.size,
+            box: { width in
+                MathFormula.displayBox(latex, fontSize: fontSize, textColor: textColor, background: ground,
+                                       columnWidth: width)?.size ?? natural.size
+            },
+            draw: { width, rect, context in
+                guard let block = MathFormula.displayBlock(latex, fontSize: fontSize, textColor: textColor,
+                                                           background: ground, columnWidth: width) else { return }
+                let layout = block.layout
+                let scale = BlockLayout.Math.displayScale(formulaWidth: layout.size.width,
+                                                          isBroken: layout.lineCount > 1, columnWidth: width)
+                context.saveGState()
+                context.translateBy(x: rect.minX + (rect.width - layout.size.width * scale) / 2,
+                                    y: rect.minY + (rect.height - layout.size.height * scale) / 2)
+                context.scaleBy(x: scale, y: scale)
+                MathFormula.drawUpright(layout.display, in: context)
+                context.restoreGState()
+            })
+    }
 
     /// One display formula (display style, centred) in the theme's text
     /// colour on `ground` (nil: the page, `MathGround`).
