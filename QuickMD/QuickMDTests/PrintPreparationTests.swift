@@ -877,19 +877,27 @@ final class PrintPreparationTests: XCTestCase {
     }
 
     /// The offscreen renderer's stand-in: outcomes by source, a clock that
-    /// each render advances, and every call recorded.
+    /// each render advances by its cost (`costs`, else `costPerRender`), and
+    /// every call recorded. A render that would cost more than its limit ends
+    /// at the limit without an answer, as `OffscreenDiagramSession` does.
     private final class FakeOffscreen {
         var outcomes: [String: DiagramPictures.Outcome] = [:]
         var calls: [(source: String, timeout: TimeInterval)] = []
         var clock = Date(timeIntervalSinceReferenceDate: 0)
         var costPerRender: TimeInterval = 0
+        var costs: [String: TimeInterval] = [:]
         var onRender: () -> Void = {}
 
         func collect(_ sources: [String], budget: TimeInterval = 20) async -> DiagramPictures.Collected {
             await DiagramPictures.collect(sources: sources, budget: budget, now: { self.clock }) { source, timeout in
                 self.calls.append((source, timeout))
                 self.onRender()
-                self.clock += self.costPerRender
+                let cost = self.costs[source] ?? self.costPerRender
+                guard cost <= timeout else {
+                    self.clock += timeout
+                    return .timedOut
+                }
+                self.clock += cost
                 return self.outcomes[source] ?? .timedOut
             }
         }
@@ -957,6 +965,46 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(offscreen.calls.map(\.source), [sources[0]])
     }
 
+    /// The 1.17 window run (W1): 30 valid diagrams of about 1.4 s each
+    /// (as the screen draws them) all print as pictures — a render that
+    /// ANSWERS, drawn or failed, takes nothing of the document's budget,
+    /// however long the document. Until now the budget ran out after 14 of
+    /// them and the rest printed as code.
+    func testDiagramsThatAnswerAreAllDrawnHoweverManyThereAre() async {
+        let sources = (0..<30).map { unique("graph TD\n  W\($0)-->X") }
+        let offscreen = FakeOffscreen()
+        offscreen.costPerRender = 1.4
+        for (index, source) in sources.enumerated() {
+            offscreen.outcomes[source] = index % 5 == 4 ? .failed : .rendered(picture())
+        }
+        let collected = await offscreen.collect(sources, budget: 20)
+        XCTAssertEqual(offscreen.calls.map(\.source), sources, "every diagram rendered: 42 s of answers")
+        XCTAssertEqual(Set(offscreen.calls.map(\.timeout)), [DiagramPictures.perDiagramTimeout],
+                       "each with its whole own limit")
+        XCTAssertEqual(collected.pictures.count, 24)
+        XCTAssertEqual(collected.outOfTime, 0)
+    }
+
+    /// One diagram that never answers costs its own limit and nothing more:
+    /// the valid ones after it are drawn.
+    func testADiagramWithoutAnAnswerCostsOnlyItsOwnTime() async {
+        let hang = unique("graph TD\n  H-->I")
+        let valid = (0..<20).map { unique("graph TD\n  V\($0)-->U") }
+        let offscreen = FakeOffscreen()
+        offscreen.costPerRender = 1
+        offscreen.costs[hang] = 60
+        for source in valid { offscreen.outcomes[source] = .rendered(picture()) }
+        let collected = await offscreen.collect([hang] + valid, budget: 20)
+        XCTAssertEqual(offscreen.calls.first?.timeout, DiagramPictures.perDiagramTimeout)
+        XCTAssertEqual(offscreen.calls.dropFirst().map(\.timeout),
+                       Array(repeating: DiagramPictures.perDiagramTimeout, count: 20),
+                       "12 s of the budget stay left: each gets its whole own limit")
+        XCTAssertEqual(collected.pictures.count, 20)
+        XCTAssertEqual(collected.outOfTime, 1, "the one that timed out")
+    }
+
+    /// Time WITHOUT an answer is what the budget bounds: renders that time
+    /// out use it up, then no render starts.
     func testTheDocumentBudgetBoundsTheRenders() async {
         let sources = (0..<4).map { unique("graph TD\n  N\($0)-->M") }
         let offscreen = FakeOffscreen()
@@ -978,17 +1026,20 @@ final class PrintPreparationTests: XCTestCase {
     func testWhatHadNoTimeIsCounted() async {
         let slow = unique("graph TD\n  S-->T"), broken = unique("graph LR\n  A -->")
         let good = unique("graph TD\n  G-->H"), late = unique("graph TD\n  L-->M")
+        let slower = unique("graph TD\n  P-->R"), slowest = unique("graph TD\n  Y-->Z")
         let cached = unique("graph TD\n  C-->D")
         MermaidSnapshotStore.recordOutcome(rendered: true, diagram: cached, isDark: false)
         MermaidSnapshotStore.recordInlineSnapshot(picture(), rendered: true, diagram: cached, isDark: false,
                                                   fontScale: 1, contentWidth: 819)
         let offscreen = FakeOffscreen()
-        offscreen.outcomes = [slow: .timedOut, broken: .failed, good: .rendered(picture()), late: .rendered(picture())]
-        offscreen.costPerRender = 6.5
-        let collected = await offscreen.collect([cached, slow, broken, slow, good, late], budget: 20)
-        XCTAssertEqual(offscreen.calls.map(\.source), [slow, broken, good],
-                       "after three renders of 6.5 s the budget has 0.5 s left: no time for the fourth")
-        XCTAssertEqual(collected.outOfTime, 2, "the timeout and the one with no time left; not the failure")
+        offscreen.outcomes = [broken: .failed, good: .rendered(picture()), late: .rendered(picture())]
+        offscreen.costPerRender = 1
+        for hanging in [slow, slower, slowest] { offscreen.costs[hanging] = 60 }
+        let collected = await offscreen.collect([cached, slow, broken, slow, good, slower, slowest, late],
+                                                budget: 20)
+        XCTAssertEqual(offscreen.calls.map(\.source), [slow, broken, good, slower, slowest],
+                       "8 + 8 + 4 s without an answer: no time for the last one")
+        XCTAssertEqual(collected.outOfTime, 4, "the three timeouts and the one with no time left; not the failure")
         XCTAssertEqual(Set(collected.pictures.keys), [cached, good])
     }
 

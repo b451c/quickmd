@@ -295,9 +295,15 @@ enum PrintPreparation {
 ///    explicit signal) prints its source and is not rendered again;
 /// 2. a picture print may use (`MermaidSnapshotStore.printPicture`: only ever
 ///    from a render that reported success) is used as is;
-/// 3. otherwise it renders offscreen within the document's budget; the
-///    outcome is recorded — a success as a print picture, a failure as a
-///    mark. A timeout records nothing: a busy machine may manage it later.
+/// 3. otherwise it renders offscreen within its own limit and the
+///    document's budget; the outcome is recorded — a success as a print
+///    picture, a failure as a mark. A timeout records nothing: a busy
+///    machine may manage it later.
+/// The budget bounds the time WITHOUT an answer (the 1.17 window run, W1):
+/// a render that answers — drawn or failed — takes nothing of it, however
+/// long the document, so every diagram the screen can draw prints; renders
+/// that time out use it up, then the rest prints as source (and is told).
+/// The longest wait is therefore 8 s per diagram that answers plus 20 s.
 /// Only `.rendered` pictures are returned, so a failure can never reach the
 /// page generator, whichever path produced it. What printed as source only
 /// for lack of time is counted, so the reader is told (`outOfTime`).
@@ -308,7 +314,8 @@ enum DiagramPictures {
         /// Pictures of the distinct sources that rendered, by source.
         var pictures: [String: NSImage] = [:]
         /// Distinct diagrams without a picture only for lack of time: the
-        /// budget ran out before their render, or it timed out. A diagram
+        /// budget (time without an answer) ran out before their render, or
+        /// it timed out. A diagram
         /// that FAILED is not counted (it prints its source, as always).
         var outOfTime = 0
     }
@@ -335,7 +342,8 @@ enum DiagramPictures {
     /// sentence to read.
     static let outOfTimeMessageDuration: TimeInterval = 4
 
-    /// Longest offscreen render of one diagram.
+    /// Longest offscreen render of one diagram (the 420-edge flowchart of
+    /// the window run: 0.6 s offscreen, 1.4 s on screen).
     static let perDiagramTimeout: TimeInterval = 8
     /// A render is not started with less than this left of the budget.
     static let minimumTimeLeft: TimeInterval = 1
@@ -347,7 +355,8 @@ enum DiagramPictures {
         var collected = Collected()
         var seen: Set<String> = []
         guard !sources.isEmpty else { return collected }
-        let deadline = now().addingTimeInterval(budget)
+        // Time spent on renders that gave no answer (`.timedOut`).
+        var withoutAnswer: TimeInterval = 0
         for source in sources where seen.insert(source).inserted {
             switch MermaidSnapshotStore.printPicture(diagram: source) {
             case .picture(let image):
@@ -361,11 +370,12 @@ enum DiagramPictures {
             // The job ended (Print's window closed, Export's panel
             // cancelled): no more renders, nothing to tell.
             if Task.isCancelled { break }
-            let remaining = deadline.timeIntervalSince(now())
+            let remaining = budget - withoutAnswer
             guard remaining > minimumTimeLeft else {
                 collected.outOfTime += 1
                 continue
             }
+            let started = now()
             switch await render(source, min(perDiagramTimeout, remaining)) {
             case .rendered(let image):
                 collected.pictures[source] = image
@@ -374,6 +384,7 @@ enum DiagramPictures {
             case .failed:
                 MermaidSnapshotStore.recordOutcome(rendered: false, diagram: source, isDark: false)
             case .timedOut:
+                withoutAnswer += now().timeIntervalSince(started)
                 if !Task.isCancelled { collected.outOfTime += 1 }
             }
         }
