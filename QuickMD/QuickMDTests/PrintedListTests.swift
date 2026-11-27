@@ -60,7 +60,15 @@ import AppKit
 /// - a paragraph with equal indents and no prefix left flush (the
 ///   predicate without its second shape) →
 ///   `testAParagraphIndentedWithoutAPrefixPrintsAtItsIndent`, drawing and
-///   measurer; the same paragraph drawn without its indent → that test.
+///   measurer; the same paragraph drawn without its indent → that test;
+/// - a clipped paragraph wrapped like any other (a rule five levels deep on
+///   two lines) → `testARuleUnderAnItemPrintsOneLineAtEveryDepth`;
+/// - only hanging lines joined in a quote (`|| previousHangs` dropped) →
+///   `testTheLineRightAfterAQuotesListJoinsItsRun`;
+/// - the non-hanging runs of a hanging block drawn narrower than the column
+///   → `testTheLinesBetweenHangingParagraphsKeepTheWholeColumn`;
+/// - an alert's body iterated without `quoteRuns` in MarkdownExport.swift →
+///   `testThePrintViewsDrawTheirTextThroughPrintedText`.
 final class PrintedListTests: XCTestCase {
 
     /// `PDFExportManager.contentWidth`: US Letter less two 40 pt margins.
@@ -627,6 +635,37 @@ final class PrintedListTests: XCTestCase {
         XCTAssertEqual(widths["Prose $z$ nnn"] ?? -1, Self.column, accuracy: 0.001)
     }
 
+    /// In a block that hangs, the paragraphs that do not — prose before and
+    /// after a list — are drawn as they always were, in the block's WHOLE
+    /// column (`PrintedTextBlock`'s `.lines`), and each hanging paragraph's
+    /// text in the column less its `headIndent`.
+    @MainActor
+    func testTheLinesBetweenHangingParagraphsKeepTheWholeColumn() throws {
+        let attributed = MarkdownRenderer(colorScheme: .light)
+            .render("Nnn prose \(Self.words)\n\n- nnn a\n  - nnn b \(Self.words)\n\nNnn more prose \(Self.words)")
+        let pieces = try XCTUnwrap(PrintedText.pieces(of: attributed), "the block hangs")
+        let built = Self.textsBuilt(attributed, column: Self.column)
+        var lines = 0, hanging = 0
+        for piece in pieces {
+            switch piece {
+            case .lines(let text):
+                guard text.characters.contains(where: { $0.isLetter }) else { continue }
+                lines += 1
+                let widths = built.filter { $0.0 == text }.map(\.1)
+                XCTAssertFalse(widths.isEmpty, "drawn: \(text.characters.prefix(12))")
+                XCTAssertTrue(widths.allSatisfy { $0 == Self.column }, "the whole column: \(widths)")
+            case .hanging(let paragraph):
+                hanging += 1
+                let widths = built.filter { $0.0 == paragraph.text }.map(\.1)
+                XCTAssertFalse(widths.isEmpty, "drawn: \(paragraph.text.characters.prefix(12))")
+                XCTAssertTrue(widths.allSatisfy { abs($0 - (Self.column - paragraph.textIndent)) < 0.001 },
+                              "the column less its indent: \(widths)")
+            }
+        }
+        XCTAssertEqual(lines, 2, "the prose before and after")
+        XCTAssertEqual(hanging, 2, "the two items")
+    }
+
     /// A block an item owns — code, a quote, a table, a display formula, a
     /// definition list — prints at the item's text, as in the window: the
     /// window's inset of the item's text x (gutter included, at most half
@@ -1116,6 +1155,35 @@ final class PrintedListTests: XCTestCase {
         }, ["nnn first", "|", "nnn para\n• nnn a\n• nnn b nnn", "|", "nnn last"])
     }
 
+    /// The quote's text line RIGHT AFTER a list line joins the list's run,
+    /// as the one right before it does: the window draws the body as one
+    /// string, so that line stands one line height under the list's last
+    /// line, not print's 4 pt stack gap further down. Such a line is one
+    /// that ends the list without a blank line and does not hang: a `#` or
+    /// a `***` line (the quote's text today).
+    @MainActor
+    func testTheLineRightAfterAQuotesListJoinsItsRun() throws {
+        let renderer = MarkdownRenderer(colorScheme: .light)
+        let paragraph = try Self.printedQuoteHeight("> nnn \(Self.words) \(Self.words)", renderer: renderer)
+        let pitch = paragraph.height / CGFloat(paragraph.lines)
+        for markdown in ["> - nnn a\n> # nnn after", "> 1. nnn a\n> ***"] {
+            let lines = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(markdown).first))
+            guard lines.count == 2, case .text(let item) = lines[0], case .text(let after) = lines[1] else {
+                return XCTFail("\(markdown.debugDescription): an item line and a line of quote text, \(lines.count)")
+            }
+            XCTAssertNotNil(PrintedText.pieces(of: item), "\(markdown.debugDescription): the item hangs")
+            XCTAssertNil(PrintedText.pieces(of: after), "\(markdown.debugDescription): the line after it does not")
+            XCTAssertEqual(PrintedText.quoteRuns(lines), [.text(item + AttributedString("\n") + after)],
+                           "\(markdown.debugDescription): the item and the line after it, one run")
+            // By height: two line heights, as two wrapped lines of the
+            // quote's text.
+            let pair = try Self.printedQuoteHeight(markdown, renderer: renderer)
+            XCTAssertEqual(pair.lines, 2, markdown.debugDescription)
+            XCTAssertEqual(pair.height, 2 * pitch, accuracy: 0.26,
+                           "\(markdown.debugDescription): no stack gap after the list's last line")
+        }
+    }
+
     /// The rhythm reads a quote printed as the window draws it (a themed
     /// export) by the lines print DRAWS: its first and its last drawn line
     /// (`printedQuotedBody`; a list line with its marker and its hang,
@@ -1183,5 +1251,37 @@ final class PrintedListTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(decided, 0, "some quote's first or last line differs with the hang")
+    }
+
+    // MARK: - The print views' wiring
+
+    /// MarkdownExport.swift is not compiled here (by design, see
+    /// `ExportOptionsTests`), so its call sites are read: every printed
+    /// text goes through what this class pins. A text block: ONE
+    /// `PrintedTextBlock` in the column its item leaves, each piece's
+    /// formulas fitted to the width it is drawn in. A quote's and an
+    /// alert's body: the runs of its drawn lines (`quoteRuns` of
+    /// `printedQuotedBody`), each run a `PrintedTextBlock` in the body's
+    /// width. Nothing else draws those strings: no other `PrintedTextBlock`,
+    /// no body iterated unjoined. (Each pattern checked by breaking the call
+    /// site on purpose.)
+    @MainActor
+    func testThePrintViewsDrawTheirTextThroughPrintedText() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD")
+        let code = ExportOptionsTests.code(try String(contentsOf: app.appendingPathComponent("MarkdownExport.swift"),
+                                                      encoding: .utf8).components(separatedBy: "\n"))
+        func count(_ pattern: String) -> Int {
+            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
+                in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
+        }
+        XCTAssertEqual(count(#"PrintedTextBlock\("#), 3, "a text block, a quote's body, an alert's body")
+        XCTAssertEqual(count(#"PrintedTextBlock\(attributed: attributedString, column: PrintableMath\.columnWidth - listIndent\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1\)\s*\}"#),
+                       1, "a text block: in the column its item leaves, each piece at its own width")
+        XCTAssertEqual(count(#"ForEach\(Array\(PrintedText\.quoteRuns\(renderer\.printedQuotedBody\(content\)\)\.enumerated\(\)\)"#),
+                       2, "a quote's and an alert's body: the runs of its drawn lines")
+        XCTAssertEqual(count(#"printedQuotedBody\("#), 2, "no body drawn line by line, unjoined")
+        XCTAssertEqual(count(#"case \.text\(let text\):\s*PrintedTextBlock\(attributed: text,\s*column: (maxWidth|PrintableQuotedFormula\.bodyWidth\(level: 0, listIndent: listIndent\))\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1(, ground: ground)?\)\s*\}"#),
+                       2, "each run in the body's width, its formulas at the width it is drawn in")
     }
 }
