@@ -33,6 +33,9 @@ struct PrintedTableBox: ViewModifier {
     let background: Color
     let border: Color
     static let cornerRadius: CGFloat = 4
+    /// The rule between two bands (header and rows, row and row) and
+    /// between two cells.
+    static let rule: CGFloat = 1
 
     func body(content: Content) -> some View {
         content
@@ -79,12 +82,12 @@ struct PrintedGrid<Cell: View>: View {
                         .fill(headerBackground)
                         .padding(.bottom, -2 * PrintedTableBox.cornerRadius)
                         .clipped())
-                Rectangle().fill(border).frame(height: 1)
+                Rectangle().fill(border).frame(height: PrintedTableBox.rule)
             }
             ForEach(0..<rowCount, id: \.self) { row in
                 band(row: row)
                 if row < rowCount - 1 {
-                    Rectangle().fill(border).frame(height: 1)
+                    Rectangle().fill(border).frame(height: PrintedTableBox.rule)
                 }
             }
         }
@@ -100,9 +103,36 @@ struct PrintedGrid<Cell: View>: View {
                     .padding(.horizontal, Self.horizontalPadding)
                     .padding(.vertical, row == nil ? 6 : 4)
                 if column < columnCount - 1 {
-                    Rectangle().fill(border).frame(width: 1)
+                    Rectangle().fill(border).frame(width: PrintedTableBox.rule)
                 }
             }
         }
+    }
+}
+
+/// What print reads of a table to break it between rows when it is taller
+/// than a page (`PrintRhythm.tableBreaks`).
+protocol PrintedBands {
+    /// The header band (nil without one) and each row, top to bottom.
+    @MainActor func bandHeights() -> (header: CGFloat?, rows: [CGFloat])
+}
+
+extension PrintedGrid: PrintedBands {
+    /// Each band laid out alone at the grid's width — the very views the
+    /// grid stacks, so their heights and the rules add up to the grid's.
+    @MainActor func bandHeights() -> (header: CGFloat?, rows: [CGFloat]) {
+        (showsHeader ? PrintedLayout.height(of: band(row: nil), width: width) : nil,
+         (0..<rowCount).map { PrintedLayout.height(of: band(row: $0), width: width) })
+    }
+}
+
+enum PrintedLayout {
+    /// `view`'s height at `width` as print lays it out (`ImageRenderer`'s
+    /// layout, nothing drawn).
+    @MainActor static func height(of view: some View, width: CGFloat) -> CGFloat {
+        var height: CGFloat = 0
+        ImageRenderer(content: view.frame(width: width).fixedSize(horizontal: false, vertical: true))
+            .render { size, _ in height = size.height }
+        return height
     }
 }

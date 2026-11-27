@@ -2461,4 +2461,136 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(full.filter { $0.block == 2 }.map(\.height).reduce(0, +), 1500)
     }
 
+
+    // MARK: - A table taller than a page breaks between rows (v1.17, T3h)
+    //
+    // Before 1.17 a table taller than a page was cut at a fixed y like any
+    // block: a row was sliced in two, its lower half at the top of the next
+    // page with no header. Negative controls (each made by hand once, each
+    // fails a test here): slicing at the room's end whatever the cuts →
+    // `testATableSliceEndsOnlyUnderARowsRule`; resuming AT the cut (the rule
+    // not drawn again) → `testATableSliceEndsOnlyUnderARowsRule`; no head on
+    // a continued slice → `testATableSliceEndsOnlyUnderARowsRule`; a table
+    // always starting a new page, or starting with less than
+    // `minimumFirstSlice` → `testATableStartsBelowWhatItsPageHolds`;
+    // the bands not checked against the table →
+    // `testTableBreaksAreTheRowBoundariesAndTheHeaderBand`; a head repeated
+    // whatever its height → `testAHeaderTakingHalfThePageIsNotRepeated`.
+
+    /// `block@page:y`, `+offset` for a later slice, `^head` for a repeated head.
+    private func placedWithHeads(_ slices: [PrintRhythm.Slice]) -> [String] {
+        slices.map {
+            "\($0.block)@\($0.page):\(Int($0.y))" + ($0.offset > 0 ? "+\(Int($0.offset))" : "")
+                + ($0.head > 0 ? "^\(Int($0.head))" : "")
+        }
+    }
+
+    /// A table block as the generator builds it: by default a header band
+    /// 30 high, rows of 20, 20, 50 and 20, rules of 1.
+    private func tableBlock(height: CGFloat = 144, spacingAbove: CGFloat = 0, header: CGFloat? = 30,
+                            rows: [CGFloat] = [20, 20, 50, 20]) -> PrintRhythm.Block {
+        let breaks = PrintRhythm.tableBreaks(header: header, rows: rows, rule: 1, total: height)!
+        var block = PrintRhythm.Block(height: height, spacingAbove: spacingAbove, keepsWithNext: false)
+        block.cuts = breaks.cuts
+        block.cutOverlap = breaks.cutOverlap
+        block.repeatedHead = breaks.repeatedHead
+        return block
+    }
+
+    func testTableBreaksAreTheRowBoundariesAndTheHeaderBand() {
+        // header 0..<30, rule, row 31..<51, rule, row 52..<72, rule,
+        // row 73..<123, rule, row 124..<144: a cut right under each rule
+        // between two rows, none after the last row.
+        let grid = PrintRhythm.tableBreaks(header: 30, rows: [20, 20, 50, 20], rule: 1, total: 144)
+        XCTAssertEqual(grid?.cuts, [52, 73, 124])
+        XCTAssertEqual(grid?.cutOverlap, 1, "the rule closing a page's part opens the next page's")
+        XCTAssertEqual(grid?.repeatedHead, 30, "the header band, its rule comes with the next row")
+        let headerless = PrintRhythm.tableBreaks(header: nil, rows: [20, 20], rule: 1, total: 41)
+        XCTAssertEqual(headerless?.cuts, [21])
+        XCTAssertEqual(headerless?.repeatedHead, 0)
+        // Within half a point (the measurer's whole points) or not at all.
+        XCTAssertNotNil(PrintRhythm.tableBreaks(header: 30, rows: [20, 20, 50, 20], rule: 1, total: 144.4))
+        XCTAssertNil(PrintRhythm.tableBreaks(header: 30, rows: [20, 20, 50, 20], rule: 1, total: 150),
+                     "bands that do not add up to the table: cut as any block, never at a wrong place")
+        XCTAssertNil(PrintRhythm.tableBreaks(header: nil, rows: [20, 20], rule: 1, total: 60))
+    }
+
+    func testATableSliceEndsOnlyUnderARowsRule() {
+        let slices = PrintRhythm.paginate([tableBlock()], pageHeight: 100)
+        // Page 0: header, rows 1 and 2 (the 50 row does not fit), ending
+        // under the rule at 73. Page 1: the header again, then from the rule
+        // at 72 the 50 row, ending under its rule at 124. Page 2: the header,
+        // the rule at 123, the last row.
+        XCTAssertEqual(placedWithHeads(slices), ["0@0:0", "0@1:0+72^30", "0@2:0+123^30"])
+        XCTAssertEqual(slices.map(\.height), [73, 52, 21])
+        for slice in slices.dropLast() {
+            XCTAssertTrue([52, 73, 124].contains(slice.offset + slice.height),
+                          "a slice ends right under a row's rule, never inside a row")
+        }
+        XCTAssertEqual(slices.last.map { $0.offset + $0.height }, 144, "the table ends with its last slice")
+        for slice in slices { XCTAssertLessThanOrEqual(slice.head + slice.height, 100) }
+    }
+
+    func testARowTallerThanAPageIsCutAsAnyBlock() {
+        // Rows of 20, 150 and 20, no header: the 150 row cannot end on any
+        // page, so it starts a page of its own and is cut where the page ends.
+        let block = tableBlock(height: 192, header: nil, rows: [20, 150, 20])
+        let slices = PrintRhythm.paginate([block], pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(slices), ["0@0:0", "0@1:0+20", "0@2:0+120"])
+        XCTAssertEqual(slices.map(\.height), [21, 100, 72])
+    }
+
+    func testATableStartsBelowWhatItsPageHolds() {
+        // A paragraph of 30, then the table 10 below: room 60, the last cut
+        // in it is 52.
+        let slices = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 30, spacingAbove: 0, keepsWithNext: false), tableBlock(spacingAbove: 10)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(slices).prefix(2), ["0@0:0", "1@0:40"])
+        XCTAssertEqual(slices[1].height, 52)
+        // Too little room for the header and a row (or less than
+        // `minimumFirstSlice`): the table starts the next page.
+        let late = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 60, spacingAbove: 0, keepsWithNext: false), tableBlock(spacingAbove: 10)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(late), ["0@0:0", "1@1:0", "1@2:0+72^30", "1@3:0+123^30"])
+        // A header of 10 and a row of 10 end at 22: they would fit, but a
+        // first slice that short stays off the page, as after a heading.
+        let tiny = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 60, spacingAbove: 0, keepsWithNext: false),
+             tableBlock(height: 144, spacingAbove: 10, header: 10, rows: [10, 10, 100, 10])],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(tiny).prefix(2), ["0@0:0", "1@1:0"])
+        // A block without cut points still starts a page of its own.
+        let plain = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 30, spacingAbove: 0, keepsWithNext: false),
+             PrintRhythm.Block(height: 144, spacingAbove: 10, keepsWithNext: false)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(plain), ["0@0:0", "1@1:0", "1@2:0+100"])
+    }
+
+    func testAHeadingKeepsWithATablesFirstRows() {
+        // Room below the heading for the header and two rows: they stay.
+        let roomy = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 10, spacingAbove: 0, keepsWithNext: false),
+             PrintRhythm.Block(height: 10, spacingAbove: 5, keepsWithNext: true), tableBlock(spacingAbove: 5)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(roomy).prefix(3), ["0@0:0", "1@0:15", "2@0:30"])
+        XCTAssertEqual(roomy[2].height, 52)
+        // No cut point fits below the heading: the heading moves with the table.
+        let full = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 50, spacingAbove: 0, keepsWithNext: false),
+             PrintRhythm.Block(height: 10, spacingAbove: 5, keepsWithNext: true), tableBlock(spacingAbove: 5)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(full).prefix(3), ["0@0:0", "1@1:0", "2@1:15"])
+    }
+
+    func testAHeaderTakingHalfThePageIsNotRepeated() {
+        // A 60 header on a 100 page: repeating it would leave rows 40 at most.
+        let block = tableBlock(height: 174, header: 60, rows: [20, 20, 50, 20])
+        let slices = PrintRhythm.paginate([block], pageHeight: 100)
+        XCTAssertTrue(slices.allSatisfy { $0.head == 0 })
+        XCTAssertEqual(slices.last.map { $0.offset + $0.height }, 174)
+    }
+
 }

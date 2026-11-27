@@ -15,7 +15,8 @@ import PDFKit
 /// rounded clip put back over the cells in `PrintedTableBox` (the cause) →
 /// `testEveryWrappedLineOfACellIsDrawn`; a cell's text back in a flexible
 /// frame → `testATableIsExactlyAsWideAsItsColumn`; the printable table drawing
-/// its own grid or clip again → `testThePrintedTableIsThisGrid`.
+/// its own grid or clip again → `testThePrintedTableIsThisGrid`; the header
+/// band measured as a row → `testTheBandsAddUpToTheGrid`.
 @MainActor
 final class PrintedTableTests: XCTestCase {
 
@@ -164,6 +165,31 @@ final class PrintedTableTests: XCTestCase {
         }
         XCTAssertEqual(PrintedGrid<Text>.cellTextWidth(width: 532, columns: 2) * 2 + 2 * 2 * 8 + 1, 532,
                        accuracy: 0.001, "the shares, dividers and paddings add up to the column")
+    }
+
+    // MARK: - Bands (page breaks between rows)
+
+    /// The bands print breaks a long table between (`bandHeights`) are the
+    /// grid's own: with the rules between them they add up to its height —
+    /// wrapped cells, a wrapping header, no header.
+    func testTheBandsAddUpToTheGrid() {
+        let rows = [["Row 1", long], ["Row 2", "short"], ["Row 3", long + " " + long]]
+        for header in [["Item", "A header long enough to wrap in its narrow column, it goes on and on and on"], nil] {
+            let table = PrintedGrid(columnCount: 2, rowCount: rows.count, showsHeader: header != nil, width: 532,
+                                    border: .gray, headerBackground: .gray, background: .white,
+                                    alignment: { _ in .leading }) { row, column in
+                let source = row.map { rows[$0][column] } ?? header?[column] ?? ""
+                Text(source).font(.system(size: 14))
+            }
+            let bands = table.bandHeights()
+            let rules = CGFloat(rows.count - 1 + (header == nil ? 0 : 1)) * PrintedTableBox.rule
+            XCTAssertEqual((bands.header ?? 0) + bands.rows.reduce(0, +) + rules,
+                           PrintedLayout.height(of: table, width: 532), accuracy: 0.01, "header: \(header != nil)")
+            XCTAssertEqual(bands.header == nil, header == nil)
+            XCTAssertEqual(bands.rows.count, rows.count)
+            XCTAssertGreaterThan(bands.rows[2], bands.rows[0], "a longer cell, a taller row")
+            XCTAssertGreaterThan(bands.rows[0], bands.rows[1], "a wrapped cell, a taller row")
+        }
     }
 
     // MARK: - The printable table uses this grid

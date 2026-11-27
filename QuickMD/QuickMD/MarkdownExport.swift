@@ -316,25 +316,44 @@ struct PrintableTableView: View, TableAlignmentProvider {
     private func propertiesBody(keyColumnWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                PropertiesRowLayout(keyColumnWidth: keyColumnWidth) {
-                    Text(TableTextBuilder.keyCell(row.first ?? "", renderer: renderer))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Self.horizontalPadding)
-                        .padding(.vertical, 4)
-                    Rectangle().fill(theme.borderColor)
-                    Text(TableTextBuilder.valueCell(row.count > 1 ? row[1] : "", renderer: renderer))
-                        .foregroundColor(.black)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Self.horizontalPadding)
-                        .padding(.vertical, 4)
-                }
+                propertiesRow(row, keyColumnWidth: keyColumnWidth)
 
                 if rowIndex < rows.count - 1 {
-                    Rectangle().fill(theme.borderColor).frame(height: 1)
+                    Rectangle().fill(theme.borderColor).frame(height: PrintedTableBox.rule)
                 }
             }
         }
         .modifier(PrintedTableBox(background: Color.white, border: theme.borderColor))
+    }
+
+    /// One front-matter row: the key, its divider, the value.
+    private func propertiesRow(_ row: [String], keyColumnWidth: CGFloat) -> some View {
+        PropertiesRowLayout(keyColumnWidth: keyColumnWidth) {
+            Text(TableTextBuilder.keyCell(row.first ?? "", renderer: renderer))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Self.horizontalPadding)
+                .padding(.vertical, 4)
+            Rectangle().fill(theme.borderColor)
+            Text(TableTextBuilder.valueCell(row.count > 1 ? row[1] : "", renderer: renderer))
+                .foregroundColor(.black)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Self.horizontalPadding)
+                .padding(.vertical, 4)
+        }
+    }
+
+    /// The heights of the table's bands as it lays them out — the header
+    /// band (nil when it shows none), then every row — and of the whole
+    /// table, for the page breaks between rows (`PrintRhythm.tableBreaks`).
+    @MainActor
+    func bandHeights() -> (header: CGFloat?, rows: [CGFloat], total: CGFloat) {
+        let total = PrintedLayout.height(of: self, width: column)
+        if let keyColumnWidth {
+            return (nil, rows.map { PrintedLayout.height(of: propertiesRow($0, keyColumnWidth: keyColumnWidth),
+                                                         width: column) }, total)
+        }
+        let bands = grid.bandHeights()
+        return (bands.header, bands.rows, total)
     }
 
     /// A grid cell's text width in print (`PrintedGrid.cellTextWidth`): a
@@ -345,7 +364,9 @@ struct PrintableTableView: View, TableAlignmentProvider {
 
     /// The grid (`PrintedGrid`: equal columns that add up to `column`, rules,
     /// the box), its cells the printable text of each header and row cell.
-    private var gridBody: some View {
+    private var gridBody: some View { grid }
+
+    private var grid: some View & PrintedBands {
         PrintedGrid(columnCount: columnCount, rowCount: rows.count, showsHeader: showsHeader, width: column,
                     border: theme.borderColor, headerBackground: theme.headerBackgroundColor, background: .white,
                     alignment: { alignmentFor($0) }) { row, column in
@@ -533,6 +554,16 @@ struct MarkdownPrintableBlockView: View {
     /// formula fit, picture cap — come from the narrower column.
     private var listIndent: CGFloat { MarkdownRenderer.printedListIndent(block.listIndent) }
 
+    /// The table `block` prints as (nil for any other block): one
+    /// construction for the page and for its row breaks
+    /// (`PDFExportManager.generateMultiPagePDF`).
+    static func printedTable(_ block: MarkdownBlock) -> PrintableTableView? {
+        guard case .table(let headers, let rows, let alignments, let style) = block.content else { return nil }
+        return PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style,
+                                  column: PrintableMath.columnWidth
+                                      - MarkdownRenderer.printedListIndent(block.listIndent))
+    }
+
     var body: some View {
         Group {
             switch block.content {
@@ -550,9 +581,8 @@ struct MarkdownPrintableBlockView: View {
                         .foregroundColor(.black)
                 }
 
-            case .table(let headers, let rows, let alignments, let style):
-                PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style,
-                                   column: PrintableMath.columnWidth - listIndent)
+            case .table:
+                if let table = Self.printedTable(block) { table }
 
             case .codeBlock(let code, let language):
                 PrintableCodeBlockView(code: code, language: language)
@@ -817,6 +847,9 @@ class PDFExportManager {
         let size: CGSize
         let sliceOffset: CGFloat
         let sliceHeight: CGFloat
+        /// The block's top this tall is drawn first (a continued table's
+        /// header band); 0 for none.
+        let head: CGFloat
     }
 
     struct PlacedSegment {
@@ -886,12 +919,23 @@ class PDFExportManager {
         // Paginate: a block taller than a page is sliced; only its first slice
         // has the block's space above it, and a heading never ends a page
         // without the start of the block after it (`PrintRhythm.paginate`).
+        // A table taller than a page breaks between rows, its header band
+        // repeated on each page it continues on (`PrintRhythm.tableBreaks`).
         let slices = PrintRhythm.paginate(
             measuredBlocks.enumerated().map { index, measured in
                 let isHeading: Bool
                 if case .heading = measured.block.content { isHeading = true } else { isHeading = false }
-                return PrintRhythm.Block(height: measured.size.height, spacingAbove: spacing[index],
-                                         keepsWithNext: isHeading)
+                var block = PrintRhythm.Block(height: measured.size.height, spacingAbove: spacing[index],
+                                              keepsWithNext: isHeading)
+                if measured.size.height > contentHeight,
+                   let bands = MarkdownPrintableBlockView.printedTable(measured.block)?.bandHeights(),
+                   let breaks = PrintRhythm.tableBreaks(header: bands.header, rows: bands.rows,
+                                                        rule: PrintedTableBox.rule, total: bands.total) {
+                    block.cuts = breaks.cuts
+                    block.cutOverlap = breaks.cutOverlap
+                    block.repeatedHead = breaks.repeatedHead
+                }
+                return block
             },
             pageHeight: contentHeight)
         var pages: [[PlacedSegment]] = [[]]
@@ -900,7 +944,7 @@ class PDFExportManager {
             let measured = measuredBlocks[slice.block]
             pages[slice.page].append(PlacedSegment(
                 segment: BlockSegment(block: measured.block, size: measured.size,
-                                      sliceOffset: slice.offset, sliceHeight: slice.height),
+                                      sliceOffset: slice.offset, sliceHeight: slice.height, head: slice.head),
                 yOffset: slice.y))
         }
 
@@ -931,15 +975,26 @@ class PDFExportManager {
 
                 let renderer = ImageRenderer(content: blockView)
                 renderer.render { size, renderInContext in
+                    // A continued table: its header band first, at the slice's top.
+                    if segment.head > 0 {
+                        pdfContext.saveGState()
+                        let headY = pageHeight - margin - placed.yOffset - segment.head
+                        pdfContext.clip(to: CGRect(x: margin, y: headY, width: contentWidth, height: segment.head))
+                        pdfContext.translateBy(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
+                        renderInContext(pdfContext)
+                        pdfContext.restoreGState()
+                    }
+                    let sliceTop = placed.yOffset + segment.head
+
                     pdfContext.saveGState()
 
                     // Calculate drawing position and clip bounds in PDF coordinates
-                    let pdfY = pageHeight - margin - placed.yOffset - segment.sliceHeight
+                    let pdfY = pageHeight - margin - sliceTop - segment.sliceHeight
                     let clipRect = CGRect(x: margin, y: pdfY, width: contentWidth, height: segment.sliceHeight)
                     pdfContext.clip(to: clipRect)
 
                     // Translate the context so the SwiftUI view draws upright (ImageRenderer handles vertical flip internally)
-                    let translationY = pageHeight - margin - placed.yOffset - size.height + segment.sliceOffset
+                    let translationY = pageHeight - margin - sliceTop - size.height + segment.sliceOffset
                     pdfContext.translateBy(x: margin, y: translationY)
 
                     // Draw the view vector commands directly into the PDF context
