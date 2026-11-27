@@ -216,11 +216,23 @@ final class FootnoteLinksTests: XCTestCase {
     /// the arrow alone (nothing). The references are copied as they are.
     func testACopiedNoteHasNoArrow() throws {
         let blocks = parse()
-        let ns = try NSAttributedString(try list(blocks), including: \.appKit)
-        let copied = DocumentCopyBuilder.build([.text(ns)]).plain
+        let ns = try NSAttributedString(try list(blocks), including: \.documentText)   // as the view holds it
+        let output = DocumentCopyBuilder.build([.text(ns)])
+        let copied = output.plain
         XCTAssertEqual(Array(copied.components(separatedBy: "\n").dropFirst()), Self.notes)
         XCTAssertFalse(copied.contains("\u{21A9}"))
         XCTAssertFalse(copied.contains("\u{00A0}"))
+        // The footnote marks the view's string carries stay in the app: the
+        // pasted RTF has none.
+        let rtf = try output.rtf.data(from: NSRange(location: 0, length: output.rtf.length),
+                                      documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        let pasted = try XCTUnwrap(NSAttributedString(rtf: rtf, documentAttributes: nil))
+        var marks = 0
+        pasted.enumerateAttributes(in: NSRange(location: 0, length: pasted.length)) { attributes, _, _ in
+            marks += attributes.keys.filter { [.qmdFootnoteNumber, .qmdFootnoteNote].contains($0) }.count
+        }
+        XCTAssertEqual(marks, 0)
+        XCTAssertGreaterThan(ns.length, 0)
 
         let string = ns.string as NSString
         let arrow = string.range(of: FootnoteLinks.backLinkText)
@@ -232,7 +244,7 @@ final class FootnoteLinksTests: XCTestCase {
                        "3. From a list item.\n4. From")
 
         guard case .text(let paragraph) = blocks[1].content else { return XCTFail("paragraph") }
-        let body = try NSAttributedString(paragraph, including: \.appKit)
+        let body = try NSAttributedString(paragraph, including: \.documentText)
         XCTAssertEqual(DocumentCopyBuilder.build([.text(body)]).plain,
                        "Water rises twice a day\u{00B2} and the pull\u{00B2} is the moon's.")
     }
@@ -296,27 +308,22 @@ final class FootnoteLinksTests: XCTestCase {
     }
 
     /// The first reference is the first one DRAWN: a `[^a]` in code shows
-    /// its source and cites nothing; a reference inside an outer link's
-    /// text belongs to that link (the link wins, as over an autolink), so
-    /// the note's ↩ returns to the reference after it — or, with none,
-    /// lands nowhere (the link beeps like any unknown id).
+    /// its source and cites nothing, so the note's ↩ returns to the
+    /// reference after it; a hand-written link to a note is no reference.
     func testOnlyADrawnReferenceIsReturnedTo() throws {
         let renderer = viewRenderer
-        let skipping = parse("```\n[^a]\n```\n\nIn `[^a]` code, [linked [^a]](https://example.com), then here[^a].\n\n[^a]: Note.\n")
+        let skipping = parse("```\n[^a]\n```\n\nIn `[^a]` code, then here[^a].\n\n[^a]: Note.\n")
         XCTAssertEqual(FootnoteLinks.landing(forFragment: "fnref:1", in: skipping, renderer: renderer)?.row, 1)
         guard case .text(let paragraph) = skipping[1].content else { return XCTFail("paragraph") }
-        let ns = try NSAttributedString(paragraph, including: \.appKit)
+        let ns = try NSAttributedString(paragraph, including: \.documentText)
         let range = try XCTUnwrap(FootnoteLinks.referenceRange(to: 1, in: ns))
         XCTAssertEqual((ns.string as NSString).substring(with: range), "\u{00B9}")
         XCTAssertEqual(range.location, (ns.string as NSString).range(of: "here").location + 4, "the drawn one")
 
-        let swallowed = parse("[linked [^a]](https://example.com) only.\n\n[^a]: Note.\n")
-        XCTAssertNil(FootnoteLinks.landing(forFragment: "fnref:1", in: swallowed, renderer: renderer))
-        XCTAssertNotNil(FootnoteLinks.landing(forFragment: "fn:1", in: swallowed, renderer: renderer), "still listed")
         // A hand-written link to a note is no reference to return to.
         let handWritten = parse("See [the note](#fn:1) and here[^a].\n\n[^a]: Note.\n")
         guard case .text(let see) = handWritten[0].content else { return XCTFail("paragraph") }
-        let seeNS = try NSAttributedString(see, including: \.appKit)
+        let seeNS = try NSAttributedString(see, including: \.documentText)
         XCTAssertEqual(FootnoteLinks.referenceRange(to: 1, in: seeNS)?.location,
                        (seeNS.string as NSString).range(of: "here").location + 4)
     }
@@ -334,7 +341,7 @@ final class FootnoteLinksTests: XCTestCase {
         let laidOut = BlockTextConverter.makeNSAttributedString(from: list, hasInlineMath: true, theme: theme,
                                                                 fontScale: 1, math: typesetting)
         XCTAssertTrue(laidOut.string.contains("\u{FFFC}"), "fixture: the formulas are attachments")
-        let plain = try NSAttributedString(list, including: \.appKit)
+        let plain = try NSAttributedString(list, including: \.documentText)
         for text in [laidOut, plain] {
             let string = text.string as NSString
             for (number, start) in [(1, "1. Energy"), (2, "2. Two"), (3, "3. Three.")] {
@@ -400,6 +407,88 @@ final class FootnoteLinksTests: XCTestCase {
         aim.jumped(to: "text-2", aimingAt: .reference(1))
         aim.drop()
         XCTAssertEqual(aim, PendingMatchAim())
+    }
+
+    // MARK: - No back link goes nowhere
+
+    /// The notes whose ↩ the list draws.
+    private func backLinks(in list: AttributedString) -> [Int] {
+        list.runs[\.link].compactMap { link, range in
+            guard case .reference(let number)? = FootnoteLinks.aim(ofLink: link),
+                  String(list[range].characters) == FootnoteLinks.backLinkText else { return nil }
+            return number
+        }
+    }
+
+    /// A reference inside an outer link's text belongs to that link — a
+    /// click on it follows the outer link — but it is drawn where it is: the
+    /// note's ↩ returns to it like to any other, its line is found in what
+    /// the view laid out, and its word is marked. Before: the ↩ beeped.
+    func testANoteCitedOnlyInsideALinkReturnsToIt() throws {
+        let blocks = parse("A [text[^1]](https://example.com) here.\n\n[^1]: Note.\n")
+        XCTAssertEqual(backLinks(in: try list(blocks)), [1])
+        let back = try XCTUnwrap(FootnoteLinks.landing(forFragment: "fnref:1", in: blocks, renderer: viewRenderer))
+        XCTAssertEqual(back.row, 0)
+        XCTAssertEqual(back.aim, .reference(1))
+        XCTAssertEqual(FootnoteLinks.landing(forFragment: "fn:1", in: blocks, renderer: viewRenderer)?.row, blocks.count - 1)
+
+        guard case .text(let paragraph) = blocks[0].content else { return XCTFail("paragraph") }
+        let laidOut = BlockTextConverter.makeNSAttributedString(from: paragraph, hasInlineMath: false, theme: theme,
+                                                                fontScale: 1, math: .none)
+        let string = laidOut.string as NSString
+        let reference = try XCTUnwrap(FootnoteLinks.referenceRange(to: 1, in: laidOut))
+        XCTAssertEqual(string.substring(with: reference), "\u{00B9}")
+        XCTAssertEqual(HTMLBlockSyntax.url(fromLink: laidOut.attribute(.link, at: reference.location, effectiveRange: nil)),
+                       URL(string: "https://example.com"), "a click follows the outer link")
+        let marked = try XCTUnwrap(FootnoteLandingMark.range(for: .reference(1), in: laidOut))
+        XCTAssertEqual(string.substring(with: marked), "text\u{00B9}")
+    }
+
+    /// Every ↩ the list draws lands, every drawn reference's note is listed
+    /// and lands, and a note whose only reference is nowhere drawn — cited
+    /// only by an unlisted definition, or in a picture's alt text — is
+    /// listed WITHOUT a ↩ (it would go nowhere); it is still found by its
+    /// number, as is the note after it, and a note cited only by a LATER
+    /// note keeps its ↩ (it returns into the list).
+    func testNoBackLinkGoesNowhere() throws {
+        let documents = [
+            Self.document,
+            "A [text[^1]](https://example.com) here.\n\n[^1]: Note.\n",
+            "Text[^a].\n\n[^a]: A.\n[^b]: Never cited, cites[^c].\n[^c]: Cited only by an unlisted note.\n[^d]: D[^a].\n",
+            "Text[^a] first.\n\n![a picture[^p]](x.png)\n\nThen[^z].\n\n[^a]: A.\n[^p]: Cited in alt text only.\n[^z]: Z.\n",
+            "[^b]: Cites[^c].\n\nText[^b].\n\n[^c]: Cited only by note b, a later one.\n",
+        ]
+        var withoutBackLink: [String] = []
+        var listedPerDocument: [Int] = []
+        for source in documents {
+            let blocks = parse(source)
+            let list = try list(blocks)
+            let laidOut = try NSAttributedString(list, including: \.documentText)
+            let returning = Set(backLinks(in: list))
+            var listed = 0
+            for number in 1...20 {
+                guard FootnoteLinks.listsNote(number, in: list) else { continue }
+                listed += 1
+                XCTAssertEqual(FootnoteLinks.landing(forFragment: "fn:\(number)", in: blocks, renderer: viewRenderer)?.row,
+                               blocks.count - 1, "note \(number) is landed on")
+                let note = try XCTUnwrap(FootnoteLinks.noteRange(number, in: laidOut), "note \(number)")
+                let noteText = (laidOut.string as NSString).substring(with: note)
+                XCTAssertTrue(noteText.hasPrefix("\(number). "), noteText)
+                let lands = FootnoteLinks.landing(forFragment: "fnref:\(number)", in: blocks, renderer: viewRenderer) != nil
+                XCTAssertEqual(returning.contains(number), lands, "note \(number): a ↩ exactly when it lands")
+                if !lands { withoutBackLink.append(noteText) }
+            }
+            listedPerDocument.append(listed)
+            // Every reference a block draws names a listed note.
+            for block in blocks {
+                guard case .text(let text) = block.content else { continue }
+                for number in FootnoteLinks.references(in: text) {
+                    XCTAssertTrue(FootnoteLinks.listsNote(number, in: list), "reference \(number) has its note")
+                }
+            }
+        }
+        XCTAssertEqual(listedPerDocument, [7, 1, 2, 3, 2])
+        XCTAssertEqual(withoutBackLink, ["2. Cited only by an unlisted note.", "2. Cited in alt text only."])
     }
 
     // MARK: - Back and Forward

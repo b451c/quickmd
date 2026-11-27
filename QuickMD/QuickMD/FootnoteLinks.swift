@@ -12,8 +12,42 @@ import SwiftUI
 // every drawn reference and every listed note share.
 //
 // Which `[^x]` is a reference is never decided here: a reference is a run
-// the renderer drew (`tryParseFootnoteRef`) with the note's link on its
-// superscript digits — this file only reads that output.
+// the renderer drew (`tryParseFootnoteRef`), marked with its note's number
+// (`FootnoteNumberAttribute`) — also inside an outer link's text, where
+// that link is what a click follows; a note in the list is the line the
+// parser marked with its number (`FootnoteNoteAttribute`). Both marks reach
+// the text views (`AttributeScopes.DocumentTextAttributes`) and draw and lay
+// out nothing. This file only reads them.
+
+/// The note a footnote LIST line starts: the parser marks the note's "N. "
+/// with N, so a note is found by its number in the list's string whatever
+/// its text holds (a "3. " of its own, a formula, no back link).
+enum FootnoteNoteAttribute: AttributedStringKey {
+    typealias Value = Int
+    static let name = "qmdFootnoteNote"
+}
+
+extension AttributeScopes {
+    /// What a document text view's string carries (`BlockTextConverter`):
+    /// AppKit's attributes, and the footnote marks — which run is a
+    /// reference to which note, which line starts which note. They draw and
+    /// lay out nothing (as `.qmdInlineMathSource`); RTF and plain copies
+    /// leave them out.
+    struct DocumentTextAttributes: AttributeScope {
+        let appKit: AttributeScopes.AppKitAttributes
+        let footnoteNumber: FootnoteNumberAttribute
+        let footnoteNote: FootnoteNoteAttribute
+    }
+
+    var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
+}
+
+extension NSAttributedString.Key {
+    /// `FootnoteNumberAttribute` in a text view's string.
+    static let qmdFootnoteNumber = NSAttributedString.Key(FootnoteNumberAttribute.name)
+    /// `FootnoteNoteAttribute` in a text view's string.
+    static let qmdFootnoteNote = NSAttributedString.Key(FootnoteNoteAttribute.name)
+}
 
 /// Where a footnote link lands inside its block: the footnote list is ONE
 /// text block, so a jump to its top would land on the rule, not on note 7;
@@ -111,23 +145,14 @@ enum FootnoteLinks {
         }
     }
 
-    /// Whether `characters` under a link to note `number` are a reference
-    /// the renderer drew — superscript digits only (two references in a row
-    /// share one run), never a hand-written `[see](#fn:3)`.
-    private static func isDrawnReference<S: StringProtocol>(link: Any?, characters: S, to number: Int) -> Bool {
-        guard aim(ofLink: link) == .note(number), !characters.isEmpty else { return false }
-        return characters.unicodeScalars.allSatisfy { superscriptScalars.contains($0) }
-    }
-
-    private static let superscriptScalars: Set<Unicode.Scalar> =
-        Set("\u{2070}\u{00B9}\u{00B2}\u{00B3}\u{2074}\u{2075}\u{2076}\u{2077}\u{2078}\u{2079}".unicodeScalars)
-
-    /// The first reference to note `number` in a block's laid-out string.
+    /// The first reference to note `number` in a block's laid-out string
+    /// (the run the renderer marked; two references to one note in a row
+    /// share it). Never a hand-written `[see](#fn:3)`, which no renderer
+    /// marks; also inside an outer link's text, whose link it carries.
     static func referenceRange(to number: Int, in text: NSAttributedString) -> NSRange? {
         var found: NSRange?
-        let string = text.string as NSString
-        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, stop in
-            if isDrawnReference(link: value, characters: string.substring(with: range), to: number) {
+        text.enumerateAttribute(.qmdFootnoteNumber, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            if value as? Int == number {
                 found = range
                 stop.pointee = true
             }
@@ -135,42 +160,64 @@ enum FootnoteLinks {
         return found
     }
 
+    /// The notes a rendered string draws a reference to.
+    static func references(in text: AttributedString) -> Set<Int> {
+        Set(text.runs[FootnoteNumberAttribute.self].compactMap { number, _ in number })
+    }
+
     /// Whether a rendered string draws a reference to note `number`.
     static func drawsReference(to number: Int, in text: AttributedString) -> Bool {
-        text.runs[\.link].contains { link, range in
-            link != nil && isDrawnReference(link: link, characters: String(text[range].characters), to: number)
+        text.runs[FootnoteNumberAttribute.self].contains { value, _ in value == number }
+    }
+
+    /// What a block's view draws that may hold a reference: a paragraph's
+    /// string, a heading's, quote's or alert's body and a grid table's cells
+    /// rendered as their views render them, for the blocks whose source
+    /// holds a `[^` at all (nothing else can draw one). Nothing for the
+    /// kinds that draw no inline text (code, pictures, display math).
+    private static func drawnTexts(of block: MarkdownBlock, renderer: MarkdownRenderer) -> [AttributedString] {
+        switch block.content {
+        case .text(let text):
+            return [text]
+        case .heading(let level, let title, _):
+            return title.contains("[^") ? [renderer.renderHeader(title, level: level)] : []
+        case .blockquote(let content, _), .alert(_, let content):
+            return content.contains("[^") ? [renderer.renderQuotedBody(content)] : []
+        case .table(let headers, let rows, _, let style):
+            // A front-matter value is never inlined with the notes.
+            guard style == .grid else { return [] }
+            return (headers + rows.joined()).filter { $0.contains("[^") }.map { renderer.renderInline($0) }
+        case .codeBlock, .image, .imageRow, .mathBlock, .mermaidDiagram, .svgImage:
+            return []
         }
     }
 
     /// The row of the first block, in reading order, that draws a reference
-    /// to note `number` — where its back link returns. Asked of what each
-    /// block's view draws: a paragraph's string, a heading's, quote's or
-    /// alert's body and a grid table's cells rendered as their views render
-    /// them, for the blocks whose source holds a `[^` at all (nothing else
-    /// can draw one). The footnote list is the last block: a note cited only
-    /// by another note returns into the list. Nil when nothing draws one —
-    /// a note cited only by an unlisted definition, or by a reference that
-    /// sits in an outer link's text (that link wins, as for an autolink).
+    /// to note `number` — where its back link returns (`drawnTexts`). The
+    /// footnote list is the last block: a note cited only by another note
+    /// returns into the list. Nil when nothing draws one — and then the
+    /// note has no back link (`returnableNotes`).
     static func firstReferenceRow(to number: Int, in blocks: [MarkdownBlock],
                                   renderer: MarkdownRenderer) -> Int? {
         blocks.firstIndex { block in
-            switch block.content {
-            case .text(let text):
-                return drawsReference(to: number, in: text)
-            case .heading(let level, let title, _):
-                return title.contains("[^") && drawsReference(to: number, in: renderer.renderHeader(title, level: level))
-            case .blockquote(let content, _), .alert(_, let content):
-                return content.contains("[^") && drawsReference(to: number, in: renderer.renderQuotedBody(content))
-            case .table(let headers, let rows, _, let style):
-                // A front-matter value is never inlined with the notes.
-                guard style == .grid else { return false }
-                return (headers + rows.joined()).contains { cell in
-                    cell.contains("[^") && drawsReference(to: number, in: renderer.renderInline(cell))
-                }
-            case .codeBlock, .image, .imageRow, .mathBlock, .mermaidDiagram, .svgImage:
-                return false
-            }
+            drawnTexts(of: block, renderer: renderer).contains { drawsReference(to: number, in: $0) }
         }
+    }
+
+    /// The notes whose back link has somewhere to go, asked as
+    /// `firstReferenceRow` asks: a reference drawn by one of `blocks` (the
+    /// document without its footnote list) or by one of the listed `notes`
+    /// (the list's own lines, a note citing another). A note cited only
+    /// where nothing is drawn — an unlisted definition's text, a picture's
+    /// alt text — is listed without one: a ↩ there would go nowhere.
+    static func returnableNotes(in blocks: [MarkdownBlock], notes: [AttributedString],
+                                renderer: MarkdownRenderer) -> Set<Int> {
+        var numbers = Set<Int>()
+        for block in blocks {
+            for text in drawnTexts(of: block, renderer: renderer) { numbers.formUnion(references(in: text)) }
+        }
+        for note in notes { numbers.formUnion(references(in: note)) }
+        return numbers
     }
 
     // MARK: The back link
@@ -226,48 +273,50 @@ enum FootnoteLinks {
 
     // MARK: The note
 
-    /// Where note `number` starts (its "N. ") in the footnote list's string:
-    /// the line after the rule for note 1, else the line after the one that
-    /// ends with note N−1's back link — every listed note ends with one, so
-    /// the back links delimit the notes in the string the view laid out,
-    /// whatever its formulas became there. Nil when the list has no note
-    /// `number`.
+    /// Where note `number` starts (its "N. ") in the footnote list's string
+    /// — the label the parser marked (`FootnoteNoteAttribute`), so neither
+    /// a formula (an attachment there) nor a missing back link moves it.
+    /// Nil when the list has no note `number`.
     static func noteStart(_ number: Int, in text: NSAttributedString) -> Int? {
+        noteRange(number, in: text)?.location
+    }
+
+    /// Note `number`'s lines in the list's string: its "N. " to the end of
+    /// its last line (its ↩ included), the line break after it left out.
+    static func noteRange(_ number: Int, in text: NSAttributedString) -> NSRange? {
         guard number > 0 else { return nil }
+        var start: Int?
+        var end = text.length
+        text.enumerateAttribute(.qmdFootnoteNote, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            guard let note = value as? Int else { return }
+            if start == nil {
+                if note == number { start = range.location }
+            } else {
+                end = range.location
+                stop.pointee = true
+            }
+        }
+        guard let start else { return nil }
         let string = text.string as NSString
-        var backLinks: [Int: NSRange] = [:]
-        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, stop in
-            guard case .reference(let note)? = aim(ofLink: value), note == number || note == number - 1,
-                  string.substring(with: range) == backLinkText else { return }
-            backLinks[note] = backLinks[note] ?? range
-            if backLinks[number] != nil, number == 1 || backLinks[number - 1] != nil { stop.pointee = true }
+        while end > start, let scalar = UnicodeScalar(string.character(at: end - 1)),
+              CharacterSet.newlines.contains(scalar) {
+            end -= 1
         }
-        guard let own = backLinks[number] else { return nil }
-        let previousEnd: NSRange
-        if number == 1 {
-            previousEnd = NSRange(location: 0, length: 0)   // the rule's line
-        } else {
-            guard let previous = backLinks[number - 1] else { return nil }
-            previousEnd = previous
-        }
-        let start = NSMaxRange(string.paragraphRange(for: previousEnd))
-        return start <= own.location ? start : nil
+        return end > start ? NSRange(location: start, length: end - start) : nil
     }
 
     /// The share of the footnote list's text before note `number`: where
     /// the list is gone to before its view can say where the note's line
     /// is (`FootnoteAim.contentTop`). Nil when there is no such note.
     static func noteShare(_ number: Int, in text: AttributedString) -> CGFloat? {
-        guard let converted = try? NSAttributedString(text, including: \.appKit), converted.length > 0,
+        guard let converted = try? NSAttributedString(text, including: \.documentText), converted.length > 0,
               let start = noteStart(number, in: converted) else { return nil }
         return CGFloat(start) / CGFloat(converted.length)
     }
 
     /// Whether the footnote list `text` lists note `number`.
     static func listsNote(_ number: Int, in text: AttributedString) -> Bool {
-        text.runs[\.link].contains { link, range in
-            aim(ofLink: link) == .reference(number) && isBackLink(link: link, characters: String(text[range].characters))
-        }
+        text.runs[FootnoteNoteAttribute.self].contains { value, _ in value == number }
     }
 
     // MARK: Following one
@@ -287,19 +336,6 @@ enum FootnoteLinks {
         case .reference(let number):
             return firstReferenceRow(to: number, in: blocks, renderer: renderer).map { ($0, aim) }
         }
-    }
-
-    /// Note `number`'s back link in a footnote list's string.
-    static func backLinkRange(of number: Int, in text: NSAttributedString) -> NSRange? {
-        var found: NSRange?
-        let string = text.string as NSString
-        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, stop in
-            if aim(ofLink: value) == .reference(number), string.substring(with: range) == backLinkText {
-                found = range
-                stop.pointee = true
-            }
-        }
-        return found
     }
 }
 
@@ -352,11 +388,7 @@ enum FootnoteLandingMark {
                       reach: ReferenceReach = referenceReach) -> NSRange? {
         switch aim {
         case .note(let number):
-            guard let start = FootnoteLinks.noteStart(number, in: text),
-                  let back = FootnoteLinks.backLinkRange(of: number, in: text), NSMaxRange(back) > start else {
-                return nil
-            }
-            return NSRange(location: start, length: NSMaxRange(back) - start)
+            return FootnoteLinks.noteRange(number, in: text)
         case .reference(let number):
             guard let reference = FootnoteLinks.referenceRange(to: number, in: text) else { return nil }
             guard reach == .word else { return reference }

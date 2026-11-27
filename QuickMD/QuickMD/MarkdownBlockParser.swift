@@ -1281,11 +1281,24 @@ struct MarkdownBlockParser: Sendable {
             rule[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = MarkdownRenderer.ruleParagraphStyle
             footnoteText.append(rule)
 
+            // The notes a back link can return to (v1.17 T2d): a reference
+            // some block draws, or a listed note (a note citing another).
+            // A note cited only where nothing is drawn (an unlisted
+            // definition, a picture's alt text) gets none: it would go
+            // nowhere (`FootnoteLinks.returnableNotes`).
+            let citing = footnoteDefinitions.flatMap { def in
+                FootnoteDefinitionBody.displayLines(of: def.content).filter { $0.contains("[^") }
+                    .map { activeRenderer.renderInline($0) }
+            }
+            let returnable = FootnoteLinks.returnableNotes(in: blocks, notes: citing, renderer: renderer)
+
             for (index, def) in footnoteDefinitions.enumerated() {
                 let number = index + 1
                 var prefix = AttributedString("\(number). ")
                 prefix.setDualFont(size: renderer.scaled(12), bold: true, fonts: theme.fonts)
                 prefix.setDualForeground(theme.secondaryTextColor)
+                // Where note N starts in the list's string (`FootnoteLinks.noteStart`).
+                prefix[FootnoteNoteAttribute.self] = number
 
                 // A multi-line definition: one drawn line per paragraph or
                 // hard break (`FootnoteDefinitionBody.displayLines`).
@@ -1301,7 +1314,9 @@ struct MarkdownBlockParser: Sendable {
                 footnoteText.append(content)
                 // The way back to the reference (v1.17 T2d), the end of the
                 // note's last line; never printed, never copied.
-                footnoteText.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
+                if returnable.contains(number) {
+                    footnoteText.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
+                }
                 footnoteText.append(AttributedString("\n"))
             }
 

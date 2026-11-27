@@ -14,20 +14,21 @@ final class FootnoteLandingMarkTests: XCTestCase {
         MarkdownBlockParser(theme: theme).parse(markdown)
     }
 
-    /// The footnote list as its text view holds it.
+    /// The footnote list as its text view holds it (`BlockTextConverter`'s
+    /// scope: the footnote marks included).
     private func listText(_ markdown: String) throws -> NSAttributedString {
         let blocks = parse(markdown)
         guard let block = blocks.last, block.isFootnoteList, case .text(let list) = block.content else {
             throw XCTSkip("no footnote list")
         }
-        return try NSAttributedString(list, including: \.appKit)
+        return try NSAttributedString(list, including: \.documentText)
     }
 
     /// The first paragraph as its text view holds it.
     private func paragraphText(_ markdown: String) throws -> NSAttributedString {
         let blocks = parse(markdown)
         guard case .text(let text) = try XCTUnwrap(blocks.first).content else { throw XCTSkip("not a paragraph") }
-        return try NSAttributedString(text, including: \.appKit)
+        return try NSAttributedString(text, including: \.documentText)
     }
 
     private func marked(_ aim: FootnoteAim, in text: NSAttributedString,

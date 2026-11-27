@@ -9,8 +9,9 @@ import AppKit
 //    read the SwiftUI-scope attributes;
 //  • NSTextView (TextBlockView, TableTextView) — text/heading/blockquote
 //    blocks and on-screen table cells (since v1.13) convert via
-//    `NSAttributedString(_, including: \.appKit)`, which only carries
-//    AppKit-scope (+ Foundation) attributes.
+//    `NSAttributedString(_, including: \.documentText)`
+//    (`BlockTextConverter`), which only carries AppKit-scope (+ Foundation)
+//    attributes and the footnote marks, which draw nothing.
 // Every style the renderer sets MUST stamp both scopes, or one pipeline
 // silently loses formatting. Use these helpers — never set `.font` /
 // `.foregroundColor` directly in renderer code.
@@ -2395,9 +2396,10 @@ struct MarkdownRenderer: Sendable {
 }
 
 /// The number a footnote reference draws as superscript digits, for
-/// `headingAnchorText` (GitHub's heading id reads it as plain digits). Not
-/// part of the AppKit scope, so an installed NSAttributedString never
-/// carries it.
+/// `headingAnchorText` (GitHub's heading id reads it as plain digits), and
+/// what tells a reference in a text view's string (v1.17 T2d,
+/// `AttributeScopes.DocumentTextAttributes`): also one inside an outer
+/// link's text, whose link it carries. Draws nothing.
 enum FootnoteNumberAttribute: AttributedStringKey {
     typealias Value = Int
     static let name = "qmdFootnoteNumber"

@@ -1363,6 +1363,10 @@ enum BlockTextConverter {
     /// `mathFontSize`: the size formulas are typeset at and centred against —
     /// nil is the body text's, 14 × `fontScale` (paragraphs, quotes, table
     /// cells); a heading passes its own (`makeMathString`).
+    ///
+    /// Converted with `\.documentText`: AppKit's attributes and the footnote
+    /// marks (v1.17 T2d), which draw and lay out nothing — where a reference
+    /// or a note sits in what the view laid out (`FootnoteLinks`).
     static func makeNSAttributedString(from attributed: AttributedString,
                                        hasInlineMath: Bool,
                                        theme: MarkdownTheme,
@@ -1371,7 +1375,7 @@ enum BlockTextConverter {
                                        math: MathRendering) -> NSAttributedString {
         let mathFontSize = mathFontSize ?? 14 * fontScale
         guard hasInlineMath else {
-            return (try? NSAttributedString(attributed, including: \.appKit))
+            return (try? NSAttributedString(attributed, including: \.documentText))
                 ?? NSAttributedString(string: String(attributed.characters))
         }
 
@@ -1384,7 +1388,7 @@ enum BlockTextConverter {
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     let slice = AttributedString(attributed[attrIndex..<end])
-                    if let ns = try? NSAttributedString(slice, including: \.appKit) {
+                    if let ns = try? NSAttributedString(slice, including: \.documentText) {
                         result.append(ns)
                     } else {
                         result.append(NSAttributedString(string: str))
