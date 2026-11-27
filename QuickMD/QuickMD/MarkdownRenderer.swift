@@ -1387,6 +1387,8 @@ struct MarkdownRenderer: Sendable {
             content.setDualStrikethrough()
             content.setDualForeground(theme.secondaryTextColor)
         }
+        // The innermost item owns the line, and its hard break's line (B1).
+        Self.markBreaks(&content, lead: Self.indentSpaces(layout.levels[layout.levels.count - 1] + 1))
         attr.append(content)
         let hangWidth = layout.textXs[layout.textXs.count - 1]
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth)
@@ -1486,7 +1488,9 @@ struct MarkdownRenderer: Sendable {
     /// on screen the paragraph style puts every line at the item's text x,
     /// the first one pulled back by the width of those spaces.
     private func renderItemParagraph(_ line: String, column: ListItemColumn) -> AttributedString {
-        underItem(renderInlineFormatting(Self.continuationText(line)), column: column)
+        var content = renderInlineFormatting(Self.continuationText(line))
+        Self.markBreaks(&content, lead: Self.indentSpaces(column.level + 1))
+        return underItem(content, column: column)
     }
 
     /// A thematic break inside a list item (`- a⏎⏎  ---`): GitHub draws the
@@ -1641,7 +1645,9 @@ struct MarkdownRenderer: Sendable {
         var attr = AttributedString(Self.definitionPrintIndent)
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
         attr.setDualForeground(theme.textColor)
-        attr.append(renderInlineFormatting(text))
+        var content = renderInlineFormatting(text)
+        Self.markBreaks(&content, lead: Self.definitionPrintIndent)
+        attr.append(content)
         applyHangingIndent(&attr, indent: scaled(Self.definitionIndent),
                            hangingUnder: Self.definitionPrintIndent)
         return attr
@@ -2323,6 +2329,43 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
+    /// Marks every break in `content` (an item's or a definition's text)
+    /// with `lead`: the characters a line after a HARD break starts with
+    /// there (`indentSpaces(level + 1)` for an item, as `underItem` writes
+    /// them; `definitionPrintIndent` for a definition, as
+    /// `renderDefinitionBody` does). On screen the paragraph style puts the
+    /// line at the text column and the mark draws nothing; print, whose
+    /// `Text` has no hanging indent, writes the characters after the break
+    /// (`printedLines`), so the line starts where a hard break's would (B1).
+    private static func markBreaks(_ content: inout AttributedString, lead: String) {
+        var index = content.startIndex
+        while let found = content[index...].range(of: lineBreak) {
+            content[found][PrintedLineLeadAttribute.self] = lead
+            index = found.upperBound
+        }
+    }
+
+    /// `attributed` as print writes it (`PrintableMath.text`): after every
+    /// break `markBreaks` marked, the characters it carries, in the break's
+    /// font: a hard break's way to the text column in print, where nothing
+    /// hangs. Everything else as it is.
+    static func printedLines(_ attributed: AttributedString) -> AttributedString {
+        let marked = attributed.runs[PrintedLineLeadAttribute.self]
+        guard marked.contains(where: { $0.0 != nil }) else { return attributed }
+        var result = AttributedString()
+        var copied = attributed.startIndex
+        for (lead, range) in marked {
+            guard let lead else { continue }
+            result.append(attributed[copied..<range.upperBound])
+            var characters = AttributedString(lead, attributes: attributed[range].runs.first?.attributes ?? .init())
+            characters[PrintedLineLeadAttribute.self] = nil
+            result.append(characters)
+            copied = range.upperBound
+        }
+        result.append(attributed[copied...])
+        return result
+    }
+
     /// A CommonMark autolink, `<https://x.example>` or `<a@b.example>`: the
     /// address without its brackets, as a link (e-mail → `mailto:`). It
     /// outranks emphasis and links (`[a<https://x/?q=](u)>` is text + one
@@ -2608,4 +2651,12 @@ struct MarkdownRenderer: Sendable {
 enum FootnoteNumberAttribute: AttributedStringKey {
     typealias Value = Int
     static let name = "qmdFootnoteNumber"
+}
+
+/// On a break inside a list item or a definition: the characters a printed
+/// line after it starts with (`MarkdownRenderer.markBreaks`,
+/// `printedLines`). Outside the AppKit scope: a text view never sees it.
+enum PrintedLineLeadAttribute: AttributedStringKey {
+    typealias Value = String
+    static let name = "qmdPrintedLineLead"
 }

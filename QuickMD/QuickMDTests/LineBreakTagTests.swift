@@ -281,6 +281,52 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertGreaterThan(two, one + one / 2, "a second line")
     }
 
+    /// Print draws through SwiftUI `Text`, which has no hanging indent: the
+    /// line after a break in a list item or a definition starts where the
+    /// line after a hard break starts there (B1) — measured on the printed
+    /// pixels, the hard break's twin as the reference: an item, a nested
+    /// item, a task, an ordered item, a definition.
+    @MainActor
+    func testAPrintedItemLineAfterABreakStartsWhereAHardBreaksDoes() throws {
+        /// The leftmost inked column of the printed block's second line.
+        func secondLineX(_ markdown: String) throws -> Int {
+            let blocks = MarkdownBlockParser(theme: MarkdownTheme.exportTheme(for: .light)).parse(markdown)
+            guard let attributed = blocks.compactMap({ block -> AttributedString? in
+                if case .text(let text) = block.content { return text } else { return nil }
+            }).last else { throw XCTSkip("no text block: \(markdown)") }
+            // What `PrintableMath.text` draws (a document without formulas).
+            let text = Text(MarkdownRenderer.printedLines(attributed)).foregroundColor(.black)
+            let image = try XCTUnwrap(ImageRenderer(content: text.fixedSize()).cgImage)
+            let width = image.width, height = image.height
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let context = try XCTUnwrap(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
+                                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            // Row 0 of the buffer is the image's top; the lower half is the
+            // block's last line (two lines of one size).
+            var left = width
+            for y in (height / 2)..<height {
+                for x in 0..<min(left, width) where pixels[(y * width + x) * 4 + 3] > 0 {
+                    left = x
+                    break
+                }
+            }
+            return left
+        }
+        let pairs = [("- Item br<br>second", "- Item br\\\n  second"),
+                     ("- a\n    - Nested br<br>second", "- a\n    - Nested br\\\n      second"),
+                     ("- [ ] Task br<br>second", "- [ ] Task br\\\n  second"),
+                     ("1. One br<br>second", "1. One br\\\n   second"),
+                     ("Term\n: Def br<br>second", "Term\n: Def br\\\nsecond")]
+        for (tag, hard) in pairs {
+            let expected = try secondLineX(hard)
+            XCTAssertGreaterThan(expected, 0, hard)
+            XCTAssertEqual(try secondLineX(tag), expected, tag)
+        }
+        XCTAssertEqual(try secondLineX("Alpha<br>beta"), try secondLineX("Alpha\\\nbeta"), "a paragraph: the margin")
+    }
+
     /// Copied text carries a new line where the break is; RTF keeps the
     /// break inside its paragraph.
     func testCopyCarriesANewLine() {

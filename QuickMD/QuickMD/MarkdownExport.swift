@@ -1298,8 +1298,11 @@ enum PrintableMath {
 
     /// `maxWidth`: the printed width of the text the formulas sit in (a
     /// table cell's, a quote body's; the column by default).
-    static func text(from attributed: AttributedString, fontSize: CGFloat = 14,
+    static func text(from source: AttributedString, fontSize: CGFloat = 14,
                      maxWidth: CGFloat = columnWidth) -> Text {
+        // A `<br>` line in an item or a definition starts where a hard
+        // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
+        let attributed = MarkdownRenderer.printedLines(source)
         guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
 
         var result = Text("")
