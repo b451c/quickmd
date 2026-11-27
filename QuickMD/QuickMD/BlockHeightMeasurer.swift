@@ -1086,14 +1086,15 @@ struct MathRendering {
                       _ columnWidth: CGFloat) -> CGSize)?
     /// A display formula on its own line inside text — a quote's, an
     /// alert's (`DisplayMathAttribute`, v1.15) or a footnote's (v1.17, T5c)
-    /// — typeset at `fontSize` points, display style, in the theme's text
-    /// colour on `ground` (`MathGround`: the page, an alert's tint), laid out
+    /// — typeset at `fontSize` points, display style, in `ink` (nil: the
+    /// theme's text colour; a note's: the note's, `FormulaTextInkAttribute`)
+    /// on `ground` (`MathGround`: the page, an alert's tint), laid out
     /// by the `$$` block's rule at the width of its line
     /// (`DisplayMathAttachment`); nil when nothing would be drawn (the text
     /// then shows the LaTeX). nil (stubs, the search placeholder: only the
     /// attachment character matters there) = `inlineImage` stands in, fitted
     /// to the line (`FittingMathAttachment`).
-    var displayInText: ((_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat,
+    var displayInText: ((_ latex: String, _ theme: MarkdownTheme, _ fontSize: CGFloat, _ ink: NSColor?,
                          _ ground: NSColor) -> DisplayInText?)?
 
     /// What `displayInText` gives a `DisplayMathAttachment`: questions about
@@ -1740,24 +1741,29 @@ enum BlockTextConverter {
                 // Skip past the $latex$ in the source AttributedString
                 var link: LinkLook?
                 var textSize: CGFloat?
+                var ink: NSColor?
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     let source = attributed[attrIndex..<end]
                     link = LinkLook(of: source)
-                    textSize = source.runs.first?[FormulaTextSizeAttribute.self]
+                    if let run = source.runs.first {
+                        textSize = run[FormulaTextSizeAttribute.self]
+                        ink = textInk(of: run)
+                    }
                     attrIndex = end
                 }
                 let mathFontSize = givenSize ?? inlineFormulaSize(textSize: textSize, fontScale: fontScale)
 
-                if let image = math.formulaImage(latex, theme: theme, fontSize: mathFontSize, color: link?.color,
-                                                 ground: ground) {
+                // A link's colour first (v1.16), then its text's ink (a note's).
+                if let image = math.formulaImage(latex, theme: theme, fontSize: mathFontSize,
+                                                 color: link?.color ?? ink, ground: ground) {
                     // Centred against the cap height of the text around it
                     // (14 pt body × zoom, or the heading's); scaled down when
                     // wider than the line, its source when even half its size
                     // does not fit (`FittingMathAttachment`).
                     let attachment = FittingMathAttachment(
                         image: image, capHeight: theme.fonts.appKit(size: mathFontSize).capHeight,
-                        source: inlineFallback(latex, theme: theme, fontSize: mathFontSize, link: link),
+                        source: inlineFallback(latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink),
                         linkUnderline: link?.underline(fontSize: mathFontSize, theme: theme))
                     // Tagged with its source so a copy can write `$latex$`
                     // instead of U+FFFC (DocumentCopyBuilder). Draws nothing,
@@ -1779,7 +1785,7 @@ enum BlockTextConverter {
                     result.append(embedded)
                 } else {
                     // Fallback: italic literal, same as the legacy pipeline
-                    result.append(inlineFallback(latex, theme: theme, fontSize: mathFontSize, link: link))
+                    result.append(inlineFallback(latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
                 }
             }
         }
@@ -1792,11 +1798,17 @@ enum BlockTextConverter {
     /// shows when even half its size does not fit its line
     /// (`FittingMathAttachment`).
     static func inlineFallback(_ latex: String, theme: MarkdownTheme, fontSize: CGFloat,
-                               link: LinkLook? = nil) -> NSAttributedString {
+                               link: LinkLook? = nil, ink: NSColor? = nil) -> NSAttributedString {
         var attr = AttributedString(latex)
         attr.setDualFont(size: fontSize, italic: true, fonts: theme.fonts)
         attr.setDualForeground(theme.textColor)
-        let fallback = (try? NSAttributedString(attr, including: \.appKit)) ?? NSAttributedString(string: latex)
+        var fallback = (try? NSAttributedString(attr, including: \.appKit)) ?? NSAttributedString(string: latex)
+        if let ink {
+            // A note's formula: its source in the note's ink, as its picture.
+            let inked = NSMutableAttributedString(attributedString: fallback)
+            inked.addAttribute(.foregroundColor, value: ink, range: NSRange(location: 0, length: inked.length))
+            fallback = inked
+        }
         guard let link else { return fallback }
         let linked = NSMutableAttributedString(attributedString: fallback)
         link.apply(to: linked, colors: true)
@@ -1845,11 +1857,28 @@ enum BlockTextConverter {
 
     /// How a quote's display formula that does not typeset shows: its LaTeX
     /// in the code font (as a `$$` block becomes a ```latex block).
-    static func displayFallback(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat) -> NSAttributedString {
+    static func displayFallback(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
+                                ink: NSColor? = nil) -> NSAttributedString {
         NSAttributedString(string: latex, attributes: [
             .font: theme.fonts.appKit(size: BlockLayout.Code.codeFontSize * fontScale, monospaced: true),
-            .foregroundColor: NSColor(theme.textColor),
+            .foregroundColor: ink ?? NSColor(theme.textColor),
         ])
+    }
+
+    /// The ink a formula takes from the text it stands in: its run's AppKit
+    /// colour when the run says so (`FormulaTextInkAttribute`: a note's
+    /// formulas, the note's secondary colour); nil = the theme's text
+    /// colour, as every other formula (and a link's colour still wins).
+    static func textInk(of run: AttributedString.Runs.Run) -> NSColor? {
+        guard run[FormulaTextInkAttribute.self] == true else { return nil }
+        return run[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self]
+    }
+
+    /// The same ink for print: the run's SwiftUI colour, which print resolves
+    /// on the palette's side (`PrintPalette.nsColor`) as a link's.
+    static func printedInk(of run: AttributedString.Runs.Run) -> Color? {
+        guard run[FormulaTextInkAttribute.self] == true else { return nil }
+        return run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
     }
 
     // MARK: Math in quotes, alerts, headings and table cells (v1.15)
@@ -1920,6 +1949,7 @@ enum BlockTextConverter {
                     if let display {
                         isDisplay = true
                         let textSize = displayRun?[FormulaTextSizeAttribute.self]
+                        let ink = displayRun.flatMap(textInk(of:))
                         // After the formula's own runs: a note's ↩, the end of its last line.
                         let formulaEnd = line.runs.filter { $0[DisplayMathAttribute.self] != nil }
                             .last?.range.upperBound ?? line.endIndex
@@ -1930,7 +1960,7 @@ enum BlockTextConverter {
                         let shown = displayFormula(display, theme: theme, fontScale: fontScale,
                                                    textSize: textSize ?? 14 * fontScale,
                                                    followsDisplay: previousWasDisplay, trailing: trailing,
-                                                   ground: ground, math: math)
+                                                   ink: ink, ground: ground, math: math)
                         result.append(shown)
                         if let trailing {
                             if shown.length > 0,
@@ -1958,10 +1988,11 @@ enum BlockTextConverter {
 
     /// One printed piece of a text block with display formula lines (the
     /// footnote list, v1.17 T5c): a run of text lines, or one display
-    /// formula with the size the screen typesets it at.
+    /// formula with the size the screen typesets it at and the ink of the
+    /// text it stands in (`printedInk`: a note's; nil = the formula ink).
     enum PrintedPiece: Equatable {
         case text(AttributedString)
-        case formula(latex: String, fontSize: CGFloat, followsDisplay: Bool)
+        case formula(latex: String, fontSize: CGFloat, followsDisplay: Bool, ink: Color? = nil)
     }
 
     /// `attributed`'s lines in order for print (`PrintableTextWithFormulas`):
@@ -1984,7 +2015,7 @@ enum BlockTextConverter {
                 text = nil
                 let textSize = run[FormulaTextSizeAttribute.self] ?? 14
                 pieces.append(.formula(latex: latex, fontSize: displayFormulaSize(textSize: textSize, fontScale: 1),
-                                       followsDisplay: previousWasDisplay))
+                                       followsDisplay: previousWasDisplay, ink: printedInk(of: run)))
                 previousWasDisplay = true
             } else {
                 if text == nil { text = AttributedString() } else { text?.append(AttributedString("\n")) }
@@ -2034,8 +2065,8 @@ enum BlockTextConverter {
     /// its image fitted to the line (`FittingMathAttachment`).
     private static func displayFormula(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
                                        textSize: CGFloat, followsDisplay: Bool,
-                                       trailing: NSAttributedString? = nil, ground: NSColor?,
-                                       math: MathRendering) -> NSAttributedString {
+                                       trailing: NSAttributedString? = nil, ink: NSColor? = nil,
+                                       ground: NSColor?, math: MathRendering) -> NSAttributedString {
         let ground = ground ?? MathGround.page(theme)
         let formulaSize = displayFormulaSize(textSize: textSize, fontScale: fontScale)
         // The text's font (the body's, exactly, at the body size).
@@ -2062,8 +2093,8 @@ enum BlockTextConverter {
         if let inText = math.displayInText {
             // Centred on the text's cap height, as an inline formula: the
             // line is as tall as the formula, whatever its depth.
-            guard let formula = inText(latex, theme, formulaSize, ground) else {
-                return displayFallback(latex, theme: theme, fontScale: fontScale)
+            guard let formula = inText(latex, theme, formulaSize, ink, ground) else {
+                return displayFallback(latex, theme: theme, fontScale: fontScale, ink: ink)
             }
             // Whole points, as the line's width (`availableWidth`).
             let reserved = trailing.map { ceil($0.size().width) } ?? 0
@@ -2076,11 +2107,12 @@ enum BlockTextConverter {
         // attachment character instead of its text; a copy writes the bare
         // LaTeX (no `$$`), as the paragraphs' italic fallback copies its
         // LaTeX without `$`.
-        guard let image = math.inlineImage(latex, theme, formulaSize) else {
-            return displayFallback(latex, theme: theme, fontScale: fontScale)
+        guard let image = math.formulaImage(latex, theme: theme, fontSize: formulaSize, color: ink) else {
+            return displayFallback(latex, theme: theme, fontScale: fontScale, ink: ink)
         }
         return embedded(FittingMathAttachment(image: image, capHeight: textFont.capHeight,
-                                              source: displayFallback(latex, theme: theme, fontScale: fontScale)))
+                                              source: displayFallback(latex, theme: theme, fontScale: fontScale,
+                                                                      ink: ink)))
     }
 
     /// Base font + text color only. This is what `CodeBlockView` installs while

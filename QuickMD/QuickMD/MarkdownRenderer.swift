@@ -1027,7 +1027,9 @@ struct MarkdownRenderer: Sendable {
     /// `*important*`, `**bold**` and code faces were gone. Fonts only:
     /// characters, links and colours are untouched. A formula's run is
     /// tagged with the note's size (`FormulaTextSizeAttribute`): its formula
-    /// is typeset to match the note (v1.17, T5c), not the body.
+    /// is typeset to match the note (v1.17, T5c), not the body; and drawn in
+    /// the note's ink (`FormulaTextInkAttribute`: the run's own colour, the
+    /// secondary one the list gives the note).
     func footnoteLook(_ text: AttributedString) -> AttributedString {
         let ratio = scaled(12) / scaled(14)
         var result = AttributedString()
@@ -1047,6 +1049,8 @@ struct MarkdownRenderer: Sendable {
             }
             if run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil {
                 piece[FormulaTextSizeAttribute.self] = size
+                // And the note's ink: the colour its text is given next.
+                piece[FormulaTextInkAttribute.self] = true
             }
             result.append(piece)
         }

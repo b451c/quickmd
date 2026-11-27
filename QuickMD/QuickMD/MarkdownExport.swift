@@ -1432,6 +1432,9 @@ enum PrintableMath {
                 // `Text` draws none under an image.
                 var linkColor: Color?
                 var textSize: CGFloat?
+                // A note's formula: the note's ink (`FormulaTextInkAttribute`),
+                // as on screen; a link's colour still comes first.
+                var textInk: Color?
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     if let run = attributed[index..<end].runs.first {
@@ -1439,12 +1442,14 @@ enum PrintableMath {
                             linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
                         }
                         textSize = run[FormulaTextSizeAttribute.self]
+                        textInk = BlockTextConverter.printedInk(of: run)
                     }
                     index = end
                 }
                 let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
                 if let rendered = inlineImage(latex, fontSize: fontSize,
-                                              color: linkColor.map { palette.nsColor($0) } ?? palette.mathText,
+                                              color: (linkColor ?? textInk).map { palette.nsColor($0) }
+                                                  ?? palette.mathText,
                                               background: ground),
                    let image = fitted(rendered.image, maxWidth: maxWidth) {
                     // Sit the image on the baseline: its own descent goes below.
@@ -1454,6 +1459,8 @@ enum PrintableMath {
                     // The source, link-coloured and underlined like the
                     // screen's fallback (`inlineFallback(link:)`).
                     result = result + Text(latex).italic().foregroundColor(linkColor).underline()
+                } else if let textInk {
+                    result = result + Text(latex).italic().foregroundColor(textInk)
                 } else {
                     result = result + Text(latex).italic()
                 }
@@ -1528,6 +1535,9 @@ struct PrintableMathBlockView: View {
     /// What it is printed on: an alert's tint (its colours are judged
     /// against it, `MathColorRule`); nil = the page (`PrintPalette.formulaPage`).
     var ground: NSColor? = nil
+    /// The ink of the text it stands in (a note's, `FormulaTextInkAttribute`:
+    /// the note's colour, as on screen); nil = the palette's formula ink.
+    var ink: Color? = nil
     /// Right after another display formula in a footnote or a quote: one
     /// padding between them, as on screen (the caller's stack spacing taken
     /// into account).
@@ -1535,7 +1545,8 @@ struct PrintableMathBlockView: View {
 
     var body: some View {
         Group {
-            if let block = palette.displayFormula(latex, fontSize: fontSize, ground: ground, column: column) {
+            if let block = palette.displayFormula(latex, fontSize: fontSize, ink: ink.map { palette.nsColor($0) },
+                                                  ground: ground, column: column) {
                 let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
                     .resizable()
@@ -1544,7 +1555,7 @@ struct PrintableMathBlockView: View {
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))
-                    .foregroundColor(palette.text)
+                    .foregroundColor(ink ?? palette.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -1573,9 +1584,9 @@ struct PrintableTextWithFormulas: View {
                 case .text(let text):
                     PrintableMath.text(from: text, palette: palette)
                         .foregroundColor(palette.text)
-                case .formula(let latex, let fontSize, let followsDisplay):
+                case .formula(let latex, let fontSize, let followsDisplay, let ink):
                     PrintableMathBlockView(latex: latex, palette: palette, column: column, fontSize: fontSize,
-                                           topPadding: followsDisplay ? 0 : BlockLayout.Math.verticalPadding)
+                                           ink: ink, topPadding: followsDisplay ? 0 : BlockLayout.Math.verticalPadding)
                 }
             }
         }

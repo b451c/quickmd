@@ -235,12 +235,13 @@ struct PrintPalette {
     /// layout in a printed column `column` wide (`MathFormula.displayBlock`),
     /// typeset at `fontSize` (a note's are smaller,
     /// `BlockTextConverter.displayFormulaSize`) in the palette's formula ink
-    /// on `ground` (nil = the page; an alert's tint). The one place every
-    /// printed display formula takes its ink and ground from.
-    func displayFormula(_ latex: String, fontSize: CGFloat = BlockLayout.Math.fontSize, ground: NSColor? = nil,
-                        column: CGFloat) -> (layout: MathFormula.Typeset, box: CGRect)? {
-        MathFormula.displayBlock(latex, fontSize: fontSize, textColor: mathText, background: ground ?? formulaPage,
-                                 columnWidth: column)
+    /// — or `ink`, a note's text ink (`FormulaTextInkAttribute`, resolved by
+    /// `nsColor`) — on `ground` (nil = the page; an alert's tint). The one
+    /// place every printed display formula takes its ink and ground from.
+    func displayFormula(_ latex: String, fontSize: CGFloat = BlockLayout.Math.fontSize, ink: NSColor? = nil,
+                        ground: NSColor? = nil, column: CGFloat) -> (layout: MathFormula.Typeset, box: CGRect)? {
+        MathFormula.displayBlock(latex, fontSize: fontSize, textColor: ink ?? mathText,
+                                 background: ground ?? formulaPage, columnWidth: column)
     }
 
     /// Whether a display formula prints as a formula (else its source): the

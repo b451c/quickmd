@@ -721,9 +721,10 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertEqual(count(#"let ground = ground \?\? palette\.formulaPage"#), 1, "text: the page by default")
         // Every display formula — a `$$` block, a quote's, an alert's, a
         // note's (v1.17, T5c) — through the palette's one call
-        // (`PrintPalette.displayFormula`: its ink, the ground or the page).
-        XCTAssertEqual(count(#"palette\.displayFormula\(latex, fontSize: fontSize, ground: ground, column: column\)"#), 1,
-                       "the printed display formula")
+        // (`PrintPalette.displayFormula`: its ink or a note's text ink
+        // resolved on the palette's side, the ground or the page).
+        XCTAssertEqual(count(#"palette\.displayFormula\(latex, fontSize: fontSize, ink: ink\.map \{ palette\.nsColor\(\$0\) \},\s*ground: ground, column: column\)"#),
+                       1, "the printed display formula")
         XCTAssertEqual(count(#"palette\.drawsDisplayFormula\(latex, ground: ground\)"#), 1, "a quoted display formula")
         XCTAssertEqual(count(#"MathFormula\.displayBlock\("#), 0, "no display formula printed past the palette")
         XCTAssertEqual(count(#"\?\? palette\.mathText,\s*background: ground\)"#), 1, "inline: ink and ground")

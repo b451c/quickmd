@@ -1100,7 +1100,7 @@ final class MathEngineTests: XCTestCase {
         // Each closure of the seam: what is drawn reads on the theme's page.
         let engine = MathRendering.swiftMath
         XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImage(blackX, dark, 14), on: darkBackground), 0, "inline")
-        XCTAssertGreaterThan(Self.visiblePixels(Self.picture(engine.displayInText?(blackX, dark, 20, darkBackground)),
+        XCTAssertGreaterThan(Self.visiblePixels(Self.picture(engine.displayInText?(blackX, dark, 20, nil, darkBackground)),
                                                 on: darkBackground), 0, "quote")
         XCTAssertGreaterThan(Self.visiblePixels(engine.inlineImageInColor?(blackX, dark, 14, NSColor(dark.linkColor),
                                                                            darkBackground),
@@ -2569,7 +2569,7 @@ final class MathEngineTests: XCTestCase {
                 let deep = nested(depth)
                 XCTAssertFalse(MathRendering.swiftMath.typesets(deep), "\(name) \(depth): a $$ block shows its source")
                 XCTAssertNil(MathRendering.swiftMath.inlineImage(deep, theme, 14), "\(name) \(depth): the italic literal")
-                XCTAssertNil(MathRendering.swiftMath.displayInText?(deep, theme, 20, MathGround.page(theme)),
+                XCTAssertNil(MathRendering.swiftMath.displayInText?(deep, theme, 20, nil, MathGround.page(theme)),
                              "\(name) \(depth)")
                 XCTAssertNil(MathFormula.render(deep, fontSize: 14, textColor: .black, background: .white),
                              "\(name) \(depth): print")
@@ -4061,10 +4061,12 @@ final class MathEngineTests: XCTestCase {
 
     /// A themed export prints a note's and a quote's display formulas as the
     /// theme's window draws them (Nord): through the palette's one call
-    /// (`PrintPalette.displayFormula`) in the theme's formula ink on its
-    /// page, or on an alert's tint — the same picture, run for run, as the
-    /// window's `$$` layout on the same ground; the standard look prints
-    /// black on white paper.
+    /// (`PrintPalette.displayFormula`) on its page, or on an alert's tint —
+    /// the same picture, run for run, as the window's `$$` layout on the
+    /// same ground. A note's in the NOTE's ink (the secondary role its text
+    /// prints in, `FormulaTextInkAttribute`; the lead's decision of
+    /// 2026-11-27), an alert's in the theme's formula ink; the standard look
+    /// prints that black on white paper.
     @MainActor
     func testAThemedExportPrintsDisplayFormulasInItsInkOnItsGround() throws {
         let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
@@ -4072,10 +4074,12 @@ final class MathEngineTests: XCTestCase {
         let blocks = MarkdownBlockParser(theme: theme, fontScale: 1)
             .parse("T[^1]\n\n[^1]: See\n\n    $$x^2 + \\color{#2E3440}{y}$$\n\n> [!NOTE]\n> $$z^2$$\n")
         guard case .text(let list)? = blocks.last?.content,
-              case .formula(let latex, let size, _)? = BlockTextConverter.printedPieces(of: list).last else {
+              case .formula(let latex, let size, _, let ink)? = BlockTextConverter.printedPieces(of: list).last else {
             return XCTFail("no note formula")
         }
+        XCTAssertEqual(ink, theme.secondaryTextColor, "the note's ink role")
         let window = (ink: NSColor(theme.textColor), page: MathGround.page(theme), alert: MathGround.alert(.note, theme: theme))
+        let noteInk = NSColor(theme.secondaryTextColor)
         func colours(_ display: MTDisplay?) -> [String] {
             Self.runs(of: display).map { run in
                 let c = run.color?.usingColorSpace(.sRGB)
@@ -4083,8 +4087,9 @@ final class MathEngineTests: XCTestCase {
                     .joined(separator: ",")
             }
         }
-        let printed = try XCTUnwrap(palette.displayFormula(latex, fontSize: size, column: PrintableColumn.width))
-        let shown = try XCTUnwrap(MathFormula.displayBlock(latex, fontSize: size, textColor: window.ink,
+        let printed = try XCTUnwrap(palette.displayFormula(latex, fontSize: size, ink: ink.map { palette.nsColor($0) },
+                                                           column: PrintableColumn.width))
+        let shown = try XCTUnwrap(MathFormula.displayBlock(latex, fontSize: size, textColor: noteInk,
                                                            background: window.page, columnWidth: PrintableColumn.width))
         XCTAssertEqual(colours(printed.layout.display), colours(shown.layout.display), "the note's formula, Nord")
         XCTAssertFalse(colours(printed.layout.display).isEmpty)
@@ -4158,9 +4163,10 @@ final class MathEngineTests: XCTestCase {
         }.count
     }
 
-    /// Pixels with ink (darker than mid grey).
-    private func inked(_ a: [UInt8]) -> Int {
-        stride(from: 0, to: a.count, by: 4).filter { Int(a[$0]) + Int(a[$0 + 1]) + Int(a[$0 + 2]) < 3 * 128 }.count
+    /// Pixels with ink: darker than `below` (mid grey; a note's grey ink
+    /// on white needs a lighter bar).
+    private func inked(_ a: [UInt8], below: Int = 128) -> Int {
+        stride(from: 0, to: a.count, by: 4).filter { Int(a[$0]) + Int(a[$0 + 1]) + Int(a[$0 + 2]) < 3 * below }.count
     }
 
     /// A display formula in a note (`$$` paragraphs of a footnote) follows
@@ -4181,7 +4187,8 @@ final class MathEngineTests: XCTestCase {
             .parse("T[^1]\n\n[^1]: Wide:\n\n    $$\n    \(wide)\n    $$\n")
         let list = try XCTUnwrap(blocks.last)
         let size: CGFloat = 20 * 12 / 14
-        let ink = NSColor(theme.textColor), page = MathGround.page(theme)
+        // The note's ink (`testANotesFormulasTakeTheNotesInk`): what it is drawn in.
+        let ink = NSColor(theme.secondaryTextColor), page = MathGround.page(theme)
         let natural = try XCTUnwrap(MathFormula.cachedDisplay(wide, fontSize: size, textColor: ink, background: page)).size
         var shapes: [String] = []
         for width in [natural.width + 40, natural.width * 0.85, natural.width * 0.5] {
@@ -4231,13 +4238,13 @@ final class MathEngineTests: XCTestCase {
                 }, size: laidOut)
             }
             let same = direct(block.layout, scale: scale)
-            XCTAssertGreaterThan(inked(drawn), 200, "\(width): something is drawn")
-            XCTAssertLessThan(differing(drawn, same), inked(same) / 50, "\(width): draws the measured layout")
+            XCTAssertGreaterThan(inked(drawn, below: 200), 200, "\(width): something is drawn")
+            XCTAssertLessThan(differing(drawn, same), inked(same, below: 200) / 50, "\(width): draws the measured layout")
             // Control: the layout of the other shape, in the same box, is told apart.
             let other = try XCTUnwrap(MathFormula.displayBlock(wide, fontSize: size, textColor: ink, background: page,
                                                                columnWidth: block.layout.lineCount > 1 ? 10_000 : 200))
             let otherScale = min(laidOut.width / other.layout.size.width, laidOut.height / other.layout.size.height)
-            XCTAssertGreaterThan(differing(drawn, direct(other.layout, scale: otherScale)), inked(same) / 5,
+            XCTAssertGreaterThan(differing(drawn, direct(other.layout, scale: otherScale)), inked(same, below: 200) / 5,
                                  "\(width): the comparison sees a wrong layout")
             // An indent narrows the line it is laid out on.
             let indented = NSMutableAttributedString(attributedString: shown)
@@ -4273,7 +4280,7 @@ final class MathEngineTests: XCTestCase {
             XCTAssertEqual(String(text.characters), "────────────────────────────────\n1. Wide:")
         } else { XCTFail("text first") }
         XCTAssertEqual(pieces.last, .formula(latex: wide, fontSize: BlockTextConverter.displayFormulaSize(
-            textSize: 12, fontScale: 1), followsDisplay: false))
+            textSize: 12, fontScale: 1), followsDisplay: false, ink: theme.secondaryTextColor))
         XCTAssertEqual(BlockTextConverter.displayFormulaSize(textSize: 12, fontScale: 1), size, accuracy: 0.0001)
     }
 
@@ -4370,7 +4377,7 @@ final class MathEngineTests: XCTestCase {
             }
             let pieces = BlockTextConverter.printedPieces(of: paper)
             XCTAssertEqual(pieces.last, .formula(latex: wide, fontSize: BlockTextConverter.displayFormulaSize(
-                textSize: 12 * fontScale, fontScale: fontScale), followsDisplay: false))
+                textSize: 12 * fontScale, fontScale: fontScale), followsDisplay: false, ink: theme.secondaryTextColor))
             for case .text(let text) in pieces {
                 XCTAssertFalse(String(text.characters).contains("\u{21A9}"), "printed: \(text)")
             }
@@ -4457,6 +4464,170 @@ final class MathEngineTests: XCTestCase {
         let printText = export[function.lowerBound...].prefix(3_000)
         XCTAssertTrue(printText.contains("textSize = run[FormulaTextSizeAttribute.self]"))
         XCTAssertTrue(printText.contains("fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)"))
+    }
+
+    /// The pixel farthest from `ground` of what `draw` paints at `size` on
+    /// it: a glyph's core, in the ink it was drawn in.
+    private static func strongestInk(size: CGSize, on ground: NSColor, _ draw: () -> Void) -> NSColor {
+        let rep = bitmap(size, background: ground, draw: draw)
+        var strongest = ground, farthest: CGFloat = -1
+        for y in 0..<rep.pixelsHigh { autoreleasepool {
+            for x in 0..<rep.pixelsWide {
+                guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let away = distance(pixel, ground)
+                if away > farthest { farthest = away; strongest = pixel }
+            }
+        } }
+        return strongest
+    }
+
+    /// A formula inside a footnote is drawn in the NOTE's ink, the
+    /// secondary role its text is drawn in (the lead's decision of
+    /// 2026-11-27: a formula is part of its sentence, as a formula in link
+    /// text takes the link's colour), inline and display, in the window and
+    /// in print, in every look (light, dark, Nord; the standard print look
+    /// and a themed export). Read from the run's own colour where the size
+    /// is read (`FormulaTextInkAttribute`, tagged by `footnoteLook`). Pins
+    /// by ROLE: the formula's strongest ink is the colour the note's text
+    /// run carries, and not the text role's. Control: a body paragraph's,
+    /// a quote's and a heading's formulas keep the text role and carry no
+    /// tag. The formula caches key a picture by its ink: the same note
+    /// converted in light, then in dark, then in light again draws each
+    /// theme's note ink, never the one before (no stale formula after a
+    /// theme change). Before: the note's formulas were in the text role
+    /// (black in a grey note on paper, bright in a dim one in Nord).
+    @MainActor
+    func testANotesFormulasTakeTheNotesInk() throws {
+        MathFormula.resetCachesForTesting()
+        defer { MathFormula.resetCachesForTesting() }
+        let source = "# Head $h^2$\n\nBody $y^2$ and[^1].\n\n> Quote $q^2$\n\n"
+            + "[^1]: Note $y^2$ and\n\n    $$\\frac{a}{b}$$\n"
+        let nord = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        let themes = [("light", MarkdownTheme.cached(for: .light)), ("dark", MarkdownTheme.cached(for: .dark)),
+                      ("nord", nord), ("light again", MarkdownTheme.cached(for: .light))]
+        for (name, theme) in themes {
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(source)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600,
+                                                       math: .swiftMath)
+            let page = MathGround.page(theme)
+            let noteText = NSColor(theme.secondaryTextColor), text = NSColor(theme.textColor)
+            XCTAssertGreaterThan(Self.distance(noteText, text), 0.08, "\(name): the two roles differ")
+            // The window: the list's inline and display formulas, in the note's ink.
+            let list = try XCTUnwrap(blocks.last)
+            let shown = try XCTUnwrap(measured.converted[list.id])
+            let noteRun = (shown.string as NSString).range(of: "Note")
+            let runInk = try XCTUnwrap(shown.attribute(.foregroundColor, at: noteRun.location, effectiveRange: nil)
+                as? NSColor)
+            XCTAssertLessThan(Self.distance(runInk, noteText), 0.002, "\(name): the note's text is the secondary role")
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+            view.configureForSelfSizing()
+            view.textStorage?.setAttributedString(shown)
+            view.layoutManager?.ensureLayout(for: view.textContainer!)
+            var inks: [String] = []
+            shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+                guard value != nil else { return }
+                let size = view.layoutManager!.attachmentSize(forGlyphAt: view.layoutManager!
+                    .glyphIndexForCharacter(at: range.location))
+                let ink: NSColor
+                if let display = value as? DisplayMathAttachment {
+                    ink = Self.strongestInk(size: size, on: page) {
+                        display.image(forBounds: CGRect(origin: .zero, size: size), textContainer: view.textContainer,
+                                      characterIndex: range.location)?.draw(in: CGRect(origin: .zero, size: size))
+                    }
+                    inks.append("display")
+                } else if let image = (value as? NSTextAttachment)?.image {
+                    ink = Self.strongestInk(size: image.size, on: page) {
+                        image.draw(in: NSRect(origin: .zero, size: image.size))
+                    }
+                    inks.append("inline")
+                } else { return XCTFail("\(name): an attachment without a picture") }
+                XCTAssertLessThan(Self.distance(ink, runInk), 0.04, "\(name): \(inks.last!) in the note's ink")
+                XCTAssertGreaterThan(Self.distance(ink, text), 0.06, "\(name): \(inks.last!) not in the text role")
+            }
+            XCTAssertEqual(inks, ["inline", "display"], name)
+            // Control: the body's, the quote's and the heading's formulas keep the text role.
+            for index in blocks.indices.dropLast() {
+                guard let converted = measured.converted[blocks[index].id] else { continue }
+                converted.enumerateAttribute(.attachment, in: NSRange(location: 0, length: converted.length)) { value, _, _ in
+                    guard let image = (value as? NSTextAttachment)?.image else { return }
+                    let ink = Self.strongestInk(size: image.size, on: page) {
+                        image.draw(in: NSRect(origin: .zero, size: image.size))
+                    }
+                    XCTAssertLessThan(Self.distance(ink, text), 0.04, "\(name): block \(index) in the text role")
+                }
+            }
+            let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+            for block in blocks.dropLast() {
+                let texts: [AttributedString]
+                switch block.content {
+                case .text(let attributed): texts = [attributed]
+                case .heading(let level, let title, _): texts = [renderer.renderHeader(title, level: level)]
+                case .blockquote(let content, _): texts = [renderer.renderQuotedBody(content)]
+                default: texts = []
+                }
+                for text in texts {
+                    XCTAssertFalse(text.runs.contains { $0[FormulaTextInkAttribute.self] != nil }, "\(name): untagged")
+                }
+            }
+        }
+
+        // The caches key a picture by its ink: the same formula at the same
+        // size on the same ground, in the note's ink, then the text's, then
+        // the note's again — each drawn in its own (inline and display).
+        let light = MarkdownTheme.cached(for: .light), ground = MathGround.page(light)
+        let noteInk = NSColor(light.secondaryTextColor), textInk = NSColor(light.textColor)
+        for ink in [noteInk, textInk, noteInk] {
+            let inline = try XCTUnwrap(MathRendering.swiftMath.formulaImage(
+                "y^2", theme: light, fontSize: 12, color: ink == textInk ? nil : ink))
+            let drawnInline = Self.strongestInk(size: inline.size, on: ground) {
+                inline.draw(in: NSRect(origin: .zero, size: inline.size))
+            }
+            XCTAssertLessThan(Self.distance(drawnInline, ink), 0.04, "inline, keyed by its ink")
+            let display = try XCTUnwrap(MathRendering.swiftMath.displayInText?(
+                "\\frac{a}{b}", light, 20 * 12 / 14, ink == textInk ? nil : ink, ground))
+            let drawnDisplay = Self.strongestInk(size: display.naturalSize, on: ground) {
+                display.draw(1_000, CGRect(origin: .zero, size: display.naturalSize),
+                             NSGraphicsContext.current!.cgContext)
+            }
+            XCTAssertLessThan(Self.distance(drawnDisplay, ink), 0.04, "display, keyed by its ink")
+        }
+
+        // Print: the note's formulas in the ink its text prints in, the
+        // options' secondary role, resolved on the palette's side; the body's
+        // in the palette's formula ink. Standard look and a themed export.
+        for (name, options) in [("standard", ExportOptions.standard(fonts: .system)),
+                                ("nord", ExportOptions.documentTheme(nord))] {
+            let palette = options.palette
+            let blocks = PrintPreparation.printable(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(source))
+            guard case .text(let list)? = blocks.last?.content else { return XCTFail("\(name): no list") }
+            let noteRun = try XCTUnwrap(list.runs.first { String(list[$0.range].characters).contains("Note") })
+            let noteColor = try XCTUnwrap(noteRun[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self])
+            XCTAssertEqual(noteColor, options.theme.secondaryTextColor, "\(name): the note prints in the secondary role")
+            var inline: [Color?] = []
+            for run in list.runs where run[InlineFormulaAttribute.self] != nil {
+                inline.append(BlockTextConverter.printedInk(of: run))
+            }
+            XCTAssertEqual(inline, [noteColor], "\(name): the inline formula's ink, as PrintableMath.text reads it")
+            guard case .formula(let latex, let size, _, let ink)? = BlockTextConverter.printedPieces(of: list).last
+            else { return XCTFail("\(name): no display formula") }
+            XCTAssertEqual(ink, noteColor, "\(name): the display formula's ink")
+            let printed = try XCTUnwrap(palette.displayFormula(latex, fontSize: size, ink: ink.map { palette.nsColor($0) },
+                                                               column: PrintableColumn.width))
+            let printedInk = Self.strongestInk(of: printed.layout, on: palette.formulaPage)
+            XCTAssertLessThan(Self.distance(printedInk, palette.nsColor(noteColor)), 0.04, "\(name): printed in the note's ink")
+            XCTAssertGreaterThan(Self.distance(printedInk, palette.mathText), 0.06, "\(name): not the formula ink")
+            guard case .text(let body)? = blocks.first(where: {
+                if case .text = $0.content { return !$0.isFootnoteList }; return false
+            })?.content else { return XCTFail("\(name): no paragraph") }
+            for run in body.runs where run[InlineFormulaAttribute.self] != nil {
+                XCTAssertNil(BlockTextConverter.printedInk(of: run), "\(name): a body formula keeps the palette's ink")
+            }
+        }
+        // `PrintableMath.text` takes a note's ink after a link's, before the palette's.
+        let export = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
+        XCTAssertTrue(export.contains("textInk = BlockTextConverter.printedInk(of: run)"))
+        XCTAssertTrue(export.contains("color: (linkColor ?? textInk).map { palette.nsColor($0) }"))
     }
 }
 

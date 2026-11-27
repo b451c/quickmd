@@ -2743,10 +2743,11 @@ extension MathRendering {
         },
         // A display formula on its own line in text — a quote's, an alert's,
         // a footnote's (v1.17, T5c): the `$$` block's layout at the line's
-        // width, from the same caches, on the text's ground; nothing drawn →
-        // nil (the text shows the LaTeX instead).
-        displayInText: { latex, theme, fontSize, ground in
-            displayInText(latex, fontSize: fontSize, textColor: NSColor(theme.textColor), ground: ground)
+        // width, from the same caches (keyed by ink and ground), in the
+        // text's ink (a note's) on the text's ground; nothing drawn → nil
+        // (the text shows the LaTeX instead).
+        displayInText: { latex, theme, fontSize, ink, ground in
+            displayInText(latex, fontSize: fontSize, textColor: ink ?? NSColor(theme.textColor), ground: ground)
         }
     )
 
