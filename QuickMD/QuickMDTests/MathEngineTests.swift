@@ -1321,19 +1321,19 @@ final class MathEngineTests: XCTestCase {
         return MTTypesetter.createLineForMathList(list, font: MathFont.latinModernFont.mtfont(size: 20), style: .display)
     }
 
-    /// The display cache filled to `free` entries short of its limit: the
-    /// `free + 1`-th formula after it drops the cache wholesale.
-    /// Exactly that many, whatever the cache held: formulas are added until
-    /// the count is reached (one already kept adds nothing; a drop at the
-    /// limit starts the count again).
-    private static func fillDisplayCache(leavingFree free: Int) {
+    /// The picture cache filled to within 1 MB of its budget, whatever it
+    /// held: the worst start for a test that counts typesets (every formula
+    /// it then keeps pushes out the least recently used).
+    private static func fillPictureCache() {
         MathFormula.resetCachesForTesting()
+        let full = MathFormula.pictureBudget - (1 << 20)
         var index = 0
-        while MathFormula.cachedDisplayCountForTesting != MathFormula.cacheLimit - free, index < 4 * MathFormula.cacheLimit {
-            _ = MathFormula.cachedDisplay("y_{\(index)}", fontSize: 7.5, textColor: .black, background: .white)
+        while MathFormula.pictureCostForTesting < full, index < 10_000 {
+            _ = MathFormula.cachedDisplay((1...40).map { "y_{\(index),\($0)}" }.joined(separator: " + "), fontSize: 7.5,
+                                          textColor: .black, background: .white)
             index += 1
         }
-        XCTAssertEqual(MathFormula.cachedDisplayCountForTesting, MathFormula.cacheLimit - free, "the worst start")
+        XCTAssertGreaterThanOrEqual(MathFormula.pictureCostForTesting, full, "the worst start")
     }
 
     /// The glyph runs of `latex` typeset in the light theme, each with its colour.
@@ -2438,12 +2438,12 @@ final class MathEngineTests: XCTestCase {
     @MainActor
     func testAResizeTypesetsOnlyWhenTheBucketChanges() {
         let theme = Self.lightTheme
-        // Whatever ran before: the shared caches are dropped wholesale at
-        // their limits, so a count of typesets depends on how full they
-        // were (round 10, B3: 473 / 490 / 511 entries gave 39 / 22 / 1
-        // typesets where 0 was asserted). The worst start — the warm-up's
-        // last formula drops the others —, then the seam.
-        Self.fillDisplayCache(leavingFree: 39)
+        // Whatever ran before: until round 11 the shared caches were dropped
+        // wholesale at their limits, so a count of typesets depended on how
+        // full they were (round 10, B3: 473 / 490 / 511 entries gave 39 /
+        // 22 / 1 typesets where 0 was asserted). The worst start — a full
+        // picture cache —, then the seam.
+        Self.fillPictureCache()
         MathFormula.resetCachesForTesting()
         let id = UUID().uuidString.prefix(8)
         // A document of ordinary formulas, some scaled at narrow widths (the
@@ -2486,14 +2486,14 @@ final class MathEngineTests: XCTestCase {
                   background: NSColor(theme.backgroundColor), columnWidth: 320)
         _ = view.boxSize
         XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "the view takes the measurer's layout")
-        // Bounded: more broken layouts and analyses than the limits (one per font size).
+        // Bounded: far more broken layouts and pieces than the budgets hold (one per font size).
         let short = (1...20).map { "a_{\($0)}" }.joined(separator: " + ")
-        for step in 0..<(max(MathFormula.brokenCacheLimit, MathFormula.breakCacheLimit) + 8) {
+        for step in 0..<600 {
             _ = MathFormula.displayLayout(short, fontSize: 10 + CGFloat(step) / 100, textColor: .black,
                                           background: .white, columnWidth: 60)
         }
-        XCTAssertLessThanOrEqual(MathFormula.brokenLayoutCountForTesting, MathFormula.brokenCacheLimit)
-        XCTAssertLessThanOrEqual(MathFormula.breakAnalysisCountForTesting, MathFormula.breakCacheLimit)
+        XCTAssertLessThanOrEqual(MathFormula.pictureCostForTesting, MathFormula.pictureBudget)
+        XCTAssertLessThanOrEqual(MathFormula.geometryCostForTesting, MathFormula.geometryBudget)
     }
 
     // MARK: - v1.17: a hostile formula cannot hang the window
@@ -2614,10 +2614,11 @@ final class MathEngineTests: XCTestCase {
                        measured.table.heights[0] - 2 * BlockLayout.Math.verticalPadding
                        - 2 * BlockLayout.Document.mathOuterVerticalPadding)
         // Bounded.
-        for index in 0..<(MathFormula.cacheLimit + 8) {
-            _ = MathFormula.cachedDisplay("x_{\(index)}", fontSize: 7, textColor: .black, background: .white)
+        for index in 0..<2000 {
+            _ = MathFormula.cachedDisplay((1...12).map { "x_{\(index),\($0)}" }.joined(separator: " + "), fontSize: 7,
+                                          textColor: .black, background: .white)
         }
-        XCTAssertLessThanOrEqual(MathFormula.cachedDisplayCountForTesting, MathFormula.cacheLimit)
+        XCTAssertLessThanOrEqual(MathFormula.pictureCostForTesting, MathFormula.pictureBudget)
     }
 
     /// A `$$` formula reads to accessibility as an image labelled with its
@@ -3731,9 +3732,11 @@ final class MathEngineTests: XCTestCase {
     /// formulas: 991 typesets over 311 steps where 555 had been); and the
     /// pieces were kept for 256 formulas, so a document of 500 typeset every
     /// formula's pieces again at every width. Stacked layouts are now kept by
-    /// their lines (`stackCacheLimit`), the pieces for as many formulas as
-    /// the one-line cache keeps. Work counters, no clock. Controls: no
-    /// stacked layout kept; the pieces kept for 256 formulas.
+    /// their lines, the pieces with the geometry (round 11, R3: past 512
+    /// formulas every cache was emptied at each width — 1 000 formulas over
+    /// 10 widths took 144 s before and 151 s after M2). Work counters, no
+    /// clock. Controls: no stack size kept by its lines; the measurer's
+    /// path through the pictures (no geometry).
     @MainActor
     func testAWidthChangeThatKeepsTheLinesTypesetsNothing() {
         MathFormula.resetCachesForTesting()
@@ -3752,23 +3755,172 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertEqual(lineCounts, [first?.lineCount ?? -1], "the same lines at every width")
         XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "eight buckets, the same lines: no typeset")
-        // A document of 400 broken formulas (more than 256, fewer than the one-line cache keeps),
-        // laid out at one width and then another: the second width typesets each formula's new
-        // lines at most, never its pieces again.
-        let formulas = (0..<400).map { index in (1...24).map { "a_{\($0)}" }.joined(separator: " + ") + " = z_{\(index)}\(id)" }
-        for formula in formulas {
-            _ = MathFormula.displayLayout(formula, fontSize: 20, textColor: .black, background: .white, columnWidth: 610)
+        // A document of 600 broken formulas (more than the 512 the caches used to hold), measured
+        // at one width and then another, as the measurer measures them: the second width
+        // typesets each formula's new lines at most, never its pieces or the formula again; back
+        // at the first width nothing is typeset. Then the view's pictures: within the budget.
+        let formulas = (0..<600).map { index in (1...24).map { "a_{\($0)}" }.joined(separator: " + ") + " = z_{\(index)}\(id)" }
+        func measured(_ column: CGFloat) -> Int {
+            formulas.reduce(0) { lines, formula in
+                lines + (MathFormula.displayGeometry(formula, fontSize: 20, textColor: .black, background: .white,
+                                                     columnWidth: column)?.lineCount ?? 0)
+            }
         }
+        _ = measured(610)
         before = MathFormula.typesetsForTesting
-        var lines = 0
-        for formula in formulas {
-            lines += MathFormula.displayLayout(formula, fontSize: 20, textColor: .black, background: .white,
-                                               columnWidth: 400)?.lineCount ?? 0
-        }
+        let lines = measured(400)
         XCTAssertGreaterThanOrEqual(lines, 2 * formulas.count, "broken at 400 pt")
         XCTAssertLessThanOrEqual(MathFormula.typesetsForTesting - before, lines, "the lines at most, never the pieces")
-        XCTAssertLessThanOrEqual(MathFormula.stackedLayoutCountForTesting, MathFormula.stackCacheLimit)
+        before = MathFormula.typesetsForTesting
+        _ = measured(610)
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "a width measured before: nothing typeset")
+        for formula in formulas {
+            _ = MathFormula.displayLayout(formula, fontSize: 20, textColor: .black, background: .white, columnWidth: 400)
+        }
+        XCTAssertLessThanOrEqual(MathFormula.pictureCostForTesting, MathFormula.pictureBudget)
+        XCTAssertLessThanOrEqual(MathFormula.geometryCostForTesting, MathFormula.geometryBudget)
     }
+
+    // MARK: - Round 11: the formula caches bounded by what they hold
+
+    /// The generated corpus of the cost probes and the window run: sums,
+    /// sums with a row vector, 3 × k matrices, a squared parenthesis and
+    /// polynomials, 10 to 60 terms, all different.
+    static func generatedCorpus(_ count: Int) -> [String] {
+        (0..<count).map { i in
+            let n = 10 + (i * 7) % 51, k = 8 + (i * 5) % 23
+            let formula: String
+            switch i % 5 {
+            case 0: formula = (1...n).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{\#(n)} a_i"#
+            case 1: formula = (1...(n / 2)).map { "s_{\($0)}" }.joined(separator: " + ") + #" + \begin{pmatrix} "#
+                + (1...k).map { "m_{\($0)}" }.joined(separator: " & ") + #" \end{pmatrix}"#
+            case 2: formula = #"A = \begin{pmatrix} "# + (1...3).map { r in
+                (1...k).map { "a_{\(r),\($0)}" }.joined(separator: " & ") }.joined(separator: #" \\ "#) + #" \end{pmatrix}"#
+            case 3: formula = "E = \\left(" + (1...k).map { "a_{\($0)}" }.joined(separator: " + ") + "\\right)^2 + "
+                + (1...(n / 3)).map { "b_{\($0)}" }.joined(separator: " + ")
+            default: formula = "p(x) = " + (0...(n / 2)).map { "c_{\($0)} x^{\($0)}" }.joined(separator: " + ")
+            }
+            return formula + " + z_{\(i)}"
+        }
+    }
+
+    /// A cache bounded by cost lets the least recently used entries go, one
+    /// at a time, until the rest fit — never everything at once — and keeps
+    /// nothing that alone costs more than its limit.
+    func testAMathCacheLetsTheLeastRecentlyUsedGoNeverEverything() {
+        let cache = MathCache<String, Int>(costLimit: 100)
+        cache.insert(1, forKey: "a", cost: 40)
+        cache.insert(2, forKey: "b", cost: 40)
+        XCTAssertEqual(cache.value(forKey: "a"), 1)   // "a" used: "b" is now the oldest
+        cache.insert(3, forKey: "c", cost: 40)
+        XCTAssertNil(cache.value(forKey: "b"), "the least recently used goes")
+        XCTAssertEqual(cache.keysFromOldestForTesting, ["a", "c"])
+        XCTAssertEqual(cache.totalCost, 80)
+        cache.insert(4, forKey: "d", cost: 150)
+        XCTAssertNil(cache.value(forKey: "d"), "too big alone: not kept")
+        XCTAssertEqual(cache.keysFromOldestForTesting, ["a", "c"], "and nothing pushed out for it")
+        cache.insert(5, forKey: "a", cost: 90)
+        XCTAssertEqual(cache.keysFromOldestForTesting, ["a"], "a dearer value: the others go, oldest first")
+        XCTAssertEqual(cache.totalCost, 90)
+        cache.removeAll()
+        XCTAssertEqual(cache.count, 0)
+        XCTAssertEqual(cache.totalCost, 0)
+    }
+
+    /// Round 11, R1: the formula caches are bounded by what they hold
+    /// (`pictureBudget`, `geometryBudget`), let the least recently used go
+    /// first, never all at once, and let EVERYTHING go on memory pressure
+    /// and when the last document window closes — while another document
+    /// window is open they keep it. 120 formulas of the generated corpus,
+    /// measured and drawn at 10 widths (far more than the budget holds):
+    /// afterwards no display tree and no parsed list of them is alive (weak
+    /// references; nothing else holds them here). Before round 11 the
+    /// caches were bounded by count only and emptied at no close: 500
+    /// formulas left 336 MB. Controls: the close not emptying them; the
+    /// pressure handler doing nothing; a cache emptied wholesale at its
+    /// limit; the costs counted as 1.
+    @MainActor
+    func testTheFormulaCachesKeepToTheirBudgetsAndLetGoAtTheLastClose() {
+        final class Held {
+            weak var display: MTMathListDisplay?
+            weak var list: MTMathList?
+            var alive: Bool { display != nil || list != nil }
+        }
+        let ink = NSColor(Self.lightTheme.textColor), page = MathGround.page(Self.lightTheme)
+        let corpus = Self.generatedCorpus(120)
+        func layOut(_ formulas: [String], columns: [CGFloat]) -> [Held] {
+            var held: [Held] = []
+            autoreleasepool {
+                for column in columns {
+                    for latex in formulas {
+                        // The measurer's box, then the view's layout.
+                        _ = MathFormula.displayBox(latex, fontSize: 20, textColor: ink, background: page,
+                                                   columnWidth: column)
+                        guard let block = MathFormula.displayBlock(latex, fontSize: 20, textColor: ink,
+                                                                   background: page, columnWidth: column) else {
+                            XCTFail(latex)
+                            continue
+                        }
+                        let one = Held()
+                        one.display = block.layout.display
+                        one.list = block.layout.list
+                        held.append(one)
+                    }
+                    XCTAssertLessThanOrEqual(MathFormula.pictureCostForTesting, MathFormula.pictureBudget)
+                    XCTAssertLessThanOrEqual(MathFormula.geometryCostForTesting, MathFormula.geometryBudget)
+                }
+            }
+            return held
+        }
+        MathFormula.resetCachesForTesting()
+        var held = layOut(corpus, columns: Array(stride(from: CGFloat(610), through: 300, by: -31)))
+        XCTAssertTrue(held.contains { !$0.alive }, "the budget let the least recently used go")
+        XCTAssertTrue(held.last?.alive == true, "the most recent stays")
+        XCTAssertGreaterThan(MathFormula.pictureCostForTesting, MathFormula.pictureBudget / 2, "never emptied at once")
+        XCTAssertTrue(MathFormula.watchesMemoryPressureForTesting)
+        // Memory pressure: everything goes.
+        MathFormula.onMemoryPressure()
+        XCTAssertEqual(held.filter(\.alive).count, 0, "kept after memory pressure")
+        XCTAssertEqual(MathFormula.pictureCostForTesting + MathFormula.geometryCostForTesting, 0)
+        // A document window closes while another is open: they stay.
+        held = layOut(Array(corpus.prefix(20)), columns: [500])
+        let closing = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
+                               backing: .buffered, defer: true)
+        closing.isReleasedWhenClosed = false
+        let open = ShownWindowStandIn(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled],
+                                      backing: .buffered, defer: true)
+        open.isReleasedWhenClosed = false
+        ClosedDocumentCaches.documentClosed(closing, among: [closing, open])
+        XCTAssertEqual(held.filter(\.alive).count, held.count, "another document is open: its formulas stay")
+        // The last one closes: everything goes.
+        ClosedDocumentCaches.documentClosed(closing, among: [closing])
+        XCTAssertEqual(held.filter(\.alive).count, 0, "kept after the last document window closed")
+        XCTAssertEqual(MathFormula.pictureCostForTesting + MathFormula.geometryCostForTesting, 0)
+    }
+
+    /// What `pictures` counts for a typeset formula follows what it holds:
+    /// its displays, at `bytesPerDisplay` each (measured), with the entry's
+    /// overhead — twice the formula, about twice the cost.
+    func testAPicturesCostFollowsItsDisplays() {
+        guard let short = MathFormula.typeset((1...10).map { "a_{\($0)}" }.joined(separator: " + "), fontSize: 20,
+                                              textColor: .black, background: .white),
+              let long = MathFormula.typeset((1...20).map { "a_{\($0)}" }.joined(separator: " + "), fontSize: 20,
+                                             textColor: .black, background: .white)
+        else { return XCTFail("typesets") }
+        let shortCost = MathFormula.estimatedBytes(of: short), longCost = MathFormula.estimatedBytes(of: long)
+        XCTAssertEqual(shortCost, MathFormula.entryOverhead
+                       + MathFormula.bytesPerDisplay * MathFormula.displayCount(of: short.display))
+        XCTAssertGreaterThan(MathFormula.displayCount(of: short.display), 20, "every glyph run and script counts")
+        XCTAssertEqual(Double(longCost - MathFormula.entryOverhead) / Double(shortCost - MathFormula.entryOverhead),
+                       2, accuracy: 0.15)
+        XCTAssertEqual(MathFormula.estimatedBytes(of: nil), MathFormula.entryOverhead)
+    }
+}
+
+/// A window that says it is shown, never ordered in: another document
+/// window that is open (`ClosedDocumentCaches`).
+final class ShownWindowStandIn: NSWindow {
+    override var isVisible: Bool { true }
 }
 
 /// A view that paints itself white (a row's background, a board's ground).

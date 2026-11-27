@@ -843,7 +843,7 @@ enum BlockLayout {
         /// The column widths a broken formula is laid out for are rounded down
         /// to a multiple of this: a live resize breaks a formula anew (and
         /// typesets its lines) only when the column crosses a multiple of 32
-        /// points. One layout is kept per bucket (`MathFormula.brokenCacheLimit`).
+        /// points. The lines chosen are kept per bucket (`MathFormula.displayGeometry`).
         /// A broken formula's type is the same at every width
         /// (`minimumDisplayScale`), so a bucket edge can change its lines but
         /// never its type; a line is added at most one bucket before the

@@ -24,14 +24,18 @@ enum MathInk {
     /// Parses, is not nested too deeply, has something to draw, and the
     /// typesetter builds a line of some size from it. Typeset through
     /// `MathFormula.cachedDisplay` (black on white, the `$$` size — print's
-    /// own key), so the check does not typeset again what print draws.
+    /// own key), so the check does not typeset again what print draws; the
+    /// answer is kept (`MathFormula.keptVerdict`), so a parse asks the
+    /// engine again only for a formula whose answer was let go.
     static func typesetsToSomething(_ latex: String) -> Bool {
-        guard let typeset = MathFormula.cachedDisplay(latex, fontSize: BlockLayout.Math.fontSize,
-                                                      textColor: .black, background: .white),
-              draws(typeset.list)
-        else { return false }
-        let line = typeset.display
-        return line.width > 0 && line.ascent + line.descent > 0
+        MathFormula.keptVerdict(latex) {
+            guard let typeset = MathFormula.cachedDisplay(latex, fontSize: BlockLayout.Math.fontSize,
+                                                          textColor: .black, background: .white),
+                  draws(typeset.list)
+            else { return false }
+            let line = typeset.display
+            return line.width > 0 && line.ascent + line.descent > 0
+        }
     }
 
     // MARK: Nesting

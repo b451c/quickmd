@@ -56,13 +56,12 @@ enum MathColorRule {
     /// alone.
     static func drawnColor(_ written: NSColor, on ground: NSColor, textColor: NSColor) -> NSColor {
         guard let key = DrawnKey(written: written, ground: ground, textColor: textColor) else { return written }
-        if let kept = drawnCache[key] { return kept.color(written: written, textColor: textColor) }
-        if drawnCache.count >= drawnCacheLimit { drawnCache.removeAll() }
+        if let kept = drawnCache.value(forKey: key) { return kept.color(written: written, textColor: textColor) }
         #if DEBUG
         evaluationsForTesting += 1
         #endif
         let made = decide(written, on: ground, textColor: textColor)
-        drawnCache[key] = made
+        drawnCache.insert(made, forKey: key, cost: drawnEntryCost)
         return made.color(written: written, textColor: textColor)
     }
 
@@ -202,9 +201,18 @@ enum MathColorRule {
     }
 
     /// The decisions made, by (written colour, ground, formula colour) at
-    /// 16 bits a channel; at most `drawnCacheLimit`, dropped wholesale.
-    private static var drawnCache: [DrawnKey: Drawn] = [:]
+    /// 16 bits a channel: at most `drawnCacheLimit` of them, each costing
+    /// `drawnEntryCost` (its node, slot, key and colour), the least recently
+    /// used going first; emptied with the formula caches
+    /// (`MathFormula.releaseCaches`).
     static let drawnCacheLimit = 1024
+    static let drawnEntryCost = 256
+    private static let drawnCache = MathCache<DrawnKey, Drawn>(costLimit: drawnCacheLimit * drawnEntryCost)
+
+    /// Every decision let go (`MathFormula.releaseCaches`).
+    static func releaseCache() {
+        drawnCache.removeAll()
+    }
 
     #if DEBUG
     /// Tests: decisions computed (cache misses), a work counter.
@@ -212,7 +220,7 @@ enum MathColorRule {
     /// Tests: how many decisions are kept.
     static var drawnCacheCountForTesting: Int { drawnCache.count }
     /// Tests that count decisions: the cache emptied, whatever ran before.
-    static func resetCacheForTesting() { drawnCache.removeAll() }
+    static func resetCacheForTesting() { releaseCache() }
     #endif
 
     private struct DrawnKey: Hashable {
@@ -1687,48 +1695,220 @@ enum MathFormula {
     // MARK: A display formula, typeset once
 
     /// A display formula (display style, centred) typeset once per (latex,
-    /// size, colours) and shared: a `$$` block's measurer (and every
-    /// re-measure at a new width), its view (`MathFormulaView`), quote
-    /// formulas, the `typesets` check and print. Until 1.17 a `$$` was
-    /// typeset three times per parse and again on every width change. Inline
-    /// formulas are not kept: their strings are (`MeasuredBlocks.converted`).
+    /// size, colours) and shared: a `$$` block's view (`MathFormulaView`),
+    /// quote formulas, the `typesets` check and print; the measurer takes
+    /// only its size (`naturalSize`, `displayGeometry`). Until 1.17 a `$$`
+    /// was typeset three times per parse and again on every width change.
+    /// Inline formulas are not kept: their strings are
+    /// (`MeasuredBlocks.converted`).
     ///
     /// The display is shared between images, so nothing may change it after
     /// `typeset` (nothing does: the colour rule runs inside `typeset`).
-    /// Main thread only, like the engine. Bounded: dropped wholesale past
-    /// `cacheLimit` (as `FittingMathAttachment`'s underline scratch).
+    /// Main thread only, like the engine. Kept in `pictures`, its size in
+    /// `geometry` (round 11).
     static func cachedDisplay(_ latex: String, fontSize: CGFloat, textColor: NSColor,
                               background: NSColor) -> Typeset? {
         let key = CacheKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
                            background: CacheKey.components(background))
-        if let hit = cache[key] { return hit.typeset }
-        if cache.count >= cacheLimit { cache.removeAll() }
+        if let hit = pictures.value(forKey: .natural(key)) as? CacheEntry { return hit.typeset }
         let made = typeset(latex, fontSize: fontSize, textColor: textColor, background: background)
-        cache[key] = CacheEntry(typeset: made)
+        keep(CacheEntry(typeset: made), picture: .natural(key), cost: estimatedBytes(of: made))
+        keep(SizeEntry(size: made?.size), geometry: .natural(key), cost: entryOverhead)
         return made
     }
 
-    /// The most display formulas kept (a few documents' worth).
-    static let cacheLimit = 512
-    private static var cache: [CacheKey: CacheEntry] = [:]
+    /// The size of `cachedDisplay`'s formula (nil: it does not typeset):
+    /// from `geometry` when it was typeset before, so measuring needs no
+    /// picture (kept again when only its picture was).
+    private static func naturalSize(_ key: CacheKey, latex: String, fontSize: CGFloat, textColor: NSColor,
+                                    background: NSColor) -> CGSize? {
+        if let hit = geometry.value(forKey: .natural(key)) as? SizeEntry { return hit.size }
+        let size = cachedDisplay(latex, fontSize: fontSize, textColor: textColor, background: background)?.size
+        keep(SizeEntry(size: size), geometry: .natural(key), cost: entryOverhead)
+        return size
+    }
+
+    // MARK: The formula caches (v1.17, round 11)
+
+    /// Every formula cache lives in one of two `MathCache`s, each bounded by
+    /// the bytes its entries keep alive (estimated: `estimatedBytes`,
+    /// `entryOverhead`), the least recently used entries going first:
+    /// - `pictures` (`pictureBudget`, 32 MiB): what is DRAWN — typeset
+    ///   displays with their parsed lists (a formula on one line, a broken
+    ///   formula's stacked lines) and the line breaker's atoms. A window
+    ///   shows a screenful of `$$` blocks; the largest formulas a document
+    ///   is likely to hold (60 terms, a 3 × 30 matrix) keep 0.2–0.7 MB each
+    ///   (1.6 KB per display), so 32 MiB holds every formula of several
+    ///   screens of them, or hundreds of ordinary ones, with their broken
+    ///   layouts — and print draws one formula after another.
+    /// - `geometry` (`geometryBudget`, 8 MiB): what MEASURING needs — a
+    ///   formula's size, its pieces' widths, the lines chosen per wrap width,
+    ///   a stack's size; a few hundred bytes each, about 6 KB for a formula
+    ///   measured at ten wrap widths, so 8 MiB holds a 1 200-formula
+    ///   document resized through ten buckets.
+    /// The measurer measures every row again at each width and reads only
+    /// `geometry` (`displayGeometry`), so a document of any length resizes
+    /// without its pictures: until round 11 the caches were emptied
+    /// wholesale at a COUNT (512 formulas), and a longer document typeset
+    /// every formula again at each width; and 500 formulas left 336 MB
+    /// behind after their window closed. Both caches are emptied when the
+    /// last document window closes (`ClosedDocumentCaches`) and on memory
+    /// pressure (`releaseCaches`).
+    static let pictureBudget = 32 << 20
+    static let geometryBudget = 8 << 20
+    private static let pictures = MathCache<PictureKey, Any>(costLimit: pictureBudget)
+    private static let geometry = MathCache<GeometryKey, Any>(costLimit: geometryBudget)
+
+    /// What `pictures` keeps, by kind.
+    private enum PictureKey: Hashable {
+        /// A formula on one line (`CacheEntry`).
+        case natural(CacheKey)
+        /// A broken formula's lines, stacked (`CacheEntry`).
+        case stack(StackKey)
+        /// The line breaker's atoms (`ListEntry`), the same at every size.
+        case list(String)
+    }
+
+    /// What `geometry` keeps, by kind.
+    private enum GeometryKey: Hashable {
+        /// A formula's size on one line (`SizeEntry`).
+        case natural(CacheKey)
+        /// The lines chosen at a wrap width (`ChoiceEntry`).
+        case choice(CacheKey)
+        /// A stack's size and line count (`StackSizeEntry`).
+        case stack(StackKey)
+        /// A formula's pieces at a size (`PiecesEntry`).
+        case pieces(BreakKey)
+        /// Whether a formula draws something (`VerdictEntry`, `keptVerdict`).
+        case verdict(String)
+    }
+
+    /// What an entry keeps alive besides its value: its node, its slot, its
+    /// key's colour arrays (a key's LaTeX is the document's own string,
+    /// shared, not counted).
+    static let entryOverhead = 256
+    /// What a typeset display keeps alive per display in its tree (a glyph
+    /// run with its attributed string, a fraction, a script…), with its
+    /// parsed list: measured 1.25–1.6 KB, 1.55 KB on average, over 140
+    /// generated formulas at 20 pt (malloc's bytes in use, -O).
+    static let bytesPerDisplay = 1_600
+    /// What the line breaker's atoms keep alive per byte of LaTeX: measured
+    /// 11.7 MB for the 190 KB of LaTeX of 500 generated formulas, 62.
+    static let listBytesPerLatexByte = 64
+
+    /// `typeset`'s bytes as `pictures` counts them.
+    static func estimatedBytes(of typeset: Typeset?) -> Int {
+        entryOverhead + (typeset.map { bytesPerDisplay * displayCount(of: $0.display) } ?? 0)
+    }
+
+    /// The displays of `display`'s tree, itself included.
+    static func displayCount(of display: MTDisplay?) -> Int {
+        guard let display else { return 0 }
+        let parts: [MTDisplay?]
+        switch display {
+        case let list as MTMathListDisplay: parts = list.subDisplays
+        case let fraction as MTFractionDisplay: parts = [fraction.numerator, fraction.denominator]
+        case let radical as MTRadicalDisplay: parts = [radical.radicand, radical.degree]
+        case let limits as MTLargeOpLimitsDisplay: parts = [limits.nucleus, limits.upperLimit, limits.lowerLimit]
+        case let line as MTLineDisplay: parts = [line.inner]
+        case let box as MTBoxDisplay: parts = [box.inner]
+        case let stretched as MTStretchedGlyphDisplay: parts = [stretched.inner]
+        case let accent as MTAccentDisplay: parts = [accent.accentee, accent.accent]
+        default: parts = []
+        }
+        return parts.reduce(1) { $0 + displayCount(of: $1) }
+    }
+
+    private static func keep(_ value: Any, picture key: PictureKey, cost: Int) {
+        watchMemoryPressure()
+        pictures.insert(value, forKey: key, cost: cost)
+    }
+
+    private static func keep(_ value: Any, geometry key: GeometryKey, cost: Int) {
+        watchMemoryPressure()
+        geometry.insert(value, forKey: key, cost: cost)
+    }
+
+    /// Every formula cache emptied, the colour decisions too: the last
+    /// document window closed (`ClosedDocumentCaches`), or the system asked
+    /// for memory (`onMemoryPressure`).
+    static func releaseCaches() {
+        pictures.removeAll()
+        geometry.removeAll()
+        MathColorRule.releaseCache()
+    }
+
+    /// What a memory-pressure event does (warning or critical).
+    static let onMemoryPressure: () -> Void = { releaseCaches() }
+    private static var memoryPressure: DispatchSourceMemoryPressure?
+
+    /// The memory-pressure watch, started with the first entry kept.
+    private static func watchMemoryPressure() {
+        guard memoryPressure == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { onMemoryPressure() }
+        source.resume()
+        memoryPressure = source
+    }
+
+    /// `decide`'s answer for `latex`, kept in `geometry`:
+    /// `MathInk.typesetsToSomething` is asked for every `$$` block at every
+    /// parse (theme, zoom, reload), and its picture need not be kept for it.
+    static func keptVerdict(_ latex: String, _ decide: () -> Bool) -> Bool {
+        if let hit = geometry.value(forKey: .verdict(latex)) as? VerdictEntry { return hit.draws }
+        let draws = decide()
+        keep(VerdictEntry(draws: draws), geometry: .verdict(latex), cost: entryOverhead)
+        return draws
+    }
 
     #if DEBUG
-    /// Tests: how many display formulas are kept.
-    static var cachedDisplayCountForTesting: Int { cache.count }
+    /// Tests: what the picture cache holds (estimated bytes, entries).
+    static var pictureCostForTesting: Int { pictures.totalCost }
+    static var pictureCountForTesting: Int { pictures.count }
+    /// Tests: what the geometry cache holds (estimated bytes).
+    static var geometryCostForTesting: Int { geometry.totalCost }
+    /// Tests: the memory-pressure watch is on.
+    static var watchesMemoryPressureForTesting: Bool { memoryPressure != nil }
     /// Tests that count typesets: every formula cache emptied, so the count
-    /// does not depend on what ran before (the caches are shared and
-    /// dropped wholesale at their limits). Only speed depends on them.
+    /// does not depend on what ran before.
     static func resetCachesForTesting() {
-        cache.removeAll()
-        brokenCache.removeAll()
-        breakCache.removeAll()
-        stackCache.removeAll()
+        releaseCaches()
     }
     #endif
 
     private struct CacheEntry {
         /// nil: the formula does not typeset (kept too: not tried again).
         let typeset: Typeset?
+    }
+
+    private struct SizeEntry {
+        /// nil: the formula does not typeset.
+        let size: CGSize?
+    }
+
+    private struct ChoiceEntry {
+        /// nil: the formula does not break at that wrap width.
+        let lines: [ClosedRange<Int>]?
+    }
+
+    private struct StackSizeEntry {
+        /// nil: the lines could not be typeset.
+        let size: CGSize?
+        let lineCount: Int
+    }
+
+    private struct PiecesEntry {
+        /// nil: the formula cannot break.
+        let pieces: Pieces?
+    }
+
+    private struct ListEntry {
+        /// nil: the formula cannot break.
+        let list: BreakableList?
+    }
+
+    private struct VerdictEntry {
+        let draws: Bool
     }
 
     private struct CacheKey: Hashable {
@@ -1768,36 +1948,67 @@ enum MathFormula {
     /// - else (no break point — `aligned`, `cases`, a wide fraction —, or no
     ///   break that saves the indent it costs: a matrix after `A =`) the one
     ///   line, which `displayFrame` shrinks below the floor to the column.
-    /// So nothing is ever wider than the column. Broken layouts are kept per
-    /// wrap width (`brokenCacheLimit`), stacked lines by which pieces they
-    /// hold (`stackCacheLimit`), the measured pieces per formula
-    /// (`breakCacheLimit`): a resize typesets only when the column crosses a
-    /// `wrapBucket` into lines not stacked before — then only those lines —
-    /// and never for a formula that fits.
+    /// So nothing is ever wider than the column. The lines chosen at a wrap
+    /// width, a stack's size and the pieces are kept in `geometry`, the
+    /// stacked lines (by which pieces they hold) in `pictures`: a resize
+    /// typesets only when the column crosses a `wrapBucket` into lines not
+    /// stacked before — then only those lines — and never for a formula
+    /// that fits.
     static func displayLayout(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
                               columnWidth: CGFloat,
                               indent: CGFloat = BlockLayout.Math.continuationIndent) -> Typeset? {
-        guard let natural = cachedDisplay(latex, fontSize: fontSize, textColor: textColor, background: background)
-        else { return nil }
-        guard BlockLayout.Math.needsBreaking(formulaWidth: natural.size.width, columnWidth: columnWidth)
-        else { return natural }
-        let wrapWidth = BlockLayout.Math.wrapWidth(columnWidth: columnWidth)
         let key = CacheKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
-                           background: CacheKey.components(background), wrapWidth: wrapWidth, indent: indent)
-        if let hit = brokenCache[key] { return hit.typeset ?? natural }
-        if brokenCache.count >= brokenCacheLimit { brokenCache.removeAll() }
-        let broken = brokenLines(of: natural.list, latex: latex, fontSize: fontSize, textColor: textColor,
-                                 background: background, wrapWidth: wrapWidth, indent: indent * fontSize)
-        brokenCache[key] = CacheEntry(typeset: broken)
-        return broken ?? natural
+                           background: CacheKey.components(background))
+        guard let size = naturalSize(key, latex: latex, fontSize: fontSize, textColor: textColor,
+                                     background: background) else { return nil }
+        if BlockLayout.Math.needsBreaking(formulaWidth: size.width, columnWidth: columnWidth),
+           let lines = brokenChoice(key, latex: latex, fontSize: fontSize, textColor: textColor,
+                                    background: background,
+                                    wrapWidth: BlockLayout.Math.wrapWidth(columnWidth: columnWidth), indent: indent),
+           let stacked = stackPicture(lines, latex: latex, fontSize: fontSize, textColor: textColor,
+                                      background: background, indent: indent * fontSize) {
+            return stacked
+        }
+        return cachedDisplay(latex, fontSize: fontSize, textColor: textColor, background: background)
+    }
+
+    /// `displayLayout`'s size and line count, as the measurer needs them:
+    /// from `geometry` — no picture is made for a formula measured before at
+    /// this size, and none for a wrap width whose lines were stacked before.
+    static func displayGeometry(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
+                                columnWidth: CGFloat,
+                                indent: CGFloat = BlockLayout.Math.continuationIndent)
+        -> (size: CGSize, lineCount: Int)? {
+        let key = CacheKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
+                           background: CacheKey.components(background))
+        guard let size = naturalSize(key, latex: latex, fontSize: fontSize, textColor: textColor,
+                                     background: background) else { return nil }
+        guard BlockLayout.Math.needsBreaking(formulaWidth: size.width, columnWidth: columnWidth),
+              let lines = brokenChoice(key, latex: latex, fontSize: fontSize, textColor: textColor,
+                                       background: background,
+                                       wrapWidth: BlockLayout.Math.wrapWidth(columnWidth: columnWidth), indent: indent),
+              let stacked = stackSize(lines, latex: latex, fontSize: fontSize, textColor: textColor,
+                                      background: background, indent: indent * fontSize)
+        else { return (size, 1) }
+        return stacked
+    }
+
+    /// The box a `$$` block is drawn in, in a column `columnWidth` wide
+    /// (`displayGeometry` scaled by `BlockLayout.Math.displayFrame`): what
+    /// the measurer (`MathRendering.displayBox`) and the view's size take.
+    static func displayBox(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
+                           columnWidth: CGFloat) -> CGRect? {
+        displayGeometry(latex, fontSize: fontSize, textColor: textColor, background: background,
+                        columnWidth: columnWidth).map {
+            BlockLayout.Math.displayFrame(formula: $0.size, isBroken: $0.lineCount > 1, columnWidth: columnWidth)
+        }
     }
 
     /// A `$$` block in a column `columnWidth` wide: its layout
     /// (`displayLayout`) and the box it is drawn in
     /// (`BlockLayout.Math.displayFrame`, which knows whether the layout is
-    /// broken). The view (`MathFormulaView.size`), the measurer
-    /// (`MathRendering.displayBox`) and print (`PrintableMathBlockView`, at
-    /// the printed column) all take both from here.
+    /// broken) — the same box as `displayBox`. The view (`MathFormulaView`)
+    /// and print (`PrintableMathBlockView`, at the printed column) draw it.
     static func displayBlock(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
                              columnWidth: CGFloat) -> (layout: Typeset, box: CGRect)? {
         guard let layout = displayLayout(latex, fontSize: fontSize, textColor: textColor, background: background,
@@ -1806,37 +2017,9 @@ enum MathFormula {
                                                       columnWidth: columnWidth))
     }
 
-    /// The most broken layouts kept (one per formula, colour and wrap-width
-    /// bucket), dropped wholesale past it.
-    static let brokenCacheLimit = 256
-    private static var brokenCache: [CacheKey: CacheEntry] = [:]
-
-    /// The most formulas whose pieces are kept (`BreakAnalysis`), dropped
-    /// wholesale past it: as many as `cacheLimit` keeps on one line. Every
-    /// broken formula of a document is laid out again at each width change,
-    /// so a document whose formulas all stay in that cache measures each
-    /// one's pieces once — at 256, a document of 500 broken formulas typeset
-    /// every formula's pieces again at every width (round 10, M2).
-    static let breakCacheLimit = cacheLimit
-    private static var breakCache: [BreakKey: BreakEntry] = [:]
-
-    #if DEBUG
-    /// Tests: how many broken layouts are kept.
-    static var brokenLayoutCountForTesting: Int { brokenCache.count }
-    /// Tests: how many formulas' pieces are kept.
-    static var breakAnalysisCountForTesting: Int { breakCache.count }
-    /// Tests: how many stacked layouts are kept.
-    static var stackedLayoutCountForTesting: Int { stackCache.count }
-    #endif
-
     private struct BreakKey: Hashable {
         let latex: String
         let fontSize: CGFloat
-    }
-
-    private struct BreakEntry {
-        /// nil: the formula cannot break (kept too: not tried again).
-        let analysis: BreakAnalysis?
     }
 
     /// A formula's top level as the line breaker reads it: its atoms with
@@ -1931,9 +2114,8 @@ enum MathFormula {
 
     /// What `MathLineBreaking.lines` needs of a formula at a font size, its
     /// pieces measured once — one typeset per piece — and kept for every wrap
-    /// width (`breakCache`).
-    struct BreakAnalysis {
-        let list: BreakableList
+    /// width (in `geometry`).
+    struct Pieces {
         let widths: [CGFloat]
         let leads: [CGFloat]
         let joins: [CGFloat]
@@ -1945,18 +2127,47 @@ enum MathFormula {
         let rightOverhang: CGFloat
     }
 
-    /// `latex`'s pieces at `fontSize` (kept), or nil when it cannot break.
+    /// A formula's pieces with the atoms they are pieces of.
+    struct BreakAnalysis {
+        let list: BreakableList
+        let widths: [CGFloat]
+        let leads: [CGFloat]
+        let joins: [CGFloat]
+        let ranks: [MathLineBreaking.Rank]
+        let leftOverhang: CGFloat
+        let rightOverhang: CGFloat
+    }
+
+    /// `latex`'s pieces at `fontSize` and its atoms (both kept), or nil when
+    /// it cannot break.
     static func breakAnalysis(_ latex: String, fontSize: CGFloat) -> BreakAnalysis? {
+        guard let pieces = pieces(latex, fontSize: fontSize), let list = breakable(latex) else { return nil }
+        return BreakAnalysis(list: list, widths: pieces.widths, leads: pieces.leads, joins: pieces.joins,
+                             ranks: pieces.ranks, leftOverhang: pieces.leftOverhang,
+                             rightOverhang: pieces.rightOverhang)
+    }
+
+    /// `latex`'s pieces at `fontSize`, kept in `geometry`.
+    private static func pieces(_ latex: String, fontSize: CGFloat) -> Pieces? {
         let key = BreakKey(latex: latex, fontSize: fontSize)
-        if let hit = breakCache[key] { return hit.analysis }
-        if breakCache.count >= breakCacheLimit { breakCache.removeAll() }
+        if let hit = geometry.value(forKey: .pieces(key)) as? PiecesEntry { return hit.pieces }
         let made = analyse(latex, fontSize: fontSize)
-        breakCache[key] = BreakEntry(analysis: made)
+        keep(PiecesEntry(pieces: made), geometry: .pieces(key), cost: entryOverhead + 32 * (made?.widths.count ?? 0))
         return made
     }
 
-    private static func analyse(_ latex: String, fontSize: CGFloat) -> BreakAnalysis? {
-        guard let list = breakableList(latex), !list.breaks.isEmpty else { return nil }
+    /// `breakableList(latex)`, kept in `pictures` (a parse, no typeset, when
+    /// it was let go).
+    private static func breakable(_ latex: String) -> BreakableList? {
+        if let hit = pictures.value(forKey: .list(latex)) as? ListEntry { return hit.list }
+        let made = breakableList(latex)
+        keep(ListEntry(list: made), picture: .list(latex),
+             cost: entryOverhead + listBytesPerLatexByte * latex.utf8.count)
+        return made
+    }
+
+    private static func analyse(_ latex: String, fontSize: CGFloat) -> Pieces? {
+        guard let list = breakable(latex), !list.breaks.isEmpty else { return nil }
         let font = MathFont.latinModernFont.mtfont(size: fontSize)
         let spaceAfterScript = font.mathTable?.spaceAfterScript ?? 0
         let muUnit = font.mathTable?.muUnit ?? fontSize / 18
@@ -1990,8 +2201,8 @@ enum MathFormula {
         }
         // ranks[k]: the break before piece k (the first piece has none).
         let ranks = [MathLineBreaking.Rank.relation] + MathLineBreaking.ranks(of: list.breaks, in: list.atoms)
-        return BreakAnalysis(list: list, widths: widths, leads: leads, joins: joins, ranks: ranks,
-                             leftOverhang: leftOverhang, rightOverhang: rightOverhang)
+        return Pieces(widths: widths, leads: leads, joins: joins, ranks: ranks,
+                      leftOverhang: leftOverhang, rightOverhang: rightOverhang)
     }
 
     /// Where the atom after `display`'s last would start: its parts' ends,
@@ -2033,66 +2244,97 @@ enum MathFormula {
         display.subDisplays.first?.position.x ?? 0
     }
 
-    /// `list` broken into lines `wrapWidth` wide (`MathLineBreaking`), placed
-    /// as one display, or nil when it cannot break there. The placed box —
-    /// the ink past the engine's box, rounded up to a whole point — is no
-    /// wider than `wrapWidth`, so a broken formula is drawn at exactly
+    /// The lines `latex` is broken into at `wrapWidth` (`chosenLines`), kept
+    /// per wrap width in `geometry`; nil: it does not break there.
+    private static func brokenChoice(_ natural: CacheKey, latex: String, fontSize: CGFloat, textColor: NSColor,
+                                     background: NSColor, wrapWidth: CGFloat,
+                                     indent: CGFloat) -> [ClosedRange<Int>]? {
+        var key = natural
+        key.wrapWidth = wrapWidth
+        key.indent = indent
+        if let hit = geometry.value(forKey: .choice(key)) as? ChoiceEntry { return hit.lines }
+        let lines = chosenLines(latex: latex, fontSize: fontSize, textColor: textColor, background: background,
+                                wrapWidth: wrapWidth, indent: indent * fontSize)
+        keep(ChoiceEntry(lines: lines), geometry: .choice(key), cost: entryOverhead + 16 * (lines?.count ?? 0))
+        return lines
+    }
+
+    /// `latex` broken into lines `wrapWidth` wide (`MathLineBreaking`), or
+    /// nil when it cannot break there. The stacked box — the ink past the
+    /// engine's box, rounded up to a whole point — is no wider than
+    /// `wrapWidth`, so a broken formula is drawn at exactly
     /// `BlockLayout.Math.minimumDisplayScale` (round 10, B4: the chain's
     /// lines filled 137.1 of a 137.14 pt wrap and its box rounded up to 138,
     /// so at a 96 pt column it was drawn at 13.91 pt, not 14, and the type
     /// shrank as the column widened from 95). The lines are filled to the
-    /// wrap width less what the drawn box adds (`BreakAnalysis` overhangs,
-    /// the rounding); a layout still wider (a line's width is not exactly
-    /// its pieces' sum) is broken again that much narrower, at most
+    /// wrap width less what the drawn box adds (`Pieces` overhangs, the
+    /// rounding); a layout still wider (a line's width is not exactly its
+    /// pieces' sum) is broken again that much narrower, at most
     /// `fitAttempts` times.
-    private static func brokenLines(of list: MTMathList, latex: String, fontSize: CGFloat, textColor: NSColor,
-                                    background: NSColor, wrapWidth: CGFloat, indent: CGFloat) -> Typeset? {
-        guard let analysis = breakAnalysis(latex, fontSize: fontSize) else { return nil }
+    private static func chosenLines(latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
+                                    wrapWidth: CGFloat, indent: CGFloat) -> [ClosedRange<Int>]? {
+        guard let pieces = pieces(latex, fontSize: fontSize) else { return nil }
         func lines(_ bound: CGFloat) -> [ClosedRange<Int>]? {
-            MathLineBreaking.lines(widths: analysis.widths, leads: analysis.leads, joins: analysis.joins,
-                                   ranks: analysis.ranks, wrapWidth: bound, indent: indent)
+            MathLineBreaking.lines(widths: pieces.widths, leads: pieces.leads, joins: pieces.joins,
+                                   ranks: pieces.ranks, wrapWidth: bound, indent: indent)
         }
-        var bound = wrapWidth.rounded(.down) - analysis.leftOverhang - analysis.rightOverhang
-        var made: Typeset?
-        var tried: [ClosedRange<Int>]?
+        func size(_ lines: [ClosedRange<Int>]) -> CGSize? {
+            stackSize(lines, latex: latex, fontSize: fontSize, textColor: textColor, background: background,
+                      indent: indent)?.size
+        }
+        var bound = wrapWidth.rounded(.down) - pieces.leftOverhang - pieces.rightOverhang
+        var made: [ClosedRange<Int>]?
         for _ in 0..<fitAttempts {
-            guard let chosen = lines(bound), chosen != tried,
-                  let stacked = kept(chosen, latex: latex, of: analysis, list: list, fontSize: fontSize,
-                                     textColor: textColor, background: background, indent: indent) else { break }
-            made = stacked
-            tried = chosen
-            guard stacked.size.width > wrapWidth else { break }
-            bound -= stacked.size.width - wrapWidth
+            guard let chosen = lines(bound), chosen != made, let stacked = size(chosen) else { break }
+            made = chosen
+            guard stacked.width > wrapWidth else { break }
+            bound -= stacked.width - wrapWidth
         }
         if let made { return made }
         // A piece wider than the room the overhangs leave: the lines at the wrap width.
-        guard let chosen = lines(wrapWidth) else { return nil }
-        return kept(chosen, latex: latex, of: analysis, list: list, fontSize: fontSize, textColor: textColor,
-                    background: background, indent: indent)
+        guard let chosen = lines(wrapWidth), size(chosen) != nil else { return nil }
+        return chosen
     }
 
-    /// `stack`, kept by the LINES (which pieces go on which line): a width
+    /// `lines` stacked (`stackPicture`): its size and line count, kept in
+    /// `geometry` by the LINES (which pieces go on which line), so a width
     /// change that keeps a formula's lines typesets nothing — every width
     /// while one piece is wider than a line (B2: the lines are filled to that
     /// piece, whatever the column), and the buckets where a formula's lines
     /// stay the same (round 10, M2: B2 re-stacked the same lines at every
-    /// bucket). At most `stackCacheLimit`, dropped wholesale.
-    private static func kept(_ lines: [ClosedRange<Int>], latex: String, of analysis: BreakAnalysis, list: MTMathList,
-                             fontSize: CGFloat, textColor: NSColor, background: NSColor,
-                             indent: CGFloat) -> Typeset? {
+    /// bucket). nil: the lines do not typeset.
+    private static func stackSize(_ lines: [ClosedRange<Int>], latex: String, fontSize: CGFloat,
+                                  textColor: NSColor, background: NSColor,
+                                  indent: CGFloat) -> (size: CGSize, lineCount: Int)? {
         let key = StackKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
                            background: CacheKey.components(background), indent: indent, lines: lines)
-        if let hit = stackCache[key] { return hit }
-        guard let made = stack(lines, of: analysis, list: list, fontSize: fontSize, textColor: textColor,
-                               background: background, indent: indent) else { return nil }
-        if stackCache.count >= stackCacheLimit { stackCache.removeAll() }
-        stackCache[key] = made
-        return made
+        if let hit = geometry.value(forKey: .stack(key)) as? StackSizeEntry {
+            return hit.size.map { ($0, hit.lineCount) }
+        }
+        let made = stackPicture(lines, latex: latex, fontSize: fontSize, textColor: textColor,
+                                background: background, indent: indent)
+        // Kept again when only the picture was.
+        keep(StackSizeEntry(size: made?.size, lineCount: made?.lineCount ?? 0), geometry: .stack(key),
+             cost: entryOverhead + 16 * lines.count)
+        return made.map { ($0.size, $0.lineCount) }
     }
 
-    /// The most stacked layouts kept (`kept`), dropped wholesale past it.
-    static let stackCacheLimit = 512
-    private static var stackCache: [StackKey: Typeset] = [:]
+    /// `lines` each typeset and stacked (`stack`), kept in `pictures` by the
+    /// lines, their size in `geometry`.
+    private static func stackPicture(_ lines: [ClosedRange<Int>], latex: String, fontSize: CGFloat,
+                                     textColor: NSColor, background: NSColor, indent: CGFloat) -> Typeset? {
+        let key = StackKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
+                           background: CacheKey.components(background), indent: indent, lines: lines)
+        if let hit = pictures.value(forKey: .stack(key)) as? CacheEntry { return hit.typeset }
+        let made = breakable(latex).flatMap { list in
+            stack(lines, of: list, list: parse(latex) ?? MTMathList(), fontSize: fontSize, textColor: textColor,
+                  background: background, indent: indent)
+        }
+        keep(CacheEntry(typeset: made), picture: .stack(key), cost: estimatedBytes(of: made))
+        keep(StackSizeEntry(size: made?.size, lineCount: made?.lineCount ?? 0), geometry: .stack(key),
+             cost: entryOverhead + 16 * lines.count)
+        return made
+    }
 
     private struct StackKey: Hashable {
         let latex: String
@@ -2103,13 +2345,14 @@ enum MathFormula {
         let lines: [ClosedRange<Int>]
     }
 
-    /// How many times `brokenLines` breaks a formula narrower when its box
+    /// How many times `chosenLines` breaks a formula narrower when its box
     /// came out wider than the wrap width.
     static let fitAttempts = 3
 
-    /// `lines` (ranges of `analysis`'s pieces) each typeset and stacked into
-    /// one placed display.
-    private static func stack(_ lines: [ClosedRange<Int>], of analysis: BreakAnalysis, list: MTMathList,
+    /// `lines` (ranges of `breakable`'s pieces) each typeset and stacked into
+    /// one placed display (`list`: the formula's parse, as a layout on one
+    /// line holds it).
+    private static func stack(_ lines: [ClosedRange<Int>], of breakable: BreakableList, list: MTMathList,
                               fontSize: CGFloat, textColor: NSColor, background: NSColor,
                               indent: CGFloat) -> Typeset? {
         let font = MathFont.latinModernFont.mtfont(size: fontSize)
@@ -2120,7 +2363,7 @@ enum MathFormula {
         var baseline: CGFloat = 0
         var depthAbove: CGFloat = 0
         for (number, pieces) in lines.enumerated() {
-            guard let display = line(analysis.list.lineList(pieces), font: font) else { return nil }
+            guard let display = line(breakable.lineList(pieces), font: font) else { return nil }
             let ink = drawnBox(of: display)
             if number > 0 {
                 baseline -= max(BlockLayout.Math.brokenLineSpacing * fontSize,
@@ -2132,7 +2375,7 @@ enum MathFormula {
             depthAbove = max(-ink.minY, display.descent)
             displays.append(display)
         }
-        let stacked = MTMathListDisplay(withDisplays: displays, range: NSMakeRange(0, analysis.list.atoms.count))
+        let stacked = MTMathListDisplay(withDisplays: displays, range: NSMakeRange(0, breakable.atoms.count))
         var made = placed(stacked, list: list, fontSize: fontSize, textColor: textColor, background: background,
                           textAlignment: .left)
         made.lineCount = displays.count
@@ -2370,11 +2613,11 @@ final class MathFormulaView: NSView {
     }
 
     /// The box of this formula in a column `columnWidth` wide
-    /// (`MathFormula.displayBlock`, the measurer's box; a pure query).
+    /// (`MathFormula.displayBox`, the measurer's box; a pure query).
     func size(inColumn columnWidth: CGFloat) -> CGSize {
         guard let shown else { return .zero }
-        return MathFormula.displayBlock(shown.latex, fontSize: shown.fontSize, textColor: shown.textColor,
-                                        background: shown.background, columnWidth: columnWidth)?.box.size ?? .zero
+        return MathFormula.displayBox(shown.latex, fontSize: shown.fontSize, textColor: shown.textColor,
+                                      background: shown.background, columnWidth: columnWidth)?.size ?? .zero
     }
 
     /// What the view draws: the layout of `columnWidth`, its box and the
@@ -2389,7 +2632,7 @@ final class MathFormulaView: NSView {
     }
 
     /// The view's size: the measured box in its row's column.
-    var boxSize: CGSize { drawn?.box.size ?? .zero }
+    var boxSize: CGSize { size(inColumn: columnWidth) }
 
     override var intrinsicContentSize: NSSize { boxSize }
 
@@ -2445,8 +2688,9 @@ extension MathRendering {
     /// `BlockHeightMeasurer.swift`, so that file stays free of the engine.
     ///
     /// `displayBox` is that formula's box in the column
-    /// (`MathFormula.displayBlock`: its layout, one line or broken past the
-    /// one-line floor, scaled by `BlockLayout.Math.displayFrame`),
+    /// (`MathFormula.displayBox`: its layout's size, one line or broken past
+    /// the one-line floor, scaled by `BlockLayout.Math.displayFrame`; from
+    /// the geometry cache, no picture),
     /// `displayHeight` its natural height: what `MathBlockView` draws.
     static let swiftMath = MathRendering(
         inlineImage: { latex, theme, fontSize in
@@ -2474,9 +2718,9 @@ extension MathRendering {
             inlineFormula(latex, fontSize: fontSize, color: color, ground: ground)
         },
         displayBox: { latex, theme, fontScale, columnWidth in
-            MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize * fontScale,
-                                     textColor: NSColor(theme.textColor), background: MathGround.page(theme),
-                                     columnWidth: columnWidth)?.box.size ?? .zero
+            MathFormula.displayBox(latex, fontSize: BlockLayout.Math.fontSize * fontScale,
+                                   textColor: NSColor(theme.textColor), background: MathGround.page(theme),
+                                   columnWidth: columnWidth)?.size ?? .zero
         }
     )
 
