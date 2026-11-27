@@ -896,6 +896,18 @@ class PDFExportManager {
         savePanel.message = "Choose a location to save the PDF"
         savePanel.accessoryView = accessory?.view
         savePanels[key] = savePanel
+        // The box names the theme the window shows (T1 of the delta review):
+        // a theme switched while the panel is up re-titles it, so the box and
+        // the export at Save name the same theme. The theme is a setting
+        // (`selectedTheme`), so a defaults change is the moment to look.
+        accessory?.onResize = { [weak savePanel] in
+            savePanel?.accessoryView = nil
+            savePanel?.accessoryView = accessory?.view
+        }
+        let themeWatch = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
+                                                                object: nil, queue: .main) { _ in
+            Task { @MainActor in accessory?.windowShows(target.context?.theme()) }
+        }
         // The pages are prepared while the reader picks a place (T3f): from
         // the moment the panel opens, with the text and choices at the command.
         let early = EarlyExportPreparation(text: documentText,
@@ -905,6 +917,7 @@ class PDFExportManager {
 
         savePanel.begin { response in
             let url = response == .OK ? savePanel.url : nil
+            NotificationCenter.default.removeObserver(themeWatch)
 
             Task { @MainActor in
                 savePanels[key] = nil

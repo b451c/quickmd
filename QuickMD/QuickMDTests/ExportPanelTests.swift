@@ -235,15 +235,67 @@ final class ExportPanelTests: XCTestCase {
 
     /// The window's theme changing while the panel is up (box on): Save
     /// prepares in the theme the window shows then.
+    /// A theme switched while the panel is up (T1 of the delta review): the
+    /// box names the theme the window shows, and Save draws in that theme —
+    /// prepared again, never the early look. The box's name and the written
+    /// theme are the same.
     func testAThemeChangeWhileThePanelIsUpIsPreparedAgain() async throws {
-        let text = "# Title\n", choices = ExportPanelChoices(themeName: "Nord", usesCurrentTheme: true)
+        let text = "# Title\n"
+        var choices = ExportPanelChoices(themeName: "Nord", usesCurrentTheme: true)
         let log = Preparations()
         let preparation = early(text, choices.options(windowTheme: theme("Nord")), log)
+        choices.windowShows(themeName: theme("Dracula").name)
         let atSave = choices.options(windowTheme: theme("Dracula"))
         let written = await preparation.pages(afterPanelSaving: text, options: atSave)
         let pages = try XCTUnwrap(written)
         XCTAssertTrue(same(pages.options, .documentTheme(theme("Dracula"))))
+        XCTAssertEqual(choices.themeName, pages.options.theme.name, "the box names the theme the PDF is drawn in")
         XCTAssertEqual(log.looks.count, 2)
+    }
+
+    /// The box follows the window's theme while the panel is up: the same
+    /// fitted title, the whole one for VoiceOver and the tooltip, never wider
+    /// than the panel's room; Auto keeps its name while its side changes; a
+    /// closed window keeps the last name; no box never gets one.
+    func testTheBoxNamesTheThemeTheWindowShows() throws {
+        let accessory = try XCTUnwrap(ExportPanelAccessory(choices: ExportPanelChoices(themeName: "Nord",
+                                                                                     usesCurrentTheme: true)))
+        var resized = 0
+        accessory.onResize = { resized += 1 }
+        let box = try XCTUnwrap(accessory.button(.currentTheme))
+        accessory.windowShows(theme("Dracula"))
+        XCTAssertEqual(box.title, ExportPanelChoices.currentThemeTitle("Dracula"))
+        XCTAssertEqual(box.accessibilityTitle(), ExportPanelChoices.currentThemeTitle("Dracula"))
+        XCTAssertEqual(box.toolTip, ExportPanelChoices.currentThemeTitle("Dracula"))
+        XCTAssertEqual(accessory.choices.themeName, "Dracula")
+        XCTAssertEqual(box.state, .on, "the reader's click stays")
+        XCTAssertEqual(accessory.choices.options(windowTheme: theme("Dracula")).theme.name, "Dracula",
+                       "Save draws in the theme the box names")
+        XCTAssertEqual(resized, 1, "a longer name: the panel lays the wider accessory out again")
+
+        let long = "A custom theme with a very long name that would not fit the panel at all, really"
+        let custom = MarkdownTheme(name: long, isDark: false, textColor: .black, secondaryTextColor: .gray,
+                                   linkColor: .blue, blockquoteColor: .gray, backgroundColor: .white,
+                                   codeBackgroundColor: .white, headerBackgroundColor: .white, borderColor: .gray,
+                                   keywordColor: .purple, stringColor: .red, commentColor: .gray,
+                                   numberColor: .blue, typeColor: .blue, checkboxColor: .green)
+        accessory.windowShows(custom)
+        XCTAssertEqual(box.accessibilityTitle(), ExportPanelChoices.currentThemeTitle(long), "VoiceOver: the whole name")
+        XCTAssertTrue(box.title.contains("\u{2026}"), "shortened in the middle: \(box.title)")
+        XCTAssertLessThanOrEqual(accessory.view.frame.width, ExportPanelAccessory.maximumWidth)
+        XCTAssertLessThanOrEqual(box.frame.maxX, accessory.view.frame.width)
+        XCTAssertEqual(resized, 2, "wider again, up to the room")
+
+        accessory.windowShows(theme("Auto", .light))
+        accessory.windowShows(theme("Auto", .dark))
+        XCTAssertEqual(box.title, ExportPanelChoices.currentThemeTitle(theme("Auto", .dark).name), "Auto keeps its name")
+        XCTAssertEqual(resized, 2, "a shorter name never shrinks the panel's accessory")
+        accessory.windowShows(nil)
+        XCTAssertEqual(accessory.choices.themeName, theme("Auto", .dark).name, "a closed window keeps the last name")
+
+        var noBox = ExportPanelChoices(themeName: nil, usesCurrentTheme: true)
+        noBox.windowShows(themeName: "Dracula")
+        XCTAssertTrue(noBox.boxes.isEmpty, "a panel without the box never gets one")
     }
 
     // MARK: - Wiring (MarkdownExport.swift and the diagram renderer are not compiled here)
@@ -271,7 +323,14 @@ final class ExportPanelTests: XCTestCase {
                              in: export), 1)
         XCTAssertEqual(count(#"let accessory = ExportPanelAccessory\(choices: choicesAtCommand\)"#, in: export), 1)
         XCTAssertEqual(count(#"savePanel\.accessoryView = accessory\?\.view"#, in: export), 1)
-        XCTAssertEqual(count(#"accessoryView"#, in: export), 1, "Print shows no accessory")
+        XCTAssertEqual(count(#"accessoryView"#, in: export), 3, "Export's panel only (and its re-layout): Print shows none")
+        XCTAssertEqual(count(#"savePanel\?\.accessoryView = nil\n\s*savePanel\?\.accessoryView = accessory\?\.view"#,
+                             in: export), 1, "a wider box is laid out again")
+        XCTAssertEqual(count(#"forName: UserDefaults\.didChangeNotification"#, in: export), 1)
+        XCTAssertEqual(count(#"accessory\?\.windowShows\(target\.context\?\.theme\(\)\)"#, in: export), 1,
+                       "the box follows the theme the window shows while the panel is up")
+        XCTAssertEqual(count(#"NotificationCenter\.default\.removeObserver\(themeWatch\)"#, in: export), 1,
+                       "and stops when the panel ends")
         XCTAssertEqual(count(#"options: choicesAtCommand\.options\(windowTheme: themeAtCommand\)\)"#, in: export), 1,
                        "the early pages from the choices at the command")
         XCTAssertEqual(count(#"let choices = accessory\?\.choices \?\? choicesAtCommand"#, in: export), 1)
