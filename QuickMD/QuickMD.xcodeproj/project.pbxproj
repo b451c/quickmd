@@ -208,6 +208,12 @@
 		A1B2C3D401000D43 /* MermaidTemplateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D43 /* MermaidTemplateTests.swift */; };
 		A1B2C3D401000D44 /* OffscreenMermaidRender.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D44 /* OffscreenMermaidRender.swift */; };
 		A1B2C3D401000D45 /* OffscreenMermaidRender.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D44 /* OffscreenMermaidRender.swift */; };
+		A1B2C3D401000D48 /* ExportOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D48 /* ExportOptions.swift */; };
+		A1B2C3D401000D49 /* ExportOptions.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D48 /* ExportOptions.swift */; };
+		A1B2C3D401000D4A /* ExportOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D4A /* ExportOptionsTests.swift */; };
+		A1B2C3D401000D54 /* ExportPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D54 /* ExportPanel.swift */; };
+		A1B2C3D401000D55 /* ExportPanel.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D54 /* ExportPanel.swift */; };
+		A1B2C3D401000D56 /* ExportPanelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D56 /* ExportPanelTests.swift */; };
 		A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000003B /* RecentDocumentsStore.swift */; };
 		A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */; };
 		A1B2C3D401000DA3 /* RecentNoteGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA3 /* RecentNoteGate.swift */; };
@@ -353,6 +359,10 @@
 		A1B2C3D400000D42 /* PrintPreparationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintPreparationTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D43 /* MermaidTemplateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MermaidTemplateTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D44 /* OffscreenMermaidRender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OffscreenMermaidRender.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D48 /* ExportOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportOptions.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D4A /* ExportOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportOptionsTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D54 /* ExportPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanel.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D56 /* ExportPanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanelTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentDocumentsStoreTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA3 /* RecentNoteGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGate.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA5 /* RecentNoteGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGateTests.swift; sourceTree = "<group>"; };
@@ -583,6 +593,8 @@
 				A1B2C3D400000472 /* OpenRecentMenuTests.swift */,
 				A1B2C3D400000D42 /* PrintPreparationTests.swift */,
 				A1B2C3D400000D43 /* MermaidTemplateTests.swift */,
+				A1B2C3D400000D4A /* ExportOptionsTests.swift */,
+				A1B2C3D400000D56 /* ExportPanelTests.swift */,
 				A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */,
 				A1B2C3D400000DA5 /* RecentNoteGateTests.swift */,
 				A1B2C3D400000DA8 /* StableHashTests.swift */,
@@ -663,6 +675,8 @@
 				A1B2C3D400000470 /* OpenRecentMenu.swift */,
 				A1B2C3D400000D40 /* PrintPreparation.swift */,
 				A1B2C3D400000D44 /* OffscreenMermaidRender.swift */,
+				A1B2C3D400000D48 /* ExportOptions.swift */,
+				A1B2C3D400000D54 /* ExportPanel.swift */,
 				A1B2C3D4000004E0 /* SideBySide.swift */,
 				A1B2C3D400000420 /* ListNesting.swift */,
 				A1B2C3D400000301 /* ReferenceLinks.swift */,
@@ -1021,6 +1035,8 @@
 				A1B2C3D401000470 /* OpenRecentMenu.swift in Sources */,
 				A1B2C3D401000D40 /* PrintPreparation.swift in Sources */,
 				A1B2C3D401000D44 /* OffscreenMermaidRender.swift in Sources */,
+				A1B2C3D401000D48 /* ExportOptions.swift in Sources */,
+				A1B2C3D401000D54 /* ExportPanel.swift in Sources */,
 				A1B2C3D4010004E0 /* SideBySide.swift in Sources */,
 				A1B2C3D401000420 /* ListNesting.swift in Sources */,
 				A1B2C3D401000301 /* ReferenceLinks.swift in Sources */,
@@ -1123,6 +1139,8 @@
 				A1B2C3D401000472 /* OpenRecentMenuTests.swift in Sources */,
 				A1B2C3D401000D42 /* PrintPreparationTests.swift in Sources */,
 				A1B2C3D401000D43 /* MermaidTemplateTests.swift in Sources */,
+				A1B2C3D401000D4A /* ExportOptionsTests.swift in Sources */,
+				A1B2C3D401000D56 /* ExportPanelTests.swift in Sources */,
 				A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */,
 				A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */,
 				A1B2C3D401000DA8 /* StableHashTests.swift in Sources */,
@@ -1168,6 +1186,8 @@
 				A1B2C3D401000471 /* OpenRecentMenu.swift in Sources (Tests) */,
 				A1B2C3D401000D41 /* PrintPreparation.swift in Sources (Tests) */,
 				A1B2C3D401000D45 /* OffscreenMermaidRender.swift in Sources (Tests) */,
+				A1B2C3D401000D49 /* ExportOptions.swift in Sources (Tests) */,
+				A1B2C3D401000D55 /* ExportPanel.swift in Sources (Tests) */,
 				A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */,
 				A1B2C3D401000DA4 /* RecentNoteGate.swift in Sources (Tests) */,
 				A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */,

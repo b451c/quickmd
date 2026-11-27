@@ -464,6 +464,18 @@ struct ScrollGlide: Equatable {
 
 // MARK: - Print / PDF
 
+extension BlockLayout.Quote {
+    /// A quote's own indent in PRINT, for the quote drawn as in the window
+    /// (a themed export): under a list item the bar starts at the item's
+    /// text, at the margin `leadingInset` — the window's rule. Not
+    /// `leadingInset(listInset:)` of the PRINTED indent: print leaves the
+    /// 16 pt gutter out (`printedListIndent`), so a level-1 item's 11 pt
+    /// left a 5 pt step (the bar at 56, the item's text and its code at 51).
+    static func printedLeadingInset(printedListIndent: CGFloat) -> CGFloat {
+        printedListIndent > 0 ? 0 : leadingInset
+    }
+}
+
 /// The rhythm for print and PDF (`PDFExportManager.generateMultiPagePDF`):
 /// the same `BlockLayout.Spacing` rules, applied to the edges of the PRINTED
 /// views (`MarkdownPrintableBlockView`), which have no outer paddings and no
@@ -479,12 +491,16 @@ enum PrintRhythm {
     /// its frame's edge; a display formula has its vertical padding.
     /// Front matter (either form) is the parser's call: `isFrontMatter`.
     ///
-    /// A printed quote has a background, so unlike the screen's it keeps its
-    /// box edge. A diagram printed as a picture (`diagramIsPicture`; without
-    /// one it prints its source as a code block) starts where its ink does,
+    /// A quote printed in print's box (`quoteBox`, the standard look) keeps
+    /// its box edge; one printed as the window draws it (a themed export) is
+    /// read by its text, as on screen: `Quote.verticalPadding` plus its
+    /// first printed line's ink above, its last line's below
+    /// (`Edges.text(_:padding:)`'s rule, the lines as print sets them). A
+    /// diagram printed as a picture (`diagramIsPicture`; without one it
+    /// prints its source as a code block) starts where its ink does,
     /// `Mermaid.inkInset` inside the picture, as on screen.
     static func row(for block: MarkdownBlock, renderer: MarkdownRenderer, width: CGFloat,
-                    diagramIsPicture: Bool = false) -> BlockLayout.Spacing.Row {
+                    diagramIsPicture: Bool = false, quoteBox: Bool = true) -> BlockLayout.Spacing.Row {
         typealias Spacing = BlockLayout.Spacing
         let role: Spacing.Role
         let edges: Spacing.Edges
@@ -505,12 +521,37 @@ enum PrintRhythm {
         case .mermaidDiagram where diagramIsPicture:
             role = .box
             edges = .box(top: BlockLayout.Mermaid.inkInset, bottom: BlockLayout.Mermaid.inkInset)
+        case .blockquote(let content, let level) where !quoteBox:
+            role = .box
+            edges = windowQuoteEdges(content, level: level, renderer: renderer,
+                                     width: width - BlockLayout.Quote.printedLeadingInset(
+                                        printedListIndent: MarkdownRenderer.printedListIndent(block.listIndent))
+                                        - CGFloat(level) * (BlockLayout.Quote.barWidth + BlockLayout.Quote.barGap))
         case .table, .codeBlock, .blockquote, .alert, .image, .imageRow, .svgImage, .mermaidDiagram:
             role = .box
             edges = .box(top: 0, bottom: 0)
         }
         return Spacing.Row(role: block.isFrontMatter ? .frontMatter : role, edges: edges,
                            joinsPrevious: block.joinsPrevious)
+    }
+
+    /// A quote drawn as in the window, read by its text: padding, then the
+    /// ink of its first printed line above and of its last below
+    /// (`PrintableBlockquoteView` prints each body line as its own `Text`,
+    /// `width` wide); a formula or a blank line at either end is its box.
+    private static func windowQuoteEdges(_ content: String, level: Int, renderer: MarkdownRenderer,
+                                         width: CGFloat) -> BlockLayout.Spacing.Edges {
+        let pad = BlockLayout.Quote.verticalPadding
+        let lines = MarkdownRenderer.quotedBodyLines(content)
+        func ink(_ line: MarkdownRenderer.QuotedBodyLine?) -> BlockLayout.Spacing.TextInk? {
+            guard case .text(let text)? = line else { return nil }
+            return BlockHeightMeasurer.textInk(text: printed(renderer.renderInline(text)), width: width)
+        }
+        let first = ink(lines.first), last = ink(lines.last)
+        return BlockLayout.Spacing.Edges(
+            inkAbove: pad + (first.map { $0.firstBaseline - $0.firstCapHeight } ?? 0),
+            inkBelow: pad + (last.map { $0.height - $0.lastBaseline } ?? 0),
+            boxAbove: pad, boxBelow: pad)
     }
 
     /// The string as SwiftUI `Text` lays it out: no paragraph styles.

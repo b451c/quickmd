@@ -11,27 +11,44 @@ import AppKit
 // not in the test target (by design), so the decisions live here, compiled
 // into both targets, and the diagram renderer is handed in.
 
-/// What the page generator receives: the document parsed for print, and a
-/// picture for every Mermaid diagram that rendered.
+/// What the page generator receives: the document parsed for print, a
+/// picture for every Mermaid diagram that rendered, and the options both were
+/// made with — the generator draws with the very theme the blocks were parsed
+/// in.
 struct PrintableDocument {
-    /// The light parse at 1.0 zoom with the Settings fonts
-    /// (`MarkdownBlockParser(colorScheme: .light)`): print and PDF never take
-    /// the window's theme or zoom (constraints "Document fonts", "Default zoom").
+    /// The parse in `options.theme` at 1.0 zoom: the light export theme with
+    /// the Settings fonts for Print and the default export
+    /// (`MarkdownBlockParser(colorScheme: .light)`'s); the window's theme
+    /// when the export asked for it. Never the window's zoom (constraints
+    /// "Default zoom").
     let blocks: [MarkdownBlock]
     /// Rendered diagrams by their source, as `MermaidPDFRenderer.renderAll`
-    /// returns them. A source without an entry failed or ran out of time.
+    /// returns them (in `options.isDark`'s Mermaid theme). A source without
+    /// an entry failed or ran out of time.
     let diagramImages: [String: NSImage]
     /// Distinct diagrams that print as their source only because there was
     /// not time to draw them (`DiagramPictures.Collected.outOfTime`): the
     /// window says so (`DiagramPictures.outOfTimeMessage`).
     let diagramsOutOfTime: Int
+    /// The look of the pages (`ExportOptions`).
+    let options: ExportOptions
 
     /// Only `PrintPreparation.prepare` builds one, so no caller can reach the
     /// generator with diagrams that were never asked for.
-    fileprivate init(blocks: [MarkdownBlock], diagramImages: [String: NSImage], diagramsOutOfTime: Int) {
+    fileprivate init(blocks: [MarkdownBlock], diagramImages: [String: NSImage], diagramsOutOfTime: Int,
+                     options: ExportOptions) {
         self.blocks = blocks
         self.diagramImages = diagramImages
         self.diagramsOutOfTime = diagramsOutOfTime
+        self.options = options
+    }
+
+    /// The same blocks and pictures, drawn in `options` — whose theme
+    /// prepares alike (`ExportOptions.preparesLike`): Export as PDF writes the
+    /// look chosen at Save, never the one of the early preparation.
+    fileprivate func drawn(in options: ExportOptions) -> PrintableDocument {
+        PrintableDocument(blocks: blocks, diagramImages: diagramImages, diagramsOutOfTime: diagramsOutOfTime,
+                          options: options)
     }
 
     /// The picture `block` prints as; nil when it prints its source instead —
@@ -57,35 +74,40 @@ enum PrintPreparation {
     }
 
     /// Parses `documentText` for print and renders its diagrams — the ONE
-    /// preparation Print and Export as PDF share. The parse runs off the
-    /// main thread (`printBlocks`); `renderDiagrams` is
-    /// `MermaidPDFRenderer.renderAll` in the app: asynchronous (one offscreen
+    /// preparation Print and Export as PDF share. `options`: the look, built
+    /// once per command (Print: `preparePrint`'s `ExportOptions.forPrint()`;
+    /// Export as PDF: `ExportOptions.forExport`); the parse takes its theme
+    /// at 1.0 zoom and runs off the main thread (`printBlocks`).
+    /// `renderDiagrams` is `MermaidPDFRenderer.renderAll` in the app, asked
+    /// for `options.isDark`'s Mermaid theme: asynchronous (one offscreen
     /// page for the job), so the main thread stays free while it runs. A
     /// document without diagrams never asks it.
     @MainActor
-    static func prepare(documentText: String,
+    static func prepare(documentText: String, options: ExportOptions = .standard(),
                         renderDiagrams: @MainActor ([String]) async -> DiagramPictures.Collected) async
         -> PrintableDocument {
-        let blocks = await printBlocks(of: documentText)
+        let blocks = await printBlocks(of: documentText, theme: options.theme)
         let sources = diagramSources(in: blocks)
         let collected = sources.isEmpty ? DiagramPictures.Collected() : await renderDiagrams(sources)
         return PrintableDocument(blocks: blocks, diagramImages: collected.pictures,
-                                 diagramsOutOfTime: collected.outOfTime)
+                                 diagramsOutOfTime: collected.outOfTime, options: options)
     }
 
-    /// The light parse at actual size, OFF the main thread (R1 of the T3f
-    /// review): a 1.1 MB document takes about 1 s, and the GitHub build's
+    /// The parse in `theme` at actual size, OFF the main thread (R1 of the
+    /// T3f review): a 1.1 MB document takes about 1 s, and the GitHub build's
     /// save panel runs in our process — up while Export prepares, it froze
     /// while the reader typed a name. The same parser runs off main for the
     /// window (`MarkdownView`'s detached parse). Not the window's own blocks:
-    /// they carry its theme, zoom and fonts; print's are the light export
-    /// theme at actual size (`testThePrintParseIsLightAtActualSize`).
-    static func printBlocks(of text: String) async -> [MarkdownBlock] {
+    /// they carry its zoom; print's are at actual size, in the light export
+    /// theme for Print and the default export (`ExportOptions.standard`,
+    /// `testThePrintParseIsLightAtActualSize`), the window's theme for an
+    /// export that asked for it.
+    static func printBlocks(of text: String, theme: MarkdownTheme) async -> [MarkdownBlock] {
         await Task.detached(priority: .userInitiated) {
             #if DEBUG
             printParseThreadsForTesting.record()
             #endif
-            return MarkdownBlockParser(colorScheme: .light).parse(text)
+            return MarkdownBlockParser(theme: theme, fontScale: 1).parse(text)
         }.value
     }
 
@@ -241,19 +263,25 @@ enum PrintPreparation {
         return window.currentText ?? captured
     }
 
-    /// Export as PDF prepares its pages from the moment its save panel
-    /// OPENS, with the text at the command (T3f): the diagrams render while
-    /// the reader picks a place. After the panel, the pages to write.
+    /// Export as PDF prepares its document from the moment its save panel
+    /// OPENS, with the text and the options at the command (T3f): the
+    /// diagrams render while the reader picks a place. After the panel, the
+    /// document to write — always drawn in the options at Save.
     enum ExportPreparation: Equatable {
-        /// The one started with the panel: the text is the same.
+        /// The one started with the panel: the same text, a theme that
+        /// prepares alike (`ExportOptions.preparesLike`).
         case early
-        /// Again with this text (a reload or a Source Edit save while the
-        /// panel was up); its diagrams that did not change are cached by then.
+        /// Again with this text and the options at Save: the text changed (a
+        /// reload or a Source Edit save while the panel was up) or the theme
+        /// did (the panel's box, the window's theme); diagrams that did not
+        /// change are cached by then.
         case again(String)
     }
 
-    static func exportPreparation(captured: String, starting: String) -> ExportPreparation {
-        SourceEditSession.isSameText(captured, starting) ? .early : .again(starting)
+    static func exportPreparation(captured: String, capturedOptions: ExportOptions,
+                                  starting: String, options: ExportOptions) -> ExportPreparation {
+        SourceEditSession.isSameText(captured, starting) && options.preparesLike(capturedOptions)
+            ? .early : .again(starting)
     }
 
     /// Print: prepares `text` and asks `next` about the window until the
@@ -264,20 +292,23 @@ enum PrintPreparation {
     /// seconds on a clock that only moves forward (`monotonicSeconds`), read
     /// only when the loop wakes, never through a timer. `toast` ("Preparing
     /// diagrams…") is up while diagrams render — not while the panel waits,
-    /// and never after the result.
+    /// and never after the result. Print's look is decided HERE, once per
+    /// print: `prepare` gets `ExportOptions.forPrint()` (the standard look,
+    /// whatever the window shows) with every text it prepares.
     @MainActor
     static func preparePrint(text: String,
                              window: @MainActor () -> WindowState,
                              toast: WaitingToast? = nil,
                              now: @MainActor () -> TimeInterval,
-                             prepare: @MainActor (String) async -> PrintableDocument,
+                             prepare: @MainActor (String, ExportOptions) async -> PrintableDocument,
                              waitForWindow: @MainActor () async -> Void,
                              pause: @MainActor (TimeInterval) async -> Void) async -> PrintableDocument? {
         defer { toast?.end() }
+        let options = ExportOptions.forPrint()
         let started = now()
         var text = text
         toast?.begin()
-        var document = await prepare(text)
+        var document = await prepare(text, options)
         var ready = now()
         var startOrReturn = started
         var typingPaused: TimeInterval = 0
@@ -293,7 +324,7 @@ enum PrintPreparation {
             case .prepareAgain(let current):
                 text = current
                 toast?.begin()
-                document = await prepare(current)
+                document = await prepare(current, options)
                 ready = now()
                 preparations += 1
             case .wait:
@@ -335,39 +366,46 @@ enum PrintPreparation {
 /// Export as PDF's preparation from the moment its save panel OPENS (T3f),
 /// and what the panel's end makes of it: Cancel stops it (no render starts
 /// after, the one in flight ends and the page closes), Save takes its pages
-/// — or prepares again when the text changed meanwhile (`exportPreparation`).
-/// Both ends are ONE call, `pages(afterPanelSaving:)`, so the app cannot
-/// take the pages without also stopping them on Cancel (R2 of the review:
-/// without the cancel, Cancel rendered on for up to 20 s and no test saw it).
+/// — drawn in the options at Save, prepared again when the text or the
+/// theme changed meanwhile (`exportPreparation`): a box clicked in the panel
+/// never writes the early look. Both ends are ONE call, `pages(afterPanelSaving:options:)`, so the
+/// app cannot take the pages without also stopping them on Cancel (R2 of
+/// the review: without the cancel, Cancel rendered on for up to 20 s and no
+/// test saw it).
 @MainActor
 final class EarlyExportPreparation {
     private let captured: String
-    private let prepare: @MainActor (String) async -> PrintableDocument
+    private let capturedOptions: ExportOptions
+    private let prepare: @MainActor (String, ExportOptions) async -> PrintableDocument
     private let early: Task<PrintableDocument, Never>
 
-    /// Starts preparing `text` (the text at the command) at once.
-    init(text: String, prepare: @escaping @MainActor (String) async -> PrintableDocument) {
+    /// Starts preparing `text` in `options` (both at the command) at once.
+    init(text: String, options: ExportOptions,
+         prepare: @escaping @MainActor (String, ExportOptions) async -> PrintableDocument) {
         captured = text
+        capturedOptions = options
         self.prepare = prepare
-        early = Task { @MainActor in await prepare(text) }
+        early = Task { @MainActor in await prepare(text, options) }
     }
 
     /// The panel closed: `text` is what Save writes (the window's text then,
     /// `PrintPreparation.startingText`), nil for Cancel — whose work is
-    /// cancelled, and nil comes back.
-    func pages(afterPanelSaving text: String?) async -> PrintableDocument? {
+    /// cancelled, and nil comes back; `options`: the export the panel's
+    /// choices ask for at Save.
+    func pages(afterPanelSaving text: String?, options: ExportOptions) async -> PrintableDocument? {
         guard let text else {
             early.cancel()
             return nil
         }
-        switch PrintPreparation.exportPreparation(captured: captured, starting: text) {
+        switch PrintPreparation.exportPreparation(captured: captured, capturedOptions: capturedOptions,
+                                                  starting: text, options: options) {
         case .early:
-            return await early.value
+            return await early.value.drawn(in: options)
         case .again(let current):
             // What the early one drew is cached; what it still draws is not
             // needed.
             early.cancel()
-            return await prepare(current)
+            return await prepare(current, options)
         }
     }
 
@@ -378,8 +416,10 @@ final class EarlyExportPreparation {
 }
 
 /// Where print's diagram pictures come from (`MermaidPDFRenderer.renderAll`
-/// runs this with its offscreen web view as `render`): per distinct source,
-/// once —
+/// runs this with its offscreen web view as `render`), in one Mermaid theme
+/// (`isDark`: a dark export's; light for Print and the default export — the
+/// pictures, the failure marks and the outcomes are kept per theme): per
+/// distinct source, once —
 /// 1. a diagram whose last render FAILED (inline or offscreen, the template's
 ///    explicit signal) prints its source and is not rendered again;
 /// 2. a picture print may use (`MermaidSnapshotStore.printPicture`: only ever
@@ -443,8 +483,8 @@ enum DiagramPictures {
     static let jobLimit: TimeInterval = 60
 
     @MainActor
-    static func collect(sources: [String], budget: TimeInterval, jobLimit: TimeInterval = jobLimit,
-                        now: () -> Date,
+    static func collect(sources: [String], isDark: Bool = false, budget: TimeInterval,
+                        jobLimit: TimeInterval = jobLimit, now: () -> Date,
                         render: @MainActor (_ source: String, _ timeout: TimeInterval) async -> Outcome) async
         -> Collected {
         var collected = Collected()
@@ -454,7 +494,7 @@ enum DiagramPictures {
         // Time spent on renders that gave no answer (`.timedOut`).
         var withoutAnswer: TimeInterval = 0
         for source in sources where seen.insert(source).inserted {
-            switch MermaidSnapshotStore.printPicture(diagram: source) {
+            switch MermaidSnapshotStore.printPicture(diagram: source, isDark: isDark) {
             case .picture(let image):
                 collected.pictures[source] = image
                 continue
@@ -475,10 +515,10 @@ enum DiagramPictures {
             switch await render(source, min(perDiagramTimeout, remaining)) {
             case .rendered(let image):
                 collected.pictures[source] = image
-                MermaidSnapshotStore.setPrintPicture(image, diagram: source)
-                MermaidSnapshotStore.recordOutcome(rendered: true, diagram: source, isDark: false)
+                MermaidSnapshotStore.setPrintPicture(image, diagram: source, isDark: isDark)
+                MermaidSnapshotStore.recordOutcome(rendered: true, diagram: source, isDark: isDark)
             case .failed:
-                MermaidSnapshotStore.recordOutcome(rendered: false, diagram: source, isDark: false)
+                MermaidSnapshotStore.recordOutcome(rendered: false, diagram: source, isDark: isDark)
             case .timedOut:
                 withoutAnswer += now().timeIntervalSince(started)
                 if !Task.isCancelled { collected.outOfTime += 1 }
@@ -619,6 +659,10 @@ final class ExportWindowContext: Equatable {
     /// (`WaitingToast.id`): a Print and an Export of the window never clear
     /// each other's.
     var setWaiting: (UUID, Bool) -> Void = { _, _ in }
+    /// The theme the window shows now, its colours and fonts as the window
+    /// resolved them — what Export as PDF draws when the reader asks for the
+    /// document's theme (`ExportOptions.forExport`); nil unbound.
+    var theme: () -> MarkdownTheme? = { nil }
     /// Shows a message in the window's toast for that many seconds
     /// (`DiagramPictures.outOfTimeMessage`).
     var showMessage: (String, TimeInterval) -> Void = { _, _ in }
@@ -629,6 +673,7 @@ final class ExportWindowContext: Equatable {
         currentText = { nil }
         isEditing = { false }
         setWaiting = { _, _ in }
+        theme = { nil }
         showMessage = { _, _ in }
     }
 
