@@ -7,7 +7,10 @@ import os
 // A menu command's key carries a `FocusedDocumentAction` (or its argument
 // variant): a weak relay and a plain command, never a closure. A closure built
 // in the document view's body would capture the whole document and outlive
-// its window in the menu (T10, `DocumentLifetime.swift`).
+// its window in the menu (T10, `DocumentLifetime.swift`). Every key here is
+// listed, with its value type, in `DocumentLifetimeTests`' focused-value
+// registry, which reads these declarations: a new key fails there until it is
+// listed as a command or as plain values.
 
 struct FocusedDocumentTextKey: FocusedValueKey {
     typealias Value = String
@@ -63,14 +66,9 @@ struct FocusedExportNameKey: FocusedValueKey {
     typealias Value = String
 }
 
-/// The focused document's file URL for print / PDF export, so relative image
-/// paths resolve against the document's folder (before #32 no document URL
-/// reached the export path and every relative image printed as a placeholder).
-/// Wrapped because the value is optional (untitled buffers) and the optional
-/// `focusedSceneValue(_:_:)` overload is macOS 14+ — see `FocusedExportNameKey`.
-struct ExportDocumentLocation {
-    let url: URL?
-}
+// `ExportDocumentLocation` (the value below) lives in PrintPreparation.swift,
+// beside `ExportWindowContext`: both targets compile it, so the focused-value
+// registry test can check it is plain values.
 
 struct FocusedExportDocumentLocationKey: FocusedValueKey {
     typealias Value = ExportDocumentLocation

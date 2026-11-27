@@ -27,7 +27,15 @@ import WebKit
 ///   `testWhatTheDocumentPublishesForTheMenuIsAWeakRelayAndPlainValues`;
 /// - `WeakScriptMessageHandler` holding its handler strongly (or the handler
 ///   added to the controller directly, as before) →
-///   `testWhatAPagesControllerKeepsLetsItsHandlerGo`.
+///   `testWhatAPagesControllerKeepsLetsItsHandlerGo`;
+/// - `DocumentWindowClosing.close` releasing before `beforeRelease` →
+///   `testAClosedWindowsPlaceIsStoredAndItsDocumentReleased` and
+///   `testTheCloseRunsOnceAfterTheGuardAndTheReadingPlace`;
+/// - a `FocusedValueKey` typed `() -> Void` added to MarkdownExport.swift →
+///   `testEveryFocusedValueKeyOfTheAppIsACommandOrPlainValues`.
+/// What only the real view shows (a strong window put back in `MarkdownView`,
+/// its close point removed, a late parse after the close, the reading place of
+/// the real list) is the T10 probe's (`probe-t10/run.sh`).
 final class DocumentLifetimeTests: XCTestCase {
 
     // MARK: - The window, held weakly
@@ -294,6 +302,148 @@ final class DocumentLifetimeTests: XCTestCase {
         }
     }
 
+    // MARK: - Every focused value the app publishes
+
+    /// What a `FocusedValueKey`'s value may be.
+    private enum Published: Equatable {
+        /// `FocusedDocumentAction` / `FocusedDocumentArgumentAction<…>`: the
+        /// relay weakly and plain values.
+        case command
+        /// Plain values: no reference and no closure anywhere inside (checked
+        /// on a sample, `plainSamples`).
+        case plainValue
+        /// `ExportWindowContext`: one instance per window, published by
+        /// identity, its closures unbound at close
+        /// (`testTheExportContextHoldsNothingOnceUnbound`).
+        case unboundAtClose
+    }
+
+    /// THE registry: every `FocusedValueKey` the app declares, its `Value`
+    /// as written there, and what that is. A key added to the app fails
+    /// `testEveryFocusedValueKeyOfTheAppIsACommandOrPlainValues` until it is
+    /// listed here — and a listing is checked against what it says.
+    private static let focusedValueKeys: [String: (value: String, published: Published)] = [
+        "FocusedDocumentTextKey": ("String", .plainValue),
+        "FocusedSearchActionKey": ("FocusedDocumentAction", .command),
+        "FocusedToggleToCKey": ("FocusedDocumentAction", .command),
+        "FocusedCopyDocumentActionKey": ("FocusedDocumentAction", .command),
+        "FocusedToggleDocumentListKey": ("FocusedDocumentAction", .command),
+        "FocusedOpenInExternalEditorKey": ("FocusedDocumentAction", .command),
+        "FocusedReloadDocumentKey": ("FocusedDocumentAction", .command),
+        "FocusedZoomActionKey": ("FocusedDocumentArgumentAction<MarkdownZoom>", .command),
+        "FocusedToggleReadingModeKey": ("FocusedDocumentAction", .command),
+        "FocusedReadingModeStateKey": ("Bool", .plainValue),
+        "FocusedExportNameKey": ("String", .plainValue),
+        "FocusedExportDocumentLocationKey": ("ExportDocumentLocation", .plainValue),
+        "FocusedExportWindowContextKey": ("ExportWindowContext", .unboundAtClose),
+        "FocusedSourceEditStateKey": ("SourceEditMenuState", .plainValue),
+        "FocusedToggleSourceEditKey": ("FocusedDocumentAction", .command),
+        "FocusedToggleSideBySideKey": ("FocusedDocumentAction", .command),
+        "FocusedSaveSourceKey": ("FocusedDocumentAction", .command),
+        "FocusedDiscardSourceChangesKey": ("FocusedDocumentAction", .command),
+        "FocusedFoldMenuStateKey": ("FoldMenuState", .plainValue),
+        "FocusedFoldAllActionKey": ("FocusedDocumentArgumentAction<FoldAllCommand>", .command),
+        "FocusedNavigationMenuStateKey": ("NavigationMenuState", .plainValue),
+        "FocusedNavigationActionKey": ("FocusedDocumentArgumentAction<NavigationCommand>", .command),
+    ]
+
+    /// One value of every plain type a key publishes.
+    private static let plainSamples: [String: Any] = [
+        "String": "a name",
+        "Bool": true,
+        "ExportDocumentLocation": ExportDocumentLocation(url: URL(fileURLWithPath: "/a/b.md")),
+        "SourceEditMenuState": SourceEditMenuState(isEditing: true, isDirty: true, isSideBySide: true),
+        "FoldMenuState": FoldMenuState(canFoldAll: true, hasFolds: true, isEditing: false, isSideBySide: false),
+        "NavigationMenuState": NavigationMenuState(history: NavigationHistory(), isEditing: false, isCovered: false),
+    ]
+
+    /// Every `FocusedValueKey` declared in the app's sources (the source tree
+    /// this test was compiled from, `QuickMD/`: what CI checks out too), with
+    /// its `Value` as written, and how often the protocol is named in code
+    /// (comments stripped) — a declaration in a form this reader misses
+    /// shows as a difference.
+    private static func declaredFocusedValueKeys() throws -> (keys: [String: String], mentions: Int) {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD", isDirectory: true)
+        let files = (FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)?.allObjects ?? [])
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        let declaration = try NSRegularExpression(pattern: #"(?:struct|enum|class|extension)\s+(\w+)(?:<[^>{]*>)?\s*:[^{]*\bFocusedValueKey\b[^{]*\{\s*typealias\s+Value\s*=\s*([^\n]+)"#)
+        var keys: [String: String] = [:]
+        var mentions = 0
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let code = text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> Substring in
+                guard let comment = line.range(of: "//") else { return line }
+                return line[..<comment.lowerBound]
+            }.joined(separator: "\n")
+            mentions += code.components(separatedBy: "FocusedValueKey").count - 1
+            for match in declaration.matches(in: code, range: NSRange(code.startIndex..., in: code)) {
+                guard let name = Range(match.range(at: 1), in: code), let value = Range(match.range(at: 2), in: code)
+                else { continue }
+                keys[String(code[name])] = code[value].trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return (keys, mentions)
+    }
+
+    /// The menu keeps the focused values it last read after their window has
+    /// closed (T10), so none may reach the document. Every `FocusedValueKey`
+    /// the app declares (read from its sources) is in the registry above with
+    /// the type it declares, and that type is a command (a weak relay and
+    /// plain values), plain values (no reference or closure inside, checked
+    /// on a sample), or the export context (unbound at close). A key typed
+    /// with a closure — which compiles — fails here.
+    func testEveryFocusedValueKeyOfTheAppIsACommandOrPlainValues() throws {
+        let declared = try Self.declaredFocusedValueKeys()
+        XCTAssertGreaterThanOrEqual(declared.keys.count, Self.focusedValueKeys.count,
+                                    "fewer key declarations read than listed: are the app's sources at \(#filePath)/../../QuickMD?")
+        XCTAssertEqual(declared.mentions, declared.keys.count,
+                       "FocusedValueKey is named \(declared.mentions) times in the app's code but \(declared.keys.count) declarations were read: a key declared in a form this test cannot read")
+        for (key, value) in declared.keys.sorted(by: { $0.key < $1.key }) {
+            guard let listed = Self.focusedValueKeys[key] else {
+                XCTFail("\(key) (Value = \(value)) is not in the focused-value registry: list it as a command or as plain values")
+                continue
+            }
+            XCTAssertEqual(listed.value, value, "\(key) declares \(value); the registry says \(listed.value)")
+            switch listed.published {
+            case .command:
+                XCTAssertTrue(value == "FocusedDocumentAction"
+                              || value.range(of: #"^FocusedDocumentArgumentAction<\w+>$"#,
+                                             options: .regularExpression) != nil,
+                              "\(key): a command is a FocusedDocumentAction, never \(value)")
+            case .plainValue:
+                XCTAssertFalse(value.contains("->"), "\(key): a closure is not a plain value")
+                if let sample = Self.plainSamples[value] {
+                    XCTAssertNil(Self.referenceOrClosure(in: sample), "\(key): \(value) holds a reference or a closure")
+                } else {
+                    XCTFail("\(key): no sample of \(value) to check (add one to plainSamples)")
+                }
+            case .unboundAtClose:
+                XCTAssertEqual(value, "ExportWindowContext", "\(key): only the export context is unbound at close")
+            }
+        }
+        for key in Self.focusedValueKeys.keys.sorted() where declared.keys[key] == nil {
+            XCTFail("the registry lists \(key), which the app does not declare")
+        }
+    }
+
+    /// The export context's closures read the document view while bound;
+    /// once unbound (the view does it at close), they hold nothing of it.
+    func testTheExportContextHoldsNothingOnceUnbound() {
+        let context = ExportWindowContext()
+        weak var weakContent: DocumentContentStandIn?
+        autoreleasepool {
+            let content = DocumentContentStandIn()
+            weakContent = content
+            context.currentText = { content.knowsWindow ? "seen" : "text" }
+            context.isEditing = { content.knowsWindow }
+            XCTAssertEqual(context.currentText(), "text")
+            context.unbind()
+        }
+        XCTAssertNil(weakContent, "an unbound export context still holds the view's state")
+        XCTAssertNil(context.currentText())
+    }
+
     // MARK: - A diagram's page
 
     /// WebKit keeps a page's `WKUserContentController` after its web view is
@@ -330,6 +480,9 @@ final class DocumentLifetimeTests: XCTestCase {
     /// stored, as a path of property labels; nil when it holds plain values
     /// only. Top-level labels in `allowing` are skipped.
     static func referenceOrClosure(in value: Any, allowing: Set<String> = [], path: String = "") -> String? {
+        // Foundation's value types are plain values, however they are built
+        // inside (a URL may wrap an NSURL).
+        if value is URL || value is Date || value is Data || value is UUID { return nil }
         let mirror = Mirror(reflecting: value)
         if mirror.displayStyle == .class { return path.isEmpty ? "self" : path }
         if String(describing: type(of: value)).contains("->") { return path.isEmpty ? "self" : path }
