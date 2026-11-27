@@ -288,8 +288,12 @@ private struct MermaidWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.userContentController.add(context.coordinator, name: "mermaidHeight")
-        config.userContentController.add(context.coordinator, name: "mermaidGeometry")
+        // Through a weak forwarder: WebKit keeps the controller after the web
+        // view is gone, and the coordinator's closures reach the document
+        // view (T10: a closed diagram document stayed alive).
+        let handler = WeakScriptMessageHandler(context.coordinator)
+        config.userContentController.add(handler, name: "mermaidHeight")
+        config.userContentController.add(handler, name: "mermaidGeometry")
 
         let webView = ScrollPassthroughWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import WebKit
 
 // MARK: - A closed document gives its memory back (T10, 1.17)
 //
@@ -19,6 +20,11 @@ import AppKit
 //    list) and the file watcher hold closures that capture the view, and with
 //    it every @State storage of the document. Both were stopped only in
 //    `onDisappear`, which a closing window never sends.
+//  * a diagram's page: WebKit keeps a web view's `WKUserContentController`
+//    after the web view is gone (its global table of controller proxies), and
+//    the controller held the inline diagram's coordinator as its message
+//    handler — whose closures captured the document view. One document per
+//    process (later opens of the same diagrams show snapshots, no web view).
 //
 // The pieces below are the rules that keep it from coming back; the view
 // (`MarkdownView`) uses each of them.
@@ -176,5 +182,26 @@ struct FocusedDocumentArgumentAction<Argument: DocumentCommandArgument>: Equatab
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.relay === rhs.relay
+    }
+}
+
+/// What a web page's `WKUserContentController` holds as its message handler:
+/// a forwarder that holds the real handler WEAKLY.
+///
+/// WebKit keeps the controller — and every handler added to it — after the web
+/// view itself is gone (a global table of controller proxies; `leaks --trace`
+/// of a closed diagram document), on WebKit's schedule, not the window's. An
+/// inline diagram's coordinator added directly kept its `parent`'s closures
+/// and, through them, the closed document view's state. Messages arrive as
+/// before while the handler lives; afterwards they reach nothing.
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private(set) weak var handler: WKScriptMessageHandler?
+
+    init(_ handler: WKScriptMessageHandler) {
+        self.handler = handler
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        handler?.userContentController(controller, didReceive: message)
     }
 }

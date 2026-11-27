@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import WebKit
 
 /// T10 (1.17): a closed document window gives its memory back.
 ///
@@ -23,7 +24,10 @@ import AppKit
 /// - `FocusedDocumentAction` holding the relay strongly →
 ///   `testWhatTheMenuKeepsOfAClosedWindowReachesNothing`;
 /// - a closure or a reference stored in a published value →
-///   `testWhatTheDocumentPublishesForTheMenuIsAWeakRelayAndPlainValues`.
+///   `testWhatTheDocumentPublishesForTheMenuIsAWeakRelayAndPlainValues`;
+/// - `WeakScriptMessageHandler` holding its handler strongly (or the handler
+///   added to the controller directly, as before) →
+///   `testWhatAPagesControllerKeepsLetsItsHandlerGo`.
 final class DocumentLifetimeTests: XCTestCase {
 
     // MARK: - The window, held weakly
@@ -247,6 +251,31 @@ final class DocumentLifetimeTests: XCTestCase {
         }
     }
 
+    // MARK: - A diagram's page
+
+    /// WebKit keeps a page's `WKUserContentController` after its web view is
+    /// gone (`leaks --trace` of a closed diagram document: WebKit's table of
+    /// controller proxies → the controller → its message handler). What the
+    /// controller holds must not keep the handler — the inline diagram's
+    /// coordinator, whose closures reach the document view. The controller
+    /// here, kept alive by the test, stands for the one WebKit keeps; the
+    /// messages still arriving is `MermaidTemplateTests`'
+    /// `testAReportReachesItsHostThroughTheWeakForwarder`.
+    func testWhatAPagesControllerKeepsLetsItsHandlerGo() {
+        let controller = WKUserContentController()
+        weak var weakHandler: MessageRecorder?
+        autoreleasepool {
+            let handler = MessageRecorder()
+            weakHandler = handler
+            let forwarder = WeakScriptMessageHandler(handler)
+            controller.add(forwarder, name: "mermaidHeight")
+            controller.add(forwarder, name: "mermaidGeometry")
+            XCTAssertTrue(forwarder.handler === handler, "the forwarder names its handler")
+        }
+        XCTAssertNil(weakHandler, "the page's controller kept its message handler")
+        withExtendedLifetime(controller) {}
+    }
+
     // MARK: - Fixtures
 
     /// The labels of a value's stored properties.
@@ -305,6 +334,12 @@ final class DocumentLifetimeTests: XCTestCase {
             }
         }
     }
+}
+
+/// A page's message handler that records nothing: watched through a weak
+/// reference.
+private final class MessageRecorder: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {}
 }
 
 /// What a document's parse stands for: something big the view keeps in its
