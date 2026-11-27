@@ -354,12 +354,40 @@ final class LineBreakTagTests: XCTestCase {
             }
             return total
         }
-        for unit in ["<br a=\"x ", "<br a ", "<br title='", "<br\t", "<br a=b c=d "] {
+        // `<br a=b<br a=b…`: an unquoted value runs into the next tag — the
+        // `<` stop is what keeps it linear (B4).
+        for unit in ["<br a=\"x ", "<br a ", "<br title='", "<br\t", "<br a=b c=d ", "<br a=b", "<br a='b<br"] {
             let line = String(repeating: unit, count: 500)
             let small = work(line)
             let large = work(String(repeating: unit, count: 2000))
             XCTAssertLessThanOrEqual(small, 4 * line.utf8.count, "\(unit): \(small) for \(line.utf8.count) bytes")
             XCTAssertLessThanOrEqual(large, 4 * small + 2_000, "\(unit): N \(small), 4N \(large)")
         }
+    }
+
+    /// The same inputs through the renderer's inline pass, by CPU cost at n
+    /// and 8n (`CostScaling`: linear ~8x, quadratic ~64x), never the clock.
+    func testTheInlinePassOverUnfinishedTagsIsLinear() {
+        let renderer = self.renderer
+        for unit in ["<br a=b", "<br a='b<br", "<br a=\"x "] {
+            let cost = CostScaling.compare(small: 400, limit: 24) { count in
+                let line = String(repeating: unit, count: count)
+                return { _ = renderer.renderInline(line) }
+            }
+            XCTAssertLessThan(cost.ratio, 24, "\(unit): \(cost)")
+        }
+    }
+
+    /// Each byte another inline scanner reads ends a tag as text — quoted
+    /// or not (B4: `$`, a backtick and a backslash each pinned, as the
+    /// brackets and `<` are).
+    func testEveryRefusedByteMakesTheTagText() {
+        for byte in ["[", "]", "(", ")", "`", "$", "\\", "<"] {
+            for tag in ["<br title=\"x\(byte)y\">", "<br title='x\(byte)y'>", "<br title=x\(byte)y>",
+                        "<br title=\(byte)y>"] {
+                XCTAssertNil(HTMLBlockSyntax.lineBreakEnd(tag[...]), tag)
+            }
+        }
+        XCTAssertNotNil(HTMLBlockSyntax.lineBreakEnd("<br title=\"x y\">"[...]))
     }
 }
