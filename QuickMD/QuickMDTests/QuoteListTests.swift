@@ -134,7 +134,10 @@ final class QuoteListTests: XCTestCase {
     func testAListWhoseFirstItemIsIndentedDrawsAsOutside() throws {
         for (quote, outside) in [(">   1. a\n>   1. b\n>   1. c", "  1. a\n  1. b\n  1. c"),
                                  (">   - a\n>   - b", "  - a\n  - b"),
-                                 (">\t- a\n>\t- b", "\t- a\n\t- b"),
+                                 // A tab after `>`: two columns of indent
+                                 // (CommonMark; a tab-indented line at the
+                                 // document's top would be indented code).
+                                 (">\t- a\n>\t- b", "  - a\n  - b"),
                                  (">\n>   - a\n>   - b", "  - a\n  - b"),
                                  ("> [!NOTE]\n>   1. a\n>   1. b", "  1. a\n  1. b")] {
             XCTAssertEqual(signature(try quoteBody(quote)), signature(try shown(outside)[0]), quote.debugDescription)
@@ -156,9 +159,12 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// Differential: generated lists whose first line is indented 0 to 3
-    /// spaces or a tab, every later line anywhere from the margin to past
-    /// the first item's text, bullets, numbers and tasks — each drawn inside
-    /// a quote exactly as the same lines outside one (`signature`).
+    /// spaces, every later line anywhere from the margin to past the first
+    /// item's text, bullets, numbers and tasks — each drawn inside a quote
+    /// exactly as the same lines outside one (`signature`). And the same
+    /// lists after `> ⇥` on every line, against the lines indented two
+    /// columns more outside (the tab after `> ` is two columns, CommonMark;
+    /// outside, a tab at the margin opens indented code).
     func testGeneratedListsDrawInAQuoteAsOutside() throws {
         var seed: UInt64 = 0x5DEECE66D
         func next(_ bound: Int) -> Int {
@@ -170,13 +176,14 @@ final class QuoteListTests: XCTestCase {
         var compared = 0
         for firstIndent in firstIndents {
             for _ in 0..<40 {
-                var list = [firstIndent + markers[next(markers.count)] + "a"]
+                let tab = firstIndent == "\t"
+                var list = [(tab ? "" : firstIndent) + markers[next(markers.count)] + "a"]
                 for line in 1..<(2 + next(4)) {
                     let indent = String(repeating: " ", count: next(7))
                     list.append(indent + markers[next(markers.count)] + "l\(line)")
                 }
-                let outside = list.joined(separator: "\n")
-                let quote = list.map { "> " + $0 }.joined(separator: "\n")
+                let outside = list.map { (tab ? "  " : "") + $0 }.joined(separator: "\n")
+                let quote = list.map { "> " + (tab ? "\t" : "") + $0 }.joined(separator: "\n")
                 let outsideSignature = try shown(outside).flatMap(signature)
                 XCTAssertEqual(signature(try quoteBody(quote)), outsideSignature, outside.debugDescription)
                 compared += 1

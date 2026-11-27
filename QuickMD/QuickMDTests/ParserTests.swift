@@ -1667,6 +1667,100 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(gapBlocks.count, 2, "\(gapBlocks.map(\.id))")
         XCTAssertEqual(gapBlocks[1].sourceLine, 81)
     }
+    // MARK: - Link definitions over lines (1.17, with board 3)
+
+    /// The texts of `blocks` (text rows as drawn, other kinds by id).
+    private func drawn(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.map { block in
+            if case .text(let attributed) = block.content { return String(attributed.characters) }
+            return block.id
+        }
+    }
+
+    /// Every link of `blocks`' text rows: its text and its URL.
+    private func links(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.flatMap { block -> [String] in
+            guard case .text(let attributed) = block.content else { return [] }
+            return attributed.runs.compactMap { run in
+                run.link.map { String(attributed[run.range].characters) + "->" + $0.absoluteString }
+            }
+        }
+    }
+
+    /// A definition's title may stand on the next line, alone (CommonMark):
+    /// the definition takes it. It was left behind as text, and since
+    /// board 3 an indented one became a code block. QuickMD does not use
+    /// titles; the line must only go. Expected values: `gh api markdown
+    /// -f mode=gfm`, 2026-11-27 (`<p>See <a href="http://y" title="title">`).
+    func testALinkDefinitionTakesItsTitleFromTheNextLine() {
+        for title in ["    \"title\"", "\"title\"", "'title'", "(see above)", "\"multi\nline\"", "\"a \\\" b\""] {
+            let blocks = parse("[x]: http://y\n\(title)\n\nSee [x].")
+            XCTAssertEqual(drawn(blocks), ["See x."], title)
+            XCTAssertEqual(links(blocks), ["x->http://y"], title)
+        }
+        // Under a list item: <ul><li>a</li></ul><p>See <a … title="title">
+        let item = parse("- a\n\n  [x]: http://y\n  \"title\"\n\nSee [x].")
+        XCTAssertEqual(drawn(item), ["• a", "See x."])
+        // Not a title — the definition is taken, the line stays text:
+        // <p>"title" more</p>, <p>(a (b) c)</p>, <p>"open</p><p>never closed"</p>,
+        // and a blank line before it.
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"title\" more\n\nSee [x].")), ["\"title\" more", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n(a (b) c)\n\nSee [x].")), ["(a (b) c)", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n(a (b)\n\nSee [x].")), ["(a (b)", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"open\n\nnever closed\"\n\nSee [x].")),
+                       ["\"open", "never closed\"", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\n\"title\"\n\nSee [x].")), ["\"title\"", "See x."])
+        // The title ends the definition: <p>more text</p>
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"t\"\nmore text\n\nSee [x].")), ["more text", "See x."])
+    }
+
+    /// A title or destination line is the definition's paragraph text, so
+    /// one at the margin under an item's definition is a lazy line: the
+    /// item goes on below it (GitHub: `<li><p>a</p><p>more</p></li>`, and
+    /// `    [y]: http://z` after it is the item's definition, not code).
+    func testALazyTitleOrDestinationLineKeepsItsItemOpen() {
+        let plain = drawn(parse("- a\n\n  more"))
+        XCTAssertEqual(drawn(parse("- a\n\n  [x]: http://y\n\"title\"\n\n  more")), plain)
+        XCTAssertEqual(drawn(parse("- a\n\n  [x]:\nhttp://y\n\n  more")), plain)
+        let after = parse("- a\n\n  [x]: http://y\n\"title\"\n\n    [y]: http://z\n\nSee [y].")
+        XCTAssertEqual(links(after), ["y->http://z"], "\(drawn(after))")
+    }
+
+    /// `[x]:` alone takes its destination from the next line, and then
+    /// maybe a title from the one after (CommonMark; GitHub: `<p>See <a
+    /// href="http://y">x</a>.</p>`). It was a paragraph `[x]: http://y`.
+    func testALinkDefinitionTakesItsDestinationFromTheNextLine() {
+        for markdown in ["[x]:\n    http://y", "[x]:\nhttp://y", "[x]:\n<http://y>\n\"t\"", "[x]:\nhttp://y \"t\"",
+                         "[x]:\n    http://y\n    'a title'"] {
+            let blocks = parse(markdown + "\n\nSee [x].")
+            XCTAssertEqual(drawn(blocks), ["See x."], markdown)
+            XCTAssertEqual(links(blocks), ["x->http://y"], markdown)
+        }
+        // The destination line ends it: <p>more text</p>
+        XCTAssertEqual(drawn(parse("[x]:\nhttp://y\nmore text\n\nSee [x].")), ["more text", "See x."])
+        // Under a list item: <ul><li>a</li></ul><p>See <a href="http://y">
+        XCTAssertEqual(links(parse("- a\n\n  [x]:\n  http://y\n\nSee [x].")), ["x->http://y"])
+        // No definition, as before: a blank line between (<p>[x]:</p>), prose
+        // that is no destination and title (<p>[Note]:<br>This is important
+        // text</p>), a line that starts a block of its own (<h1>heading</h1>,
+        // <ul>, the Setext <h1>[x]:</h1>), and a definition that would
+        // interrupt a paragraph.
+        XCTAssertTrue(drawn(parse("[x]:\n\nhttp://y\n\nSee [x].")).contains("[x]:"))
+        let prose = parse("[Note]:\nThis is important text\n\nSee [Note].")
+        XCTAssertEqual(drawn(prose), ["[Note]: This is important text", "See [Note]."])
+        XCTAssertEqual(links(prose), [])
+        XCTAssertEqual(drawn(parse("[x]:\n# heading\n\nSee [x].")).first, "[x]:")
+        XCTAssertEqual(drawn(parse("[x]:\n- item")).first, "[x]:")
+        XCTAssertEqual(parse("[x]:\n===\n\nSee [x].").first.map { if case .heading = $0.content { return true }; return false }, true)
+        XCTAssertTrue(drawn(parse("Para\n[x]:\nhttp://y\n\nSee [x].")).first?.contains("[x]:") == true)
+        // Footnote definitions come first (constraint 6): `[^x]:` with its
+        // text below is a note, never a link definition (GitHub: note 1
+        // "http://y").
+        let note = parse("See [^x].\n\n[^x]:\n    http://y")
+        XCTAssertEqual(drawn(note).first, "See ¹.")
+        XCTAssertTrue(drawn(note).last?.hasSuffix("1. http://y") == true, "\(drawn(note))")
+    }
+
 }
 
 private extension CGFloat {

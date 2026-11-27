@@ -78,7 +78,12 @@ struct DocumentWindowClosing: ViewModifier {
     func body(content: Content) -> some View {
         content.onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             guard Self.isClosing(note.object, window: window()) else { return }
-            Self.close(beforeRelease: beforeRelease, release: onClose)
+            let closing = note.object as? NSWindow
+            Self.close(beforeRelease: beforeRelease) { [weak closing] in
+                onClose()
+                // After the document: what it left in process-wide caches.
+                ClosedDocumentCaches.documentClosed(closing)
+            }
         }
     }
 
@@ -92,6 +97,23 @@ struct DocumentWindowClosing: ViewModifier {
     static func isClosing(_ object: Any?, window: NSWindow?) -> Bool {
         guard let window, let closing = object as? NSWindow else { return false }
         return closing === window
+    }
+}
+
+/// What a closed document leaves in process-wide caches (v1.17, math round
+/// 11): the formula caches (`MathFormula.releaseCaches`) hold pictures and
+/// typeset lists of every formula a document showed, bounded by their
+/// budgets but kept after the document's window closed — 500 formulas left
+/// 336 MB. When the LAST document window closes they are emptied: from the
+/// one close point (`DocumentWindowClosing`, after the document's own
+/// release), "last" decided by the registry of document windows
+/// (`WindowTabbing.hasOpenDocumentWindow`). While another document is open
+/// they stay: its formulas are in them, and what the closed one left goes
+/// as the least recently used.
+enum ClosedDocumentCaches {
+    static func documentClosed(_ window: NSWindow?, among windows: [NSWindow] = WindowTabbing.documentWindows) {
+        guard !WindowTabbing.hasOpenDocumentWindow(besides: window, among: windows) else { return }
+        MathFormula.releaseCaches()
     }
 }
 

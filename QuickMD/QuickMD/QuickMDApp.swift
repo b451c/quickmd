@@ -82,6 +82,7 @@ struct QuickMDApp: App {
                 Button("QuickMD Help") {
                     NSWorkspace.shared.open(AppURLs.github)
                 }
+                AcknowledgementsCommand()
                 Divider()
                 #if APPSTORE
                 TipJarMenuButton()
@@ -207,11 +208,37 @@ enum OpenFolderFlow {
 
     /// A visible (or minimised) document window exists.
     private static var hasDocumentWindow: Bool {
-        WindowTabbing.documentWindows.contains { $0.isVisible || $0.isMiniaturized }
+        WindowTabbing.hasOpenDocumentWindow()
     }
 
     private static func alert(_ message: String) {
         MessageAlert.run(message)
+    }
+}
+
+// MARK: - Acknowledgements (O9)
+
+/// Help ▸ Acknowledgements: the notices of the components that ship inside
+/// QuickMD (`Acknowledgements.md` in the app's resources), opened in QuickMD
+/// itself like any document (`DocumentOpener`): a tab, or a window with
+/// separate windows on; chosen again, its tab comes forward. It is read, never
+/// kept or edited (`BundledDocuments`). App-level, so it works with no window.
+/// The bundle is readable in the sandbox without a grant, and the document
+/// links nothing local, so the folder question never comes up for it.
+struct AcknowledgementsCommand: View {
+    var body: some View {
+        Button("Acknowledgements") {
+            Self.open()
+        }
+    }
+
+    @MainActor
+    static func open() {
+        guard let url = BundledDocuments.acknowledgementsURL() else {
+            MessageAlert.run(LocalLinkOpening.message(for: .openFailed, name: BundledDocuments.acknowledgementsFileName))
+            return
+        }
+        DocumentOpener.open(url) { MessageAlert.run($0) }
     }
 }
 
@@ -385,17 +412,18 @@ struct SourceEditCommands: View {
     @FocusedValue(\.sourceEditState) var sourceEditState
 
     var body: some View {
+        // Off for a document inside the app's bundle (Help ▸ Acknowledgements).
         Button(sourceEditState?.isEditing == true ? "Done Editing" : "Edit Source") {
             toggleSourceEditAction?()
         }
         .keyboardShortcut("e", modifiers: [.command, .option])
-        .disabled(toggleSourceEditAction == nil)
+        .disabled(toggleSourceEditAction == nil || sourceEditState?.offersSourceEdit == false)
 
         Button(SourceEditMenuState.sideBySideTitle(for: sourceEditState)) {
             toggleSideBySideAction?()
         }
         .keyboardShortcut("e", modifiers: [.command, .option, .shift])
-        .disabled(toggleSideBySideAction == nil)
+        .disabled(toggleSideBySideAction == nil || sourceEditState?.offersSourceEdit == false)
 
         Button("Save") {
             saveSourceAction?()
@@ -450,8 +478,9 @@ struct OpenInExternalEditorCommand: View {
             openInExternalEditorAction?()
         }
         .keyboardShortcut("e", modifiers: .command)
-        // Two editors on one file while editing here: off until Done.
-        .disabled(openInExternalEditorAction == nil || sourceEditState?.isEditing == true)
+        // Two editors on one file while editing here: off until Done. Off
+        // for a document inside the app's bundle (Help ▸ Acknowledgements).
+        .disabled(openInExternalEditorAction == nil || sourceEditState?.offersExternalEditor == false)
     }
 }
 
