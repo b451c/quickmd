@@ -194,6 +194,16 @@ enum WindowTabbing {
         registeredDocumentWindows.add(window)
     }
 
+    /// Whether a document window other than `excluded` is open: shown, or
+    /// in the Dock. A closed window is neither (it stays registered until it
+    /// is freed). THE answer to "is a document still open" — the Open Folder
+    /// and Open Recent alerts, the process-wide caches at a close
+    /// (`ClosedDocumentCaches`).
+    static func hasOpenDocumentWindow(besides excluded: NSWindow? = nil,
+                                      among windows: [NSWindow] = documentWindows) -> Bool {
+        windows.contains { $0 !== excluded && ($0.isVisible || $0.isMiniaturized) }
+    }
+
     /// Called once the new window is on screen. Returns true when it ended up
     /// as a tab (so it must keep the group's frame).
     ///

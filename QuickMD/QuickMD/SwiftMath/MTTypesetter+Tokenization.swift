@@ -34,14 +34,14 @@ extension MTTypesetter {
         // This is critical for accents and other structures where multi-character
         // text like "xyzw" should stay together as a single atom
         //
-        // INVARIANT: typesetting never changes its input (upstream SwiftMath #75;
-        // QuickMD #59). `preprocessMathList` mutates the atoms it is handed (it
-        // rewrites `type` and `nucleus`, and `MTMathAtom.fuse(with:)` appends the
-        // next atom's nucleus onto the previous atom while the next atom stays in
-        // the list). Every internal typeset request funnels through this function,
-        // and some typeset the same list more than once (delimiter measurement,
-        // accent re-layout), so preprocessing the caller's atoms made the second
-        // pass fuse again: "2","x" became "2x", then "2x","x" became "2xx".
+        // INVARIANT: typesetting never changes its input.
+        // `preprocessMathList` mutates the atoms it is handed (it rewrites `type`
+        // and `nucleus`, and `MTMathAtom.fuse(with:)` appends the next atom's
+        // nucleus onto the previous atom). Every internal typeset request funnels
+        // through this function, and several of them typeset the same list more
+        // than once (delimiter measurement, accent re-layout), so preprocessing
+        // the caller's atoms made typesetting non-idempotent: pass 1 fused
+        // "3","y" into "3y", pass 2 fused "3y","y" into "3yy" (issue #66).
         // Preprocess a deep copy instead. `MTMathAtom.copy()` is the
         // type-dispatched deep copy (sublists included); `finalized` is
         // deliberately not used here because it re-applies TeX rules 5 & 6.
@@ -57,7 +57,7 @@ extension MTTypesetter {
 
         // Phase 2: Fit elements into lines
         let margin = spaced ? font.mathTable?.muUnit ?? 0 : 0
-        let fitter = MTLineFitter(maxWidth: maxWidth, margin: margin)
+        let fitter = MTLineFitter(maxWidth: maxWidth, margin: margin, spaceAfterScript: font.mathTable?.spaceAfterScript ?? 0)
         let fittedLines = fitter.fitLines(elements)
 
         // Phase 3: Generate displays from fitted lines

@@ -207,7 +207,7 @@ enum OpenFolderFlow {
 
     /// A visible (or minimised) document window exists.
     private static var hasDocumentWindow: Bool {
-        WindowTabbing.documentWindows.contains { $0.isVisible || $0.isMiniaturized }
+        WindowTabbing.hasOpenDocumentWindow()
     }
 
     private static func alert(_ message: String) {

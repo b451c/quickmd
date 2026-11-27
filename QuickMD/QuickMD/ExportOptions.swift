@@ -221,6 +221,22 @@ struct PrintPalette {
     /// GitHub's alert accent on the palette's side (`AlertKind.accentColor`).
     func alertAccent(_ kind: AlertKind) -> Color { kind.accentColor(isDark: isDark) }
 
+    // What formulas are printed on (`MathGround`: the colour rule judges an
+    // author's colours against it, and it is part of every picture's key):
+    // the page; a table's header band and an alert's tint over the page —
+    // the theme's in a themed export, white paper in the standard look.
+
+    /// Paragraphs, headings, quotes, table body cells, `$$` blocks.
+    var formulaPage: NSColor { nsColor(page) }
+    /// A table's header band over the page.
+    var formulaTableHeader: NSColor { MathGround.composite(nsColor(tableHeaderBackground), over: formulaPage) }
+    /// An alert's body: its accent at the alert's tint over the page.
+    func formulaAlert(_ kind: AlertKind) -> NSColor {
+        let accent = nsColor(alertAccent(kind))
+        return MathGround.composite(accent.withAlphaComponent(accent.alphaComponent * BlockLayout.Alert.tintOpacity),
+                                    over: formulaPage)
+    }
+
     /// `color` for AppKit drawing (a formula's ink): resolved on the
     /// palette's side. A system colour (`.blue`, `.gray` in the Auto
     /// palettes) is dynamic, and AppKit would resolve it under the app's

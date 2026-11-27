@@ -76,6 +76,7 @@ struct AlertBlockView: View {
                     focusedOccurrence: focusedOccurrence,
                     preconverted: preconverted,
                     typesetsTextKindMath: true,
+                    mathGround: MathGround.alert(kind, theme: theme),
                     onLink: onLink
                 )
             }
@@ -83,7 +84,7 @@ struct AlertBlockView: View {
         .padding(.horizontal, Metrics.horizontalPadding)
         .padding(.vertical, Metrics.verticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(accent.opacity(0.06))
+        .background(accent.opacity(Metrics.tintOpacity))
         .overlay(alignment: .leading) {
             Rectangle()
                 .fill(accent)

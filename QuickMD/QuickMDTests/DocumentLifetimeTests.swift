@@ -64,6 +64,56 @@ final class DocumentLifetimeTests: XCTestCase {
 
     // MARK: - The one close point
 
+    /// Math round 11, R1: the one close point lets the formula caches go
+    /// when the window it closes was the last document window — after the
+    /// document's own release — and keeps them while another document
+    /// window is open (`ClosedDocumentCaches`, the registry of
+    /// `WindowTabbing`). Control: the close point not asking.
+    @MainActor
+    func testTheLastDocumentWindowsCloseLetsTheFormulaCachesGo() {
+        // No host app: the engine reads its fonts from the source tree (restored after).
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        func formulaKept() -> () -> Bool {
+            weak var display: MTMathListDisplay?
+            autoreleasepool {
+                display = MathFormula.displayBlock("a + b = \\text{" + UUID().uuidString + "}", fontSize: 20,
+                                                   textColor: .black, background: .white, columnWidth: 600)?.layout.display
+            }
+            return { display != nil }
+        }
+        func closeADocument() -> CloseRecorder {
+            let recorder = CloseRecorder()
+            let window = Self.offscreenWindow()
+            window.contentView = NSHostingView(rootView: ClosingDocument(recorder: recorder))
+            Self.spin(until: { recorder.knowsWindow }, window: window)
+            window.close()
+            Self.spin(until: { recorder.events.contains("close") })
+            Self.turnRunLoop(for: 0.1)
+            return recorder
+        }
+        // Another document window is open (registered, shown): the caches stay.
+        var keptWhileOpen = false
+        autoreleasepool {
+            let open = ShownWindowStandIn(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+                                          styleMask: [.titled], backing: .buffered, defer: true)
+            open.isReleasedWhenClosed = false
+            WindowTabbing.registerDocumentWindow(open)
+            let kept = formulaKept()
+            XCTAssertTrue(kept())
+            XCTAssertEqual(closeADocument().events.last, "close")
+            keptWhileOpen = kept()
+        }
+        XCTAssertTrue(keptWhileOpen, "another document window is open: the caches stay")
+        // The last one closes: they go.
+        let kept = formulaKept()
+        XCTAssertTrue(kept())
+        XCTAssertEqual(closeADocument().events.last, "close")
+        XCTAssertFalse(kept(), "the last document window closed: a formula is still kept")
+    }
+
     /// The close runs once, on the turn after the window's `willClose` —
     /// after the Source Edit guard resolved unsaved text inside the post (the
     /// real `EditCloseGuard`, installed after the view appeared, as the
