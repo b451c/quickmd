@@ -916,8 +916,11 @@ class PDFExportManager {
         // A table is measured by its bands (`PrintRhythm.tableHeight`): the
         // grid is never laid out whole to learn its height (V2), and a long
         // one is drawn by rows from the same bands.
+        // A block taller than a page also gets where it may be cut between
+        // its lines (`PrintedLineCuts`, V3): no word on two pages.
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
         var bandsByBlock: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat])] = [:]
+        var lineCutsByBlock: [MarkdownBlock.ID: [CGFloat]] = [:]
 
         for block in blocks {
             if let table = MarkdownPrintableBlockView.printedTable(block) {
@@ -940,12 +943,13 @@ class PDFExportManager {
                 .frame(width: contentWidth)
                 .fixedSize(horizontal: false, vertical: true)
 
-            guard let size = PrintedLayout.size(of: blockView) else {
+            guard let measured = PrintedLayout.measure(blockView, cutsPast: contentHeight) else {
                 logger.error("Failed to measure a block: the export stops")
                 return nil
             }
 
-            measuredBlocks.append((block: block, size: size))
+            measuredBlocks.append((block: block, size: measured.size))
+            if !measured.lineCuts.isEmpty { lineCutsByBlock[block.id] = measured.lineCuts }
         }
 
         guard !measuredBlocks.isEmpty else {
@@ -975,6 +979,7 @@ class PDFExportManager {
                 if case .heading = measured.block.content { isHeading = true } else { isHeading = false }
                 var block = PrintRhythm.Block(height: measured.size.height, spacingAbove: spacing[index],
                                               keepsWithNext: isHeading)
+                block.lineCuts = lineCutsByBlock[measured.block.id] ?? []
                 if measured.size.height > contentHeight,
                    let bands = bandsByBlock[measured.block.id],
                    let breaks = PrintRhythm.tableBreaks(header: bands.header, rows: bands.rows,
@@ -982,6 +987,8 @@ class PDFExportManager {
                     block.cuts = breaks.cuts
                     block.cutOverlap = breaks.cutOverlap
                     block.repeatedHead = breaks.repeatedHead
+                    block.lineCuts = rowLineCuts(of: measured.block, bands: bands,
+                                                 room: contentHeight - breaks.repeatedHead - PrintedTableBox.rule)
                     tableBands[measured.block.id] = bands
                 }
                 return block
@@ -1093,6 +1100,39 @@ class PDFExportManager {
             return nil
         }
         return pdfData as Data
+    }
+
+    /// Where a table may be cut inside a row taller than `room` (V3): the
+    /// gaps between lines that every cell of the row has (`PrintedLineCuts`
+    /// of the row drawn alone, or of a key-value table drawn whole), as
+    /// offsets from the table's top. Other rows are never cut.
+    private static func rowLineCuts(of block: MarkdownBlock, bands: (header: CGFloat?, rows: [CGFloat]),
+                                    room: CGFloat) -> [CGFloat] {
+        let rule = PrintedTableBox.rule
+        var cuts: [CGFloat] = []
+        var whole: [CGFloat]?
+        var top = bands.header.map { $0 + rule } ?? 0
+        for (index, height) in bands.rows.enumerated() {
+            defer { top += height + rule }
+            guard height > room else { continue }
+            let alone = PrintRhythm.TableSlice(rows: index..<(index + 1), showsHeader: false, leadingRule: false,
+                                               trailingRule: false, roundsTop: false, roundsBottom: false)
+            if MarkdownPrintableBlockView.printedTable(block, slice: alone)?.slicesByRows == true {
+                let row = MarkdownPrintableBlockView(block: block, tableSlice: alone)
+                    .frame(width: contentWidth)
+                    .fixedSize(horizontal: false, vertical: true)
+                cuts += (PrintedLayout.measure(row, cutsPast: 0)?.lineCuts ?? []).map { $0 + top }
+            } else {
+                if whole == nil {
+                    let table = MarkdownPrintableBlockView(block: block)
+                        .frame(width: contentWidth)
+                        .fixedSize(horizontal: false, vertical: true)
+                    whole = PrintedLayout.measure(table, cutsPast: 0)?.lineCuts ?? []
+                }
+                cuts += (whole ?? []).filter { $0 > top && $0 < top + height }
+            }
+        }
+        return cuts
     }
 
     private static func showError(_ message: String) {

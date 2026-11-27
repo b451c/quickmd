@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 
 // MARK: - Printed tables: the grid and its box (v1.17)
@@ -236,6 +237,49 @@ extension PrintedGrid: PrintedBands {
     }
 }
 
+/// Where a block taller than a page may be cut (V3 of the rev-t8 review): a
+/// cut never goes through a line of text, so no word is printed on two
+/// pages. The lines are every line of text the block draws — side by side
+/// ones too (a table row's cells): PDFKit's lines of the block drawn alone
+/// into a one-page PDF. A cut is allowed only in a gap no line crosses,
+/// in its middle.
+enum PrintedLineCuts {
+    /// Draws a block (`draw`, its render closure) alone into a one-page PDF
+    /// of `size` and reads where it may be cut: offsets from its top.
+    static func cuts(drawing draw: (CGContext) -> Void, size: CGSize) -> [CGFloat] {
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: size)
+        guard let consumer = CGDataConsumer(data: data),
+              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return [] }
+        context.beginPDFPage(nil)
+        draw(context)
+        context.endPDFPage()
+        context.closePDF()
+        guard let page = PDFDocument(data: data as Data)?.page(at: 0),
+              let all = page.selection(for: box) else { return [] }
+        let lines = all.selectionsByLine().map { $0.bounds(for: page) }.filter { !$0.isEmpty }
+        return cuts(lines: lines, height: size.height)
+    }
+
+    /// The gaps between `lines` (PDF space: y up, in a block `height` tall)
+    /// that no line crosses, as offsets from the block's top: the middle of
+    /// each gap between the lines' joined vertical extents.
+    static func cuts(lines: [CGRect], height: CGFloat) -> [CGFloat] {
+        let extents = lines.map { (top: height - $0.maxY, bottom: height - $0.minY) }.sorted { $0.top < $1.top }
+        var joined: [(top: CGFloat, bottom: CGFloat)] = []
+        for extent in extents {
+            if let last = joined.last, extent.top < last.bottom {
+                joined[joined.count - 1].bottom = max(last.bottom, extent.bottom)
+            } else {
+                joined.append(extent)
+            }
+        }
+        return zip(joined, joined.dropFirst()).compactMap { upper, lower in
+            lower.top > upper.bottom ? (upper.bottom + lower.top) / 2 : nil
+        }
+    }
+}
+
 #if DEBUG
 /// Unit tests only: which bands (the header: nil, or a row) the printed
 /// grids built, and how many times — the work a page of a long table costs
@@ -297,15 +341,26 @@ enum PrintedLayout {
     /// (`PrintedTextTests`). Nil when the renderer hands no layout: the
     /// export then fails, never leaves the block out.
     @MainActor static func size(of view: some View) -> CGSize? {
+        measure(view, cutsPast: .infinity)?.size
+    }
+
+    /// `view`'s size as `size(of:)` takes it and, when it is taller than
+    /// `threshold` (a page: it will be sliced), where it may be cut between
+    /// its lines (`PrintedLineCuts`) — read from the same render drawn
+    /// into a scratch PDF, never a second layout.
+    @MainActor static func measure(_ view: some View, cutsPast threshold: CGFloat)
+        -> (size: CGSize, lineCuts: [CGFloat])? {
         #if DEBUG
         measured.record()
         if let failing = failingForTesting, measured.count == failing { return nil }
         #endif
         let renderer = ImageRenderer(content: view)
         renderer.scale = 1
-        var size: CGSize?
-        renderer.render { laidOut, _ in size = laidOut }
-        return size
+        var result: (size: CGSize, lineCuts: [CGFloat])?
+        renderer.render { laidOut, draw in
+            result = (laidOut, laidOut.height > threshold ? PrintedLineCuts.cuts(drawing: draw, size: laidOut) : [])
+        }
+        return result
     }
 
     #if DEBUG

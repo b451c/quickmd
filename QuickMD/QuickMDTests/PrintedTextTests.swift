@@ -497,7 +497,7 @@ final class PrintMeasureTests: XCTestCase {
         for bitmap in [".nsImage", ".cgImage", "cacheDisplay", "bitmapImageRep", "CGContext(data:"] {
             XCTAssertFalse(generator.contains(bitmap), "no bitmap in the page generator: \(bitmap)")
         }
-        XCTAssertTrue(generator.contains("guard let size = PrintedLayout.size(of: blockView) else {"))
+        XCTAssertTrue(generator.contains("guard let measured = PrintedLayout.measure(blockView, cutsPast: contentHeight) else {"))
         XCTAssertTrue(generator.contains("guard drawnCount == placedCount else {"), "every placed block drawn")
     }
 
@@ -545,5 +545,155 @@ final class PrintMeasureTests: XCTestCase {
                         slot.end()
                         showError("Failed to render document for printing")
             """), "Print reports it")
+    }
+}
+
+/// A block taller than a page is cut between two lines of text, never
+/// through one (V3 of the rev-t8 review): no word is printed on two pages,
+/// none is lost — a paragraph, a list item, a quote, an alert, a
+/// `<details>` summary, a footnote list, a code block, and one table row
+/// taller than a page (all its cells cut at one gap they share). "Printed"
+/// is ink: each word PDFKit finds is checked on the rasterized page (the
+/// text layer also holds the lines a slice clips away in the margins).
+@MainActor
+final class PrintCutTests: XCTestCase {
+
+    override class func setUp() {
+        super.setUp()
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+    }
+
+    override class func tearDown() {
+        MathFontsBundle.overrideURL = nil
+        super.tearDown()
+    }
+
+    private func words(_ tag: String, _ count: Int) -> [String] {
+        (0..<count).map { String(format: "%@%04d", tag, $0) }
+    }
+
+    /// Every tagged word of `markdown`'s export: the pages it is PRINTED on
+    /// (its bounds hold dark ink on the page drawn at 2 px per point).
+    private func printedPages(_ markdown: String, words: [String]) async throws -> [String: [Int]] {
+        let document = await PDFExportManager.prepare(documentText: markdown)
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        var rasters: [Int: (bytes: [UInt8], width: Int, height: Int)] = [:]
+        func raster(_ index: Int) throws -> (bytes: [UInt8], width: Int, height: Int) {
+            if let done = rasters[index] { return done }
+            let page = try XCTUnwrap(pdf.page(at: index))
+            let box = page.bounds(for: .mediaBox)
+            let width = Int(box.width) * 2, height = Int(box.height) * 2
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                                  bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                                  bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.scaleBy(x: 2, y: 2)
+            page.draw(with: .mediaBox, to: context)
+            let bytes = Array(UnsafeBufferPointer(start: try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self),
+                                                  count: width * height))
+            rasters[index] = (bytes, width, height)
+            return (bytes, width, height)
+        }
+        var printed: [String: [Int]] = [:]
+        for word in words {
+            for selection in pdf.findString(word, withOptions: []) {
+                guard let page = selection.pages.first else { continue }
+                let index = pdf.index(for: page)
+                let bounds = selection.bounds(for: page).insetBy(dx: 1, dy: 3)
+                let image = try raster(index)
+                var darkest: UInt8 = 255
+                for y in Int(bounds.minY * 2)..<Int(bounds.maxY * 2) where y >= 0 && y < image.height {
+                    for x in Int(bounds.minX * 2)..<Int(bounds.maxX * 2) where x >= 0 && x < image.width {
+                        darkest = min(darkest, image.bytes[(image.height - 1 - y) * image.width + x])
+                    }
+                }
+                if darkest < 128 { printed[word, default: []].append(index) }
+            }
+        }
+        return printed
+    }
+
+    private func assertEveryWordPrintedOnce(_ label: String, _ markdown: String, _ tags: [String],
+                                            count: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let all = tags.flatMap { words($0, count) }
+        let printed = try await printedPages(markdown, words: all)
+        let pages = Set(printed.values.flatMap { $0 })
+        XCTAssertGreaterThan(pages.count, 1, "\(label): taller than a page", file: file, line: line)
+        let missing = all.filter { printed[$0] == nil }
+        let twice = all.filter { (printed[$0]?.count ?? 0) > 1 }
+        XCTAssertEqual(missing, [], "\(label): lost", file: file, line: line)
+        XCTAssertEqual(twice, [], "\(label): printed on two pages \(twice.prefix(3).map { "\($0) \(printed[$0] ?? [])" })",
+                       file: file, line: line)
+    }
+
+    func testATallBlockOfTextIsCutBetweenLines() async throws {
+        let p = words("p", 900).joined(separator: " ")
+        try await assertEveryWordPrintedOnce("paragraph", p, ["p"], count: 900)
+        try await assertEveryWordPrintedOnce("list item", "- " + words("i", 900).joined(separator: " "), ["i"], count: 900)
+        try await assertEveryWordPrintedOnce("quote", "> " + words("q", 900).joined(separator: " "), ["q"], count: 900)
+        try await assertEveryWordPrintedOnce("alert", "> [!NOTE]\n> " + words("a", 900).joined(separator: " "),
+                                            ["a"], count: 900)
+        try await assertEveryWordPrintedOnce("summary", "<details>\n<summary>" + words("d", 700).joined(separator: " ")
+                                                + "</summary>\n\nBody.\n\n</details>", ["d"], count: 700)
+        try await assertEveryWordPrintedOnce("footnotes", "Text[^1].\n\n[^1]: " + words("f", 900).joined(separator: " "),
+                                            ["f"], count: 900)
+        try await assertEveryWordPrintedOnce("code", "```\n" + words("c", 90).map { "\($0) a line of code" }
+                                                .joined(separator: "\n") + "\n```", ["c"], count: 90)
+    }
+
+    /// One table row taller than a page: all its cells are cut at one gap
+    /// between lines that each of them has — cells of different lengths.
+    func testATableRowTallerThanAPageIsCutBetweenLinesOfEveryCell() async throws {
+        let markdown = "| A | B |\n|---|---|\n| before | row |\n| " + words("r", 700).joined(separator: " ")
+            + " | " + words("s", 250).joined(separator: " ") + " |\n| after | row |"
+        let all = words("r", 700) + words("s", 250)
+        let printed = try await printedPages(markdown, words: all)
+        XCTAssertGreaterThan(Set(printed.values.flatMap { $0 }).count, 1)
+        XCTAssertEqual(all.filter { printed[$0] == nil }, [], "lost")
+        XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
+    }
+
+    /// The gaps no line crosses, in their middle; lines that overlap (side
+    /// by side cells, a taller line) leave no gap between them.
+    func testCutsAreTheGapsNoLineCrosses() {
+        // PDF space, a block 100 tall: lines at 0-17, 18-35 (from the top),
+        // a side-by-side line 30-50, then 60-80.
+        let lines = [CGRect(x: 0, y: 83, width: 50, height: 17), CGRect(x: 0, y: 65, width: 50, height: 17),
+                     CGRect(x: 60, y: 50, width: 50, height: 20), CGRect(x: 0, y: 20, width: 50, height: 20)]
+        XCTAssertEqual(PrintedLineCuts.cuts(lines: lines, height: 100), [17.5, 55])
+        XCTAssertEqual(PrintedLineCuts.cuts(lines: [], height: 100), [])
+    }
+
+    /// Pagination: a block of text ends each slice at the last gap that
+    /// fits and resumes right there; a table keeps its row cuts and cuts a
+    /// row only where no row cut fits; with no gap at all, the room's end.
+    func testSlicesEndAtTheLastLineThatFits() {
+        let gaps = stride(from: CGFloat(17), to: 2000, by: 17).map { $0 }
+        var text = PrintRhythm.Block(height: 2000, spacingAbove: 0, keepsWithNext: false)
+        text.lineCuts = gaps
+        let slices = PrintRhythm.paginate([text], pageHeight: 700)
+        XCTAssertEqual(slices.first?.height, 697)
+        for (slice, next) in zip(slices, slices.dropFirst()) {
+            XCTAssertEqual(next.offset, slice.offset + slice.height, "resumes at the cut, no overlap")
+            XCTAssertTrue(gaps.contains(slice.offset + slice.height), "ends at a gap")
+        }
+        XCTAssertEqual(slices.last.map { $0.offset + $0.height }, 2000)
+
+        var table = PrintRhythm.Block(height: 1900, spacingAbove: 0, keepsWithNext: false,
+                                      cuts: [100, 200, 1700], cutOverlap: 1, repeatedHead: 30)
+        table.lineCuts = stride(from: CGFloat(217), to: 1700, by: 17).map { $0 }
+        let tableSlices = PrintRhythm.paginate([table], pageHeight: 700)
+        XCTAssertEqual(tableSlices[0].height, 200, "the row cut, not a line in the next row")
+        XCTAssertEqual(tableSlices[1].offset, 199, "after a row cut: its rule again")
+        let inRow = tableSlices[1].offset + tableSlices[1].height
+        XCTAssertTrue(table.lineCuts.contains(inRow), "inside the tall row: a gap between its lines")
+        XCTAssertEqual(tableSlices[2].offset, inRow, "resumes there, no overlap")
+
+        let plain = PrintRhythm.Block(height: 1500, spacingAbove: 0, keepsWithNext: false)
+        XCTAssertEqual(PrintRhythm.paginate([plain], pageHeight: 700).first?.height, 700, "no gaps: the room's end")
     }
 }
