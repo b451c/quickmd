@@ -83,6 +83,10 @@ final class RecentDocumentsStore: ObservableObject {
         /// asked once per opening or rename of a window's file and at most
         /// once per reader's click, never by the filter, the seed or the menu.
         var resolveCanonicalPath: @MainActor (URL, @escaping @MainActor (String?) -> Void) -> Void
+        /// The remembered reading places (T2c, O2): a clear forgets them all,
+        /// a removed row that file's. Nil: none are kept (tests that are not
+        /// about them).
+        var readingPlaces: ReadingPlacesStore? = nil
     }
 
     /// What the store knows of a window: the file it shows (in the entry
@@ -256,6 +260,23 @@ final class RecentDocumentsStore: ObservableObject {
             }
         }
         return path
+    }
+
+    /// THE resolution of a file's canonical path (symlinks resolved, the
+    /// volume's letter case), for the live store and for the reading places'
+    /// key (`ReadingPlaces.key`, on its OWN queue,
+    /// `ReadingPlacesStore.resolutionQueue`): off the main thread, the
+    /// answer on the main actor, later; nil when it cannot be read. One
+    /// serial utility queue per user: a share that went away holds that
+    /// queue until its timeout, never the main thread, never the other
+    /// user's queue, and never more than one thread of the pool each.
+    /// Answers are only hints (each completion checks the state again).
+    nonisolated static func resolveCanonicalPath(_ url: URL, on queue: DispatchQueue = resolutionQueue,
+                                                 _ done: @escaping @MainActor (String?) -> Void) {
+        queue.async {
+            let path = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
+            Task { @MainActor in done(path) }
+        }
     }
 
     /// The stored key of a removed row: FNV-1a 64 of `fileKey`.
@@ -510,7 +531,9 @@ final class RecentDocumentsStore: ObservableObject {
         rowOwners.removeAll()
         pendingAnswers.removeAll()
         setRemovedKeys([])
-        // Spec T2c (O2): forget every remembered reading position here.
+        // Every remembered reading place too (O2), for every clear: the
+        // sidebar's, Clear Menu's, AppKit's own through the gate.
+        environment.readingPlaces?.forgetAll()
     }
 
     /// The only writer of the removed rows: capped oldest first, persisted
@@ -560,7 +583,8 @@ final class RecentDocumentsStore: ObservableObject {
         notePolicy.refuse(openDocuments(matching: keys))
         let hashes = keys.map(StableHash.fnv1a64)
         setRemovedKeys(removedOrder.filter { !hashes.contains($0) } + hashes)
-        // Spec T2c (O2): forget the remembered reading position of these keys here.
+        // And the file's remembered reading place, in every spelling known (O2).
+        environment.readingPlaces?.forget(fileKeys: keys)
     }
 
     /// The open documents that match `keys` and that the policy refuses.
@@ -576,6 +600,8 @@ final class RecentDocumentsStore: ObservableObject {
     /// file once, so an older token of that name is a closed window.
     private func reopen(_ refused: [AnyObject], as url: URL, keys: [String]) {
         notePolicy.release(refused)
+        // Its window may remember its reading place again (T2c, C4).
+        environment.readingPlaces?.release(fileKeys: keys)
         let owner = rememberedOrder.last { rememberedWindows[$0].map { keys.contains($0.key) } ?? false }
         register(url, owner: owner)
     }
@@ -740,18 +766,15 @@ extension RecentDocumentsStore.Environment {
                 return .init(notes: notes, clears: clears, opens: opens)
             },
             defaults: .standard,
-            resolveCanonicalPath: { url, done in
-                // One serial utility queue: a share that went away holds
-                // this queue until its timeout, never the main thread, and
-                // never more than one thread of the pool. Answers are only
-                // hints (each completion checks the state again).
-                canonicalPathQueue.async {
-                    let path = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
-                    Task { @MainActor in done(path) }
-                }
-            })
+            resolveCanonicalPath: { url, done in RecentDocumentsStore.resolveCanonicalPath(url, done) },
+            readingPlaces: .shared)
     }
 }
 
 /// Where `Environment.appKit` resolves canonical paths (see there).
 private let canonicalPathQueue = DispatchQueue(label: "pl.falami.studio.QuickMD.recent-canonical-path", qos: .utility)
+
+extension RecentDocumentsStore {
+    /// The recent list's resolution queue (`resolveCanonicalPath`).
+    nonisolated static var resolutionQueue: DispatchQueue { canonicalPathQueue }
+}

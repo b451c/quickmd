@@ -360,9 +360,9 @@ final class ListContentTests: XCTestCase {
         XCTAssertFalse(shape(blocks).contains { $0.hasPrefix("C") }, "\(shape(blocks))")
     }
 
-    /// A picture, a table, a quote or a formula under an item stays at the
-    /// margin (only code is indented), but it is the item's: code after it
-    /// is still the item's code and the numbering goes on.
+    /// A picture, a table, a quote or a formula under an item is the item's:
+    /// it starts at the item's text (1.17, T4), code after it is still the
+    /// item's code and the numbering goes on.
     /// GitHub: all of them and every `<pre><code>code after …` inside the
     /// first `<li>`, then `<li><p>Next</p></li>`.
     func testOtherBlocksUnderAnItemKeepTheListGoing() throws {
@@ -394,17 +394,23 @@ final class ListContentTests: XCTestCase {
         let codes = blocks.filter { if case .codeBlock = $0.content { return true }; return false }
         XCTAssertEqual(codes.count, 4, "\(shape(blocks))")
         let itemX = try itemTextX(blocks[0])
-        for code in codes { XCTAssertEqual(code.listIndent, itemX, accuracy: 0.01) }
+        for block in blocks.dropFirst().dropLast() { XCTAssertEqual(block.listIndent, itemX, accuracy: 0.01, block.id) }
+        XCTAssertEqual(blocks.dropFirst().dropLast().map { $0.id.prefix(while: { $0 != "-" }) },
+                       ["image", "code", "table", "code", "blockquote", "code", "math", "code"])
         let next = try XCTUnwrap(blocks.last)
         XCTAssertEqual(try paragraphs(next).first?.text, "2. Next")
         XCTAssertEqual(try itemTextX(next), itemX, accuracy: 0.01)
     }
 
-    /// Only a code block is drawn at the item's text; a diagram fence under
-    /// an item is not indented (its views know nothing of an indent).
-    func testADiagramFenceUnderAnItemIsNotIndented() {
+    /// A diagram or svg fence under an item starts at the item's text, as a
+    /// code fence does (1.17, O10 (b); until 1.16 both stayed at the margin).
+    /// GitHub: `<li><p>item</p><div class="highlight highlight-source-mermaid">…</div>
+    /// <div class="highlight highlight-text-xml-svg">…</div></li>` (it draws them as code).
+    func testADiagramFenceUnderAnItemStartsAtTheItemText() throws {
         let blocks = parse("- item\n\n  ```mermaid\n  graph TD; A-->B\n  ```\n\n  ```svg\n  <svg/>\n  ```")
-        for block in blocks.dropFirst() { XCTAssertEqual(block.listIndent, 0, block.id) }
+        XCTAssertEqual(blocks.map(\.id), ["text-0", "mermaid-1", "svg-2"])
+        let itemX = try itemTextX(blocks[0])
+        for block in blocks.dropFirst() { XCTAssertEqual(block.listIndent, itemX, accuracy: 0.01, block.id) }
     }
 
     /// The code box never moves in more than half the column, in the
@@ -417,14 +423,14 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape([code]).first, "C>:code")
         let width: CGFloat = 200
         XCTAssertGreaterThan(code.listIndent, width / 2)
-        XCTAssertEqual(BlockLayout.Code.leadingInset(listIndent: code.listIndent, contentWidth: width), width / 2)
+        XCTAssertEqual(BlockLayout.ListInset.leading(listIndent: code.listIndent, contentWidth: width), width / 2)
         XCTAssertEqual(BlockLayout.Code.textWidth(contentWidth: width, listIndent: code.listIndent),
                        width / 2 - 2 * BlockLayout.Code.horizontalPadding)
         // The row is measured at that width: as a flat block at half the column.
         let flat = code.withListIndent(0)
         XCTAssertEqual(measure([code], width: width).table.heights[0],
                        measure([flat], width: width / 2).table.heights[0])
-        XCTAssertEqual(BlockLayout.Code.leadingInset(listIndent: 30, contentWidth: width), 30)
+        XCTAssertEqual(BlockLayout.ListInset.leading(listIndent: 30, contentWidth: width), 30)
     }
 
     /// Print has no list gutter (SwiftUI `Text` ignores the paragraph
@@ -842,7 +848,9 @@ final class ListContentTests: XCTestCase {
     /// document parses to the
     /// dump captured on the code BEFORE them (release/1.16 89971ab). The
     /// indents were captured as `symbolicIndent` expressions and are
-    /// compared by value with the current font.
+    /// compared by value with the current font. Changed on purpose since:
+    /// a rule inside an item (documents 2 and 8) starts at the item's text
+    /// (1.17, T4; GitHub `<li>…<hr></li>`), placed as an item paragraph.
     func testThePerLineShortcutsChangeNoOutput() throws {
         let captured = [
         """
@@ -853,7 +861,7 @@ final class ListContentTests: XCTestCase {
         """
         text src0 | 1. a «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨2. ⟩-W⟨⟩»
         text src2 |     para «g+W⟨2. ⟩-W⟨    ⟩;g+W⟨2. ⟩-W⟨⟩»
-        text src3 | ──────────────────────────────── «0;0»
+        text src3 |     ──────────────────────────────── «g+W⟨2. ⟩-W⟨    ⟩;g+W⟨2. ⟩-W⟨⟩»
         text src5 | 2. b «g+W⟨⟩-W⟨⟩;g+W⟨2. ⟩-W⟨⟩»
         """,
         """
@@ -888,7 +896,7 @@ final class ListContentTests: XCTestCase {
         """,
         """
         text src0 | ☐ t «g+W⟨⟩-W⟨⟩;g+W⟨☐ ⟩-W⟨⟩» |     1. a «g+W⟨2. ⟩-W⟨1. ⟩;g+W⟨    2. ⟩-W⟨⟩» |     2. b «g+W⟨⟩-W⟨⟩;g+W⟨    2. ⟩-W⟨⟩»
-        text src4 | ──────────────────────────────── «0;0»
+        text src4 |     ──────────────────────────────── «g+W⟨☐ ⟩-W⟨    ⟩;g+W⟨☐ ⟩-W⟨⟩»
         text src5 | ☑ u «g+W⟨⟩-W⟨⟩;g+W⟨☑ ⟩-W⟨⟩»
         """
         ]

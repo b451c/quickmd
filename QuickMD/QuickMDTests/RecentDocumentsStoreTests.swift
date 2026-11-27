@@ -41,6 +41,9 @@ final class RecentDocumentsStoreTests: XCTestCase {
         var openGate: (@MainActor (AnyObject) -> Void)?
         /// The test's own defaults (`TemporaryDefaults`), never the real ones.
         let defaults: UserDefaults
+        /// The remembered reading places the store forgets (T2c), over the
+        /// same test defaults; nil for the tests that are not about them.
+        var readingPlaces: ReadingPlacesStore?
         /// Canonical paths by path (a symlink's target, the volume's letter
         /// case); a path not in it cannot be read. No real file is touched.
         var canonical: [String: String] = [:]
@@ -84,7 +87,8 @@ final class RecentDocumentsStoreTests: XCTestCase {
                 resolveCanonicalPath: { [unowned self] url, done in
                     canonicalReads += 1
                     pending.append((url, done))
-                })
+                },
+                readingPlaces: readingPlaces)
         }
 
         private func put(_ url: URL) {
@@ -1310,5 +1314,241 @@ final class RecentDocumentsStoreTests: XCTestCase {
         store.noteOpened(bundledDocument, window: UUID())
         XCTAssertEqual(store.documents, [])
         XCTAssertEqual(system.noted, [])
+    }
+
+    // MARK: - Reading places (T2c, O2): "Clear Menu" and "Clear list" forget all, a removed row its own
+    //
+    // Negative controls (each checked by breaking the code on purpose):
+    // no forgetting in the clear policy → `testEveryClearForgetsEveryReadingPlace`;
+    // none in `hide` → `testRemovingARowForgetsThatDocumentsPlaceOnly` and
+    // `testRemovingTheRealPathForgetsThePlaceStoredUnderTheLink`; only the
+    // clicked spelling forgotten → the latter; the list's "opened again" not
+    // releasing the window → `testAWindowOpenAtAClearStoresNoPlaceUntilItsDocumentIsOpenedAgain`.
+
+    /// A remembered place for each of `names`, as a reader leaves them.
+    private func rememberPlaces(_ names: [String], in places: ReadingPlacesStore) {
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
+            .parse((0..<10).map { "Paragraph \($0)." }.joined(separator: "\n\n"))
+        for name in names {
+            places.save(NavigationPlace(block: blocks[4], row: 4, offset: 20, blockHeight: 80), for: doc(name),
+                        key: ReadingPlaces.key(for: doc(name), canonicalPath: nil))
+        }
+    }
+
+    private func makeReadingPlaces() -> ReadingPlacesStore {
+        let places = ReadingPlacesStore(defaults: suite.defaults, mayRemember: { _ in true })
+        system.readingPlaces = places
+        return places
+    }
+
+    /// Every clear forgets every place, whoever asks: the sidebar's "Clear
+    /// list" and our Open Recent's "Clear Menu" (both `clear()`), AppKit's
+    /// own Clear Menu where the system's Open Recent is healthy (through the
+    /// clear gate), and a clear in a process whose gate is not installed.
+    func testEveryClearForgetsEveryReadingPlace() {
+        let places = makeReadingPlaces()
+        let store = makeStore()
+        let key = ReadingPlacesStore.defaultsKey
+
+        rememberPlaces(["a", "b"], in: places)
+        XCTAssertEqual(places.entries.count, 2)
+        store.clear()
+        XCTAssertEqual(places.entries, [], "Clear list")
+        XCTAssertNil(suite.defaults.object(forKey: key))
+
+        rememberPlaces(["a", "b"], in: places)
+        store.openRecentMenuEnvironment(open: { _, _ in }, reportFailure: { _ in }).clear()
+        XCTAssertEqual(places.entries, [], "our Open Recent's Clear Menu")
+
+        rememberPlaces(["a", "b"], in: places)
+        system.appKitClears()
+        XCTAssertEqual(places.entries, [], "AppKit's own Clear Menu, through the gate")
+
+        rememberPlaces(["a"], in: places)
+        // A process where the clear gate could not be installed.
+        system.clearGate = nil
+        let ungated = makeStore(installingGates: false)
+        ungated.clear()
+        XCTAssertEqual(places.entries, [], "no gate: the clear policy runs after the system clear")
+        XCTAssertNil(suite.defaults.object(forKey: key))
+    }
+
+    /// What the preferences FILE holds of the reading places right now, read
+    /// from disk (not through the defaults' in-process cache): what a crash,
+    /// a force quit or a second copy of the app would find.
+    private func placesOnDisk() -> [ReadingPlaces.Entry] {
+        guard let stored = NSDictionary(contentsOf: suite.plistURL),
+              let data = stored[ReadingPlacesStore.defaultsKey] as? Data else { return [] }
+        return ReadingPlaces.decoded(from: data).entries
+    }
+
+    /// Places remembered and on disk (the precondition of every clear below).
+    private func rememberPlacesOnDisk(_ names: [String], in places: ReadingPlacesStore) {
+        rememberPlaces(names, in: places)
+        XCTAssertTrue(CFPreferencesAppSynchronize(suite.suiteName as CFString))
+        XCTAssertEqual(placesOnDisk().count, names.count, "on disk before the clear")
+    }
+
+    /// Every clear reaches the DISK at once (review round 4 G1: the system's
+    /// Clear Menu left the places in the preferences file until the next
+    /// quit): Clear list, our Open Recent's Clear Menu, AppKit's own Clear
+    /// Menu through the gate, a process without the gate — and a row's
+    /// remove for its document's place. Each is written and handed to the
+    /// preferences daemon before the action returns (`flushes`), and the
+    /// file read from disk right after holds nothing of it. (The daemon
+    /// writes a test suite's file promptly either way; the flush count is
+    /// what fails without the fix.)
+    func testEveryClearForgetsTheReadingPlacesOnDiskAtOnce() {
+        let places = makeReadingPlaces()
+        system.urls = [doc("a"), doc("b")]
+        let store = makeStore()
+        var flushes = 0
+        func flushedOnce(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+            #if DEBUG
+            XCTAssertEqual(places.flushes, flushes + 1, label, file: file, line: line)
+            flushes = places.flushes
+            #endif
+        }
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        store.clear()
+        flushedOnce("Clear list")
+        XCTAssertEqual(placesOnDisk(), [], "Clear list")
+
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        store.openRecentMenuEnvironment(open: { _, _ in }, reportFailure: { _ in }).clear()
+        flushedOnce("our Open Recent's Clear Menu")
+        XCTAssertEqual(placesOnDisk(), [], "our Open Recent's Clear Menu")
+
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        system.appKitClears()
+        flushedOnce("AppKit's own Clear Menu")
+        XCTAssertEqual(placesOnDisk(), [], "AppKit's own Clear Menu")
+
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        system.clearGate = nil
+        makeStore(installingGates: false).clear()
+        flushedOnce("no gate")
+        XCTAssertEqual(placesOnDisk(), [], "no gate")
+
+        rememberPlacesOnDisk(["a", "b"], in: places)
+        system.urls = [doc("a"), doc("b")]
+        makeStore().remove(doc("a"))
+        flushedOnce("a row's remove")
+        XCTAssertEqual(placesOnDisk().map(\.path), [ReadingPlaces.key(for: doc("b"), canonicalPath: nil)],
+                       "a row's remove")
+
+        // A clear while this process holds no place at all still removes
+        // what the file holds (another copy of the app wrote it).
+        places.forgetAll()
+        let other = ReadingPlacesStore(defaults: suite.defaults, mayRemember: { _ in true })
+        rememberPlacesOnDisk(["a", "b"], in: other)
+        places.forgetAll()
+        XCTAssertEqual(placesOnDisk(), [], "the other copy's places")
+    }
+
+    /// Removing one document's row forgets that document's place only — in
+    /// the spelling the row has, and in another spelling of the same file.
+    func testRemovingARowForgetsThatDocumentsPlaceOnly() {
+        let places = makeReadingPlaces()
+        system.urls = [doc("a"), doc("b"), doc("c")]
+        let store = makeStore()
+        rememberPlaces(["a", "b", "c"], in: places)
+        store.remove(doc("b"))
+        XCTAssertEqual(places.entries.map(\.path), [doc("c").path, doc("a").path])
+        store.remove(URL(fileURLWithPath: "/RecentDocumentsStoreTests/./a.md", isDirectory: false))
+        XCTAssertEqual(places.entries.map(\.path), [doc("c").path])
+    }
+
+    /// A window on `link/x` stored its place under that spelling; the row
+    /// removed is the real path: the place goes too (the window's known
+    /// spellings, no file touched at the click).
+    func testRemovingTheRealPathForgetsThePlaceStoredUnderTheLink() {
+        linkTheFolders(["x"])
+        let places = makeReadingPlaces()
+        let store = makeStore()
+        store.noteOpened(link("x"), window: UUID())
+        system.resolvePending()
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
+            .parse("One.\n\nTwo.\n\nThree.")
+        // The window on link/x stores under its canonical key (resolved
+        // once at its opening).
+        places.save(NavigationPlace(block: blocks[2], row: 2, offset: 5, blockHeight: 20), for: link("x"),
+                    key: ReadingPlaces.key(for: link("x"), canonicalPath: system.canonical[link("x").path]))
+        XCTAssertEqual(places.entries.count, 1)
+        store.remove(real("x"))
+        XCTAssertEqual(places.entries, [])
+    }
+
+    /// A place stored in an EARLIER launch by a window on a symlinked folder,
+    /// or in another letter case, is forgotten by a remove of the row in any
+    /// spelling (review C2): it was stored under the canonical key, which the
+    /// list's remove forgets at once (the real path) or once resolved (the
+    /// link, the other case). No window of this launch shows the file.
+    func testARemoveInAnySpellingForgetsAPlaceStoredInAnEarlierLaunch() {
+        linkTheFolders(["x"])
+        let upper = URL(fileURLWithPath: "/RecentDocumentsStoreTests/Notes.MD", isDirectory: false)
+        let onDisk = URL(fileURLWithPath: "/RecentDocumentsStoreTests/notes.md", isDirectory: false)
+        system.canonical[upper.path] = onDisk.path
+        system.canonical[onDisk.path] = onDisk.path
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
+            .parse("One.\n\nTwo.\n\nThree.")
+        let place = NavigationPlace(block: blocks[2], row: 2, offset: 5, blockHeight: 20)
+        for (opened, removed) in [(link("x"), real("x")), (real("x"), link("x")), (upper, onDisk), (onDisk, upper)] {
+            // The earlier launch: its window resolved the canonical path.
+            let places = makeReadingPlaces()
+            places.save(place, for: opened, key: ReadingPlaces.key(for: opened, canonicalPath: system.canonical[opened.path]))
+            XCTAssertEqual(places.entries.count, 1)
+            // This launch: the row is removed; nothing of it is open.
+            system.urls = [removed]
+            let store = makeStore()
+            store.remove(removed)
+            system.resolvePending()
+            XCTAssertEqual(places.entries, [], "stored through \(opened.path), removed as \(removed.path)")
+        }
+    }
+
+    /// A window open at a clear (or at its row's remove) stores no place
+    /// at any save point until its document is opened again — the flag is
+    /// set by the clear itself (review C4), so it holds whether or not
+    /// AppKit still lists the document when the window closes — and the
+    /// list's own "opened again" releases it.
+    func testAWindowOpenAtAClearStoresNoPlaceUntilItsDocumentIsOpenedAgain() {
+        let places = makeReadingPlaces()
+        let store = makeStore()
+        let document = system.openDocument(doc("a"))
+        store.noteOpened(doc("a"), window: UUID())
+        let window = UUID()
+        places.windowOpened(window)
+        places.window(window, hasKey: ReadingPlaces.key(for: doc("a"), canonicalPath: nil))
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
+            .parse((0..<10).map { "Paragraph \($0)." }.joined(separator: "\n\n"))
+        func leave(_ row: Int, at point: ReadingPlacesStore.SavePoint = .appResignsActive) {
+            places.readerLeaves(window, url: doc("a"),
+                                place: NavigationPlace(block: blocks[row], row: row, offset: 5, blockHeight: 20), at: point)
+        }
+        leave(3)
+        XCTAssertEqual(places.entries.map(\.line), [blocks[3].sourceLine])
+
+        store.clear()
+        XCTAssertTrue(places.isRefused(window))
+        do {
+            // AppKit no longer lists the document as its window closes.
+            system.open.removeAll()
+            for point in ReadingPlacesStore.SavePoint.allCases where point != .windowCloses { leave(5, at: point) }
+            XCTAssertEqual(places.entries, [])
+            system.open = [document]
+        }
+        system.appKitOpensAgain(document)
+        XCTAssertFalse(places.isRefused(window), "opened again: its place is remembered again")
+        leave(6)
+        XCTAssertEqual(places.entries.map(\.line), [blocks[6].sourceLine])
+
+        store.remove(doc("a"))
+        XCTAssertTrue(places.isRefused(window))
+        leave(7)
+        XCTAssertEqual(places.entries, [])
+        store.noteOpenedAgain(doc("a"))
+        leave(8)
+        XCTAssertEqual(places.entries.map(\.line), [blocks[8].sourceLine])
     }
 }

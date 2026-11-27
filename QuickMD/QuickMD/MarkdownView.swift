@@ -164,6 +164,19 @@ struct MarkdownView: View {
     /// on demand. A reference in @State on purpose: the coordinator fills it,
     /// nothing observes it, so scrolling never re-evaluates this body (E-D1).
     @State private var readingPosition = DocumentReadingPosition()
+    /// Go ▸ Back / Forward (⌘[ / ⌘]): this tab's jumps — Contents clicks and
+    /// in-document links — with where the reader was when they made each.
+    /// Kept across re-parses (the places are found again when used),
+    /// forgotten at close; never stored.
+    @State private var history = NavigationHistory()
+    /// This window's reopen where the reader stopped (T2c): the place
+    /// looked up at once under the file's own spelling, the canonical key
+    /// when it comes, whether an explicit navigation spoke for this open,
+    /// whether the reader was shown content (`ReopenSession`).
+    @State private var reopen = ReopenSession()
+    /// The file whose key is being resolved (a late answer for an older
+    /// name is dropped); nil until the window looked its place up.
+    @State private var readingPlaceURL: URL?
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
@@ -307,7 +320,7 @@ struct MarkdownView: View {
             // Table of Contents sidebar
             if isToCVisible && !headings.isEmpty && !isReadingMode {
                 TableOfContentsView(headings: headings, onSelect: { targetId in
-                    selectHeading(targetId)
+                    selectHeading(targetId, isJump: true)
                 }, onCopy: { entry in
                     copySection(entry)
                 }, onCollapse: {
@@ -380,6 +393,11 @@ struct MarkdownView: View {
                         // half: not covered.
                         isCovered: graphicPreview != nil || (editSession.isActive && !isSideBySide),
                         readingPosition: readingPosition,
+                        // A place names the parse's row, by block id (the
+                        // rows the list leaves out are not counted).
+                        documentRow: { blockId, row in
+                            containers.documentRow(ofReportedBlock: blockId, listRow: row)
+                        },
                         column: documentColumn
                     )
                     .frame(maxWidth: .infinity)
@@ -768,6 +786,10 @@ struct MarkdownView: View {
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
         .focusedSceneValue(\.foldAllAction, { applyFoldAll($0) })
+        // Go ▸ Back / Forward (⌘[ / ⌘]): per tab, off while editing or
+        // while the picture preview covers the document.
+        .focusedSceneValue(\.navigationMenuState, navigationMenuState)
+        .focusedSceneValue(\.navigationAction, { navigate($0) })
         .focusedSceneValue(\.toggleSourceEditAction, { toggleSourceEdit() })
         .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
@@ -788,6 +810,9 @@ struct MarkdownView: View {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
             editSession.environment.documentURL = url
+            // The reading place follows the file to its new key (one key per
+            // file: the old name's entry must not survive the rename).
+            if let url, readingPlaceURL != nil { resolveReadingPlaceKey(for: url) }
             startWatching(url)
             if fileMissing {
                 withAnimation(.easeInOut(duration: 0.2)) { fileMissing = false }
@@ -798,8 +823,51 @@ struct MarkdownView: View {
         }
     }
 
-    var body: some View {
+    /// `sourceEditStack` plus the moments a reader leaves the document, when
+    /// its place is stored for the next opening (T2c, D9.3), and the moment
+    /// a background tab is shown, when a place still pending is put back
+    /// (D9.4). Each is one notification: nothing runs per scroll, nothing on
+    /// a timer. One more split for the type-checker's budget.
+    private var rememberingStack: some View {
         sourceEditStack
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            // Another tab selected, another window or app in front.
+            guard let window = note.object as? NSWindow, window === hostWindow else { return }
+            readerLeaves(at: .windowResignsKey)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            guard let window = note.object as? NSWindow, window === hostWindow else { return }
+            readerLeaves(at: .windowCloses)
+        }
+        // Automatic termination is on: a quit alone is not a reliable moment.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            readerLeaves(at: .appResignsActive)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willHideNotification)) { _ in
+            readerLeaves(at: .appHides)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            readerLeaves(at: .appTerminates)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            // A tab restored in the background is shown now.
+            guard !reopen.hasShownContent, let window = note.object as? NSWindow, window === hostWindow else { return }
+            applyPendingReopen()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            // Shown without becoming key (opened behind the front window).
+            guard !reopen.hasShownContent, let window = note.object as? NSWindow, window === hostWindow else { return }
+            applyPendingReopen()
+        }
+        // The window is known only after the first layout: a place whose
+        // table landed before that is put back now.
+        .onChange(of: hostWindow != nil) { known in
+            if known { applyPendingReopen() }
+        }
+    }
+
+    var body: some View {
+        rememberingStack
         .environment(\.openURL, OpenURLAction { url in
             handleLinkActivation(url)
             return .handled
@@ -970,6 +1038,10 @@ struct MarkdownView: View {
                 requestScroll(to: target, anchor: .top, animated: false)
             }
             followCrossDocumentAnchor()
+            // Where the reader stopped last time — unless one of the two above
+            // (or any explicit navigation before) spoke for this open: they
+            // win, D9.2, through `requestScroll` (`ReopenSession.navigated`).
+            applyPendingReopen()
             // The find bar's matches index the PREVIOUS parse's blocks: count
             // again over these (and the measured strings just installed).
             rerunSearchAfterReparse()
@@ -1028,11 +1100,14 @@ struct MarkdownView: View {
             if firstTableForParse {
                 rerunSearchAfterReparse()
                 followCrossDocumentAnchor()
+                applyPendingReopen()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CrossDocumentAnchors.requested)) { note in
             // `other.md#section` clicked in another window while this one shows other.md.
             guard let documentURL, note.object as? String == CrossDocumentAnchors.key(for: documentURL) else { return }
+            // The link decides where this document shows: its scroll request
+            // speaks for this open (a remembered place never applies after it).
             followCrossDocumentAnchor()
         }
         .onChange(of: searchText) { newValue in
@@ -1062,6 +1137,8 @@ struct MarkdownView: View {
                 // Menu / "Clear list" stay cleared.
                 RecentDocumentsStore.shared.noteOpened(url, window: editAccessToken)
             }
+            // Where this document was left last time (once per window).
+            lookUpReadingPlace()
             startWatching(documentURL)
             // NSEvent.addLocalMonitorForEvents is GLOBAL for the app process —
             // every visible MarkdownView (one per open tab) registers its own
@@ -1481,14 +1558,63 @@ struct MarkdownView: View {
     /// effort until the next save (the headings come from the saved parse)
     /// and the hidden list stays where the reader was; side by side the
     /// headings are the preview's (the buffer's) and the preview scrolls too.
-    private func selectHeading(_ targetId: String, animated: Bool = true) {
+    /// `isJump`: the reader's own jump, which Go ▸ Back returns from (D8.1);
+    /// false for a cross-document open.
+    private func selectHeading(_ targetId: String, animated: Bool = true, isJump: Bool) {
         if editSession.isActive {
             if let entry = headings.first(where: { $0.id == targetId }) {
                 editSession.editor.scroll(toLine: entry.sourceLine)
             }
             guard isSideBySide else { return }
         }
+        if isJump { recordJump(to: targetId) }
         requestScroll(to: targetId, anchor: .top, animated: animated)
+    }
+
+    // MARK: - Go ▸ Back / Forward (v1.17 T2b)
+
+    /// A Contents click or an in-document link to `targetId`, about to
+    /// scroll: remembered with where the reader is NOW — the place is asked
+    /// for here, once, never per scroll (`NavigationHistory.recordJump`).
+    /// Nothing while Source Edit is active (Back is off then; the editor
+    /// scrolls, and side by side the preview shows unsaved text). A
+    /// ⌘-click, a click and the keyboard reach here alike: every one of them
+    /// is the same Contents action or the same link handler.
+    private func recordJump(to targetId: String) {
+        guard !editSession.isActive else { return }
+        history.recordJump(toBlock: targetId, in: cachedBlocks, from: readingPosition,
+                           fontScale: CGFloat(renderedFontScale))
+    }
+
+    /// What the Go menu may do in this tab now: off while Source Edit is
+    /// active and while the picture / diagram preview covers the document.
+    private var navigationMenuState: NavigationMenuState {
+        NavigationMenuState(history: history, isEditing: editSession.isActive, isCovered: graphicPreview != nil)
+    }
+
+    /// Go ▸ Back / Forward (⌘[ / ⌘]). Gated by the menu's own state (a stale
+    /// key equivalent does nothing). The place is found in the parse shown
+    /// now and gone to by an ordinary scroll request — animated, as the jump
+    /// was — so a folded section or a closed `<details>` holding it opens on
+    /// the way (`requestScroll`). Beeps when no entry in that direction can
+    /// be found any more (the history dropped them).
+    private func navigate(_ command: NavigationCommand) {
+        guard navigationMenuState.allows(command) else { return }
+        // The heights of the layout shown now: a place read at another zoom
+        // or width lands on the same line of its block. The space above a
+        // block is the list's: the shown pair (a fold before it changes the
+        // pair), the parse's pair for a block the landing reveals (it lands
+        // among its own neighbours again).
+        let table = measured.table
+        let measuredNow = table.count == cachedBlocks.count
+        guard let landing = history.go(command, in: cachedBlocks, blockHeight: { row in
+                  measuredNow && row < table.heights.count ? table.heights[row] : nil
+              }, gapAbove: { listGapAbove(documentRow: $0) }),
+              landing.row < cachedBlocks.count else {
+            NSSound.beep()
+            return
+        }
+        requestScroll(to: cachedBlocks[landing.row].id, anchor: .init(landing.target), animated: true)
     }
 
     /// The fragment of an `other.md#section` link that opened (or brought
@@ -1496,11 +1622,110 @@ struct MarkdownView: View {
     /// list has a height table for these blocks: a scroll request before that
     /// finds no row and is dropped, so a new window waits for its first
     /// layout (parse transaction or the first heights task). A freshly opened
-    /// window jumps without animation.
-    private func followCrossDocumentAnchor() {
+    /// window jumps without animation. Not a jump of THIS window's reader:
+    /// Go ▸ Back has nothing to return to here. True when a fragment was
+    /// taken (it wins over the place the reader stopped at, D9.2).
+    @discardableResult
+    private func followCrossDocumentAnchor() -> Bool {
         guard !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
-              let fragment = CrossDocumentAnchors.shared.take(for: documentURL) else { return }
-        followAnchor(fragment, animated: false)
+              let fragment = CrossDocumentAnchors.shared.take(for: documentURL) else { return false }
+        followAnchor(fragment, animated: false, isJump: false)
+        return true
+    }
+
+    // MARK: - Reopen where the reader stopped (v1.17 T2c)
+
+    /// Once per window, at its first appearance: the place this document
+    /// was left at, looked up AT ONCE under the file's own spelling without
+    /// touching the disk (for a path with no symlink in it, in its own
+    /// letter case — what Finder, the Dock, Open… and Open Recent hand over
+    /// — that is the canonical key in the list's spelling), then the
+    /// canonical key resolved off the main thread, which confirms it or
+    /// names an alias (`ReopenSession`). The open never waits for it
+    /// (constraint 27).
+    private func lookUpReadingPlace() {
+        guard readingPlaceURL == nil, let url = documentURL else { return }
+        // Known to the store at once: a clear before the key comes refuses
+        // this window too.
+        ReadingPlacesStore.shared.windowOpened(editAccessToken)
+        let fastKey = ReadingPlaces.key(for: url, canonicalPath: nil)
+        reopen.opened(fastKey: fastKey, entry: ReadingPlacesStore.shared.entry(for: url, key: fastKey))
+        resolveReadingPlaceKey(for: url)
+        applyPendingReopen()
+    }
+
+    /// Resolves the canonical key of `url` (`ReadingPlacesStore.resolveKey`,
+    /// its own queue). A key confirmed before (the file was renamed or moved
+    /// while open) hands its place to the new key — one key per file.
+    private func resolveReadingPlaceKey(for url: URL) {
+        let previous = reopen.awaitKey()
+        readingPlaceURL = url
+        ReadingPlacesStore.resolveKey(of: url) { key in
+            // A rename since: that resolution owns the key.
+            guard readingPlaceURL == url else { return }
+            if let previous, previous != key { ReadingPlacesStore.shared.move(from: previous, to: key) }
+            reopen.keyResolved(key) { ReadingPlacesStore.shared.entry(for: url, key: $0) }
+            ReadingPlacesStore.shared.window(editAccessToken, hasKey: key)
+            applyPendingReopen()
+        }
+    }
+
+    /// Puts the reader back at the remembered place (D9.4) at the one moment
+    /// the list first shows this document's content — its first height
+    /// table in a VISIBLE window (the parse transaction or the first heights
+    /// task landed, the window became known, key or visible: a background
+    /// tab restored at launch is shown). `ReopenSession.contentShown`
+    /// decides, once: nothing when an explicit navigation spoke for this
+    /// open (a `#fragment`, a Source Edit landing, a search, a Contents
+    /// click, a link — sticky, however late the key came), while editing,
+    /// or when the reader has moved; else one resolve, one scroll request,
+    /// not animated. No match in the file as it is now: the top.
+    private func applyPendingReopen() {
+        guard !reopen.hasShownContent, !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
+              hostWindow?.isVisible == true else { return }
+        guard let entry = reopen.contentShown(isEditing: editSession.isActive, readerMoved: {
+            readingPosition.place().map { !ReadingPlaces.isAtTheVeryTop($0) } ?? false
+        }) else { return }
+        var work = 0
+        guard let found = ReadingPlaces.resolve(entry, in: cachedBlocks, work: &work),
+              found.row < cachedBlocks.count else { return }
+        // Inside the block a share, which the list keeps until the block's
+        // real height is known (an image still loading, review C6).
+        let target = ReadingPlaces.target(of: entry, gapAbove: listGapAbove(documentRow: found.row) ?? 0)
+        requestScroll(to: cachedBlocks[found.row].id, anchor: .init(target), animated: false, isReopen: true)
+    }
+
+    /// The space above the parse's row `row` as the list lays it out now:
+    /// the shown pair (a fold or a closed `<details>` before it changes the
+    /// pair), the parse's own pair for a block a landing reveals (it lands
+    /// among its own neighbours again). Nil before the first height table.
+    private func listGapAbove(documentRow row: Int) -> CGFloat? {
+        let table = measured.table
+        guard table.count == cachedBlocks.count, row >= 0, row < table.count else { return nil }
+        if let shown = containers.presentation, let listRow = shown.shownRow(ofDocumentRow: row) {
+            return shown.table.spacing(listRow)
+        }
+        return table.spacing(row)
+    }
+
+    /// The reader leaves the document (D9.3: the window resigns key — a tab
+    /// deselected too —, the app resigns active or hides, the window closes,
+    /// the app terminates): its place is read from the list NOW and handed
+    /// to the store, which stores it for the next opening (written only
+    /// when it changed) unless a clear or this file's row remove refused
+    /// this window since it opened (`ReadingPlacesStore.readerLeaves`). A
+    /// place only from a visible, laid-out list showing the saved text
+    /// (`place()` is nil otherwise), never while Source Edit is active (the
+    /// list is not what the reader is reading then) and never before a
+    /// remembered place was put back (the top the document opened at is not
+    /// where they stopped).
+    private func readerLeaves(at point: ReadingPlacesStore.SavePoint) {
+        guard let url = documentURL else { return }
+        let mayTell = reopen.maySave && readingPlaceURL == url
+            && !editSession.isActive && !cachedBlocks.isEmpty && measured.table.count == cachedBlocks.count
+            && installedText == currentText
+        let place = mayTell ? readingPosition.place() : nil
+        ReadingPlacesStore.shared.readerLeaves(editAccessToken, url: url, place: place, at: point)
     }
 
     // MARK: - Block Rendering
@@ -1541,6 +1766,18 @@ struct MarkdownView: View {
         #endif
         let focusedOcc = (block.id == focusedBlockId) ? focusedOccInBlock : nil
         let scale = CGFloat(renderedFontScale)
+        // A block its list item owns starts at the item's text: the row is
+        // padded by `listInset` (`BlockLayout.ListInset`), and a view that
+        // sizes itself to the column (a picture, a diagram, the summary's
+        // control) gets the column the measurer measured it in — both from
+        // the width the installed table was measured at, never the live
+        // width, which runs ahead of the table while it is re-measured. A
+        // block at the margin (every block outside a list) keeps the live
+        // width it always had.
+        let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent,
+                                                      contentWidth: measured.table.contentWidth)
+        let measuredColumn = measured.table.contentWidth - listInset
+        let column = listInset > 0 ? measuredColumn : contentWidth
         let view = Group {
             switch block.content {
             case .text(let attributedString):
@@ -1576,17 +1813,17 @@ struct MarkdownView: View {
                     // pass (constraints, "Scroll freeze" rule 4), and an
                     // overlay cannot make the row taller than measured. A
                     // click on the caption toggles too, through its link.
-                    let column = BlockLayout.ContainerSummary.controlColumnWidth(
-                        contentWidth: measured.table.contentWidth, fontScale: scale)
+                    let control = BlockLayout.ContainerSummary.controlColumnWidth(
+                        contentWidth: measuredColumn, fontScale: scale)
                     text
-                        .padding(.leading, column)
+                        .padding(.leading, control)
                         .overlay(alignment: .topLeading) {
                             ContainerDisclosureControl(
                                 isOpen: containers.isOpen(container),
                                 caption: DocumentContainers.spokenCaption(
                                     shown: measured.converted[block.id], rendered: attributedString,
                                     fallback: MarkdownBlockParser.defaultSummary(of: container.kind)),
-                                theme: theme, fontScale: scale, width: column,
+                                theme: theme, fontScale: scale, width: control,
                                 firstLineInkTop: summaryFirstLineInkTop(block, container)) {
                                 toggleContainer(container.id)
                             }
@@ -1610,27 +1847,23 @@ struct MarkdownView: View {
                 CodeBlockView(code: code, language: language, theme: theme,
                               fontScale: scale, searchText: searchText, focusedOccurrence: focusedOcc,
                               onCopy: { copyToClipboard($0) })
-                    // Under a list item: at the item's text (the measurer
-                    // narrows the code by the same amount, same width).
-                    .padding(.leading, BlockLayout.Code.leadingInset(listIndent: block.listIndent,
-                                                                     contentWidth: measured.table.contentWidth))
                     .padding(.vertical, Metrics.codeOuterVerticalPadding)
 
             case .image(let url, let alt, let width, let link):
                 ImageBlockView(url: url, alt: alt, width: width, link: link, theme: theme, documentURL: documentURL,
-                               fontScale: scale, contentWidth: contentWidth, heightCache: heightCache,
+                               fontScale: scale, contentWidth: column, heightCache: heightCache,
                                onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .imageRow(let images):
                 ImageRowView(images: images, theme: theme, documentURL: documentURL, fontScale: scale,
-                             contentWidth: contentWidth, heightCache: heightCache,
+                             contentWidth: column, heightCache: heightCache,
                              onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .blockquote(let content, let level):
-                BlockquoteView(blockId: block.id, content: content, level: level, theme: theme,
-                               fontScale: scale, contentVersion: contentVersion,
+                BlockquoteView(blockId: block.id, content: content, level: level, listInset: listInset,
+                               theme: theme, fontScale: scale, contentVersion: contentVersion,
                                searchText: searchText, focusedOccurrence: focusedOcc,
                                preconverted: measured.converted[block.id],
                                onLink: { handleLinkActivation($0) })
@@ -1673,20 +1906,21 @@ struct MarkdownView: View {
 
             case .svgImage(let source):
                 SVGBlockView(source: source, theme: theme, fontScale: scale,
-                             contentWidth: contentWidth, onEnlarge: presentGraphicPreview)
+                             contentWidth: column, onEnlarge: presentGraphicPreview)
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .mermaidDiagram(let source):
                 MermaidBlockView(blockId: block.id, source: source, theme: theme,
                                  heightCache: heightCache, fontScale: scale,
-                                 contentWidth: contentWidth,
+                                 contentWidth: column,
                                  onEnlarge: presentGraphicPreview)
-                    .id("\(block.id)|\(scale)|\(contentWidth)|\(theme.isDark)")
+                    .id("\(block.id)|\(scale)|\(column)|\(theme.isDark)")
                     .padding(.vertical, Metrics.mermaidOuterVerticalPadding)
             }
         }
 
         view
+            .padding(.leading, listInset)
             .id(block.id)
     }
 
@@ -1938,7 +2172,11 @@ struct MarkdownView: View {
     /// Ask the virtualized list to scroll. The token — not the target — is what
     /// the coordinator acts on, so asking twice for the same block scrolls twice
     /// and an unrelated body re-evaluation scrolls not at all.
-    private func requestScroll(to blockId: String, anchor: VirtualBlockList.Anchor, animated: Bool) {
+    private func requestScroll(to blockId: String, anchor: VirtualBlockList.Anchor, animated: Bool,
+                               isReopen: Bool = false) {
+        // Every explicit navigation speaks for this open: a remembered place
+        // never applies after it (T2c E2), whatever comes later.
+        if !isReopen { reopen.navigated() }
         // A heading, match or anchor inside a closed `<details>` or a folded
         // section: open it (and every one around it) first, as a browser's
         // find does. The ONE place a jump reveals — Contents, links, search
@@ -2082,7 +2320,7 @@ struct MarkdownView: View {
         // In-document link (`#install`, #43). Never a file: it used to resolve
         // to the document's folder and open it in Finder.
         if let fragment = HeadingAnchors.inDocumentFragment(of: url) {
-            followAnchor(fragment)
+            followAnchor(fragment, isJump: true)
             return
         }
 
@@ -2123,7 +2361,7 @@ struct MarkdownView: View {
             // README.md) is the same jump as `#install`
             if let fragment = url.fragment(percentEncoded: false),
                finalURL.standardizedFileURL.path == documentURL.standardizedFileURL.path {
-                followAnchor(fragment)
+                followAnchor(fragment, isJump: true)
                 return
             }
         }
@@ -2221,14 +2459,16 @@ struct MarkdownView: View {
 
     /// Scrolls to the heading an in-document link names, as a ToC click does
     /// (`HeadingAnchors.target`: `#` and an unclaimed `#top` are the top); an
-    /// id no heading has beeps.
-    private func followAnchor(_ fragment: String, animated: Bool = true) {
+    /// id no heading has beeps. `isJump`: a link the reader clicked here (Go ▸
+    /// Back returns from it), not a cross-document open.
+    private func followAnchor(_ fragment: String, animated: Bool = true, isJump: Bool) {
         let renderer = MarkdownRenderer(theme: theme, fontScale: CGFloat(renderedFontScale))
         let headings = HeadingAnchors.headings(of: cachedBlocks, renderer: renderer)
         switch HeadingAnchors.target(forFragment: fragment, in: headings) {
         case .heading(let id):
-            selectHeading(id, animated: animated)
+            selectHeading(id, animated: animated, isJump: isJump)
         case .top where !cachedBlocks.isEmpty:
+            if isJump { recordJump(to: cachedBlocks[0].id) }
             requestScroll(to: cachedBlocks[0].id, anchor: .top, animated: animated)
         case .top, .none:
             NSSound.beep()

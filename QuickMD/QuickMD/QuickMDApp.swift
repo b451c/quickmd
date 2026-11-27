@@ -74,6 +74,10 @@ struct QuickMDApp: App {
                 Divider()
                 ReadingModeCommand()
             }
+            // Between View and Window, where Preview and Finder have theirs.
+            CommandMenu("Go") {
+                GoCommands()
+            }
             CommandGroup(replacing: .help) {
                 Button("QuickMD Help") {
                     NSWorkspace.shared.open(AppURLs.github)
@@ -341,6 +345,28 @@ struct FoldSectionsCommands: View {
         Button("Unfold All Sections") { foldAllAction?(.unfoldAll) }
             .keyboardShortcut(.rightArrow, modifiers: [.command, .option, .shift])
             .disabled(foldAllAction == nil || foldMenuState?.canUnfoldAll != true)
+    }
+}
+
+/// Go ▸ Back (⌘[) / Forward (⌘]) — back to where the reader was before a
+/// Contents click or an in-document link, and on to where it took them
+/// (`NavigationHistory`), for the frontmost document only, via @FocusedValue
+/// like every per-document command (an NSEvent monitor would act on every
+/// tab). The menu, the titles and the keys are Preview's and Finder's (Safari:
+/// History ▸ Back / Forward, the same keys); ⇧⌘[ / ⇧⌘] stay AppKit's tab
+/// switching. Off while Source Edit is active (`NavigationMenuState`).
+struct GoCommands: View {
+    @FocusedValue(\.navigationMenuState) var navigationMenuState
+    @FocusedValue(\.navigationAction) var navigationAction
+
+    var body: some View {
+        Button("Back") { navigationAction?(.back) }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(navigationAction == nil || navigationMenuState?.canGoBack != true)
+
+        Button("Forward") { navigationAction?(.forward) }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(navigationAction == nil || navigationMenuState?.canGoForward != true)
     }
 }
 
