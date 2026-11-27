@@ -70,7 +70,17 @@ struct MarkdownView: View {
     @State private var keyMonitor: Any?
     /// The NSWindow hosting this view (set by `WindowConfigurator`); the key
     /// monitor uses it to ignore events addressed to other tabs' windows.
-    @State private var hostWindow: NSWindow?
+    /// WEAK (T10): the window owns this view's graph, so a strong reference
+    /// here kept every closed window with its whole document alive.
+    @State private var hostWindowRef = WeakWindowRef()
+    private var hostWindow: NSWindow? { hostWindowRef.window }
+    /// The window closed (T10, `releaseClosedDocument`): the view shows and
+    /// keeps nothing of its document from then on. Never reset — a document
+    /// opened again gets a new window and a new view.
+    @State private var isClosed = false
+    /// What the menu commands reach (T10): the focused values below hold it
+    /// weakly; bound in every body pass, unbound at close.
+    @State private var commands = DocumentCommandRelay()
     @AppStorage("isToCVisible") private var isToCVisible: Bool = false
     @AppStorage(RecentDocumentsSidebar.visibilityDefaultsKey) private var isDocumentListVisible: Bool = false
     @AppStorage("documentListWidth") private var documentListWidth: Double = 220
@@ -623,7 +633,7 @@ struct MarkdownView: View {
                     // Help ▸ Acknowledgements (inside the app's bundle) is
                     // read, never edited: no pencil.
                     if !isBundledDocument {
-                        EditSourceButton(theme: theme, window: hostWindow,
+                        EditSourceButton(theme: theme, window: hostWindowRef,
                                          action: { toggleSourceEdit() },
                                          sideBySideAction: { toggleSideBySide() })
                     }
@@ -696,7 +706,9 @@ struct MarkdownView: View {
     /// chained `focusedSceneValue` calls in front of the `.task`s, the whole
     /// modifier chain no longer type-checks inside the compiler's budget.
     private var configuredDocumentStack: some View {
-        documentStack
+        // This pass's view answers the commands (`DocumentCommandRelay`).
+        commands.bind { perform($0) }
+        return documentStack
         .disabled(graphicPreview != nil)
         // Pictures of a document in Source Edit never raise the folder panel
         // by themselves (`SandboxAccessManager.setEditing`).
@@ -731,7 +743,7 @@ struct MarkdownView: View {
             // window keeps SwiftUI's shared tabbingIdentifier.
             // Remembered so the process-global key monitor below can ignore
             // key events addressed to OTHER windows (tabs are separate windows).
-            hostWindow = window
+            hostWindowRef = WeakWindowRef(window)
         })
         .preferredColorScheme(windowColorScheme)
         .background(SystemColorSchemeReader { systemColorScheme = $0 })
@@ -744,21 +756,15 @@ struct MarkdownView: View {
         .focusedSceneValue(\.exportName, exportName)
         // Print / PDF resolve relative image paths against the document folder.
         .focusedSceneValue(\.exportDocumentLocation, ExportDocumentLocation(url: documentURL))
-        .focusedSceneValue(\.searchAction, { findCommand() })
-        .focusedSceneValue(\.toggleToCAction, {
-            // No-op in reading mode: the sidebars are hidden and must come back
-            // exactly as they were, so their flags are not touched meanwhile.
-            guard !isReadingMode else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { isToCVisible.toggle() }
-        })
-        .focusedSceneValue(\.copyDocumentAction, { copyToClipboard(currentText) })
-        .focusedSceneValue(\.openInExternalEditorAction, { openInExternalEditor() })
-        .focusedSceneValue(\.reloadDocumentAction, { reloadManually() })
-        .focusedSceneValue(\.toggleDocumentListAction, {
-            guard !isReadingMode else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { isDocumentListVisible.toggle() }
-        })
-        .focusedSceneValue(\.zoomAction, { zoom in applyZoom(zoom) })
+        // Every command closure holds only the relay, weakly (T10): what the
+        // menu caches of a closed window reaches nothing of it.
+        .focusedSceneValue(\.searchAction, commands.action(.find))
+        .focusedSceneValue(\.toggleToCAction, commands.action(.toggleContents))
+        .focusedSceneValue(\.copyDocumentAction, commands.action(.copyMarkdown))
+        .focusedSceneValue(\.openInExternalEditorAction, commands.action(.openInExternalEditor))
+        .focusedSceneValue(\.reloadDocumentAction, commands.action(.reload))
+        .focusedSceneValue(\.toggleDocumentListAction, commands.action(.toggleDocumentList))
+        .focusedSceneValue(\.zoomAction, commands.action(taking: MarkdownZoom.self))
         // Settings ▸ Fonts ▸ Default zoom changed: a window still at the old
         // default follows (no toast — the user is looking at Settings), a
         // window zoomed elsewhere keeps its size. Single-parameter onChange:
@@ -769,7 +775,7 @@ struct MarkdownView: View {
             }
             appliedDefaultZoom = newDefault
         }
-        .focusedSceneValue(\.toggleReadingModeAction, { toggleReadingMode() })
+        .focusedSceneValue(\.toggleReadingModeAction, commands.action(.toggleReadingMode))
         // The menu item's title flips with the state, so the View menu needs the
         // flag as well as the action (⌘⇧R routes to the focused tab only).
         .focusedSceneValue(\.isReadingMode, isReadingMode)
@@ -785,15 +791,15 @@ struct MarkdownView: View {
         // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
         // per tab, off while the editor alone covers the list.
         .focusedSceneValue(\.foldMenuState, foldMenuState)
-        .focusedSceneValue(\.foldAllAction, { applyFoldAll($0) })
+        .focusedSceneValue(\.foldAllAction, commands.action(taking: FoldAllCommand.self))
         // Go ▸ Back / Forward (⌘[ / ⌘]): per tab, off while editing or
         // while the picture preview covers the document.
         .focusedSceneValue(\.navigationMenuState, navigationMenuState)
-        .focusedSceneValue(\.navigationAction, { navigate($0) })
-        .focusedSceneValue(\.toggleSourceEditAction, { toggleSourceEdit() })
-        .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
-        .focusedSceneValue(\.saveSourceAction, { editSession.save() })
-        .focusedSceneValue(\.discardSourceChangesAction, { editSession.discardChanges() })
+        .focusedSceneValue(\.navigationAction, commands.action(taking: NavigationCommand.self))
+        .focusedSceneValue(\.toggleSourceEditAction, commands.action(.toggleSourceEdit))
+        .focusedSceneValue(\.toggleSideBySideAction, commands.action(.toggleSideBySide))
+        .focusedSceneValue(\.saveSourceAction, commands.action(.saveSource))
+        .focusedSceneValue(\.discardSourceChangesAction, commands.action(.discardSourceChanges))
         // Print / Export as PDF read this window again when their diagrams
         // are ready: its window, its text, whether it is editing — live. The
         // same instance every pass (compared by identity): no command view
@@ -823,6 +829,17 @@ struct MarkdownView: View {
         }
     }
 
+    var body: some View {
+        // T10: a closed window shows — and keeps — nothing of its document.
+        // Everything in `documentBody` goes with it: the list and its rows,
+        // the parse and measure tasks, the focused values, every observer.
+        if isClosed {
+            Color.clear
+        } else {
+            documentBody
+        }
+    }
+
     /// `sourceEditStack` plus the moments a reader leaves the document, when
     /// its place is stored for the next opening (T2c, D9.3), and the moment
     /// a background tab is shown, when a place still pending is put back
@@ -835,10 +852,8 @@ struct MarkdownView: View {
             guard let window = note.object as? NSWindow, window === hostWindow else { return }
             readerLeaves(at: .windowResignsKey)
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            guard let window = note.object as? NSWindow, window === hostWindow else { return }
-            readerLeaves(at: .windowCloses)
-        }
+        // The window closes: stored by the close point (`DocumentWindowClosing`
+        // in `documentBody`), BEFORE the document is released — never here.
         // Automatic termination is on: a quit alone is not a reliable moment.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
             readerLeaves(at: .appResignsActive)
@@ -866,7 +881,8 @@ struct MarkdownView: View {
         }
     }
 
-    var body: some View {
+    /// The window's content while it is open.
+    private var documentBody: some View {
         rememberingStack
         .environment(\.openURL, OpenURLAction { url in
             handleLinkActivation(url)
@@ -928,7 +944,7 @@ struct MarkdownView: View {
                 await previewScheduler.waitUntilIdle(isEditing: isEditing)
                 // Woken before SwiftUI re-evaluated an id the same publish
                 // changed: that newer task parses — this one would be wasted.
-                guard !Task.isCancelled, renderedSource == queuedText else { return }
+                guard !Task.isCancelled, !isClosed, renderedSource == queuedText else { return }
             }
             let text = renderedSource
             let currentTheme = theme
@@ -994,8 +1010,11 @@ struct MarkdownView: View {
             // SwiftUI cancels this task when the id changes (new text, theme or
             // zoom) but the detached parse above keeps running to completion —
             // without this guard a superseded parse can land last and win, which
-            // is what made repeated ⌘+/⌘- jump to arbitrary sizes.
-            guard !Task.isCancelled else { return }
+            // is what made repeated ⌘+/⌘- jump to arbitrary sizes. A window
+            // closed meanwhile (T10) is not cancelled until the body has
+            // re-rendered without the list: a result queued before that would
+            // refill what the close dropped.
+            guard !Task.isCancelled, !isClosed else { return }
             let parsed = out.parsed
             // A display formula SwiftMath cannot typeset would draw an empty
             // row: show its source as a ```latex code block instead. Decided
@@ -1087,8 +1106,9 @@ struct MarkdownView: View {
                                             imageSizes: imageSizes, reusing: reusableStrings, math: nil)
             }.value
             // A parse that landed while we were measuring owns the state now —
-            // its own transaction published a matching table.
-            guard !Task.isCancelled, version == contentVersion else { return }
+            // its own transaction published a matching table. A closed window
+            // takes no late table either (see the parse task).
+            guard !Task.isCancelled, !isClosed, version == contentVersion else { return }
             measured = BlockHeightMeasurer.measureMathRows(raw.mathPendingRows, in: raw,
                                                           blocks: blocks, theme: currentTheme,
                                                           fontScale: scale, contentWidth: width,
@@ -1129,6 +1149,8 @@ struct MarkdownView: View {
         .onAppear {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
             isBundledDocument = BundledDocuments.contains(documentURL)
+            // A tab shown again answers the menu at once, before its next body pass.
+            commands.bind { perform($0) }
             configureEditSession()
             bindExportContext()
             if let url = documentURL {
@@ -1159,6 +1181,9 @@ struct MarkdownView: View {
             // the recorder's one timestamp-only monitor goes in before the
             // first view's own, so it sees the ⌘G / Esc this one consumes.
             KeyPressRecorder.shared.install()
+            // One monitor per view: an appear without a disappear in between
+            // must not leave the previous one (and the view it holds) behind.
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 // Every tab installs one of these monitors and ALL of them see
                 // every keypress. Per-view state alone is not enough to make
@@ -1235,16 +1260,14 @@ struct MarkdownView: View {
             }
         }
         .onDisappear {
-            if let monitor = keyMonitor {
-                NSEvent.removeMonitor(monitor)
-            }
-            fileWatcher?.stop()
-            fileWatcher = nil
-            previewScheduler.cancel()
-            SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
-            releaseEditSession()
-            exportContext.unbind()
+            stopDocumentServices()
         }
+        // The window's `willClose`: the reading place is stored inside the
+        // post, while the list and the blocks are all there; then, after the
+        // post, the document goes (the order: `DocumentWindowClosing`).
+        .modifier(DocumentWindowClosing(window: { hostWindow },
+                                        beforeRelease: { readerLeaves(at: .windowCloses) },
+                                        onClose: { releaseClosedDocument() }))
         #if APPSTORE
         // Rating prompt (App Store build only): counts this window's open once
         // its first parse landed (`contentVersion` only grows — reloads, zoom
@@ -1254,8 +1277,93 @@ struct MarkdownView: View {
         .modifier(ReviewPromptTrigger(isRendered: contentVersion > 0,
                                       isEditing: editSession.isActive,
                                       isBundledDocument: isBundledDocument,
-                                      window: hostWindow))
+                                      window: hostWindowRef))
         #endif
+    }
+
+    // MARK: - Closing (T10)
+
+    /// What runs only while the view is shown: the key monitor, the file
+    /// watcher, the preview's timers, the edit session's and the export
+    /// context's closures. Each of them captures the view — and with it every
+    /// @State storage of the document — from a place that outlives the window
+    /// (the process-wide monitor list, a dispatch source). On disappear (a tab
+    /// selected away; `onAppear` starts them again) and at close, which posts
+    /// no disappear.
+    private func stopDocumentServices() {
+        commands.unbind()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        fileWatcher?.stop()
+        fileWatcher = nil
+        previewScheduler.cancel()
+        SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
+        releaseEditSession()
+        exportContext.unbind()
+    }
+
+    /// The window closed (`DocumentWindowClosing`). Stops what runs and drops
+    /// the document's content, so that whatever still holds this view — what
+    /// SwiftUI keeps of a closed window, a menu item it cached — holds nothing
+    /// big; `isClosed` then takes the list, its rows and the tasks away.
+    /// `currentText` stays: it is the document's own text, which SwiftUI's
+    /// document holds anyway.
+    private func releaseClosedDocument() {
+        guard !isClosed else { return }
+        stopDocumentServices()
+        heightCache.removeAll()
+        cachedBlocks = []
+        containers = DocumentContainers()
+        textBlockMeta = [:]
+        measured = .empty
+        headings = []
+        matchBlockIds = []
+        installedText = nil
+        preview = SideBySidePreview()
+        landing.cancel()
+        history = NavigationHistory()
+        graphicPreview = nil
+        isClosed = true
+    }
+
+    // MARK: - Menu commands
+
+    /// What a menu command (`DocumentCommand`, through `commands`) does here.
+    private func perform(_ command: DocumentCommand) {
+        switch command {
+        case .find:
+            findCommand()
+        case .toggleContents:
+            // No-op in reading mode: the sidebars are hidden and must come back
+            // exactly as they were, so their flags are not touched meanwhile.
+            guard !isReadingMode else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { isToCVisible.toggle() }
+        case .copyMarkdown:
+            copyToClipboard(currentText)
+        case .openInExternalEditor:
+            openInExternalEditor()
+        case .reload:
+            reloadManually()
+        case .toggleDocumentList:
+            guard !isReadingMode else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { isDocumentListVisible.toggle() }
+        case .zoom(let zoom):
+            applyZoom(zoom)
+        case .toggleReadingMode:
+            toggleReadingMode()
+        case .foldAll(let foldAll):
+            applyFoldAll(foldAll)
+        case .navigate(let direction):
+            navigate(direction)
+        case .toggleSourceEdit:
+            toggleSourceEdit()
+        case .toggleSideBySide:
+            toggleSideBySide()
+        case .saveSource:
+            editSession.save()
+        case .discardSourceChanges:
+            editSession.discardChanges()
+        }
     }
 
     // MARK: - Auto-Reload & External Editor
@@ -2296,7 +2404,8 @@ struct MarkdownView: View {
                                                         tables: measuredBlocks.tables,
                                                         theme: currentTheme, fontScale: scale)
             await MainActor.run {
-                guard generation == searchGeneration else { return }
+                // A window closed meanwhile takes no late matches (T10).
+                guard generation == searchGeneration, !isClosed else { return }
                 searchInFlight = nil
                 let count = results.matchBlockIds.count
                 matchBlockIds = results.matchBlockIds
