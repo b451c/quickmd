@@ -456,6 +456,10 @@ struct MarkdownBlockParser: Sendable {
         // Every item line's depth in the nesting: its list level.
         var itemLevels: [Int: Int] = [:]
         var everyBlockOwner: [Int: ListNesting.Owner] = [:]
+        // The headings that are an item's first content (`- ## h`), by
+        // position in `blocks`: the item line's original line
+        // (`ListOwners.headingItems`).
+        var headingItems: [Int: Int] = [:]
         // Where in `blocks` the definition lists stand (text rows that are
         // blocks of their own: `ListOwners.definitionLists`).
         var definitionLists: Set<Int> = []
@@ -972,6 +976,40 @@ struct MarkdownBlockParser: Sendable {
             // a definition with terms above (`Term⏎: def⏎-`) one or two dashes
             // leave the definition list as it was in 1.16.
             let trimmed = trimmedLine
+            // A list item's FIRST paragraph over an underline at the item's
+            // text (`1. a⏎   ---`, `- a⏎  =`; 1.17, T5b): the paragraph is the
+            // item's heading row (`headingItems`), the item goes on, its
+            // list counts on. At the margin the underline is no item's
+            // (`- a⏎---`: a rule after the list).
+            if i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|") && !trimmed.hasPrefix(">"),
+               let underline = SetextUnderline(lines[i + 1]),
+               let item = nesting.itemSetextParagraph(endingWith: line, sourceLine: sourceLine),
+               underline.underlines(ownerColumn: item.contentColumn) {
+                let itemAt = textBuffer.lastIndex { $0.originalIndex == item.itemLine }
+                let itemLine = itemAt.map { textBuffer[$0].line } ?? line
+                let itemText = MarkdownRenderer.itemMarkers(itemLine).last?.textStart ?? itemLine.startIndex
+                var parts = [String(itemLine[itemText...])]
+                if let itemAt { parts += textBuffer[(itemAt + 1)...].map(\.line) + [line] }
+                // An empty item's first text is on the next line (`-⏎  a⏎  ---`).
+                parts = parts.filter { !Self.isBlank($0) }
+                var preceding = itemAt.map { Array(textBuffer[..<$0]) } ?? textBuffer
+                textBuffer.removeAll()
+                flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                if nesting.text(line, sourceLine: sourceLine) == nil, let depth = nesting.itemDepth {
+                    itemLevels[sourceLine] = depth
+                    if let parent = nesting.itemParent { itemParents[sourceLine] = parent }
+                }
+                nesting.headingEndsParagraph()
+                headingItems[blocks.count] = item.itemLine
+                blocks.append(.heading(index: blockIndex, level: underline.level,
+                                       title: ReferenceLinks.inlinedHeading(Self.setextTitle(parts),
+                                                                            definitions: referenceDefinitions,
+                                                                            footnoteIds: footnoteDefinitions.map(\.id)),
+                                       sourceLine: item.itemLine))
+                blockIndex += 1
+                i += 2
+                continue
+            }
             if i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|") && !trimmed.hasPrefix(">"),
                let underline = SetextUnderline(lines[i + 1]),
                let paragraph = nesting.setextParagraph(endingWith: line, sourceLine: sourceLine),
@@ -1324,6 +1362,21 @@ struct MarkdownBlockParser: Sendable {
                 // one's marker never left of its parent's text.
                 itemLevels[sourceLine] = depth
                 if let parent = nesting.itemParent { itemParents[sourceLine] = parent }
+                if let heading = Self.itemHeading(line) {
+                    // An item whose first content is a heading (`1. # Title`,
+                    // 1.17, T5b): its row is that heading, with the item's
+                    // marker, laid out with its list (`renderPendingRows`).
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                    headingItems[blocks.count] = sourceLine
+                    blocks.append(.heading(index: blockIndex, level: heading.level,
+                                           title: ReferenceLinks.inlinedHeading(
+                                            heading.title, definitions: referenceDefinitions,
+                                            footnoteIds: footnoteDefinitions.map(\.id)),
+                                           sourceLine: sourceLine))
+                    blockIndex += 1
+                    i += 1
+                    continue
+                }
             } else if let owner = nesting.items.last?.owner, MarkdownRenderer.isThematicBreak(line) {
                 // A rule drawn by the text row: not an item paragraph (it
                 // draws itself), but inside the item its indent reaches.
@@ -1350,7 +1403,7 @@ struct MarkdownBlockParser: Sendable {
                           owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
                                              itemLevels: itemLevels,
                                              everyBlock: everyBlockOwner, definitionLists: definitionLists,
-                                             hidden: hiddenStarts))
+                                             hidden: hiddenStarts, headingItems: headingItems))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
         for (id, line) in closingLines {
@@ -1495,6 +1548,20 @@ struct MarkdownBlockParser: Sendable {
               let contentRange = Range(match.range(at: 2), in: rest) else { return nil }
         let level = min(max(rest[hashRange].count, 1), 6)
         return (level, withoutClosingSequence(String(rest[contentRange]).trimmingCharacters(in: .whitespaces)))
+    }
+
+    /// An item line whose FIRST content is an ATX heading (`- ## h`,
+    /// `1. # Title`, `- - ## h`; 1.17, T5b): its innermost item's heading —
+    /// nil for an empty item, a task (`- [ ] ## h` is text, as on GitHub)
+    /// and text that is no heading (`- #h`). The heading stands at the
+    /// item's content column or up to three columns past it (`-   ## h`;
+    /// five spaces after the marker make indented code on GitHub). Read alike
+    /// by the block loop, the list nesting and the definitions pre-pass: no
+    /// paragraph is open after such a line.
+    static func itemHeading(_ line: String) -> (level: Int, title: String)? {
+        guard line.utf8.contains(UInt8(ascii: "#")), let innermost = MarkdownRenderer.itemMarkers(line).last,
+              !innermost.isEmpty, MarkdownRenderer.taskTextStart(line) == nil else { return nil }
+        return atxHeading(String(line[innermost.textStart...]))
     }
 
     /// An ATX heading's optional closing sequence (CommonMark): a run of `#`
@@ -3200,8 +3267,9 @@ struct MarkdownBlockParser: Sendable {
             quote = nil
             if MarkdownBlockParser.atxHeading(line, contentColumn: contentColumn) != nil
                 || MarkdownRenderer.isThematicBreak(line)
-                || (paragraphOpen && !itemParagraph
-                    && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
+                // An item's own (first) paragraph too: its underline at the
+                // item's text makes it the item's heading row (T5b).
+                || (paragraphOpen && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
                 paragraphOpen = false
                 return nil
             }
@@ -3212,6 +3280,12 @@ struct MarkdownBlockParser: Sendable {
             if MarkdownRenderer.isListItem(line),
                !paragraphOpen || MarkdownRenderer.canInterruptParagraph(line)
                 || MarkdownBlockParser.indentColumns(line) < ownerColumn {
+                // Its first content a heading (`- ## h`): no paragraph.
+                if MarkdownBlockParser.itemHeading(line) != nil {
+                    paragraphOpen = false
+                    itemParagraph = false
+                    return nil
+                }
                 itemParagraph = true
             }
             paragraphOpen = true
@@ -3339,6 +3413,12 @@ struct MarkdownBlockParser: Sendable {
         /// so one at the margin ends an ordered list (`1. a⏎<!-- -->⏎1. b`
         /// is two lists on GitHub) and one inside an item does not.
         var hidden: [(position: Int, owner: ListNesting.Owner?)] = []
+        /// The headings that are an item's first content (`- ## h`), by
+        /// position: the item line's original line. Each stands in the
+        /// walk as its item line, so it is counted, nested and laid out as
+        /// one, and its row is drawn from that layout
+        /// (`MarkdownRenderer.renderHeadingItem`).
+        var headingItems: [Int: Int] = [:]
     }
 
     /// Stands in for a non-text block when the ordered lists are worked
@@ -3376,7 +3456,7 @@ struct MarkdownBlockParser: Sendable {
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
                                    owners: ListOwners) {
-        guard !pending.isEmpty else { return }
+        guard !pending.isEmpty || !owners.headingItems.isEmpty else { return }
         var lines: [String] = []
         var starts: [Int] = []
         starts.reserveCapacity(pending.count)
@@ -3391,6 +3471,8 @@ struct MarkdownBlockParser: Sendable {
         // Each nested item line's row in `lines` and the item that owns it,
         // in document order.
         var nestedItemRows: [(row: Int, parent: ListNesting.Owner)] = []
+        // Each heading item's position in `blocks` and its row in `lines`.
+        var headingRows: [(position: Int, row: Int)] = []
         var next = 0
         var nextHidden = 0
         for (position, block) in blocks.enumerated() {
@@ -3412,6 +3494,16 @@ struct MarkdownBlockParser: Sendable {
                 }
                 lines.append(contentsOf: pending[next].lines)
                 next += 1
+            } else if let source = owners.headingItems[position], source < allLines.count {
+                // A heading that is an item's first content: its item line.
+                itemLines[source] = lines.count
+                headingRows.append((position, lines.count))
+                lineOwners.append(nil)
+                lineLevels.append(owners.itemLevels[source].map(MarkdownRenderer.listLevel(depth:)))
+                if let parent = owners.itemParents[source] {
+                    nestedItemRows.append((row: lines.count, parent: parent))
+                }
+                lines.append(allLines[source])
             } else {
                 let first = block.sourceLine >= 0 && block.sourceLine < allLines.count ? allLines[block.sourceLine] : ""
                 lines.append(String(first.prefix(while: { $0 == " " || $0 == "\t" })) + Self.blockStandIn)
@@ -3440,6 +3532,14 @@ struct MarkdownBlockParser: Sendable {
                                                          layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
                                                          levels: Array(lineLevels[rows])),
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
+        }
+        for (position, row) in headingRows {
+            guard case .heading(let level, let title, _) = blocks[position].content else { continue }
+            blocks[position] = blocks[position].withItemHeading(
+                renderer.renderHeadingItem(lines[row], level: level, title: title, marker: markers[row],
+                                           parent: layout.hasParents ? layout.parentColumn(atRow: row) : nil,
+                                           layout: layout.hasLayouts ? layout.laidOut(atRow: row) : nil,
+                                           listLevel: lineLevels[row]))
         }
         for (position, owner) in owners.everyBlock
         where Self.startsAtItemText(blocks[position], isDefinitionList: owners.definitionLists.contains(position)) {

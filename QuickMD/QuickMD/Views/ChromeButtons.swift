@@ -40,6 +40,9 @@ struct HeadingBlockView: View {
     /// heading a list item owns (1.17, T5b) opens none, so it has no copy
     /// button — it would copy nothing. Its strip stays, as in Reading Mode.
     var opensSection: Bool = true
+    /// A list item's heading row (`MarkdownBlock.itemHeading`: `1. # Title`,
+    /// its marker in the heading's style): drawn instead of the bare title.
+    var itemHeading: AttributedString? = nil
     /// Folding (v1.17): nil for a heading whose section holds nothing (no
     /// chevron at all).
     var fold: Fold? = nil
@@ -62,7 +65,7 @@ struct HeadingBlockView: View {
         // The same string the selection copies: `MarkdownView.selectableText`
         // converts this exact `renderHeader` output through the same converter.
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
-        let headingAttr = renderer.renderHeader(title, level: level)
+        let headingAttr = itemHeading ?? renderer.renderHeader(title, level: level)
         let headerFont = renderer.headerAppKitFont(level: level)
         // The title's first baseline from the fonts it is set in (a code
         // span is smaller, 13/14) and its formulas — the same call the
@@ -87,7 +90,7 @@ struct HeadingBlockView: View {
             contentVersion: contentVersion,
             searchTerm: searchText,
             focusedOccurrence: focusedOccurrence,
-            cacheScope: "\(level)|\(title)",
+            cacheScope: itemHeading.map { "\(level)|\(title)|\(String($0.characters))" } ?? "\(level)|\(title)",
             // Formulas typeset at the heading's size (v1.15) — the
             // conversion `BlockTextConverter.headingTitle` gives the
             // measurer and the selection.

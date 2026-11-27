@@ -1694,6 +1694,48 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
+    /// An item whose first content is a heading (`1. # Title`, `- ## h`,
+    /// `1. a⏎   ---`; 1.17, T5b, decision O10): ONE line of its list drawn
+    /// as the heading. The item's marker stands where an item line's marker
+    /// does, in the heading's size and weight (its indent spaces keep the
+    /// body size: they place the marker, as on any item line); then the
+    /// title as the heading draws it (`renderHeader`). The title starts at
+    /// the item's text x — under the other items' text — or, when the
+    /// heading-sized marker reaches past that, right after the marker and
+    /// its space; wrapped title lines stand under its first. Laid out with
+    /// its list (`MarkdownBlockParser.renderPendingRows`: `marker`,
+    /// `parent`, `layout` and `listLevel` as for the item line `line`).
+    func renderHeadingItem(_ line: String, level: Int, title: String, marker: OrderedMarker?,
+                           parent: ListItemColumn?, layout: ItemLineLayout?, listLevel: Int?) -> AttributedString {
+        let markers = Self.itemMarkers(line)
+        guard !markers.isEmpty else { return renderHeader(title, level: level) }
+        let layout = layout ?? itemLineLayout(line, markers: markers, ordered: marker,
+                                              drawn: Self.drawnItem(line, markers: markers, level: listLevel),
+                                              parent: parent, level: listLevel)
+        let joined = layout.glyphs.joined()
+        let spaces = String(joined.prefix(while: { $0 == " " }))
+        let glyphs = String(joined.dropFirst(spaces.count))
+        var attr = AttributedString(spaces)
+        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
+        if layout.leadKern > 0.01, let last = attr.characters.indices.last {
+            attr.setDualKern(layout.leadKern, in: last..<attr.endIndex)
+        }
+        let size = headerFontSize(level: level)
+        var marks = AttributedString(glyphs)
+        marks.setDualFont(size: size, bold: true, fonts: theme.fonts)
+        marks.setDualForeground(theme.textColor)
+        let natural = layout.starts[0] + width(of: spaces) + layout.leadKern
+            + (glyphs as NSString).size(withAttributes: [.font: headerAppKitFont(level: level)]).width
+        let textX = max(layout.textXs[layout.textXs.count - 1], natural)
+        if textX - natural > 0.01, let last = marks.characters.indices.last {
+            marks.setDualKern(textX - natural, in: last..<marks.endIndex)
+        }
+        attr.append(marks)
+        attr.append(renderHeader(title, level: level))
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: textX)
+        return attr
+    }
+
     /// Tags the task box in `markers` (an item line's markers, its box last)
     /// for `TaskBoxLine`: the box keeps TextKit's own glyph and font, and its
     /// line is laid out as tall as a plain item's (T5h; the fallback font

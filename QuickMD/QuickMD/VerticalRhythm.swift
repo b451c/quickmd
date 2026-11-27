@@ -513,8 +513,8 @@ enum PrintRhythm {
             edges = .text(BlockHeightMeasurer.textInk(text: printed(attributed), width: width))
         case .heading(let level, let title, _):
             role = .heading(level: level)
-            edges = .text(BlockHeightMeasurer.textInk(text: printed(renderer.renderHeader(title, level: level)),
-                                                      width: width))
+            edges = .text(BlockHeightMeasurer.textInk(
+                text: printed(block.itemHeading ?? renderer.renderHeader(title, level: level)), width: width))
         case .mathBlock:
             role = .box
             edges = .box(top: BlockLayout.Math.verticalPadding, bottom: BlockLayout.Math.verticalPadding)

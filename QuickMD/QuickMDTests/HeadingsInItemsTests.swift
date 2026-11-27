@@ -158,6 +158,117 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertTrue(shown(blocks).contains { $0?.contains("see [x]") == true }, "\(shown(blocks))")
     }
 
+    // MARK: - An item whose first content is a heading (O10)
+
+    /// The string the measurer hands block `index`'s view.
+    private func converted(_ blocks: [MarkdownBlock], _ index: Int) throws -> NSAttributedString {
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: nil)
+        return try XCTUnwrap(measured.converted[blocks[index].id])
+    }
+
+    private func font(_ string: NSAttributedString, at needle: String) throws -> NSFont {
+        let location = (string.string as NSString).range(of: needle).location
+        XCTAssertNotEqual(location, NSNotFound, "\(needle) in \(string.string)")
+        return try XCTUnwrap(string.attribute(.font, at: max(0, location), effectiveRange: nil) as? NSFont)
+    }
+
+    /// `<ol><li><h1>Title</h1></li><li>next</li></ol>`, `<ul><li>a</li><li><h2>h</h2></li><li>c</li></ul>`:
+    /// the item's row is a heading — its marker where the item's marker
+    /// stands, in the heading's size and weight, then the title — and the
+    /// item is counted in its list. The heading is listed in Contents (its
+    /// title only), opens no section, and is no paragraph: nothing goes on
+    /// from it lazily.
+    func testAnItemWhoseFirstContentIsAHeadingIsAHeadingRow() throws {
+        let blocks = parse("1. # Title\n2. next")
+        guard case .heading(1, "Title", 0) = blocks[0].content else {
+            return XCTFail("\(blocks.map(\.content))")
+        }
+        let row = try converted(blocks, 0)
+        XCTAssertEqual(row.string, "1. Title")
+        let size = renderer.headerFontSize(level: 1)
+        XCTAssertEqual(try font(row, at: "1").pointSize, size)
+        XCTAssertEqual(try font(row, at: "Title").pointSize, size)
+        XCTAssertTrue(try font(row, at: "1").fontDescriptor.symbolicTraits.contains(.bold))
+        XCTAssertEqual(try converted(blocks, 1).string, "2. next")
+        XCTAssertNil(blocks[0].sectionLevel)
+        XCTAssertEqual(ToCEntry.entries(of: blocks).map(\.title), ["Title"])
+
+        let bullets = parse("- a\n- ## h\n- c")
+        XCTAssertEqual(try bullets.indices.map { try converted(bullets, $0).string }, ["• a", "• h", "• c"])
+        // `1)` is drawn `1.` as every ordered marker; nested markers on the line too.
+        XCTAssertEqual(try converted(parse("1) # x"), 0).string, "1. x")
+        XCTAssertEqual(try converted(parse("- - ## h"), 0).string, "• • h")
+        // <ul><li><h2>h</h2></li></ul> three spaces after the marker; five: code (here: the item's text)
+        XCTAssertEqual(headings("-   ## h").map(\.title), ["h"])
+        XCTAssertEqual(headings("-     ## h"), [])
+        // A task's text and `#h` (no space) are no headings, as on GitHub.
+        XCTAssertEqual(headings("- [ ] ## task"), [])
+        XCTAssertEqual(headings("- #h"), [])
+    }
+
+    private var renderer: MarkdownRenderer { MarkdownRenderer(theme: theme) }
+
+    /// The title stands at the item's text when the heading-sized marker
+    /// leaves room, else just past the marker; wrapped title lines stand
+    /// under its first. The marker stays where the item's marker stands.
+    func testTheHeadingRowsMarkerStandsAtTheItemsMarker() throws {
+        let blocks = parse("- a\n- ### h\n- c")
+        let plain = try converted(blocks, 0)
+        let row = try converted(blocks, 1)
+        let plainStyle = try XCTUnwrap(plain.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        let rowStyle = try XCTUnwrap(row.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(rowStyle.firstLineHeadIndent, plainStyle.firstLineHeadIndent, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(rowStyle.headIndent, plainStyle.headIndent - 0.01)
+    }
+
+    /// `<ul><li><h1>h</h1>text</li></ul>` and `<ul><li><h1>h</h1></li></ul><p>text</p>`:
+    /// under a heading row the item goes on only at its text; a line at the
+    /// margin is no lazy line of it.
+    func testNoLazyLineGoesOnFromAHeadingRow() throws {
+        let inside = parse("- # h\n  text")
+        XCTAssertEqual(inside.count, 2)
+        XCTAssertEqual(try converted(inside, 1).string, "    text")
+        let outside = parse("- # h\ntext")
+        XCTAssertEqual(try converted(outside, 1).string, "text")
+        XCTAssertNil(try converted(outside, 1).attribute(.paragraphStyle, at: 0, effectiveRange: nil))
+    }
+
+    /// `<ol><li><h2>a</h2></li><li>b</li></ol>`, `<ul><li><h2>a</h2></li></ul>`,
+    /// `<ol><li><h1>a<br>b</h1></li></ol>`: a Setext underline at the
+    /// item's text under its FIRST paragraph makes that paragraph the
+    /// item's heading row; at the margin it is a rule after the list
+    /// (`<ul><li>a</li></ul><hr>`).
+    func testASetextUnderlineUnderAnItemsFirstParagraphMakesAHeadingRow() throws {
+        let rule = parse("1. a\n   ---\n2. b")
+        XCTAssertEqual(headings("1. a\n   ---\n2. b").map(\.level), [2])
+        XCTAssertEqual(try converted(rule, 0).string, "1. a")
+        XCTAssertEqual(try converted(rule, 1).string, "2. b")
+        XCTAssertEqual(headings("1. a\n   ===\n2. b").map(\.level), [1])
+        for dashes in ["-", "--", "---"] {
+            XCTAssertEqual(headings("- a\n  \(dashes)").map(\.title), ["a"], dashes)
+        }
+        let twoLines = parse("1. a\n   b\n   ===")
+        XCTAssertEqual(headings("1. a\n   b\n   ===").map(\.level), [1])
+        XCTAssertTrue(try converted(twoLines, 0).string.hasPrefix("1. a"))
+        XCTAssertEqual(headings("- a\n---"), [])
+    }
+
+    /// `<ul><li><h1>h</h1>see <a href="https://e.com">x</a></li></ul>`:
+    /// after a heading row a definition may start (no paragraph is open),
+    /// for the definitions pre-pass as for the block loop.
+    func testADefinitionAfterAHeadingRowIsTakenOut() throws {
+        let blocks = parse("- # h\n  [x]: https://e.com\n\n  see [x]")
+        let texts = try blocks.indices.map { try converted(blocks, $0).string }
+        XCTAssertFalse(texts.contains { $0.contains("https://") }, "\(texts)")
+    }
+
+    /// Print draws the row's characters: marker and title.
+    func testPrintDrawsTheHeadingRowsMarker() throws {
+        let blocks = MarkdownBlockParser(colorScheme: .light).parse("1. # Title\n2. next")
+        XCTAssertEqual(blocks.first?.itemHeading.map { String($0.characters) }, "1. Title")
+    }
+
     // MARK: - Outline
 
     /// An owned heading is in Contents (GitHub's ids, counted with the

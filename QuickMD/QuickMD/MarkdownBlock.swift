@@ -200,10 +200,21 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// it knows which row that is. A folded section never takes it
     /// (`HeadingFolds`): the last section of a document ends before it.
     let isFootnoteList: Bool
+    /// A `.heading` that is a list item's FIRST content (`- ## h`,
+    /// `1. # Title`, `1. a⏎   ---`; 1.17, T5b): the item's row as it is
+    /// drawn — the item's marker where an item line's marker stands, in the
+    /// heading's size and weight, then the title
+    /// (`MarkdownRenderer.renderHeadingItem`, laid out with its list by
+    /// `MarkdownBlockParser.renderPendingRows`). Every view of the heading —
+    /// its row, the measurer, print, search and copy — draws this string
+    /// instead of the bare title; Contents and the heading's id read the
+    /// title alone. nil for every other block.
+    let itemHeading: AttributedString?
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
          isFrontMatter: Bool = false, substitutesFormula: Bool = false, listIndent: CGFloat = 0,
-         container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false) {
+         container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false,
+         itemHeading: AttributedString? = nil) {
         self.id = id
         self.content = content
         self.sourceLine = sourceLine
@@ -214,13 +225,24 @@ struct MarkdownBlock: Identifiable, Sendable {
         self.container = container
         self.opensContainer = opensContainer
         self.isFootnoteList = isFootnoteList
+        self.itemHeading = itemHeading
     }
 
     /// This block drawn under a list item whose text starts `indent` points in.
     func withListIndent(_ indent: CGFloat) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: indent,
-                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading)
+    }
+
+    /// This block as a list item's heading row, drawn as `row`
+    /// (`itemHeading`).
+    func withItemHeading(_ row: AttributedString) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: row)
     }
 
     /// This row as the header of `container` (the same container, now
@@ -228,14 +250,16 @@ struct MarkdownBlock: Identifiable, Sendable {
     func opening(_ container: HTMLContainer) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      container: self.container, opensContainer: container, isFootnoteList: isFootnoteList)
+                      container: self.container, opensContainer: container, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading)
     }
 
     /// This block inside the container `id` (its innermost one).
     func inContainer(_ id: Int) -> MarkdownBlock {
         MarkdownBlock(id: self.id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      container: id, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
+                      container: id, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading)
     }
 
     /// This block with another content, everything else kept — a formula
@@ -245,7 +269,8 @@ struct MarkdownBlock: Identifiable, Sendable {
     func replacingContent(_ content: BlockContent, substitutesFormula: Bool) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading)
     }
 
     /// The level of the document section this block opens — what a folded
@@ -255,11 +280,10 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// every other block, and for a heading a list item owns: that heading
     /// is the item's content, not the document's outline, so it neither
     /// opens a fold nor ends one. Owned blocks are drawn at the item's text
-    /// (`listIndent` > 0); no heading is owned today (a `## h` under an item
-    /// is still read as text), and once the parser reads such headings with
-    /// their item's indent, this rule needs no change.
+    /// (`listIndent` > 0, 1.17: `- a⏎⏎  ## h`); a heading that is an item's
+    /// first content is the item's row (`itemHeading`: `- ## h`).
     var sectionLevel: Int? {
-        guard case .heading(let level, _, _) = content, listIndent == 0 else { return nil }
+        guard case .heading(let level, _, _) = content, listIndent == 0, itemHeading == nil else { return nil }
         return level
     }
 

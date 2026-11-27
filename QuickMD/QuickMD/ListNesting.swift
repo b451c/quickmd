@@ -213,6 +213,10 @@ struct ListNesting {
             if innermost.isEmpty {
                 paragraphOpen = false
                 emptyItem = (innermost.contentColumn, sourceLine, owner)
+            } else if MarkdownBlockParser.itemHeading(line) != nil {
+                // Its first content is a heading (`- ## h`, T5b): a block,
+                // no paragraph — nothing goes on from it lazily.
+                paragraphOpen = false
             } else {
                 paragraphOpen = true
                 plainParagraph = false
@@ -244,6 +248,27 @@ struct ListNesting {
         _ = reading.text(line, sourceLine: sourceLine)
         guard reading.paragraphOpen, reading.plainParagraph else { return nil }
         return (reading.paragraphStart, reading.paragraphItemColumn)
+    }
+
+    /// The open paragraph `line` (on `sourceLine`, read next) ends, as a
+    /// Setext underline under it sees it, when that paragraph is a list
+    /// item's FIRST content — the text of its item line with the lines that
+    /// go on with it, or an empty item's first text: the item's line and its
+    /// content column. An underline there makes the paragraph the item's
+    /// heading row (`1. a⏎   ---`, T5b). Nil for every other paragraph
+    /// (`setextParagraph` answers for those). Asks only.
+    func itemSetextParagraph(endingWith line: String, sourceLine: Int) -> (itemLine: Int, contentColumn: Int)? {
+        var reading = self
+        _ = reading.text(line, sourceLine: sourceLine)
+        guard reading.paragraphOpen, !reading.plainParagraph, let owner = reading.paragraphOwner,
+              reading.paragraphStart == owner.line else { return nil }
+        return (owner.line, reading.paragraphItemColumn)
+    }
+
+    /// The open paragraph became a heading (an item's first paragraph over
+    /// its underline, T5b): it is over, the item goes on.
+    mutating func headingEndsParagraph() {
+        paragraphOpen = false
     }
 
     /// The content column of the item the open paragraph is in, 0 when no

@@ -2662,7 +2662,7 @@ enum BlockHeightMeasurer {
                 // A title with formulas needs the engine (v1.15): without it,
                 // the row gets the title's height with the formulas' source
                 // as an estimate (the row reports anyway) and no string.
-                let attributed = renderer.renderHeader(title, level: level)
+                let attributed = block.itemHeading ?? renderer.renderHeader(title, level: level)
                 let deferred = math == nil && BlockTextConverter.needsMath(attributed)
                 let heading = headingRow(attributed, level: level, renderer: renderer,
                                          contentWidth: column, math: engine)
@@ -2958,8 +2958,8 @@ enum BlockHeightMeasurer {
                     + exactHeight(text: ns, width: BlockLayout.Alert.bodyWidth(contentWidth: column))
 
             case .heading(let level, let title, _):
-                let heading = headingRow(renderer.renderHeader(title, level: level), level: level,
-                                         renderer: renderer, contentWidth: column, math: math,
+                let heading = headingRow(block.itemHeading ?? renderer.renderHeader(title, level: level),
+                                         level: level, renderer: renderer, contentWidth: column, math: math,
                                          built: reusing[block.id])
                 converted[block.id] = heading.string
                 heights[index] = heading.height
