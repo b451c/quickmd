@@ -53,6 +53,10 @@ enum PrintedText {
         /// writes no indent characters after it (`printedLines` adds
         /// nothing here).
         let text: AttributedString
+        /// False when the paragraph never wraps (its style's line break mode
+        /// is `.byClipping`: a rule under an item, `renderItemRule`): ONE
+        /// line, cut at the column's edge as the window cuts it.
+        var wraps = true
 
         /// The column the prefix is drawn in.
         var prefixWidth: CGFloat { max(0, textIndent - firstLineIndent) }
@@ -165,16 +169,19 @@ enum PrintedText {
     ///   `headIndent` > 0: a later paragraph written without indent
     ///   characters): the whole paragraph at that x, an empty prefix.
     /// Anything else prints as it always did, flush in its block.
+    /// Either shape keeps the style's line break mode: a clipped paragraph
+    /// (a rule) is one line on paper as in the window (`Hanging.wraps`).
     private static func hanging(_ paragraph: AttributedSubstring) -> Hanging? {
         guard let first = paragraph.runs.first,
               let style = first[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self],
               style.headIndent > 0 else { return nil }
+        let wraps = style.lineBreakMode != .byClipping
         guard first[HangingPrefixAttribute.self] == true else {
             guard abs(style.firstLineHeadIndent - style.headIndent) < 0.01 else { return nil }
             var text = AttributedString(paragraph)
             text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
             return Hanging(firstLineIndent: style.headIndent, textIndent: style.headIndent,
-                           prefix: AttributedString(), text: text)
+                           prefix: AttributedString(), text: text, wraps: wraps)
         }
         var prefixEnd = paragraph.startIndex
         for run in paragraph.runs {
@@ -184,7 +191,8 @@ enum PrintedText {
         var text = AttributedString(paragraph[prefixEnd..<paragraph.endIndex])
         text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
         return Hanging(firstLineIndent: style.firstLineHeadIndent, textIndent: style.headIndent,
-                       prefix: AttributedString(paragraph[paragraph.startIndex..<prefixEnd]), text: text)
+                       prefix: AttributedString(paragraph[paragraph.startIndex..<prefixEnd]), text: text,
+                       wraps: wraps)
     }
 
     /// Paragraphs `range` (newlines between them included) as one piece.
@@ -237,7 +245,7 @@ struct PrintedTextBlock: View {
         case .hanging(let hanging) where hanging.prefix.characters.isEmpty:
             // One x for every line: no prefix column (an empty `Text` is
             // shorter than a line and would move the baseline).
-            text(hanging.text, max(0, column - hanging.textIndent))
+            hungText(hanging)
                 .padding(.leading, hanging.textIndent)
         case .hanging(let hanging):
             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -245,9 +253,31 @@ struct PrintedTextBlock: View {
                 Text(hanging.prefix)
                     .fixedSize()
                     .frame(width: hanging.prefixWidth, alignment: .leading)
-                text(hanging.text, max(0, column - hanging.textIndent))
+                hungText(hanging)
             }
             .padding(.leading, hanging.firstLineIndent)
+        }
+    }
+
+    /// A hanging paragraph's text in the width its indent leaves: wrapped
+    /// there — or, a paragraph that never wraps (`Hanging.wraps`: a rule
+    /// under an item, `.byClipping`), ONE line at its own width in a frame
+    /// of that width. What passes the column's edge is cut by the page's own
+    /// clip (`PrintRhythm.segmentClip`: the column), where the window's text
+    /// container cuts it; under an item five levels deep the 32 dashes wrapped
+    /// into a second short line here, while the window and the measurer
+    /// (`PrintedText.measured` keeps the style) had one. No clip of its own:
+    /// a SwiftUI clip around text can print that text in another colour in
+    /// the PDF (the 1.17 near-white quote).
+    @ViewBuilder
+    private func hungText(_ hanging: PrintedText.Hanging) -> some View {
+        let width = max(0, column - hanging.textIndent)
+        if hanging.wraps {
+            text(hanging.text, width)
+        } else {
+            text(hanging.text, width)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: width, alignment: .leading)
         }
     }
 }

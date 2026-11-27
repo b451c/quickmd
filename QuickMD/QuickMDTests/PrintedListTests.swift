@@ -739,6 +739,49 @@ final class PrintedListTests: XCTestCase {
         }
     }
 
+    // MARK: - A rule under an item
+
+    /// A thematic break under an item `depth` levels deep (`- a⏎⏎  ---`):
+    /// `renderItemRule`'s one clipped line at the item's text.
+    static func ruleUnderItem(depth: Int) -> String {
+        (0..<depth).map { String(repeating: "  ", count: $0) + "- nnn" }.joined(separator: "\n")
+            + "\n\n" + String(repeating: "  ", count: depth) + "---"
+    }
+
+    /// A rule under an item prints as the window draws it at every depth:
+    /// ONE line, at the item's text, cut where the window cuts it — its
+    /// paragraph's line break mode (`ruleParagraphStyle`, `.byClipping`)
+    /// honoured, never a second short dash line where the item's text
+    /// column is narrower than the 32 dashes (from five levels deep).
+    @MainActor
+    func testARuleUnderAnItemPrintsOneLineAtEveryDepth() throws {
+        for depth in 1...6 {
+            let markdown = Self.ruleUnderItem(depth: depth)
+            var rules = 0
+            for block in Self.parse(markdown) {
+                guard case .text(let attributed) = block.content else { continue }
+                let paragraphs = try Self.paragraphs(attributed)
+                guard let rule = paragraphs.firstIndex(where: { $0.text.contains("\u{2500}") }) else { continue }
+                rules += 1
+                XCTAssertNotNil(paragraphs[rule].head, "depth \(depth): the rule hangs at its item's text")
+                let paper = try Self.printedInk(block)
+                let window = try Self.screenInk(block)
+                XCTAssertEqual(paper.count, window.count, "depth \(depth): as many lines as the window")
+                let shown = paragraphs.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                XCTAssertEqual(paper.count, shown.count, "depth \(depth): every paragraph one line, the rule too")
+                for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+                    XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
+                                   "depth \(depth) line \(index): where it starts")
+                }
+                if let printed = paper.last, let drawn = window.last {
+                    XCTAssertEqual(printed.last?.upperBound ?? -1, drawn.last?.upperBound ?? -2, accuracy: 0.5,
+                                   "depth \(depth): the rule ends where the window's ends")
+                }
+            }
+            XCTAssertEqual(rules, 1, "depth \(depth): the fixture has its rule")
+        }
+    }
+
     // MARK: - A themed export's colours
 
     /// The strongest ink of each printed line — the pixel farthest from the
