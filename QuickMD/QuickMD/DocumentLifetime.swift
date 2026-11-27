@@ -78,8 +78,8 @@ struct DocumentWindowClosing: ViewModifier {
     func body(content: Content) -> some View {
         content.onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             guard Self.isClosing(note.object, window: window()) else { return }
-            weak var closing = note.object as? NSWindow
-            Self.close(beforeRelease: beforeRelease) {
+            let closing = note.object as? NSWindow
+            Self.close(beforeRelease: beforeRelease) { [weak closing] in
                 onClose()
                 // After the document: what it left in process-wide caches.
                 ClosedDocumentCaches.documentClosed(closing)
