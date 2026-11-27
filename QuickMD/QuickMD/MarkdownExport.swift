@@ -913,9 +913,28 @@ class PDFExportManager {
         // long table is hundreds of MB, and when it could not be made the
         // block was left out of the PDF (K4) — and never a block left out: a
         // size that cannot be had fails the export, never a shorter PDF.
+        // A table is measured by its bands (`PrintRhythm.tableHeight`): the
+        // grid is never laid out whole to learn its height (V2), and a long
+        // one is drawn by rows from the same bands.
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
+        var bandsByBlock: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat])] = [:]
 
         for block in blocks {
+            if let table = MarkdownPrintableBlockView.printedTable(block) {
+                let bands = table.bandHeights()
+                // A band always has its padding: 0 is a band the renderer
+                // gave no layout for — the export fails, as for any block.
+                guard bands.rows.allSatisfy({ $0 > 0 }), (bands.header ?? 1) > 0 else {
+                    logger.error("Failed to measure a table: the export stops")
+                    return nil
+                }
+                bandsByBlock[block.id] = bands
+                measuredBlocks.append((block: block, size: CGSize(
+                    width: contentWidth,
+                    height: PrintRhythm.tableHeight(header: bands.header, rows: bands.rows,
+                                                    rule: PrintedTableBox.rule))))
+                continue
+            }
             let blockView = MarkdownPrintableBlockView(block: block, mermaidImages: mermaidImages,
                                                        documentURL: documentURL)
                 .frame(width: contentWidth)
@@ -957,7 +976,7 @@ class PDFExportManager {
                 var block = PrintRhythm.Block(height: measured.size.height, spacingAbove: spacing[index],
                                               keepsWithNext: isHeading)
                 if measured.size.height > contentHeight,
-                   let bands = MarkdownPrintableBlockView.printedTable(measured.block)?.bandHeights(),
+                   let bands = bandsByBlock[measured.block.id],
                    let breaks = PrintRhythm.tableBreaks(header: bands.header, rows: bands.rows,
                                                         rule: PrintedTableBox.rule, total: measured.size.height) {
                     block.cuts = breaks.cuts

@@ -565,6 +565,7 @@ enum PrintRhythm {
     /// wrong place.
     static func tableBreaks(header: CGFloat?, rows: [CGFloat], rule: CGFloat,
                             total: CGFloat) -> (cuts: [CGFloat], cutOverlap: CGFloat, repeatedHead: CGFloat)? {
+        guard abs(tableHeight(header: header, rows: rows, rule: rule) - total) <= 0.5 else { return nil }
         var cuts: [CGFloat] = []
         var y = header.map { $0 + rule } ?? 0
         for (index, row) in rows.enumerated() {
@@ -574,8 +575,16 @@ enum PrintRhythm {
                 cuts.append(y)
             }
         }
-        guard abs(y - total) <= 0.5 else { return nil }
         return (cuts, rule, header ?? 0)
+    }
+
+    /// A printed table's height from its bands (`PrintedBands.bandHeights`:
+    /// the header, nil without one, then each row; `rule`: the line between
+    /// two bands) — the grid's own stack, so the page generator measures a
+    /// table without laying the whole grid out (V2 of the rev-t8 review: a
+    /// 5 000-row grid laid out at once peaked at 678 MB).
+    static func tableHeight(header: CGFloat?, rows: [CGFloat], rule: CGFloat) -> CGFloat {
+        (header.map { $0 + rule } ?? 0) + rows.reduce(0, +) + rule * CGFloat(max(0, rows.count - 1))
     }
 
     /// The rows of a printed table one slice draws (H2 of the T3h review):

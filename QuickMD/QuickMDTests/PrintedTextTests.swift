@@ -484,7 +484,12 @@ final class PrintMeasureTests: XCTestCase {
         let document = await PDFExportManager.prepare(documentText: everyKind)
         PrintedLayout.measured.reset()
         XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
-        XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count, "one layout per block, nothing else")
+        // A table is measured by its bands (`PrintRhythm.tableHeight`), every
+        // other block by one layout.
+        let tables = document.blocks.filter { MarkdownPrintableBlockView.printedTable($0) != nil }.count
+        XCTAssertGreaterThan(tables, 0)
+        XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count - tables,
+                       "one layout per block that is not a table, nothing else")
         let source = try String(contentsOf: folder.appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
         let start = try XCTUnwrap(source.range(of: "static func generateMultiPagePDF("))
         let end = try XCTUnwrap(source.range(of: "private static func showError", range: start.upperBound..<source.endIndex))

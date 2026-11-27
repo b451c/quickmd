@@ -386,6 +386,82 @@ final class PrintedTableTests: XCTestCase {
         XCTAssertEqual(ratio, 2, accuracy: 0.15, "twice the rows, twice the work (\(builds))")
     }
 
+    /// A table is measured by its bands (V2 of the rev-t8 review): the
+    /// header, the rows and the rules between them add up to the height the
+    /// whole table lays out to, exactly — grids with and without a header,
+    /// wrapped cells, alignments, a table under a list item, front matter.
+    func testATableIsMeasuredByItsBands() async throws {
+        let markdown = """
+            ---
+            title: Front matter
+            tags: [a, b]
+            description: a longer value that wraps over more than one line of the key-value form, for sure, yes
+            ---
+
+            | A | B | C |
+            |:--|:-:|--:|
+            | \(long) | x | \(long) |
+            | 1 | 2 | 3 |
+
+            |   |   |
+            |---|---|
+            | headerless | \(long) |
+
+            - item
+
+                | In | Item |
+                |----|------|
+                | \(long) | y |
+            """
+        let document = await PDFExportManager.prepare(documentText: markdown)
+        var tables = 0
+        for block in document.blocks {
+            guard let table = MarkdownPrintableBlockView.printedTable(block) else { continue }
+            let bands = table.bandHeights()
+            let view = MarkdownPrintableBlockView(block: block, mermaidImages: [:])
+                .frame(width: PDFExportManager.contentWidth)
+                .fixedSize(horizontal: false, vertical: true)
+            let whole = try XCTUnwrap(PrintedLayout.size(of: view))
+            XCTAssertEqual(PrintRhythm.tableHeight(header: bands.header, rows: bands.rows, rule: PrintedTableBox.rule),
+                           whole.height, accuracy: 0.001, "\(block.content)")
+            tables += 1
+        }
+        XCTAssertEqual(tables, 4)
+    }
+
+    /// The whole grid is never laid out to measure a table (V2): a long
+    /// table's export lays out only its pages' slices; a short one's lays
+    /// the grid out exactly as often as drawing it once does.
+    func testTheWholeGridIsNeverLaidOutToMeasureATable() async throws {
+        let long = "| # | Key |\n|--:|---|\n" + (1...300).map { "| \($0) | k\($0) |" }.joined(separator: "\n")
+        var document = await PDFExportManager.prepare(documentText: long)
+        _ = PrintedGridWork.bands.take()
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+        let grids = PrintedGridWork.bands.take().grids
+        XCTAssertFalse(grids.isEmpty)
+        XCTAssertFalse(grids.contains(0..<300), "300 rows: never the whole grid")
+        XCTAssertEqual(Set(grids.flatMap { Array($0) }), Set(0..<300), "its pages' slices")
+
+        let short = "| # | Key |\n|--:|---|\n" + (1...10).map { "| \($0) | k\($0) |" }.joined(separator: "\n")
+        document = await PDFExportManager.prepare(documentText: short)
+        let view = MarkdownPrintableBlockView(block: document.blocks[0], mermaidImages: [:])
+            .frame(width: PDFExportManager.contentWidth)
+            .fixedSize(horizontal: false, vertical: true)
+        _ = PrintedGridWork.bands.take()
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        ImageRenderer(content: view).render { _, draw in draw(context) }
+        context.endPDFPage()
+        context.closePDF()
+        let drawnOnce = PrintedGridWork.bands.take().grids.filter { $0 == 0..<10 }.count
+        XCTAssertGreaterThan(drawnOnce, 0)
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+        XCTAssertEqual(PrintedGridWork.bands.take().grids.filter { $0 == 0..<10 }.count, drawnOnce,
+                       "10 rows: the whole grid only as drawing it once lays it out")
+    }
+
     // MARK: - The printable table uses this grid
 
     /// MarkdownExport.swift is not compiled here: its table view is read. It

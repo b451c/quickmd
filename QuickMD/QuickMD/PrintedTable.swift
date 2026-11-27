@@ -160,6 +160,13 @@ struct PrintedGrid<Cell: View>: View {
     }
 
     var body: some View {
+        #if DEBUG
+        PrintedGridWork.bands.recordGrid(rows)
+        #endif
+        return stack
+    }
+
+    private var stack: some View {
         VStack(spacing: 0) {
             if showsHeader {
                 band(row: nil)
@@ -241,6 +248,7 @@ enum PrintedGridWork {
         private var builds = 0
         private var rows: Set<Int> = []
         private var header = false
+        private var grids: [Range<Int>] = []
 
         func record(_ row: Int?) {
             lock.lock()
@@ -249,16 +257,25 @@ enum PrintedGridWork {
             lock.unlock()
         }
 
-        /// What was built since the last call.
-        func take() -> (builds: Int, rows: Set<Int>, header: Bool) {
+        /// A grid of `rows` laid out (its body built).
+        func recordGrid(_ rows: Range<Int>) {
+            lock.lock()
+            grids.append(rows)
+            lock.unlock()
+        }
+
+        /// What was built since the last call: bands, and the grids whose
+        /// body was built, by their rows.
+        func take() -> (builds: Int, rows: Set<Int>, header: Bool, grids: [Range<Int>]) {
             lock.lock()
             defer {
                 builds = 0
                 rows = []
                 header = false
+                grids = []
                 lock.unlock()
             }
-            return (builds, rows, header)
+            return (builds, rows, header, grids)
         }
     }
 }
