@@ -74,6 +74,24 @@ struct NavigationPlace: Equatable {
                   blockHeight: blockHeight, gapAbove: gapAbove)
     }
 
+    /// Where the place is, as a share — what a stored place keeps (T2c),
+    /// with the same rule as `offset(inBlockOfHeight:gapAbove:)`:
+    /// - inside the block, of the block's height (0 = its top, 1 = its
+    ///   bottom);
+    /// - in the space above it, of THAT space (-1 = the top of the space,
+    ///   just under the block before; 0 = the block's top).
+    /// Nil when the size it is a share of was not known.
+    var fraction: CGFloat? {
+        if offset < 0 { return gapAbove > 0 ? max(offset / gapAbove, -1) : nil }
+        return blockHeight > 0 ? offset / blockHeight : nil
+    }
+
+    /// `fraction` for a place INSIDE its block (nil above it, or when the
+    /// height was not known): what a landing hands the list as a share.
+    var blockShare: CGFloat? {
+        offset >= 0 && blockHeight > 0 ? offset / blockHeight : nil
+    }
+
     /// The same block of the same parse as `other` (the offsets may differ).
     func isSameBlock(as other: NavigationPlace) -> Bool {
         rowHint == other.rowHint && signature == other.signature
@@ -105,6 +123,48 @@ struct NavigationPlace: Equatable {
     }
 }
 
+// MARK: - A place inside a block whose height is still an estimate (review C6)
+
+/// Where a scroll to a place puts the reader: points below the block's
+/// top, or a share of the block's height (a place inside it), which the
+/// list computes against its own, current height of the block.
+enum PlaceTarget: Equatable {
+    case offset(CGFloat)
+    case share(CGFloat)
+}
+
+/// The rule for a share of a block whose height is only an ESTIMATE (an
+/// image not loaded yet is a placeholder, a diagram not rendered yet its
+/// default): the share is kept by the list's anchor and put against the
+/// block's real height when the block first reports it — only while the
+/// reader has not moved (the list re-places its anchor only while the
+/// content top is where it put it). Before, the share became points of the
+/// estimate and stayed so: a reader left far down a tall picture came back
+/// near its top. One rule for a reopen and for Back / Forward.
+enum PlaceShare {
+    /// The offset for `share` of a block `height` tall.
+    static func offset(_ share: CGFloat, inBlockOfHeight height: CGFloat) -> CGFloat {
+        share * max(height, 0)
+    }
+
+    /// What the anchor keeps of `share` once placed: the share while the
+    /// block's height is an estimate, nothing once it is real.
+    static func kept(_ share: CGFloat, heightIsEstimate: Bool) -> CGFloat? {
+        heightIsEstimate ? share : nil
+    }
+
+    /// A height report while the anchor holds: where it goes now. The
+    /// anchored block's own report (`reportedRowIsAnchor`) with a share
+    /// kept → that share of the real `height`, and the share is spent; any
+    /// other report → the anchor's offset as it is, the share still kept.
+    static func afterReport(offset: CGFloat, share: CGFloat?, reportedRowIsAnchor: Bool,
+                            height: CGFloat) -> (offset: CGFloat, share: CGFloat?) {
+        guard reportedRowIsAnchor else { return (offset, share) }
+        guard let share else { return (offset, nil) }
+        return (Self.offset(share, inBlockOfHeight: height), nil)
+    }
+}
+
 // MARK: - Finding a place again
 
 /// Finds a block again in another parse — or another set of the list's
@@ -120,8 +180,11 @@ struct NavigationPlace: Equatable {
 ///    the rows). One look, whatever the document's size.
 /// 3. The NEAREST row with that content — nearest, not first: a document
 ///    may repeat a block (two `---`, the same short paragraph), and after an
-///    edit the block is still within a few rows of where it was. One pass
-///    that stops as soon as no later row can be nearer.
+///    edit the block is still within a few rows of where it was. Searched
+///    outward from the hint, nearest first (the lower row first at equal
+///    distance), over the whole document, stopping at the first row with
+///    the content: a match d rows away costs at most 2d + 1 comparisons,
+///    none costs each block once.
 /// 4. The first block starting at or after the place's source line — the
 ///    block itself was edited.
 ///
@@ -160,9 +223,13 @@ enum AnchorResolver {
 
     /// The rule with the content test as a predicate (`matches`: does this
     /// block hold the place's content). `work` counts the blocks whose
-    /// content was compared (test seam: one when the hint holds, and the
-    /// scan stops early).
+    /// content was compared (test seam: one when the hint holds; 2d + 1 at
+    /// most for a match d rows away). `fallsBackToSourceLine` false: step 4
+    /// is skipped — a reopened document whose block is found nowhere is not
+    /// that document any more (T2c G2); the list's anchor and Back / Forward
+    /// keep it (the reader's own text, reloaded).
     static func resolve(rowHint: Int, sourceLine: Int, in blocks: [MarkdownBlock], sameRows: Bool,
+                        fallsBackToSourceLine: Bool = true,
                         work: inout Int, matches: (MarkdownBlock) -> Bool) -> Resolution? {
         guard !blocks.isEmpty else { return nil }
         if blocks.indices.contains(rowHint) {
@@ -170,26 +237,39 @@ enum AnchorResolver {
             work += 1
             if matches(blocks[rowHint]) { return Resolution(row: rowHint, match: .hint) }
         }
-        var best: Int?
-        var bestDistance = Int.max
-        for (index, block) in blocks.enumerated() {
-            // Past the hint, the distance only grows: nothing left can win.
-            if index > rowHint, index - rowHint >= bestDistance { break }
-            // Already compared above.
-            if index == rowHint { continue }
+        // Outward from the hint: `below` walks down, `above` up, the nearer
+        // one next (`below` at equal distance). A hint outside the document
+        // starts at its nearest end. Saturating arithmetic: a hint can come
+        // from stored data (review C3: a foreign `Int.max` trapped).
+        var below = min(saturating(rowHint, plus: -1), blocks.count - 1)
+        var above = max(saturating(rowHint, plus: 1), 0)
+        while below >= 0 || above < blocks.count {
+            let takeBelow = below >= 0 && (above >= blocks.count || distance(rowHint, below) <= distance(above, rowHint))
+            let index = takeBelow ? below : above
+            if takeBelow { below -= 1 } else { above += 1 }
             work += 1
-            guard matches(block) else { continue }
-            let distance = abs(index - rowHint)
-            if distance < bestDistance {
-                best = index
-                bestDistance = distance
-            }
+            if matches(blocks[index]) { return Resolution(row: index, match: .signature) }
         }
-        if let best { return Resolution(row: best, match: .signature) }
+        guard fallsBackToSourceLine else { return nil }
         if let row = blocks.firstIndex(where: { $0.sourceLine >= sourceLine }) {
             return Resolution(row: row, match: .sourceLine)
         }
         return nil
+    }
+
+    /// `a + b`, held at `Int.min` / `Int.max` instead of trapping.
+    private static func saturating(_ a: Int, plus b: Int) -> Int {
+        let (sum, overflow) = a.addingReportingOverflow(b)
+        guard overflow else { return sum }
+        return b > 0 ? Int.max : Int.min
+    }
+
+    /// `|a - b|`, held at `Int.max` instead of trapping.
+    private static func distance(_ a: Int, _ b: Int) -> Int {
+        let (difference, overflow) = a.subtractingReportingOverflow(b)
+        guard !overflow else { return Int.max }
+        let magnitude = difference.magnitude
+        return magnitude > UInt(Int.max) ? Int.max : Int(magnitude)
     }
 }
 
@@ -233,7 +313,16 @@ struct NavigationHistory: Equatable {
     /// its block's top.
     struct Landing: Equatable {
         let row: Int
+        /// The offset in the layout shown now.
         let offset: CGFloat
+        /// For a place inside its block whose height was known: that share
+        /// of the block (`NavigationPlace.fraction`), which the list puts
+        /// against its own height of the block — and keeps while that height
+        /// is an estimate (review C6, `PlaceShare`). Nil above the block.
+        var share: CGFloat? = nil
+
+        /// What the scroll request carries.
+        var target: PlaceTarget { share.map { .share($0) } ?? .offset(offset) }
     }
 
     static let capacity = 50
@@ -314,7 +403,8 @@ struct NavigationHistory: Equatable {
                 jumps[index].from = jumps[index].from.withRowHint(found.row)
                 return Landing(row: found.row,
                                offset: jumps[index].from.offset(inBlockOfHeight: blockHeight(found.row),
-                                                                gapAbove: gapAbove(found.row)))
+                                                                gapAbove: gapAbove(found.row)),
+                               share: jumps[index].from.blockShare)
             }
         case .forward:
             while cursor < jumps.count {
@@ -327,7 +417,8 @@ struct NavigationHistory: Equatable {
                 cursor = index + 1
                 return Landing(row: found.row,
                                offset: jumps[index].to.offset(inBlockOfHeight: blockHeight(found.row),
-                                                                gapAbove: gapAbove(found.row)))
+                                                                gapAbove: gapAbove(found.row)),
+                               share: jumps[index].to.blockShare)
             }
         }
         return nil
