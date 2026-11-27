@@ -2,11 +2,12 @@ import XCTest
 import AppKit
 import PDFKit
 
-/// The PDF outline of Export as PDF (v1.17, T3c). The page generator
-/// (MarkdownExport.swift, outside the suite by design) only calls what is
-/// tested here: `PDFOutlinePlan` (which heading, which page, which y, which
-/// parent) and `PDFOutlineWriter` (CoreGraphics' outline and title, and that
-/// the pages are drawn exactly as without them).
+/// The PDF outline and page numbers of Export as PDF (v1.17, T3c). The page
+/// generator (MarkdownExport.swift, outside the suite by design) only calls
+/// what is tested here: `PDFOutlinePlan` (which heading, which page, which
+/// y, which parent), `PDFOutlineWriter` (CoreGraphics' outline and title,
+/// and that the pages are drawn exactly as without them) and `PageNumbers`
+/// (what, where, in which colour and font).
 ///
 /// Negative controls (each made by hand once, each fails a test here): the
 /// plan finding headings by slice index instead of block id →
@@ -16,8 +17,12 @@ import PDFKit
 /// `testASkippedLevelHangsUnderTheNearestShallowerHeading`;
 /// a heading placed by the slice AT its block index instead of the slice OF
 /// its block → `testAHeadingMovedToTheNextPageIsFoundThere`; the destination without the
-/// top margin → `testTheWriterAddsTheOutlineAndTitleAndKeepsThePages`; Export
-/// without the outline → `testExportHasTheOutlineAlways`.
+/// top margin → `testTheWriterAddsTheOutlineAndTitleAndKeepsThePages`; the
+/// number drawn at the page's bottom edge instead of the margin's middle →
+/// `testThePageNumberSitsInTheMiddleOfTheBottomMargin`; a one-page document
+/// numbered → `testOnlyADocumentOfSeveralPagesIsNumbered`; the number in the
+/// text colour → `testThePageNumberIsDrawnInTheSecondaryTextColour`; Export
+/// without the outline → `testExportHasTheOutlineAlwaysAndNumbersWhenAsked`.
 @MainActor
 final class PrintPagesTests: XCTestCase {
 
@@ -284,16 +289,97 @@ final class PrintPagesTests: XCTestCase {
         XCTAssertNil(PDFOutlineWriter.auxiliaryInfo(title: ""))
     }
 
+    // MARK: Page numbers
+
+    func testOnlyADocumentOfSeveralPagesIsNumbered() {
+        XCTAssertFalse(PageNumbers.shows(pageCount: 1), "a lone 1 tells nothing")
+        XCTAssertTrue(PageNumbers.shows(pageCount: 2))
+        XCTAssertEqual(PageNumbers.text(page: 0), "1", "the first page is numbered too")
+        XCTAssertEqual(PageNumbers.text(page: 11), "12")
+    }
+
+    /// Centred across the page and in the bottom margin, never in the
+    /// content area — so nothing a block draws can meet it, and nothing moves.
+    func testThePageNumberSitsInTheMiddleOfTheBottomMargin() {
+        let content = CGRect(x: 40, y: 40, width: 532, height: 712)
+        for size in [CGSize(width: 6, height: 12), CGSize(width: 18.5, height: 12.2), CGSize(width: 30, height: 14)] {
+            let rect = PageNumbers.rect(for: size, pageWidth: 612, bottomMargin: 40)
+            XCTAssertEqual(rect.midX, 306, accuracy: 0.5, "centred across the page")
+            XCTAssertEqual(rect.midY, 20, accuracy: 0.5, "in the middle of the bottom margin")
+            XCTAssertGreaterThanOrEqual(rect.minY, 0)
+            XCTAssertFalse(rect.intersects(content), "never in the content area")
+        }
+    }
+
+    /// Drawn: the number is real text ("3", found by search), inside the
+    /// margin, centred, in the options' body font and the palette's
+    /// secondary text role on the page's side.
+    func testThePageNumberIsDrawnInTheSecondaryTextColour() throws {
+        let theme = MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .light)
+            .resolvingFonts(defaults: DocumentFonts(body: "Georgia", code: nil))
+        let options = ExportOptions.documentTheme(theme)
+        XCTAssertEqual(PageNumbers.attributed(page: 2, options: options).attribute(.font, at: 0, effectiveRange: nil)
+                       as? NSFont, theme.fonts.appKit(size: PageNumbers.fontSize))
+
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        PageNumbers.draw(page: 2, in: context, options: options, pageWidth: 612, bottomMargin: 40)
+        context.endPDFPage()
+        context.closePDF()
+
+        let pdf = try XCTUnwrap(PDFDocument(data: data as Data))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        XCTAssertEqual(page.string?.trimmingCharacters(in: .whitespacesAndNewlines), "3")
+        let bounds = try XCTUnwrap(page.selection(for: NSRange(location: 0, length: 1))).bounds(for: page)
+        XCTAssertEqual(bounds.midX, 306, accuracy: 1.5)
+        XCTAssertGreaterThan(bounds.minY, 0)
+        XCTAssertLessThan(bounds.maxY, 40, "inside the bottom margin")
+
+        // A fully covered pixel of the number is the secondary role (raw
+        // sRGB bytes: `NSBitmapImageRep(cgImage:).colorAt` reads them as
+        // Generic RGB and shifts them).
+        let page4x = try XCTUnwrap(pixels(data as Data, scale: 4).first)
+        let width = 612 * 4
+        var ink: [UInt8]?
+        for y in 0..<(40 * 4) {
+            for x in (280 * 4)..<(330 * 4) {
+                // CGContext rows run top to bottom: the bottom margin is the last rows.
+                let offset = ((792 * 4 - 1 - y) * width + x) * 4
+                if page4x[offset + 3] == 255 { ink = Array(page4x[offset..<offset + 4]); break }
+            }
+            if ink != nil { break }
+        }
+        let pixel = try XCTUnwrap(ink, "the number covers some pixels fully")
+        let expected = try XCTUnwrap(options.palette.nsColor(options.palette.secondaryText).usingColorSpace(.sRGB))
+        XCTAssertEqual(CGFloat(pixel[0]) / 255, expected.redComponent, accuracy: 2.0 / 255)
+        XCTAssertEqual(CGFloat(pixel[1]) / 255, expected.greenComponent, accuracy: 2.0 / 255)
+        XCTAssertEqual(CGFloat(pixel[2]) / 255, expected.blueComponent, accuracy: 2.0 / 255)
+    }
+
     // MARK: The options
 
-    /// Export as PDF always writes the outline and its title; Print gets
-    /// neither.
-    func testExportHasTheOutlineAlways() {
+    /// Export as PDF always writes the outline and its title, numbers its
+    /// pages only when asked; Print gets neither.
+    func testExportHasTheOutlineAlwaysAndNumbersWhenAsked() throws {
+        let suite = try TemporaryDefaults("PrintPages")
+        defer { suite.remove() }
+        XCTAssertFalse(ExportOptions.pageNumbers(in: suite.defaults), "off unless the reader asks")
+        suite.defaults.set(true, forKey: ExportOptions.pageNumbersKey)
+        XCTAssertTrue(ExportOptions.pageNumbers(in: suite.defaults))
+
         let export = ExportOptions.forExport(usesCurrentTheme: false, windowTheme: nil, title: "README")
         XCTAssertTrue(export.outline)
+        XCTAssertFalse(export.pageNumbers)
         XCTAssertEqual(export.title, "README")
+        let numbered = ExportOptions.forExport(usesCurrentTheme: false, windowTheme: nil, pageNumbers: true)
+        XCTAssertTrue(numbered.pageNumbers)
+        XCTAssertTrue(numbered.outline)
+
         let print = ExportOptions.standard()
         XCTAssertFalse(print.outline, "Print: no outline")
+        XCTAssertFalse(print.pageNumbers, "Print: no numbers")
         XCTAssertNil(print.title)
     }
 }

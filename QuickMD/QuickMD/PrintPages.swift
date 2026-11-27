@@ -1,13 +1,14 @@
 import AppKit
 
-// MARK: - PDF outline (v1.17, T3c)
+// MARK: - PDF outline and page numbers (v1.17, T3c)
 //
 // Export as PDF writes an outline (the bookmarks sidebar of Preview and
-// Acrobat) from the export's own headings. It is decided here, compiled into
-// the tests; the page generator (`PDFExportManager.generateMultiPagePDF`,
-// MarkdownExport.swift, outside the suite by design) only calls it. Nothing
-// here moves a block: the outline reads where `PrintRhythm.paginate` put the
-// headings.
+// Acrobat) from the export's own headings, and can number its pages. Both are
+// decided here, compiled into the tests; the page generator
+// (`PDFExportManager.generateMultiPagePDF`, MarkdownExport.swift, outside the
+// suite by design) only calls them. Nothing here moves a block: the outline
+// reads where `PrintRhythm.paginate` put the headings, the numbers are drawn
+// in the bottom margin after the page's blocks.
 
 /// Where each heading of the export lands, as a tree.
 enum PDFOutlinePlan {
@@ -138,5 +139,53 @@ enum PDFOutlineWriter {
                       topMargin: CGFloat) {
         guard !nodes.isEmpty else { return }
         CGPDFContextSetOutline(context, outline(nodes, pageHeight: pageHeight, topMargin: topMargin))
+    }
+}
+
+/// Page numbers: plain "3", centred in the bottom margin, in the palette's
+/// secondary text colour and the options' body font. Drawn after the page's
+/// blocks, outside every block's clip; the content area never changes, so
+/// no block moves when they are on (`PrintRhythm.paginate` never sees them).
+enum PageNumbers {
+
+    /// The number's size.
+    static let fontSize: CGFloat = 10
+
+    /// Whether page `index` (0-based) of `pageCount` carries a number. A
+    /// document of ONE page gets none: a lone "1" tells nothing.
+    static func shows(pageCount: Int) -> Bool { pageCount > 1 }
+
+    /// The text of page `index` (0-based).
+    static func text(page index: Int) -> String { String(index + 1) }
+
+    /// Where a number of `size` goes, in PDF points (origin bottom left):
+    /// centred across the page and in the bottom margin's height, rounded
+    /// to whole points.
+    static func rect(for size: CGSize, pageWidth: CGFloat, bottomMargin: CGFloat) -> CGRect {
+        CGRect(x: ((pageWidth - size.width) / 2).rounded(), y: ((bottomMargin - size.height) / 2).rounded(),
+               width: size.width, height: size.height)
+    }
+
+    /// The number as drawn: the options' body font at `fontSize`, the
+    /// palette's secondary text role, resolved on the page's side.
+    static func attributed(page index: Int, options: ExportOptions) -> NSAttributedString {
+        NSAttributedString(string: text(page: index), attributes: [
+            .font: options.theme.fonts.appKit(size: fontSize),
+            .foregroundColor: options.palette.nsColor(options.palette.secondaryText),
+        ])
+    }
+
+    /// Draws page `index`'s number into `context` (a PDF page being drawn,
+    /// unflipped, after its blocks).
+    static func draw(page index: Int, in context: CGContext, options: ExportOptions,
+                     pageWidth: CGFloat, bottomMargin: CGFloat) {
+        let number = attributed(page: index, options: options)
+        let place = rect(for: number.size(), pageWidth: pageWidth, bottomMargin: bottomMargin)
+        context.saveGState()
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        number.draw(at: place.origin)
+        NSGraphicsContext.restoreGraphicsState()
+        context.restoreGState()
     }
 }

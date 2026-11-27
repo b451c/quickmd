@@ -868,6 +868,7 @@ class PDFExportManager {
                 let text = PrintPreparation.startingText(captured: documentText, window: target.state())
                 let options = ExportOptions.forExport(usesCurrentTheme: ExportOptions.usesCurrentTheme(),
                                                       windowTheme: target.context?.theme() ?? themeAtCommand,
+                                                      pageNumbers: ExportOptions.pageNumbers(),
                                                       title: suggestedName)
                 let toast = target.waitingToast()
                 waitingToasts[key] = toast
@@ -916,10 +917,11 @@ class PDFExportManager {
     /// its blocks were parsed with): every block view takes its theme and
     /// palette, renders under its colour scheme, and the page fill — the
     /// whole media box, margins included — is the palette's page. With
-    /// `options.outline` the PDF gets the headings as its outline
-    /// (`PDFOutlinePlan`, `PDFOutlineWriter`), and `options.title` as its
-    /// title. Neither moves a block: the outline reads the pagination, it
-    /// never feeds it.
+    /// `options.pageNumbers` each page gets its number in the bottom margin
+    /// (`PageNumbers`); with `options.outline` the PDF gets the headings as
+    /// its outline (`PDFOutlinePlan`, `PDFOutlineWriter`), and
+    /// `options.title` as its title. Neither moves a block: both read the
+    /// pagination, neither feeds it.
     static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
         // The 2000 px image tier serves this export's two render passes only.
         defer { ImageLoader.clearPrintCache() }
@@ -1010,7 +1012,8 @@ class PDFExportManager {
         }
 
         // Render each page to the PDF context
-        for pageSegments in pages {
+        let numbersPages = options.pageNumbers && PageNumbers.shows(pageCount: pages.count)
+        for (pageIndex, pageSegments) in pages.enumerated() {
             pdfContext.beginPDFPage(nil)
 
             // The page colour over the whole media box, margins included: a
@@ -1044,6 +1047,12 @@ class PDFExportManager {
 
                     pdfContext.restoreGState()
                 }
+            }
+
+            // After the blocks, outside their clips, in the bottom margin.
+            if numbersPages {
+                PageNumbers.draw(page: pageIndex, in: pdfContext, options: options, pageWidth: pageWidth,
+                                 bottomMargin: margin)
             }
 
             pdfContext.endPDFPage()

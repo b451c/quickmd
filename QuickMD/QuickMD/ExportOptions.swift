@@ -21,7 +21,8 @@ struct ExportOptions {
     let theme: MarkdownTheme
     /// The colours the printable views and the page loop draw themselves.
     let palette: PrintPalette
-    /// T3c: page numbers in the bottom margin (off until they are built).
+    /// Page numbers in the bottom margin (`PageNumbers`): off unless the
+    /// reader asks; never in Print.
     var pageNumbers = false
     /// The PDF outline from the headings (`PDFOutlinePlan`): always in
     /// Export as PDF (O6), never in Print.
@@ -58,8 +59,8 @@ struct ExportOptions {
     /// window could say which (it may have closed while the save panel was
     /// up and never told), the standard look otherwise; the outline always
     /// (it costs the reader nothing and stays hidden until the viewer's
-    /// sidebar is opened); `title` as the PDF's.
-    static func forExport(usesCurrentTheme: Bool, windowTheme: MarkdownTheme?,
+    /// sidebar is opened); page numbers when asked; `title` as the PDF's.
+    static func forExport(usesCurrentTheme: Bool, windowTheme: MarkdownTheme?, pageNumbers: Bool = false,
                           title: String? = nil) -> ExportOptions {
         var options: ExportOptions
         if usesCurrentTheme, let windowTheme {
@@ -68,6 +69,7 @@ struct ExportOptions {
             options = .standard()
         }
         options.outline = true
+        options.pageNumbers = pageNumbers
         options.title = title
         return options
     }
@@ -80,6 +82,14 @@ struct ExportOptions {
 
     static func usesCurrentTheme(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: usesCurrentThemeKey)
+    }
+
+    /// TEMPORARY switch for page numbers, like `usesCurrentThemeKey` (O7:
+    /// the save panel's "Page numbers" is meant to remember it here). Off.
+    static let pageNumbersKey = "exportPDFPageNumbers"
+
+    static func pageNumbers(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: pageNumbersKey)
     }
 }
 
