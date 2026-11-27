@@ -666,3 +666,59 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertEqual(dragged.documentListDragLimit(from: 220), ColumnFloor.documentListWidths.upperBound)
     }
 }
+
+/// What a REAL window says about being seen (`NSWindow.floorIsSeen`, the
+/// drag stop's "only a window the reader can see limits the drag"), never
+/// on a screen. Measured first: a window never ordered in and one ordered
+/// out are not visible (`isVisible` false — a bare `isVisible` would get
+/// them right too); one ordered in OFF every screen is visible to AppKit yet
+/// seen by no one (`occlusionState` without `.visible`), in the same turn —
+/// the case a bare `isVisible` takes for seen. Miniaturizing a window
+/// animates it into the Dock, so a miniaturized one is a window that
+/// reports it.
+@MainActor
+final class ColumnFloorWindowSeenTests: XCTestCase {
+
+    /// Reports the three states it is given.
+    private final class ReportingWindow: NSWindow {
+        var reportsVisible = true, reportsMiniaturized = false
+        var reportsOcclusion: NSWindow.OcclusionState = .visible
+        override var isVisible: Bool { reportsVisible }
+        override var isMiniaturized: Bool { reportsMiniaturized }
+        override var occlusionState: NSWindow.OcclusionState { reportsOcclusion }
+    }
+
+    private func offScreenWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 300),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        addTeardownBlock { window.orderOut(nil) }
+        return window
+    }
+
+    func testAWindowNoOneCanSeeIsNotSeen() {
+        let window = offScreenWindow()
+        XCTAssertFalse(window.floorIsSeen, "never ordered in")
+        window.orderBack(nil)
+        XCTAssertTrue(window.isVisible, "AppKit: ordered in")
+        XCTAssertFalse(window.occlusionState.contains(.visible), "off every screen")
+        XCTAssertFalse(window.floorIsSeen, "ordered in off screen: no one sees it")
+        window.orderOut(nil)
+        XCTAssertFalse(window.floorIsSeen, "ordered out")
+    }
+
+    func testOnlyAVisibleUnminimizedUncoveredWindowIsSeen() {
+        let window = ReportingWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                     styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        XCTAssertTrue(window.floorIsSeen, "on screen, not minimized, not covered")
+        window.reportsMiniaturized = true
+        XCTAssertFalse(window.floorIsSeen, "minimized")
+        window.reportsMiniaturized = false
+        window.reportsOcclusion = []
+        XCTAssertFalse(window.floorIsSeen, "fully covered, or on another Space")
+        window.reportsOcclusion = .visible
+        window.reportsVisible = false
+        XCTAssertFalse(window.floorIsSeen, "not ordered in")
+    }
+}
