@@ -322,6 +322,30 @@ final class PrintedCodeTests: XCTestCase {
                        "no view highlights while it is drawn (once per block, never per slice)")
     }
 
+    /// A block taller than a page is laid out ONCE per export: its
+    /// measuring renderer is kept and draws every one of its slices (a new
+    /// renderer per slice lays the view out again — a coloured 3 000-line
+    /// code block cost 19× release that way, measured; kept, 0.78×). The
+    /// export file is read: tall renderers are kept by block id from the
+    /// measuring pass, taken by the drawing pass, and a block's consecutive
+    /// slices share the one renderer.
+    func testATallBlockIsLaidOutOncePerExport() throws {
+        let export = try Self.exportSource()
+        func count(_ pattern: String) -> Int {
+            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
+                in: export, range: NSRange(export.startIndex..., in: export)) ?? -1
+        }
+        XCTAssertEqual(count(#"if size\.height > contentHeight \{ tallRenderers\[block\.id\] = renderer \}"#), 1,
+                       "the measuring pass keeps a tall block's renderer")
+        XCTAssertEqual(count(#"else if let measured = tallRenderers\.removeValue\(forKey: segment\.block\.id\)"#), 1,
+                       "the drawing pass takes it")
+        XCTAssertEqual(count(#"if let current = sliced, current\.id == segment\.block\.id \{\s*renderer = current\.renderer"#), 1,
+                       "the block's next slices reuse it")
+        XCTAssertEqual(count(#"ImageRenderer\(content: AnyView\(blockView\)\)"#), 2,
+                       "one renderer type for both passes")
+        XCTAssertEqual(count(#"ImageRenderer\("#), 2, "no other renderer of a block")
+    }
+
     private static func exportSource() throws -> String {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("QuickMD")

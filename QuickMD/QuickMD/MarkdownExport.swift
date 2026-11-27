@@ -1013,6 +1013,12 @@ class PDFExportManager {
 
         // Measure each block's size in points
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
+        // The renderer of every block taller than a page, kept for the
+        // drawing pass: such a block is drawn slice after slice, and a
+        // renderer lays its view out once — reused, the block is laid out
+        // once for the measure and all its slices (T3e: a coloured
+        // 3 000-line code block laid out per slice cost 19× release).
+        var tallRenderers: [String: ImageRenderer<AnyView>] = [:]
 
         for block in blocks {
             let blockView = options.printedBlock(MarkdownPrintableBlockView(block: block, mermaidImages: mermaidImages,
@@ -1020,7 +1026,7 @@ class PDFExportManager {
                                                                             codeColours: codeColours),
                                                  width: contentWidth)
 
-            let renderer = ImageRenderer(content: blockView)
+            let renderer = ImageRenderer(content: AnyView(blockView))
             renderer.scale = 1.0
 
             guard let size = renderer.nsImage?.size else {
@@ -1028,6 +1034,7 @@ class PDFExportManager {
             }
 
             measuredBlocks.append((block: block, size: size))
+            if size.height > contentHeight { tallRenderers[block.id] = renderer }
         }
 
         guard !measuredBlocks.isEmpty else {
@@ -1076,6 +1083,13 @@ class PDFExportManager {
             return nil
         }
 
+        // The block being drawn and its renderer. A block taller than a page
+        // is drawn slice after slice (the end of one page, the top of the
+        // next), and every slice draws the same view: its measuring
+        // renderer (`tallRenderers`) serves them all, so the view is laid
+        // out once, not once per page — the same drawing.
+        var sliced: (id: String, renderer: ImageRenderer<AnyView>)?
+
         // Render each page to the PDF context
         for pageSegments in pages {
             // Begun in the page colour over the whole media box, margins
@@ -1086,12 +1100,20 @@ class PDFExportManager {
             // Draw each placed segment using the vector renderer
             for placed in pageSegments {
                 let segment = placed.segment
-                let blockView = options.printedBlock(MarkdownPrintableBlockView(
-                    block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options,
-                    codeColours: codeColours),
-                                                     width: contentWidth)
-
-                let renderer = ImageRenderer(content: blockView)
+                let renderer: ImageRenderer<AnyView>
+                if let current = sliced, current.id == segment.block.id {
+                    renderer = current.renderer
+                } else if let measured = tallRenderers.removeValue(forKey: segment.block.id) {
+                    renderer = measured
+                    sliced = (segment.block.id, measured)
+                } else {
+                    let blockView = options.printedBlock(MarkdownPrintableBlockView(
+                        block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options,
+                        codeColours: codeColours),
+                                                         width: contentWidth)
+                    renderer = ImageRenderer(content: AnyView(blockView))
+                    sliced = (segment.block.id, renderer)
+                }
                 renderer.render { size, renderInContext in
                     // The view's vector commands straight into the PDF page.
                     PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
