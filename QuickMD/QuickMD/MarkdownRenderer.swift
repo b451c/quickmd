@@ -1388,7 +1388,7 @@ struct MarkdownRenderer: Sendable {
             content.setDualForeground(theme.secondaryTextColor)
         }
         // The innermost item owns the line, and its hard break's line (B1).
-        Self.markBreaks(&content, lead: Self.indentSpaces(layout.levels[layout.levels.count - 1] + 1))
+        Self.markBreaks(&content, lead: bodyCharacters(Self.indentSpaces(layout.levels[layout.levels.count - 1] + 1)))
         attr.append(content)
         let hangWidth = layout.textXs[layout.textXs.count - 1]
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth)
@@ -1489,7 +1489,7 @@ struct MarkdownRenderer: Sendable {
     /// the first one pulled back by the width of those spaces.
     private func renderItemParagraph(_ line: String, column: ListItemColumn) -> AttributedString {
         var content = renderInlineFormatting(Self.continuationText(line))
-        Self.markBreaks(&content, lead: Self.indentSpaces(column.level + 1))
+        Self.markBreaks(&content, lead: bodyCharacters(Self.indentSpaces(column.level + 1)))
         return underItem(content, column: column)
     }
 
@@ -1512,9 +1512,7 @@ struct MarkdownRenderer: Sendable {
     /// than the item in the characters, every line at the item's text x.
     private func underItem(_ content: AttributedString, column: ListItemColumn) -> AttributedString {
         let spaces = Self.indentSpaces(column.level + 1)
-        var attr = AttributedString(spaces)
-        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
-        attr.setDualForeground(theme.textColor)
+        var attr = bodyCharacters(spaces)
         attr.append(content)
         let lead = width(of: spaces)
         applyHangingIndent(&attr, indent: max(0, column.textIndent - lead), firstLineLead: 0,
@@ -1642,11 +1640,9 @@ struct MarkdownRenderer: Sendable {
     /// One visual line of a definition body: the plain-text indent, the inline
     /// content, and the hanging indent for the NSTextView pipeline.
     private func renderDefinitionBody(_ text: String) -> AttributedString {
-        var attr = AttributedString(Self.definitionPrintIndent)
-        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
-        attr.setDualForeground(theme.textColor)
+        var attr = bodyCharacters(Self.definitionPrintIndent)
         var content = renderInlineFormatting(text)
-        Self.markBreaks(&content, lead: Self.definitionPrintIndent)
+        Self.markBreaks(&content, lead: bodyCharacters(Self.definitionPrintIndent))
         attr.append(content)
         applyHangingIndent(&attr, indent: scaled(Self.definitionIndent),
                            hangingUnder: Self.definitionPrintIndent)
@@ -2353,15 +2349,27 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
+    /// `string` in the body font and text colour: the indent characters
+    /// a line after a hard break starts with (`underItem`,
+    /// `renderDefinitionBody`) and the same characters print writes after a
+    /// break (`markBreaks`) — ONE recipe, so the two lines print alike.
+    private func bodyCharacters(_ string: String) -> AttributedString {
+        var attr = AttributedString(string)
+        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
+        attr.setDualForeground(theme.textColor)
+        return attr
+    }
+
     /// Marks every break in `content` (an item's or a definition's text)
     /// with `lead`: the characters a line after a HARD break starts with
-    /// there (`indentSpaces(level + 1)` for an item, as `underItem` writes
-    /// them; `definitionPrintIndent` for a definition, as
-    /// `renderDefinitionBody` does). On screen the paragraph style puts the
+    /// there, as that line has them (`bodyCharacters` of
+    /// `indentSpaces(level + 1)` for an item, of `definitionPrintIndent` for
+    /// a definition) — never in the run the break sits in (N1: bold, strike
+    /// or a link would ride along). On screen the paragraph style puts the
     /// line at the text column and the mark draws nothing; print, whose
     /// `Text` has no hanging indent, writes the characters after the break
     /// (`printedLines`), so the line starts where a hard break's would (B1).
-    private static func markBreaks(_ content: inout AttributedString, lead: String) {
+    private static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
         var index = content.startIndex
         while let found = content[index...].range(of: lineBreak) {
             content[found][PrintedLineLeadAttribute.self] = lead
@@ -2370,9 +2378,9 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// `attributed` as print writes it (`PrintableMath.text`): after every
-    /// break `markBreaks` marked, the characters it carries, in the break's
-    /// font: a hard break's way to the text column in print, where nothing
-    /// hangs. Everything else as it is.
+    /// break `markBreaks` marked, the characters it carries, as they are: a
+    /// hard break's way to the text column in print, where nothing hangs.
+    /// Everything else as it is.
     static func printedLines(_ attributed: AttributedString) -> AttributedString {
         let marked = attributed.runs[PrintedLineLeadAttribute.self]
         guard marked.contains(where: { $0.0 != nil }) else { return attributed }
@@ -2381,9 +2389,7 @@ struct MarkdownRenderer: Sendable {
         for (lead, range) in marked {
             guard let lead else { continue }
             result.append(attributed[copied..<range.upperBound])
-            var characters = AttributedString(lead, attributes: attributed[range].runs.first?.attributes ?? .init())
-            characters[PrintedLineLeadAttribute.self] = nil
-            result.append(characters)
+            result.append(lead)
             copied = range.upperBound
         }
         result.append(attributed[copied...])
@@ -2681,6 +2687,6 @@ enum FootnoteNumberAttribute: AttributedStringKey {
 /// line after it starts with (`MarkdownRenderer.markBreaks`,
 /// `printedLines`). Outside the AppKit scope: a text view never sees it.
 enum PrintedLineLeadAttribute: AttributedStringKey {
-    typealias Value = String
+    typealias Value = AttributedString
     static let name = "qmdPrintedLineLead"
 }

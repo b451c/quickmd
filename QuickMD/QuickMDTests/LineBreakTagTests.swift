@@ -263,7 +263,11 @@ final class LineBreakTagTests: XCTestCase {
                      ("- Alpha<br>beta gamma", "- Alpha  \n  beta gamma"),
                      // A quote's two-space hard break is lost before 1.17
                      // (reported, not this task's): the backslash one.
-                     ("> Alpha<br>beta gamma", "> Alpha\\\n> beta gamma")]
+                     ("> Alpha<br>beta gamma", "> Alpha\\\n> beta gamma"),
+                     // A code span first on the line after the break (N2).
+                     ("- a<br>`code` rest", "- a  \n  `code` rest"),
+                     ("a<br>`code` rest", "a  \n`code` rest"),
+                     ("- **a<br>b**", "- **a**  \n  **b**")]
         for (tag, hard) in pairs {
             for width in [CGFloat(200), 600] {
                 let a = BlockHeightMeasurer.measure(blocks: parse(tag), theme: theme, fontScale: 1,
@@ -317,6 +321,35 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertGreaterThan(two, one + one / 2, "a second line")
     }
 
+    /// The printed block (what `PrintableMath.text` draws for a document
+    /// without formulas) of `markdown`'s last text block: the leftmost inked
+    /// column of its second line, and its height in points.
+    @MainActor
+    private func printedSecondLine(_ markdown: String) throws -> (x: Int, height: Int) {
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.exportTheme(for: .light)).parse(markdown)
+        guard let attributed = blocks.compactMap({ block -> AttributedString? in
+            if case .text(let text) = block.content { return text } else { return nil }
+        }).last else { throw XCTSkip("no text block: \(markdown)") }
+        let text = Text(MarkdownRenderer.printedLines(attributed)).foregroundColor(.black)
+        let image = try XCTUnwrap(ImageRenderer(content: text.fixedSize()).cgImage)
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let context = try XCTUnwrap(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // Row 0 of the buffer is the image's top; the lower half is the
+        // block's last line (two lines of one size).
+        var left = width
+        for y in (height / 2)..<height {
+            for x in 0..<min(left, width) where pixels[(y * width + x) * 4 + 3] > 0 {
+                left = x
+                break
+            }
+        }
+        return (left, height)
+    }
+
     /// Print draws through SwiftUI `Text`, which has no hanging indent: the
     /// line after a break in a list item or a definition starts where the
     /// line after a hard break starts there (B1) — measured on the printed
@@ -324,43 +357,40 @@ final class LineBreakTagTests: XCTestCase {
     /// item, a task, an ordered item, a definition.
     @MainActor
     func testAPrintedItemLineAfterABreakStartsWhereAHardBreaksDoes() throws {
-        /// The leftmost inked column of the printed block's second line.
-        func secondLineX(_ markdown: String) throws -> Int {
-            let blocks = MarkdownBlockParser(theme: MarkdownTheme.exportTheme(for: .light)).parse(markdown)
-            guard let attributed = blocks.compactMap({ block -> AttributedString? in
-                if case .text(let text) = block.content { return text } else { return nil }
-            }).last else { throw XCTSkip("no text block: \(markdown)") }
-            // What `PrintableMath.text` draws (a document without formulas).
-            let text = Text(MarkdownRenderer.printedLines(attributed)).foregroundColor(.black)
-            let image = try XCTUnwrap(ImageRenderer(content: text.fixedSize()).cgImage)
-            let width = image.width, height = image.height
-            var pixels = [UInt8](repeating: 0, count: width * height * 4)
-            let context = try XCTUnwrap(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
-                                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            // Row 0 of the buffer is the image's top; the lower half is the
-            // block's last line (two lines of one size).
-            var left = width
-            for y in (height / 2)..<height {
-                for x in 0..<min(left, width) where pixels[(y * width + x) * 4 + 3] > 0 {
-                    left = x
-                    break
-                }
-            }
-            return left
-        }
         let pairs = [("- Item br<br>second", "- Item br\\\n  second"),
                      ("- a\n    - Nested br<br>second", "- a\n    - Nested br\\\n      second"),
                      ("- [ ] Task br<br>second", "- [ ] Task br\\\n  second"),
                      ("1. One br<br>second", "1. One br\\\n   second"),
                      ("Term\n: Def br<br>second", "Term\n: Def br\\\nsecond")]
         for (tag, hard) in pairs {
-            let expected = try secondLineX(hard)
+            let expected = try printedSecondLine(hard).x
             XCTAssertGreaterThan(expected, 0, hard)
-            XCTAssertEqual(try secondLineX(tag), expected, tag)
+            XCTAssertEqual(try printedSecondLine(tag).x, expected, tag)
         }
-        XCTAssertEqual(try secondLineX("Alpha<br>beta"), try secondLineX("Alpha\\\nbeta"), "a paragraph: the margin")
+        XCTAssertEqual(try printedSecondLine("Alpha<br>beta").x, try printedSecondLine("Alpha\\\nbeta").x,
+                       "a paragraph: the margin")
+    }
+
+    /// The printed lead of the line after a break is the hard break's own
+    /// characters EXACTLY: body font and colour, never the run the break
+    /// sits in (N1: inside bold it printed 1 px left; strike and a link rode
+    /// along), and the line is as tall as the twin's when a code span
+    /// starts it (N2). Same x, same height as the hard-break twin.
+    @MainActor
+    func testThePrintedLeadIsTheBodysWhateverRunTheBreakSitsIn() throws {
+        let pairs = [("- **Item br<br>second**", "- **Item br**\\\n  **second**"),
+                     ("- ~~Item br<br>second~~", "- ~~Item br~~\\\n  ~~second~~"),
+                     ("- [Item br<br>second](https://example.com)",
+                      "- [Item br](https://example.com)\\\n  [second](https://example.com)"),
+                     ("- [x] Done br<br>second", "- [x] Done br\\\n  ~~second~~"),
+                     ("- a<br>`code` rest", "- a\\\n  `code` rest"),
+                     ("Term\n: **Def br<br>second**", "Term\n: **Def br**\\\n**second**")]
+        for (tag, hard) in pairs {
+            let expected = try printedSecondLine(hard)
+            let printed = try printedSecondLine(tag)
+            XCTAssertEqual(printed.x, expected.x, "x: \(tag)")
+            XCTAssertEqual(printed.height, expected.height, "height: \(tag)")
+        }
     }
 
     /// Copied text carries a new line where the break is; RTF keeps the
