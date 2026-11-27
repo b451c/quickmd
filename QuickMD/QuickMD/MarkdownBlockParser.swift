@@ -317,9 +317,18 @@ struct MarkdownBlockParser: Sendable {
                    !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
                     indentedCodeColumns = nil
                 }
-                if indentedCodeColumns == nil, let code = definitionNesting.readIndentedCode(line) {
-                    definitionNesting.block(startingAt: line)
-                    indentedCodeColumns = code.columns
+                if indentedCodeColumns == nil {
+                    if let code = definitionNesting.readIndentedCode(line) {
+                        definitionNesting.block(startingAt: line)
+                        indentedCodeColumns = code.columns
+                    } else if definitionNesting.htmlBlockEndedParagraph {
+                        // An HTML block right under paragraph text ends that
+                        // paragraph, as the block loop's text run ends there
+                        // (review I4): the references above and below it are
+                        // counted apart, so a code span never joins them
+                        // (review F1, constraint 22).
+                        footnoteNumbering.note("")
+                    }
                 }
                 if indentedCodeColumns != nil {
                     lines.append(line)
@@ -422,8 +431,14 @@ struct MarkdownBlockParser: Sendable {
                     // nesting nothing, so neither does this pass.
                     footnoteNumbering.note("")
                 } else if !readContainerLine(at: originalIndex, line: line) {
-                    // A pictured line draws no reference (`parse(_:notCounting:)`).
-                    footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
+                    if Self.wrapperOnlyLine(line) == true {
+                        // A `<br>`-only line: the hard break the block loop
+                        // puts on the line above (review F1).
+                        footnoteNumbering.lineBreak()
+                    } else {
+                        // A pictured line draws no reference (`parse(_:notCounting:)`).
+                        footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
+                    }
                     definitionNesting.read(line, sourceLine: originalIndex)
                     // The nesting knows whether the line is an empty item or
                     // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
@@ -699,7 +714,14 @@ struct MarkdownBlockParser: Sendable {
             // (`ListNesting.readIndentedCode`).
             // FIRST: such a line is code whatever it looks like (a fence, `#`,
             // `- x`, `$$`). Blank lines inside it are code; trailing ones are not.
-            if let code = nesting.readIndentedCode(line) {
+            let code = nesting.readIndentedCode(line)
+            if nesting.htmlBlockEndedParagraph {
+                // An HTML block right under paragraph text (`- a⏎<div>`,
+                // `text⏎<pre>`) ends that paragraph (review I4): the text run
+                // ends before it, as the joining cannot tell.
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+            }
+            if let code {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 var codeLines: [String] = []
@@ -939,11 +961,13 @@ struct MarkdownBlockParser: Sendable {
             // `<img` tag spread over several lines. Each `<img>` is an
             // `.image` block on the line its tag STARTS on.
             //
-            // A wrapper-only line produces no block and — deliberately — does
-            // NOT flush the text buffer either: it is a no-op, as if the line
-            // were not there. So a `</p>` between two list items or two
-            // paragraph lines does not split them, and it never shows up as
-            // literal text. The exceptions are `<br>`-only lines: right after
+            // A wrapper-only line produces no block and never shows up as
+            // literal text. One that starts an HTML block right under
+            // paragraph text (`</p>`, `<div …>`: kind 6) has ended that
+            // paragraph above (`htmlBlockEndedParagraph`, review I4, as on
+            // GitHub); any other (`<a …>`, `</a>` inside a paragraph) is a
+            // no-op, as if the line were not there. The exceptions are
+            // `<br>`-only lines: right after
             // buffered text GitHub renders one as a line break, so it becomes
             // a CommonMark hard break (two trailing spaces) on that line; a
             // run of them standing ALONE (`standingLineBreaks`: a blank line
@@ -1417,13 +1441,22 @@ struct MarkdownBlockParser: Sendable {
             }
             let returnable = FootnoteLinks.returnableNotes(in: blocks, notes: citing, renderer: renderer)
 
-            for (index, def) in footnoteDefinitions.enumerated() {
+            // Each note's "N. ", and the hang: the widest of them drawn
+            // (`FootnoteHang`, D46), numbers right-aligned in it.
+            let prefixes = footnoteDefinitions.indices.map { index -> AttributedString in
                 let number = index + 1
                 var prefix = AttributedString("\(number). ")
                 prefix.setDualFont(size: renderer.scaled(12), bold: true, fonts: theme.fonts)
                 prefix.setDualForeground(theme.secondaryTextColor)
                 // Where note N starts in the list's string (`FootnoteLinks.noteStart`).
                 prefix[FootnoteNoteAttribute.self] = number
+                return prefix
+            }
+            let prefixWidths = prefixes.map(FootnoteHang.width(of:))
+            let hang = prefixWidths.max() ?? 0
+
+            for (index, def) in footnoteDefinitions.enumerated() {
+                let number = index + 1
 
                 // A multi-line definition: one entry per paragraph, a hard
                 // break the line break inside it
@@ -1437,14 +1470,16 @@ struct MarkdownBlockParser: Sendable {
                 content = renderer.footnoteLook(content)
                 content.setDualForeground(theme.secondaryTextColor)
 
-                footnoteText.append(prefix)
-                footnoteText.append(content)
+                var note = prefixes[index]
+                note.append(content)
                 // The way back to the reference (v1.17 T2d), the end of the
                 // note's last line; never printed, never copied.
                 if returnable.contains(number) {
-                    footnoteText.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
+                    note.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
                 }
-                footnoteText.append(AttributedString("\n"))
+                note.append(AttributedString("\n"))
+                FootnoteHang.apply(to: &note, prefixWidth: prefixWidths[index], hang: hang)
+                footnoteText.append(note)
             }
 
             // Synthetic block: it renders at the very end regardless of where the
@@ -3321,20 +3356,22 @@ struct MarkdownBlockParser: Sendable {
                             options: .regularExpression) != nil
     }
 
-    /// Whether `line` opens an HTML block that runs to the next blank line,
-    /// in which no line is top-level indented code (`ListNesting
-    /// .readIndentedCode`; board 3, 1.17): kinds 6 and 7 (`startsHTMLBlock`;
-    /// kind 7 cannot interrupt `paragraphOpen`), and kind 1 (`<pre`,
-    /// `<script`, `<style`, `<textarea`) unless its closing tag is on the
-    /// same line — GitHub ends kind 1 at that tag wherever it is, this at the
-    /// blank line (a `<pre>` over several lines right above an indented
-    /// line, rare). Kinds 2-5 (comments, `<!X`, `<?`) end at their own
-    /// closers, which the comment branch reads as blocks of their own: no.
-    /// Up to three columns past `contentColumn` (four more are code or
-    /// paragraph text). A line that does not start with `<` after its
+    /// The HTML block `line` starts, as the list nesting reads it
+    /// (`ListNesting.readIndentedCode`; board 3, reviews I3 and I4, 1.17):
+    /// nil when none starts, else whether it runs to the next blank line.
+    /// Kinds 1, 6 and 7 (`startsHTMLBlock`; kind 7 cannot interrupt
+    /// `paragraphOpen`, kinds 1 and 6 can); kinds 2-5 (comments, `<!X`,
+    /// `<?`) end at their own closers, which the comment branch reads as
+    /// blocks of their own: nil. Up to three columns past `contentColumn`
+    /// (four more are code or paragraph text). It runs to the next blank
+    /// line — in which no line is top-level indented code — unless it is
+    /// kind 1 (`<pre`, `<script`, `<style`, `<textarea`) with its closing
+    /// tag on the same line: GitHub ends kind 1 at that tag wherever it is,
+    /// this at the blank line (a `<pre>` over several lines right above an
+    /// indented line, rare). A line that does not start with `<` after its
     /// indentation costs a byte scan.
-    static func opensHTMLBlockToBlankLine(_ line: String, contentColumn: @autoclosure () -> Int,
-                                          paragraphOpen: Bool) -> Bool {
+    static func htmlBlockStart(_ line: String, contentColumn: @autoclosure () -> Int,
+                               paragraphOpen: Bool) -> Bool? {
         let utf8 = line.utf8
         var index = utf8.startIndex
         var columns = 0
@@ -3342,10 +3379,10 @@ struct MarkdownBlockParser: Sendable {
             columns += utf8[index] == UInt8(ascii: "\t") ? 4 - columns % 4 : 1
             index = utf8.index(after: index)
         }
-        guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<"), columns < contentColumn() + 4 else { return false }
+        guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<"), columns < contentColumn() + 4 else { return nil }
         let marker = markerLine(line)
-        if marker.hasPrefix("<!") || marker.hasPrefix("<?") { return false }
-        guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return false }
+        if marker.hasPrefix("<!") || marker.hasPrefix("<?") { return nil }
+        guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return nil }
         let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
         return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
     }

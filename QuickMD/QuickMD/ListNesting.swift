@@ -87,8 +87,15 @@ struct ListNesting {
     /// <picture>⏎    <source …>` stays a picture, `<details>⏎    x` and an
     /// MDX `<Card …>⏎    text` stay as they were (GitHub keeps the raw
     /// lines). Set by `readIndentedCode`
-    /// (`MarkdownBlockParser.opensHTMLBlockToBlankLine`), cleared by `blank`.
+    /// (`MarkdownBlockParser.htmlBlockStart`), cleared by `blank`.
     private var htmlBlockOpen = false
+
+    /// The last line `readIndentedCode` read starts an HTML block right
+    /// under paragraph text, which ends that paragraph (CommonMark kinds 1
+    /// and 6 may interrupt one): the block loop ends its text run before
+    /// the line — the joining (`MarkdownRenderer.joinSoftBreaksIndexed`)
+    /// would make it more of that text (review I4).
+    private(set) var htmlBlockEndedParagraph = false
 
     /// An open item as an item LINE sees it when it asks whom it is drawn
     /// nested under (`drawn`): its marker's column, its content column and
@@ -345,23 +352,37 @@ struct ListNesting {
     /// Returns the owning item (nil at the top level) and the columns to
     /// take off every code line. When the line is no code, notes whether it
     /// opens an HTML block (`htmlBlockOpen`), which the next lines' answer
-    /// depends on. The block loop and the definitions pre-pass both read
+    /// depends on, and ends the items (and paragraph) it stands outside. The block loop and the definitions pre-pass both read
     /// every line they may start a block on through this, so they agree on
     /// every code block and every HTML block: a definition in such code
     /// stays code in both.
     mutating func readIndentedCode(_ line: String) -> (owner: Owner?, columns: Int)? {
+        htmlBlockEndedParagraph = false
         if let code = indentedCode(line) { return code }
-        if !htmlBlockOpen,
-           MarkdownBlockParser.opensHTMLBlockToBlankLine(line, contentColumn: contentColumn(owning: line),
-                                                         paragraphOpen: paragraphOpen) {
-            htmlBlockOpen = true
-            // At a block start the HTML block is a block of its own: it ends
-            // the items its indent does not reach (`- a⏎⏎<div>`: the list
-            // ends, GitHub; review I3). The block loop draws a line of layout
-            // tags as nothing and told the nesting nothing, so a `<div>`
-            // kept the item open where a comment, a picture or a table
-            // closed it.
-            if !paragraphOpen { block(startingAt: line) }
+        // Kind 7 (one complete tag alone on its line) may not interrupt a
+        // paragraph the line stands INSIDE: a top-level one, or an item's
+        // under a line indented to that item's text. At the margin right
+        // after an item's text it may, and the list ends (GitHub: cmark
+        // reads that lazy line against the item's parent; review I4). A
+        // `<br>`-only line under paragraph text is no HTML block start here:
+        // it is that paragraph's line break (`HTMLBlockSyntax
+        // .lineBreakCount`), so `- one⏎<br>⏎- two` stays one list.
+        let insideParagraph = paragraphOpen && MarkdownBlockParser.indentColumns(line) >= paragraphItemColumn
+        if !htmlBlockOpen, !(paragraphOpen && HTMLBlockSyntax.lineBreakCount(line[...]) != nil),
+           let runsToBlankLine = MarkdownBlockParser.htmlBlockStart(line, contentColumn: contentColumn(owning: line),
+                                                                    paragraphOpen: insideParagraph) {
+            htmlBlockOpen = runsToBlankLine
+            // The HTML block is a block of its own: it ends the open
+            // paragraph (`htmlBlockEndedParagraph`; where kind 7 may not
+            // interrupt it, `htmlBlockStart` refuses it) and the items its
+            // indent does not reach — `- a⏎⏎<div>` (review I3) and
+            // `- a⏎<div>` (review I4): the list ends, GitHub. The block loop
+            // draws a line of layout tags as nothing and told the nesting
+            // nothing, so a `<div>` kept the item open where a comment, a
+            // picture or a table closed it; right under the item's text it
+            // was joined to that text.
+            htmlBlockEndedParagraph = paragraphOpen
+            block(startingAt: line)
         }
         return nil
     }

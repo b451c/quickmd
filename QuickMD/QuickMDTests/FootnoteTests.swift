@@ -40,6 +40,13 @@ final class FootnoteTests: XCTestCase {
         return DrawnLines.of(FootnoteLinks.removingBackLinks(list)).filter { !$0.text.hasPrefix("─") }
     }
 
+    /// Where `text` starts in the footnote list: a note's text column, right
+    /// of its number.
+    private func textColumn(_ blocks: [MarkdownBlock], _ text: String) -> CGFloat? {
+        guard let last = blocks.last, case .text(let list) = last.content else { return nil }
+        return DrawnLines.x(of: text, in: FootnoteLinks.removingBackLinks(list))
+    }
+
     /// The texts of the document's own blocks (no footnote list).
     private func bodyTexts(_ blocks: [MarkdownBlock]) -> [String] {
         blocks.compactMap(text).filter { !$0.hasPrefix("─") }
@@ -252,9 +259,9 @@ final class FootnoteTests: XCTestCase {
         // An empty `[^a]:` takes an indented first line (GitHub `indented first`).
         XCTAssertEqual(notes(parse("Text[^a].\n\n[^a]:\n    indented first\n")), ["1. indented first"])
         // A hard break stays a line break (GitHub `line one<br>`): the
-        // note's next line.
-        DrawnLines.assertBreaks(listed(parse("P[^a]\n\n[^a]: line one  \n  hard break before\n")),
-                                ["1. line one", "hard break before"])
+        // note's next line, at the note's text (the hang, D46).
+        let broken = parse("P[^a]\n\n[^a]: line one  \n  hard break before\n")
+        DrawnLines.assertBreaks(listed(broken), ["1. line one", "hard break before"], column: textColumn(broken, "line one"))
         // A code span may run over the soft break (GitHub `<code>code span</code>`).
         XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: one `code\nspan` two\n")), ["1. one code span two"])
     }
