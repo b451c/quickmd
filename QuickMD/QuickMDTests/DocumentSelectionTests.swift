@@ -485,9 +485,11 @@ final class DocumentSelectionTests: XCTestCase {
     /// Every chip pixel lies inside the glyph rects of its line (half a point
     /// of slack for the edge pixels), every line a chip is on has chip
     /// pixels, and at least one chip wraps. Returns the stray pixel count.
+    /// `onEveryLine: false` skips the last check, for runs another fill
+    /// covers in part (a search match over a chip).
     @discardableResult
     private func assertChipsCoverTheirGlyphsOnly(_ textView: NSTextView, chips: [NSRange], _ name: String,
-                                                 marks: ((NSColor?) -> Bool)? = nil,
+                                                 marks: ((NSColor?) -> Bool)? = nil, onEveryLine: Bool = true,
                                                  file: StaticString = #filePath, line: UInt = #line) -> Int {
         let isChipPixel = marks ?? self.isChipPixel
         let allowed = glyphRectsPerLine(of: chips, in: textView)
@@ -502,7 +504,7 @@ final class DocumentSelectionTests: XCTestCase {
             }
         }
         XCTAssertEqual(stray, 0, "\(name): chip pixels outside the chip's glyphs", file: file, line: line)
-        for rect in allowed {
+        for rect in allowed where onEveryLine {
             XCTAssertTrue(isChipPixel(rep.colorAt(x: Int((rect.minX + 1.5) * scale), y: Int((rect.minY + 1) * scale))),
                           "\(name): the chip is drawn on its line at \(rect)", file: file, line: line)
         }
@@ -607,11 +609,12 @@ final class DocumentSelectionTests: XCTestCase {
     /// `text` laid out at `width` with `phrase` highlighted as the find bar
     /// does it (`applyNSSearchHighlight`), the first match focused or not.
     private func searched(_ text: NSAttributedString, width: CGFloat, focused: Int?, appearance: NSAppearance.Name,
-                          selectionLayoutManager: Bool = true, view: NSTextView? = nil) -> (NSTextView, [NSRange]) {
+                          term: String = phrase, selectionLayoutManager: Bool = true,
+                          view: NSTextView? = nil) -> (NSTextView, [NSRange]) {
         let textView = laidOut(text, width: width, selectionLayoutManager: selectionLayoutManager, view: view)
         textView.appearance = NSAppearance(named: appearance)
-        applyNSSearchHighlight(in: textView, term: Self.phrase, focusedOccurrence: focused)
-        return (textView, searchMatchRanges(in: textView.string, term: Self.phrase))
+        applyNSSearchHighlight(in: textView, term: term, focusedOccurrence: focused)
+        return (textView, searchMatchRanges(in: textView.string, term: term))
     }
 
     /// The find bar's highlight of a match that wraps (also the focused
@@ -659,6 +662,42 @@ final class DocumentSelectionTests: XCTestCase {
                                                               container: view.textContainer!)
         XCTAssertEqual(matches.count, 1)
         assertChipsCoverTheirGlyphsOnly(view, chips: matches, "table cell", marks: isHighlightPixel)
+    }
+
+    /// A match inside a wrapped code chip, running into one or out of one:
+    /// where the match lies its highlight is the fill (AppKit draws it
+    /// instead of the chip), so the match covers its own glyphs on each line
+    /// and the chip's rest covers the chip's glyphs; neither runs to the
+    /// column's edges. (Until S1 a highlight was drawn with AppKit's rects,
+    /// in a chip too.)
+    func testASearchMatchInOrAcrossAWrappedChipCoversItsGlyphsOnly() throws {
+        let markdown = "Some plain words `inside a code chip that runs on and on` and words after it."
+        for theme in [MarkdownTheme.cached(for: .light), .cached(for: .dark)] {
+            let (text, chips) = redChips(try NSAttributedString(MarkdownRenderer(theme: theme).render(markdown),
+                                                                including: \.appKit))
+            XCTAssertEqual(chips.count, 1)
+            for term in ["a code chip that runs on", "plain words inside a code chip that",
+                         "chip that runs on and on and words after"] {
+                for focused in [nil, 0] as [Int?] {
+                    for width: CGFloat in [150, 200] {
+                        let (view, matches) = searched(text, width: width, focused: focused,
+                                                       appearance: theme.isDark ? .darkAqua : .aqua, term: term)
+                        let name = "\(theme.isDark ? "dark" : "light") \u{201C}\(term)\u{201D} focused \(focused != nil) at \(width)"
+                        XCTAssertEqual(matches.count, 1, name)
+                        XCTAssertGreaterThan(NSIntersectionRange(matches[0], chips[0]).length, 0, name)
+                        assertChipsCoverTheirGlyphsOnly(view, chips: matches, name, marks: isHighlightPixel)
+                        // The chip's red, never the focused match's orange
+                        // over the glyphs' ink (its green is half its red).
+                        assertChipsCoverTheirGlyphsOnly(view, chips: chips, "\(name): the chip", marks: { color in
+                            guard let color = color?.usingColorSpace(.sRGB) else { return false }
+                            return color.alphaComponent > 0.3 && color.redComponent > 0.5
+                                && color.greenComponent < 0.25 * color.redComponent
+                                && color.blueComponent < 0.25 * color.redComponent
+                        }, onEveryLine: false)
+                    }
+                }
+            }
+        }
     }
 
     /// A match on one line is drawn exactly as AppKit draws it, focused or not.
