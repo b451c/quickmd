@@ -1826,8 +1826,8 @@ struct MarkdownBlockParser: Sendable {
         guard !candidates.isEmpty else { return bare }
         var withBreaks = bare
         for index in candidates { withBreaks[index] = lines[index] }
-        let starts = Set(MarkdownRenderer.joinSoftBreaksIndexed(withBreaks).map(\.first))
-        let startsAnyway = Set(MarkdownRenderer.joinSoftBreaksIndexed(bare).map(\.first))
+        let starts = Set(MarkdownRenderer.joinSoftBreaksIndexed(withBreaks, quoteBody: true).map(\.first))
+        let startsAnyway = Set(MarkdownRenderer.joinSoftBreaksIndexed(bare, quoteBody: true).map(\.first))
         var result = bare
         for index in candidates where starts.contains(index + 1) && !startsAnyway.contains(index + 1) {
             result[index] = lines[index]
