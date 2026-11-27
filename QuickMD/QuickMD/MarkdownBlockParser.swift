@@ -138,6 +138,11 @@ struct MarkdownBlockParser: Sendable {
         // block loop skips them where it tells the nesting about the lines
         // this pass took out.
         var definitionContinuations = Set<Int>()
+        // The source lines of the link definitions taken out (not a quote's,
+        // which stay as markers): each opens the paragraph the definition is
+        // read from (`ListNesting.definition`), so the block loop tells the
+        // nesting the same where it reports the lines this pass took out.
+        var linkDefinitionStarts = Set<Int>()
         // A link definition: the FIRST of a label wins (CommonMark, GitHub),
         // character references in the destination decoded, as in an inline
         // link's (`InlineSyntaxScanner.unescaped`). False when `text` is none.
@@ -372,12 +377,17 @@ struct MarkdownBlockParser: Sendable {
                       defineLink(definition.text) {
                 linkDefinitionEnd = originalIndex + 1 + definition.extraLines
                 footnoteNumbering.note("")
-                // A definition starts a block: at the margin it ends a list.
-                definitionNesting.block(startingAt: line)
                 if placement.definitionTaken(trimmed) {
+                    // A quote's line, kept as a marker: the quote's block.
+                    definitionNesting.block(startingAt: line)
                     lines.append(line)
                     lineMap.append(originalIndex)
                     definitionLines.insert(lines.count - 1)
+                } else {
+                    // At the margin it ends a list; the line after it goes on
+                    // with its paragraph (`ListNesting.definition`).
+                    definitionNesting.definition(startingAt: line, sourceLine: originalIndex)
+                    linkDefinitionStarts.insert(originalIndex)
                 }
             } else {
                 lines.append(line)
@@ -631,7 +641,11 @@ struct MarkdownBlockParser: Sendable {
             if firstRemoved < sourceLine {
                 for removed in firstRemoved..<sourceLine
                 where !Self.isBlank(allLines[removed]) && !definitionContinuations.contains(removed) {
-                    nesting.block(startingAt: allLines[removed])
+                    if linkDefinitionStarts.contains(removed) {
+                        nesting.definition(startingAt: allLines[removed], sourceLine: removed)
+                    } else {
+                        nesting.block(startingAt: allLines[removed])
+                    }
                 }
             }
 

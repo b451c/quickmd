@@ -295,6 +295,22 @@ struct ListNesting {
         return owner
     }
 
+    /// A link definition taken out of the text (review I2): a block start
+    /// for ownership — at the margin it ends a list (`block(startingAt:)`) —
+    /// and the opening text of a paragraph (CommonMark reads definitions off
+    /// a paragraph's start): the next line goes on with that paragraph, so
+    /// `[x]: /u⏎    code` is the text "code" (GitHub), never indented code,
+    /// and the paragraph is in the item the definition stands in. Read the
+    /// same by the definitions pre-pass and the block loop (constraint 21).
+    mutating func definition(startingAt line: String, sourceLine: Int) {
+        block(startingAt: line)
+        paragraphOpen = true
+        plainParagraph = true
+        paragraphOwner = items.last?.owner
+        paragraphItemColumn = items.last?.contentColumn ?? 0
+        paragraphStart = sourceLine
+    }
+
     /// A non-text block (fenced code, `$$`, heading, picture, table, quote,
     /// definition list) starting on `line`. Returns the item it belongs to.
     @discardableResult

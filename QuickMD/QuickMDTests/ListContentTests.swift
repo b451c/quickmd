@@ -1107,6 +1107,31 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape(parse("```\na\n[x]: /u\nb\n```")), ["C:a\n[x]: /u\nb"])
     }
 
+    /// A link definition is the opening text of a paragraph (CommonMark): the
+    /// line after it goes on with that paragraph, and indented code cannot
+    /// interrupt one (review I2). GitHub: `[x]: /u⏎    code` is `<p>code</p>`
+    /// with `x` defined; `[x]: /u⏎    [y]: /v` defines both. A footnote's
+    /// indented line was already its text (GitHub: `<p>note<br>code</p>`).
+    func testTheLineAfterADefinitionGoesOnWithItsParagraph() {
+        // Review I1's first case: the code stops at the definition, and the
+        // line below it is that paragraph's (GitHub: `<p>code2</p>`).
+        let tight = shape(parse("    code1\n[x]: /u\n    code2"))
+        XCTAssertEqual(tight.filter { $0.hasPrefix("C") }, ["C:code1"], "\(tight)")
+        let after = parse("[x]: /u\n    code\n\nSee [x].")
+        XCTAssertFalse(shape(after).contains { $0.hasPrefix("C") }, "\(shape(after))")
+        XCTAssertTrue(shape(after).first?.contains("code") == true, "\(shape(after))")
+        XCTAssertEqual(linkedTexts(after), ["x"])
+        XCTAssertEqual(linkedTexts(parse("[x]: /u\n    [y]: /v\n\nSee [x] [y].")), ["x", "y"])
+        // Under a list item: the item's paragraph, not its code.
+        XCTAssertFalse(shape(parse("- a\n\n  [x]: /u\n      code")).contains { $0.hasPrefix("C") })
+        // A blank line ends the definition's paragraph: code again.
+        XCTAssertEqual(shape(parse("[x]: /u\n\n    code")), ["C:code"])
+        for markdown in ["[^1]: note\n    code\n\nT[^1]", "[^1]: note\nlazy\n    code\n\nT[^1]",
+                         "- a\n\n  [^1]: note\n    code\n\nT[^1]"] {
+            XCTAssertFalse(shape(parse(markdown)).contains { $0.hasPrefix("C") }, markdown)
+        }
+    }
+
     /// The trap of 4-space bullets: who OWNS the line decides first, with
     /// the one ownership rule (`ListNesting.item(reachedBy:)`, the deepest
     /// open item whose content column the line's indentation reaches).
