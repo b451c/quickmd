@@ -224,6 +224,13 @@ enum SelectionAutoscroll {
 /// Search highlights are TEMPORARY attributes and are filled normally, so
 /// they still draw on top of the selection.
 ///
+/// The fill order, bottom to top: the selection (the view's
+/// `drawBackground(in:)`), a chip (selection clipped out), a search match
+/// (over the selection), the footnote landing mark (`drawGlyphs`, before
+/// the glyphs), the glyphs, the link underlines of formulas. A chip, a
+/// match and the mark are filled line by line around their own glyphs by
+/// one walker (`lineGlyphRects`).
+///
 /// Drawing only: nothing here touches glyph generation or layout, so a view
 /// with this layout manager wraps exactly like the measurer's plain stack
 /// (pinned by `DocumentSelectionTests.testSelectionLayoutManagerKeepsLayout`).
@@ -271,11 +278,75 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         for rect in rects { rect.fill(using: .sourceOver) }
     }
 
+    /// A footnote landing's mark (v1.17 T2d, `FootnoteLandingMarkPresenter`):
+    /// the characters and the fill, whose alpha is the fade's. Nil: none.
+    var landingMark: (range: NSRange, color: NSColor)?
+
+    /// The landing mark's rects in the coordinates `origin` puts the
+    /// container at, line by line (`lineGlyphRects`). `limit`: only the
+    /// mark's glyphs among these (one drawing pass's), so no part is filled
+    /// twice.
+    func landingMarkRects(origin: NSPoint, within limit: NSRange? = nil) -> [NSRect] {
+        guard let mark = landingMark, mark.range.length > 0, let storage = textStorage,
+              NSMaxRange(mark.range) <= storage.length else { return [] }
+        var glyphs = glyphRange(forCharacterRange: mark.range, actualCharacterRange: nil)
+        if let limit { glyphs = NSIntersectionRange(glyphs, limit) }
+        return lineGlyphRects(forGlyphRange: glyphs, origin: origin).rects
+    }
+
+    /// The ONE per-line walker for what is filled behind its own glyphs —
+    /// a wrapped `code` chip and a wrapped search match
+    /// (`wrappedBackgroundRects`, T5g / S1) and the footnote landing mark
+    /// (`landingMarkRects`, T2d): per line fragment, the rect of `glyphs` on
+    /// that line alone, exactly what AppKit fills for a range on one line —
+    /// never on to the container's edges, as a selection's wrapped lines
+    /// run. A line's ending newline — a paragraph end, a `<br>`
+    /// (`MarkdownRenderer.lineBreak`) — is left out (its rect runs to the
+    /// right edge, as a selected line end's does; `leftOutLineEnd` says one
+    /// was); a space the line ends with is a glyph like any other and stays
+    /// covered, as print (SwiftUI `Text`) covers it. In the coordinates
+    /// `origin` puts the container at. Drawing only, no layout: the laid-out
+    /// line fragments, and only the lines of `glyphs`.
+    func lineGlyphRects(forGlyphRange glyphs: NSRange, origin: NSPoint) -> (rects: [NSRect], leftOutLineEnd: Bool) {
+        guard glyphs.length > 0, let storage = textStorage,
+              let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil,
+                                            withoutAdditionalLayout: true) else { return ([], false) }
+        let string = storage.string as NSString
+        var rects: [NSRect] = []
+        var leftOutLineEnd = false
+        var index = glyphs.location
+        while index < NSMaxRange(glyphs) {
+            var line = NSRange()
+            _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
+            var part = NSIntersectionRange(glyphs, line)
+            guard part.length > 0 else { break }
+            while part.length > 0 {
+                let character = characterIndexForGlyph(at: NSMaxRange(part) - 1)
+                guard character < string.length, let scalar = UnicodeScalar(string.character(at: character)),
+                      CharacterSet.newlines.contains(scalar) else { break }
+                part.length -= 1
+                leftOutLineEnd = true
+            }
+            if part.length > 0 {
+                enumerateEnclosingRects(forGlyphRange: part, withinSelectedGlyphRange: part, in: container) { rect, _ in
+                    rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
+                }
+            }
+            index = NSMaxRange(line)
+        }
+        return (rects, leftOutLineEnd)
+    }
+
     /// The glyphs, then the underline of every formula that is link text
     /// (`FittingMathAttachment.drawLinkUnderlines`, v1.16): TextKit skips an
     /// attachment when it underlines a link. Drawing only, like everything
-    /// here.
+    /// here. A footnote landing's mark goes first: under the glyphs, over
+    /// every background (the selection, a chip, a search match).
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        if let mark = landingMark {
+            mark.color.setFill()
+            for rect in landingMarkRects(origin: origin, within: glyphsToShow) { rect.fill(using: .sourceOver) }
+        }
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin)
     }
@@ -297,15 +368,15 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// runs on to the container's right edge and every line but the first
     /// starts at its left edge, under a list item's hang (T5g, since 1.11;
     /// S1 for matches). Here each line fragment gets the rects of the run's
-    /// glyphs on that line alone — exactly what AppKit fills for a run that
-    /// fits on one line, which is left as AppKit draws it (one rect, never
-    /// asked here). A space the line ends with is a glyph of the run and
-    /// stays covered, as print (SwiftUI `Text`) covers it. A line break
-    /// (`MarkdownRenderer.lineBreak`) the line ends with is NOT: a search
-    /// match may run across a `<br>` (B7), and AppKit's rect for the break
-    /// runs on to the right edge, as a selected line end's does — so a run
-    /// on one line that ends with a break is asked here too, and a run that
-    /// is nothing but a break draws nothing.
+    /// glyphs on that line alone (`lineGlyphRects`) — exactly what AppKit
+    /// fills for a run that fits on one line, which is left as AppKit draws
+    /// it (one rect, never asked here). A space the line ends with is a
+    /// glyph of the run and stays covered, as print (SwiftUI `Text`) covers
+    /// it. A line break (`MarkdownRenderer.lineBreak`) the line ends with is
+    /// NOT: a search match may run across a `<br>` (B7), and AppKit's rect
+    /// for the break runs on to the right edge, as a selected line end's
+    /// does — so a run on one line that ends with a break is asked here too,
+    /// and a run that is nothing but a break draws nothing.
     ///
     /// Nil — draw AppKit's rects — when the fill is not one such run over
     /// all of `charRange` (a table cell's block background has no background
@@ -325,34 +396,10 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                     in: charRange) != nil else { return nil }
         }
         guard run == charRange else { return nil }
-        let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
-        guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil,
-                                                               withoutAdditionalLayout: true) else { return nil }
-        let characters = storage.string as NSString
-        var rects: [NSRect] = []
-        var leftOutBreak = false
-        var index = glyphs.location
-        while index < NSMaxRange(glyphs) {
-            var line = NSRange()
-            _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
-            let part = NSIntersectionRange(glyphs, line)
-            guard part.length > 0 else { break }
-            var inked = part
-            while inked.length > 0,
-                  characters.character(at: characterIndexForGlyph(at: NSMaxRange(inked) - 1)) == Self.lineBreakUnit {
-                inked.length -= 1
-                leftOutBreak = true
-            }
-            if inked.length > 0 {
-                enumerateEnclosingRects(forGlyphRange: inked, withinSelectedGlyphRange: inked,
-                                        in: container) { rect, _ in
-                    rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
-                }
-            }
-            index = NSMaxRange(line)
-        }
-        // Empty: a run of breaks alone draws nothing; anything else AppKit's.
-        return rects.isEmpty && !leftOutBreak ? nil : rects
+        let walked = lineGlyphRects(forGlyphRange: glyphRange(forCharacterRange: charRange, actualCharacterRange: nil),
+                                    origin: origin)
+        // Empty: a run of line ends alone draws nothing; anything else AppKit's.
+        return walked.rects.isEmpty && !walked.leftOutLineEnd ? nil : walked.rects
     }
 
     /// `MarkdownRenderer.lineBreak` as the one UTF-16 unit it is.
@@ -558,6 +605,8 @@ enum DocumentCopyBuilder {
         case .text(let text):
             let cleaned = replacingAttachments(in: text)
             holdEmptyLines(cleaned)
+            // A note's ↩ is the view's way back, not the note's text (v1.17).
+            FootnoteLinks.removeBackLinks(from: cleaned)
             trimBlankLines(cleaned)
             emptyWhitespaceLines(cleaned)
             collapseBlankLineRuns(cleaned)

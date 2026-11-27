@@ -877,7 +877,8 @@ final class VerticalRhythmTests: XCTestCase {
             switch block.content {
             case .blockquote(let content, let level): return "q\(level):\(content)"
             case .alert(let kind, let content): return "alert:\(kind.rawValue):\(content)"
-            case .text(let attributed): return "t:" + String(attributed.characters)
+            // The footnote list as copied: no back links (v1.17, `FootnoteLinksTests`).
+            case .text(let attributed): return "t:" + String(FootnoteLinks.removingBackLinks(attributed).characters)
             case .codeBlock(let code, _): return "c:\(code)"
             case .heading(_, let title, _): return "h:" + MarkdownRenderer.shownHeadingTitle(title)
             case .image: return "img"
