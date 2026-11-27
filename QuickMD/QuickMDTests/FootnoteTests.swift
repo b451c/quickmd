@@ -663,6 +663,32 @@ final class FootnoteTests: XCTestCase {
         }
     }
 
+    /// A hard break in a note is its paragraph's line break (T5p, the `<br>`
+    /// atom U+2028): a `$$` line after one, or a formula a hard break
+    /// follows, shares its paragraph with text, so it is an inline formula
+    /// on a drawn line of that paragraph, never a display formula of its
+    /// own — the same rule however many lines the paragraph draws. Only a
+    /// paragraph of formulas alone is display (`quotedBodyLines`). The same
+    /// in a quote.
+    func testAHardBreakBesideANotesFormulaKeepsItInline() throws {
+        let br = "\u{2028}"
+        let cases: [(String, [String])] = [
+            ("T[^1]\n\n[^1]: line one  \n    $$x^2$$\n", ["1. line one\(br)$$x^2$$ {inline}"]),
+            ("T[^1]\n\n[^1]: line one\\\n    $$x^2$$\n", ["1. line one\(br)$$x^2$$ {inline}"]),
+            ("T[^1]\n\n[^1]: Note\n\n    $$x^2$$  \n    more\n", ["1. Note", "$$x^2$$\(br)more {inline}"]),
+            ("T[^1]\n\n[^1]: one  \n    two\n\n    $$x^2$$\n", ["1. one\(br)two", "display: x^2"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(try shownNotes(markdown), expected, markdown)
+        }
+        guard case .blockquote(let quote, _)? = parse("> a  \n> $$x^2$$").first?.content else { return XCTFail("a quote") }
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(quote), [.text("a\n$$x^2$$")])
+        let shown = MarkdownRenderer(theme: theme).renderQuotedBody(quote)
+        XCTAssertTrue(shown.runs.contains { $0[InlineFormulaAttribute.self] != nil })
+        XCTAssertFalse(shown.runs.contains { $0[DisplayMathAttribute.self] != nil })
+        XCTAssertEqual(String(shown.characters).trimmingCharacters(in: .newlines), "a\(br)$$x^2$$")
+    }
+
     /// A note's formulas carry the note's size, 12 x zoom
     /// (`FormulaTextSizeAttribute`): an inline one is typeset at it and a
     /// display one at the `$$` size x 12/14 (v1.17, T5c; before, 14 pt
