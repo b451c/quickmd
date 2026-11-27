@@ -1049,21 +1049,32 @@ struct MarkdownRenderer: Sendable {
     /// number at 11/14 — as a paragraph's runs keep theirs at 14 pt. Until
     /// 1.17 the whole note was set in the plain body font (since 1.7), so
     /// `*important*`, `**bold**` and code faces were gone. Fonts only:
-    /// characters, links and colours are untouched.
+    /// characters, links and colours are untouched. A formula's run is
+    /// tagged with the note's size (`FormulaTextSizeAttribute`): its formula
+    /// is typeset to match the note (v1.17, T5c), not the body; and drawn in
+    /// the note's ink (`FormulaTextInkAttribute`: the run's own colour, the
+    /// secondary one the list gives the note).
     func footnoteLook(_ text: AttributedString) -> AttributedString {
         let ratio = scaled(12) / scaled(14)
         var result = AttributedString()
         for run in text.runs {
             var piece = AttributedString(text[run.range])
             let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
-            if let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self] {
+            let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self]
+            let size = font.map { $0.pointSize * ratio } ?? scaled(12)
+            if let font {
                 let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
                 let bold = font.fontDescriptor.symbolicTraits.contains(.bold)
                     || (traits?[.weight] as? CGFloat ?? 0) >= NSFont.Weight.semibold.rawValue
-                piece.setDualFont(size: font.pointSize * ratio, bold: bold, italic: DocumentFonts.isItalic(font),
+                piece.setDualFont(size: size, bold: bold, italic: DocumentFonts.isItalic(font),
                                   monospaced: isCode, fonts: theme.fonts)
             } else {
-                piece.setDualFont(size: scaled(12), monospaced: isCode, fonts: theme.fonts)
+                piece.setDualFont(size: size, monospaced: isCode, fonts: theme.fonts)
+            }
+            if run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil {
+                piece[FormulaTextSizeAttribute.self] = size
+                // And the note's ink: the colour its text is given next.
+                piece[FormulaTextInkAttribute.self] = true
             }
             result.append(piece)
         }
@@ -1137,6 +1148,19 @@ struct MarkdownRenderer: Sendable {
     /// `closesFence`, as the parser's `QuoteTip` reads the quote's fences),
     /// a code span, `-x`. Every other line is the quote text it always was.
     func renderedQuotedBodyLines(_ content: String) -> [(line: QuotedBodyLine, text: AttributedString)] {
+        quotedBodyRows(content).map { ($0.line, $0.text) }
+    }
+
+    /// `renderedQuotedBodyLines` with, for a display formula under a list
+    /// item, that item's column (v1.17): the formula is drawn in the item's
+    /// column, as a `$$` block under an item at the top level is (T7) — its
+    /// line carries the item's text x as its paragraph's indents
+    /// (`displayMathLine(_:under:)`), which the converter keeps, so it is
+    /// fitted to and centred in that column; print indents it by the item's
+    /// characters (`printedQuotedBody`). Until then it was centred on the
+    /// quote's whole body.
+    private func quotedBodyRows(_ content: String)
+        -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
         let body = Self.quotedBodyLinesIndexed(content)
         let hasItem = body.lines.contains { entry in
             if case .text(let text) = entry.line { return Self.isListItem(text) }
@@ -1146,17 +1170,12 @@ struct MarkdownRenderer: Sendable {
         return body.lines.enumerated().map { row, entry in
             switch entry.line {
             case .blank:
-                return (entry.line, AttributedString(" "))
+                return (entry.line, AttributedString(" "), nil)
             case .text(let text):
-                return (entry.line, lists?.render(row: row, text, renderer: self) ?? renderInline(text))
+                return (entry.line, lists?.render(row: row, text, renderer: self) ?? renderInline(text), nil)
             case .displayMath(let latex):
-                // One line whatever the source's line breaks: the converter
-                // replaces the whole run, and every other consumer reads lines.
-                var source = AttributedString("$$" + latex.replacingOccurrences(of: "\n", with: " ") + "$$")
-                source.setDualFont(size: scaled(14), fonts: theme.fonts)
-                source.setDualForeground(theme.textColor)
-                source[DisplayMathAttribute.self] = latex
-                return (entry.line, source)
+                guard let column = lists?.column(ofRow: row) else { return (entry.line, displayMathLine(latex), nil) }
+                return (entry.line, displayMathLine(latex, under: column), column)
             }
         }
     }
@@ -1169,8 +1188,10 @@ struct MarkdownRenderer: Sendable {
         /// marker, box and hang (`renderedQuotedBodyLines`).
         case text(AttributedString)
         /// A display formula; `followsDisplay`: right after another one (two
-        /// in a row are one padding apart, as on screen).
-        case formula(latex: String, followsDisplay: Bool)
+        /// in a row are one padding apart, as on screen); `indent`: under a
+        /// list item, where print draws the item's text (its characters'
+        /// width: print ignores the paragraph style), 0 elsewhere.
+        case formula(latex: String, followsDisplay: Bool, indent: CGFloat)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -1182,7 +1203,7 @@ struct MarkdownRenderer: Sendable {
     /// 1.17) would print "- [ ]" and the typed numbers again unnoticed
     /// (`QuoteListTests` pins this).
     func printedQuotedBody(_ content: String) -> [PrintedQuoteLine] {
-        let rendered = renderedQuotedBodyLines(content)
+        let rendered = quotedBodyRows(content)
         let lines = rendered.map(\.line)
         return rendered.enumerated().map { index, line in
             switch line.line {
@@ -1191,7 +1212,9 @@ struct MarkdownRenderer: Sendable {
             case .text:
                 return .text(line.text)
             case .displayMath(let latex):
-                return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index))
+                // An item's later paragraph prints at its characters (`underItem`).
+                let indent = line.column.map { width(of: Self.indentSpaces($0.level + 1)) } ?? 0
+                return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index), indent: indent)
             }
         }
     }
@@ -1246,7 +1269,8 @@ struct MarkdownRenderer: Sendable {
                 case .displayMath:
                     lines.append(MarkdownBlockParser.blockStandIn)
                     lineOwners.append(owners[entry.first])
-                    roles.append(.text)
+                    // Under the item that owns it: drawn in its column.
+                    roles.append(owners[entry.first].map(Role.owned) ?? .text)
                 case .text(let text):
                     if inFence[entry.first] || opensFence[entry.first] {
                         lines.append(MarkdownBlockParser.blockStandIn)
@@ -1285,6 +1309,13 @@ struct MarkdownRenderer: Sendable {
             case .text:
                 return renderer.renderInline(text)
             }
+        }
+
+        /// The column of the item that owns shown line `row` (a display
+        /// formula's), nil when no item owns it.
+        func column(ofRow row: Int) -> ListItemColumn? {
+            guard case .owned(let owner) = roles[row] else { return nil }
+            return layout.column(ofItem: owner)
         }
     }
 
@@ -1395,6 +1426,37 @@ struct MarkdownRenderer: Sendable {
         }
     }
 
+    /// A display formula's line in a quote, an alert or the footnote list
+    /// (v1.17): its source on ONE line whatever the source's line breaks
+    /// (`$$` + LaTeX + `$$`: the converter replaces the whole run, and every
+    /// other consumer reads lines), in the body font, tagged
+    /// `DisplayMathAttribute`, which `BlockTextConverter.makeMathString`
+    /// typesets as a display formula.
+    func displayMathLine(_ latex: String) -> AttributedString {
+        var source = AttributedString("$$" + latex.replacingOccurrences(of: "\n", with: " ") + "$$")
+        source.setDualFont(size: scaled(14), fonts: theme.fonts)
+        source.setDualForeground(theme.textColor)
+        source[DisplayMathAttribute.self] = latex
+        return source
+    }
+
+    /// `displayMathLine` under a list item in a quote or an alert: the
+    /// item's text x as the line's head and first-line indent, no
+    /// characters added (the converter replaces the line by the formula and
+    /// keeps its style; copy and search read the source as before). Set
+    /// through AppKit's dictionary, never the typed `ParagraphStyleAttribute`
+    /// key (NSParagraphStyle is not Sendable: a warning per use).
+    func displayMathLine(_ latex: String, under column: ListItemColumn) -> AttributedString {
+        var source = displayMathLine(latex)
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = column.textIndent
+        style.headIndent = column.textIndent
+        if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+            source.mergeAttributes(container, mergePolicy: .keepNew)
+        }
+        return source
+    }
+
     /// Whether the line right before `index` is a display formula (two in a
     /// row are one padding apart — screen and print).
     static func isDisplayMath(_ lines: [QuotedBodyLine], before index: Int) -> Bool {
@@ -1470,6 +1532,26 @@ struct MarkdownRenderer: Sendable {
         }
         flush()
         return (raw, result)
+    }
+
+    /// The indices of `raw` (a quote or alert body's lines) that
+    /// `quotedBodyLines` shows as display formulas: every line of a
+    /// paragraph made only of `$$…$$` formulas, read by
+    /// `quotedBodyLinesIndexed` itself (each formula names its paragraph's
+    /// first line; the paragraph runs to the next blank line). Empty without
+    /// `$$`.
+    static func displayFormulaLines(_ raw: [String]) -> Set<Int> {
+        guard raw.contains(where: { $0.contains("$$") }) else { return [] }
+        var found = Set<Int>()
+        for entry in quotedBodyLinesIndexed(raw.joined(separator: "\n")).lines {
+            guard case .displayMath = entry.line, !found.contains(entry.first) else { continue }
+            var index = entry.first
+            while index < raw.count, !isBlankLine(raw[index]) {
+                found.insert(index)
+                index += 1
+            }
+        }
+        return found
     }
 
     /// The formulas of a paragraph made only of `$$…$$` formulas (white space
