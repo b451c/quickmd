@@ -138,4 +138,38 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertTrue(fenced[0].contains("- x") && fenced[0].hasSuffix("• y"), "\(fenced)")
         XCTAssertEqual(bodies("> a\n>   \n> b"), ["a\n \nb"])
     }
+
+    /// The trailing white space is kept only where it makes a hard break —
+    /// a text line the soft-break join then ends (`joinSoftBreaksIndexed`
+    /// decides, compared with the line read trimmed) — and the body is
+    /// otherwise the one read trimmed, as before the fix: never on a
+    /// heading line, a rule line, the last line of a paragraph or the body,
+    /// a line before an item that starts its own line anyway, nor on a
+    /// fence's lines, which read as they did (in a quote a fence is text:
+    /// `> ```swift␣␣⏎> let a = 1␣␣⏎> ```` is one code span, "swift let a = 1 ").
+    /// So no shown line ends in white space it did not end in before (a
+    /// blank line is drawn as one space).
+    func testTrailingWhiteSpaceStaysOnlyWhereItBreaksALine() throws {
+        let cases: [(markdown: String, stored: String, shown: String)] = [
+            ("> # h  \n> text", "# h\ntext", "# h\ntext"),
+            ("> ---  \n> text", "---\ntext", "---\ntext"),
+            ("> ***   \n> text", "***\ntext", "***\ntext"),
+            ("> [!NOTE]\n> # h  \n> text", "# h\ntext", "# h\ntext"),
+            ("> > ---  \n> > text", "---\ntext", "---\ntext"),
+            ("> # h  ", "# h", "# h"),
+            ("> text  \n>\n> more", "text\n\nmore", "text\n \nmore"),
+            ("> text  \n> - item", "text\n- item", "text\n• item"),
+            ("> a  \n> b", "a  \nb", "a\nb"),
+            ("> ```swift  \n> let a = 1  \n> ```", "```swift\nlet a = 1\n```", "swift let a = 1 "),
+        ]
+        for (markdown, stored, shown) in cases {
+            XCTAssertEqual(try content(markdown), stored, markdown.debugDescription)
+            XCTAssertEqual(bodies(markdown), [shown], markdown.debugDescription)
+        }
+        for (markdown, _, shown) in cases where !markdown.contains("```") {
+            for line in shown.components(separatedBy: "\n") where line != " " {
+                XCTAssertFalse(line.hasSuffix(" ") || line.hasSuffix("\t"), "\(markdown.debugDescription): \(line.debugDescription)")
+            }
+        }
+    }
 }

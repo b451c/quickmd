@@ -1568,7 +1568,8 @@ struct MarkdownBlockParser: Sendable {
     /// (`MarkdownRenderer.joinSoftBreaksIndexed`, `endsWithHardBreak`): until
     /// 1.17 the trimmed marker line was the body's line, so `> a␣␣⏎> b`
     /// showed "a b" (GitHub: `<p>a<br>b</p>`). Nothing after the markers
-    /// stays nothing (`>␣␣␣` is a blank quote line, as before).
+    /// stays nothing (`>␣␣␣` is a blank quote line, as before). The body
+    /// keeps the white space only where it does make a break (`quoteBody`).
     static func quoteLineText(_ afterMarkers: Substring, of line: String) -> String {
         guard !afterMarkers.isEmpty else { return "" }
         let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
@@ -1587,18 +1588,78 @@ struct MarkdownBlockParser: Sendable {
     /// whose leading white space is no text (CommonMark), a heading, a fence
     /// — loses its leading white space as it did, so a quote without a list
     /// line is the body it always was, byte for byte. Blank and white space
-    /// mean what they meant for that trim (`whitespacesAndNewlines`).
+    /// mean what they meant for that trim (`whitespacesAndNewlines`). A
+    /// line's trailing white space stays only where it is a hard break
+    /// (`keepingHardBreaks`).
     static func quoteBody(_ lines: ArraySlice<String>) -> String {
         let blank = CharacterSet.whitespacesAndNewlines
         guard let first = lines.firstIndex(where: { line in
             !line.unicodeScalars.allSatisfy { blank.contains($0) }
         }) else { return "" }
-        let body = lines[first...].joined(separator: "\n").unicodeScalars
+        let body = keepingHardBreaks(Array(lines[first...])).joined(separator: "\n").unicodeScalars
         // There is text: a scalar that is not white space.
         let start = MarkdownRenderer.isListItem(lines[first])
             ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
         let end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
         return String(body[start...end])
+    }
+
+    /// The body's lines read trimmed of their trailing spaces and tabs, as
+    /// before 1.17, except a line whose trailing white space makes a hard
+    /// break: a text line the soft-break join ends there and joins to the
+    /// next one without it. The join decides (`joinSoftBreaksIndexed`, the
+    /// document's rule, run on the lines with and without the candidates'
+    /// white space), so no second rule says what a break is: a heading or a
+    /// rule line, a paragraph's or the body's last line, a line before an
+    /// item that starts its own line anyway keep nothing, and their shown,
+    /// searched, copied and printed text is what it was. A fence's lines
+    /// (`quoteBodyFences`) are read trimmed whatever they end in, as in 1.16.
+    /// The join runs only for a body with a candidate (two trailing spaces).
+    private static func keepingHardBreaks(_ lines: [String]) -> [String] {
+        func trimmed(_ line: String) -> String {
+            let scalars = line.unicodeScalars
+            guard let last = scalars.lastIndex(where: { $0 != " " && $0 != "\t" }) else { return "" }
+            return String(scalars[...last])
+        }
+        let bare = lines.map(trimmed)
+        let fences = quoteBodyFences(bare)
+        let candidates = lines.indices.filter { index in
+            lines[index].hasSuffix("  ") && !fences.opens[index] && !fences.inside[index]
+        }
+        guard !candidates.isEmpty else { return bare }
+        var withBreaks = bare
+        for index in candidates { withBreaks[index] = lines[index] }
+        let starts = Set(MarkdownRenderer.joinSoftBreaksIndexed(withBreaks).map(\.first))
+        let startsAnyway = Set(MarkdownRenderer.joinSoftBreaksIndexed(bare).map(\.first))
+        var result = bare
+        for index in candidates where starts.contains(index + 1) && !startsAnyway.contains(index + 1) {
+            result[index] = lines[index]
+        }
+        return result
+    }
+
+    /// The fenced blocks of a quote's or an alert's body (its lines, the
+    /// quote markers taken off): `opens[i]`, line `i` opens a fence;
+    /// `inside[i]`, it comes after an opening, the closing line included.
+    /// Read on each line's `markerLine` (`fenceOpening`, `closesFence`), as
+    /// the quote branch's `QuoteTip` reads them — the ONE reader of a body's
+    /// fences for its builder (`quoteBody`) and its list lines
+    /// (`MarkdownRenderer.renderedQuotedBodyLines`).
+    static func quoteBodyFences(_ lines: [String]) -> (opens: [Bool], inside: [Bool]) {
+        var opens = [Bool](repeating: false, count: lines.count)
+        var inside = [Bool](repeating: false, count: lines.count)
+        var fence: Fence?
+        for (index, line) in lines.enumerated() {
+            let marker = markerLine(line)
+            if let open = fence {
+                inside[index] = true
+                if closesFence(marker, open) { fence = nil }
+            } else if let opening = fenceOpening(marker) {
+                fence = opening
+                opens[index] = true
+            }
+        }
+        return (opens, inside)
     }
 
     /// The column an HTML comment starting on `line` counts its indentation

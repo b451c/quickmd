@@ -1183,19 +1183,7 @@ struct MarkdownRenderer: Sendable {
         init(_ body: (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]), renderer: MarkdownRenderer) {
             // The body's fenced blocks: the opening line starts a block, the
             // lines after it, its closing one included, are its code.
-            var inFence = [Bool](repeating: false, count: body.raw.count)
-            var opensFence = [Bool](repeating: false, count: body.raw.count)
-            var fence: MarkdownBlockParser.Fence?
-            for (index, line) in body.raw.enumerated() {
-                let marker = MarkdownBlockParser.markerLine(line)
-                if let open = fence {
-                    inFence[index] = true
-                    if MarkdownBlockParser.closesFence(marker, open) { fence = nil }
-                } else if let opening = MarkdownBlockParser.fenceOpening(marker) {
-                    fence = opening
-                    opensFence[index] = true
-                }
-            }
+            let (opensFence, inFence) = MarkdownBlockParser.quoteBodyFences(body.raw)
             // Who owns each source line, and how deep each item line is drawn
             // and under which item: the document's nesting, read line by line
             // as the definitions pre-pass reads a document. (`itemDepth` and
