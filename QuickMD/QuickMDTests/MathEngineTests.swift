@@ -4379,6 +4379,85 @@ final class MathEngineTests: XCTestCase {
         // The scaled formula fills its whole line at both zooms.
         XCTAssertEqual(overflowsWithoutRoom, 2, "the fixture fills its line: the room matters")
     }
+
+    /// Print takes a note's inline formulas at the NOTE's size, as the
+    /// window does (T5c, answer 5; pinned after the window run of 47bca62):
+    /// what `PrintableMath.text` reads in the PRINTED list — the print parse
+    /// at actual size, `PrintPreparation.printable`, `printedPieces`,
+    /// `onPaper(printedLines)` — sizes a note's `$y^2$` and in-text `$$x^2$$`
+    /// at 12 and a body paragraph's at 14 (`FormulaTextSizeAttribute` →
+    /// `inlineFormulaSize`). Typeset there, the printed picture is the
+    /// window's attachment picture, size for size, and its ink stands to the
+    /// note font's cap height as a body formula's to the body's (14/12 apart
+    /// from the body's ink). `MarkdownExport.swift` is not in this target:
+    /// the scan pins that `PrintableMath.text` sizes each formula this way.
+    /// Measured in a real export of the window run's fixture: x² placed at
+    /// 12 x 11 pt and y² at 11 x 13 pt, the window's attachments to the point.
+    @MainActor
+    func testAPrintedNotesInlineFormulasTakeTheNotesSize() throws {
+        MathFormula.resetCachesForTesting()
+        defer { MathFormula.resetCachesForTesting() }
+        let theme = MarkdownTheme.exportTheme(for: .light)
+        let source = "Body $y^2$ and[^1] $$x^2$$.\n\n[^1]: Note $y^2$ and $$x^2$$ inline.\n\n    $$\\frac{a}{b}$$\n"
+        let blocks = PrintPreparation.printable(MarkdownBlockParser(theme: theme, fontScale: 1).parse(source))
+        /// Each printed inline formula with the size `PrintableMath.text` gives it.
+        func printedSizes(_ attributed: AttributedString) -> [String] {
+            var sizes: [String] = []
+            for piece in BlockTextConverter.printedPieces(of: attributed) {
+                guard case .text(let text) = piece else { continue }
+                let paper = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(text))
+                var index = paper.startIndex
+                for segment in InlineMathSegmenter.pieces(of: paper) {
+                    guard let end = paper.characters.index(index, offsetBy: segment.length,
+                                                           limitedBy: paper.endIndex) else { break }
+                    if case .math(let latex) = segment.segment {
+                        let textSize = paper[index..<end].runs.first?[FormulaTextSizeAttribute.self]
+                        sizes.append("\(latex) @ \(BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1))")
+                    }
+                    index = end
+                }
+            }
+            return sizes
+        }
+        guard case .text(let body)? = blocks.first?.content, case .text(let list)? = blocks.last?.content,
+              blocks.last?.isFootnoteList == true else { return XCTFail("no paragraph or list") }
+        XCTAssertEqual(printedSizes(body), ["y^2 @ 14.0", "x^2 @ 14.0"], "a body paragraph: as before")
+        XCTAssertEqual(printedSizes(list), ["y^2 @ 12.0", "x^2 @ 12.0"], "a note: the note's size")
+
+        // The window's attachment in the same note is the printed picture's size.
+        let window = MarkdownBlockParser(theme: theme, fontScale: 1).parse(source)
+        let shown = try XCTUnwrap(BlockHeightMeasurer.measure(blocks: window, theme: theme, fontScale: 1,
+                                                              contentWidth: 532, math: .swiftMath)
+            .converted[try XCTUnwrap(window.last).id])
+        var attached: [CGSize] = []
+        shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { value, _, _ in
+            if let fitting = value as? FittingMathAttachment, let size = fitting.image?.size { attached.append(size) }
+        }
+        func printed(_ latex: String, _ size: CGFloat) throws -> NSImage {
+            try XCTUnwrap(MathFormula.render(latex, fontSize: size, textColor: .black, background: .white,
+                                             labelMode: .text, textAlignment: .left)?.image)
+        }
+        XCTAssertEqual(attached, [try printed("y^2", 12).size, try printed("x^2", 12).size])
+
+        // The ink against the text it stands in.
+        func inkHeight(_ image: NSImage) throws -> CGFloat {
+            try XCTUnwrap(Self.inkBox(Self.bitmap(image.size) {
+                image.draw(in: NSRect(origin: .zero, size: image.size))
+            })).height
+        }
+        let note = try inkHeight(printed("y^2", 12)), bodyInk = try inkHeight(printed("y^2", 14))
+        let noteCap = theme.fonts.appKit(size: 12).capHeight, bodyCap = theme.fonts.appKit(size: 14).capHeight
+        XCTAssertEqual(note / noteCap, bodyInk / bodyCap, accuracy: 0.1, "in proportion to its text")
+        XCTAssertEqual(bodyInk / note, 14 / 12, accuracy: 0.08, "control: the body's size is told apart")
+
+        // `PrintableMath.text` sizes each formula from the run it stands in.
+        let export = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
+        let function = try XCTUnwrap(export.range(of: "static func text(from source: AttributedString"))
+        let printText = export[function.lowerBound...].prefix(3_000)
+        XCTAssertTrue(printText.contains("textSize = run[FormulaTextSizeAttribute.self]"))
+        XCTAssertTrue(printText.contains("fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)"))
+    }
 }
 
 /// A window that says it is shown, never ordered in: another document
