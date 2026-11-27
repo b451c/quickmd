@@ -1623,8 +1623,9 @@ struct MarkdownBlockParser: Sendable {
     /// (`paragraphEnds`), holds nothing else. GitHub (`gh api markdown`,
     /// 2026-11-11): such a paragraph is one `<p>` of inline pictures; a soft
     /// line break between them is a space, a hard one (two trailing spaces,
-    /// a `\` at the end of a line) a `<br>`; a `\` on the paragraph's LAST
-    /// line is a literal backslash, i.e. text. A line of text, a setext
+    /// a `\` at the end of a line) a `<br>`, and so is an inline `<br>`
+    /// between pictures (`InlineSyntaxScanner.imageOnlyLine`, T5n); a `\`
+    /// on the paragraph's LAST line is a literal backslash, i.e. text. A line of text, a setext
     /// underline (the paragraph is a heading then) or any line that goes on
     /// with the paragraph and is not images → `.notImages`.
     ///
@@ -1680,20 +1681,20 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
             if startsHTMLBlock { return .notImages(checkedUntil: index) }
-            for (offset, image) in found.enumerated() {
+            for (offset, image) in found.images.enumerated() {
                 let separator: RowImage.Separator
                 if images.isEmpty {
                     separator = .none
                 } else if offset == 0 {
                     separator = lineBreakBefore ? .lineBreak : .space
                 } else {
-                    separator = image.spaceBefore ? .space : .none
+                    separator = image.breakBefore ? .lineBreak : (image.spaceBefore ? .space : .none)
                 }
                 images.append(RowImage(url: image.url, alt: HTMLEntities.decode(image.alt),
                                        link: image.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
                                        separator: separator))
             }
-            lineBreakBefore = backslash || line.hasSuffix("  ")
+            lineBreakBefore = backslash || line.hasSuffix("  ") || found.endsWithBreak
             index += 1
         }
         return Self.endsWithBackslashBreak(lines[index - 1])

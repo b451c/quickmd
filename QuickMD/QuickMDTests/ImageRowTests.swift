@@ -78,6 +78,28 @@ final class ImageRowTests: XCTestCase {
         XCTAssertEqual(shape("![a](a.png)![b](b.png)"), ["row:a+b"])
     }
 
+    /// An inline `<br>` between pictures is the row's line break, as a hard
+    /// break is (1.17, T5n B3): GitHub draws `[![CI](…)](u)<br>[![Docs](…)](v)`
+    /// as two linked pictures one under the other. Every spelling, spaces
+    /// around it; a tag ending a line and the next line's picture are ONE
+    /// break; two tags one break (as between `<img>` tags); a tag that is
+    /// text keeps the paragraph text; one at the paragraph's end draws nothing.
+    func testABreakTagBetweenPicturesBreaksTheRow() {
+        XCTAssertEqual(shape("[![CI](ci.svg)](https://ci.example)<br>[![Docs](d.svg)](https://docs.example)"),
+                       ["row:CI→https://ci.example|Docs→https://docs.example"])
+        for tag in ["<br>", "<br/>", "<br />", "<BR>", " <br> ", "<br class=\"x\">", "<br><br>"] {
+            XCTAssertEqual(shape("![a](a.png)\(tag)![b](b.png)"), ["row:a|b"], tag)
+        }
+        XCTAssertEqual(shape("![a](a.png)<br>\n![b](b.png)"), ["row:a|b"])
+        XCTAssertEqual(shape("![a](a.png)<br>\n<img src=\"b.png\" alt=\"b\">"), ["row:a|b"])
+        XCTAssertEqual(shape("![a](a.png) ![b](b.png)<br>\n![c](c.png) ![d](d.png)"), ["row:a_b|c_d"])
+        XCTAssertEqual(shape("![a](a.png)\n![b](b.png)<br>"), ["row:a_b"])
+        XCTAssertEqual(shape("![a](a.png)<br>"), ["img:a"])
+        for text in ["![a](a.png)<br/ >![b](b.png)", "![a](a.png)<br>more", "![a](a.png)\\<br>![b](b.png)"] {
+            XCTAssertFalse(shape(text).contains { $0.hasPrefix("row:") || $0.hasPrefix("img:") }, text)
+        }
+    }
+
     /// `[![a](a.png)](https://e.com) [![b](b.png)](https://f.com)` → one `<p>`
     /// of two `<a href><img></a>`; badges one per line likewise.
     func testLinkedImagesAreARowOfLinks() {
