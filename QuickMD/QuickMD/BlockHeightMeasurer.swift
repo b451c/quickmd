@@ -1950,6 +1950,10 @@ enum BlockTextConverter {
                         isDisplay = true
                         let textSize = displayRun?[FormulaTextSizeAttribute.self]
                         let ink = displayRun.flatMap(textInk(of:))
+                        // The line's own style: a note's hang (`FootnoteHang`), a
+                        // list item's indent in a quote — kept; the converter
+                        // sets only the alignment and the formula's air.
+                        let lineStyle = displayRun?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
                         // After the formula's own runs: a note's ↩, the end of its last line.
                         let formulaEnd = line.runs.filter { $0[DisplayMathAttribute.self] != nil }
                             .last?.range.upperBound ?? line.endIndex
@@ -1960,7 +1964,7 @@ enum BlockTextConverter {
                         let shown = displayFormula(display, theme: theme, fontScale: fontScale,
                                                    textSize: textSize ?? 14 * fontScale,
                                                    followsDisplay: previousWasDisplay, trailing: trailing,
-                                                   ink: ink, ground: ground, math: math)
+                                                   ink: ink, lineStyle: lineStyle, ground: ground, math: math)
                         result.append(shown)
                         if let trailing {
                             if shown.length > 0,
@@ -2058,7 +2062,10 @@ enum BlockTextConverter {
 
     /// One display formula of a quote or alert body, or of a footnote
     /// (`textSize`: its text's size; see `makeMathString`; `trailing`: what
-    /// follows it on its line, appended by the caller). With an engine
+    /// follows it on its line, appended by the caller; `lineStyle`: the
+    /// line's own paragraph style — its indents, a note's hang — which the
+    /// formula's line starts from, centred, with the `$$` block's air; a
+    /// fallback keeps it as it is). With an engine
     /// that lays out display formulas in text (`MathRendering.displayInText`)
     /// it is a `DisplayMathAttachment`: the `$$` block's rule at its line's
     /// width less `trailing`'s; without one (stubs, the search placeholder),
@@ -2066,13 +2073,16 @@ enum BlockTextConverter {
     private static func displayFormula(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
                                        textSize: CGFloat, followsDisplay: Bool,
                                        trailing: NSAttributedString? = nil, ink: NSColor? = nil,
-                                       ground: NSColor?, math: MathRendering) -> NSAttributedString {
+                                       lineStyle: NSParagraphStyle? = nil, ground: NSColor?,
+                                       math: MathRendering) -> NSAttributedString {
         let ground = ground ?? MathGround.page(theme)
         let formulaSize = displayFormulaSize(textSize: textSize, fontScale: fontScale)
         // The text's font (the body's, exactly, at the body size).
         let textFont = theme.fonts.appKit(size: abs(textSize - 14 * fontScale) < 0.001 ? 14 * fontScale : textSize)
         func embedded(_ attachment: NSTextAttachment) -> NSAttributedString {
-            let paragraph = NSMutableParagraphStyle()
+            // Its line's indents kept (centred between them), a copy: the
+            // line's style is shared with its runs.
+            let paragraph = (lineStyle?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
             paragraph.alignment = .center
             // The air a `$$` block keeps around its formula (`MathBlockView`'s
             // `.padding(.vertical, Math.verticalPadding)`, unscaled there too),
@@ -2090,11 +2100,18 @@ enum BlockTextConverter {
                                     .font: textFont], range: range)
             return embedded
         }
+        /// A fallback (the LaTeX in the code font) on the line's own style.
+        func styled(_ fallback: NSAttributedString) -> NSAttributedString {
+            guard let lineStyle else { return fallback }
+            let kept = NSMutableAttributedString(attributedString: fallback)
+            kept.addAttribute(.paragraphStyle, value: lineStyle, range: NSRange(location: 0, length: kept.length))
+            return kept
+        }
         if let inText = math.displayInText {
             // Centred on the text's cap height, as an inline formula: the
             // line is as tall as the formula, whatever its depth.
             guard let formula = inText(latex, theme, formulaSize, ink, ground) else {
-                return displayFallback(latex, theme: theme, fontScale: fontScale, ink: ink)
+                return styled(displayFallback(latex, theme: theme, fontScale: fontScale, ink: ink))
             }
             // Whole points, as the line's width (`availableWidth`).
             let reserved = trailing.map { ceil($0.size().width) } ?? 0
@@ -2108,7 +2125,7 @@ enum BlockTextConverter {
         // LaTeX (no `$$`), as the paragraphs' italic fallback copies its
         // LaTeX without `$`.
         guard let image = math.formulaImage(latex, theme: theme, fontSize: formulaSize, color: ink) else {
-            return displayFallback(latex, theme: theme, fontScale: fontScale, ink: ink)
+            return styled(displayFallback(latex, theme: theme, fontScale: fontScale, ink: ink))
         }
         return embedded(FittingMathAttachment(image: image, capHeight: textFont.capHeight,
                                               source: displayFallback(latex, theme: theme, fontScale: fontScale,

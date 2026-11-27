@@ -4196,8 +4196,13 @@ final class MathEngineTests: XCTestCase {
                                                        math: .swiftMath)
             let shown = try XCTUnwrap(measured.converted[list.id])
             let textWidth = BlockLayout.clampedWidth(width)
-            // The width a formula's line gives it: whole points (`FittingMathAttachment.availableWidth`).
-            let line = floor(textWidth)
+            // The width a formula's line gives it: the column less the note's
+            // hang (`FootnoteHang`), whole points (`FittingMathAttachment.availableWidth`).
+            let formulaAt = (shown.string as NSString).range(of: "\u{FFFC}").location
+            let hang = (shown.attribute(.paragraphStyle, at: formulaAt, effectiveRange: nil) as? NSParagraphStyle)?
+                .headIndent ?? 0
+            XCTAssertGreaterThan(hang, 0, "\(width): the note's hang")
+            let line = floor(textWidth - hang)
             let view = NSTextView(frame: NSRect(x: 0, y: 0, width: textWidth, height: 10))
             view.configureForSelfSizing()
             view.textStorage?.setAttributedString(shown)
@@ -4250,8 +4255,8 @@ final class MathEngineTests: XCTestCase {
             let indented = NSMutableAttributedString(attributedString: shown)
             let style = (shown.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
                 .mutableCopy() as? NSMutableParagraphStyle
-            style?.headIndent = 30
-            style?.firstLineHeadIndent = 30
+            style?.headIndent += 30
+            style?.firstLineHeadIndent += 30
             indented.addAttribute(.paragraphStyle, value: style!, range: NSRange(location: index, length: 1))
             let narrow = NSTextView(frame: NSRect(x: 0, y: 0, width: textWidth, height: 10))
             narrow.configureForSelfSizing()
@@ -4333,7 +4338,11 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertGreaterThan(arrow, 6 * fontScale, "\(label): the ↩ takes room")
 
                 let textWidth = BlockLayout.clampedWidth(width)
-                let line = floor(textWidth)
+                // The column less the note's hang (`FootnoteHang`).
+                let hang = (shown.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
+                    .headIndent ?? 0
+                XCTAssertGreaterThan(hang, 0, "\(label): the note's hang")
+                let line = floor(textWidth - hang)
                 let view = NSTextView(frame: NSRect(x: 0, y: 0, width: textWidth, height: 10))
                 view.configureForSelfSizing()
                 view.textStorage?.setAttributedString(shown)
@@ -4464,6 +4473,99 @@ final class MathEngineTests: XCTestCase {
         let printText = export[function.lowerBound...].prefix(3_000)
         XCTAssertTrue(printText.contains("textSize = run[FormulaTextSizeAttribute.self]"))
         XCTAssertTrue(printText.contains("fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)"))
+    }
+
+    /// A note's display formula sits in the note's HANGING column (the
+    /// footnote hang, D46, `FootnoteHang`): its line keeps the hang the
+    /// list gave it (the converter changes only the alignment and the air
+    /// of the line's OWN style), so the formula is fitted to the column
+    /// less the hang and less its ↩, centred between the hang and the right
+    /// edge together with its ↩, which stays on its line and inside it; a
+    /// formula-only note too (its number's line, then the formula); a
+    /// formula followed by more text as well. Measured == laid out. At 560
+    /// and 330 pt, at 100 and 200 %. Before (the plain merge of the hang):
+    /// the formula's line got a fresh centred style, so it lost the hang and
+    /// was centred on the whole column.
+    @MainActor
+    func testANotesDisplayFormulaIsCentredInTheHangingColumn() throws {
+        MathFormula.resetCachesForTesting()
+        defer { MathFormula.resetCachesForTesting() }
+        let theme = MarkdownTheme.cached(for: .light)
+        let wide = (1...16).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{16} a_i"#
+        let refs = (1...10).map { "[^\($0)]" }.joined(separator: " ")
+        let plain = (4...9).map { "[^\($0)]: Plain \($0).\n" }.joined()
+        let source = "T \(refs).\n\n[^1]: One.\n[^2]: $$x^2 + y^2 = z^2$$\n[^3]: See\n\n    $$a + b$$\n\n    after.\n"
+            + plain + "[^10]: Wide:\n\n    $$\n    \(wide)\n    $$\n"
+        var checked = 0
+        for fontScale: CGFloat in [1, 2] {
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: fontScale).parse(source)
+            let list = try XCTUnwrap(blocks.last)
+            for width: CGFloat in [560, 330] {
+                let label = "\(Int(width)) ×\(fontScale)"
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: fontScale,
+                                                           contentWidth: width, math: .swiftMath)
+                let shown = try XCTUnwrap(measured.converted[list.id])
+                let string = shown.string as NSString
+                // The hang the list gave its notes: a later line's head indent.
+                let one = string.range(of: "One.")
+                let hang = try XCTUnwrap((shown.attribute(.paragraphStyle, at: one.location, effectiveRange: nil)
+                    as? NSParagraphStyle)?.headIndent)
+                XCTAssertGreaterThan(hang, 10 * fontScale, "\(label): the notes hang")
+                let textWidth = BlockLayout.clampedWidth(width)
+                let view = NSTextView(frame: NSRect(x: 0, y: 0, width: textWidth, height: 10))
+                view.configureForSelfSizing()
+                view.textStorage?.setAttributedString(shown)
+                let manager = try XCTUnwrap(view.layoutManager), container = try XCTUnwrap(view.textContainer)
+                manager.ensureLayout(for: container)
+                XCTAssertEqual(ceil(manager.usedRect(for: container).height),
+                               BlockHeightMeasurer.exactHeight(text: shown, width: textWidth), "\(label): measured")
+                var formulas: [String] = []
+                shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+                    guard let attachment = value as? DisplayMathAttachment else { return }
+                    let latex = shown.attribute(.qmdDisplayMathSource, at: range.location, effectiveRange: nil)
+                        as? String ?? "?"
+                    formulas.append(String(latex.prefix(5)))
+                    let style = shown.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+                        as? NSParagraphStyle
+                    XCTAssertEqual(style?.headIndent ?? 0, hang, accuracy: 0.001, "\(label) \(latex.prefix(5)): the hang")
+                    XCTAssertEqual(style?.firstLineHeadIndent ?? 0, hang, accuracy: 0.001, "\(label): its first line too")
+                    XCTAssertEqual(style?.alignment, .center, label)
+                    // Fitted to the hanging column less the ↩.
+                    let line = floor(textWidth - hang)
+                    XCTAssertEqual(DisplayMathAttachment.lineWidth(textContainer: container, characterIndex: range.location),
+                                   line, "\(label): the column the formula is laid out in")
+                    let glyph = manager.glyphIndexForCharacter(at: range.location)
+                    let laidOut = manager.attachmentSize(forGlyphAt: glyph)
+                    let ink = NSColor(theme.secondaryTextColor)
+                    let size = BlockTextConverter.displayFormulaSize(textSize: 12 * fontScale, fontScale: fontScale)
+                    if let block = MathFormula.displayBlock(latex, fontSize: size, textColor: ink,
+                                                            background: MathGround.page(theme),
+                                                            columnWidth: attachment.formulaWidth(onLine: line)) {
+                        XCTAssertEqual(laidOut.width, block.box.width, accuracy: 0.001, "\(label): the box at the column")
+                    } else { XCTFail(label) }
+                    // Centred in the hanging column, with its ↩ when it has one.
+                    let box = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+                    XCTAssertGreaterThanOrEqual(box.minX, hang - 0.5, "\(label): inside the hanging column")
+                    var unitMaxX = box.maxX
+                    let after = NSMaxRange(range)
+                    if after < string.length,
+                       string.substring(from: after).hasPrefix(FootnoteLinks.backLinkText) {
+                        let arrow = manager.glyphIndexForCharacter(at: after + FootnoteLinks.backLinkText.utf16.count - 1)
+                        let arrowBox = manager.boundingRect(forGlyphRange: NSRange(location: arrow, length: 1), in: container)
+                        XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: arrow, effectiveRange: nil).minY,
+                                       manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY,
+                                       "\(label): the ↩ on the formula's line")
+                        XCTAssertLessThanOrEqual(arrowBox.maxX, textWidth + 0.5, "\(label): the ↩ inside the line")
+                        unitMaxX = arrowBox.maxX
+                    }
+                    XCTAssertEqual((box.minX + unitMaxX) / 2, (hang + textWidth) / 2, accuracy: 2,
+                                   "\(label) \(latex.prefix(5)): centred in the hanging column")
+                    checked += 1
+                }
+                XCTAssertEqual(formulas, ["x^2 +", "a + b", "a_{1}"], label)
+            }
+        }
+        XCTAssertEqual(checked, 12)
     }
 
     /// The pixel farthest from `ground` of what `draw` paints at `size` on
