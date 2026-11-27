@@ -917,6 +917,18 @@ struct MarkdownRenderer: Sendable {
         return (state != UInt8(ascii: " "), index)
     }
 
+    /// Where the text of a task item line starts — after the box of its
+    /// last marker, when that is a bullet (`drawnItem`'s rule) — nil for any
+    /// other line. Read on the source line, before inline Markdown, as the
+    /// document draws the box before the inline pass reads the text after
+    /// it: a quote's references, inlined ahead of the renderer
+    /// (`ReferenceLinks.inlined(quoteBody:)`), skip it the same way, so
+    /// `[x]: url` never turns a box into a link.
+    static func taskTextStart(_ line: String) -> String.Index? {
+        guard let last = itemMarkers(line).last, last.kind == .bullet else { return nil }
+        return taskBox(line, after: last)?.text
+    }
+
     /// Where the spaces and tabs `line` ends with start (its end when none).
     private static func trailingWhitespaceStart(_ line: String) -> String.Index {
         let bytes = line.utf8

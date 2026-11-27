@@ -258,6 +258,33 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(signature(quoted[0]), signature(outside[0]))
     }
 
+    /// A task's box is decided on the line BEFORE its reference links, as
+    /// outside a quote (`drawnItem` reads the box, the text after it is the
+    /// inline pass with the definitions): with `[x]: url` defined,
+    /// `> - [x] done [x]` draws the box and links only the later `[x]`, as
+    /// `- [x] done [x]` does — in a quote, a nested item and an alert. (GitHub
+    /// links the box's `[x]` in both places; the quote follows the document.)
+    func testATaskBoxInAQuoteIsNoReferenceLink() throws {
+        let definitions = "\n\n[x]: https://example.com/x\n[X]: https://example.com/big"
+        func links(_ string: NSAttributedString) -> [String] {
+            var result: [String] = []
+            string.enumerateAttribute(.link, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+                if value != nil { result.append((string.string as NSString).substring(with: range)) }
+            }
+            return result
+        }
+        for list in ["- [x] done [x]\n- [X] big", "- a\n  - [x] nested [x]", "- - [x] on one line"] {
+            let outside = try shown(list + definitions)[0]
+            for quote in [list.split(separator: "\n").map { "> " + $0 }.joined(separator: "\n"),
+                          "> [!NOTE]\n" + list.split(separator: "\n").map { "> " + $0 }.joined(separator: "\n")] {
+                let body = try quoteBody(quote + definitions)
+                XCTAssertEqual(signature(body), signature(outside), quote.debugDescription)
+                XCTAssertEqual(links(body), links(outside), quote.debugDescription)
+            }
+        }
+        XCTAssertEqual(lines(try quoteBody("> - [x] done [x]\n> - [X] big" + definitions)), ["☑ done x", "☑ big"])
+    }
+
     // MARK: - What stays quote text
 
     /// What only looks like a list line stays the text it was: inside a
