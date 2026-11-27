@@ -1831,7 +1831,7 @@ struct MarkdownRenderer: Sendable {
                     // draws nothing (`<p>s<br></p>`).
                     parse.dropTrailingSpaces()
                     rest = rest.drop(while: { $0 == " " || $0 == "\t" })
-                    if !rest.isEmpty { parse.append(.atom(lineBreakAtom(), .body)) }
+                    if !rest.isEmpty { parse.appendLineBreak(lineBreakAtom()) }
                     remaining = rest
                     continue
                 }
@@ -1928,6 +1928,10 @@ struct MarkdownRenderer: Sendable {
         /// Source text not yet made a node — always one contiguous stretch,
         /// so a node is a slice of the line, never a copy per character.
         private var plain: Range<String.Index>?
+        /// The text so far ends with a `<br>`: white space is not drawn until
+        /// something visible comes — across a closing delimiter or a link's
+        /// end too (`**a <br>** b`: a browser starts the line at "b", B5).
+        private var atLineStart = false
 
         private struct Opener {
             /// The "[" text node (emptied when the link is made).
@@ -1968,6 +1972,17 @@ struct MarkdownRenderer: Sendable {
 
         /// `range` of the source as text (it continues the pending stretch).
         mutating func addPlain(_ range: Range<String.Index>) {
+            var range = range
+            if atLineStart {
+                let utf8 = text.utf8
+                var start = range.lowerBound
+                while start < range.upperBound, utf8[start] == UInt8(ascii: " ") || utf8[start] == UInt8(ascii: "\t") {
+                    start = utf8.index(after: start)
+                }
+                guard start < range.upperBound else { return }
+                range = start..<range.upperBound
+                atLineStart = false
+            }
             if let pending = plain, pending.upperBound == range.lowerBound {
                 plain = pending.lowerBound..<range.upperBound
             } else {
@@ -1979,6 +1994,13 @@ struct MarkdownRenderer: Sendable {
         mutating func append(_ node: InlineNode) {
             flush()
             nodes.append(node)
+            atLineStart = false
+        }
+
+        /// A `<br>`'s atom: the next line starts at its first visible text.
+        mutating func appendLineBreak(_ atom: AttributedString) {
+            append(.atom(atom, .body))
+            atLineStart = true
         }
 
         /// A run of `byte` (`*`, `_`, `~`) over `start..<end`, classified by
@@ -2002,11 +2024,13 @@ struct MarkdownRenderer: Sendable {
                 nodes.append(.delimiter(run))
             } else {
                 nodes.append(.text(text[start..<end]))
+                atLineStart = false
             }
         }
 
         mutating func openBracket(labelStart: String.Index) {
             flush()
+            atLineStart = false
             brackets.open(labelStart: labelStart, Opener(node: nodes.count, delimiterBottom: delimiters.count))
             nodes.append(.text("["))
         }

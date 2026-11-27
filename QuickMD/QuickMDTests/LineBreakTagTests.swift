@@ -136,6 +136,21 @@ final class LineBreakTagTests: XCTestCase {
         ])
     }
 
+    /// A closing delimiter or a link's end between the break and the next
+    /// word does not bring the space back (B5): a browser starts the line
+    /// at the word. Visible text in between keeps its spaces.
+    func testSpacesAfterABreakAreNotDrawnAcrossAClosingDelimiter() {
+        check([
+            ("**bold <br>** next", "bold\(br)next"),
+            ("*a<br>*  b", "a\(br)b"),
+            ("_a <br>_ b", "a\(br)b"),
+            ("***a<br>*** b", "a\(br)b"),
+            ("[a<br>](https://example.com) b", "a\(br)b"),
+            ("**a<br>`c` d**", "a\(br)c d"),
+            ("a<br>x **b** c", "a\(br)x b c"),
+        ])
+    }
+
     /// GitHub: `<p>s<br></p>` (a break ending the text draws nothing),
     /// `<p><br>t</p>` (an empty first line), `<p>u<br><br>v</p>` (an empty
     /// line between).
