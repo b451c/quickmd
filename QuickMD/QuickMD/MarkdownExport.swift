@@ -258,6 +258,9 @@ extension TableAlignmentProvider {
 /// keys literal in the secondary colour (`TableTextBuilder.keyCell`), the key
 /// column as wide as the widest key (capped at 40 % — `PropertiesRowLayout`,
 /// which reads the width it is offered, no GeometryReader).
+///
+/// Colours: the cells' runs from the options' theme (the renderer), the
+/// outline, rules, header band and background from its palette.
 struct PrintableTableView: View, TableAlignmentProvider {
     let headers: [String]
     let rows: [[String]]
@@ -267,8 +270,8 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// Cached renderer instance - created once on init
     private let renderer: MarkdownRenderer
 
-    /// Cached theme instance for consistent colors + the user's document fonts
-    private let theme = MarkdownTheme.exportTheme(for: .light)
+    /// The export's colours (`ExportOptions.palette`).
+    private let palette: PrintPalette
 
     /// Stored column count - computed once on init for efficiency
     private let columnCount: Int
@@ -289,13 +292,14 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// `column`: the printed column the table is in — the page's, or less
     /// under the list item that owns it (`printedListIndent`).
     init(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle,
-         column: CGFloat = PrintableMath.columnWidth) {
+         options: ExportOptions, column: CGFloat = PrintableMath.columnWidth) {
         self.headers = headers
         self.rows = rows
         self.alignments = alignments
         self.style = style
         self.column = column
-        let renderer = MarkdownRenderer(colorScheme: .light)
+        self.palette = options.palette
+        let renderer = MarkdownRenderer(theme: options.theme)
         self.renderer = renderer
         self.columnCount = max(headers.count, alignments.count, rows.map(\.count).max() ?? 0)
         self.showsHeader = style == .grid && headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -321,22 +325,22 @@ struct PrintableTableView: View, TableAlignmentProvider {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Self.horizontalPadding)
                         .padding(.vertical, 4)
-                    Rectangle().fill(theme.borderColor)
+                    Rectangle().fill(palette.tableBorder)
                     Text(TableTextBuilder.valueCell(row.count > 1 ? row[1] : "", renderer: renderer))
-                        .foregroundColor(.black)
+                        .foregroundColor(palette.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Self.horizontalPadding)
                         .padding(.vertical, 4)
                 }
 
                 if rowIndex < rows.count - 1 {
-                    Rectangle().fill(theme.borderColor).frame(height: 1)
+                    Rectangle().fill(palette.tableBorder).frame(height: 1)
                 }
             }
         }
-        .background(Color.white)
+        .background(palette.tableBackground)
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.borderColor, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.tableBorder, lineWidth: 1))
     }
 
     /// A grid cell's text width in print: equal columns of the printed
@@ -354,23 +358,23 @@ struct PrintableTableView: View, TableAlignmentProvider {
                     ForEach(0..<columnCount, id: \.self) { index in
                         PrintableMath.text(from: TableTextBuilder.printableCell(
                             index < headers.count ? headers[index] : "", isHeader: true, renderer: renderer),
-                                           maxWidth: printedCellWidth,
-                                           ground: MathGround.tableHeader(theme, page: .white))
-                            .foregroundColor(.black)
+                                           palette: palette, maxWidth: printedCellWidth,
+                                           ground: palette.formulaTableHeader)
+                            .foregroundColor(palette.text)
                             .multilineTextAlignment(textAlignmentFor(index))
                             .frame(maxWidth: .infinity, alignment: alignmentFor(index))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
 
                         if index < columnCount - 1 {
-                            Rectangle().fill(theme.borderColor).frame(width: 1)
+                            Rectangle().fill(palette.tableBorder).frame(width: 1)
                         }
                     }
                 }
-                .background(theme.headerBackgroundColor)
+                .background(palette.tableHeaderBackground)
 
                 // Header separator
-                Rectangle().fill(theme.borderColor).frame(height: 1)
+                Rectangle().fill(palette.tableBorder).frame(height: 1)
             }
 
             // Data rows
@@ -380,57 +384,60 @@ struct PrintableTableView: View, TableAlignmentProvider {
                         let cell = colIndex < row.count ? row[colIndex] : ""
                         PrintableMath.text(from: TableTextBuilder.printableCell(cell, isHeader: false,
                                                                                 renderer: renderer),
-                                           maxWidth: printedCellWidth)
-                            .foregroundColor(.black)
+                                           palette: palette, maxWidth: printedCellWidth)
+                            .foregroundColor(palette.text)
                             .multilineTextAlignment(textAlignmentFor(colIndex))
                             .frame(maxWidth: .infinity, alignment: alignmentFor(colIndex))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
 
                         if colIndex < columnCount - 1 {
-                            Rectangle().fill(theme.borderColor).frame(width: 1)
+                            Rectangle().fill(palette.tableBorder).frame(width: 1)
                         }
                     }
                 }
 
                 if rowIndex < rows.count - 1 {
-                    Rectangle().fill(theme.borderColor).frame(height: 1)
+                    Rectangle().fill(palette.tableBorder).frame(height: 1)
                 }
             }
         }
-        .background(Color.white)
+        .background(palette.tableBackground)
         .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.borderColor, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.tableBorder, lineWidth: 1))
     }
 }
 
 // MARK: - Printable Code Block View
 
+/// A code block in print/PDF: the options' code font, the code text and box
+/// in the palette's code roles. No token colours yet (constraints
+/// "Plain-text code blocks": if print gains them, through `highlightedCode`
+/// with `options.theme` — the theme is here for that).
 struct PrintableCodeBlockView: View {
     let code: String
     let language: String
-    /// User's document fonts (Settings) — code family for the block body.
-    private let fonts = MarkdownTheme.exportTheme(for: .light).fonts
+    let options: ExportOptions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !language.isEmpty {
                 Text(language)
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundColor(Color(white: 0.5))
+                    .foregroundColor(options.palette.secondaryText)
                     .padding(.horizontal, 10)
                     .padding(.top, 6)
                     .padding(.bottom, 2)
             }
 
             Text(code)
-                .font(fonts.swiftUI(size: 11, monospaced: true))
-                .foregroundColor(.black)
+                .font(options.theme.fonts.swiftUI(size: 11, monospaced: true))
+                .foregroundColor(options.palette.codeText)
                 .padding(.horizontal, 10)
                 .padding(.vertical, language.isEmpty ? 10 : 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color(white: 0.95))
+        .background(options.palette.codeBackground)
         .clipShape(RoundedRectangle(cornerRadius: 4))
     }
 }
@@ -455,6 +462,8 @@ struct PrintableImageView: View {
     /// The printed column the picture is in: the page's, or less under the
     /// list item that owns it (`PrintImageLayout.displayWidth`).
     var column: CGFloat = PrintableMath.columnWidth
+    /// The placeholder's and the caption's colours (`ExportOptions.palette`).
+    let palette: PrintPalette
 
     /// The D4 rule applies as on screen (`PrintImageLayout.displayWidth`, the
     /// page cap, the column): an image is never drawn wider than its own
@@ -474,21 +483,21 @@ struct PrintableImageView: View {
             } else {
                 HStack {
                     Image(systemName: "photo")
-                        .foregroundColor(Color(white: 0.5))
+                        .foregroundColor(palette.secondaryText)
                     // Never the raw url: a `data:` payload is megabytes (#32).
                     Text(ImageLabel.errorText(alt: alt, raw: url, source: source))
-                        .foregroundColor(Color(white: 0.5))
+                        .foregroundColor(palette.secondaryText)
                 }
                 .font(.system(size: 11))
                 .padding(8)
-                .background(Color(white: 0.95))
+                .background(palette.codeBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 4))
             }
 
             if showsCaption && !alt.isEmpty {
                 Text(alt)
                     .font(.system(size: 10))
-                    .foregroundColor(Color(white: 0.5))
+                    .foregroundColor(palette.secondaryText)
                     .italic()
             }
         }
@@ -519,13 +528,16 @@ struct PrintableImageRowView: View {
     var documentURL: URL? = nil
     /// As `PrintableImageView.column`.
     var column: CGFloat = PrintableMath.columnWidth
+    /// As `PrintableImageView.palette`.
+    let palette: PrintPalette
 
     var body: some View {
         ImageFlowLayout(separators: images.map(\.separator), fontScale: 1) {
             ForEach(images.indices, id: \.self) { index in
                 // The row's `<img width>` too, as the screen and a lone image honour it.
                 PrintableImageView(url: images[index].url, alt: images[index].alt, width: images[index].width,
-                                   documentURL: documentURL, showsCaption: false, column: column)
+                                   documentURL: documentURL, showsCaption: false, column: column,
+                                   palette: palette)
             }
         }
     }
@@ -548,10 +560,14 @@ enum PrintFolderAccess {
 }
 
 // MARK: - Single Block Printable View (for per-block PDF rendering)
-// NOTE: ImageRenderer uses the DEFAULT environment, not the app's, so every
-// printable view sets ALL its colours explicitly rather than relying on
-// colorScheme. Blocks carry no outer padding: the space between them is
-// `BlockLayout.Spacing`, applied by `PDFExportManager` (`PrintRhythm`).
+// NOTE: ImageRenderer uses the DEFAULT environment, not the app's (light,
+// whatever the app's appearance), so every printable view takes ALL its
+// colours from the export's options (`ExportOptions`: the theme for the runs,
+// the palette for what the views draw themselves), and the page generator
+// renders every block under `options.colorScheme` so the Auto palettes'
+// system colours resolve on the page's side. Blocks carry no outer padding:
+// the space between them is `BlockLayout.Spacing`, applied by
+// `PDFExportManager` (`PrintRhythm`).
 
 struct MarkdownPrintableBlockView: View {
     let block: MarkdownBlock
@@ -560,8 +576,11 @@ struct MarkdownPrintableBlockView: View {
     var mermaidImages: [String: NSImage] = [:]
     /// Base for relative image paths (nil for an untitled buffer).
     var documentURL: URL? = nil
-    private let theme = MarkdownTheme.exportTheme(for: .light)
-    private let renderer = MarkdownRenderer(colorScheme: .light)
+    /// The look: the theme the blocks were parsed in and its palette.
+    let options: ExportOptions
+    private var theme: MarkdownTheme { options.theme }
+    private var palette: PrintPalette { options.palette }
+    private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
     /// A block its list item owns starts at the item's printed text
     /// (`printedListIndent`): the block is padded by it and its widths —
@@ -577,43 +596,46 @@ struct MarkdownPrintableBlockView: View {
                     // print shows every container open, the marker on the
                     // middle of the caption's first-line capitals.
                     PrintedContainerSummary(
-                        caption: PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString)),
+                        caption: PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString),
+                                                    palette: palette),
                         captionFont: PrintedContainerSummary.captionFont(
-                            of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)))
+                            of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)),
+                        color: palette.text)
                 } else {
-                    PrintableMath.text(from: attributedString)
-                        .foregroundColor(.black)
+                    PrintableMath.text(from: attributedString, palette: palette)
+                        .foregroundColor(palette.text)
                 }
 
             case .table(let headers, let rows, let alignments, let style):
                 PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style,
-                                   column: PrintableMath.columnWidth - listIndent)
+                                   options: options, column: PrintableMath.columnWidth - listIndent)
 
             case .codeBlock(let code, let language):
-                PrintableCodeBlockView(code: code, language: language)
+                PrintableCodeBlockView(code: code, language: language, options: options)
 
             case .image(let url, let alt, let width, _):
                 PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL,
-                                   column: PrintableMath.columnWidth - listIndent)
+                                   column: PrintableMath.columnWidth - listIndent, palette: palette)
 
             case .imageRow(let images):
                 PrintableImageRowView(images: images, documentURL: documentURL,
-                                      column: PrintableMath.columnWidth - listIndent)
+                                      column: PrintableMath.columnWidth - listIndent, palette: palette)
 
             case .blockquote(let content, let level):
-                PrintableBlockquoteView(content: content, level: level, listIndent: listIndent)
+                PrintableBlockquoteView(content: content, level: level, options: options, listIndent: listIndent)
 
             case .alert(let kind, let content):
-                PrintableAlertView(kind: kind, content: content, listIndent: listIndent)
+                PrintableAlertView(kind: kind, content: content, options: options, listIndent: listIndent)
 
             case .heading(let level, let title, _):
                 // Formulas typeset at the heading's size, as on screen (v1.15).
-                PrintableMath.text(from: renderer.renderHeader(title, level: level),
+                let renderer = renderer
+                PrintableMath.text(from: renderer.renderHeader(title, level: level), palette: palette,
                                    fontSize: renderer.headerFontSize(level: level))
-                    .foregroundColor(.black)
+                    .foregroundColor(palette.text)
 
             case .mathBlock(let latex):
-                PrintableMathBlockView(latex: latex, column: PrintableMath.columnWidth - listIndent)
+                PrintableMathBlockView(latex: latex, palette: palette, column: PrintableMath.columnWidth - listIndent)
 
             case .mermaidDiagram(let source):
                 if let image = mermaidImages[source] {
@@ -624,18 +646,18 @@ struct MarkdownPrintableBlockView: View {
                 } else {
                     // Graceful degradation: styled code block (no snapshot
                     // available within the render budget, or render failed)
-                    PrintableCodeBlockView(code: source, language: "mermaid")
+                    PrintableCodeBlockView(code: source, language: "mermaid", options: options)
                 }
 
             case .svgImage(let source):
-                PrintableSVGView(source: source)
+                PrintableSVGView(source: source, options: options)
             }
         }
         // Print draws item text through SwiftUI `Text`, without the
         // on-screen gutter: the block lines up with that text there.
         .padding(.leading, listIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white)
+        .background(palette.blockBackground)
     }
 }
 
@@ -647,6 +669,8 @@ struct MarkdownPrintableBlockView: View {
 /// undecodable markup degrades to the styled code block like Mermaid does.
 struct PrintableSVGView: View {
     let source: String
+    /// For the fallback code block.
+    let options: ExportOptions
 
     var body: some View {
         if let image = SVGImageDecoder.decode(source) {
@@ -655,7 +679,7 @@ struct PrintableSVGView: View {
                 .aspectRatio(contentMode: .fit)
                 .frame(maxWidth: image.size.width)
         } else {
-            PrintableCodeBlockView(code: source, language: "svg")
+            PrintableCodeBlockView(code: source, language: "svg", options: options)
         }
     }
 }
@@ -665,68 +689,108 @@ struct PrintableSVGView: View {
 struct PrintableBlockquoteView: View {
     let content: String
     let level: Int
+    /// The theme the body renders in and the palette's quote roles.
+    let options: ExportOptions
     /// The printed indent of the list item that owns the quote
     /// (`printedListIndent`): the block is padded by it, the body is that
     /// much narrower.
     var listIndent: CGFloat = 0
-    private let renderer = MarkdownRenderer(colorScheme: .light)
+    private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
     var body: some View {
+        if options.palette.quoteBox {
+            boxed
+        } else {
+            asInTheWindow
+        }
+    }
+
+    /// Print's own quote (the standard look): bars and text in a box.
+    private var boxed: some View {
         HStack(spacing: 0) {
-            // Gray left border bars for each nesting level
+            // Left border bars for each nesting level
             ForEach(0..<level, id: \.self) { _ in
                 Rectangle()
-                    .fill(Color.gray.opacity(0.4))
+                    .fill(options.palette.quoteBar)
                     .frame(width: 3)
                     .padding(.trailing, 8)
             }
 
-            // Same soft-break pre-pass as the on-screen BlockquoteView, so a
-            // quote written one sentence per line prints as one paragraph.
-            // Display formulas (v1.15) are the screen's: `quotedBodyLines`.
-            VStack(alignment: .leading, spacing: 4) {
-                let lines = MarkdownRenderer.quotedBodyLines(content)
-                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                    switch line {
-                    case .blank:
-                        Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
-                    case .text(let text):
-                        PrintableMath.text(from: renderer.renderInline(text),
-                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
-                                                                                     listIndent: listIndent))
-                            .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
-                            .foregroundColor(Color(white: 0.3))
-                    case .displayMath(let latex):
-                        PrintableQuotedFormula(latex: latex,
-                                               maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
-                                                                                         listIndent: listIndent),
-                                               followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
-                    }
-                }
-            }
+            quoteBody(maxWidth: PrintableQuotedFormula.bodyWidth(level: level, listIndent: listIndent))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color(white: 0.96))
+        .background(options.palette.quoteBackground)
         .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
+    /// The quote as the window draws it (`BlockquoteView`, a themed
+    /// export): no box, the bars an overlay along the body, the window's
+    /// indent (under a list item: the item's text x) and vertical padding.
+    private var asInTheWindow: some View {
+        typealias Metrics = BlockLayout.Quote
+        return quoteBody(maxWidth: PrintableQuotedFormula.bodyWidth(level: level, listIndent: listIndent,
+                                                                    boxed: false))
+            .padding(.leading, CGFloat(level) * (Metrics.barWidth + Metrics.barGap))
+            .overlay(alignment: .leading) {
+                HStack(spacing: Metrics.barGap) {
+                    ForEach(0..<level, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(options.palette.quoteBar)
+                            .frame(width: Metrics.barWidth)
+                    }
+                }
+            }
+            .padding(.leading, Metrics.printedLeadingInset(printedListIndent: listIndent))
+            .padding(.vertical, Metrics.verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Same soft-break pre-pass as the on-screen BlockquoteView, so a quote
+    /// written one sentence per line prints as one paragraph. Display
+    /// formulas (v1.15) and list lines (1.17) are the screen's:
+    /// `printedQuotedBody` decides every drawn line, in the options' theme.
+    /// `maxWidth`: the body's printed width.
+    private func quoteBody(maxWidth: CGFloat) -> some View {
+        let renderer = renderer
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
+                switch line {
+                case .blank:
+                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                case .text(let text):
+                    PrintableMath.text(from: text, palette: options.palette, maxWidth: maxWidth)
+                        .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
+                        .foregroundColor(options.palette.quoteText)
+                case .formula(let latex, let followsDisplay):
+                    PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth,
+                                           followsDisplay: followsDisplay)
+                }
+            }
+        }
     }
 }
 
 // MARK: - Printable Alert View
 
-/// GFM alert for PDF/print — always the light-palette accent, white-page safe.
+/// GFM alert for PDF/print — GitHub's accent on the palette's side: the
+/// light one on the standard white page, the dark one in a dark theme
+/// (`PrintPalette.alertAccent`).
 struct PrintableAlertView: View {
     let kind: AlertKind
     let content: String
+    /// The theme the body renders in and the palette's alert roles.
+    let options: ExportOptions
     /// As `PrintableBlockquoteView.listIndent`.
     var listIndent: CGFloat = 0
-    private let renderer = MarkdownRenderer(colorScheme: .light)
+    private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
-    private var accent: Color { kind.accentColor(isDark: false) }
-    /// What its formulas are printed on: the tint over white paper.
-    private var ground: NSColor { MathGround.alert(kind, theme: renderer.theme, page: .white) }
+    private var accent: Color { options.palette.alertAccent(kind) }
+    /// What its formulas are printed on: the tint over the page.
+    private var ground: NSColor { options.palette.formulaAlert(kind) }
 
     var body: some View {
+        let renderer = renderer
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: kind.symbolName)
@@ -737,22 +801,22 @@ struct PrintableAlertView: View {
             .foregroundColor(accent)
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
-            // (display formulas too, `quotedBodyLines`).
-            let lines = MarkdownRenderer.quotedBodyLines(content)
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+            // (display formulas and, 1.17, list lines too: every drawn line
+            // is `printedQuotedBody`'s).
+            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
                 switch line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
-                    PrintableMath.text(from: renderer.renderInline(text),
+                    PrintableMath.text(from: text, palette: options.palette,
                                        maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
                                        ground: ground)
                         .font(renderer.theme.fonts.swiftUI(size: 12))
-                        .foregroundColor(Color(white: 0.2))
-                case .displayMath(let latex):
-                    PrintableQuotedFormula(latex: latex,
+                        .foregroundColor(options.palette.alertText)
+                case .formula(let latex, let followsDisplay):
+                    PrintableQuotedFormula(latex: latex, palette: options.palette,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
-                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index),
+                                           followsDisplay: followsDisplay,
                                            ground: ground)
                 }
             }
@@ -796,6 +860,12 @@ class PDFExportManager {
     /// Edit session, the window closing): as in 1.16, a confirmed export always
     /// writes its file. While diagrams render the window shows "Preparing
     /// diagrams…" (`WaitingToast`).
+    ///
+    /// The look (`ExportOptions`) is the save panel's choice
+    /// (`ExportPanelChoices`, its accessory): the standard light print look,
+    /// or the theme the window shows. The pages are prepared from the moment
+    /// the panel opens, in the choices at the command, and again at Save when
+    /// the reader changed them (or the window's theme changed) meanwhile.
     static func exportToPDF(documentText: String, suggestedName: String = "document",
                             documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
@@ -817,18 +887,42 @@ class PDFExportManager {
             return
         }
 
+        // The panel's choices (`ExportPanelChoices`): as the reader last saved
+        // them, for the theme the window shows at the command. The pages are
+        // prepared in those from the moment the panel opens (T3f); Save
+        // prepares again when the choices or the theme changed meanwhile.
+        let themeAtCommand = context?.theme()
+        let choicesAtCommand = ExportPanelChoices.atCommand(windowTheme: themeAtCommand)
+        let accessory = ExportPanelAccessory(choices: choicesAtCommand)
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.pdf]
         savePanel.nameFieldStringValue = "\(suggestedName).pdf"
         savePanel.title = "Export as PDF"
         savePanel.message = "Choose a location to save the PDF"
+        savePanel.accessoryView = accessory?.view
         savePanels[key] = savePanel
+        // The box names the theme the window shows (T1 of the delta review):
+        // a theme switched while the panel is up re-titles it, so the box and
+        // the export at Save name the same theme. The theme is a setting
+        // (`selectedTheme`), so a defaults change is the moment to look.
+        accessory?.onResize = { [weak savePanel] in
+            savePanel?.accessoryView = nil
+            savePanel?.accessoryView = accessory?.view
+        }
+        let themeWatch = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
+                                                                object: nil, queue: .main) { _ in
+            Task { @MainActor in accessory?.windowShows(target.context?.theme()) }
+        }
         // The pages are prepared while the reader picks a place (T3f): from
-        // the moment the panel opens, with the text at the command.
-        let early = EarlyExportPreparation(text: documentText) { await Self.prepare(documentText: $0) }
+        // the moment the panel opens, with the text and choices at the command.
+        let early = EarlyExportPreparation(text: documentText,
+                                           options: choicesAtCommand.options(windowTheme: themeAtCommand)) {
+            await Self.prepare(documentText: $0, options: $1)
+        }
 
         savePanel.begin { response in
             let url = response == .OK ? savePanel.url : nil
+            NotificationCenter.default.removeObserver(themeWatch)
 
             Task { @MainActor in
                 savePanels[key] = nil
@@ -842,7 +936,12 @@ class PDFExportManager {
                     toast.begin()
                 }
                 defer { waitingToasts[key] = nil }
-                let pages = await early.pages(afterPanelSaving: text)
+                // The boxes as the reader left them: remembered on Save only;
+                // the theme the window shows now (the command's if it closed).
+                let choices = accessory?.choices ?? choicesAtCommand
+                choices.panelEnded(saving: url != nil)
+                let options = choices.options(windowTheme: target.context?.theme() ?? themeAtCommand)
+                let pages = await early.pages(afterPanelSaving: text, options: options)
                 toast?.end()
                 guard let url, let document = pages else { return }
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
@@ -876,16 +975,20 @@ class PDFExportManager {
 
     /// The blocks and diagram pictures for Print AND Export as PDF — one path
     /// (`PrintPreparation`), so both draw the same diagrams. Diagrams come
-    /// from the cached inline snapshot or an offscreen web view; whatever
-    /// fails within the time budget keeps the styled-code fallback, so
-    /// neither command stalls on it.
-    static func prepare(documentText: String) async -> PrintableDocument {
-        await PrintPreparation.prepare(documentText: documentText) { sources in
-            await MermaidPDFRenderer.renderAll(sources: sources, width: contentWidth)
+    /// from the cached inline snapshot or an offscreen web view, in the
+    /// options' Mermaid theme; whatever fails within the time budget keeps
+    /// the styled-code fallback, so neither command stalls on it.
+    static func prepare(documentText: String, options: ExportOptions) async -> PrintableDocument {
+        await PrintPreparation.prepare(documentText: documentText, options: options) { sources in
+            await MermaidPDFRenderer.renderAll(sources: sources, width: contentWidth, isDark: options.isDark)
         }
     }
 
     /// `documentURL` is the base for relative image paths (nil = untitled).
+    /// The look is the document's own (`PrintableDocument.options`, the one
+    /// its blocks were parsed with): every block view takes its theme and
+    /// palette, renders under its colour scheme, and the page fill — the
+    /// whole media box, margins included — is the palette's page.
     static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
         // The 2000 px image tier serves this export's two render passes only.
         defer { ImageLoader.clearPrintCache() }
@@ -894,6 +997,7 @@ class PDFExportManager {
             return nil
         }
         let mermaidImages = document.diagramImages
+        let options = document.options
 
         // A display formula SwiftMath cannot typeset prints as the same
         // ```latex code block the screen shows (MarkdownView's parse task makes
@@ -904,10 +1008,9 @@ class PDFExportManager {
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
 
         for block in blocks {
-            let blockView = MarkdownPrintableBlockView(block: block, mermaidImages: mermaidImages,
-                                                       documentURL: documentURL)
-                .frame(width: contentWidth)
-                .fixedSize(horizontal: false, vertical: true)
+            let blockView = options.printedBlock(MarkdownPrintableBlockView(block: block, mermaidImages: mermaidImages,
+                                                                            documentURL: documentURL, options: options),
+                                                 width: contentWidth)
 
             let renderer = ImageRenderer(content: blockView)
             renderer.scale = 1.0
@@ -925,11 +1028,13 @@ class PDFExportManager {
         }
 
         // The screen's vertical rhythm (`BlockLayout.Spacing`), from the edges
-        // of the PRINTED views, at 1.0 zoom — print never follows the window's.
-        let printRenderer = MarkdownRenderer(colorScheme: .light)
+        // of the PRINTED views, at 1.0 zoom — print never follows the window's
+        // (the options' theme: its fonts set the headings' ink).
+        let printRenderer = MarkdownRenderer(theme: options.theme)
         let rhythm = measuredBlocks.map { measured in
             PrintRhythm.row(for: measured.block, renderer: printRenderer, width: contentWidth,
-                            diagramIsPicture: document.diagramImage(for: measured.block) != nil)
+                            diagramIsPicture: document.diagramImage(for: measured.block) != nil,
+                            quoteBox: options.palette.quoteBox)
         }
         let spacing = BlockLayout.Spacing.column(rhythm, fontScale: 1)
 
@@ -965,37 +1070,28 @@ class PDFExportManager {
 
         // Render each page to the PDF context
         for pageSegments in pages {
-            pdfContext.beginPDFPage(nil)
-
-            // Draw white background
-            pdfContext.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-            pdfContext.fill(CGRect(x: 0, y: 0, width: pageWidth, height: pageHeight))
+            // Begun in the page colour over the whole media box, margins
+            // included: a dark page must have no white frame (white in the
+            // standard look).
+            options.beginPage(pdfContext, mediaBox: mediaBox)
 
             // Draw each placed segment using the vector renderer
             for placed in pageSegments {
                 let segment = placed.segment
-                let blockView = MarkdownPrintableBlockView(block: segment.block, mermaidImages: mermaidImages,
-                                                           documentURL: documentURL)
-                    .frame(width: contentWidth)
-                    .fixedSize(horizontal: false, vertical: true)
+                let blockView = options.printedBlock(MarkdownPrintableBlockView(
+                    block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
+                                                     width: contentWidth)
 
                 let renderer = ImageRenderer(content: blockView)
                 renderer.render { size, renderInContext in
-                    pdfContext.saveGState()
-
-                    // Calculate drawing position and clip bounds in PDF coordinates
-                    let pdfY = pageHeight - margin - placed.yOffset - segment.sliceHeight
-                    let clipRect = CGRect(x: margin, y: pdfY, width: contentWidth, height: segment.sliceHeight)
-                    pdfContext.clip(to: clipRect)
-
-                    // Translate the context so the SwiftUI view draws upright (ImageRenderer handles vertical flip internally)
-                    let translationY = pageHeight - margin - placed.yOffset - size.height + segment.sliceOffset
-                    pdfContext.translateBy(x: margin, y: translationY)
-
-                    // Draw the view vector commands directly into the PDF context
-                    renderInContext(pdfContext)
-
-                    pdfContext.restoreGState()
+                    // The view's vector commands straight into the PDF page.
+                    PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
+                                            contentWidth: contentWidth, yOffset: placed.yOffset,
+                                            viewHeight: size.height, sliceOffset: segment.sliceOffset,
+                                            sliceHeight: segment.sliceHeight,
+                                            inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(segment.block)) {
+                        renderInContext($0)
+                    }
                 }
             }
 
@@ -1077,11 +1173,13 @@ class PrintManager {
         let slot = PrintSlot(release: { preparing.end(key) })
         let toast = target.waitingToast()
         waitingToasts[key] = toast
+        // Print's look is `PrintPreparation.preparePrint`'s to decide
+        // (`ExportOptions.forPrint`: always the standard one).
         let job = Task { @MainActor in
             let document = await PrintPreparation.preparePrint(
                 text: documentText, window: { target.state() }, toast: toast,
                 now: { PrintPreparation.monotonicSeconds() },
-                prepare: { await PDFExportManager.prepare(documentText: $0) },
+                prepare: PDFExportManager.prepare(documentText:options:),
                 waitForWindow: { await WindowWake.wait(for: target.window) },
                 // A cancelled sleep returns at once; the loop then ends (it
                 // checks the task), so this never spins.
@@ -1267,18 +1365,19 @@ struct ExportTarget {
 enum PrintableMath {
     /// A display formula's image on one line (a formula inside a quote or
     /// an alert; a `$$` block takes its layout in the printed column,
-    /// `PrintableMathBlockView`).
-    static func displayImage(_ latex: String, textColor: NSColor = .black,
-                             background: NSColor = .white) -> NSImage? {
+    /// `PrintableMathBlockView`). `textColor`: the palette's formula ink
+    /// (`PrintPalette.mathText`); `background`: what it is printed on
+    /// (`PrintPalette.formulaPage` and the kinds' grounds).
+    static func displayImage(_ latex: String, textColor: NSColor, background: NSColor) -> NSImage? {
         MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
                                   background: background, columnWidth: 0)
             .map { MathFormula.rendered($0).image }
     }
 
     /// `color`: a formula that is link text prints in the link's colour
-    /// (v1.16, as on screen); black otherwise.
-    static func inlineImage(_ latex: String, fontSize: CGFloat = 14, color: NSColor = .black,
-                            background: NSColor = .white) -> (image: NSImage, descent: CGFloat)? {
+    /// (v1.16, as on screen); the palette's formula ink otherwise.
+    static func inlineImage(_ latex: String, fontSize: CGFloat = 14, color: NSColor,
+                            background: NSColor) -> (image: NSImage, descent: CGFloat)? {
         guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color, background: background,
                                                 labelMode: .text, textAlignment: .left),
               // Nothing drawn: the italic literal, as on screen (`MathInk`).
@@ -1307,12 +1406,18 @@ enum PrintableMath {
     }
 
     /// `maxWidth`: the printed width of the text the formulas sit in (a
-    /// table cell's, a quote body's; the column by default).
-    static func text(from source: AttributedString, fontSize: CGFloat = 14,
-                     maxWidth: CGFloat = columnWidth, ground: NSColor = .white) -> Text {
+    /// table cell's, a quote body's; the column by default). `palette`: the
+    /// export's (`ExportOptions.palette`) — formula ink, and the side a
+    /// link's colour resolves on. `ground`: what the formulas are printed on
+    /// (`MathGround`: an author's colour too faint on it gets a readable
+    /// shade); nil = the page (`PrintPalette.formulaPage`).
+    static func text(from source: AttributedString, palette: PrintPalette, fontSize: CGFloat = 14,
+                     maxWidth: CGFloat = columnWidth, ground: NSColor? = nil) -> Text {
+        let ground = ground ?? palette.formulaPage
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
-        let attributed = MarkdownRenderer.printedLines(source)
+        // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
+        let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
         guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
 
         var result = Text("")
@@ -1338,7 +1443,8 @@ enum PrintableMath {
                     index = end
                 }
                 if let rendered = inlineImage(latex, fontSize: fontSize,
-                                              color: linkColor.map { NSColor($0) } ?? .black, background: ground),
+                                              color: linkColor.map { palette.nsColor($0) } ?? palette.mathText,
+                                              background: ground),
                    let image = fitted(rendered.image, maxWidth: maxWidth) {
                     // Sit the image on the baseline: its own descent goes below.
                     let descent = rendered.descent * image.size.height / rendered.image.size.height
@@ -1362,23 +1468,29 @@ enum PrintableMath {
 /// not typeset.
 struct PrintableQuotedFormula: View {
     let latex: String
+    /// The export's colours: formula ink, the source's text colour.
+    let palette: PrintPalette
     /// The body's printed width (`PrintableQuotedFormula.bodyWidth`).
     let maxWidth: CGFloat
     /// Right after another display formula: one padding between them, as
     /// on screen (the body's `VStack` spacing of 4 is taken back).
     var followsDisplay = false
-    /// What it is printed on (an alert's tint; white paper otherwise).
-    var ground: NSColor = .white
+    /// What it is printed on: an alert's tint; nil = the page
+    /// (`PrintPalette.formulaPage`).
+    var ground: NSColor? = nil
 
     /// A quote's (or alert's, level 0) body width in print: the column less
-    /// the box's 2 × 12 padding and 3 + 8 per level bar, and less the
-    /// printed indent of the list item that owns the block.
-    static func bodyWidth(level: Int, listIndent: CGFloat = 0) -> CGFloat {
-        PrintableMath.columnWidth - listIndent - 24 - CGFloat(level) * 11
+    /// the box's 2 × 12 padding — or, for a quote drawn as in the window
+    /// (`boxed` false), the window's indent — and 3 + 8 per level bar, and
+    /// less the printed indent of the list item that owns the block.
+    static func bodyWidth(level: Int, listIndent: CGFloat = 0, boxed: Bool = true) -> CGFloat {
+        let inset = boxed ? 24 : BlockLayout.Quote.printedLeadingInset(printedListIndent: listIndent)
+        return PrintableMath.columnWidth - listIndent - inset - CGFloat(level) * 11
     }
 
     var body: some View {
-        if let typeset = PrintableMath.displayImage(latex, background: ground),
+        if let typeset = PrintableMath.displayImage(latex, textColor: palette.mathText,
+                                                    background: ground ?? palette.formulaPage),
            let image = PrintableMath.fitted(typeset, maxWidth: maxWidth) {
             // Never wider than the body: scaled down to fit, never below 50 %
             // — then the source, as on screen (`FittingMathAttachment`).
@@ -1392,7 +1504,7 @@ struct PrintableQuotedFormula: View {
             // lines, as on screen.
             Text(latex)
                 .font(.system(size: 12, design: .monospaced))
-                .foregroundColor(.black)
+                .foregroundColor(palette.text)
                 .lineLimit(FittingMathAttachment.maximumSourceLines)
         }
     }
@@ -1407,14 +1519,17 @@ struct PrintableQuotedFormula: View {
 /// drawn into the page margin and never cut.
 struct PrintableMathBlockView: View {
     let latex: String
+    /// As `PrintableQuotedFormula.palette`: the formula's ink, on the page.
+    let palette: PrintPalette
     /// The printed column: the page's, or under a list item the item's
     /// (`PrintableBlockView` pads the block by the item's indent).
     var column: CGFloat = PrintableMath.columnWidth
 
     var body: some View {
         Group {
-            if let block = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize, textColor: .black,
-                                                    background: .white, columnWidth: column) {
+            if let block = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize,
+                                                    textColor: palette.mathText, background: palette.formulaPage,
+                                                    columnWidth: column) {
                 let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
                     .resizable()
@@ -1423,7 +1538,7 @@ struct PrintableMathBlockView: View {
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))
-                    .foregroundColor(.black)
+                    .foregroundColor(palette.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

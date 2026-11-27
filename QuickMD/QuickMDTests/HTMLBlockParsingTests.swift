@@ -844,8 +844,9 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// (the four-space continuation style) is text here, while GitHub
     /// hides it in the item.
     func testACommentInAListInsideAQuote() {
+        // (The quote's list lines are drawn as list lines since 1.17.)
         let hidden = quotes(parse("> - item\n>\n>   <!-- x\n>\n>   y -->\n> - next"))
-        XCTAssertEqual(hidden, ["> - item | - next"])
+        XCTAssertEqual(hidden, ["> • item | • next"])
         let shown = quotes(parse("> - item\n>\n>     <!-- x\n>\n>     y -->\n> - next"))
         XCTAssertTrue(shown.first?.contains("<!-- x") == true, "\(shown)")
     }

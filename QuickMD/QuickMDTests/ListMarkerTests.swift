@@ -388,13 +388,14 @@ final class ListMarkerTests: XCTestCase {
         // A line without `>` after a quote's empty item is not the quote's:
         // <blockquote><ul><li></li></ul></blockquote><p>b</p>
         XCTAssertEqual(try rows("> -\nb"), ["blockquote", "b"])
-        // Inside the quote (whose lines QuickMD draws literally) the empty
-        // item is a line of its own, not "- b":
+        // Inside the quote the empty item is a line of its own, not "• b"
+        // (a list line in a quote is drawn as outside since 1.17):
         // <blockquote><ul><li></li></ul><p>b</p></blockquote>
         guard case .blockquote(let quote, _) = try XCTUnwrap(parse("> - \n> b").first).content else {
             return XCTFail("quote")
         }
-        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters), "-\nb")
+        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters), "• \nb",
+                       "the empty item's bullet as outside a quote (\"• \")")
         // Against the document, an empty item ends a quote and a footnote:
         // <blockquote><p>a</p></blockquote><ol><li></li></ol>
         XCTAssertEqual(try rows("> a\n1."), ["blockquote", "1."])

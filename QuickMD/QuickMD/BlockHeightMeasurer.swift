@@ -2033,17 +2033,21 @@ struct PrintedContainerSummary: View {
     let caption: Text
     /// The caption's first font (`captionFont(of:fallback:)`).
     let captionFont: NSFont
+    /// The marker's colour and the caption's where its runs carry none: the
+    /// print palette's text role (`PrintPalette.text`), the screen's
+    /// `theme.textColor` in a themed export.
+    let color: Color
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Image(systemName: "arrowtriangle.down.fill")
                 .font(.system(size: BlockLayout.ContainerSummary.glyphSize))
-                .foregroundColor(.black)
+                .foregroundColor(color)
                 .frame(width: BlockLayout.ContainerSummary.controlWidth(fontScale: 1), alignment: .center)
                 .alignmentGuide(.firstTextBaseline) { marker in
                     BlockLayout.ContainerSummary.printedMarkerBaseline(markerHeight: marker.height, font: captionFont)
                 }
-            caption.foregroundColor(.black)
+            caption.foregroundColor(color)
         }
     }
 
@@ -2183,8 +2187,9 @@ enum MermaidGeometryStore {
 ///   inline MermaidBlockView's page showed — a diagram, or Mermaid's error
 ///   text — for instant re-display when the row is re-created.
 /// - PRINT pictures (`printPicture`): only diagrams whose render REPORTED
-///   success (`BlockLayout.Mermaid.RenderReport.rendered`), in the light
-///   theme print uses, written by `recordInlineSnapshot` (at 100 %) and by
+///   success (`BlockLayout.Mermaid.RenderReport.rendered`), per Mermaid
+///   theme (light for Print and the default export, dark for an export in a
+///   dark theme, v1.17), written by `recordInlineSnapshot` (at 100 %) and by
 ///   the offscreen renderer (`DiagramPictures`). A diagram whose last render
 ///   failed is marked instead, so print prints its source and never renders
 ///   it again; until 1.17 the inline view stored its snapshot of the error
@@ -2248,7 +2253,7 @@ enum MermaidSnapshotStore {
 
     // MARK: Print pictures
 
-    /// What print and PDF know about `diagram` (light Mermaid theme).
+    /// What print and PDF know about `diagram` in one Mermaid theme.
     enum PrintPicture: Equatable {
         /// A picture of the rendered diagram.
         case picture(NSImage)
@@ -2258,9 +2263,10 @@ enum MermaidSnapshotStore {
         case unknown
     }
 
-    static func printPicture(diagram: String) -> PrintPicture {
-        if hasFailed(diagram: diagram, isDark: false) { return .failed }
-        if let image = cache.object(forKey: key(source: "print|" + diagram, isDark: false)) {
+    /// `isDark`: the export's Mermaid theme (`ExportOptions.isDark`).
+    static func printPicture(diagram: String, isDark: Bool = false) -> PrintPicture {
+        if hasFailed(diagram: diagram, isDark: isDark) { return .failed }
+        if let image = cache.object(forKey: key(source: "print|" + diagram, isDark: isDark)) {
             return .picture(image)
         }
         return .unknown
@@ -2289,23 +2295,26 @@ enum MermaidSnapshotStore {
         return failed.contains(key)
     }
 
-    /// A rendered diagram's picture for print (the offscreen renderer's, or
-    /// the inline view's at 100 % in a light window).
-    static func setPrintPicture(_ image: NSImage, diagram: String) {
-        cache.setObject(image, forKey: key(source: "print|" + diagram, isDark: false))
+    /// A rendered diagram's picture for print in one Mermaid theme (the
+    /// offscreen renderer's, or the inline view's at 100 % in a window of
+    /// that side).
+    static func setPrintPicture(_ image: NSImage, diagram: String, isDark: Bool = false) {
+        cache.setObject(image, forKey: key(source: "print|" + diagram, isDark: isDark))
     }
 
     /// The inline view's snapshot, taken after a report of `rendered`: the
     /// screen entries always (the row shows what the page showed, error text
     /// included); the print picture only for a diagram that RENDERED, at
-    /// 100 %, in a light window — the only snapshot print can use as is.
+    /// 100 % — the only snapshot print can use as is — in the window's
+    /// Mermaid theme: a light window's for Print and the default export, a
+    /// dark one's for an export in a dark theme (v1.17).
     static func recordInlineSnapshot(_ image: NSImage, rendered: Bool, diagram: String, isDark: Bool,
                                      fontScale: CGFloat, contentWidth: CGFloat) {
         set(image, source: screenKey(diagram: diagram, fontScale: fontScale, contentWidth: contentWidth),
             isDark: isDark)
         setLatest(image, diagram: diagram, isDark: isDark)
-        if rendered, !isDark, fontScale == 1 {
-            setPrintPicture(image, diagram: diagram)
+        if rendered, fontScale == 1 {
+            setPrintPicture(image, diagram: diagram, isDark: isDark)
         }
     }
 }

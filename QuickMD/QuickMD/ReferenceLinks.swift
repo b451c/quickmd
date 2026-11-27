@@ -105,7 +105,10 @@ enum ReferenceLinks {
     /// leaves alone keeps its original lines, a changed one becomes its joined
     /// line (plus "  " when it ended in a hard break), which the renderer's
     /// join reproduces exactly. Otherwise (a table cell: one line, no soft
-    /// breaks) every line is scanned as is.
+    /// breaks) every line is scanned as is. A task item's box (`- [x] done`)
+    /// is not scanned: the box is decided on the line before its references,
+    /// as the document's items decide it (`MarkdownRenderer.taskTextStart`),
+    /// so `[x]: url` never turns a quote's box into a link.
     ///
     /// Footnote references (`[^note]`) become `[^<marker>N]`
     /// (`MarkdownRenderer.numberedFootnoteMarker` + the number): Markdown has
@@ -123,7 +126,12 @@ enum ReferenceLinks {
         var out: [String] = []
         for (index, group) in groups.enumerated() {
             let end = index + 1 < groups.count ? groups[index + 1].first : lines.count
-            let rewritten = inlinedLine(group.line, sources: sources)
+            let rewritten: String
+            if let text = MarkdownRenderer.taskTextStart(group.line) {
+                rewritten = String(group.line[..<text]) + inlinedLine(String(group.line[text...]), sources: sources)
+            } else {
+                rewritten = inlinedLine(group.line, sources: sources)
+            }
             if rewritten == group.line {
                 out.append(contentsOf: lines[group.first..<end])
             } else {

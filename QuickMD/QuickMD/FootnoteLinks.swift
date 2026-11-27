@@ -113,6 +113,18 @@ enum FootnoteLinks {
         return aim(forFragment: fragment)
     }
 
+    /// `text` as paper shows it (Print, Export as PDF): every footnote link
+    /// — a reference's `#fn:N`, a back link's `#fnref:N` — is plain text, its
+    /// characters, font and colour unchanged; every other link stays (a
+    /// reference inside an outer link's text keeps that link).
+    static func onPaper(_ text: AttributedString) -> AttributedString {
+        let footnoteLinks = text.runs[\.link].compactMap { link, range in aim(ofLink: link) == nil ? nil : range }
+        guard !footnoteLinks.isEmpty else { return text }
+        var paper = text
+        for range in footnoteLinks { paper[range].link = nil }
+        return paper
+    }
+
     // MARK: The reference
 
     /// A reference's number as drawn: superscript digits (`¹²`).

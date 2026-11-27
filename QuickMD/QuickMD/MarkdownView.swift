@@ -284,6 +284,18 @@ struct MarkdownView: View {
             .resolvingFonts(defaults: DocumentFonts(body: bodyFontFamily, code: codeFontFamily))
     }
 
+    /// `theme` as Export as PDF reads it, later, through `ExportWindowContext`
+    /// (an export in the document's theme, v1.17): from live state only. The
+    /// bound closure keeps a copy of this view, and a copy's `@Environment`
+    /// value is the one it had when it was bound — so the scheme comes from
+    /// `systemColorScheme` (an Auto window always shows the system's: plain
+    /// or, once forced, explicit — see `windowColorScheme`); a light or dark
+    /// theme ignores it.
+    private var exportedTheme: MarkdownTheme {
+        MarkdownTheme.theme(named: selectedThemeName, colorScheme: systemColorScheme ?? colorScheme)
+            .resolvingFonts(defaults: DocumentFonts(body: bodyFontFamily, code: codeFontFamily))
+    }
+
     private struct DocumentIdentity: Equatable {
         let text: String
         /// Only for a theme that follows the system (Auto, or a name that no
@@ -2266,6 +2278,7 @@ struct MarkdownView: View {
         exportContext.currentText = { currentText }
         exportContext.isEditing = { editSession.isActive }
         exportContext.setWaiting = { id, shown in setWaitingToast(id, shown) }
+        exportContext.theme = { exportedTheme }
         exportContext.showMessage = { message, seconds in showToast(message, for: seconds) }
     }
 

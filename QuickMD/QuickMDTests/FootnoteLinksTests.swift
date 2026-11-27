@@ -324,6 +324,32 @@ final class FootnoteLinksTests: XCTestCase {
         XCTAssertFalse(String(preparedList.characters).contains("\u{21A9}"), "Print and Export as PDF")
     }
 
+    /// On paper a footnote reference is plain text (Print, Export as PDF;
+    /// a PDF's link annotations are another matter): the same superscript,
+    /// font and colour — the link colour of the theme the print parse ran
+    /// in, the options' — without its `#fn:N` link, which goes nowhere on a
+    /// page. A reference inside an outer link's text keeps that link, and
+    /// every other link stays. Every printed text goes through it
+    /// (`PrintableMath.text(from:)`, the one way print makes `Text`).
+    func testOnPaperAFootnoteReferenceIsPlainText() throws {
+        let dark = MarkdownTheme.cached(for: .dark)
+        let source = "See [a site](https://example.com), this[^1] and [text[^2]](https://example.com/t).\n\n"
+            + "[^1]: One.\n[^2]: Two.\n"
+        let blocks = MarkdownBlockParser(theme: dark).parse(source)
+        guard case .text(let paragraph) = try XCTUnwrap(blocks.first).content else { return XCTFail("paragraph") }
+        let reference = try XCTUnwrap(paragraph.runs[FootnoteNumberAttribute.self].first { $0.0 == 1 }?.1)
+        XCTAssertNotNil(paragraph[reference].link, "on screen it is a link")
+        var expected = paragraph
+        expected[reference].link = nil
+        let paper = FootnoteLinks.onPaper(paragraph)
+        XCTAssertEqual(paper, expected, "only the footnote link goes: characters, fonts, colours stay")
+        XCTAssertEqual(Set(paper.runs[\.link].compactMap { $0.0?.absoluteString }),
+                       ["https://example.com", "https://example.com/t"])
+        guard case .text(let list) = try XCTUnwrap(blocks.last).content else { return XCTFail("list") }
+        XCTAssertTrue(FootnoteLinks.onPaper(list).runs[\.link].allSatisfy { FootnoteLinks.aim(ofLink: $0.0) == nil },
+                      "no footnote link in a printed list either")
+    }
+
     // MARK: - Where a link lands
 
     private func row(of kind: (MarkdownBlock) -> Bool, in blocks: [MarkdownBlock]) throws -> Int {
