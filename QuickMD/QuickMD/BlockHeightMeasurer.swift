@@ -1544,8 +1544,10 @@ final class FittingMathAttachment: NSTextAttachment {
 ///
 /// The width is the line fragment TextKit offers less the paragraph's head
 /// and tail indents (`FittingMathAttachment.availableWidth`), so an indent
-/// narrows it. Decided in layout from the same string, so the measurer and
-/// the view agree at every width: both lay the string out at the row's
+/// narrows it, and less what follows the formula on its line (`reserved`:
+/// a note's ↩, which stays on the formula's line; v1.17 T2d + T5c).
+/// Decided in layout from the same string, so the measurer and the view
+/// agree at every width: both lay the string out at the row's
 /// width through `attachmentBounds`, and the drawing (`image(forBounds:)`)
 /// takes the layout of the line its glyph was laid out on. A new width lays
 /// out again from the formula caches (`MathFormula.displayGeometry`, no
@@ -1556,10 +1558,18 @@ final class DisplayMathAttachment: NSTextAttachment {
     private let formula: MathRendering.DisplayInText
     /// The text's cap height: the box is centred on it, as every formula.
     private let capHeight: CGFloat
+    /// The width of the text after the formula on its line (0: none): the
+    /// formula is fitted to the line less it, so that text stays on the
+    /// formula's line. Fitted to the whole line, a formula that fills it
+    /// left a note's ↩ on a line of its own (measured: the word joiner that
+    /// starts the ↩, `FootnoteLinks.backLinkText`, does not keep it with an
+    /// attachment).
+    let reserved: CGFloat
 
-    init(_ formula: MathRendering.DisplayInText, capHeight: CGFloat) {
+    init(_ formula: MathRendering.DisplayInText, capHeight: CGFloat, reserved: CGFloat = 0) {
         self.formula = formula
         self.capHeight = capHeight
+        self.reserved = reserved
         super.init(data: nil, ofType: nil)
         // An image, so TextKit 1 draws through `image(forBounds:)`: an
         // attachment without one is drawn by its cell, at its image's size.
@@ -1570,7 +1580,14 @@ final class DisplayMathAttachment: NSTextAttachment {
     required init?(coder: NSCoder) {
         formula = MathRendering.DisplayInText(naturalSize: .zero, box: { _ in .zero }, draw: { _, _, _ in })
         capHeight = 0
+        reserved = 0
         super.init(coder: coder)
+    }
+
+    /// The width the formula is laid out at on a line `line` wide (the
+    /// line less `reserved`, at least a point; 0: not laid out yet).
+    func formulaWidth(onLine line: CGFloat) -> CGFloat {
+        line > 0 ? max(1, line - reserved) : 0
     }
 
     /// The formula's box on a line `width` wide (0: not laid out yet, its
@@ -1583,8 +1600,8 @@ final class DisplayMathAttachment: NSTextAttachment {
 
     override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect,
                                    glyphPosition position: CGPoint, characterIndex charIndex: Int) -> CGRect {
-        box(onLine: FittingMathAttachment.availableWidth(lineFragment: lineFrag, textContainer: textContainer,
-                                                         characterIndex: charIndex))
+        box(onLine: formulaWidth(onLine: FittingMathAttachment.availableWidth(
+            lineFragment: lineFrag, textContainer: textContainer, characterIndex: charIndex)))
     }
 
     /// The width of the line the formula at `charIndex` was laid out on —
@@ -1606,7 +1623,8 @@ final class DisplayMathAttachment: NSTextAttachment {
     override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?,
                         characterIndex charIndex: Int) -> NSImage? {
         guard imageBounds.width > 0, imageBounds.height > 0 else { return nil }
-        let width = Self.lineWidth(textContainer: textContainer, characterIndex: charIndex) ?? imageBounds.width
+        let width = Self.lineWidth(textContainer: textContainer, characterIndex: charIndex)
+            .map(formulaWidth(onLine:)) ?? imageBounds.width
         let draw = formula.draw
         return NSImage(size: imageBounds.size, flipped: false) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
@@ -1858,8 +1876,11 @@ enum BlockTextConverter {
     /// `BlockLayout.Math.fontSize` × zoom like a `$$` block, its source on the
     /// attachment for copy (`.qmdDisplayMathSource`); one that does not
     /// typeset shows its LaTeX in the code font, as a `$$` block that does
-    /// not typeset becomes a ```latex block. Lines without `$` are converted
-    /// in runs, as one string.
+    /// not typeset becomes a ```latex block. What follows the formula on its
+    /// line (a note's ↩, v1.17 T2d) stays after it, on its line and in its
+    /// paragraph style, the formula fitted to leave it room
+    /// (`DisplayMathAttachment.reserved`). Lines without `$` are converted in
+    /// runs, as one string.
     ///
     /// `mathFontSize`: inline formulas' size (nil = body text; a heading
     /// passes its own). `ground`: what the formulas are drawn on when it is
@@ -1899,9 +1920,26 @@ enum BlockTextConverter {
                     if let display {
                         isDisplay = true
                         let textSize = displayRun?[FormulaTextSizeAttribute.self]
-                        result.append(displayFormula(display, theme: theme, fontScale: fontScale,
-                                                     textSize: textSize ?? 14 * fontScale,
-                                                     followsDisplay: previousWasDisplay, ground: ground, math: math))
+                        // After the formula's own runs: a note's ↩, the end of its last line.
+                        let formulaEnd = line.runs.filter { $0[DisplayMathAttribute.self] != nil }
+                            .last?.range.upperBound ?? line.endIndex
+                        let after = AttributedString(line[formulaEnd...])
+                        let trailing = after.characters.isEmpty ? nil
+                            : NSMutableAttributedString(attributedString: makeNSAttributedString(
+                                from: after, hasInlineMath: false, theme: theme, fontScale: fontScale, math: math))
+                        let shown = displayFormula(display, theme: theme, fontScale: fontScale,
+                                                   textSize: textSize ?? 14 * fontScale,
+                                                   followsDisplay: previousWasDisplay, trailing: trailing,
+                                                   ground: ground, math: math)
+                        result.append(shown)
+                        if let trailing {
+                            if shown.length > 0,
+                               let style = shown.attribute(.paragraphStyle, at: 0, effectiveRange: nil) {
+                                trailing.addAttribute(.paragraphStyle, value: style,
+                                                      range: NSRange(location: 0, length: trailing.length))
+                            }
+                            result.append(trailing)
+                        }
                     } else {
                         result.append(makeNSAttributedString(from: line, hasInlineMath: true, theme: theme,
                                                              fontScale: fontScale, mathFontSize: mathFontSize,
@@ -1988,13 +2026,15 @@ enum BlockTextConverter {
     }
 
     /// One display formula of a quote or alert body, or of a footnote
-    /// (`textSize`: its text's size; see `makeMathString`). With an engine
+    /// (`textSize`: its text's size; see `makeMathString`; `trailing`: what
+    /// follows it on its line, appended by the caller). With an engine
     /// that lays out display formulas in text (`MathRendering.displayInText`)
     /// it is a `DisplayMathAttachment`: the `$$` block's rule at its line's
-    /// width; without one (stubs, the search placeholder), its image fitted
-    /// to the line (`FittingMathAttachment`).
+    /// width less `trailing`'s; without one (stubs, the search placeholder),
+    /// its image fitted to the line (`FittingMathAttachment`).
     private static func displayFormula(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
-                                       textSize: CGFloat, followsDisplay: Bool, ground: NSColor?,
+                                       textSize: CGFloat, followsDisplay: Bool,
+                                       trailing: NSAttributedString? = nil, ground: NSColor?,
                                        math: MathRendering) -> NSAttributedString {
         let ground = ground ?? MathGround.page(theme)
         let formulaSize = displayFormulaSize(textSize: textSize, fontScale: fontScale)
@@ -2025,7 +2065,9 @@ enum BlockTextConverter {
             guard let formula = inText(latex, theme, formulaSize, ground) else {
                 return displayFallback(latex, theme: theme, fontScale: fontScale)
             }
-            return embedded(DisplayMathAttachment(formula, capHeight: textFont.capHeight))
+            // Whole points, as the line's width (`availableWidth`).
+            let reserved = trailing.map { ceil($0.size().width) } ?? 0
+            return embedded(DisplayMathAttachment(formula, capHeight: textFont.capHeight, reserved: reserved))
         }
         // Fallback limits (accepted, as for a `$$` block that becomes a
         // ```latex block): the LaTeX keeps its own line breaks, so one body

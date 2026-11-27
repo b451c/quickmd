@@ -4202,20 +4202,25 @@ final class MathEngineTests: XCTestCase {
             let attachment = try XCTUnwrap(shown.attribute(.attachment, at: index, effectiveRange: nil)
                 as? DisplayMathAttachment)
             let laidOut = manager.attachmentSize(forGlyphAt: manager.glyphIndexForCharacter(at: index))
+            // The note's ↩ follows the formula on its line: the formula
+            // takes the line less the ↩ (`testANotesBackLinkStaysOnItsFormulasLine`).
+            XCTAssertGreaterThan(attachment.reserved, 0, "\(width): the ↩'s room")
+            let fit = attachment.formulaWidth(onLine: line)
+            XCTAssertEqual(fit, line - attachment.reserved)
             let block = try XCTUnwrap(MathFormula.displayBlock(wide, fontSize: size, textColor: ink, background: page,
-                                                               columnWidth: line))
+                                                               columnWidth: fit))
             XCTAssertEqual(laidOut.width, block.box.width, accuracy: 0.001, "\(width): the block's box at the line")
             XCTAssertEqual(laidOut.height, block.box.height, accuracy: 0.001, "\(width)")
             XCTAssertEqual(DisplayMathAttachment.lineWidth(textContainer: container, characterIndex: index), line)
             XCTAssertEqual(block.layout.lineCount > 1,
-                           BlockLayout.Math.needsBreaking(formulaWidth: natural.width, columnWidth: line), "\(width)")
+                           BlockLayout.Math.needsBreaking(formulaWidth: natural.width, columnWidth: fit), "\(width)")
             shapes.append(block.layout.lineCount > 1 ? "broken" : laidOut.width < natural.width - 0.5 ? "scaled" : "natural")
             // What it draws is that width's layout, not another's.
             let drawn = pixels({ rect in
                 attachment.image(forBounds: rect, textContainer: container, characterIndex: index)?.draw(in: rect)
             }, size: laidOut)
             let scale = BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width,
-                                                      isBroken: block.layout.lineCount > 1, columnWidth: line)
+                                                      isBroken: block.layout.lineCount > 1, columnWidth: fit)
             func direct(_ layout: MathFormula.Typeset, scale: CGFloat) -> [UInt8] {
                 pixels({ rect in
                     let context = NSGraphicsContext.current!.cgContext
@@ -4247,7 +4252,7 @@ final class MathEngineTests: XCTestCase {
             narrow.layoutManager?.ensureLayout(for: narrow.textContainer!)
             let narrowed = narrow.layoutManager!.attachmentSize(forGlyphAt: narrow.layoutManager!.glyphIndexForCharacter(at: index))
             let box = try XCTUnwrap(MathFormula.displayBox(wide, fontSize: size, textColor: ink, background: page,
-                                                           columnWidth: line - 30))
+                                                           columnWidth: attachment.formulaWidth(onLine: line - 30)))
             XCTAssertEqual(narrowed.width, box.width, accuracy: 0.001, "\(width): indented")
         }
         XCTAssertEqual(shapes, ["natural", "scaled", "broken"])
@@ -4270,6 +4275,109 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(pieces.last, .formula(latex: wide, fontSize: BlockTextConverter.displayFormulaSize(
             textSize: 12, fontScale: 1), followsDisplay: false))
         XCTAssertEqual(BlockTextConverter.displayFormulaSize(textSize: 12, fontScale: 1), size, accuracy: 0.0001)
+    }
+
+    /// A note that ends in a display formula keeps its ↩ (v1.17 T2d) right
+    /// after the formula, on the formula's line (T5c, answer 4): the formula
+    /// is fitted to its line LESS the ↩ (`DisplayMathAttachment.reserved`),
+    /// so at every width — natural, scaled, broken; 100 and 200 % — the ↩
+    /// is laid out on the formula's line and inside it, still the note's
+    /// link back (#fnref:1), and the list is measured as it is laid out. A
+    /// copy has the formula's source and no arrow; print has no arrow.
+    /// Control: the scaled formula fills its WHOLE line, so it leaves the ↩
+    /// no room there (fitted to the whole line, checked once by hand, the ↩
+    /// went to a line of its own at both zooms). Before: the converter
+    /// replaced the whole line by the formula, and the note's ↩ was lost
+    /// (this test fails at its first check when the converter drops it).
+    @MainActor
+    func testANotesBackLinkStaysOnItsFormulasLine() throws {
+        MathFormula.resetCachesForTesting()
+        defer { MathFormula.resetCachesForTesting() }
+        let theme = MarkdownTheme.cached(for: .light)
+        let wide = (1...16).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{16} a_i"#
+        let source = "T[^1]\n\n[^1]: Wide:\n\n    $$\n    \(wide)\n    $$\n"
+        let ink = NSColor(theme.textColor), page = MathGround.page(theme)
+        var shapes: [String] = []
+        var overflowsWithoutRoom = 0
+        for fontScale: CGFloat in [1, 2] {
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: fontScale).parse(source)
+            let list = try XCTUnwrap(blocks.last)
+            let size = 20 * 12 / 14 * fontScale
+            let natural = try XCTUnwrap(MathFormula.cachedDisplay(wide, fontSize: size, textColor: ink,
+                                                                  background: page)).size
+            for width in [natural.width + 60 * fontScale, natural.width * 0.9, natural.width * 0.5] {
+                let label = "\(Int(width)) ×\(fontScale)"
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: fontScale,
+                                                           contentWidth: width, math: .swiftMath)
+                let shown = try XCTUnwrap(measured.converted[list.id])
+                let string = shown.string as NSString
+                let index = string.range(of: "\u{FFFC}").location
+                let back = string.range(of: FootnoteLinks.backLinkText)
+                guard index != NSNotFound, back.location == index + 1 else {
+                    return XCTFail("\(label): the ↩ right after the formula: \(shown.string)")
+                }
+                guard case .reference(1)? = FootnoteLinks.aim(ofLink: shown.attribute(.link, at: back.location,
+                                                                                         effectiveRange: nil))
+                else { return XCTFail("\(label): the ↩ is the note's link back") }
+                let attachment = try XCTUnwrap(shown.attribute(.attachment, at: index, effectiveRange: nil)
+                    as? DisplayMathAttachment)
+                let arrow = ceil(shown.attributedSubstring(from: back).size().width)
+                XCTAssertEqual(attachment.reserved, arrow, label)
+                XCTAssertGreaterThan(arrow, 6 * fontScale, "\(label): the ↩ takes room")
+
+                let textWidth = BlockLayout.clampedWidth(width)
+                let line = floor(textWidth)
+                let view = NSTextView(frame: NSRect(x: 0, y: 0, width: textWidth, height: 10))
+                view.configureForSelfSizing()
+                view.textStorage?.setAttributedString(shown)
+                let manager = try XCTUnwrap(view.layoutManager), container = try XCTUnwrap(view.textContainer)
+                manager.ensureLayout(for: container)
+                XCTAssertEqual(ceil(manager.usedRect(for: container).height),
+                               BlockHeightMeasurer.exactHeight(text: shown, width: textWidth), "\(label): measured")
+                let formulaGlyph = manager.glyphIndexForCharacter(at: index)
+                let arrowGlyph = manager.glyphIndexForCharacter(at: NSMaxRange(back) - 1)
+                XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: arrowGlyph, effectiveRange: nil).minY,
+                               manager.lineFragmentRect(forGlyphAt: formulaGlyph, effectiveRange: nil).minY,
+                               "\(label): on the formula's line")
+                let arrowBox = manager.boundingRect(forGlyphRange: NSRange(location: arrowGlyph, length: 1),
+                                                    in: container)
+                XCTAssertLessThanOrEqual(arrowBox.maxX, textWidth + 0.5, "\(label): inside the line")
+                let formulaBox = manager.boundingRect(forGlyphRange: NSRange(location: formulaGlyph, length: 1),
+                                                      in: container)
+                XCTAssertLessThanOrEqual(formulaBox.maxX, arrowBox.minX + 0.5, "\(label): the ↩ after the formula")
+                let laidOut = manager.attachmentSize(forGlyphAt: formulaGlyph)
+                let block = try XCTUnwrap(MathFormula.displayBlock(wide, fontSize: size, textColor: ink,
+                                                                   background: page, columnWidth: line - arrow))
+                XCTAssertEqual(laidOut.width, block.box.width, accuracy: 0.001, "\(label): the line less the ↩")
+                XCTAssertEqual(laidOut.height, block.box.height, accuracy: 0.001, label)
+                shapes.append(block.layout.lineCount > 1 ? "broken"
+                              : laidOut.width < natural.width - 0.5 ? "scaled" : "natural")
+                // Control: the whole line's box leaves no room for the ↩.
+                let whole = try XCTUnwrap(MathFormula.displayBox(wide, fontSize: size, textColor: ink,
+                                                                 background: page, columnWidth: line))
+                if whole.width + arrow > line { overflowsWithoutRoom += 1 }
+            }
+            // Copy: the formula's source, no arrow.
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: fontScale,
+                                                       contentWidth: natural.width * 0.9, math: .swiftMath)
+            let copied = DocumentCopyBuilder.build([.text(try XCTUnwrap(measured.converted[list.id]))]).plain
+            XCTAssertTrue(copied.hasSuffix("1. Wide:\n$$\n\(wide)\n$$"), copied)
+            XCTAssertFalse(copied.contains("\u{21A9}"))
+            XCTAssertFalse(copied.contains("\u{2060}"))
+            // Print: no arrow; the formula last, alone.
+            guard case .text(let paper)? = PrintPreparation.printable(blocks).last?.content else {
+                return XCTFail("no printed list")
+            }
+            let pieces = BlockTextConverter.printedPieces(of: paper)
+            XCTAssertEqual(pieces.last, .formula(latex: wide, fontSize: BlockTextConverter.displayFormulaSize(
+                textSize: 12 * fontScale, fontScale: fontScale), followsDisplay: false))
+            for case .text(let text) in pieces {
+                XCTAssertFalse(String(text.characters).contains("\u{21A9}"), "printed: \(text)")
+            }
+        }
+        XCTAssertEqual(shapes, ["natural", "scaled", "broken", "natural", "scaled", "broken"])
+        // The scaled formula fills its whole line at both zooms.
+        XCTAssertEqual(overflowsWithoutRoom, 2, "the fixture fills its line: the room matters")
     }
 }
 

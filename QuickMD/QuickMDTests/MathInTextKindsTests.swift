@@ -628,7 +628,9 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertTrue(raw.mathPendingRows.contains(blocks.count - 1), "measured on the main actor")
         let measured = measure(blocks, math: engine(recorder))
         let shown = measured.converted[list.id] ?? NSAttributedString()
-        XCTAssertEqual(shown.string, "────────────────────────────────\n1. Note with \u{FFFC} and\n\u{FFFC}")
+        // The note's ↩ stays after its formula, on its line (T2d + T5c).
+        XCTAssertEqual(shown.string, "────────────────────────────────\n1. Note with \u{FFFC} and\n\u{FFFC}"
+                       + FootnoteLinks.backLinkText)
         XCTAssertEqual(recorder.latex, ["y", "\\frac{a}{b}"])
         // Inline: the note's 12 pt; display: the `$$` size at the note's ratio.
         XCTAssertEqual(recorder.calls.map { ($0.size * 1000).rounded() / 1000 }, [12, (20 * 12 / 14 * 1000).rounded() / 1000])

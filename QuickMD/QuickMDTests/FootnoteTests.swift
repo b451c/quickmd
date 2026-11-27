@@ -733,6 +733,54 @@ final class FootnoteTests: XCTestCase {
         return digits[character] ?? (character.isNumber ? character : nil)
     }
 
+    /// A note's ↩ (v1.17 T2d) ends its LAST line, and when that line is a
+    /// display formula, it follows the formula on the formula's line (T5c,
+    /// answer 4) — never a line of its own, never inside the formula, after
+    /// the last of two formulas. A note whose formula stands before more
+    /// text ends with the text; a note of formulas only keeps its number's
+    /// line. The converter keeps it there (`makeMathString`), the formula
+    /// fitted to leave it room (`testANotesBackLinkStaysOnItsFormulasLine`).
+    func testANotesBackLinkFollowsItsLastLineAFormulaToo() throws {
+        /// The list's lines after the rule: a display formula as `[$$…$$]`,
+        /// a back link as `↩N` (the note it returns from), text as it is.
+        func lines(_ markdown: String) throws -> [String] {
+            guard case .text(let list)? = parse(markdown).last?.content else { return [] }
+            var lines: [String] = [""]
+            var display: String?
+            var back: Int?
+            for run in list.runs {
+                let slice = String(list[run.range].characters)
+                if let latex = run[DisplayMathAttribute.self] {
+                    if display != latex { lines[lines.count - 1] += "[$$\(latex)$$]" }
+                    display = latex
+                    continue
+                }
+                display = nil
+                if case .reference(let number)? = FootnoteLinks.aim(ofLink: run.link) {
+                    XCTAssertTrue(FootnoteLinks.backLinkText.contains(slice), slice)
+                    if back != number { lines[lines.count - 1] += "↩\(number)" }
+                    back = number
+                    continue
+                }
+                back = nil
+                let parts = slice.components(separatedBy: "\n")
+                lines[lines.count - 1] += parts[0]
+                lines += parts.dropFirst()
+            }
+            if lines.last == "" { lines.removeLast() }
+            return Array(lines.dropFirst())
+        }
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: Wide:\n\n    $$\n    x^2\n    $$\n"), ["1. Wide:", "[$$x^2$$]↩1"])
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: See\n\n    $$\n    x\n    $$\n\n    After.\n"),
+                       ["1. See", "[$$x$$]", "After.↩1"])
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: $$x$$\n"), ["1. ", "[$$x$$]↩1"])
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: $$a$$ $$b$$\n"), ["1. ", "[$$a$$]", "[$$b$$]↩1"])
+        XCTAssertEqual(try lines("A[^1] B[^2]\n\n[^1]: One\n\n    $$\n    a\n    $$\n[^2]: $$b$$\n"),
+                       ["1. One", "[$$a$$]↩1", "2. ", "[$$b$$]↩2"])
+        // Control: a note that ends in text keeps its ↩ on that text.
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: Plain.\n"), ["1. Plain.↩1"])
+    }
+
     /// A formula cites nothing, wherever it stands — a `$$` block, an inline
     /// formula and now a note's display formula: `[^b]` inside one is LaTeX,
     /// so b is not listed (its ↩ would have nothing to return to, and the list
