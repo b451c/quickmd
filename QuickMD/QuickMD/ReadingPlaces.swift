@@ -112,20 +112,16 @@ struct ReadingPlaces: Equatable {
         Int64(bitPattern: StableHash.fnv1a64(signature))
     }
 
-    /// Whether a document's place may be remembered at all: not a document
-    /// inside the app itself (Help ▸ Acknowledgements opens one, spec T8:
-    /// it never joins the recent list or the remembered places). THE hook:
-    /// when `BundledDocuments.contains(_:)` (feat/acknowledgements) is
-    /// merged, this asks it instead.
+    /// Whether a document's place may be remembered at all: never a
+    /// document inside the app itself (Help ▸ Acknowledgements opens one,
+    /// spec T8), which is never looked up and never stored, as it never
+    /// joins a recent list. THE gate is the recent list's own,
+    /// `BundledDocuments.contains` (every spelling the system may report;
+    /// one disk resolution per document, which the window's appearance has
+    /// already made, so the questions here are lookups) — never a second
+    /// predicate (a text-only one folded `..` after a symlink).
     static func isRemembered(_ url: URL) -> Bool {
-        isRemembered(url, appBundle: Bundle.main.bundleURL)
-    }
-
-    static func isRemembered(_ url: URL, appBundle: URL) -> Bool {
-        guard url.isFileURL else { return false }
-        let bundle = appBundle.standardizedFileURL.path
-        let path = url.standardizedFileURL.path
-        return !(path == bundle || path.hasPrefix(bundle + "/"))
+        url.isFileURL && !BundledDocuments.contains(url)
     }
 
     // MARK: Saving

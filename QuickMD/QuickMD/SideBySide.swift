@@ -23,8 +23,20 @@ struct SourceEditMenuState: Equatable {
     /// The editor and the rendered document side by side (File ▸ Edit Side
     /// by Side). Not "Split View": that is the macOS window feature.
     var isSideBySide = false
+    /// The document ships inside the app (`BundledDocuments`: Help ▸
+    /// Acknowledgements). It is read-only for the reader, so the commands
+    /// that would edit it are disabled rather than refused with a toast.
+    var isBundledDocument = false
 
     var canSave: Bool { isEditing && isDirty }
+
+    /// Edit Source / Edit Side by Side (⌥⌘E / ⌥⇧⌘E) can be chosen.
+    var offersSourceEdit: Bool { !isBundledDocument }
+
+    /// Open in External Editor (⌘E): not while editing here (two editors on
+    /// one file) and never for a bundled document (another app would offer
+    /// to save into the app's bundle).
+    var offersExternalEditor: Bool { !isEditing && !isBundledDocument }
 
     /// Print, Export as PDF and Copy Markdown act on the SAVED text. Off
     /// while editing — side by side too, where the preview shows the buffer.
