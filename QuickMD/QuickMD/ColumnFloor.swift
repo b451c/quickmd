@@ -12,8 +12,9 @@ import AppKit
 /// padding is not scaled). Up to 1.16 the window's minimum was 400 whatever
 /// was shown, so Documents and Contents in a 400 pt window left a 0 pt column.
 ///
-/// Every rule is decided here; `MarkdownView` only reads its window at the
-/// moments it names and applies the answer.
+/// Every rule is decided here and applied to a window by its
+/// `ColumnFloorController` (below); `MarkdownView` only feeds it and reads
+/// the minimums.
 /// - The window's minimum is 400 + the sidebars shown, at their CURRENT
 ///   widths (`requiredContentWidth`), and never more than the window has
 ///   (`minimumContentWidth`). Why: SwiftUI grows a window whose root
@@ -26,11 +27,13 @@ import AppKit
 ///   on a screen too small the window gets the screen's width and the column
 ///   takes what is left. Hiding gives nothing back (no state is kept: the
 ///   size is the reader's from then on).
-/// - Dragging the Documents sidebar never grows the window: the drag stops
-///   where the column would drop under its floor (`documentListDragLimit`).
+/// - Dragging the Documents sidebar never grows a window — its width is
+///   shared, so not the other windows either: the drag stops where the
+///   column of any visible window would drop under its floor
+///   (`documentListDragLimit`). Only a sidebar shown or hidden grows.
 /// - A window opened or restored narrower than its floor gets it with its
 ///   first size, not later (`openingRequiredContentWidth`,
-///   `Moment.windowSized`).
+///   `Moment.windowSized`), Contents left on counted before the parse.
 /// - Tabs: AppKit hands the group's frame to a tab when it is selected
 ///   (measured), and SwiftUI then grows that window to its own minimum —
 ///   so only the SELECTED tab carries its minimum and may grow the window;
