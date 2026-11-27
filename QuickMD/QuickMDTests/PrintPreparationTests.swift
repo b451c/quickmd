@@ -992,8 +992,8 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(Set(collected.pictures.keys), [cached, good])
     }
 
-    /// A job that ends (its window closed) has no one to tell: its renders
-    /// cut short count nothing.
+    /// A job that ends (its window closed, Export's panel cancelled) has no
+    /// one to tell: its renders cut short count nothing.
     func testACancelledJobCountsNothingOutOfTime() async {
         let sources = (0..<3).map { unique("graph TD\n  Q\($0)-->R") }
         let offscreen = FakeOffscreen()
@@ -1009,6 +1009,14 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(DiagramPictures.outOfTimeMessage(count: 3, exported: true),
                        "3 diagrams exported as code: drawing them took too long")
         XCTAssertGreaterThan(DiagramPictures.outOfTimeMessageDuration, 1.5, "longer than a Copied toast")
+    }
+
+    /// Export prepares from the moment its save panel opens, with the text
+    /// at the command; after the panel the same text writes those pages, a
+    /// changed one is prepared again.
+    func testExportUsesThePagesPreparedWhileItsPanelWasUp() {
+        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# A\n"), .early)
+        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# B\n"), .again("# B\n"))
     }
 }
 

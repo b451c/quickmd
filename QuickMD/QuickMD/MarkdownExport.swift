@@ -818,6 +818,9 @@ class PDFExportManager {
         savePanel.title = "Export as PDF"
         savePanel.message = "Choose a location to save the PDF"
         savePanels[key] = savePanel
+        // The pages are prepared while the reader picks a place (T3f): from
+        // the moment the panel opens, with the text at the command.
+        let early = Task { @MainActor in await Self.prepare(documentText: documentText) }
 
         savePanel.begin { response in
             let url = response == .OK ? savePanel.url : nil
@@ -825,13 +828,26 @@ class PDFExportManager {
             Task { @MainActor in
                 savePanels[key] = nil
                 defer { exporting.end(key) }
-                guard let url else { return }
+                guard let url else {
+                    // Cancelled: the renders stop and their page closes.
+                    early.cancel()
+                    return
+                }
                 let text = PrintPreparation.startingText(captured: documentText, window: target.state())
                 let toast = target.waitingToast()
                 waitingToasts[key] = toast
                 defer { waitingToasts[key] = nil }
                 toast.begin()
-                let document = await Self.prepare(documentText: text)
+                let document: PrintableDocument
+                switch PrintPreparation.exportPreparation(captured: documentText, starting: text) {
+                case .early:
+                    document = await early.value
+                case .again(let current):
+                    // The text changed while the panel was up: what the early
+                    // one drew is cached, what it still draws is not needed.
+                    early.cancel()
+                    document = await Self.prepare(documentText: current)
+                }
                 toast.end()
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
                     Self.showError("Failed to generate PDF")

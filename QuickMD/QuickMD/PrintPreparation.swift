@@ -197,6 +197,21 @@ enum PrintPreparation {
         return window.currentText ?? captured
     }
 
+    /// Export as PDF prepares its pages from the moment its save panel
+    /// OPENS, with the text at the command (T3f): the diagrams render while
+    /// the reader picks a place. After the panel, the pages to write.
+    enum ExportPreparation: Equatable {
+        /// The one started with the panel: the text is the same.
+        case early
+        /// Again with this text (a reload or a Source Edit save while the
+        /// panel was up); its diagrams that did not change are cached by then.
+        case again(String)
+    }
+
+    static func exportPreparation(captured: String, starting: String) -> ExportPreparation {
+        SourceEditSession.isSameText(captured, starting) ? .early : .again(starting)
+    }
+
     /// Print: prepares `text` and asks `next` about the window until the
     /// panel can be shown — the document — or nil (dropped). `waitForWindow`
     /// waits for the window to change (it becomes key, a sheet ends, it
@@ -343,7 +358,8 @@ enum DiagramPictures {
             case .unknown:
                 break
             }
-            // The print's window closed: no more renders, nothing to tell.
+            // The job ended (Print's window closed, Export's panel
+            // cancelled): no more renders, nothing to tell.
             if Task.isCancelled { break }
             let remaining = deadline.timeIntervalSince(now())
             guard remaining > minimumTimeLeft else {
