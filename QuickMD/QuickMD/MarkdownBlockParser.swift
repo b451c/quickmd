@@ -1044,7 +1044,7 @@ struct MarkdownBlockParser: Sendable {
                     if definitionLines.contains(i) {
                         tip.takeDefinition()
                     } else {
-                        takeGroupLine(String(scanner))
+                        takeGroupLine(Self.quoteLineText(scanner, of: lines[i]))
                     }
                     i += 1
 
@@ -1120,7 +1120,8 @@ struct MarkdownBlockParser: Sendable {
                             if definitionLines.contains(i) {
                                 tip.takeDefinition()
                             } else {
-                                groupLines.append(content)
+                                // Read trimmed above, kept with its hard break.
+                                groupLines.append(Self.quoteLineText(nextScanner, of: lines[i]))
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
                                 tip.takeLazy()
                             }
@@ -1130,7 +1131,7 @@ struct MarkdownBlockParser: Sendable {
                         if definitionLines.contains(i) {
                             tip.takeDefinition()
                         } else {
-                            takeGroupLine(String(nextScanner))
+                            takeGroupLine(Self.quoteLineText(nextScanner, of: lines[i]))
                         }
                         i += 1
                     }
@@ -1560,6 +1561,20 @@ struct MarkdownBlockParser: Sendable {
     /// for one decision once hung the parser (a quote marker after U+00A0).
     static func markerLine(_ line: String) -> String {
         line.trimmingCharacters(in: spacesAndTabs)
+    }
+
+    /// A quote line's text after its `>` markers — `afterMarkers`, read on
+    /// the line's `markerLine` — with the trailing spaces and tabs of the
+    /// source `line` given back. Two of them are a hard break, which a
+    /// quote's or an alert's body reads as a paragraph outside one does
+    /// (`MarkdownRenderer.joinSoftBreaksIndexed`, `endsWithHardBreak`): until
+    /// 1.17 the trimmed marker line was the body's line, so `> a␣␣⏎> b`
+    /// showed "a b" (GitHub: `<p>a<br>b</p>`). Nothing after the markers
+    /// stays nothing (`>␣␣␣` is a blank quote line, as before).
+    static func quoteLineText(_ afterMarkers: Substring, of line: String) -> String {
+        guard !afterMarkers.isEmpty else { return "" }
+        let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
+        return trailing.isEmpty ? String(afterMarkers) : String(afterMarkers) + String(trailing.reversed())
     }
 
     /// The column an HTML comment starting on `line` counts its indentation
