@@ -339,6 +339,41 @@ final class ParserTests: XCTestCase {
         XCTAssertTrue(rows.allSatisfy { $0.count == 3 })
     }
 
+    /// DELIBERATE DEVIATION from GitHub (owner's decision, 2026-11-27): a
+    /// line with no pipe right after a table's last row, starting no block,
+    /// is a paragraph under the table. GitHub (GFM: a table ends only at a
+    /// blank line or a block start) makes it one more row, the whole line
+    /// in the first cell — `<tr><td><strong>Note:</strong> pick A.</td>
+    /// <td></td></tr>`, checked with `gh api markdown` on a synthetic copy.
+    /// 670 tables in 379 of 3 778 Markdown files on the owner's Mac are
+    /// written so, every one a note or prose under the table, never a row.
+    /// A line WITH a pipe still continues the table, and a blank line ends
+    /// it as before.
+    func testDeviationAPipelessLineAfterATableIsAParagraphNotARow() {
+        func rowsAndText(_ markdown: String) -> (rows: [[String]], text: [String]) {
+            var rows: [[String]] = [], text: [String] = []
+            for block in parse(markdown) {
+                switch block.content {
+                case .table(_, let body, _, _): rows += body
+                case .text(let attributed):
+                    text.append(String(attributed.characters).trimmingCharacters(in: .whitespacesAndNewlines))
+                default: break
+                }
+            }
+            return (rows, text)
+        }
+        let table = "| Provider | Fee |\n|---|---|\n| A | 5% |\n"
+        let tail = rowsAndText(table + "**Note:** pick A.")
+        XCTAssertEqual(tail.rows, [["A", "5%"]])
+        XCTAssertEqual(tail.text, ["Note: pick A."])
+        let piped = rowsAndText(table + "B | 3%")
+        XCTAssertEqual(piped.rows, [["A", "5%"], ["B", "3%"]])
+        XCTAssertEqual(piped.text, [])
+        let blank = rowsAndText(table + "\nAfter.")
+        XCTAssertEqual(blank.rows, [["A", "5%"]])
+        XCTAssertEqual(blank.text, ["After."])
+    }
+
     /// GFM spec (tables extension, example 204): "The remainder of the table's
     /// rows may vary in the number of cells. If a number of cells fewer than
     /// the number of cells in the header row, empty cells are inserted. If
