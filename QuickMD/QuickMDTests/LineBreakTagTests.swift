@@ -218,7 +218,7 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(entries.first?.shownTitle(renderer: renderer), "Head one two")
     }
 
-    // MARK: - Drawn, measured, printed
+    // MARK: - Drawn, measured, printed, copied
 
     /// A break draws exactly as a hard break: the same height in a paragraph,
     /// an item and a quote at several widths.
@@ -279,6 +279,15 @@ final class LineBreakTagTests: XCTestCase {
         let one = try height("first second")
         let two = try height("first<br>second")
         XCTAssertGreaterThan(two, one + one / 2, "a second line")
+    }
+
+    /// Copied text carries a new line where the break is; RTF keeps the
+    /// break inside its paragraph.
+    func testCopyCarriesANewLine() {
+        let attributed = NSAttributedString(string: "one\(br)two")
+        let output = DocumentCopyBuilder.build([.text(attributed)])
+        XCTAssertEqual(output.plain, "one\ntwo")
+        XCTAssertEqual(output.rtf.string, "one\(br)two")
     }
 
     // MARK: - Linear

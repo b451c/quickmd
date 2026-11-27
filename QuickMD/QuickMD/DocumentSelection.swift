@@ -505,7 +505,12 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
-        return DocumentCopyOutput(plain: result.string, rtf: result)
+        // A `<br>` draws U+2028 (`MarkdownRenderer.lineBreak`): plain text
+        // gets a new line, which every app reads as one; RTF keeps the break
+        // inside its paragraph, as drawn.
+        return DocumentCopyOutput(plain: result.string.replacingOccurrences(of: MarkdownRenderer.lineBreak,
+                                                                            with: "\n"),
+                                  rtf: result)
     }
 
     private static func attributed(for piece: SelectionPiece) -> NSAttributedString {
