@@ -129,6 +129,10 @@ struct MarkdownBlockParser: Sendable {
         let allNextMath = Self.nextMathLines(allLines)
         // A link definition cannot interrupt a paragraph (`DefinitionPlacement`).
         var placement = DefinitionPlacement()
+        // The source line after the last one a link definition took: its
+        // destination or title may stand on the lines below it
+        // (`linkDefinitionLines`).
+        var linkDefinitionEnd = 0
         // A link definition: the FIRST of a label wins (CommonMark, GitHub),
         // character references in the destination decoded, as in an inline
         // link's (`InlineSyntaxScanner.unescaped`). False when `text` is none.
@@ -219,6 +223,15 @@ struct MarkdownBlockParser: Sendable {
         }
         for originalIndex in firstContentLine..<allLines.count {
             let line = allLines[originalIndex]
+            // A line a link definition took (its destination or title): gone
+            // like the definition's first line, and told to the nesting as
+            // the block loop tells it every line this pass took out
+            // (`nesting.block(startingAt:)` for the removed lines).
+            if originalIndex < linkDefinitionEnd {
+                definitionNesting.block(startingAt: line)
+                footnoteNumbering.note("")
+                continue
+            }
             // The lines a footnote definition goes on with are its text, read
             // before anything else (an indented fence in it opens no code).
             if var open = openFootnote {
@@ -345,7 +358,14 @@ struct MarkdownBlockParser: Sendable {
                 lines.append(line)
                 lineMap.append(originalIndex)
                 definitionLines.insert(lines.count - 1)
-            } else if let text = placement.linkDefinitionText(trimmed), defineLink(text) {
+            } else if let text = placement.linkDefinitionText(trimmed),
+                      // A quote's definition is one line, as before.
+                      let definition = placement.inQuote || trimmed.hasPrefix(">") ? (text: text, extraLines: 0)
+                        : Self.linkDefinitionLines(text, next: {
+                            originalIndex + $0 < allLines.count ? allLines[originalIndex + $0] : nil
+                        }),
+                      defineLink(definition.text) {
+                linkDefinitionEnd = originalIndex + 1 + definition.extraLines
                 footnoteNumbering.note("")
                 // A definition starts a block: at the margin it ends a list.
                 definitionNesting.block(startingAt: line)
@@ -2307,6 +2327,86 @@ struct MarkdownBlockParser: Sendable {
             }
         }
         return result
+    }
+
+    /// A link definition whose title stands on the lines below it
+    /// (CommonMark: a definition is a paragraph's opening text, so it goes
+    /// on over lines; GitHub). `text` is what the definition is read from
+    /// (`DefinitionPlacement.linkDefinitionText`), `next(k)` the k-th source
+    /// line after it, nil past the end. Returns the definition as one line
+    /// for `defineLink` and how many lines after the first it takes:
+    /// `[x]: url` and nothing after it may take a title from the next lines
+    /// (`titleLines`); any other text is returned as it is (no lines taken).
+    /// Only lines that go on with a paragraph are read
+    /// (`continuesDefinition`): a heading, list item, quote, fence, HTML
+    /// block or Setext underline below ends the definition. QuickMD shows no
+    /// titles; a taken title line only goes.
+    static func linkDefinitionLines(_ text: String, next: (Int) -> String?) -> (text: String, extraLines: Int)? {
+        let marker = markerLine(text)
+        guard marker.hasPrefix("[") else { return (text, 0) }
+        guard let match = refLinkDefRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker)),
+              let end = Range(match.range, in: marker)?.upperBound,
+              marker[end...].allSatisfy({ $0 == " " || $0 == "\t" }) else { return (text, 0) }
+        return (text, titleLines(from: 1, next: next))
+    }
+
+    /// Whether `line` goes on with a link definition's paragraph: not blank,
+    /// no block starts on it (`startsNoBlock`), no quote marker, no Setext
+    /// underline (`[x]:⏎===` is a heading, GitHub).
+    private static func continuesDefinition(_ line: String) -> Bool {
+        startsNoBlock(line) && !markerLine(line).hasPrefix(">") && SetextUnderline(line) == nil
+    }
+
+    /// How many lines, from `next(first)` on, a title takes: `"…"`, `'…'`
+    /// or `(…)` (no unescaped `(` inside parentheses), over lines that go on
+    /// with the paragraph (`continuesDefinition`), and nothing after its
+    /// closer. 0 when they hold none (`"title" more`, `(a (b) c)`, a blank
+    /// line before the closer): the definition ends above them. One pass
+    /// over each line, stopped by the closer or the first line that cannot
+    /// go on.
+    private static func titleLines(from first: Int, next: (Int) -> String?) -> Int {
+        var opener: Character?
+        var index = first
+        while let line = next(index), continuesDefinition(line) {
+            var text = Substring(markerLine(line))
+            if opener == nil {
+                guard let character = text.first, character == "\"" || character == "'" || character == "(" else { return 0 }
+                opener = character
+                text = text.dropFirst()
+            }
+            switch titleRest(text, opener: opener!) {
+            case .whole: return index - first + 1
+            case .notATitle: return 0
+            case .open: index += 1
+            }
+        }
+        return 0
+    }
+
+    /// One line of a title after its opener (`titleLines`).
+    private enum TitleRest { case whole, notATitle, open }
+
+    /// Reads `text`, a title's line after its opener: `.whole` when the
+    /// closer ends it with only white space after, `.notATitle` when text
+    /// follows the closer or a `(` stands unescaped inside parentheses,
+    /// `.open` when it goes on to the next line.
+    private static func titleRest(_ text: Substring, opener: Character) -> TitleRest {
+        let closer: Character = opener == "(" ? ")" : opener
+        var index = text.startIndex
+        while index < text.endIndex {
+            let character = text[index]
+            if character == "\\" {
+                index = text.index(after: index)
+                if index < text.endIndex { index = text.index(after: index) }
+                continue
+            }
+            if opener == "(", character == "(" { return .notATitle }
+            if character == closer {
+                return text[text.index(after: index)...].allSatisfy({ $0 == " " || $0 == "\t" }) ? .whole : .notATitle
+            }
+            index = text.index(after: index)
+        }
+        return .open
     }
 
     /// A `$$` line that is paragraph text whatever follows (`$$x$$ text`):

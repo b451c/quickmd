@@ -1667,6 +1667,52 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(gapBlocks.count, 2, "\(gapBlocks.map(\.id))")
         XCTAssertEqual(gapBlocks[1].sourceLine, 81)
     }
+    // MARK: - Link definitions over lines (1.17, with board 3)
+
+    /// The texts of `blocks` (text rows as drawn, other kinds by id).
+    private func drawn(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.map { block in
+            if case .text(let attributed) = block.content { return String(attributed.characters) }
+            return block.id
+        }
+    }
+
+    /// Every link of `blocks`' text rows: its text and its URL.
+    private func links(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.flatMap { block -> [String] in
+            guard case .text(let attributed) = block.content else { return [] }
+            return attributed.runs.compactMap { run in
+                run.link.map { String(attributed[run.range].characters) + "->" + $0.absoluteString }
+            }
+        }
+    }
+
+    /// A definition's title may stand on the next line, alone (CommonMark):
+    /// the definition takes it. It was left behind as text, and since
+    /// board 3 an indented one became a code block. QuickMD does not use
+    /// titles; the line must only go. Expected values: `gh api markdown
+    /// -f mode=gfm`, 2026-11-27 (`<p>See <a href="http://y" title="title">`).
+    func testALinkDefinitionTakesItsTitleFromTheNextLine() {
+        for title in ["    \"title\"", "\"title\"", "'title'", "(see above)", "\"multi\nline\"", "\"a \\\" b\""] {
+            let blocks = parse("[x]: http://y\n\(title)\n\nSee [x].")
+            XCTAssertEqual(drawn(blocks), ["See x."], title)
+            XCTAssertEqual(links(blocks), ["x->http://y"], title)
+        }
+        // Under a list item: <ul><li>a</li></ul><p>See <a … title="title">
+        let item = parse("- a\n\n  [x]: http://y\n  \"title\"\n\nSee [x].")
+        XCTAssertEqual(drawn(item), ["• a", "See x."])
+        // Not a title — the definition is taken, the line stays text:
+        // <p>"title" more</p>, <p>(a (b) c)</p>, <p>"open</p><p>never closed"</p>,
+        // and a blank line before it.
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"title\" more\n\nSee [x].")), ["\"title\" more", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n(a (b) c)\n\nSee [x].")), ["(a (b) c)", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"open\n\nnever closed\"\n\nSee [x].")),
+                       ["\"open", "never closed\"", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\n\"title\"\n\nSee [x].")), ["\"title\"", "See x."])
+        // The title ends the definition: <p>more text</p>
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"t\"\nmore text\n\nSee [x].")), ["more text", "See x."])
+    }
+
 }
 
 private extension CGFloat {
