@@ -921,7 +921,8 @@ final class HardBreakMeasureTests: XCTestCase {
                 "The block ends in a break" + (form == "  \n" ? "  " : "\\"),
             ]
         }
-        // The quote's two-space form is its own defect (reported); the
+        // A quote's two-space break is fixed on fix/lists-in-quotes (the
+        // quote loop trimmed it away) and pinned here once that is in; the
         // backslash and the `<br>` line here.
         all += ["> A quote \(wrap)\\\n> its next line", "> > Nested quote\\\n> > its next line",
                 "first line\n<br>\nsecond line", "- item\n  <br>\n  its next line",

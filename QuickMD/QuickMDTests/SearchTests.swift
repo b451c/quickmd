@@ -643,6 +643,8 @@ final class SearchTests: XCTestCase {
         ]
         for (kind, prefix) in kinds {
             var breaks = ["\\\n" + prefix, "\n" + prefix + "<br>\n" + prefix]
+            // A quote's two-space break: fixed on fix/lists-in-quotes, added
+            // here once that is in.
             if prefix != "> " { breaks.append("  \n" + prefix) }
             for hardBreak in breaks {
                 let markdown = kind.replacingOccurrences(of: "{B}", with: hardBreak)
