@@ -34,6 +34,22 @@ struct MarkdownBlockParser: Sendable {
     /// - Parameter markdown: Raw markdown string
     /// - Returns: Array of parsed blocks ready for rendering
     func parse(_ markdown: String) -> [MarkdownBlock] {
+        parse(markdown, notCounting: [])
+    }
+
+    /// The parse, footnote references on the source lines `picturedLines`
+    /// left out of the numbering. A picture draws no reference (v1.17 T2d,
+    /// review F1): whatever the block loop turns into `.image` / `.imageRow`
+    /// — Markdown or HTML, a linked picture, a row, a `<picture>` — is known
+    /// only once the loop has decided it, after the numbering was needed.
+    /// So the loop notes each pictured line whose text holds a reference to
+    /// a defined footnote (an HTML alt; a Markdown picture is skipped by the
+    /// scan already), and when it found one not left out yet, the document
+    /// is parsed once more with it left out: the numbers then follow the
+    /// first DRAWN reference. Pictures do not depend on the numbering, so
+    /// the second parse draws the same pictures; a document with no such
+    /// line is parsed once.
+    private func parse(_ markdown: String, notCounting picturedLines: Set<Int>) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var blockIndex = 0  // Stable index for block identity
         let allLines = markdown.components(separatedBy: "\n")
@@ -159,15 +175,16 @@ struct MarkdownBlockParser: Sendable {
             return true
         }
         // The open footnote definition is complete: store its text (first
-        // definition of an id only; every one's references count), give the
-        // blank lines after it back. `ending`: the line that ended it.
+        // definition of an id only; its references count once it is listed,
+        // a duplicate's never), give the blank lines after it back.
+        // `ending`: the line that ended it.
         func closeFootnote(ending: String?) {
             guard let open = openFootnote else { return }
             if let id = open.id {
                 footnoteDefinitions.append((id: id, content: open.body.content))
             }
             for drawn in FootnoteDefinitionBody.displayLines(of: open.body.content) {
-                footnoteNumbering.note(drawn)
+                footnoteNumbering.noteDefinition(drawn, id: open.id)
             }
             openFootnote = nil
             // A definition that interrupted a paragraph ends it (GitHub): the
@@ -359,10 +376,11 @@ struct MarkdownBlockParser: Sendable {
                 // A quote's footnote: before the link pattern here too. One
                 // line (its lazy lines stay the quote's).
                 let fnId = ReferenceLabel.normalized(text[idRange])
-                if footnoteIds.insert(fnId).inserted {
+                let isNew = footnoteIds.insert(fnId).inserted
+                if isNew {
                     footnoteDefinitions.append((id: fnId, content: String(text[contentRange])))
                 }
-                footnoteNumbering.note(String(text[contentRange]))
+                footnoteNumbering.noteDefinition(String(text[contentRange]), id: isNew ? fnId : nil)
                 definitionNesting.block(startingAt: line)
                 _ = placement.definitionTaken(trimmed)
                 lines.append(line)
@@ -404,7 +422,8 @@ struct MarkdownBlockParser: Sendable {
                     // nesting nothing, so neither does this pass.
                     footnoteNumbering.note("")
                 } else if !readContainerLine(at: originalIndex, line: line) {
-                    footnoteNumbering.keep(line)
+                    // A pictured line draws no reference (`parse(_:notCounting:)`).
+                    footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
                     definitionNesting.read(line, sourceLine: originalIndex)
                     // The nesting knows whether the line is an empty item or
                     // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
@@ -414,11 +433,12 @@ struct MarkdownBlockParser: Sendable {
         }
         closeFootnote(ending: nil)
 
-        // Footnotes are numbered by their first reference, and only those
-        // referenced are listed (`FootnoteNumbering`, GitHub): the renderers
-        // number a reference by its definition's position in this list.
+        // Footnotes are numbered by their first DRAWN reference, and only
+        // those a drawn reference cites are listed (`FootnoteNumbering`):
+        // the renderers number a reference by its definition's position in
+        // this list.
         if !footnoteDefinitions.isEmpty {
-            let order = footnoteNumbering.order(defined: footnoteIds)
+            let order = footnoteNumbering.order(defined: footnoteIds, references: referenceDefinitions)
             let contents = Dictionary(footnoteDefinitions.map { ($0.id, $0.content) },
                                       uniquingKeysWith: { first, _ in first })
             footnoteDefinitions = order.compactMap { id in contents[id].map { (id: id, content: $0) } }
@@ -441,6 +461,17 @@ struct MarkdownBlockParser: Sendable {
         var pendingRows: [PendingTextRow] = []
         // `imageParagraph` is not tried again before this line (see there).
         var imageParagraphSkip = 0
+        // Source lines the loop turned into pictures whose text cites a
+        // footnote (`parse(_:notCounting:)`): every branch that makes an
+        // `.image` / `.imageRow` notes the lines it took.
+        var citingPictureLines = Set<Int>()
+        func notePictured(_ taken: Range<Int>) {
+            guard !footnoteIds.isEmpty else { return }
+            for k in taken where !FootnoteReferenceScan.labels(in: lines[k], defined: footnoteIds,
+                                                               references: referenceDefinitions).isEmpty {
+                citingPictureLines.insert(lineMap[k])
+            }
+        }
         // Which list item owns what (`ListNesting`): the item line (original
         // index) of a paragraph's first line, of a thematic break kept as
         // text, of a nested item line, and of EVERY block an item owns
@@ -864,6 +895,7 @@ struct MarkdownBlockParser: Sendable {
             if i >= imageParagraphSkip, Self.noParagraphOpen(textBuffer) {
                 switch imageParagraph(at: i, in: lines, references: referenceDefinitions) {
                 case .images(let images, let end):
+                    notePictured(i..<end)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Paragraph text for the list nesting, as an image line
                     // always was (an item's paragraph; the picture or row is
@@ -894,6 +926,7 @@ struct MarkdownBlockParser: Sendable {
             // Reached only for a line inside a longer paragraph (text before
             // or after it): the pre-1.15 behaviour, kept.
             if let images = InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) {
+                notePictured(i..<i + 1)
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 // Paragraph text in CommonMark: an item's paragraph goes on.
                 turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
@@ -941,6 +974,7 @@ struct MarkdownBlockParser: Sendable {
                         continue
                     }
                 } else {
+                    notePictured(i..<html.end)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Inline HTML in a paragraph for CommonMark: as an image line.
                     turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
@@ -1379,11 +1413,24 @@ struct MarkdownBlockParser: Sendable {
             rule[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = MarkdownRenderer.ruleParagraphStyle
             footnoteText.append(rule)
 
+            // The notes a back link can return to (v1.17 T2d): a reference
+            // some block draws, or a listed note (a note citing another).
+            // Numbers count only drawn references (`FootnoteNumbering`), so
+            // every listed note has one; a note that had none would get no
+            // ↩, which would go nowhere (`FootnoteLinks.returnableNotes`).
+            let citing = footnoteDefinitions.flatMap { def in
+                FootnoteDefinitionBody.displayLines(of: def.content).filter { $0.contains("[^") }
+                    .map { activeRenderer.renderInline($0) }
+            }
+            let returnable = FootnoteLinks.returnableNotes(in: blocks, notes: citing, renderer: renderer)
+
             for (index, def) in footnoteDefinitions.enumerated() {
                 let number = index + 1
                 var prefix = AttributedString("\(number). ")
                 prefix.setDualFont(size: renderer.scaled(12), bold: true, fonts: theme.fonts)
                 prefix.setDualForeground(theme.secondaryTextColor)
+                // Where note N starts in the list's string (`FootnoteLinks.noteStart`).
+                prefix[FootnoteNoteAttribute.self] = number
 
                 // A multi-line definition: one drawn line per paragraph or
                 // hard break (`FootnoteDefinitionBody.displayLines`).
@@ -1398,6 +1445,11 @@ struct MarkdownBlockParser: Sendable {
 
                 footnoteText.append(prefix)
                 footnoteText.append(content)
+                // The way back to the reference (v1.17 T2d), the end of the
+                // note's last line; never printed, never copied.
+                if returnable.contains(number) {
+                    footnoteText.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
+                }
                 footnoteText.append(AttributedString("\n"))
             }
 
@@ -1410,6 +1462,9 @@ struct MarkdownBlockParser: Sendable {
             blockIndex += 1
         }
 
+        if !citingPictureLines.isSubset(of: picturedLines) {
+            return parse(markdown, notCounting: picturedLines.union(citingPictureLines))
+        }
         return blocks
     }
 
