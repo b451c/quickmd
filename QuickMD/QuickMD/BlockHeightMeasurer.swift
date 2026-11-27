@@ -1546,7 +1546,12 @@ final class FittingMathAttachment: NSTextAttachment {
 /// The width is the line fragment TextKit offers less the paragraph's head
 /// and tail indents (`FittingMathAttachment.availableWidth`), so an indent
 /// narrows it, and less what follows the formula on its line (`reserved`:
-/// a note's ↩, which stays on the formula's line; v1.17 T2d + T5c).
+/// a note's ↩, which stays on the formula's line; v1.17 T2d + T5c), on both
+/// sides of the formula, on every formula of the footnote list, the ↩ there
+/// or not (`BlockTextConverter.roomReserve`). What follows it also decides
+/// where the formula sits (`placement`): as much room left of it is part of
+/// its box (`lead`), so the formula, not the formula with its ↩, is what the
+/// centred line centres.
 /// Decided in layout from the same string, so the measurer and the view
 /// agree at every width: both lay the string out at the row's
 /// width through `attachmentBounds`, and the drawing (`image(forBounds:)`)
@@ -1559,18 +1564,24 @@ final class DisplayMathAttachment: NSTextAttachment {
     private let formula: MathRendering.DisplayInText
     /// The text's cap height: the box is centred on it, as every formula.
     private let capHeight: CGFloat
-    /// The width of the text after the formula on its line (0: none): the
-    /// formula is fitted to the line less it, so that text stays on the
+    /// What the formula's fit takes off its line (0: nothing): the room for
+    /// the text after it on its line, on both sides of the formula
+    /// (`BlockTextConverter.roomReserve`), so that text stays on the
     /// formula's line. Fitted to the whole line, a formula that fills it
     /// left a note's ↩ on a line of its own (measured: the word joiner that
     /// starts the ↩, `FootnoteLinks.backLinkText`, does not keep it with an
     /// attachment).
     let reserved: CGFloat
+    /// What follows the formula on its line, as wide as it is laid out (0:
+    /// nothing): the room left of the formula that centres it (`placement`),
+    /// which the fit leaves on both sides (`reserved`).
+    let lead: CGFloat
 
-    init(_ formula: MathRendering.DisplayInText, capHeight: CGFloat, reserved: CGFloat = 0) {
+    init(_ formula: MathRendering.DisplayInText, capHeight: CGFloat, reserved: CGFloat = 0, lead: CGFloat = 0) {
         self.formula = formula
         self.capHeight = capHeight
         self.reserved = reserved
+        self.lead = lead
         super.init(data: nil, ofType: nil)
         // An image, so TextKit 1 draws through `image(forBounds:)`: an
         // attachment without one is drawn by its cell, at its image's size.
@@ -1582,6 +1593,7 @@ final class DisplayMathAttachment: NSTextAttachment {
         formula = MathRendering.DisplayInText(naturalSize: .zero, box: { _ in .zero }, draw: { _, _, _ in })
         capHeight = 0
         reserved = 0
+        lead = 0
         super.init(coder: coder)
     }
 
@@ -1589,6 +1601,29 @@ final class DisplayMathAttachment: NSTextAttachment {
     /// line less `reserved`, at least a point; 0: not laid out yet).
     func formulaWidth(onLine line: CGFloat) -> CGFloat {
         line > 0 ? max(1, line - reserved) : 0
+    }
+
+    /// Where the formula goes on a line `line` wide: the width it is laid out
+    /// at (`formulaWidth`: the line less `reserved`), its box there, and the
+    /// room left of it inside its box (`pad`).
+    ///
+    /// Every display formula of the footnote list is fitted to its line less
+    /// twice the ↩'s width, and a note's last one carries the ↩'s width as
+    /// room left of it, so every formula of the list sits on the hanging
+    /// column's centre and the same formula is laid out the same anywhere in
+    /// the list (the lead's ruling E2; `BlockTextConverter.roomReserve`).
+    ///
+    /// The fit never depends on the room or on whether the ↩ follows
+    /// (rev-t7 on a086f55: the binomial expansion twice at 300 pt was scaled
+    /// once and broken once). The room — `lead`, what follows the formula on
+    /// its line — is always given: the fit left it on both sides, so the
+    /// formula, the room and the ↩ fit the line, and the formula and its ↩,
+    /// centred together, put the formula's centre on the line's (rev-t7 on
+    /// 47bca62). One layout: the line is the one `attachmentBounds` is
+    /// offered, the box the one it returns.
+    func placement(onLine line: CGFloat) -> (width: CGFloat, box: CGRect, pad: CGFloat) {
+        let width = formulaWidth(onLine: line)
+        return (width, box(onLine: width), line > 0 ? lead : 0)
     }
 
     /// The formula's box on a line `width` wide (0: not laid out yet, its
@@ -1601,8 +1636,11 @@ final class DisplayMathAttachment: NSTextAttachment {
 
     override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect,
                                    glyphPosition position: CGPoint, characterIndex charIndex: Int) -> CGRect {
-        box(onLine: formulaWidth(onLine: FittingMathAttachment.availableWidth(
-            lineFragment: lineFrag, textContainer: textContainer, characterIndex: charIndex)))
+        let place = placement(onLine: FittingMathAttachment.availableWidth(
+            lineFragment: lineFrag, textContainer: textContainer, characterIndex: charIndex))
+        var bounds = place.box
+        bounds.size.width += place.pad
+        return bounds
     }
 
     /// The width of the line the formula at `charIndex` was laid out on —
@@ -1620,16 +1658,18 @@ final class DisplayMathAttachment: NSTextAttachment {
                                                     characterIndex: characterIndex)
     }
 
-    /// The formula laid out for its line, drawn into the laid-out box.
+    /// The formula laid out for its line, drawn into the laid-out box (right
+    /// of its room, `placement`).
     override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?,
                         characterIndex charIndex: Int) -> NSImage? {
         guard imageBounds.width > 0, imageBounds.height > 0 else { return nil }
-        let width = Self.lineWidth(textContainer: textContainer, characterIndex: charIndex)
-            .map(formulaWidth(onLine:)) ?? imageBounds.width
+        let place = Self.lineWidth(textContainer: textContainer, characterIndex: charIndex)
+            .map { placement(onLine: $0) } ?? (width: imageBounds.width, box: imageBounds, pad: 0)
         let draw = formula.draw
         return NSImage(size: imageBounds.size, flipped: false) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            draw(width, rect, context)
+            draw(place.width, CGRect(x: rect.minX + place.pad, y: rect.minY,
+                                     width: rect.width - place.pad, height: rect.height), context)
             return true
         }
     }
@@ -1950,6 +1990,7 @@ enum BlockTextConverter {
                         isDisplay = true
                         let textSize = displayRun?[FormulaTextSizeAttribute.self]
                         let ink = displayRun.flatMap(textInk(of:))
+                        let room = displayRun?[FormulaRoomAttribute.self]
                         // The line's own style: a note's hang (`FootnoteHang`), a
                         // list item's indent in a quote — kept; the converter
                         // sets only the alignment and the formula's air. Read
@@ -1972,7 +2013,8 @@ enum BlockTextConverter {
                         let shown = displayFormula(display, theme: theme, fontScale: fontScale,
                                                    textSize: textSize ?? 14 * fontScale,
                                                    followsDisplay: previousWasDisplay, trailing: trailing,
-                                                   ink: ink, lineStyle: lineStyle, ground: ground, math: math)
+                                                   room: room, ink: ink, lineStyle: lineStyle, ground: ground,
+                                                   math: math)
                         result.append(shown)
                         if let trailing {
                             if shown.length > 0,
@@ -2068,6 +2110,20 @@ enum BlockTextConverter {
         return abs(ratio - 1) < 0.001 ? BlockLayout.Math.fontSize * fontScale : BlockLayout.Math.fontSize * fontScale * ratio
     }
 
+    /// What a display formula's fit takes off its line for `room` points of
+    /// follower (a note's ↩; `FormulaRoomAttribute` on every formula of the
+    /// footnote list, whether the ↩ follows it or not): the room on BOTH
+    /// sides of the formula, in whole points — the ↩ on its right, as much
+    /// left of it (`DisplayMathAttachment.placement`). One rule (the lead's
+    /// ruling E2): every display formula of the footnote list is fitted to
+    /// its line less twice the ↩'s width, and a note's last one carries the
+    /// ↩'s width as room left of it, so every formula of the list sits on
+    /// the hanging column's centre and the same formula is laid out the same
+    /// anywhere in the list. 0 without a follower (quotes, alerts, items).
+    static func roomReserve(_ room: CGFloat) -> CGFloat {
+        ceil(2 * room)
+    }
+
     /// One display formula of a quote or alert body, or of a footnote
     /// (`textSize`: its text's size; see `makeMathString`; `trailing`: what
     /// follows it on its line, appended by the caller; `lineStyle`: the
@@ -2076,37 +2132,31 @@ enum BlockTextConverter {
     /// fallback keeps it as it is).
     ///
     /// The FORMULA is what is centred, never the formula with what follows
-    /// it (a note's ↩): its line starts `trailing`'s width further in, so
-    /// the formula and its ↩, centred together between that start and the
-    /// right edge, put the formula's centre on the column's — every display
-    /// formula of a note has one centre, its last one too (rev-t7 on
-    /// 47bca62: until then the last one sat half a ↩ left of the others).
-    /// The fit still takes the ↩'s room off the narrower line
-    /// (`DisplayMathAttachment.reserved`): a formula that fills its line
-    /// leaves the ↩ its place, one ↩ clear of the column's start. With an engine
+    /// it (a note's ↩): with `trailing`'s width as room left of it in its
+    /// box (`DisplayMathAttachment.placement`), the formula and its ↩,
+    /// centred together, put the formula's centre on the column's (rev-t7 on
+    /// 47bca62: until then a note's last formula sat half a ↩ left of the
+    /// others). `room`: a formula of the footnote list
+    /// (`FormulaRoomAttribute`), fitted to its line less twice the ↩'s width
+    /// whether the ↩ follows it or not (`roomReserve`). With an engine
     /// that lays out display formulas in text (`MathRendering.displayInText`)
     /// it is a `DisplayMathAttachment`: the `$$` block's rule at its line's
-    /// width less `trailing`'s; without one (stubs, the search placeholder),
+    /// width less its room (`roomReserve`); without one (stubs, the search placeholder),
     /// its image fitted to the line (`FittingMathAttachment`).
     private static func displayFormula(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
                                        textSize: CGFloat, followsDisplay: Bool,
-                                       trailing: NSAttributedString? = nil, ink: NSColor? = nil,
-                                       lineStyle: NSParagraphStyle? = nil, ground: NSColor?,
+                                       trailing: NSAttributedString? = nil, room: CGFloat? = nil,
+                                       ink: NSColor? = nil, lineStyle: NSParagraphStyle? = nil, ground: NSColor?,
                                        math: MathRendering) -> NSAttributedString {
         let ground = ground ?? MathGround.page(theme)
         let formulaSize = displayFormulaSize(textSize: textSize, fontScale: fontScale)
         // The text's font (the body's, exactly, at the body size).
         let textFont = theme.fonts.appKit(size: abs(textSize - 14 * fontScale) < 0.001 ? 14 * fontScale : textSize)
-        // What follows the formula on its line, as wide as it is laid out:
-        // the line's start moves in by it (above).
-        let follower = trailing.map { $0.size().width } ?? 0
         func embedded(_ attachment: NSTextAttachment) -> NSAttributedString {
             // Its line's indents kept (centred between them), a copy: the
             // line's style is shared with its runs.
             let paragraph = (lineStyle?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
             paragraph.alignment = .center
-            paragraph.firstLineHeadIndent += follower
-            paragraph.headIndent += follower
             // The air a `$$` block keeps around its formula (`MathBlockView`'s
             // `.padding(.vertical, Math.verticalPadding)`, unscaled there too),
             // as paragraph spacing of the formula's own line: it is part of the
@@ -2136,9 +2186,15 @@ enum BlockTextConverter {
             guard let formula = inText(latex, theme, formulaSize, ink, ground) else {
                 return styled(displayFallback(latex, theme: theme, fontScale: fontScale, ink: ink))
             }
-            // Whole points, as the line's width (`availableWidth`).
-            let reserved = trailing.map { ceil($0.size().width) } ?? 0
-            return embedded(DisplayMathAttachment(formula, capHeight: textFont.capHeight, reserved: reserved))
+            // What follows it, as wide as it is laid out: the room left of it
+            // that centres it (`DisplayMathAttachment.placement`). The fit
+            // leaves that room on both sides (`roomReserve`) — on every
+            // formula of the footnote list the list's room for a note's ↩
+            // (`room`), the ↩ there or not.
+            let lead = trailing.map { $0.size().width } ?? 0
+            let reserved = roomReserve(room ?? lead)
+            return embedded(DisplayMathAttachment(formula, capHeight: textFont.capHeight, reserved: reserved,
+                                                  lead: lead))
         }
         // Fallback limits (accepted, as for a `$$` block that becomes a
         // ```latex block): the LaTeX keeps its own line breaks, so one body
