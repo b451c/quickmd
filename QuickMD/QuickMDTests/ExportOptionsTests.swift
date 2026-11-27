@@ -401,9 +401,15 @@ final class ExportOptionsTests: XCTestCase {
     }
 
     /// `DiagramPictures.collect` reads and writes the pictures and failure
-    /// marks of ITS Mermaid theme only.
+    /// marks of ITS Mermaid theme only: a light picture or a light failure
+    /// never stands in for the dark side, and a dark render leaves the light
+    /// side as it was.
     func testDiagramPicturesAreCollectedPerMermaidTheme() async {
         let good = "graph TD\n  good-\(UUID().uuidString)", broken = "graph TD\n  broken-\(UUID().uuidString)"
+        let lightPicture = picture()
+        MermaidSnapshotStore.setPrintPicture(lightPicture, diagram: good)
+        MermaidSnapshotStore.recordOutcome(rendered: false, diagram: broken, isDark: false)
+
         var asked: [String] = []
         let rendered = picture()
         let dark = await DiagramPictures.collect(sources: [good, broken], isDark: true, budget: 20,
@@ -411,13 +417,12 @@ final class ExportOptionsTests: XCTestCase {
             asked.append(source)
             return source == good ? .rendered(rendered) : .failed
         }
-        XCTAssertEqual(asked, [good, broken])
+        XCTAssertEqual(asked, [good, broken], "the dark side renders its own: no light picture, no light mark")
         XCTAssertTrue(dark[good] === rendered)
         XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: good, isDark: true), .picture(rendered))
         XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: broken, isDark: true), .failed)
-        XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: good), .unknown, "nothing for the light side")
-        XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: broken), .unknown,
-                       "a dark failure says nothing about Mermaid's light theme")
+        XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: good), .picture(lightPicture),
+                       "the light picture is untouched")
 
         asked = []
         let light = await DiagramPictures.collect(sources: [good, broken], budget: 20,
@@ -425,8 +430,9 @@ final class ExportOptionsTests: XCTestCase {
             asked.append(source)
             return .timedOut
         }
-        XCTAssertEqual(asked, [good, broken], "the light side renders its own")
-        XCTAssertTrue(light.isEmpty)
+        XCTAssertEqual(asked, [], "the light side uses its picture and skips its own failure")
+        XCTAssertTrue(light[good] === lightPicture)
+        XCTAssertNil(light[broken])
     }
 
     /// The offscreen render of a dark export asks Mermaid for its dark
