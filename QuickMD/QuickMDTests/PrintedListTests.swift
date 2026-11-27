@@ -56,7 +56,11 @@ import AppKit
 ///   `testANordExportPrintsMarkersAndTextInItsColours` (the checked box)
 ///   and the window comparisons;
 /// - print as on 7e9554e (every quote line its own `Text`) → the quote
-///   columns, pitch and rhythm tests.
+///   columns, pitch and rhythm tests;
+/// - a paragraph with equal indents and no prefix left flush (the
+///   predicate without its second shape) →
+///   `testAParagraphIndentedWithoutAPrefixPrintsAtItsIndent`, drawing and
+///   measurer; the same paragraph drawn without its indent → that test.
 final class PrintedListTests: XCTestCase {
 
     /// `PDFExportManager.contentWidth`: US Letter less two 40 pt margins.
@@ -641,6 +645,98 @@ final class PrintedListTests: XCTestCase {
         }
         XCTAssertEqual(MarkdownRenderer.printedListIndent(0), 0)
         XCTAssertEqual(MarkdownRenderer.printedListIndent(400), Self.column / 2, "at most half the column")
+    }
+
+    // MARK: - The two shapes a paragraph style takes
+
+    /// A text block of `paragraphs`, each the renderer's inline text with the
+    /// given paragraph style (nil: none) and, when `prefix` is set, those
+    /// characters before it marked as the first line's own
+    /// (`HangingPrefixAttribute`), as the renderer marks an item's markers.
+    static func styledBlock(_ paragraphs: [(text: String, prefix: String?, first: CGFloat, head: CGFloat)?],
+                            prose: String = "Nnn prose at the margin.") -> MarkdownBlock {
+        let renderer = MarkdownRenderer(colorScheme: .light)
+        var result = AttributedString()
+        for (index, paragraph) in paragraphs.enumerated() {
+            if index > 0 { result.append(AttributedString("\n")) }
+            guard let paragraph else {
+                result.append(renderer.renderInline(prose))
+                continue
+            }
+            var line = AttributedString()
+            if let prefix = paragraph.prefix {
+                var marked = renderer.renderInline(prefix)
+                marked[marked.startIndex..<marked.endIndex][HangingPrefixAttribute.self] = true
+                line.append(marked)
+            }
+            line.append(renderer.renderInline(paragraph.text))
+            let style = NSMutableParagraphStyle()
+            style.firstLineHeadIndent = paragraph.first
+            style.headIndent = paragraph.head
+            line[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
+            result.append(line)
+        }
+        return MarkdownBlock(id: "styled", content: .text(result), sourceLine: 0)
+    }
+
+    /// A paragraph whose style starts every line at one x —
+    /// `firstLineHeadIndent` == `headIndent` > 0 — and that carries NO marked
+    /// prefix (a later paragraph of an item, a definition or a footnote
+    /// written without indent characters) prints at that x, every line: as
+    /// the window lays it out, by ink. Prose around it stays at the margin.
+    @MainActor
+    func testAParagraphIndentedWithoutAPrefixPrintsAtItsIndent() throws {
+        let bearing = try Self.bearing()
+        for indent: CGFloat in [16, 30.5, 61] {
+            let block = Self.styledBlock([nil, ("nnn \(Self.words)", nil, indent, indent), nil])
+            guard case .text(let attributed) = block.content else { return XCTFail("text") }
+            XCTAssertNotNil(PrintedText.pieces(of: attributed), "it prints apart from the prose: \(indent)")
+            let paper = try Self.printedInk(block)
+            let window = try Self.screenInk(block)
+            XCTAssertEqual(paper.count, window.count, "\(indent): as many lines as the window")
+            XCTAssertGreaterThanOrEqual(paper.count, 4, "the paragraph wraps")
+            for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+                XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
+                               "\(indent) line \(index): where the window starts it")
+                let expected = index == 0 || index == paper.count - 1 ? bearing : indent + bearing
+                XCTAssertEqual(printed.first?.lowerBound ?? -1, expected, accuracy: 0.5,
+                               "\(indent) line \(index): prose at the margin, the paragraph at its indent")
+            }
+            // Measured as drawn: the rhythm keeps that style (one predicate).
+            let measured = PrintedText.measured(attributed)
+            let location = (String(attributed.characters).components(separatedBy: "\n")[0] as NSString).length + 1
+            let style = measured.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle
+            XCTAssertEqual(style?.headIndent ?? -1, indent, accuracy: 0.001, "\(indent): the measurer keeps it")
+        }
+    }
+
+    /// A paragraph that starts with a marked prefix — a footnote's number,
+    /// an item's marker — and whose style holds the renderer's invariant
+    /// (`firstLineHeadIndent` + the prefix's width == `headIndent`) prints
+    /// the prefix where the first line starts and EVERY line of its text at
+    /// `headIndent`: as the window lays it out, by ink.
+    @MainActor
+    func testAParagraphWithAMarkedPrefixPrintsItsTextAtItsIndent() throws {
+        let bearing = try Self.bearing()
+        for (prefix, first) in [("1.\u{00A0}", CGFloat(0)), ("12.\u{00A0}", 8), ("☐ ", 24)] {
+            let width = try NSAttributedString(MarkdownRenderer(colorScheme: .light).renderInline(prefix),
+                                               including: \.appKit).size().width
+            let block = Self.styledBlock([("nnn \(Self.words)", prefix, first, first + width)])
+            let paper = try Self.printedInk(block)
+            let window = try Self.screenInk(block)
+            XCTAssertEqual(paper.count, window.count, "\(prefix): as many lines as the window")
+            XCTAssertGreaterThanOrEqual(paper.count, 3, "the paragraph wraps")
+            for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+                XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
+                               "\(prefix) line \(index): where the window starts it")
+                XCTAssertEqual(Self.textStart(printed) ?? -1, Self.textStart(drawn) ?? -2, accuracy: 0.5,
+                               "\(prefix) line \(index): where its text starts")
+                if index > 0 {
+                    XCTAssertEqual(printed.first?.lowerBound ?? -1, first + width + bearing, accuracy: 0.5,
+                                   "\(prefix) line \(index): at headIndent")
+                }
+            }
+        }
     }
 
     // MARK: - A themed export's colours

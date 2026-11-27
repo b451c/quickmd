@@ -15,6 +15,8 @@ import AppKit
 // mark (`HangingPrefixAttribute`, set where the hang is), never re-detected
 // from the characters and never re-computed (constraints 21, 30) — and the
 // other paragraphs between them as they printed before, one `Text` per run.
+// A paragraph with no marked prefix whose every line starts at one x
+// (`firstLineHeadIndent` == `headIndent` > 0) prints at that x.
 // A block with no hanging paragraph prints its single `Text` exactly as
 // before. The list lines of a printed quote or alert body go the same way
 // (`quoteRuns`).
@@ -43,7 +45,8 @@ enum PrintedText {
         let firstLineIndent: CGFloat
         /// Where every line of its text starts (`headIndent`).
         let textIndent: CGFloat
-        /// The characters only the first line carries: markers and indent.
+        /// The characters only the first line carries: markers and indent
+        /// (empty when every line starts at one x).
         let prefix: AttributedString
         /// The rest, without the break marks (`PrintedLineLeadAttribute`):
         /// a line after a `<br>` starts at `textIndent` already, so print
@@ -152,12 +155,27 @@ enum PrintedText {
         return result
     }
 
-    /// `paragraph` as print hangs it; nil when it does not hang: no hanging
-    /// style, or no prefix marked at its start.
+    /// `paragraph` as print indents it; nil when it does not: the ONE
+    /// predicate of the drawing (`pieces`) and the measurer (`measured`).
+    /// Two shapes the renderer gives a paragraph style:
+    /// - a prefix marked at its start (an item's markers, a definition's or
+    ///   a later paragraph's indent characters, a footnote's number) and a
+    ///   `headIndent` > 0: the prefix in its column, the text at `headIndent`;
+    /// - NO marked prefix and one x for every line (`firstLineHeadIndent` ==
+    ///   `headIndent` > 0: a later paragraph written without indent
+    ///   characters): the whole paragraph at that x, an empty prefix.
+    /// Anything else prints as it always did, flush in its block.
     private static func hanging(_ paragraph: AttributedSubstring) -> Hanging? {
-        guard let first = paragraph.runs.first, first[HangingPrefixAttribute.self] == true,
+        guard let first = paragraph.runs.first,
               let style = first[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self],
               style.headIndent > 0 else { return nil }
+        guard first[HangingPrefixAttribute.self] == true else {
+            guard abs(style.firstLineHeadIndent - style.headIndent) < 0.01 else { return nil }
+            var text = AttributedString(paragraph)
+            text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
+            return Hanging(firstLineIndent: style.headIndent, textIndent: style.headIndent,
+                           prefix: AttributedString(), text: text)
+        }
         var prefixEnd = paragraph.startIndex
         for run in paragraph.runs {
             guard run[HangingPrefixAttribute.self] == true else { break }
@@ -216,6 +234,11 @@ struct PrintedTextBlock: View {
         switch piece {
         case .lines(let lines):
             text(lines, column)
+        case .hanging(let hanging) where hanging.prefix.characters.isEmpty:
+            // One x for every line: no prefix column (an empty `Text` is
+            // shorter than a line and would move the baseline).
+            text(hanging.text, max(0, column - hanging.textIndent))
+                .padding(.leading, hanging.textIndent)
         case .hanging(let hanging):
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 // Its own width, never cut: the column only places the text.
