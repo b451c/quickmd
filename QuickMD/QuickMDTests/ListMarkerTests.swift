@@ -606,18 +606,76 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertFalse(try lastBlockDefinesX("- a\n\n  b\n--\n[x]: http://e.com\n\n[x]"))
     }
 
+    /// A line with a rule's shape (`***`, `---`, `___`, `- - -`) indented
+    /// four or more columns past the column its container's content starts
+    /// at is no rule (CommonMark: a thematic break is indented three columns
+    /// at most): under paragraph text it goes on with the paragraph
+    /// (`<p>c<br>***<br>d</p>` as one paragraph, `c *** d`), without one it
+    /// is indented code as before. The container is the margin, an item's
+    /// content column, a quote's body — and lazily after a quote's text
+    /// the margin. Up to three columns past it the line is a rule, as before
+    /// (`- a⏎    ***` is the item's rule: two columns past its content).
+    /// Until 1.17 every such line was a rule (`c⏎    ***⏎d`: c, a rule, d).
+    func testALineFourColumnsPastItsContainerIsNoRule() throws {
+        /// A quote's body as drawn.
+        func quoted(_ markdown: String) throws -> String {
+            let quotes = parse(markdown).compactMap { block -> String? in
+                if case .blockquote(let quote, _) = block.content { return quote }
+                if case .alert(_, let alert) = block.content { return alert }
+                return nil
+            }
+            XCTAssertEqual(quotes.count, 1, markdown.debugDescription)
+            return String(MarkdownRenderer(theme: theme).renderQuotedBody(try XCTUnwrap(quotes.first)).characters)
+        }
+        // At the margin.
+        XCTAssertEqual(try rows("c\n    ***\nd"), ["c *** d"])
+        XCTAssertEqual(try rows("c\n    - - -\nd"), ["c - - - d"])
+        XCTAssertEqual(try rows("c\n    ___"), ["c ___"])
+        XCTAssertEqual(try rows("c\n\t***"), ["c ***"])
+        XCTAssertEqual(try rows("c\n      * * *  "), ["c * * *"])
+        XCTAssertEqual(try rows("c\n   ***\nd"), ["c", "HR", "d"])
+        XCTAssertEqual(try rows("c\n\n    ***"), ["c", "C:***"])
+        // In an item: from its content column.
+        XCTAssertEqual(try rows("- a\n      ***"), ["• a ***"])
+        XCTAssertEqual(try rows("- a\n\n  b\n      ***\n  c"), ["• a", "b *** c"])
+        XCTAssertEqual(try rows("- a\n\n  b\n      ---"), ["• a", "b ---"])
+        XCTAssertEqual(try rows("- a\n    ***"), try rows("- a\n  ***"), "two columns past the content: a rule")
+        XCTAssertEqual(try rows("1. a\n\n    ***"), try rows("1. a\n\n   ***"), "one column past the content: a rule")
+        // In a quote: from its body (a quote draws a rule line as its text,
+        // on a line of its own); a lazy line from the margin.
+        XCTAssertEqual(try quoted("> c\n>     ***\n> d"), "c *** d")
+        XCTAssertEqual(try quoted("> [!NOTE]\n> c\n>     ---"), "c ---")
+        XCTAssertEqual(try quoted("> c\n    ***"), "c ***")
+        XCTAssertEqual(try quoted("> - a\n>       ***"), "• a ***")
+        XCTAssertEqual(try quoted("> c\n>    ***"), "c\n   ***", "three columns: a line of its own, as before")
+        XCTAssertEqual(try quoted("> - a\n>     ***"), "• a\n    ***", "two columns past the item's content: as before")
+        XCTAssertEqual(try quoted("> c\n>\n>     ***"), "c\n \n    ***", "no paragraph above: as before")
+        // In a footnote: from the note's content (`<p>note<br>***<br>more</p>`).
+        let note = try XCTUnwrap(textOf(try XCTUnwrap(parse("Text[^1]\n\n[^1]: note\n        ***\n        more").last)))
+        XCTAssertTrue(String(note.characters).contains("1. note *** more"), String(note.characters))
+        // A paragraph starting with a picture goes on past it too.
+        XCTAssertFalse(try rows("![a](https://example.com/a.png)\n    ***").contains("HR"))
+        // The definitions pre-pass reads it so too: a link definition cannot
+        // interrupt the paragraph it goes on (`<p>c<br>***<br>[x]: …</p><p>[x]</p>`).
+        XCTAssertFalse(try lastBlockDefinesX("c\n    ***\n[x]: http://e.com\n\n[x]"))
+        XCTAssertTrue(try lastBlockDefinesX("c\n   ***\n[x]: http://e.com\n\n[x]"))
+    }
+
     /// An underline indented four or more columns past the paragraph's
     /// content is its text (`<p>foo<br>--</p>`; round 2: 1.17 made it a
-    /// heading, as 1.16 did with `===`). Up to three columns it underlines
-    /// (`<h2>foo</h2>`). Three or more dashes keep 1.16's heading at any
-    /// indent (GitHub: text): without it the line would be a rule.
+    /// heading, as 1.16 did with `===`), three or more dashes too
+    /// (`<p>foo<br>---</p>`: such a line is no rule either,
+    /// `testALineFourColumnsPastItsContainerIsNoRule`; 1.16 drew a heading).
+    /// Up to three columns it underlines (`<h2>foo</h2>`).
     func testAnUnderlineIndentedFourColumnsIsText() throws {
         XCTAssertEqual(try rows("foo\n    --"), ["foo --"])
         XCTAssertEqual(try rows("foo\n    -"), ["foo -"])
         XCTAssertEqual(try rows("foo\n\t--"), ["foo --"])
         XCTAssertEqual(try rows("foo\n    ==="), ["foo ==="])
         XCTAssertEqual(try rows("foo\n   --"), ["H2:foo"])
-        XCTAssertEqual(try rows("foo\n    ---"), ["H2:foo"], "kept from 1.16 (GitHub: text)")
+        XCTAssertEqual(try rows("foo\n   ---"), ["H2:foo"])
+        XCTAssertEqual(try rows("foo\n    ---"), ["foo ---"])
+        XCTAssertEqual(try rows("foo\n    -----"), ["foo -----"])
         // Under an item's paragraph the columns count from its content:
         // <ul><li><p>a</p><h2>b</h2></li></ul> (the heading at the margin:
         // headings inside items are not drawn there yet).
