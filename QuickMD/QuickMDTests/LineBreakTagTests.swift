@@ -620,6 +620,30 @@ final class LineBreakTagTests: XCTestCase {
         }
     }
 
+    /// In a quote with a list (1.17 draws it as a list) a line of space
+    /// stands where its paragraph stands for the counting walk, owned as the
+    /// document's: under an item the list goes on (`2. two`), at the margin
+    /// it ends the list — the numbers the same lines draw outside a quote.
+    func testInAQuoteALineOfSpaceKeepsTheListsNumbersAsOutside() throws {
+        func numbers(_ texts: [String]) -> [String] {
+            texts.compactMap { text in
+                text.firstIndex(where: \.isNumber).map { String(text[$0...].prefix { $0.isNumber || $0 == "." }) }
+            }
+        }
+        for body in ["1. one\n\n   <br>\n\n1. two", "1. one\n\n<br>\n\n1. two"] {
+            let outside = parse(body).compactMap { block -> String? in
+                guard case .text(let text) = block.content else { return nil }
+                return String(text.characters)
+            }.flatMap { $0.components(separatedBy: "\n") }
+            let quoted = body.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
+            guard case .blockquote(let content, _)? = parse(quoted).first?.content else { return XCTFail(quoted) }
+            let inside = String(renderer.renderQuotedBody(content).characters).components(separatedBy: "\n")
+            XCTAssertEqual(numbers(inside), numbers(outside), body.debugDescription)
+        }
+        XCTAssertEqual(numbers(String(renderer.renderQuotedBody("1. one\n\n   <br>\n\n1. two").characters)
+                               .components(separatedBy: "\n")), ["1.", "2."])
+    }
+
     /// Copy writes a line of space as an EMPTY line (review nit c: it wrote
     /// a space, or nothing): between two paragraphs, inside a quote, two
     /// tags as two empty lines; no space anywhere, plain text and RTF.
@@ -921,10 +945,9 @@ final class HardBreakMeasureTests: XCTestCase {
                 "The block ends in a break" + (form == "  \n" ? "  " : "\\"),
             ]
         }
-        // A quote's two-space break is fixed on fix/lists-in-quotes (the
-        // quote loop trimmed it away) and pinned here once that is in; the
-        // backslash and the `<br>` line here.
         all += ["> A quote \(wrap)\\\n> its next line", "> > Nested quote\\\n> > its next line",
+                "> A quote \(wrap)  \n> its next line", "> > Nested quote  \n> > its next line",
+                "> [!NOTE]\n> An alert \(wrap)  \n> its next line", "> - an item in a quote  \n>   its next line",
                 "first line\n<br>\nsecond line", "- item\n  <br>\n  its next line",
                 "> quoted\n> <br>\n> its next line"]
         return all

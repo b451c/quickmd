@@ -171,6 +171,34 @@ final class QuoteHardBreakTests: XCTestCase {
         }
     }
 
+    /// The row of a quote or an alert with a hard break is its `<br>`
+    /// twin's row (T5p: one atom), at three widths and three zooms — a
+    /// quote, a nested quote, an alert, an item in a quote, the two-space
+    /// and the backslash form — and draws the twin's lines.
+    func testAHardBrokenQuotesRowIsItsBreakTagTwins() throws {
+        let wrap = "long enough to wrap at the narrowest width under test, twice at least"
+        for hard in Self.breaks {
+            for (markdown, twin) in [("> A quote \(wrap)\(hard)\n> next", "> A quote \(wrap)<br>next"),
+                                     ("> > Nested\(hard)\n> > next", "> > Nested<br>next"),
+                                     ("> [!TIP]\n> An alert \(wrap)\(hard)\n> next", "> [!TIP]\n> An alert \(wrap)<br>next"),
+                                     ("> - an item \(wrap)\(hard)\n>   next", "> - an item \(wrap)<br>next")] {
+                for zoom in [CGFloat(1), 1.5, 2] {
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                    let twins = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(twin)
+                    for width in [CGFloat(300), 520, 800] {
+                        func rows(_ blocks: [MarkdownBlock]) -> [CGFloat] {
+                            BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                        contentWidth: width, math: nil).table.heights
+                        }
+                        XCTAssertEqual(rows(blocks), rows(twins), "\(markdown.debugDescription) ×\(zoom) @\(Int(width))")
+                    }
+                }
+                XCTAssertEqual(DrawnLines.of(try shownBody(markdown)).map(\.text),
+                               DrawnLines.of(try shownBody(twin)).map(\.text), markdown.debugDescription)
+            }
+        }
+    }
+
     /// What is no hard break stays a soft one: a single trailing space, a
     /// trailing tab, an even run of backslashes (escaped ones), a break at
     /// the body's end. And trailing white space changes nothing else a

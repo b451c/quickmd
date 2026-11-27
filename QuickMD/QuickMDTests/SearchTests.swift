@@ -642,11 +642,7 @@ final class SearchTests: XCTestCase {
             ("Note[^1]\n\n[^1]: Some findme{B}acrossbreak text", "    "),
         ]
         for (kind, prefix) in kinds {
-            var breaks = ["\\\n" + prefix, "\n" + prefix + "<br>\n" + prefix]
-            // A quote's two-space break: fixed on fix/lists-in-quotes, added
-            // here once that is in.
-            if prefix != "> " { breaks.append("  \n" + prefix) }
-            for hardBreak in breaks {
+            for hardBreak in ["  \n" + prefix, "\\\n" + prefix, "\n" + prefix + "<br>\n" + prefix] {
                 let markdown = kind.replacingOccurrences(of: "{B}", with: hardBreak)
                 let label = markdown.replacingOccurrences(of: "\n", with: "⏎")
                 let blocks = parse(markdown)
