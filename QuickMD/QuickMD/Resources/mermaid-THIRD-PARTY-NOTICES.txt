@@ -2635,7 +2635,8 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ========================================================================
 Code credited in the sources only by a link or a reference to where it came from
 ========================================================================
-These sources name no licence for it; given here as they give it.
+Each item is a source comment as the source gives it, or, for a class of
+comments, one item that describes them.
 
 - khroma (channel.js): SOURCE: https://planetcalc.com/7779
 - khroma (luminance.js): SOURCE: https://planetcalc.com/7779
@@ -2655,10 +2656,8 @@ These sources name no licence for it; given here as they give it.
 - mermaid (intersect-rect.js): Rectangle intersection algorithm from: https://math.stackexchange.com/questions/108113/find-edge-between-two-boxes
 - mermaid (regexes.ts): Match Jekyll-style front matter blocks (https://jekyllrb.com/docs/front-matter/). Based on regex used by Jekyll: https://github.com/jekyll/jekyll/blob/6dd3cc21c40b98054851846425af06c64f9fb466/lib/jekyll/document.rb#L10 Note that JS doesn't support the "\A" anchor, which means we can't use multiline mode. Relevant YAML spec: https://yaml.org/spec/1.2.2/#914-explicit-documents
 - cytoscape (cytoscape.esm.mjs): from https://github.com/WICG/EventListenerOptions/blob/gh-pages/explainer.md#feature-detection
-- katex (katex.mjs): AMSMath's automatic \dots, based on \mdots@@ macro.
-- katex (katex.mjs): Spacing, based on amsmath.sty's override of LaTeX defaults \DeclareRobustCommand{\tmspace}[3]{% \ifmmode\mskip#1#2\else\kern#1#3\fi\relax}
-- katex (katex.mjs): New KaTeX logo based on tweaking LaTeX logo
 - langium (indentation-aware.ts): A token builder that is sensitive to indentation in the input text. It will generate tokens for indentation and dedentation based on the indentation level. The first generic parameter corresponds to the names of terminal tokens, while the second one corresponds to the names of keyword tokens. Both parameters are optional and can be imported from `./generated/ast.js`. Inspired by https://github.com/chevrotain/chevrotain/blob/master/examples/lexer/python_indentation/python_indentation.js
+- katex (katex.mjs): its macro definitions, KaTeX's own code under its MIT licence, follow the LaTeX kernel, amsmath and other LaTeX packages; comments in its source cite the LaTeX definitions they reproduce (70 comments in the bundled build)
 
 ========================================================================
 Notices kept at the end of mermaid.min.js itself

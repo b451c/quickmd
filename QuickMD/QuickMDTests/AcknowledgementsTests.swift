@@ -26,15 +26,10 @@ import SwiftUI
 /// "The resource is in the app" is checked on the BUILT app: the scheme
 /// builds `QuickMD.app` for testing, next to this test bundle.
 ///
-/// `SwiftMath/LICENSE` comes with the engine update to upstream dc079d8
-/// (branch `feat/math-wide-scale`). Before that update it may be missing;
-/// once the vendored engine is dc079d8 or later it must be there
-/// (`engineHasItsOwnLicence`).
-///
 /// Negative controls (checked by hand when written): a 13th font, an unknown
 /// `.js` in Resources, a font line without its licence, a removed MIT copyright
-/// line, the Acknowledgements file dropped from the Resources phase, and an
-/// engine with `MTBoxed` but no `SwiftMath/LICENSE` each fail.
+/// line, the Acknowledgements file dropped from the Resources phase, and
+/// `SwiftMath/LICENSE` missing from the tree or from its copy phase each fail.
 final class AcknowledgementsTests: XCTestCase {
 
     /// `QuickMD/QuickMD`, the app's sources.
@@ -294,6 +289,21 @@ final class AcknowledgementsTests: XCTestCase {
         XCTAssertTrue(notices[..<linkOnly.lowerBound].contains("Copyright 2025 Y. Daveluy"), "Langium's profiler.ts notice")
         XCTAssertTrue(notices[linkOnly.upperBound...].contains("dagre-d3-es (util.js): Rectangle intersection algorithm from:"),
                       "dagre-d3-es's rectangle-intersection link")
+
+        // KaTeX's macros follow LaTeX's; the comments citing the definitions
+        // they reproduce are ONE item for the class (owner's decision via the
+        // lead, 2026-11-27), never listed one by one.
+        let sectionEnd = try XCTUnwrap(notices.range(of: "Notices kept at the end of mermaid.min.js itself"))
+        let section = notices[linkOnly.upperBound..<sectionEnd.lowerBound]
+        let katexClass = section.split(separator: "\n").filter { $0.hasPrefix("- katex (katex.mjs): its macro definitions") }
+        XCTAssertEqual(katexClass.count, 1, "KaTeX's LaTeX-derived macros are one item")
+        for words in ["KaTeX's own code under its MIT licence", "follow the LaTeX kernel, amsmath and other LaTeX packages",
+                      "comments in the bundled build)"] {
+            XCTAssertTrue(katexClass.first?.contains(words) == true, "the KaTeX item does not say \"\(words)\"")
+        }
+        for folded in ["AMSMath's automatic \\dots", "amsmath.sty's override", "New KaTeX logo"] {
+            XCTAssertFalse(section.contains(folded), "\(folded): a member of the KaTeX class listed on its own")
+        }
     }
 
     /// What each licence kind's text must contain: its own identifying line
@@ -476,10 +486,10 @@ final class AcknowledgementsTests: XCTestCase {
         }
     }
 
-    /// Every licence file: pointed at by its path in the app's resources, which
-    /// the built app has; an MIT licence's copyright line and text are in the
-    /// document itself. `SwiftMath/LICENSE` may be missing only before the
-    /// engine update to upstream dc079d8.
+    /// Every licence file: pointed at by its path in the app's resources,
+    /// where the built app carries it byte for byte; an MIT licence's
+    /// copyright line and text are in the document itself. The engine's own
+    /// `SwiftMath/LICENSE` is always among them.
     func testEveryLicenceFileIsPointedAtAndShipped() throws {
         let text = try document()
         let flatText = flattened(text)
@@ -487,12 +497,16 @@ final class AcknowledgementsTests: XCTestCase {
             let name = file.lastPathComponent.uppercased()
             return name.contains("LICENSE") || name.contains("LICENCE") || name.hasPrefix("COPYING") || name == "OFL.TXT"
         }
-        XCTAssertGreaterThanOrEqual(licences.count, 4, "the scan found the licence files")
+        XCTAssertGreaterThanOrEqual(licences.count, 5, "the scan found the licence files")
+        let resources = Self.builtApp.appendingPathComponent("Contents/Resources", isDirectory: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: resources.path), "needs the built app: \(resources.path)")
         var shippedPaths: [String] = []
         for file in licences {
             let shipped = bundledPath(ofSource: relativePath(file))
             shippedPaths.append(shipped)
             XCTAssertTrue(text.contains("`\(shipped)`"), "\(relativePath(file)) is not pointed at as `\(shipped)`")
+            XCTAssertEqual(try? Data(contentsOf: resources.appendingPathComponent(shipped)), try Data(contentsOf: file),
+                           "the built app does not carry \(relativePath(file)) as `\(shipped)`, byte for byte")
             let licence = try String(contentsOf: file, encoding: .utf8)
             // MIT (the OFL's grant starts with the same words, then "of the Font Software").
             guard flattened(licence).contains(Self.mitGrant),
@@ -504,18 +518,11 @@ final class AcknowledgementsTests: XCTestCase {
                           "\(shipped): the MIT text is not reproduced")
         }
 
-        let swiftMathLicence = "SwiftMath/LICENSE"
-        XCTAssertTrue(text.contains("`\(swiftMathLicence)`"), "the engine's own licence is pointed at")
-        if !shippedPaths.contains(swiftMathLicence) {
-            XCTAssertFalse(try engineHasItsOwnLicence(),
-                           "the vendored engine is upstream dc079d8 or later, which brings SwiftMath/LICENSE: it is missing")
-        }
+        XCTAssertTrue(shippedPaths.contains("SwiftMath/LICENSE"), "the engine's own licence file is in the tree: \(shippedPaths)")
 
         // Every path the document points at is in the built app.
-        let app = Self.builtApp.appendingPathComponent("Contents/Resources", isDirectory: true)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: app.path), "needs the built app: \(app.path)")
-        for pointer in backtickedPaths(in: text) where pointer != swiftMathLicence || shippedPaths.contains(swiftMathLicence) {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: app.appendingPathComponent(pointer).path),
+        for pointer in backtickedPaths(in: text) {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: resources.appendingPathComponent(pointer).path),
                           "Acknowledgements.md points at `\(pointer)`, which the app does not carry")
         }
     }
@@ -540,21 +547,6 @@ final class AcknowledgementsTests: XCTestCase {
             .filter { $0.offset % 2 == 1 }
             .map { String($0.element) }
             .filter { ($0.contains(".") || $0.contains("/")) && !$0.contains("Contents/") && !$0.contains(" ") }
-    }
-
-    /// The vendored engine is upstream SwiftMath dc079d8 or later: it
-    /// DECLARES `class MTBoxed` (`\boxed`, new there), read as a declaration
-    /// at the start of a line, so a comment or a string naming it does not
-    /// count. That update (`feat/math-wide-scale`) adds `SwiftMath/LICENSE`;
-    /// without the update the file may be missing. Temporary: removed once
-    /// that branch is merged, so the pointer is then always enforced.
-    private func engineHasItsOwnLicence() throws -> Bool {
-        let declaration = #"^\s*(?:(?:public|open|final|internal)\s+)*class\s+MTBoxed\b"#
-        for file in files(under: Self.sources.appendingPathComponent("SwiftMath")) where file.pathExtension == "swift" {
-            let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
-            if lines.contains(where: { $0.range(of: declaration, options: .regularExpression) != nil }) { return true }
-        }
-        return false
     }
 
     // MARK: - The document itself
