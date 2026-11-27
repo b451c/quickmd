@@ -452,9 +452,9 @@ final class PrintPagesTests: XCTestCase {
         XCTAssertEqual(PageNumbers.color(options: standard), standard.palette.nsColor(standard.palette.secondaryText),
                        "so the default number takes the secondary role")
         XCTAssertEqual(PageNumbers.contrast(.black, on: .white), 21, accuracy: 0.01, "the ratio itself")
-        // The one theme whose own body text reads under 4.5 : 1 on its page
-        // (4.13 : 1): its number is its text, as the rule says.
-        XCTAssertEqual(underTheBar, ["\(ThemeName.solarizedLight) light", "\(ThemeName.solarizedLight) dark"])
+        // No built-in theme's body text reads under 4.5 : 1 on its page since
+        // 1.17 (Solarized Light's read at 4.13 : 1 before, `ReadableRoles`).
+        XCTAssertEqual(underTheBar, [])
     }
 
     // MARK: The options

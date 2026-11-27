@@ -46,8 +46,8 @@ enum MathColorRule {
 
     /// The contrast at which the formula's own colour still counts as
     /// reading on a box (WCAG's 3 : 1 for large text; every built-in theme's
-    /// text colour has 3.6 : 1 or more on each of its grounds, Solarized
-    /// Light's header band the lowest). The formula's own colour is the
+    /// text colour has 4.5 : 1 or more on each of its grounds since 1.17,
+    /// `ReadableRoles`). The formula's own colour is the
     /// theme's choice and is never moved; only the author's colours are.
     static let formulaInkMinimumContrast: CGFloat = 3
 

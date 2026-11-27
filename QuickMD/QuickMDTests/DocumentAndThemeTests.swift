@@ -234,11 +234,12 @@ final class ReadableRolesTests: XCTestCase {
 
     // MARK: The built-in palettes
 
-    /// What a built-in palette still draws below the minimum, by name, until
-    /// the owner's board decides it (empty: none).
+    /// What a built-in palette draws below the minimum on purpose, by name
+    /// (board Q-B, variant 1: Solarized's token colours as designed, code
+    /// is not prose; its text, footnotes and links read).
     let pendingBuiltInRoles: [String: Set<ReadableRoles.Role>] = [
-        ThemeName.solarizedLight: Set(ReadableRoles.Role.allCases),
-        ThemeName.solarizedDark: Set(ReadableRoles.Role.allCases),
+        ThemeName.solarizedLight: [.keyword, .string, .comment, .number, .type],
+        ThemeName.solarizedDark: [.keyword, .string, .comment, .number, .type],
     ]
 
     /// Every text role of every built-in palette reads on each ground it is

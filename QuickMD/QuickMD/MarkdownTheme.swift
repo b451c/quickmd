@@ -135,8 +135,9 @@ struct MarkdownTheme: Sendable, Identifiable {
     // pinned). Where a palette's published colour did not read (audit of
     // 2026-11-27), the palette's own published tone that does (Gruvbox's
     // fg3, GitHub's gray-6), else the same hue with only its lightness moved
-    // (Nord's muted roles, Dracula's comment, the system blue of Auto). The
-    // quote colour draws the bars only and is left as the palette has it.
+    // (Nord's muted roles, Dracula's comment, the system blue of Auto);
+    // Solarized Dark's body is its own base1. The quote colour draws the
+    // bars only and is left as the palette has it.
 
     private static let _autoLight = MarkdownTheme(
         name: ThemeName.auto,
@@ -180,9 +181,9 @@ struct MarkdownTheme: Sendable, Identifiable {
     private static let _solarizedLight = MarkdownTheme(
         name: ThemeName.solarizedLight,
         isDark: false,
-        textColor: Color(hex: "657B83"),
-        secondaryTextColor: Color(hex: "93A1A1"),
-        linkColor: Color(hex: "268BD2"),
+        textColor: Color(hex: "516C75"),
+        secondaryTextColor: Color(hex: "5E6B6B"),
+        linkColor: Color(hex: "006DAD"),
         blockquoteColor: Color(hex: "93A1A1"),
         backgroundColor: Color(hex: "FDF6E3"),
         codeBackgroundColor: Color(hex: "EEE8D5"),
@@ -193,16 +194,16 @@ struct MarkdownTheme: Sendable, Identifiable {
         commentColor: Color(hex: "93A1A1"),
         numberColor: Color(hex: "D33682"),
         typeColor: Color(hex: "B58900"),
-        checkboxColor: Color(hex: "859900")
+        checkboxColor: Color(hex: "849700")
     )
 
     // Solarized Dark — dark blue background (#002B36), light text
     private static let _solarizedDark = MarkdownTheme(
         name: ThemeName.solarizedDark,
         isDark: true,
-        textColor: Color(hex: "839496"),
-        secondaryTextColor: Color(hex: "586E75"),
-        linkColor: Color(hex: "268BD2"),
+        textColor: Color(hex: "93A1A1"),
+        secondaryTextColor: Color(hex: "869DA4"),
+        linkColor: Color(hex: "3E9FE7"),
         blockquoteColor: Color(hex: "586E75"),
         backgroundColor: Color(hex: "002B36"),
         codeBackgroundColor: Color(hex: "073642"),
