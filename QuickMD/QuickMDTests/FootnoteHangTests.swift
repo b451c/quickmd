@@ -177,14 +177,25 @@ final class FootnoteHangTests: XCTestCase {
     }
 
     /// What the list measures at is what it draws at: the row's height is
-    /// the hung text's (the measurer and the view lay out the same string).
+    /// the hung text's (the measurer and the view lay out the same string),
+    /// and the hang is in it — the hung lines are shorter, so the list never
+    /// takes fewer lines than the same notes laid out flush, and more at
+    /// some width (where a line no longer fits).
     func testTheMeasuredHeightIsTheDrawnOne() throws {
         let list = try listText()
+        let flush = NSMutableAttributedString(attributedString: list)
+        let ruleEnd = (list.string as NSString).range(of: "\n").location + 1
+        flush.removeAttribute(.paragraphStyle, range: NSRange(location: ruleEnd, length: flush.length - ruleEnd))
+        var hangCostsLines = false
         for width: CGFloat in [496, 336] {
             let view = textView(list, width: width)
             let drawn = ceil(view.layoutManager!.usedRect(for: view.textContainer!).height)
             XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: list, width: width), drawn, "width \(width)")
+            let flushHeight = BlockHeightMeasurer.exactHeight(text: flush, width: width)
+            XCTAssertGreaterThanOrEqual(drawn, flushHeight, "width \(width)")
+            hangCostsLines = hangCostsLines || drawn > flushHeight
         }
+        XCTAssertTrue(hangCostsLines, "the measured height holds the hang")
     }
 
     /// The hang only adds indents: a paragraph style a line already has
