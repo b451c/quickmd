@@ -1017,8 +1017,9 @@ struct MarkdownRenderer: Sendable {
         for run in text.runs {
             var piece = AttributedString(text[run.range])
             let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
-            let size = run[AttributeScopes.AppKitAttributes.FontAttribute.self].map { $0.pointSize * ratio } ?? scaled(12)
-            if let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self] {
+            let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self]
+            let size = font.map { $0.pointSize * ratio } ?? scaled(12)
+            if let font {
                 let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
                 let bold = font.fontDescriptor.symbolicTraits.contains(.bold)
                     || (traits?[.weight] as? CGFloat ?? 0) >= NSFont.Weight.semibold.rawValue
