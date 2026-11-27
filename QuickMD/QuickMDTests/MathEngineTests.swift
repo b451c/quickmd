@@ -3781,6 +3781,66 @@ final class MathEngineTests: XCTestCase {
         XCTAssertLessThanOrEqual(MathFormula.geometryCostForTesting, MathFormula.geometryBudget)
     }
 
+    /// Round 11, R2: the same formula at the same width in two themes is two
+    /// pictures, each drawn in its own ink on its own ground — on one line
+    /// and broken (the lines chosen are the same; the stacked picture is
+    /// not). A key without the ink and the ground (`StackKey`, the one-line
+    /// key) passed every other test: after a theme switch the other theme's
+    /// ink would be drawn. Controls: `StackKey` without the colours; the
+    /// one-line key without them.
+    @MainActor
+    func testTwoThemesDrawTwoPicturesEachInItsInk() {
+        MathFormula.resetCachesForTesting()
+        let red = NSColor(srgbRed: 0.8, green: 0.1, blue: 0.1, alpha: 1)
+        let blue = NSColor(srgbRed: 0.35, green: 0.55, blue: 1, alpha: 1)
+        let themes: [(ink: NSColor, ground: NSColor)] = [(red, .white), (blue, .black)]
+        for (latex, column) in [("a + b = c", CGFloat(600)), (Self.wideBoard[0], 400)] {
+            var layouts: [MathFormula.Typeset] = []
+            for theme in themes {
+                // Measured, then drawn, as a row is.
+                _ = MathFormula.displayBox(latex, fontSize: 20, textColor: theme.ink, background: theme.ground,
+                                           columnWidth: column)
+                guard let block = MathFormula.displayBlock(latex, fontSize: 20, textColor: theme.ink,
+                                                           background: theme.ground, columnWidth: column) else {
+                    return XCTFail(latex)
+                }
+                layouts.append(block.layout)
+            }
+            XCTAssertEqual(layouts[0].lineCount, layouts[1].lineCount, "\(latex.prefix(20)): the same lines")
+            XCTAssertEqual(layouts[0].lineCount > 1, column == 400, "\(latex.prefix(20)): one line and broken")
+            XCTAssertFalse(layouts[0].display === layouts[1].display, "\(latex.prefix(20)): two pictures")
+            for (index, theme) in themes.enumerated() {
+                let other = themes[1 - index].ink
+                let core = Self.strongestInk(of: layouts[index], on: theme.ground)
+                XCTAssertLessThan(Self.distance(core, theme.ink), 0.12, "\(latex.prefix(20)) theme \(index): its ink")
+                XCTAssertGreaterThan(Self.distance(core, other), 0.4, "\(latex.prefix(20)) theme \(index): not the other's")
+            }
+        }
+    }
+
+    /// The pixel of `typeset` drawn on `ground` farthest from the ground: a
+    /// glyph's core, drawn in the formula's ink.
+    private static func strongestInk(of typeset: MathFormula.Typeset, on ground: NSColor) -> NSColor {
+        let image = MathFormula.rendered(typeset).image
+        let rep = bitmap(image.size, background: ground) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
+        var strongest = ground, farthest: CGFloat = -1
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let away = distance(pixel, ground)
+                if away > farthest { farthest = away; strongest = pixel }
+            }
+        }
+        return strongest
+    }
+
+    /// The largest channel difference of two colours in sRGB.
+    private static func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        guard let a = a.usingColorSpace(.sRGB), let b = b.usingColorSpace(.sRGB) else { return 1 }
+        return max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                   abs(a.blueComponent - b.blueComponent))
+    }
+
     // MARK: - Round 11: the formula caches bounded by what they hold
 
     /// The generated corpus of the cost probes and the window run: sums,
