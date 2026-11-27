@@ -195,10 +195,11 @@ final class ColumnFloorTests: XCTestCase {
         let required = ColumnFloor.requiredContentWidth(sidebars: ColumnFloor.sidebarsWidth(documentList: 220,
                                                                                             contents: false))
         let frame = ColumnFloor.grownFrame(for: window, required: required,
-                                           at: .sidebarsChanged(byDragHere: false), isChangingFullScreen: false)
+                                           at: .sidebarsChanged(byDragHere: false), isChangingFullScreen: false,
+                                           screenFrame: screen)
         XCTAssertEqual(frame?.width, 626)
         XCTAssertNil(ColumnFloor.grownFrame(for: window, required: required, at: .windowChanged,
-                                            isChangingFullScreen: false))
+                                            isChangingFullScreen: false, screenFrame: screen))
     }
 
     // MARK: - Dragging the Documents sidebar

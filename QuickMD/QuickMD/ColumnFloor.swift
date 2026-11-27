@@ -185,12 +185,14 @@ extension ColumnFloor.Room {
 extension ColumnFloor {
     /// The frame `window` should grow to at `moment` so that it has
     /// `required` points of content, or nil (`mayGrow`, `grownFrame`).
+    /// `screenFrame`: the visible frame it may use — the screen it is on (or
+    /// the main one) unless the caller says (tests: constraint 28).
     static func grownFrame(for window: NSWindow, required: CGFloat, at moment: Moment,
-                           isChangingFullScreen: Bool) -> NSRect? {
+                           isChangingFullScreen: Bool, screenFrame: NSRect?? = nil) -> NSRect? {
         let room = Room(window, isChangingFullScreen: isChangingFullScreen)
         guard mayGrow(at: moment, room: room) else { return nil }
         return grownFrame(windowFrame: window.frame, contentWidth: room.contentWidth,
                           requiredContentWidth: required,
-                          screenFrame: (window.screen ?? NSScreen.main)?.visibleFrame)
+                          screenFrame: screenFrame ?? (window.screen ?? NSScreen.main)?.visibleFrame)
     }
 }

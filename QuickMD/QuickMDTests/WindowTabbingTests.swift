@@ -213,7 +213,8 @@ final class WindowTabbingTests: XCTestCase {
         WindowConfigurator.sizeOnAttach(window, merged: false) { attached in
             widthWhenSized = attached.frame.width
             if let frame = ColumnFloor.grownFrame(for: attached, required: required, at: .windowSized,
-                                                  isChangingFullScreen: false) {
+                                                  isChangingFullScreen: false,
+                                                  screenFrame: NSRect(x: 0, y: 0, width: 1440, height: 900)) {
                 attached.setFrame(frame, display: false)
             }
         }
