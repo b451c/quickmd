@@ -402,7 +402,17 @@ final class PrintPreparationTests: XCTestCase {
     /// Print's look is decided by the print job itself and is the standard
     /// one: the job takes no theme from anyone (review of T3b: Print built
     /// from the window's theme printed dark in a Dracula window).
-    func testEveryPreparationOfAPrintIsTheStandardLook() async {
+    /// Run with Export's "Use the current theme" switch ON (a suite added to
+    /// the standard defaults, removed after): a Print that read it would
+    /// show here (D2 of the T3b delta review: with the switch off a Print
+    /// built by `forExport` passed).
+    func testEveryPreparationOfAPrintIsTheStandardLook() async throws {
+        let suite = try TemporaryDefaults("PrintLook")
+        defer { suite.remove() }
+        suite.defaults.set(true, forKey: ExportOptions.usesCurrentThemeKey)
+        UserDefaults.standard.addSuite(named: suite.suiteName)
+        defer { UserDefaults.standard.removeSuite(named: suite.suiteName) }
+        XCTAssertTrue(ExportOptions.usesCurrentTheme(), "the switch is ON while this Print is prepared")
         let job = Job([State(currentText: "# B"), State(currentText: "# C"), State(currentText: "# C")])
         _ = await job.run(text: "# A")
         XCTAssertEqual(job.looks.count, 3, "every preparation is told the look")

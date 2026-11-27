@@ -632,6 +632,8 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 2, "the measuring and the drawing pass")
         XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\("#, in: code), 2,
                        "each pass renders its block through printedBlock (width, height, colour scheme)")
+        XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\([^;]*?\),\s*width: contentWidth\)"#,
+                             in: code), 2, "both passes at the page's content width: measured as drawn")
         XCTAssertEqual(count(#"\.environment\(\\\.colorScheme"#, in: code), 0,
                        "the colour scheme only through printedBlock")
         // Every page begun in its colour.
