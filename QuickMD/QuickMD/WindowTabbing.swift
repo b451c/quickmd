@@ -286,8 +286,13 @@ enum WindowSizeMemory {
                     ?? weakCandidates.lazy.compactMap(\.window).first else { return }
             let target = host.tabGroup?.selectedWindow ?? host
             guard !target.styleMask.contains(.fullScreen) else { return }
+            // The window's minimum now is the viewer's (SwiftUI lowered it in
+            // the update that ended side by side): the column's floor for the
+            // sidebars it shows (`ColumnFloor`).
+            let minimum = target.frameRect(forContentRect: NSRect(origin: .zero, size: target.contentMinSize)).width
             let frame = SideBySideGrowthState.restoredFrame(current: target.frame, width: width,
-                                                           screen: (target.screen ?? NSScreen.main)?.visibleFrame)
+                                                           screen: (target.screen ?? NSScreen.main)?.visibleFrame,
+                                                           minimumWidth: minimum)
             target.setFrame(frame, display: true, animate: false)
             sideBySideGrowth.didGiveBack(group: group(target))
         }

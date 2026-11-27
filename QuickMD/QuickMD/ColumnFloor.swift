@@ -20,13 +20,21 @@ import AppKit
 ///   `minWidth` is above its frame by itself — to the right and past the
 ///   screen's edge (measured, macOS 27) — and a full-screen frame, a Split
 ///   View tile or a small screen cannot give more.
+/// - Showing a sidebar in a window too narrow for it grows the window by what
+///   is missing (`grownFrame`): to the right, moved left only as far as the
+///   screen's visible frame needs, as side by side does — but never refused:
+///   on a screen too small the window gets the screen's width and the column
+///   takes what is left. Hiding gives nothing back (no state is kept: the
+///   size is the reader's from then on).
 /// - Tabs: AppKit hands the group's frame to a tab when it is selected
 ///   (measured), and SwiftUI then grows that window to its own minimum —
-///   so only the SELECTED tab carries its minimum; a hidden tab's is the
-///   plain 400 (`Room.isVisibleTab`). A tab switch therefore never resizes
-///   the window (constraint 11).
+///   so only the SELECTED tab carries its minimum and may grow the window;
+///   a hidden tab's minimum is the plain 400 (`Room.isVisibleTab`). A tab
+///   switch therefore never resizes the window (constraint 11); a tab that
+///   needs more than the window has shows a narrower column until a sidebar
+///   changes or the reader widens the window (`mayGrow`).
 /// - Side by side keeps its own rule (`SideBySideLayout`: 700 + sidebars)
-///   and shares the tab and full-screen rules.
+///   and shares the growth, the tab and the full-screen rules.
 enum ColumnFloor {
     /// The list of a window without sidebars: the column's floor.
     static let listWidth: CGFloat = SideBySideLayout.standardMinimumWidth
@@ -58,6 +66,8 @@ enum ColumnFloor {
         var contentWidth: CGFloat
         /// A window of its own, or the selected tab of its group.
         var isVisibleTab: Bool
+        /// Full screen or a Split View tile: the system decides the frame.
+        var isFullScreen: Bool
         /// Between will- and did-Enter/Exit full screen: the frame is about
         /// to become one the system picks (the one from before full screen,
         /// a tile's), which may be narrower than any minimum set now.
@@ -72,15 +82,78 @@ enum ColumnFloor {
         guard let room, room.isVisibleTab, !room.isChangingFullScreen else { return listWidth }
         return SideBySideLayout.minimumContentWidth(required: required, contentWidth: room.contentWidth)
     }
+
+    /// Why the floor is looked at again.
+    enum Moment: Equatable {
+        /// A sidebar was shown, hidden or got another width (headings came,
+        /// reading mode ended, another window's drag). `byDragHere`: the
+        /// reader drags this window's own Documents sidebar.
+        case sidebarsChanged(byDragHere: Bool)
+        /// The window got its first size (opened, restored at launch).
+        case windowSized
+        /// The window left full screen (or a tile) and has its own frame again.
+        case fullScreenEnded
+        /// Anything else: a tab selected, full screen entered.
+        case windowChanged
+    }
+
+    /// May the window grow at `moment`? Only the visible tab, never in full
+    /// screen or a tile, never for the reader's own drag and never on a tab
+    /// switch (constraint 11).
+    static func mayGrow(at moment: Moment, room: Room) -> Bool {
+        guard room.isVisibleTab, !room.isFullScreen, !room.isChangingFullScreen else { return false }
+        switch moment {
+        case .sidebarsChanged(let byDragHere): return !byDragHere
+        case .windowSized, .fullScreenEnded: return true
+        case .windowChanged: return false
+        }
+    }
+
+    /// The frame that gives a window at `windowFrame` (content
+    /// `contentWidth` wide) `requiredContentWidth`, or nil when it has it
+    /// or cannot get wider. It grows to the right keeping its top and moves
+    /// left only as far as `screenFrame` needs; wider than the screen it
+    /// gets the screen's width. Side by side's entry uses the same growth
+    /// but refuses a screen too small first (`SideBySideLayout.fit`).
+    static func grownFrame(windowFrame: NSRect, contentWidth: CGFloat, requiredContentWidth: CGFloat,
+                           screenFrame: NSRect?) -> NSRect? {
+        let missing = (requiredContentWidth - contentWidth).rounded(.up)
+        guard missing > 0 else { return nil }
+        var frame = windowFrame
+        frame.size.width += missing
+        if let screen = screenFrame {
+            if frame.width > screen.width { frame.size.width = max(screen.width, windowFrame.width) }
+            if frame.maxX > screen.maxX { frame.origin.x = screen.maxX - frame.width }
+            if frame.minX < screen.minX { frame.origin.x = screen.minX }
+        }
+        return frame.width > windowFrame.width ? frame : nil
+    }
 }
 
 // MARK: - The window
 
 extension ColumnFloor.Room {
-    /// What `window` offers now.
-    init(_ window: NSWindow, isChangingFullScreen: Bool) {
+    /// What `window` offers now. `isVisibleTab`: when the caller knows it
+    /// (the window that just became key is its group's selected tab,
+    /// whatever order AppKit updates `selectedWindow` in); nil: the group's
+    /// selected window decides.
+    init(_ window: NSWindow, isChangingFullScreen: Bool, isVisibleTab: Bool? = nil) {
         self.init(contentWidth: window.contentView?.frame.width ?? window.frame.width,
-                  isVisibleTab: (window.tabGroup?.selectedWindow ?? window) === window,
+                  isVisibleTab: isVisibleTab ?? ((window.tabGroup?.selectedWindow ?? window) === window),
+                  isFullScreen: window.styleMask.contains(.fullScreen),
                   isChangingFullScreen: isChangingFullScreen)
+    }
+}
+
+extension ColumnFloor {
+    /// The frame `window` should grow to at `moment` so that it has
+    /// `required` points of content, or nil (`mayGrow`, `grownFrame`).
+    static func grownFrame(for window: NSWindow, required: CGFloat, at moment: Moment,
+                           isChangingFullScreen: Bool) -> NSRect? {
+        let room = Room(window, isChangingFullScreen: isChangingFullScreen)
+        guard mayGrow(at: moment, room: room) else { return nil }
+        return grownFrame(windowFrame: window.frame, contentWidth: room.contentWidth,
+                          requiredContentWidth: required,
+                          screenFrame: (window.screen ?? NSScreen.main)?.visibleFrame)
     }
 }

@@ -3,15 +3,42 @@
 //  QuickMDTests
 //
 //  The document column's floor (T5i): the window's minimum for the sidebars
-//  shown, never more than the window has, and the tab rule.
+//  shown, never more than the window has, the tab rule, and the growth when
+//  a sidebar is shown in a window too narrow for it.
 //
 
 import AppKit
 import XCTest
 
 final class ColumnFloorTests: XCTestCase {
-    private func room(_ width: CGFloat, visible: Bool = true, changingFullScreen: Bool = false) -> ColumnFloor.Room {
-        ColumnFloor.Room(contentWidth: width, isVisibleTab: visible, isChangingFullScreen: changingFullScreen)
+    private func room(_ width: CGFloat, visible: Bool = true, fullScreen: Bool = false,
+                      changingFullScreen: Bool = false) -> ColumnFloor.Room {
+        ColumnFloor.Room(contentWidth: width, isVisibleTab: visible, isFullScreen: fullScreen,
+                         isChangingFullScreen: changingFullScreen)
+    }
+
+    private let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    private var windows: [NSWindow] = []
+
+    override func tearDown() {
+        windows.forEach { $0.close() }
+        windows = []
+        super.tearDown()
+    }
+
+    private func window(width: CGFloat) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 400),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        windows.append(window)
+        return window
+    }
+
+    /// Runs the main queue until what is already queued on it has run.
+    private func drainMainQueue() {
+        var drained = false
+        DispatchQueue.main.async { drained = true }
+        while !drained { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
     }
 
     private func required(documentList: CGFloat? = nil, contents: Bool = false) -> CGFloat {
@@ -82,11 +109,102 @@ final class ColumnFloorTests: XCTestCase {
     // MARK: - The window
 
     func testAWindowOfItsOwnIsTheVisibleTab() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 626, height: 400),
-                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        let room = ColumnFloor.Room(window, isChangingFullScreen: false)
-        XCTAssertEqual(room, self.room(626))
+        XCTAssertEqual(ColumnFloor.Room(window(width: 626), isChangingFullScreen: false), room(626))
+    }
+
+    // MARK: - Growing for a sidebar shown
+
+    private func grown(_ frame: NSRect, content: CGFloat? = nil, required: CGFloat,
+                       screen: NSRect?) -> NSRect? {
+        ColumnFloor.grownFrame(windowFrame: frame, contentWidth: content ?? frame.width,
+                               requiredContentWidth: required, screenFrame: screen)
+    }
+
+    func testANarrowWindowGrowsByWhatIsMissingToTheRightKeepingItsTop() {
+        XCTAssertEqual(grown(NSRect(x: 100, y: 200, width: 450, height: 600), required: 626, screen: screen),
+                       NSRect(x: 100, y: 200, width: 626, height: 600))
+    }
+
+    func testTheGrowthIsWhatTheContentMisses() {
+        // A frame wider than its content: the frame gets the missing points.
+        XCTAssertEqual(grown(NSRect(x: 0, y: 0, width: 452, height: 600), content: 450, required: 626, screen: screen),
+                       NSRect(x: 0, y: 0, width: 628, height: 600))
+        // A fraction of a point still grows a whole one.
+        XCTAssertEqual(grown(NSRect(x: 0, y: 0, width: 625.5, height: 600), required: 626, screen: screen)?.width,
+                       626.5)
+    }
+
+    func testAtTheScreensEdgeItMovesLeftOnlyAsFarAsNeeded() {
+        XCTAssertEqual(grown(NSRect(x: 1000, y: 0, width: 450, height: 600), required: 847, screen: screen),
+                       NSRect(x: 593, y: 0, width: 847, height: 600))
+    }
+
+    func testAScreenTooSmallGivesTheScreensWidthInsteadOfRefusing() {
+        // The sidebar still opens; the column takes what is left.
+        XCTAssertEqual(grown(NSRect(x: 300, y: 0, width: 800, height: 600), required: 1600, screen: screen),
+                       NSRect(x: 0, y: 0, width: 1440, height: 600))
+        // Already as wide as the screen: nothing to do, the window is not moved.
+        XCTAssertNil(grown(NSRect(x: 0, y: 0, width: 1440, height: 600), required: 1600, screen: screen))
+    }
+
+    func testAWindowThatHasTheRoomDoesNotChange() {
+        XCTAssertNil(grown(NSRect(x: 0, y: 0, width: 847, height: 600), required: 847, screen: screen))
+        XCTAssertNil(grown(NSRect(x: 0, y: 0, width: 900, height: 600), required: 626, screen: screen))
+    }
+
+    func testWithoutAScreenItGrowsInPlace() {
+        XCTAssertEqual(grown(NSRect(x: 1300, y: 0, width: 450, height: 600), required: 626, screen: nil),
+                       NSRect(x: 1300, y: 0, width: 626, height: 600))
+    }
+
+    func testOnlyTheVisibleTabOutsideFullScreenMayGrow() {
+        let shown = ColumnFloor.Moment.sidebarsChanged(byDragHere: false)
+        XCTAssertTrue(ColumnFloor.mayGrow(at: shown, room: room(450)))
+        XCTAssertFalse(ColumnFloor.mayGrow(at: shown, room: room(450, visible: false)), "a hidden tab")
+        XCTAssertFalse(ColumnFloor.mayGrow(at: shown, room: room(450, fullScreen: true)), "full screen, a tile")
+        XCTAssertFalse(ColumnFloor.mayGrow(at: shown, room: room(450, changingFullScreen: true)))
+    }
+
+    func testWhichMomentsMayGrow() {
+        XCTAssertTrue(ColumnFloor.mayGrow(at: .sidebarsChanged(byDragHere: false), room: room(450)))
+        XCTAssertFalse(ColumnFloor.mayGrow(at: .sidebarsChanged(byDragHere: true), room: room(450)),
+                       "the reader's own drag never grows the window")
+        XCTAssertTrue(ColumnFloor.mayGrow(at: .windowSized, room: room(450)))
+        XCTAssertTrue(ColumnFloor.mayGrow(at: .fullScreenEnded, room: room(450)))
+        XCTAssertFalse(ColumnFloor.mayGrow(at: .windowChanged, room: room(450)), "a tab switch never resizes")
+    }
+
+    func testARealWindowGrowsToTheFloorForTheSidebarsShown() {
+        let window = window(width: 450)
+        let required = ColumnFloor.requiredContentWidth(sidebars: ColumnFloor.sidebarsWidth(documentList: 220,
+                                                                                            contents: false))
+        let frame = ColumnFloor.grownFrame(for: window, required: required,
+                                           at: .sidebarsChanged(byDragHere: false), isChangingFullScreen: false)
+        XCTAssertEqual(frame?.width, 626)
+        XCTAssertNil(ColumnFloor.grownFrame(for: window, required: required, at: .windowChanged,
+                                            isChangingFullScreen: false))
+    }
+
+    // MARK: - Side by side's give-back
+
+    func testTheWidthGivenBackKeepsTheWindowsMinimum() {
+        XCTAssertEqual(SideBySideGrowthState.restoredFrame(current: NSRect(x: 100, y: 0, width: 1150, height: 600),
+                                                          width: 450, screen: screen, minimumWidth: 626),
+                       NSRect(x: 100, y: 0, width: 626, height: 600))
+        XCTAssertEqual(SideBySideGrowthState.restoredFrame(current: NSRect(x: 100, y: 0, width: 1150, height: 600),
+                                                          width: 800, screen: screen, minimumWidth: 626),
+                       NSRect(x: 100, y: 0, width: 800, height: 600))
+    }
+
+    /// The real glue: side by side grew a window from 450; a sidebar shown
+    /// meanwhile makes the window's minimum 626 — the give-back stops there.
+    func testWindowSizeMemoryGivesBackNoLessThanTheWindowsMinimum() {
+        let window = window(width: 1150)
+        window.contentMinSize = NSSize(width: 626, height: 300)
+        WindowSizeMemory.sideBySideDidGrow(window, from: NSSize(width: 450, height: window.frame.height))
+        WindowSizeMemory.sideBySideDidEnd(window)
+        drainMainQueue()
+        XCTAssertFalse(WindowSizeMemory.sideBySideGrowth.isGrown(group: [ObjectIdentifier(window).hashValue]))
+        XCTAssertEqual(window.frame.width, 626)
     }
 }
