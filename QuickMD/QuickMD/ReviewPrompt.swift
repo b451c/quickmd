@@ -169,6 +169,25 @@ struct ReviewPrompt {
     }
 }
 
+// MARK: - Which windows take part
+
+/// Which document windows the rating prompt counts and may appear over: a
+/// document the reader opened, once it has rendered. A document inside the
+/// app's bundle (Help ▸ Acknowledgements, `BundledDocuments`) is QuickMD's own
+/// text, not a sign of use: it is neither counted as an open nor shown the
+/// prompt. While Source Edit shows, the open still counts (it rendered first)
+/// but no prompt appears. Pure, so `ReviewPromptTrigger`'s rule is tested.
+struct ReviewPromptEligibility: Equatable {
+    let isRendered: Bool
+    let isEditing: Bool
+    let isBundledDocument: Bool
+
+    /// This window's open is recorded (once per window, by the trigger).
+    var countsOpen: Bool { isRendered && !isBundledDocument }
+    /// The 60 s display run may start in this window.
+    var mayAsk: Bool { countsOpen && !isEditing }
+}
+
 // MARK: - Continuous display countdown
 
 /// "The window has been on screen for 60 s in one go." Fed by a periodic tick

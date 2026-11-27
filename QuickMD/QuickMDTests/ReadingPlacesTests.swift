@@ -763,28 +763,85 @@ final class ReadingPlacesTests: XCTestCase {
 
     // MARK: - Files that are never remembered
 
-    /// A document inside the app (Help ▸ Acknowledgements) is never
-    /// remembered: no lookup, no save.
-    func testADocumentInsideTheAppIsNeverRemembered() {
-        let app = URL(fileURLWithPath: "/Applications/QuickMD.app", isDirectory: true)
-        XCTAssertFalse(ReadingPlaces.isRemembered(URL(fileURLWithPath: "/Applications/QuickMD.app/Contents/Resources/Acknowledgements.md"),
-                                                  appBundle: app))
-        XCTAssertFalse(ReadingPlaces.isRemembered(URL(fileURLWithPath: "/Applications/QuickMD.app/Contents/../Contents/x.md"),
-                                                  appBundle: app))
-        XCTAssertTrue(ReadingPlaces.isRemembered(URL(fileURLWithPath: "/Applications/QuickMD.app2/notes.md"), appBundle: app),
-                      "a sibling whose name only starts the same")
-        XCTAssertTrue(ReadingPlaces.isRemembered(URL(fileURLWithPath: "/Users/someone/notes.md"), appBundle: app))
-        XCTAssertFalse(ReadingPlaces.isRemembered(URL(string: "https://example.com/notes.md")!, appBundle: app))
-        // The app's own hook asks the running bundle.
-        XCTAssertFalse(ReadingPlaces.isRemembered(Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/x.md")))
+    /// Help ▸ Acknowledgements as the app opens it: inside the RUNNING
+    /// bundle (`BundledDocuments.contains`: the test runner's bundle here,
+    /// the app's in the app; the file need not exist).
+    private var acknowledgements: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Acknowledgements.md", isDirectory: false)
+    }
 
-        let bundled = URL(fileURLWithPath: "/Applications/QuickMD.app/Contents/Resources/Acknowledgements.md")
-        let places = ReadingPlacesStore(defaults: suite.defaults,
-                                        mayRemember: { ReadingPlaces.isRemembered($0, appBundle: app) })
-        let blocks = parse(paragraphs(10).joined(separator: "\n\n"))
-        places.save(place(5, in: blocks), for: bundled, key: key(bundled))
-        XCTAssertNil(places.entry(for: bundled, key: key(bundled)))
-        XCTAssertNil(suite.defaults.object(forKey: ReadingPlacesStore.defaultsKey))
+    /// A document inside the app (Help ▸ Acknowledgements) is never
+    /// remembered: the hook is THE gate the recent list asks,
+    /// `BundledDocuments.contains` (its spellings — `..`, symlinks,
+    /// firmlinks, letter case — are pinned in `AcknowledgementsTests`).
+    func testADocumentInsideTheAppIsNeverRemembered() {
+        let bundle = Bundle.main.bundleURL.path
+        XCTAssertFalse(ReadingPlaces.isRemembered(acknowledgements))
+        XCTAssertFalse(ReadingPlaces.isRemembered(URL(fileURLWithPath: bundle + "//Contents/./Resources/x.md")),
+                       "another spelling of a file inside")
+        XCTAssertTrue(ReadingPlaces.isRemembered(URL(fileURLWithPath: bundle + "2/notes.md")),
+                      "a sibling whose name only starts the same")
+        XCTAssertTrue(ReadingPlaces.isRemembered(url("notes")))
+        XCTAssertFalse(ReadingPlaces.isRemembered(URL(string: "https://example.com/notes.md")!))
+    }
+
+    /// Help ▸ Acknowledgements opened, scrolled (the reader leaves it at
+    /// every save point, each time further down) and closed, through the
+    /// store as the app makes it (its default hook): the store holds no
+    /// entry for it, and the places of two other documents read through the
+    /// same store before it stay untouched — the same entries in the same
+    /// order, the defaults as they wrote them, nothing written since, the
+    /// same after a relaunch. Negative controls (each checked by breaking
+    /// the code on purpose): `isRemembered` without its
+    /// `BundledDocuments.contains` term, or `save` without its hook → an
+    /// entry for it, first in the order.
+    func testAcknowledgementsOpenedScrolledAndClosedStoresNoPlace() {
+        let places = ReadingPlacesStore(defaults: suite.defaults)
+        let blocks = parse(paragraphs(40).joined(separator: "\n\n"))
+        func read(_ url: URL, leavingAt rows: [Int]) {
+            let window = UUID()
+            places.windowOpened(window)
+            _ = places.entry(for: url, key: key(url))
+            places.window(window, hasKey: key(url))
+            let points = ReadingPlacesStore.SavePoint.allCases.filter { $0 != .windowCloses }
+            for (point, row) in zip(points, rows) {
+                places.readerLeaves(window, url: url, place: place(row, in: blocks), at: point)
+            }
+            places.readerLeaves(window, url: url, place: place(rows[rows.count - 1], in: blocks), at: .windowCloses)
+        }
+        read(url("a"), leavingAt: [5])
+        read(url("b"), leavingAt: [3, 9])
+        let before = places.entries
+        XCTAssertEqual(before.map(\.path), [key(url("b")), key(url("a"))], "the others are remembered through the same hook")
+        XCTAssertEqual(before.map(\.line), [blocks[9].sourceLine, blocks[5].sourceLine])
+        let written = suite.defaults.data(forKey: ReadingPlacesStore.defaultsKey)
+        XCTAssertNotNil(written)
+        #if DEBUG
+        let writes = places.writes
+        #endif
+
+        read(acknowledgements, leavingAt: [4, 12, 20, 31])
+
+        XCTAssertNil(places.entry(for: acknowledgements, key: key(acknowledgements)))
+        XCTAssertFalse(places.entries.contains { $0.path == key(acknowledgements) }, "no entry for it")
+        XCTAssertEqual(places.entries, before, "the other documents' places are untouched")
+        XCTAssertEqual(suite.defaults.data(forKey: ReadingPlacesStore.defaultsKey), written)
+        #if DEBUG
+        XCTAssertEqual(places.writes, writes, "nothing written for it")
+        #endif
+        XCTAssertEqual(ReadingPlacesStore(defaults: suite.defaults).entries, before, "relaunched: the same")
+    }
+
+    /// Never looked up: even with a place stored under its key (a build
+    /// without the gate, a hand-edited preference), opening it finds none,
+    /// while the other documents' places are found as always. Negative
+    /// control: `entry(for:key:)` without its hook → the stored place.
+    func testAcknowledgementsIsNeverLookedUp() {
+        let stored = ReadingPlaces(entries: [entry(key(acknowledgements), line: 8), entry(key(url("a")), line: 4)])
+        suite.defaults.set(stored.encoded(), forKey: ReadingPlacesStore.defaultsKey)
+        let places = ReadingPlacesStore(defaults: suite.defaults)
+        XCTAssertNil(places.entry(for: acknowledgements, key: key(acknowledgements)))
+        XCTAssertEqual(places.entry(for: url("a"), key: key(url("a")))?.line, 4)
     }
 
     // MARK: - The cost of an opening
