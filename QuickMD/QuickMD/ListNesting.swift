@@ -81,10 +81,13 @@ struct ListNesting {
     /// (the definitions pre-pass: no paragraph is open after it).
     var awaitsItemContent: Bool { emptyItem != nil }
 
-    /// An HTML block (a container line, `containerLine`) runs to the next
-    /// blank line (CommonMark): a line indented four columns in it is the
-    /// block's, never top-level code (`<details>⏎    x`: GitHub keeps the
-    /// raw line). Read by `indentedCode`.
+    /// An HTML block runs on: CommonMark kinds 1, 6 and 7 end at the next
+    /// blank line, and a line indented four columns in one is the block's,
+    /// never top-level code — the README logo `<p align="center">⏎
+    /// <picture>⏎    <source …>` stays a picture, `<details>⏎    x` and an
+    /// MDX `<Card …>⏎    text` stay as they were (GitHub keeps the raw
+    /// lines). Set by `readIndentedCode`
+    /// (`MarkdownBlockParser.opensHTMLBlockToBlankLine`), cleared by `blank`.
     private var htmlBlockOpen = false
 
     /// An open item as an item LINE sees it when it asks whom it is drawn
@@ -289,7 +292,6 @@ struct ListNesting {
     mutating func containerLine(_ line: String, sourceLine: Int, endsInText: Bool) -> Owner? {
         let owner = block(startingAt: line)
         if endsInText { _ = text(line, sourceLine: sourceLine) }
-        htmlBlockOpen = true
         return owner
     }
 
@@ -317,9 +319,24 @@ struct ListNesting {
     ///   the line looks like (`Intro⏎⏎    - item` is code, as on GitHub),
     ///   unless an HTML block runs on (`htmlBlockOpen`).
     /// Returns the owning item (nil at the top level) and the columns to
-    /// take off every code line. The block loop and the definitions
-    /// pre-pass both ask it, so a definition in such code stays code in both.
-    func indentedCode(_ line: String) -> (owner: Owner?, columns: Int)? {
+    /// take off every code line. When the line is no code, notes whether it
+    /// opens an HTML block (`htmlBlockOpen`), which the next lines' answer
+    /// depends on. The block loop and the definitions pre-pass both read
+    /// every line they may start a block on through this, so they agree on
+    /// every code block and every HTML block: a definition in such code
+    /// stays code in both.
+    mutating func readIndentedCode(_ line: String) -> (owner: Owner?, columns: Int)? {
+        if let code = indentedCode(line) { return code }
+        if !htmlBlockOpen,
+           MarkdownBlockParser.opensHTMLBlockToBlankLine(line, contentColumn: contentColumn(owning: line),
+                                                         paragraphOpen: paragraphOpen) {
+            htmlBlockOpen = true
+        }
+        return nil
+    }
+
+    /// The decision of `readIndentedCode`, which alone asks it.
+    private func indentedCode(_ line: String) -> (owner: Owner?, columns: Int)? {
         guard !paragraphOpen, !MarkdownRenderer.isBlankLine(line) else { return nil }
         let indent = MarkdownBlockParser.indentColumns(line)
         guard let item = item(reachedBy: indent) else {
@@ -343,7 +360,7 @@ struct ListNesting {
 
     /// The deepest open item whose content column `indent` reaches: the
     /// item a line starting a block at that indentation belongs to. The ONE
-    /// "which item owns this line" rule, asked by `indentedCode` and
+    /// "which item owns this line" rule, asked by `readIndentedCode` and
     /// `contentColumn(owning:)` (`close(deeperThan:)` leaves exactly this
     /// item last).
     private func item(reachedBy indent: Int) -> Item? {

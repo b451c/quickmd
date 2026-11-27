@@ -269,7 +269,7 @@ struct MarkdownBlockParser: Sendable {
             // is then read like any other.
             verbatim.endComment(before: line, closerFollows: { commentCloserFollows(originalIndex) })
             // Indented code, under a list item or at the top level, read as
-            // the block loop reads it (`ListNesting.indentedCode`): its lines
+            // the block loop reads it (`ListNesting.readIndentedCode`): its lines
             // are code, a definition in them too. Not inside a fence or `$$`
             // block.
             if !verbatim.isOpen {
@@ -277,7 +277,7 @@ struct MarkdownBlockParser: Sendable {
                    !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
                     indentedCodeColumns = nil
                 }
-                if indentedCodeColumns == nil, let code = definitionNesting.indentedCode(line) {
+                if indentedCodeColumns == nil, let code = definitionNesting.readIndentedCode(line) {
                     definitionNesting.block(startingAt: line)
                     indentedCodeColumns = code.columns
                 }
@@ -622,10 +622,11 @@ struct MarkdownBlockParser: Sendable {
 
             // Indented code (CommonMark): under a list item four columns past
             // the item's content column, at the top level four columns (board
-            // 3, 1.17); never after paragraph text (`ListNesting.indentedCode`).
+            // 3, 1.17); never after paragraph text or in an HTML block
+            // (`ListNesting.readIndentedCode`).
             // FIRST: such a line is code whatever it looks like (a fence, `#`,
             // `- x`, `$$`). Blank lines inside it are code; trailing ones are not.
-            if let code = nesting.indentedCode(line) {
+            if let code = nesting.readIndentedCode(line) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 var codeLines: [String] = []
@@ -2873,6 +2874,38 @@ struct MarkdownBlockParser: Sendable {
         return marker.range(of: #"^</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>[ \t]*$"#,
                             options: .regularExpression) != nil
     }
+
+    /// Whether `line` opens an HTML block that runs to the next blank line,
+    /// in which no line is top-level indented code (`ListNesting
+    /// .readIndentedCode`; board 3, 1.17): kinds 6 and 7 (`startsHTMLBlock`;
+    /// kind 7 cannot interrupt `paragraphOpen`), and kind 1 (`<pre`,
+    /// `<script`, `<style`, `<textarea`) unless its closing tag is on the
+    /// same line — GitHub ends kind 1 at that tag wherever it is, this at the
+    /// blank line (a `<pre>` over several lines right above an indented
+    /// line, rare). Kinds 2-5 (comments, `<!X`, `<?`) end at their own
+    /// closers, which the comment branch reads as blocks of their own: no.
+    /// Up to three columns past `contentColumn` (four more are code or
+    /// paragraph text). A line that does not start with `<` after its
+    /// indentation costs a byte scan.
+    static func opensHTMLBlockToBlankLine(_ line: String, contentColumn: @autoclosure () -> Int,
+                                          paragraphOpen: Bool) -> Bool {
+        let utf8 = line.utf8
+        var index = utf8.startIndex
+        var columns = 0
+        while index < utf8.endIndex, utf8[index] == UInt8(ascii: " ") || utf8[index] == UInt8(ascii: "\t") {
+            columns += utf8[index] == UInt8(ascii: "\t") ? 4 - columns % 4 : 1
+            index = utf8.index(after: index)
+        }
+        guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<"), columns < contentColumn() + 4 else { return false }
+        let marker = markerLine(line)
+        if marker.hasPrefix("<!") || marker.hasPrefix("<?") { return false }
+        guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return false }
+        let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
+        return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
+    }
+
+    /// CommonMark HTML block kind 1: raw text up to the closing tag.
+    private static let rawHTMLTags: Set<String> = ["pre", "script", "style", "textarea"]
 
     /// CommonMark HTML block kinds 1 and 6.
     private static let htmlBlockTags: Set<String> = [

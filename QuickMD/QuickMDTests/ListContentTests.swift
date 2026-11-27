@@ -1011,6 +1011,82 @@ final class ListContentTests: XCTestCase {
         XCTAssertFalse(shape(parse("[^1]: x\n\n    more\n\nT[^1]")).contains { $0.hasPrefix("C") })
     }
 
+    /// An HTML block runs to the next blank line (CommonMark kinds 1, 6, 7):
+    /// a line indented four columns in it is the block's, never code. The
+    /// README logo is the case that matters: `<p align="center">⏎
+    /// <picture>⏎    <source …>` stays the picture it was in 1.16. GitHub
+    /// keeps every line below raw; a one-line comment or `<pre>…</pre>`
+    /// ends there, and the indented line after it is code.
+    func testAnIndentedLineInAnHTMLBlockIsNoCode() {
+        let logo = parse("""
+        <p align="center">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="https://example.com/dark.png">
+            <img alt="Logo" src="https://example.com/light.png" width="200">
+          </picture>
+        </p>
+
+        Text.
+        """)
+        XCTAssertFalse(shape(logo).contains { $0.hasPrefix("C") }, "\(shape(logo))")
+        XCTAssertTrue(logo.contains { if case .image = $0.content { return true }; return false }, "\(shape(logo))")
+        let linkedLogo = parse("""
+        <p align="center">
+          <a href="https://example.com">
+            <picture>
+              <img alt="Logo" src="https://example.com/light.png">
+            </picture>
+          </a>
+        </p>
+        """)
+        XCTAssertFalse(shape(linkedLogo).contains { $0.hasPrefix("C") }, "\(shape(linkedLogo))")
+        XCTAssertTrue(linkedLogo.contains { if case .image = $0.content { return true }; return false })
+        // Kind 7 (one complete tag on the line), as MDX writes cards; a
+        // quote marker inside it does not end it.
+        let card = parse("<CardGroup cols={3}>\n  <Card\n    title=\"One\"\n  >\n    Card text here.\n  </Card>\n</CardGroup>")
+        XCTAssertFalse(shape(card).contains { $0.hasPrefix("C") }, "\(shape(card))")
+        // Kind 6 goes on past a heading: <div>⏎# H⏎    x</div>
+        XCTAssertFalse(shape(parse("<div>\n# H\n    x")).contains { $0.hasPrefix("C") })
+        // Inline HTML is a paragraph: <p><span>x</span><br>y</p>; an
+        // unfinished tag too: <p>&lt;Card<br>x</p>
+        XCTAssertFalse(shape(parse("<span>x</span>\n    y")).contains { $0.hasPrefix("C") })
+        XCTAssertFalse(shape(parse("<Card\n    x")).contains { $0.hasPrefix("C") })
+        // Ended on their own line: <pre><code>code after both. (QuickMD
+        // reads `<pre>x</pre>` as paragraph text, as before, so the indented
+        // line right under it goes on with that text; after a heading it is
+        // code: <pre>x</pre><h1>H</h1><pre><code>code.)
+        XCTAssertEqual(shape(parse("<!-- c -->\n    code")).last, "C:code")
+        XCTAssertEqual(shape(parse("<pre>x</pre>\n# H\n    code")).last, "C:code")
+        // The blank line ends it: <div>…<pre><code>x
+        XCTAssertEqual(shape(parse("<div>\n\n    x\n\n</div>")).filter { $0.hasPrefix("C") }, ["C:x"])
+        // A table ends at indented code: </table><pre><code>code
+        XCTAssertEqual(shape(parse("| a | b |\n|---|---|\n| 1 | 2 |\n    code")).last, "C:code")
+    }
+
+    /// The definitions pre-pass sees the same HTML blocks: a definition
+    /// indented in one is read as before (no code swallows it), one in
+    /// top-level code after the block's blank line is code.
+    func testThePrePassSeesTheSameHTMLBlocks() {
+        let inBlock = parse("<div>\n    [x]: http://y\n</div>\n\nSee [x].")
+        XCTAssertFalse(shape(inBlock).contains { $0.hasPrefix("C") }, "\(shape(inBlock))")
+        let after = parse("<div>\n\n    [x]: http://y\n\nSee [x].")
+        XCTAssertTrue(shape(after).contains("C:[x]: http://y"), "\(shape(after))")
+        XCTAssertEqual(linkedTexts(after), [])
+    }
+
+    /// Unchanged by board 3, and different from GitHub (recorded limits):
+    /// - a `$$` block's look-ahead takes an indented `$$` as its closer,
+    ///   as it does under a list item (GitHub: `<p>$$<br>a</p><pre><code>$$`);
+    /// - front matter is read before any block (YAML keeps its indentation).
+    func testMathLookAheadAndFrontMatterAreUnchanged() {
+        let math = parse("$$\na\n\n    $$\n\nAfter.")
+        XCTAssertTrue(math.first.map { if case .mathBlock = $0.content { return true }; return false } ?? false,
+                      "\(shape(math))")
+        let yaml = shape(parse("---\ntitle: x\nnotes: |\n  one\n\n    indented yaml\n---\n\nText."))
+        XCTAssertEqual(yaml.first, "C[yaml]:title: x\nnotes: |\n  one\n\n    indented yaml")
+        XCTAssertEqual(yaml.count, 2, "\(yaml)")
+    }
+
     /// The trap of 4-space bullets: who OWNS the line decides first, with
     /// the one ownership rule (`ListNesting.item(reachedBy:)`, the deepest
     /// open item whose content column the line's indentation reaches).
