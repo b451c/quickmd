@@ -1462,19 +1462,22 @@ struct MarkdownRenderer: Sendable {
         return (raw, result)
     }
 
-    /// The indices of `raw` (a quote or alert body's lines) that belong to
-    /// a paragraph made only of `$$…$$` formulas (`displayFormulas`): the
-    /// lines `quotedBodyLines` shows as display formulas, by the same
-    /// paragraphs (lines between blank lines). Empty without `$$`.
+    /// The indices of `raw` (a quote or alert body's lines) that
+    /// `quotedBodyLines` shows as display formulas: every line of a
+    /// paragraph made only of `$$…$$` formulas, read by
+    /// `quotedBodyLinesIndexed` itself (each formula names its paragraph's
+    /// first line; the paragraph runs to the next blank line). Empty without
+    /// `$$`.
     static func displayFormulaLines(_ raw: [String]) -> Set<Int> {
         guard raw.contains(where: { $0.contains("$$") }) else { return [] }
         var found = Set<Int>()
-        var start = 0
-        for index in 0...raw.count where index == raw.count || isBlankLine(raw[index]) {
-            if index > start, displayFormulas(Array(raw[start..<index])) != nil {
-                found.formUnion(start..<index)
+        for entry in quotedBodyLinesIndexed(raw.joined(separator: "\n")).lines {
+            guard case .displayMath = entry.line, !found.contains(entry.first) else { continue }
+            var index = entry.first
+            while index < raw.count, !isBlankLine(raw[index]) {
+                found.insert(index)
+                index += 1
             }
-            start = index + 1
         }
         return found
     }

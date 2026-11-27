@@ -600,6 +600,70 @@ final class FootnoteTests: XCTestCase {
         }
     }
 
+    /// A reference inside a quote's display formula cites nothing (v1.17,
+    /// T5c; QuickMD's rule, as for a `$$` block and an inline formula), so a
+    /// note cited only there is not listed — through every turn of the block
+    /// loop's quote grouping: `$$` lines, one line, a lazy line, a nested
+    /// quote, a quote blank line between text and formula, a level change in
+    /// the middle, an alert. The same `[^b]` in a quote's TEXT is a
+    /// reference. Checked against what is DRAWN: the listed notes are exactly
+    /// the numbers the document's blocks show (`FootnoteNumberAttribute`).
+    /// GitHub reads every one of these `[^b]` as a reference, and the `$$` as
+    /// text (`gh api markdown`, 2026-11-27). Before: b was listed with no
+    /// visible reference, and the LaTeX held its number marker.
+    func testAReferenceInAQuotesFormulaCitesNothing() throws {
+        let renderer = MarkdownRenderer(theme: theme)
+        /// The footnote numbers the body draws, and the notes listed.
+        func drawnAndListed(_ markdown: String) -> (drawn: Set<Int>, listed: [String]) {
+            let blocks = parse(markdown)
+            var drawn = Set<Int>()
+            for block in blocks where !block.isFootnoteList {
+                let texts: [AttributedString]
+                switch block.content {
+                case .text(let attributed): texts = [attributed]
+                case .blockquote(let content, _), .alert(_, let content): texts = [renderer.renderQuotedBody(content)]
+                default: texts = []
+                }
+                for text in texts {
+                    for run in text.runs where run[FootnoteNumberAttribute.self] != nil {
+                        if let number = Int(String(String(text[run.range].characters).compactMap { superscriptDigit($0) })) {
+                            drawn.insert(number)
+                        }
+                    }
+                }
+            }
+            return (drawn, notes(blocks) ?? [])
+        }
+        let cases: [(String, String, [String])] = [
+            ("$$ lines", "T[^a]\n\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
+            ("one line", "T[^a]\n\n> $$x[^b]$$\n", ["1. a"]),
+            ("two formulas", "T[^a]\n\n> $$x$$\n> $$y[^b]$$\n", ["1. a"]),
+            ("a lazy line", "T[^a]\n\n> $$\nx[^b]\n> $$\n", ["1. a"]),
+            ("nested", "T[^a]\n\n> > $$\n> > x[^b]\n> > $$\n", ["1. a"]),
+            ("after text and a quote blank line", "T[^a]\n\n> Text[^c]\n>\n> $$\n> x[^b]\n> $$\n", ["1. a", "2. c"]),
+            ("an alert", "T[^a]\n\n> [!NOTE]\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
+            ("text, not a formula", "T[^a]\n\n> Text x[^b]\n", ["1. a", "2. b"]),
+            ("`$$` beside text is text", "T[^a]\n\n> Text\n> $$\n> x[^b]\n> $$\n", ["1. a", "2. b"]),
+            ("a level change: the deeper line is text", "T[^a]\n\n> $$\n> > x[^b]\n> $$\n", ["1. a", "2. b"]),
+            ("a nested group a link definition opens",
+             "T[^a]\n\n> Text[^c]\n> > [x]: https://example.com\n> > $$\n> > x[^b]\n> > $$\n", ["1. a", "2. c"]),
+            ("after a comment in the quote", "T[^a]\n\n> <!-- note -->\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
+            ("a lazy line after a formula paragraph is its text", "T[^a]\n\n> $$x$$\ny[^b]\n", ["1. a", "2. b"]),
+        ]
+        for (name, body, expected) in cases {
+            let markdown = body + "\n[^a]: a\n[^b]: b\n[^c]: c\n"
+            let (drawn, listed) = drawnAndListed(markdown)
+            XCTAssertEqual(listed, expected, name)
+            XCTAssertEqual(drawn, Set(1...expected.count), "\(name): every listed note is cited where it is seen")
+        }
+    }
+
+    private func superscriptDigit(_ character: Character) -> Character? {
+        let digits: [Character: Character] = ["⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6",
+                                              "⁷": "7", "⁸": "8", "⁹": "9"]
+        return digits[character] ?? (character.isNumber ? character : nil)
+    }
+
     /// A formula cites nothing, wherever it stands — a `$$` block, an inline
     /// formula and now a note's display formula: `[^b]` inside one is LaTeX,
     /// so b is not listed (its ↩ would have nothing to return to, and the list

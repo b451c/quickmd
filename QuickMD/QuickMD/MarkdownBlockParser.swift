@@ -404,7 +404,12 @@ struct MarkdownBlockParser: Sendable {
                     // nesting nothing, so neither does this pass.
                     footnoteNumbering.note("")
                 } else if !readContainerLine(at: originalIndex, line: line) {
-                    footnoteNumbering.keep(line)
+                    if let quoted = placement.quoteLine {
+                        // A line of a quote's body: read as the quote draws it.
+                        footnoteNumbering.keepQuoted(quoted.text, level: quoted.level, group: quoted.group)
+                    } else {
+                        footnoteNumbering.keep(line)
+                    }
                     definitionNesting.read(line, sourceLine: originalIndex)
                     // The nesting knows whether the line is an empty item or
                     // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
@@ -1218,12 +1223,12 @@ struct MarkdownBlockParser: Sendable {
                         // any number of them, `> ` with white space too, and
                         // what a leading comment leaves) and are not drawn:
                         // the body starts after the marker, no empty row.
-                        let markerAt = groupLines.firstIndex { !MarkdownRenderer.isBlankLine($0) } ?? 0
-                        let alertKind = groupLevel == 1 ? AlertKind(markerLine: groupLines[markerAt]) : nil
+                        let alertMarker = Self.alertMarker(in: groupLines, level: groupLevel)
+                        let alertKind = alertMarker?.kind
                         // Each body is built once, and only the one drawn: an
                         // alert's from the lines after its marker, a quote's
                         // from all of them (`quoteBody` reads every line).
-                        let rawBody = alertKind == nil ? "" : Self.quoteBody(groupLines[(markerAt + 1)...])
+                        let rawBody = alertMarker.map { Self.quoteBody(groupLines[($0.at + 1)...]) } ?? ""
                         // Not after text that ended the run (`textOutside`):
                         // a quote after it is a quote of its own.
                         let nestedQuoteFollows = textOutside == nil && i < lines.count
@@ -1652,6 +1657,29 @@ struct MarkdownBlockParser: Sendable {
         guard !afterMarkers.isEmpty else { return "" }
         let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
         return trailing.isEmpty ? String(afterMarkers) : String(afterMarkers) + String(trailing.reversed())
+    }
+
+    /// The GFM alert marker a quote group opens with — a level-1 group
+    /// whose first line of text is exactly `[!NOTE]`, `[!TIP]`,
+    /// `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` — and where it stands;
+    /// nil for a plain quote. The block loop's decision, read by the
+    /// footnote numbering too (`quoteBodyDrawn`).
+    static func alertMarker(in groupLines: [String], level: Int) -> (kind: AlertKind, at: Int)? {
+        guard level == 1 else { return nil }
+        let at = groupLines.firstIndex { !MarkdownRenderer.isBlankLine($0) } ?? 0
+        guard at < groupLines.count, let kind = AlertKind(markerLine: groupLines[at]) else { return nil }
+        return (kind, at)
+    }
+
+    /// The body a quote group's lines (as the block loop gathers them) draw:
+    /// an alert's lines after its marker, a quote's every line
+    /// (`alertMarker`, `collapsingBlankRuns`, `quoteBody`). The footnote
+    /// numbering reads a quote's references in it (`FootnoteNumbering`),
+    /// where the quote shows them.
+    static func quoteBodyDrawn(_ groupLines: [String], level: Int) -> String {
+        let lines = collapsingBlankRuns(groupLines)
+        guard let marker = alertMarker(in: lines, level: level) else { return quoteBody(lines[...]) }
+        return quoteBody(lines[(marker.at + 1)...])
     }
 
     /// A quote's or an alert's body from its lines (`quoteLineText` each, as
@@ -2988,6 +3016,17 @@ struct MarkdownBlockParser: Sendable {
         /// goes on lazily or starts a new group.
         private var quote: QuoteTip?
         private var quoteLevel = 0
+        /// Counts the quote groups begun, so a reader can tell where one ends
+        /// and the next begins (`quoteLine`).
+        private var quoteGroup = 0
+        /// The line `kept` last read, when it is a line of a quote group's
+        /// body: its text as the block loop's group reads it (`quoteLineText`
+        /// after the markers, a lazy line as written, a deeper `>` in the
+        /// group's comment after the group's own markers), the group's level
+        /// and which group it is. Nil for any other line. The footnote
+        /// numbering reads a quote through it (`FootnoteNumbering
+        /// .keepQuoted`), so a reference is read where the quote draws it.
+        private(set) var quoteLine: (text: String, level: Int, group: Int)?
         /// Set by the pre-pass before each line, asked only while the quote
         /// is in a comment: the line or a later one holds a `-->`, so the
         /// comment runs on past the group's end (the block loop's rule).
@@ -3070,6 +3109,7 @@ struct MarkdownBlockParser: Sendable {
                 if step(level: level, content: String(content)) == .newGroup {
                     tip = QuoteTip()
                     quoteLevel = level
+                    quoteGroup += 1
                 }
                 tip.takeDefinition()
                 quote = tip
@@ -3129,6 +3169,7 @@ struct MarkdownBlockParser: Sendable {
         /// is in (`ListNesting.openParagraphColumn`, read before this line),
         /// which a Setext underline must reach, as in the block loop.
         mutating func kept(_ line: String, ownerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
+            quoteLine = nil
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.markerLine(line)
                 let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
@@ -3152,8 +3193,13 @@ struct MarkdownBlockParser: Sendable {
                 let (level, content) = Self.quoteMarkers(of: marker)
                 var tip = quote ?? QuoteTip()
                 var comment: HTMLBlockSyntax.CommentBlockReader.Line?
+                var text = MarkdownBlockParser.quoteLineText(content, of: line)
                 switch step(level: level, content: String(content)) {
                 case .same:
+                    if level > quoteLevel {
+                        // A deeper `>` inside the group's comment is its text.
+                        text = String(Self.quoteContent(of: marker, level: quoteLevel))
+                    }
                     comment = tip.take(String(level > quoteLevel ? Self.quoteContent(of: marker, level: quoteLevel)
                                                                  : content))
                 case .lazy:
@@ -3162,15 +3208,18 @@ struct MarkdownBlockParser: Sendable {
                     tip = QuoteTip()
                     comment = tip.take(String(content))
                     quoteLevel = level
+                    quoteGroup += 1
                 }
                 quote = tip
                 paragraphOpen = tip.endsInParagraph
+                quoteLine = (text, quoteLevel, quoteGroup)
                 return comment
             }
             if var tip = quote, tip.endsInParagraph, MarkdownBlockParser.startsNoBlock(line) {
                 tip.takeLazy()
                 quote = tip
                 paragraphOpen = true
+                quoteLine = (line, quoteLevel, quoteGroup)
                 return nil
             }
             quote = nil
