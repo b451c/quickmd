@@ -209,6 +209,9 @@
 		A1B2C3D401000DAC /* DocumentLifetime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DAC /* DocumentLifetime.swift */; };
 		A1B2C3D401000DAD /* DocumentLifetime.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DAC /* DocumentLifetime.swift */; };
 		A1B2C3D401000DAE /* DocumentLifetimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DAE /* DocumentLifetimeTests.swift */; };
+		A1B2C3D401000F90 /* CopiedCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000F90 /* CopiedCode.swift */; };
+		A1B2C3D401000F91 /* CopiedCode.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000F90 /* CopiedCode.swift */; };
+		A1B2C3D401000F92 /* CopiedCodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000F92 /* CopiedCodeTests.swift */; };
 		A1B2C3D401000400 /* TableRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000400 /* TableRulesTests.swift */; };
 		A1B2C3D4010004A1 /* FootnoteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000004A0 /* FootnoteTests.swift */; };
 		A1B2C3D40100006B /* BlockHeightMeasurer.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000069 /* BlockHeightMeasurer.swift */; };
@@ -323,6 +326,8 @@
 		A1B2C3D400000DAB /* ListMaterializationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListMaterializationTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DAC /* DocumentLifetime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentLifetime.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DAE /* DocumentLifetimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentLifetimeTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000F90 /* CopiedCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CopiedCode.swift; sourceTree = "<group>"; };
+		A1B2C3D400000F92 /* CopiedCodeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CopiedCodeTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000400 /* TableRulesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableRulesTests.swift; sourceTree = "<group>"; };
 		A1B2C3D4000004A0 /* FootnoteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteTests.swift; sourceTree = "<group>"; };
 		A1B2C3D40000006C /* VirtualBlockList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualBlockList.swift; sourceTree = "<group>"; };
@@ -535,6 +540,7 @@
 				A1B2C3D400000DA8 /* StableHashTests.swift */,
 				A1B2C3D400000DAB /* ListMaterializationTests.swift */,
 				A1B2C3D400000DAE /* DocumentLifetimeTests.swift */,
+				A1B2C3D400000F92 /* CopiedCodeTests.swift */,
 				A1B2C3D400000400 /* TableRulesTests.swift */,
 				A1B2C3D4000004E1 /* SideBySideTests.swift */,
 				A1B2C3D400000421 /* ListContentTests.swift */,
@@ -652,6 +658,7 @@
 				A1B2C3D400000DA6 /* StableHash.swift */,
 				A1B2C3D400000DA9 /* ListMaterialization.swift */,
 				A1B2C3D400000DAC /* DocumentLifetime.swift */,
+				A1B2C3D400000F90 /* CopiedCode.swift */,
 				A1B2C3D40000000B /* TipJarProducts.storekit */,
 				A1B2C3D400000005 /* Assets.xcassets */,
 				A1B2C3D400000006 /* QuickMD.entitlements */,
@@ -894,6 +901,7 @@
 				A1B2C3D401000DA6 /* StableHash.swift in Sources */,
 				A1B2C3D401000DA9 /* ListMaterialization.swift in Sources */,
 				A1B2C3D401000DAC /* DocumentLifetime.swift in Sources */,
+				A1B2C3D401000F90 /* CopiedCode.swift in Sources */,
 				A1B2C3D401000038 /* RecentDocumentsSidebar.swift in Sources */,
 				A1B2C3D401000039 /* SectionExtractor.swift in Sources */,
 				A1B2C3D40100003A /* DocumentSearch.swift in Sources */,
@@ -1044,6 +1052,7 @@
 				A1B2C3D401000DA8 /* StableHashTests.swift in Sources */,
 				A1B2C3D401000DAB /* ListMaterializationTests.swift in Sources */,
 				A1B2C3D401000DAE /* DocumentLifetimeTests.swift in Sources */,
+				A1B2C3D401000F92 /* CopiedCodeTests.swift in Sources */,
 				A1B2C3D401000400 /* TableRulesTests.swift in Sources */,
 				A1B2C3D4010004E2 /* SideBySideTests.swift in Sources */,
 				A1B2C3D401000422 /* ListContentTests.swift in Sources */,
@@ -1083,6 +1092,7 @@
 				A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */,
 				A1B2C3D401000DAA /* ListMaterialization.swift in Sources (Tests) */,
 				A1B2C3D401000DAD /* DocumentLifetime.swift in Sources (Tests) */,
+				A1B2C3D401000F91 /* CopiedCode.swift in Sources (Tests) */,
 				A1B2C3D4010004E1 /* SideBySide.swift in Sources (Tests) */,
 				A1B2C3D401000421 /* ListNesting.swift in Sources (Tests) */,
 				A1B2C3D401000302 /* ReferenceLinks.swift in Sources (Tests) */,
