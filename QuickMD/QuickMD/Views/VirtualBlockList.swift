@@ -1214,18 +1214,28 @@ struct VirtualBlockList: NSViewRepresentable {
                 needsMatch = search.needsMatch
             case .footnote(let aim):
                 // The line when the block's view can say where it is; else
-                // the block (a note: the share of the list before it) and
-                // the line once the jump has landed.
+                // the block (a note: the share of the list before it) is
+                // visited for an instant to read the line there
+                // (`footnoteLineByVisiting`), so the jump glides ONCE,
+                // straight to it. Failing that, the block first and the line
+                // once the jump has landed.
                 let insets = scrollView.contentInsets
                 let contentHeight = scrollView.contentView.bounds.height - insets.top - insets.bottom
-                let line = footnoteLine(row: row, aim: aim)
+                var line = footnoteLine(row: row, aim: aim)
                 var noteShare: CGFloat?
                 if line == nil, case .note(let number) = aim, row < blocks.count,
                    case .text(let list) = blocks[row].content {
                     noteShare = FootnoteLinks.noteShare(number, in: list)
                 }
-                let landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
+                var landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
                                              visibleHeight: contentHeight, line: line, noteShare: noteShare)
+                if line == nil, landing.needsAim {
+                    line = footnoteLineByVisiting(row: row, aim: aim, at: landing.target)
+                    if let line {
+                        landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
+                                                 visibleHeight: contentHeight, line: line)
+                    }
+                }
                 offset = landing.target - blockTopY(row)
                 needsMatch = landing.needsAim
             }
@@ -1248,6 +1258,26 @@ struct VirtualBlockList: NSViewRepresentable {
                 // A footnote jump that landed at once.
                 DispatchQueue.main.async { [weak self] in self?.jumpSettled() }
             }
+        }
+
+        /// The footnote line in `row` whose view is not on display: the list
+        /// goes to `contentTop` for an instant — in this turn, so no frame is
+        /// drawn there — lays the rows out (the row's view is built and its
+        /// text laid out), reads the line and comes back, the reader's anchor
+        /// untouched. The jump then glides once, straight to the line: no
+        /// second aim after it lands, no correction the reader sees, and the
+        /// same landing from wherever it starts (a click, Forward). Nil when
+        /// the view was not built by that layout pass.
+        private func footnoteLineByVisiting(row: Int, aim: FootnoteAim, at contentTop: CGFloat) -> NSRect? {
+            guard let tableView else { return nil }
+            let start = contentTopY()
+            let keptAnchor = anchor
+            _ = setContentTop(contentTop, animated: false)
+            tableView.layoutSubtreeIfNeeded()
+            let line = footnoteLine(row: row, aim: aim)
+            _ = setContentTop(start, animated: false)
+            anchor = keptAnchor
+            return line
         }
 
         /// The focused match's middle (document y) in `row`, from its text view
