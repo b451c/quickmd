@@ -19,18 +19,6 @@ extension NSAttributedString.Key {
     static let taskBox = NSAttributedString.Key(TaskBoxAttribute.name)
 }
 
-extension AttributeScopes {
-    /// What a document text view's string carries: AppKit's attributes and
-    /// the task box's tag. `NSAttributedString(_, including: \.appKit)` drops
-    /// every key outside the AppKit scope, the tag included.
-    struct DocumentTextAttributes: AttributeScope {
-        let taskBox: TaskBoxAttribute
-        let appKit: AttributeScopes.AppKitAttributes
-    }
-
-    var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
-}
-
 /// Lays out the line that holds a task box as if the box were not there.
 ///
 /// Most body fonts have no "☐" (the system font has "☑" only), so TextKit
