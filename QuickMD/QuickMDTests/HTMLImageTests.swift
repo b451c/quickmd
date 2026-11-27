@@ -216,10 +216,10 @@ final class HTMLImageTests: XCTestCase {
         for br in ["<br>", "<br/>", "<br />", "  <BR>  ", "<br><br>"] {
             let blocks = parse("first line\n\(br)\nsecond line")
             XCTAssertEqual(kinds(blocks), ["text"], br)
-            XCTAssertEqual(plainText(blocks[0]), "first line\nsecond line", br)
+            DrawnLines.assertBreaks(DrawnLines.of(blocks.first), ["first line", "second line"], br)
         }
         // The hard break survives into the soft-break join of a longer paragraph.
-        XCTAssertEqual(plainText(parse("a\nb\n<br>\nc\nd")[0]), "a b\nc d")
+        DrawnLines.assertBreaks(DrawnLines.of(parse("a\nb\n<br>\nc\nd").first), ["a b", "c d"])
     }
 
     /// At a block boundary a `<br>` line that does not stand alone (a blank
@@ -367,11 +367,13 @@ final class HTMLImageTests: XCTestCase {
         XCTAssertFalse(allText(termGap).contains("<"))
         XCTAssertTrue(allText(termGap).contains("Term2"))
 
-        // A `<br>` inside a definition's lazy continuation is a hard break.
+        // A `<br>` inside a definition's lazy continuation is a hard break:
+        // the definition's next line, at its text.
         let lazy = parse("Term\n: first\n<br>\nsecond")
         XCTAssertEqual(lazy.count, 1)
-        let lines = allText(lazy).components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        XCTAssertTrue(lines.contains("first") && lines.contains("second"), "\(lines)")
+        let lines = DrawnLines.of(lazy.first)
+        XCTAssertEqual(lines.first?.text, "Term")
+        DrawnLines.assertBreaks(Array(lines.dropFirst()), ["first", "second"])
 
         // A `</p>` there is skipped without a break.
         let joined = parse("Term\n: first\n</p>\nsecond")

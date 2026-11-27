@@ -622,6 +622,67 @@ final class SearchTests: XCTestCase {
     /// Counts and ⌘G order stay right: matches across a break and on one
     /// line are separate occurrences in reading order, and each focused
     /// occurrence paints the k-th highlight of its block.
+    /// T5p (review nit a): a HARD break — two trailing spaces, a trailing
+    /// backslash, a line of nothing but `<br>` inside the paragraph — is the
+    /// same line break as an inline `<br>`, so "findme acrossbreak" finds a
+    /// phrase across it in every text kind that has one (before: 0 results,
+    /// the break was a new paragraph). Roles only: one match, its highlight
+    /// from "findme" to "acrossbreak" on both drawn lines.
+    func testAPhraseAcrossAHardBreakIsFoundInEveryTextKind() throws {
+        // (fixture, the prefix a continuation line of that kind carries)
+        let kinds: [(String, String)] = [
+            ("Some findme{B}acrossbreak text", ""),
+            ("**Some findme{B}acrossbreak** text", ""),
+            ("> Some findme{B}acrossbreak text", "> "),
+            ("> [!NOTE]\n> Some findme{B}acrossbreak text", "> "),
+            ("- Some findme{B}acrossbreak text", "  "),
+            ("- [x] Some findme{B}acrossbreak text", "  "),
+            ("1. Some findme{B}acrossbreak text", "   "),
+            ("Term\n: Some findme{B}acrossbreak text", "  "),
+            ("Note[^1]\n\n[^1]: Some findme{B}acrossbreak text", "    "),
+        ]
+        for (kind, prefix) in kinds {
+            var breaks = ["\\\n" + prefix, "\n" + prefix + "<br>\n" + prefix]
+            if prefix != "> " { breaks.append("  \n" + prefix) }
+            for hardBreak in breaks {
+                let markdown = kind.replacingOccurrences(of: "{B}", with: hardBreak)
+                let label = markdown.replacingOccurrences(of: "\n", with: "⏎")
+                let blocks = parse(markdown)
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                           contentWidth: 600, math: typesettingMath)
+                for converted in [[:], measured.converted] {
+                    func count(_ term: String) -> Int {
+                        DocumentSearch.computeMatches(in: blocks, term: term, converted: converted).matchBlockIds.count
+                    }
+                    for term in ["findme acrossbreak", "FINDME ACROSSBREAK", "me acr", "some findme acrossbreak"] {
+                        XCTAssertEqual(count(term), 1, "\(term): \(label)")
+                    }
+                    XCTAssertEqual(count("findmeacrossbreak"), 0, "no space, no match: \(label)")
+                    XCTAssertEqual(count("findme  acrossbreak"), 0, "the break is ONE space: \(label)")
+                }
+
+                let block = try XCTUnwrap(blocks.first { shownString(of: $0)?.string.contains("acrossbreak") == true },
+                                          label)
+                let shown = try XCTUnwrap(shownString(of: block))
+                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+                textView.textStorage?.setAttributedString(shown)
+                applyNSSearchHighlight(in: textView, term: "findme acrossbreak", focusedOccurrence: 0)
+                let painted = highlights(in: textView)
+                XCTAssertEqual(painted.count, 1, label)
+                let range = try XCTUnwrap(painted.first, label).range
+                let covered = (shown.string as NSString).substring(with: range)
+                XCTAssertTrue(covered.hasPrefix("findme") && covered.hasSuffix("acrossbreak"), "\(covered): \(label)")
+                let layoutManager = try XCTUnwrap(textView.layoutManager)
+                layoutManager.ensureLayout(for: try XCTUnwrap(textView.textContainer))
+                var lines = 0
+                layoutManager.enumerateLineFragments(
+                    forGlyphRange: layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                ) { _, _, _, _, _ in lines += 1 }
+                XCTAssertEqual(lines, 2, "highlighted on both lines: \(label)")
+            }
+        }
+    }
+
     func testMatchesAcrossALineBreakKeepTheirReadingOrder() throws {
         let markdown = "one two, one<br>two, one two\n\n- one<br>two\n\n| one<br>two | one two |\n|---|---|\n| x | y |"
         let blocks = parse(markdown)

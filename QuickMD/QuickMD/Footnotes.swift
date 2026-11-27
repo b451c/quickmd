@@ -327,8 +327,8 @@ struct FootnoteDefinitionBody {
 
     /// The footnote as the list draws it: each paragraph's lines joined by
     /// the paragraph rules (`MarkdownRenderer.joinSoftBreaks`: a soft break
-    /// is a space, a hard break a new line), leading indentation dropped,
-    /// one entry per drawn line.
+    /// is a space, a hard break the line ending the inline pass draws as the
+    /// `<br>` atom), leading indentation dropped, one entry per paragraph.
     static func displayLines(of content: String) -> [String] {
         MarkdownRenderer.joinSoftBreaks(content.components(separatedBy: "\n"))
             .filter { !MarkdownRenderer.isBlankLine($0) }

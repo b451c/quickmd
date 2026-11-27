@@ -43,8 +43,9 @@ struct ParsedDocument: Sendable {
 /// other search costs what it did. A query of nothing but white space never
 /// takes a break for a space: such a match would draw nothing, and " "
 /// counts the spaces the document draws (a break counts as a space only in
-/// a match that also holds visible text). A new paragraph ("\n": a hard break, list
-/// items, table cells) is not a break of this kind and stays no space.
+/// a match that also holds visible text). A hard break is this same break
+/// (T5p). A new paragraph ("\n": list items, table cells) is not a break of
+/// this kind and stays no space.
 func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     guard !term.isEmpty else { return [] }
     let original = string as NSString

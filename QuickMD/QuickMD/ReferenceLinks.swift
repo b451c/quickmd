@@ -103,9 +103,10 @@ enum ReferenceLinks {
     /// are ONE logical line there, so a code span or a link may span lines.
     /// Each soft-break group is scanned as that joined line; a group the scan
     /// leaves alone keeps its original lines, a changed one becomes its joined
-    /// line (plus "  " when it ended in a hard break), which the renderer's
-    /// join reproduces exactly. Otherwise (a table cell: one line, no soft
-    /// breaks) every line is scanned as is.
+    /// line (plus "  " when it ended in a hard break; each hard break inside
+    /// it, `MarkdownRenderer.hardBreakJoin`, written back as `  ⏎`), which
+    /// the renderer's join reproduces exactly. Otherwise (a table cell: one
+    /// line, no soft breaks) every line is scanned as is.
     ///
     /// Footnote references (`[^note]`) become `[^<marker>N]`
     /// (`MarkdownRenderer.numberedFootnoteMarker` + the number): Markdown has
@@ -127,7 +128,9 @@ enum ReferenceLinks {
             if rewritten == group.line {
                 out.append(contentsOf: lines[group.first..<end])
             } else {
-                out.append(rewritten + (MarkdownRenderer.endsWithHardBreak(lines[end - 1]) ? "  " : ""))
+                let breaks = rewritten.replacingOccurrences(of: MarkdownRenderer.hardBreakJoin,
+                                                            with: "  " + MarkdownRenderer.hardBreakJoin)
+                out.append(breaks + (MarkdownRenderer.endsWithHardBreak(lines[end - 1]) ? "  " : ""))
             }
         }
         return out.joined(separator: "\n")

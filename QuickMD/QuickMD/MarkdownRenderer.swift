@@ -452,8 +452,10 @@ struct MarkdownRenderer: Sendable {
     /// follow it (lazy continuation), so wrapped item text stays inside the
     /// item and gets its hanging indent instead of dropping to the left
     /// margin as a bogus paragraph. A hard break — two or more trailing
-    /// spaces, or a trailing backslash — still ends the visual line, and
-    /// headers, rules, and blanks always keep their own line.
+    /// spaces, or a trailing backslash — ends the visual line INSIDE the
+    /// paragraph: the next line joins with `hardBreakJoin`, which the inline
+    /// pass draws as the `<br>` atom. Headers, rules, and blanks always keep
+    /// their own line.
     static func joinSoftBreaks(_ lines: [String]) -> [String] {
         joinSoftBreaksIndexed(lines).map(\.line)
     }
@@ -543,8 +545,11 @@ struct MarkdownRenderer: Sendable {
                 if isText {
                     if openParagraph {
                         joined[joined.count - 1].line += " " + continuationText(text)
+                    } else if inParagraph {
+                        // After a hard break: the next line of the SAME
+                        // paragraph, still text.
+                        joined[joined.count - 1].line += Self.hardBreakJoin + asParagraphText(continuationText(text))
                     } else {
-                        // After a hard break: its own visual line, still text.
                         joined.append((asParagraphText(text), index))
                     }
                 } else {
@@ -563,12 +568,14 @@ struct MarkdownRenderer: Sendable {
                 }
             } else if openParagraph {
                 joined[joined.count - 1].line += " " + continuationText(text)
-            } else {
-                joined.append((text, index))
+            } else if inParagraph {
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).
-                if !inParagraph { inPlainParagraph = true }
+                joined[joined.count - 1].line += Self.hardBreakJoin + continuationText(text)
+            } else {
+                joined.append((text, index))
+                inPlainParagraph = true
             }
             inParagraph = true
             openParagraph = !hardBreak
@@ -621,6 +628,17 @@ struct MarkdownRenderer: Sendable {
     /// on GitHub; the patterns in `MarkdownTheme` say `[ \t]` for the same
     /// reason. `MarkdownBlockParser.markerLine` trims with it too.
     static let markerWhitespace = CharacterSet(charactersIn: " \t")
+
+    /// What a hard break becomes in its paragraph's joined line: the line
+    /// ending itself, the one character no source line holds. The inline pass
+    /// draws it as the `<br>` atom (`lineBreak`, U+2028), so a hard break and
+    /// a `<br>` are ONE line break — drawn, measured, printed, copied and
+    /// searched alike, inside one paragraph at the text column (T5p). Being a
+    /// line ending, CommonMark's other readers of it hold too: a code span
+    /// over it reads a space (`codeSpan`), a formula never spans it
+    /// (`InlineMathSegmenter`), emphasis takes it for white space. Not the
+    /// `<br>` tag: inside a code span that would be drawn as written.
+    static let hardBreakJoin = "\n"
 
     /// A continuation line's text: CommonMark strips its leading spaces and
     /// tabs, and nothing else (a no-break space is text).
@@ -1641,7 +1659,7 @@ struct MarkdownRenderer: Sendable {
             for definition in group.definitions {
                 // Soft breaks join like a paragraph's (CommonMark), so a
                 // definition's lazy continuation lines read as one flow; a hard
-                // break still starts a new — equally indented — line.
+                // break is a line break inside it, at the same indent.
                 for line in Self.joinSoftBreaks(definition.components(separatedBy: "\n")) {
                     result.append(renderDefinitionBody(line))
                     result.append(AttributedString("\n"))
@@ -1659,7 +1677,7 @@ struct MarkdownRenderer: Sendable {
         boldLook(renderInlineFormatting(text), size: scaled(14), recolors: false)
     }
 
-    /// One visual line of a definition body: the plain-text indent, the inline
+    /// One paragraph of a definition body: the plain-text indent, the inline
     /// content, and the hanging indent for the NSTextView pipeline.
     private func renderDefinitionBody(_ text: String) -> AttributedString {
         var attr = bodyCharacters(Self.definitionPrintIndent)
@@ -1858,6 +1876,15 @@ struct MarkdownRenderer: Sendable {
                     remaining = rest
                     continue
                 }
+            case UInt8(ascii: "\n") where !commentSpacesKept:
+                // A hard break inside the paragraph (`hardBreakJoin`): the
+                // `<br>` atom, by the tag's own rule just above (T5p). A
+                // heading's id text keeps a Setext title's "\n" as text.
+                parse.dropTrailingSpaces()
+                let rest = text[utf8.index(after: remaining.startIndex)...].drop(while: { $0 == " " || $0 == "\t" })
+                if !rest.isEmpty { parse.appendLineBreak(lineBreakAtom()) }
+                remaining = rest
+                continue
             case UInt8(ascii: "h"), UInt8(ascii: "w"):
                 if let (attr, rest) = tryParseAutolink(remaining, in: text, scan: parse.autolinks) {
                     parse.append(.atom(attr, .body))
@@ -1901,7 +1928,7 @@ struct MarkdownRenderer: Sendable {
         switch byte {
         case UInt8(ascii: "\\"), UInt8(ascii: "`"), UInt8(ascii: "*"), UInt8(ascii: "_"), UInt8(ascii: "~"),
              UInt8(ascii: "!"), UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: "<"),
-             UInt8(ascii: "h"), UInt8(ascii: "w"):
+             UInt8(ascii: "h"), UInt8(ascii: "w"), UInt8(ascii: "\n"):
             return true
         default:
             return false
@@ -2359,8 +2386,8 @@ struct MarkdownRenderer: Sendable {
     /// What an inline `<br>` draws (T5n): U+2028 LINE SEPARATOR, a new line
     /// inside the SAME paragraph — an item's next line keeps the item's text
     /// column, a table cell stays one paragraph (as a front-matter list's
-    /// items, `FrontMatter.itemLineSeparator`), and the line is exactly as
-    /// tall as after a hard break. Copy writes it as a new line
+    /// items, `FrontMatter.itemLineSeparator`). A hard break is this same
+    /// atom (`hardBreakJoin`, T5p). Copy writes it as a new line
     /// (`DocumentCopyBuilder`); the Contents sidebar as a space.
     static let lineBreak = "\u{2028}"
 
@@ -2371,10 +2398,10 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
-    /// `string` in the body font and text colour: the indent characters
-    /// a line after a hard break starts with (`underItem`,
+    /// `string` in the body font and text colour: the indent characters an
+    /// item's paragraph or a definition body starts with (`underItem`,
     /// `renderDefinitionBody`) and the same characters print writes after a
-    /// break (`markBreaks`) — ONE recipe, so the two lines print alike.
+    /// break in it (`markBreaks`) — ONE recipe, so the two lines print alike.
     private func bodyCharacters(_ string: String) -> AttributedString {
         var attr = AttributedString(string)
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
@@ -2396,14 +2423,14 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// Marks every break in `content` (an item's or a definition's text)
-    /// with `lead`: the characters a line after a HARD break starts with
-    /// there, as that line has them (`bodyCharacters` of
+    /// with `lead`: the indent characters that text's first line starts
+    /// with there (`bodyCharacters` of
     /// `indentSpaces(level + 1)` for an item, of `definitionPrintIndent` for
     /// a definition) — never in the run the break sits in (N1: bold, strike
     /// or a link would ride along). On screen the paragraph style puts the
     /// line at the text column and the mark draws nothing; print, whose
     /// `Text` has no hanging indent, writes the characters after the break
-    /// (`printedLines`), so the line starts where a hard break's would (B1).
+    /// (`printedLines`), so the line starts at the text in print too (B1).
     private static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
         var index = content.startIndex
         while let found = content[index...].range(of: lineBreak) {
@@ -2414,7 +2441,7 @@ struct MarkdownRenderer: Sendable {
 
     /// `attributed` as print writes it (`PrintableMath.text`): after every
     /// break `markBreaks` marked, the characters it carries, as they are: a
-    /// hard break's way to the text column in print, where nothing hangs.
+    /// break's way to the text column in print, where nothing hangs.
     /// Everything else as it is.
     static func printedLines(_ attributed: AttributedString) -> AttributedString {
         let marked = attributed.runs[PrintedLineLeadAttribute.self]

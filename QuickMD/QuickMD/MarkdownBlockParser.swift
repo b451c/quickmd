@@ -1376,8 +1376,9 @@ struct MarkdownBlockParser: Sendable {
                 prefix.setDualFont(size: renderer.scaled(12), bold: true, fonts: theme.fonts)
                 prefix.setDualForeground(theme.secondaryTextColor)
 
-                // A multi-line definition: one drawn line per paragraph or
-                // hard break (`FootnoteDefinitionBody.displayLines`).
+                // A multi-line definition: one entry per paragraph, a hard
+                // break the line break inside it
+                // (`FootnoteDefinitionBody.displayLines`).
                 var content = AttributedString()
                 for (lineIndex, line) in FootnoteDefinitionBody.displayLines(of: def.content).enumerated() {
                     if lineIndex > 0 { content.append(AttributedString("\n")) }

@@ -419,10 +419,11 @@ final class ListMarkerTests: XCTestCase {
         // <ul><li>a</li><li></li></ul>: short of the content column
         XCTAssertEqual(try rows("- a\n -"), ["• a | •"])
         XCTAssertEqual(try rows("- a  \n-"), ["• a | •"])
-        // <p>para<br>1.</p>: after a hard break it is text on its own line
-        XCTAssertEqual(try rows("para  \n1."), ["para | 1."])
-        let afterBreak = try paragraphs(try XCTUnwrap(parse("para  \n1.").first))
-        XCTAssertNil(afterBreak.last?.style, "text, no list item")
+        // <p>para<br>1.</p>: after a hard break it is text on its own line,
+        // the paragraph's next one
+        let afterBreak = try XCTUnwrap(parse("para  \n1.").first)
+        DrawnLines.assertBreaks(DrawnLines.of(afterBreak), ["para", "1."])
+        XCTAssertNil(try paragraphs(afterBreak).last?.style, "text, no list item")
         XCTAssertEqual(MarkdownRenderer.asParagraphText("  -"), "  \\-")
         XCTAssertEqual(MarkdownRenderer.asParagraphText("12) x"), "12\\) x")
         XCTAssertEqual(MarkdownRenderer.asParagraphText("text"), "text")

@@ -1522,7 +1522,8 @@ enum BlockTextConverter {
     ///
     /// Inline math is found LINE BY LINE with the paragraphs' segmenter
     /// (`makeNSAttributedString`, `InlineMathSegmenter` — one `$` rule
-    /// everywhere): a quote's lines are its paragraphs and hard breaks, and a
+    /// everywhere): a quote's lines are its paragraphs (a hard break is a
+    /// line break inside one, which no formula spans either), and a
     /// formula never spans two of them (a `$` at the end of one paragraph
     /// must not pair with one in the next). A line carrying
     /// `DisplayMathAttribute` is one display formula: centred, typeset at

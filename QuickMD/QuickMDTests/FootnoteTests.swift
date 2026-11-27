@@ -28,6 +28,12 @@ final class FootnoteTests: XCTestCase {
         return Array(shown.components(separatedBy: "\n").dropFirst())
     }
 
+    /// The footnote list's drawn lines, its rule left out.
+    private func listed(_ blocks: [MarkdownBlock]) -> [DrawnLines.Line] {
+        guard let last = blocks.last, text(last)?.hasPrefix("─") == true else { return [] }
+        return DrawnLines.of(last).filter { !$0.text.hasPrefix("─") }
+    }
+
     /// The texts of the document's own blocks (no footnote list).
     private func bodyTexts(_ blocks: [MarkdownBlock]) -> [String] {
         blocks.compactMap(text).filter { !$0.hasPrefix("─") }
@@ -184,9 +190,10 @@ final class FootnoteTests: XCTestCase {
 
         // An empty `[^a]:` takes an indented first line (GitHub `indented first`).
         XCTAssertEqual(notes(parse("Text[^a].\n\n[^a]:\n    indented first\n")), ["1. indented first"])
-        // A hard break stays a line break (GitHub `line one<br>`).
-        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: line one  \n  hard break before\n")),
-                       ["1. line one", "hard break before"])
+        // A hard break stays a line break (GitHub `line one<br>`): the
+        // note's next line.
+        DrawnLines.assertBreaks(listed(parse("P[^a]\n\n[^a]: line one  \n  hard break before\n")),
+                                ["1. line one", "hard break before"])
         // A code span may run over the soft break (GitHub `<code>code span</code>`).
         XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: one `code\nspan` two\n")), ["1. one code span two"])
     }
@@ -321,7 +328,13 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(notes(open), ["1. note", "code"])
 
         let code = parse("R[^1]\n\n[^1]: note\n    ```\n    x[^b] *code*\n      indented\n    ```\n\n[^b]: B\n")
-        XCTAssertEqual(notes(code), ["1. note", "x[^b] *code*", "\u{00A0}\u{00A0}indented"])
+        // Each code line a drawn line of its own (one paragraph, as hard
+        // breaks), the indentation kept.
+        let drawn = listed(code)
+        XCTAssertEqual(drawn.map(\.text), ["1. note", "x[^b] *code*", "indented"])
+        XCTAssertNotEqual(drawn[0].paragraph, drawn[1].paragraph)
+        XCTAssertEqual(drawn[1].paragraph, drawn[2].paragraph, "\(drawn)")
+        XCTAssertGreaterThan(drawn[2].x, drawn[1].x, "the indentation kept: \(drawn)")
     }
 
     /// R2: a definition inside a list item counts its 4 columns from the

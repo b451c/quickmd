@@ -504,13 +504,11 @@ final class RendererTests: XCTestCase {
     /// A hard break inside a definition keeps two lines — both still indented.
     func testDefinitionBodyKeepsHardBreaks() throws {
         let attr = definitionList([.init(terms: ["Term"], definitions: ["first part  \nsecond line"])])
-        XCTAssertEqual(String(attr.characters), "Term\n    first part\n    second line\n")
-        let ns = try NSAttributedString(attr, including: \.appKit)
-        let secondLine = try XCTUnwrap(String(attr.characters).range(of: "second"))
-        let index = String(attr.characters).distance(from: String(attr.characters).startIndex,
-                                                    to: secondLine.lowerBound)
-        let style = ns.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
-        XCTAssertEqual(style?.firstLineHeadIndent ?? 0, 24, accuracy: 0.01)
+        let lines = DrawnLines.of(attr)
+        XCTAssertEqual(lines.first?.text, "Term")
+        // The definition's next line, at its text — indented from the term.
+        DrawnLines.assertBreaks(Array(lines.dropFirst()), ["first part", "second line"])
+        XCTAssertGreaterThan(try XCTUnwrap(lines.last).x, try XCTUnwrap(lines.first).x + 24)
     }
 
     // MARK: - Soft line breaks
@@ -528,14 +526,13 @@ final class RendererTests: XCTestCase {
     }
 
     func testTrailingDoubleSpaceIsHardBreak() {
-        let out = String(renderer.render("one  \ntwo").characters)
-        XCTAssertTrue(out.contains("one\ntwo"))
+        DrawnLines.assertBreaks(DrawnLines.of(renderer.render("one  \ntwo")), ["one", "two"])
     }
 
     func testTrailingBackslashIsHardBreak() {
-        let out = String(renderer.render("one\\\ntwo").characters)
-        XCTAssertTrue(out.contains("one\ntwo"))
-        XCTAssertFalse(out.contains("\\"), "hard-break backslash must be consumed")
+        let out = renderer.render("one\\\ntwo")
+        DrawnLines.assertBreaks(DrawnLines.of(out), ["one", "two"])
+        XCTAssertFalse(String(out.characters).contains("\\"), "hard-break backslash must be consumed")
     }
 
     func testEscapedTrailingBackslashIsNotHardBreak() {

@@ -442,8 +442,12 @@ final class LineBreakTagTests: XCTestCase {
     /// holds a space, joined by breaks: a break ending a text draws nothing.
     func testABreakLineStandingAloneIsALineOfSpace() {
         let one = " ", two = " \(br) ", three = " \(br) \(br) "
+        // Inside a paragraph the line is its line break: the paragraph's
+        // next line (the hard break's one atom, T5p).
+        let inside = parse("para one\n<br>\npara two")
+        XCTAssertEqual(inside.count, 1)
+        DrawnLines.assertBreaks(DrawnLines.of(inside.first), ["para one", "para two"])
         let cases: [(String, [String])] = [
-            ("para one\n<br>\npara two", ["para one\npara two"]),
             ("para one\n\n<br>\n\npara two", ["para one", one, "para two"]),
             ("para one\n\n<br><br>\n\npara two", ["para one", two, "para two"]),
             ("para one\n\n<br>\n<br>\n\npara two", ["para one", two, "para two"]),
@@ -544,6 +548,75 @@ final class LineBreakTagTests: XCTestCase {
                                                            contentWidth: width, math: nil).table.heights,
                                "\(spaced) @\(Int(width))")
             }
+        }
+    }
+
+    /// A hard break is a LINE ENDING inside its paragraph
+    /// (`MarkdownRenderer.hardBreakJoin`), read as CommonMark reads one
+    /// (GitHub, `gh api markdown`): a code span over it is one span with a
+    /// space (`<code>code   span</code>`), a formula never spans it
+    /// (`$x<br>y$` is text), emphasis and a link run over it
+    /// (`<em>em<br>phasis</em>`, `<a>link<br>text</a>`). Before T5p the
+    /// break cut the paragraph's line, so all four were drawn as their
+    /// characters; the `<br>` tag in its place would be drawn as written
+    /// inside the code span.
+    func testAHardBreakIsALineEndingToInlineSyntax() throws {
+        func view(_ markdown: String) -> NSAttributedString { DrawnLines.viewString(renderer.render(markdown)) }
+        func attributes(of needle: String, in string: NSAttributedString) throws -> [NSAttributedString.Key: Any] {
+            let found = (string.string as NSString).range(of: needle)
+            XCTAssertNotEqual(found.location, NSNotFound, "\(needle) in \(string.string)")
+            return found.location == NSNotFound ? [:] : string.attributes(at: found.location, effectiveRange: nil)
+        }
+        let codeLook = try attributes(of: "code", in: view("One `code span` two"))
+        let emphasisLook = try attributes(of: "em", in: view("*emphasis*"))
+        for form in ["  \n", "\\\n"] {
+            let label = form.replacingOccurrences(of: "\n", with: "⏎")
+            let code = view("One `code\(form)span` two")
+            XCTAssertEqual(DrawnLines.of(code).map(\.text), ["One code span two"], label)
+            for word in ["code", "span"] {
+                let look = try attributes(of: word, in: code)
+                XCTAssertEqual(look[.font] as? NSFont, codeLook[.font] as? NSFont, "\(word) \(label)")
+                XCTAssertEqual(look[.backgroundColor] as? NSColor, codeLook[.backgroundColor] as? NSColor,
+                               "\(word) \(label)")
+            }
+
+            let formula = renderer.render("A $x\(form)y$ b")
+            XCTAssertFalse(BlockTextConverter.containsInlineMath(formula), label)
+            DrawnLines.assertBreaks(DrawnLines.of(formula), ["A $x", "y$ b"], label)
+            XCTAssertTrue(BlockTextConverter.containsInlineMath(renderer.render("A $x y$ b")), "the control")
+
+            let inline = view("*em\(form)phasis* and [link\(form)text](https://example.com)")
+            DrawnLines.assertBreaks(DrawnLines.of(inline), ["em", "phasis and link", "text"], label)
+            for word in ["em", "phasis"] {
+                XCTAssertEqual(try attributes(of: word, in: inline)[.font] as? NSFont,
+                               emphasisLook[.font] as? NSFont, "\(word) \(label)")
+            }
+            for word in ["link", "text"] {
+                XCTAssertEqual(try attributes(of: word, in: inline)[.link] as? URL, URL(string: "https://example.com"),
+                               "\(word) \(label)")
+            }
+        }
+    }
+
+    /// A quote paragraph whose reference link is inlined
+    /// (`ReferenceLinks.inlined`, quote bodies) is written back as ONE joined
+    /// line; since T5p its hard breaks are inside that line
+    /// (`MarkdownRenderer.hardBreakJoin`) and must come back as breaks, not
+    /// as soft breaks of a re-split line.
+    func testAHardBreakInAQuoteSurvivesItsReferenceLink() throws {
+        for markdown in ["> see [the docs][d]\\\n> next line\n\n[d]: https://example.com",
+                         "> [!NOTE]\n> see [the docs][d]\\\n> next line\n\n[d]: https://example.com",
+                         "> first\\\n> see [the docs][d]\\\n> next line\n\n[d]: https://example.com"] {
+            let block = try XCTUnwrap(parse(markdown).first)
+            let body: String
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content): body = content
+            default: return XCTFail("a quote: \(block.id)")
+            }
+            let lines = DrawnLines.of(renderer.renderQuotedBody(body))
+            let expected = markdown.hasPrefix("> first") ? ["first", "see the docs", "next line"]
+                : ["see the docs", "next line"]
+            DrawnLines.assertBreaks(lines, expected, markdown)
         }
     }
 
