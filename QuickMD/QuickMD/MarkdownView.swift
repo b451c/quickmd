@@ -161,6 +161,14 @@ struct MarkdownView: View {
     /// Kept across re-parses (the places are found again when used),
     /// forgotten at close; never stored.
     @State private var history = NavigationHistory()
+    /// This window's reopen where the reader stopped (T2c): the place
+    /// looked up at once under the file's own spelling, the canonical key
+    /// when it comes, whether an explicit navigation spoke for this open,
+    /// whether the reader was shown content (`ReopenSession`).
+    @State private var reopen = ReopenSession()
+    /// The file whose key is being resolved (a late answer for an older
+    /// name is dropped); nil until the window looked its place up.
+    @State private var readingPlaceURL: URL?
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
@@ -788,6 +796,9 @@ struct MarkdownView: View {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
             editSession.environment.documentURL = url
+            // The reading place follows the file to its new key (one key per
+            // file: the old name's entry must not survive the rename).
+            if let url, readingPlaceURL != nil { resolveReadingPlaceKey(for: url) }
             startWatching(url)
             if fileMissing {
                 withAnimation(.easeInOut(duration: 0.2)) { fileMissing = false }
@@ -798,8 +809,51 @@ struct MarkdownView: View {
         }
     }
 
-    var body: some View {
+    /// `sourceEditStack` plus the moments a reader leaves the document, when
+    /// its place is stored for the next opening (T2c, D9.3), and the moment
+    /// a background tab is shown, when a place still pending is put back
+    /// (D9.4). Each is one notification: nothing runs per scroll, nothing on
+    /// a timer. One more split for the type-checker's budget.
+    private var rememberingStack: some View {
         sourceEditStack
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            // Another tab selected, another window or app in front.
+            guard let window = note.object as? NSWindow, window === hostWindow else { return }
+            readerLeaves(at: .windowResignsKey)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            guard let window = note.object as? NSWindow, window === hostWindow else { return }
+            readerLeaves(at: .windowCloses)
+        }
+        // Automatic termination is on: a quit alone is not a reliable moment.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            readerLeaves(at: .appResignsActive)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willHideNotification)) { _ in
+            readerLeaves(at: .appHides)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            readerLeaves(at: .appTerminates)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            // A tab restored in the background is shown now.
+            guard !reopen.hasShownContent, let window = note.object as? NSWindow, window === hostWindow else { return }
+            applyPendingReopen()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            // Shown without becoming key (opened behind the front window).
+            guard !reopen.hasShownContent, let window = note.object as? NSWindow, window === hostWindow else { return }
+            applyPendingReopen()
+        }
+        // The window is known only after the first layout: a place whose
+        // table landed before that is put back now.
+        .onChange(of: hostWindow != nil) { known in
+            if known { applyPendingReopen() }
+        }
+    }
+
+    var body: some View {
+        rememberingStack
         .environment(\.openURL, OpenURLAction { url in
             handleLinkActivation(url)
             return .handled
@@ -970,6 +1024,10 @@ struct MarkdownView: View {
                 requestScroll(to: target, anchor: .top, animated: false)
             }
             followCrossDocumentAnchor()
+            // Where the reader stopped last time — unless one of the two above
+            // (or any explicit navigation before) spoke for this open: they
+            // win, D9.2, through `requestScroll` (`ReopenSession.navigated`).
+            applyPendingReopen()
             // The find bar's matches index the PREVIOUS parse's blocks: count
             // again over these (and the measured strings just installed).
             rerunSearchAfterReparse()
@@ -1028,11 +1086,14 @@ struct MarkdownView: View {
             if firstTableForParse {
                 rerunSearchAfterReparse()
                 followCrossDocumentAnchor()
+                applyPendingReopen()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: CrossDocumentAnchors.requested)) { note in
             // `other.md#section` clicked in another window while this one shows other.md.
             guard let documentURL, note.object as? String == CrossDocumentAnchors.key(for: documentURL) else { return }
+            // The link decides where this document shows: its scroll request
+            // speaks for this open (a remembered place never applies after it).
             followCrossDocumentAnchor()
         }
         .onChange(of: searchText) { newValue in
@@ -1061,6 +1122,8 @@ struct MarkdownView: View {
                 // Menu / "Clear list" stay cleared.
                 RecentDocumentsStore.shared.noteOpened(url, window: editAccessToken)
             }
+            // Where this document was left last time (once per window).
+            lookUpReadingPlace()
             startWatching(documentURL)
             // NSEvent.addLocalMonitorForEvents is GLOBAL for the app process —
             // every visible MarkdownView (one per open tab) registers its own
@@ -1524,19 +1587,14 @@ struct MarkdownView: View {
         // among its own neighbours again).
         let table = measured.table
         let measuredNow = table.count == cachedBlocks.count
-        let shown = containers.presentation
         guard let landing = history.go(command, in: cachedBlocks, blockHeight: { row in
                   measuredNow && row < table.heights.count ? table.heights[row] : nil
-              }, gapAbove: { row in
-                  guard measuredNow, row < table.count else { return nil }
-                  if let shown, let listRow = shown.shownRow(ofDocumentRow: row) { return shown.table.spacing(listRow) }
-                  return table.spacing(row)
-              }),
+              }, gapAbove: { listGapAbove(documentRow: $0) }),
               landing.row < cachedBlocks.count else {
             NSSound.beep()
             return
         }
-        requestScroll(to: cachedBlocks[landing.row].id, anchor: .offset(landing.offset), animated: true)
+        requestScroll(to: cachedBlocks[landing.row].id, anchor: .init(landing.target), animated: true)
     }
 
     /// The fragment of an `other.md#section` link that opened (or brought
@@ -1545,11 +1603,109 @@ struct MarkdownView: View {
     /// finds no row and is dropped, so a new window waits for its first
     /// layout (parse transaction or the first heights task). A freshly opened
     /// window jumps without animation. Not a jump of THIS window's reader:
-    /// Go ▸ Back has nothing to return to here.
-    private func followCrossDocumentAnchor() {
+    /// Go ▸ Back has nothing to return to here. True when a fragment was
+    /// taken (it wins over the place the reader stopped at, D9.2).
+    @discardableResult
+    private func followCrossDocumentAnchor() -> Bool {
         guard !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
-              let fragment = CrossDocumentAnchors.shared.take(for: documentURL) else { return }
+              let fragment = CrossDocumentAnchors.shared.take(for: documentURL) else { return false }
         followAnchor(fragment, animated: false, isJump: false)
+        return true
+    }
+
+    // MARK: - Reopen where the reader stopped (v1.17 T2c)
+
+    /// Once per window, at its first appearance: the place this document
+    /// was left at, looked up AT ONCE under the file's own spelling without
+    /// touching the disk (for a path with no symlink in it, in its own
+    /// letter case — what Finder, the Dock, Open… and Open Recent hand over
+    /// — that is the canonical key in the list's spelling), then the
+    /// canonical key resolved off the main thread, which confirms it or
+    /// names an alias (`ReopenSession`). The open never waits for it
+    /// (constraint 27).
+    private func lookUpReadingPlace() {
+        guard readingPlaceURL == nil, let url = documentURL else { return }
+        // Known to the store at once: a clear before the key comes refuses
+        // this window too.
+        ReadingPlacesStore.shared.windowOpened(editAccessToken)
+        let fastKey = ReadingPlaces.key(for: url, canonicalPath: nil)
+        reopen.opened(fastKey: fastKey, entry: ReadingPlacesStore.shared.entry(for: url, key: fastKey))
+        resolveReadingPlaceKey(for: url)
+        applyPendingReopen()
+    }
+
+    /// Resolves the canonical key of `url` (`ReadingPlacesStore.resolveKey`,
+    /// its own queue). A key confirmed before (the file was renamed or moved
+    /// while open) hands its place to the new key — one key per file.
+    private func resolveReadingPlaceKey(for url: URL) {
+        let previous = reopen.awaitKey()
+        readingPlaceURL = url
+        ReadingPlacesStore.resolveKey(of: url) { key in
+            // A rename since: that resolution owns the key.
+            guard readingPlaceURL == url else { return }
+            if let previous, previous != key { ReadingPlacesStore.shared.move(from: previous, to: key) }
+            reopen.keyResolved(key) { ReadingPlacesStore.shared.entry(for: url, key: $0) }
+            ReadingPlacesStore.shared.window(editAccessToken, hasKey: key)
+            applyPendingReopen()
+        }
+    }
+
+    /// Puts the reader back at the remembered place (D9.4) at the one moment
+    /// the list first shows this document's content — its first height
+    /// table in a VISIBLE window (the parse transaction or the first heights
+    /// task landed, the window became known, key or visible: a background
+    /// tab restored at launch is shown). `ReopenSession.contentShown`
+    /// decides, once: nothing when an explicit navigation spoke for this
+    /// open (a `#fragment`, a Source Edit landing, a search, a Contents
+    /// click, a link — sticky, however late the key came), while editing,
+    /// or when the reader has moved; else one resolve, one scroll request,
+    /// not animated. No match in the file as it is now: the top.
+    private func applyPendingReopen() {
+        guard !reopen.hasShownContent, !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
+              hostWindow?.isVisible == true else { return }
+        guard let entry = reopen.contentShown(isEditing: editSession.isActive, readerMoved: {
+            readingPosition.place().map { !ReadingPlaces.isAtTheVeryTop($0) } ?? false
+        }) else { return }
+        var work = 0
+        guard let found = ReadingPlaces.resolve(entry, in: cachedBlocks, work: &work),
+              found.row < cachedBlocks.count else { return }
+        // Inside the block a share, which the list keeps until the block's
+        // real height is known (an image still loading, review C6).
+        let target = ReadingPlaces.target(of: entry, gapAbove: listGapAbove(documentRow: found.row) ?? 0)
+        requestScroll(to: cachedBlocks[found.row].id, anchor: .init(target), animated: false, isReopen: true)
+    }
+
+    /// The space above the parse's row `row` as the list lays it out now:
+    /// the shown pair (a fold or a closed `<details>` before it changes the
+    /// pair), the parse's own pair for a block a landing reveals (it lands
+    /// among its own neighbours again). Nil before the first height table.
+    private func listGapAbove(documentRow row: Int) -> CGFloat? {
+        let table = measured.table
+        guard table.count == cachedBlocks.count, row >= 0, row < table.count else { return nil }
+        if let shown = containers.presentation, let listRow = shown.shownRow(ofDocumentRow: row) {
+            return shown.table.spacing(listRow)
+        }
+        return table.spacing(row)
+    }
+
+    /// The reader leaves the document (D9.3: the window resigns key — a tab
+    /// deselected too —, the app resigns active or hides, the window closes,
+    /// the app terminates): its place is read from the list NOW and handed
+    /// to the store, which stores it for the next opening (written only
+    /// when it changed) unless a clear or this file's row remove refused
+    /// this window since it opened (`ReadingPlacesStore.readerLeaves`). A
+    /// place only from a visible, laid-out list showing the saved text
+    /// (`place()` is nil otherwise), never while Source Edit is active (the
+    /// list is not what the reader is reading then) and never before a
+    /// remembered place was put back (the top the document opened at is not
+    /// where they stopped).
+    private func readerLeaves(at point: ReadingPlacesStore.SavePoint) {
+        guard let url = documentURL else { return }
+        let mayTell = reopen.maySave && readingPlaceURL == url
+            && !editSession.isActive && !cachedBlocks.isEmpty && measured.table.count == cachedBlocks.count
+            && installedText == currentText
+        let place = mayTell ? readingPosition.place() : nil
+        ReadingPlacesStore.shared.readerLeaves(editAccessToken, url: url, place: place, at: point)
     }
 
     // MARK: - Block Rendering
@@ -1998,7 +2154,11 @@ struct MarkdownView: View {
     /// Ask the virtualized list to scroll. The token — not the target — is what
     /// the coordinator acts on, so asking twice for the same block scrolls twice
     /// and an unrelated body re-evaluation scrolls not at all.
-    private func requestScroll(to blockId: String, anchor: VirtualBlockList.Anchor, animated: Bool) {
+    private func requestScroll(to blockId: String, anchor: VirtualBlockList.Anchor, animated: Bool,
+                               isReopen: Bool = false) {
+        // Every explicit navigation speaks for this open: a remembered place
+        // never applies after it (T2c E2), whatever comes later.
+        if !isReopen { reopen.navigated() }
         // A heading, match or anchor inside a closed `<details>` or a folded
         // section: open it (and every one around it) first, as a browser's
         // find does. The ONE place a jump reveals — Contents, links, search
