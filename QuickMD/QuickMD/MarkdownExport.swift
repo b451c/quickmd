@@ -985,21 +985,14 @@ class PDFExportManager {
 
                 let renderer = ImageRenderer(content: blockView)
                 renderer.render { size, renderInContext in
-                    pdfContext.saveGState()
-
-                    // Calculate drawing position and clip bounds in PDF coordinates
-                    let pdfY = pageHeight - margin - placed.yOffset - segment.sliceHeight
-                    let clipRect = CGRect(x: margin, y: pdfY, width: contentWidth, height: segment.sliceHeight)
-                    pdfContext.clip(to: clipRect)
-
-                    // Translate the context so the SwiftUI view draws upright (ImageRenderer handles vertical flip internally)
-                    let translationY = pageHeight - margin - placed.yOffset - size.height + segment.sliceOffset
-                    pdfContext.translateBy(x: margin, y: translationY)
-
-                    // Draw the view vector commands directly into the PDF context
-                    renderInContext(pdfContext)
-
-                    pdfContext.restoreGState()
+                    // The view's vector commands straight into the PDF page.
+                    PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
+                                            contentWidth: contentWidth, yOffset: placed.yOffset,
+                                            viewHeight: size.height, sliceOffset: segment.sliceOffset,
+                                            sliceHeight: segment.sliceHeight,
+                                            inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(segment.block)) {
+                        renderInContext($0)
+                    }
                 }
             }
 
