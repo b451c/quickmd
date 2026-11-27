@@ -18,8 +18,8 @@ import AppKit
 // A paragraph with no marked prefix whose every line starts at one x
 // (`firstLineHeadIndent` == `headIndent` > 0) prints at that x.
 // A block with no hanging paragraph prints its single `Text` exactly as
-// before. The list lines of a printed quote or alert body go the same way
-// (`quoteRuns`).
+// before. A printed quote's or alert's consecutive text lines are one such
+// block (`quoteRuns`): its list lines hang the same way.
 //
 // Why the numbers hold: the renderer builds every hanging paragraph so that
 // `firstLineHeadIndent` + the width of its prefix (kerns included) =
@@ -112,34 +112,28 @@ enum PrintedText {
     }
 
     /// The drawn lines of a printed quote's or alert's body
-    /// (`printedQuotedBody`, one per shown line) as print stacks them: a
-    /// list's lines — and a line of the quote's text right before or after
-    /// one — joined into ONE `.text`, newline-separated, which
-    /// `PrintedTextBlock` draws hanging and with no stack gap. So a list in a
-    /// quote has the window's columns and its lines are one line height
-    /// apart, as the wrapped lines of the quote's text and as in the window,
-    /// which draws the body as one string (`renderQuotedBody`: `> para⏎> - a`
-    /// is as tall there as `> para\⏎> b`). Every other line stays its own,
-    /// in print's stack 4 pt apart: a quote or an alert without a list line
-    /// prints exactly as before (the newline is bare, as `renderQuotedBody`'s).
+    /// (`printedQuotedBody`, one per shown line) as print stacks them: every
+    /// run of consecutive text lines — a list's lines, the lines a hard break
+    /// separates, a line of the quote's text right before or after a list —
+    /// joined into ONE `.text`, newline-separated (bare, as
+    /// `renderQuotedBody`'s), which `PrintedTextBlock` draws with no stack
+    /// gap, a list line hanging. So those lines are one line height apart, as
+    /// the wrapped lines of the quote's text and as in the window, which
+    /// draws the body as one string (`> para⏎> - a` is as tall there as
+    /// `> para\⏎> b`), and a list has the window's columns. A blank line and
+    /// a display formula stay their own, in print's stack 4 pt apart: the
+    /// paragraph gap. A quote or an alert whose text lines are each its own
+    /// paragraph (no list line, no hard break) prints exactly as before.
     static func quoteRuns(_ lines: [MarkdownRenderer.PrintedQuoteLine]) -> [MarkdownRenderer.PrintedQuoteLine] {
         var runs: [MarkdownRenderer.PrintedQuoteLine] = []
-        var previousHangs = false
         for line in lines {
-            guard case .text(let text) = line else {
-                runs.append(line)
-                previousHangs = false
-                continue
-            }
-            let hangs = hanging(text[text.startIndex..<text.endIndex]) != nil
-            if hangs || previousHangs, case .text(var run)? = runs.last {
+            if case .text(let text) = line, case .text(var run)? = runs.last {
                 run.append(AttributedString("\n"))
                 run.append(text)
                 runs[runs.count - 1] = .text(run)
             } else {
                 runs.append(line)
             }
-            previousHangs = hangs
         }
         return runs
     }

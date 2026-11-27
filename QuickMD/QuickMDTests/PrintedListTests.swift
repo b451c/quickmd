@@ -34,7 +34,7 @@ import AppKit
 /// - the first line's start ignored (no `firstLineHeadIndent`) → the
 ///   wrapped, break, ordered and window tests;
 /// - every paragraph split, prose too → `testProsePrintsAsBefore`,
-///   `testAQuoteWithoutAListPrintsAsBefore`, the Nord pin;
+///   `testAQuoteWithoutAListOrAHardBreakPrintsAsBefore`, the Nord pin;
 /// - `PrintRhythm` measuring with every style stripped →
 ///   `testTheMeasurerReadsTheBlockAsPrintDrawsIt`;
 /// - a formula given the column instead of its item's text →
@@ -47,9 +47,12 @@ import AppKit
 ///   `testTheRendererMarksThePrefixWhereTheHangIs`, the window comparisons;
 /// - a quote's list lines not joined (each its own, 4 pt apart) →
 ///   `testAPrintedQuotesListHasItsTextsLinePitch`,
-///   `testAQuoteWithoutAListPrintsAsBefore` (its mixed body);
-/// - every pair of a quote's text lines joined →
-///   `testAQuoteWithoutAListPrintsAsBefore`;
+///   `testAQuoteWithoutAListOrAHardBreakPrintsAsBefore` (its mixed body);
+/// - a quote's lines joined across a blank line →
+///   `testAQuoteWithoutAListOrAHardBreakPrintsAsBefore`,
+///   `testAQuotesHardBreakLinesHaveItsTextsLinePitch`;
+/// - the lines a hard break separates left apart (only list lines joined)
+///   → `testAQuotesHardBreakLinesHaveItsTextsLinePitch`;
 /// - the quote's rhythm reading its lines flush left →
 ///   `testTheRhythmReadsAPrintedQuotesListAsPrintDrawsIt`;
 /// - a hanging prefix drawn without its own colours →
@@ -1238,15 +1241,18 @@ final class PrintedListTests: XCTestCase {
         XCTAssertEqual(spacedList.height, twoParagraphs.height, accuracy: 0.01, "a blank line: the paragraph gap")
     }
 
-    /// A quote or an alert without a list line prints exactly as before:
+    /// A quote or an alert without a list line AND without a hard break —
+    /// every text line its own paragraph — prints exactly as before:
     /// nothing joined (`quoteRuns` hands back its lines) and every line one
-    /// `Text` of its own string in the body's width, as on 7e9554e — hard
-    /// breaks, `<br>`, blank lines, a setext-looking line, a formula, every
-    /// quote and alert of the README and the CHANGELOG (not by pixels:
-    /// `testProsePrintsAsBefore`). One with a list line joins exactly its
-    /// list's lines and the text lines next to them.
+    /// `Text` of its own string in the body's width, as on 7e9554e — `<br>`,
+    /// blank lines, a setext-looking line, a formula, every such quote and
+    /// alert of the README and the CHANGELOG (not by pixels:
+    /// `testProsePrintsAsBefore`). The lines a hard break separates are one
+    /// run since 1.17 (`testAQuotesHardBreakLinesHaveItsTextsLinePitch`):
+    /// those quotes are left out here, and checked to be joined. One with a
+    /// list line joins its list's lines and the text lines next to them.
     @MainActor
-    func testAQuoteWithoutAListPrintsAsBefore() throws {
+    func testAQuoteWithoutAListOrAHardBreakPrintsAsBefore() throws {
         let renderer = MarkdownRenderer(colorScheme: .light)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let documents = [try String(contentsOf: root.deletingLastPathComponent().appendingPathComponent("README.md"),
@@ -1254,8 +1260,9 @@ final class PrintedListTests: XCTestCase {
                          try String(contentsOf: root.appendingPathComponent("CHANGELOG.md"), encoding: .utf8),
                          "> nnn \(Self.words)\n\n> nnn hard\u{20}\u{20}\n> nnn\n>\n> nnn<br>nnn\n\n> Title  \n> ===\n\n"
                             + "> [!NOTE]\n> nnn\n>\n> nnn\n\n> a\\\u{20}\n> b\n\n> nnn $x^2$ nnn `code`\n\n"
-                            + "> > nnn nested\n\n> nnn\n>\n> $$x$$\n>\n> nnn\n\n> [!WARNING]\n> nnn<br>nnn\n> nnn"]
-        var quotes = 0
+                            + "> > nnn nested\n\n> nnn\n>\n> $$x$$\n>\n> nnn\n\n> [!WARNING]\n> nnn<br>nnn\n> nnn\n\n"
+                            + "> nnn first\n>\n> nnn second\n>\n> nnn third"]
+        var quotes = 0, hardBreaks = 0
         for document in documents {
             for content in Self.quoteContents(document) {
                 let lines = renderer.printedQuotedBody(content)
@@ -1264,6 +1271,16 @@ final class PrintedListTests: XCTestCase {
                     return false
                 }
                 guard !hangs else { continue }
+                let adjacent = zip(lines, lines.dropFirst()).contains { pair in
+                    if case .text = pair.0, case .text = pair.1 { return true }
+                    return false
+                }
+                guard !adjacent else {
+                    hardBreaks += 1
+                    XCTAssertLessThan(PrintedText.quoteRuns(lines).count, lines.count,
+                                      "a hard break's lines joined: \(content.prefix(24).debugDescription)")
+                    continue
+                }
                 quotes += 1
                 XCTAssertEqual(PrintedText.quoteRuns(lines), lines, content.prefix(24).debugDescription)
                 for case .text(let line) in lines {
@@ -1277,12 +1294,44 @@ final class PrintedListTests: XCTestCase {
             }
         }
         XCTAssertGreaterThanOrEqual(quotes, 9, "the fixtures' quotes and alerts")
+        XCTAssertGreaterThanOrEqual(hardBreaks, 1, "a quote with a hard break, left out")
         let mixed = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(
             "> nnn first\n>\n> nnn para\n> - nnn a\n> - nnn b\n> nnn\n>\n> nnn last").first))
         XCTAssertEqual(PrintedText.quoteRuns(mixed).map { line -> String in
             if case .text(let text) = line { return String(text.characters) }
             return "|"
         }, ["nnn first", "|", "nnn para\n• nnn a\n• nnn b nnn", "|", "nnn last"])
+    }
+
+    /// A quote's or an alert's lines that a hard break separates (two
+    /// trailing spaces, a backslash) are one line height
+    /// apart on paper, as in the window, which draws the body as one string
+    /// — not print's 4 pt stack gap further down (every shown line was a
+    /// `Text` of its own). They are one run (`quoteRuns`: every run of
+    /// consecutive text lines); a blank line still gives the paragraph gap.
+    @MainActor
+    func testAQuotesHardBreakLinesHaveItsTextsLinePitch() throws {
+        let renderer = MarkdownRenderer(colorScheme: .light)
+        let paragraph = try Self.printedQuoteHeight("> nnn \(Self.words) \(Self.words)", renderer: renderer)
+        XCTAssertGreaterThanOrEqual(paragraph.lines, 3, "the paragraph wraps")
+        let pitch = paragraph.height / CGFloat(paragraph.lines)
+        for markdown in ["> nnn hard\u{20}\u{20}\n> nnn after", "> nnn a\\\n> nnn b\\\n> nnn c",
+                         "> nnn \(Self.words)\u{20}\u{20}\n> nnn after a wrapped line", "> nnn<br>nnn\u{20}\u{20}\n> nnn",
+                         "> [!NOTE]\n> nnn\u{20}\u{20}\n> nnn"] {
+            let lines = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(markdown).first))
+            XCTAssertGreaterThanOrEqual(lines.count, 2, "\(markdown.debugDescription): a hard break")
+            XCTAssertEqual(PrintedText.quoteRuns(lines).count, 1, "\(markdown.debugDescription): one run")
+            let quote = try Self.printedQuoteHeight(markdown, renderer: renderer)
+            XCTAssertEqual(quote.height, CGFloat(quote.lines) * pitch, accuracy: 0.26,
+                           "\(markdown.debugDescription): \(quote.lines) lines")
+        }
+        // A blank line between: the paragraph gap, as between two paragraphs.
+        let spaced = "> nnn\u{20}\u{20}\n> nnn\n>\n> nnn"
+        XCTAssertEqual(PrintedText.quoteRuns(renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(spaced).first)))
+            .count, 3, "a run, the blank line, a line")
+        let twoParagraphs = try Self.printedQuoteHeight("> nnn\n>\n> nnn", renderer: renderer)
+        XCTAssertEqual(try Self.printedQuoteHeight(spaced, renderer: renderer).height, twoParagraphs.height + pitch,
+                       accuracy: 0.26, "one line more than two paragraphs")
     }
 
     /// The quote's text line RIGHT AFTER a list line joins the list's run,

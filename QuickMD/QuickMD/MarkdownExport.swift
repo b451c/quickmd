@@ -754,9 +754,11 @@ struct PrintableBlockquoteView: View {
     /// written one sentence per line prints as one paragraph. Display
     /// formulas (v1.15) and list lines (1.17) are the screen's:
     /// `printedQuotedBody` decides every drawn line, in the options' theme;
-    /// a list's lines are stacked as one run (`PrintedText.quoteRuns`) and
-    /// hang as in the window (`PrintedTextBlock`), each formula in an item
-    /// fitted to the item's text. `maxWidth`: the body's printed width.
+    /// consecutive lines (a list, the lines a hard break separates) are
+    /// stacked as one run, one line height apart (`PrintedText.quoteRuns`),
+    /// a list line hanging as in the window (`PrintedTextBlock`), each
+    /// formula in an item fitted to the item's text. `maxWidth`: the body's
+    /// printed width.
     private func quoteBody(maxWidth: CGFloat) -> some View {
         let renderer = renderer
         let palette = options.palette
@@ -813,8 +815,8 @@ struct PrintableAlertView: View {
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
             // (display formulas and, 1.17, list lines too: every drawn line
-            // is `printedQuotedBody`'s; a list's lines one hanging run, as
-            // in a quote: `PrintedText.quoteRuns`).
+            // is `printedQuotedBody`'s; consecutive lines one run, a list
+            // hanging, as in a quote: `PrintedText.quoteRuns`).
             ForEach(Array(PrintedText.quoteRuns(renderer.printedQuotedBody(content)).enumerated()),
                     id: \.offset) { _, line in
                 switch line {
