@@ -546,6 +546,158 @@ final class SearchTests: XCTestCase {
         XCTAssertNil(DocumentSearch.focus(in: ids, at: 2), "no third occurrence to focus")
     }
 
+    // MARK: - A line break counts as a space (B7)
+
+    /// The string `block`'s view shows: a text kind's (`viewString`) or a
+    /// table's (the builder's, as `TableTextView` installs it).
+    private func shownString(of block: MarkdownBlock) -> NSAttributedString? {
+        if let shown = viewString(of: block, theme: theme) { return shown }
+        guard case .table(let headers, let rows, let alignments, let style) = block.content else { return nil }
+        return build(Table(block: block, headers: headers, rows: rows, alignments: alignments, style: style)).string
+    }
+
+    /// `findme<br>acrossbreak`: the reader sees "findme" end one line and
+    /// "acrossbreak" start the next, and the query "findme acrossbreak" found
+    /// nothing (before 1.17: "0 results"). For matching, the break
+    /// (`MarkdownRenderer.lineBreak`, U+2028) counts as ONE space, in every
+    /// text kind and in a table cell; a query without a space is unaffected.
+    /// The match is the view string's own range, as long as the query (one
+    /// UTF-16 unit for one), and its highlight covers both lines.
+    func testAPhraseAcrossALineBreakIsFoundInEveryTextKind() throws {
+        let fixtures = [
+            "Some findme<br>acrossbreak text",
+            "**Some findme<br>acrossbreak** text",
+            "> Some findme<br>acrossbreak text",
+            "> [!NOTE]\n> Some findme<br>acrossbreak text",
+            "## Some findme<br>acrossbreak",
+            "- Some findme<br>acrossbreak text",
+            "- [x] Some findme<br>acrossbreak text",
+            "1. Some findme<br>acrossbreak text",
+            "Term\n: Some findme<br>acrossbreak text",
+            "Note[^1]\n\n[^1]: Some findme<br>acrossbreak text",
+            "| A | B |\n|---|---|\n| Some findme<br>acrossbreak | x |",
+        ]
+        for markdown in fixtures {
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                       contentWidth: 600, math: typesettingMath)
+            for converted in [[:], measured.converted] {
+                func count(_ term: String) -> Int {
+                    DocumentSearch.computeMatches(in: blocks, term: term, converted: converted).matchBlockIds.count
+                }
+                for term in ["findme acrossbreak", "FINDME ACROSSBREAK", "me acr", "some findme acrossbreak"] {
+                    XCTAssertEqual(count(term), 1, "\(term): \(markdown)")
+                }
+                XCTAssertEqual(count("findme"), 1, markdown)
+                XCTAssertEqual(count("acrossbreak"), 1, markdown)
+                XCTAssertEqual(count("findmeacrossbreak"), 0, "no space, no match: \(markdown)")
+                XCTAssertEqual(count("findme  acrossbreak"), 0, "the break is ONE space: \(markdown)")
+            }
+
+            let block = try XCTUnwrap(blocks.first { shownString(of: $0)?.string.contains("acrossbreak") == true },
+                                      markdown)
+            let shown = try XCTUnwrap(shownString(of: block))
+            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+            textView.textStorage?.setAttributedString(shown)
+            applyNSSearchHighlight(in: textView, term: "findme acrossbreak", focusedOccurrence: 0)
+            let painted = highlights(in: textView)
+            XCTAssertEqual(painted.count, 1, markdown)
+            let range = try XCTUnwrap(painted.first, markdown).range
+            XCTAssertTrue(painted[0].focused, markdown)
+            XCTAssertEqual(range.length, ("findme acrossbreak" as NSString).length, markdown)
+            XCTAssertEqual((shown.string as NSString).substring(with: range), "findme\u{2028}acrossbreak", markdown)
+            let layoutManager = try XCTUnwrap(textView.layoutManager)
+            layoutManager.ensureLayout(for: try XCTUnwrap(textView.textContainer))
+            var lines = 0
+            layoutManager.enumerateLineFragments(
+                forGlyphRange: layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            ) { _, _, _, _, _ in lines += 1 }
+            XCTAssertEqual(lines, 2, "highlighted on both lines: \(markdown)")
+            let rect = try XCTUnwrap(textView.searchMatchRect(term: "findme acrossbreak", occurrence: 0), markdown)
+            XCTAssertGreaterThan(rect.height, layoutManager.defaultLineHeight(for: NSFont.systemFont(ofSize: 14)),
+                                 "the focused match's rect spans both lines: \(markdown)")
+        }
+    }
+
+    /// Counts and ⌘G order stay right: matches across a break and on one
+    /// line are separate occurrences in reading order, and each focused
+    /// occurrence paints the k-th highlight of its block.
+    func testMatchesAcrossALineBreakKeepTheirReadingOrder() throws {
+        let markdown = "one two, one<br>two, one two\n\n- one<br>two\n\n| one<br>two | one two |\n|---|---|\n| x | y |"
+        let blocks = parse(markdown)
+        XCTAssertEqual(blocks.count, 3)
+        let ids = DocumentSearch.computeMatches(in: blocks, term: "One Two").matchBlockIds
+        XCTAssertEqual(ids, [blocks[0].id, blocks[0].id, blocks[0].id, blocks[1].id, blocks[2].id, blocks[2].id])
+        XCTAssertEqual(DocumentSearch.focus(in: ids, at: 1)?.occurrence, 1)
+        XCTAssertEqual(DocumentSearch.focus(in: ids, at: 5)?.occurrence, 1)
+
+        for block in [blocks[0], blocks[2]] {
+            let shown = try XCTUnwrap(shownString(of: block))
+            let string = shown.string as NSString
+            let expected = ["one two", "one\u{2028}two"].flatMap { phrase -> [NSRange] in
+                var found: [NSRange] = []
+                var location = 0
+                while case let range = string.range(of: phrase, range: NSRange(location: location,
+                                                                               length: string.length - location)),
+                      range.location != NSNotFound {
+                    found.append(range)
+                    location = NSMaxRange(range)
+                }
+                return found
+            }.sorted { $0.location < $1.location }
+            XCTAssertEqual(searchMatchRanges(in: shown.string, term: "one two"), expected, block.id)
+            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+            textView.textStorage?.setAttributedString(shown)
+            for focused in expected.indices {
+                applyNSSearchHighlight(in: textView, term: "one two", focusedOccurrence: focused)
+                XCTAssertEqual(highlights(in: textView).filter(\.focused).map(\.range), [expected[focused]],
+                               "focused \(focused) in \(block.id)")
+            }
+        }
+    }
+
+    /// The matcher itself: the break is a space only for a query with a
+    /// space; ranges stay the original's, also where lowercasing changes the
+    /// length ("İ": the case-insensitive search on the original); a query
+    /// holding the break itself still finds it.
+    func testTheMatcherTakesALineBreakForASpace() {
+        let lineBreak = MarkdownRenderer.lineBreak
+        XCTAssertEqual(searchMatchRanges(in: "a\(lineBreak)b", term: "A B"), [NSRange(location: 0, length: 3)])
+        XCTAssertEqual(searchMatchRanges(in: "a\(lineBreak)b a b", term: "a b"),
+                       [NSRange(location: 0, length: 3), NSRange(location: 4, length: 3)])
+        XCTAssertEqual(searchMatchRanges(in: "a\(lineBreak)b", term: "ab"), [])
+        XCTAssertEqual(searchMatchRanges(in: "a\(lineBreak)b", term: "a\(lineBreak)b"), [NSRange(location: 0, length: 3)])
+        XCTAssertEqual(searchMatchRanges(in: "a\(lineBreak)b c", term: "a\(lineBreak)b c"),
+                       [NSRange(location: 0, length: 5)])
+        XCTAssertEqual(searchMatchRanges(in: "a\nb", term: "a b"), [], "a new paragraph is no space")
+        let dotted = "İ findme\(lineBreak)acrossbreak"
+        let expected = [(dotted as NSString).range(of: "findme\(lineBreak)acrossbreak")]
+        XCTAssertEqual(searchMatchRanges(in: dotted, term: "FINDME ACROSSBREAK"), expected)
+        // The same text as a view's storage hands it over: a bridged
+        // `NSString`, not UTF-8 — the matcher's other way to the break, taken
+        // when lowercasing changes the length (it searches the original).
+        let bridged = NSString(string: dotted) as String
+        XCTAssertNil(bridged.utf8.withContiguousStorageIfAvailable { _ in true }, "a bridged string")
+        XCTAssertEqual(searchMatchRanges(in: bridged, term: "FINDME ACROSSBREAK"), expected)
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 10))
+        textView.textStorage?.setAttributedString(NSAttributedString(string: dotted))
+        XCTAssertNil(textView.string.utf8.withContiguousStorageIfAvailable { _ in true }, "a view's storage")
+        applyNSSearchHighlight(in: textView, term: "findme acrossbreak", focusedOccurrence: 0)
+        XCTAssertEqual(highlights(in: textView).map(\.range), expected, "a view's storage")
+    }
+
+    /// The cost stays the matcher's: linear in the text with a break on
+    /// every line and a query with a space (`CostScaling`: linear ~8x,
+    /// quadratic ~64x), never the clock.
+    func testMatchingAcrossLineBreaksStaysLinear() {
+        let cost = CostScaling.compare(small: 2_000, limit: 24) { count in
+            let text = String(repeating: "word\(MarkdownRenderer.lineBreak)other filler ", count: count)
+            XCTAssertEqual(searchMatchRanges(in: text, term: "word other").count, count)
+            return { _ = searchMatchRanges(in: text, term: "word other") }
+        }
+        XCTAssertLessThan(cost.ratio, 24, cost.description)
+    }
+
     // MARK: - Re-run after a re-parse (1.14.1)
 
     func testFocusAfterRerunKeepsOrClampsAndNeverScrollsOnReparse() {

@@ -15,9 +15,12 @@ struct ToCEntry: Identifiable, Sendable {
 
     /// What the Contents sidebar lists: exactly the text the heading shows
     /// (`renderHeader`'s characters — markup gone, references decoded, a code
-    /// span's `&lt;` kept), the same text the heading's id is made from.
+    /// span's `&lt;` kept), the same text the heading's id is made from — on
+    /// one line: a `<br>` the heading breaks at reads as a space here
+    /// (`MarkdownRenderer.lineBreak`), as a Setext title's line break does.
     func shownTitle(renderer: MarkdownRenderer) -> String {
         String(renderer.renderHeader(title, level: level).characters)
+            .replacingOccurrences(of: MarkdownRenderer.lineBreak, with: " ")
     }
 
     /// The headings of `blocks`, in document order.
