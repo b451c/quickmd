@@ -268,9 +268,10 @@ struct MarkdownBlockParser: Sendable {
             // does not reach, unless a later line holds its `-->`; that line
             // is then read like any other.
             verbatim.endComment(before: line, closerFollows: { commentCloserFollows(originalIndex) })
-            // Indented code under a list item, read as the block loop reads
-            // it (`ListNesting.indentedCode`): its lines are code, a definition
-            // in them too. Not inside a fence or `$$` block.
+            // Indented code, under a list item or at the top level, read as
+            // the block loop reads it (`ListNesting.indentedCode`): its lines
+            // are code, a definition in them too. Not inside a fence or `$$`
+            // block.
             if !verbatim.isOpen {
                 if let columns = indentedCodeColumns,
                    !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
@@ -619,10 +620,11 @@ struct MarkdownBlockParser: Sendable {
             // What every block marker below is looked for in (`markerLine`).
             let trimmedLine = Self.markerLine(line)
 
-            // Indented code under a list item (CommonMark): four columns past
-            // the item's content column, not after paragraph text. FIRST: such
-            // a line is code whatever it looks like (a fence, `#`, `- x`).
-            // Blank lines inside it are code; trailing ones are not.
+            // Indented code (CommonMark): under a list item four columns past
+            // the item's content column, at the top level four columns (board
+            // 3, 1.17); never after paragraph text (`ListNesting.indentedCode`).
+            // FIRST: such a line is code whatever it looks like (a fence, `#`,
+            // `- x`, `$$`). Blank lines inside it are code; trailing ones are not.
             if let code = nesting.indentedCode(line) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
