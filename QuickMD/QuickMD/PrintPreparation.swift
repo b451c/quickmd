@@ -392,7 +392,8 @@ final class EarlyExportPreparation {
 /// a render that answers — drawn or failed — takes nothing of it, however
 /// long the document, so every diagram the screen can draw prints; renders
 /// that time out use it up, then the rest prints as source (and is told).
-/// The longest wait is therefore 8 s per diagram that answers plus 20 s.
+/// Whatever the answers, the whole job ends after `jobLimit` (60 s): no
+/// render starts later, the rest prints as source and is told.
 /// Only `.rendered` pictures are returned, so a failure can never reach the
 /// page generator, whichever path produced it. What printed as source only
 /// for lack of time is counted, so the reader is told (`outOfTime`).
@@ -403,9 +404,9 @@ enum DiagramPictures {
         /// Pictures of the distinct sources that rendered, by source.
         var pictures: [String: NSImage] = [:]
         /// Distinct diagrams without a picture only for lack of time: the
-        /// budget (time without an answer) ran out before their render, or
-        /// it timed out. A diagram
-        /// that FAILED is not counted (it prints its source, as always).
+        /// budget (time without an answer) or the job's limit ran out before
+        /// their render, or it timed out. A diagram that FAILED is not
+        /// counted (it prints its source, as always).
         var outOfTime = 0
     }
 
@@ -436,14 +437,20 @@ enum DiagramPictures {
     static let perDiagramTimeout: TimeInterval = 8
     /// A render is not started with less than this left of the budget.
     static let minimumTimeLeft: TimeInterval = 1
+    /// The whole job's limit, answers or not: a document of 100 slow but
+    /// answering diagrams must not hold Print for minutes with nothing but
+    /// "Preparing diagrams…" (the rest prints as code, and is told).
+    static let jobLimit: TimeInterval = 60
 
     @MainActor
-    static func collect(sources: [String], budget: TimeInterval, now: () -> Date,
+    static func collect(sources: [String], budget: TimeInterval, jobLimit: TimeInterval = jobLimit,
+                        now: () -> Date,
                         render: @MainActor (_ source: String, _ timeout: TimeInterval) async -> Outcome) async
         -> Collected {
         var collected = Collected()
         var seen: Set<String> = []
         guard !sources.isEmpty else { return collected }
+        let jobEnd = now().addingTimeInterval(jobLimit)
         // Time spent on renders that gave no answer (`.timedOut`).
         var withoutAnswer: TimeInterval = 0
         for source in sources where seen.insert(source).inserted {
@@ -459,7 +466,7 @@ enum DiagramPictures {
             // The job ended (Print's window closed, Export's panel
             // cancelled): no more renders, nothing to tell.
             if Task.isCancelled { break }
-            let remaining = budget - withoutAnswer
+            let remaining = min(budget - withoutAnswer, jobEnd.timeIntervalSince(now()))
             guard remaining > minimumTimeLeft else {
                 collected.outOfTime += 1
                 continue

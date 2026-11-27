@@ -1028,6 +1028,23 @@ final class PrintPreparationTests: XCTestCase {
                        "a render gets at most its own limit and never more than the budget left")
     }
 
+    /// A job ends after `jobLimit` (60 s) whatever its diagrams do: 100 that
+    /// answer in 1 s each do not hold Print for minutes with nothing but
+    /// "Preparing diagrams…" — the rest prints as code, and the window says
+    /// so (the lead's addition to W1).
+    func testAJobOfDiagramsThatAnswerEndsAtItsTotalLimit() async {
+        XCTAssertEqual(DiagramPictures.jobLimit, 60)
+        let sources = (0..<100).map { unique("graph TD\n  J\($0)-->K") }
+        let offscreen = FakeOffscreen()
+        offscreen.costPerRender = 1
+        for source in sources { offscreen.outcomes[source] = .rendered(picture()) }
+        let collected = await offscreen.collect(sources, budget: 20)
+        XCTAssertEqual(offscreen.calls.count, 59, "no render starts with a second or less of the 60 s left")
+        XCTAssertEqual(offscreen.calls.last?.timeout, 2, "and none gets more than what is left of them")
+        XCTAssertEqual(collected.pictures.count, 59)
+        XCTAssertEqual(collected.outOfTime, 41)
+    }
+
     // MARK: What had no time is told (T3f)
 
     /// A diagram prints as code without a word only when its code is wrong:
