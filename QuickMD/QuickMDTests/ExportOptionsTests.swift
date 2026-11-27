@@ -646,7 +646,8 @@ final class ExportOptionsTests: XCTestCase {
         // Print: the job decides (`preparePrint` → `forPrint`), the command
         // hands it the export's own preparation, untouched.
         XCTAssertEqual(count(#"prepare: PDFExportManager\.prepare\(documentText:options:\),"#, in: code), 1)
-        XCTAssertEqual(count(#"ExportOptions\.forExport\("#, in: code), 1, "only Export as PDF's save panel")
+        XCTAssertEqual(count(#"ExportOptions\.forExport\("#, in: code), 0,
+                       "Export as PDF's look comes from its panel's choices (ExportPanelTests)")
         XCTAssertEqual(count(#"ExportOptions\.(standard|documentTheme|forPrint)\("#, in: code), 0,
                        "the export file builds no look of its own")
         let prepared = Self.code(preparation.lines)

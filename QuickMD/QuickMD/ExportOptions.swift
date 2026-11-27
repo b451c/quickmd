@@ -59,16 +59,51 @@ struct ExportOptions {
         return .documentTheme(windowTheme)
     }
 
-    /// TEMPORARY switch until the save panel's control is decided (O7): a
-    /// Bool in the defaults (or `-exportPDFUsesCurrentTheme YES` on the
-    /// command line, the argument domain). Off by default. The control, when
-    /// built, is meant to remember the reader's choice under this key.
+    /// The save panel's "Use the current theme" box, as the reader last
+    /// SAVED it (`ExportPanelChoices`): a Bool in the defaults, off by
+    /// default (`-exportPDFUsesCurrentTheme YES` on the command line, the
+    /// argument domain, wins for a run).
     static let usesCurrentThemeKey = "exportPDFUsesCurrentTheme"
 
     static func usesCurrentTheme(in defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: usesCurrentThemeKey)
     }
 }
+
+// MARK: - Same look
+
+// Export as PDF prepares its pages while the save panel is up, from the
+// options at the command; the reader may change them in the panel (a box),
+// or the window's theme may change meanwhile. Save writes the early pages
+// only when the options at Save would draw exactly the same
+// (`PrintPreparation.exportPreparation`), else it prepares again — never
+// the early look for a changed choice.
+extension ExportOptions {
+    /// Would `other` draw the same pages: the same theme, palette and page
+    /// furniture. Every stored value is compared (a test counts them).
+    func drawsLike(_ other: ExportOptions) -> Bool {
+        theme.drawsLike(other.theme) && palette == other.palette
+            && pageNumbers == other.pageNumbers && outline == other.outline
+    }
+}
+
+extension MarkdownTheme {
+    /// Every stored value of the theme, compared (`ExportOptions.drawsLike`;
+    /// a test counts them, so a new one cannot be missed). Not `Equatable`:
+    /// SwiftUI compares the views' inputs, and the theme stays out of that.
+    func drawsLike(_ other: MarkdownTheme) -> Bool {
+        name == other.name && isDark == other.isDark && fonts == other.fonts
+            && textColor == other.textColor && secondaryTextColor == other.secondaryTextColor
+            && linkColor == other.linkColor && blockquoteColor == other.blockquoteColor
+            && backgroundColor == other.backgroundColor && codeBackgroundColor == other.codeBackgroundColor
+            && headerBackgroundColor == other.headerBackgroundColor && borderColor == other.borderColor
+            && keywordColor == other.keywordColor && stringColor == other.stringColor
+            && commentColor == other.commentColor && numberColor == other.numberColor
+            && typeColor == other.typeColor && checkboxColor == other.checkboxColor
+    }
+}
+
+extension PrintPalette: Equatable {}
 
 // MARK: - The page generator's decisions
 

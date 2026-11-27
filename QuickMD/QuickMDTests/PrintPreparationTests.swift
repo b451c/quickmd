@@ -1120,8 +1120,11 @@ final class PrintPreparationTests: XCTestCase {
     /// at the command; after the panel the same text writes those pages, a
     /// changed one is prepared again.
     func testExportUsesThePagesPreparedWhileItsPanelWasUp() {
-        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# A\n"), .early)
-        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", starting: "# B\n"), .again("# B\n"))
+        let options = ExportOptions.standard()
+        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", capturedOptions: options,
+                                                          starting: "# A\n", options: options), .early)
+        XCTAssertEqual(PrintPreparation.exportPreparation(captured: "# A\n", capturedOptions: options,
+                                                          starting: "# B\n", options: options), .again("# B\n"))
     }
 
     /// A render the test holds: the first one waits until `release`, so a
@@ -1166,8 +1169,8 @@ final class PrintPreparationTests: XCTestCase {
     func testCancellingTheSavePanelStartsNoMoreRenders() async {
         let diagrams = (0..<3).map { unique("graph TD\n  E\($0)-->F") }
         let gate = RenderGate()
-        let early = EarlyExportPreparation(text: mermaidDocument(diagrams)) { text in
-            await PrintPreparation.prepare(documentText: text) { sources in
+        let early = EarlyExportPreparation(text: mermaidDocument(diagrams), options: .standard()) { text, options in
+            await PrintPreparation.prepare(documentText: text, options: options) { sources in
                 await DiagramPictures.collect(sources: sources, budget: 20,
                                               now: { Date(timeIntervalSinceReferenceDate: 0) }) { _, _ in
                     await gate.render()
@@ -1178,7 +1181,7 @@ final class PrintPreparationTests: XCTestCase {
             await gate.firstRenderStarted()
         }
         XCTAssertNotNil(started)
-        let pages = await early.pages(afterPanelSaving: nil)
+        let pages = await early.pages(afterPanelSaving: nil, options: .standard())
         XCTAssertNil(pages, "Cancel writes nothing")
         gate.release()
         let ended = await bounded("the cancelled preparation") { await early.earlyPagesForTesting() }
@@ -1192,8 +1195,8 @@ final class PrintPreparationTests: XCTestCase {
         let first = unique("graph TD\n  S-->T"), second = unique("graph TD\n  U-->V")
         var asked: [[String]] = []
         func preparation(_ text: String) -> EarlyExportPreparation {
-            EarlyExportPreparation(text: text) { text in
-                await PrintPreparation.prepare(documentText: text) { sources in
+            EarlyExportPreparation(text: text, options: .standard()) { text, options in
+                await PrintPreparation.prepare(documentText: text, options: options) { sources in
                     asked.append(sources)
                     return DiagramPictures.Collected(pictures: Dictionary(uniqueKeysWithValues: sources.map {
                         ($0, NSImage(size: NSSize(width: 8, height: 8)))
@@ -1201,12 +1204,12 @@ final class PrintPreparationTests: XCTestCase {
                 }
             }
         }
-        let same = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([first]))
+        let same = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([first]), options: .standard())
         XCTAssertEqual(same.map { Set($0.diagramImages.keys) }, [first])
         XCTAssertEqual(asked, [[first]], "prepared once, when the panel opened")
 
         asked = []
-        let changed = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([second]))
+        let changed = await preparation(mermaidDocument([first])).pages(afterPanelSaving: mermaidDocument([second]), options: .standard())
         XCTAssertEqual(changed.map { Set($0.diagramImages.keys) }, [second], "the text Save writes")
         XCTAssertTrue(asked.contains([second]))
     }
