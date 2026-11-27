@@ -2461,4 +2461,116 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(full.filter { $0.block == 2 }.map(\.height).reduce(0, +), 1500)
     }
 
+    // MARK: A printed heading keeps every glyph (P2)
+
+    /// The pixel rows holding ink in `bitmap` (dark enough to be a glyph's
+    /// body, not its antialiased edge): first and last, from the top.
+    private static func inkRows(_ bitmap: NSBitmapImageRep) -> ClosedRange<Int>? {
+        var first: Int?, last: Int?
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                guard let colour = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let luminance = (colour.redComponent + colour.greenComponent + colour.blueComponent) / 3
+                if colour.alphaComponent > 0.5, luminance < 0.5 {
+                    if first == nil { first = y }
+                    last = y
+                    break
+                }
+            }
+        }
+        guard let first, let last else { return nil }
+        return first...last
+    }
+
+    private static func whiteBitmap(width: Int, height: Int) -> NSBitmapImageRep {
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap
+    }
+
+    /// `view` printed alone on a US Letter page exactly as Print and Export
+    /// draw `block` (`PrintRhythm.drawSegment`), the page rasterized at
+    /// `scale`: its ink rows.
+    @MainActor
+    private static func printedInkRows<V: View>(_ view: V, of block: MarkdownBlock, scale: CGFloat) -> ClosedRange<Int>? {
+        let data = NSMutableData()
+        var page = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let consumer = CGDataConsumer(data: data),
+              let pdf = CGContext(consumer: consumer, mediaBox: &page, nil) else { return nil }
+        pdf.beginPDFPage(nil)
+        ImageRenderer(content: view).render { size, renderInContext in
+            PrintRhythm.drawSegment(in: pdf, pageHeight: 792, margin: 40, contentWidth: 532, yOffset: 100,
+                                    viewHeight: size.height, sliceOffset: 0, sliceHeight: size.height,
+                                    inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(block)) {
+                renderInContext($0)
+            }
+        }
+        pdf.endPDFPage()
+        pdf.closePDF()
+        guard let document = CGPDFDocument(CGDataProvider(data: data as CFData)!),
+              let pdfPage = document.page(at: 1) else { return nil }
+        let bitmap = whiteBitmap(width: Int(612 * scale), height: Int(792 * scale))
+        NSGraphicsContext.saveGraphicsState()
+        let context = NSGraphicsContext(bitmapImageRep: bitmap)!
+        NSGraphicsContext.current = context
+        context.cgContext.scaleBy(x: scale, y: scale)
+        context.cgContext.drawPDFPage(pdfPage)
+        NSGraphicsContext.restoreGraphicsState()
+        return inkRows(bitmap)
+    }
+
+    /// `title` as the screen draws a heading (its AppKit attributes, one
+    /// text layout), with room all round, at `scale`: its ink rows.
+    private static func screenInkRows(_ title: AttributedString, scale: CGFloat) -> ClosedRange<Int>? {
+        guard let text = try? NSAttributedString(title, including: \.appKit) else { return nil }
+        let bitmap = whiteBitmap(width: Int(600 * scale), height: Int(200 * scale))
+        NSGraphicsContext.saveGraphicsState()
+        let context = NSGraphicsContext(bitmapImageRep: bitmap)!
+        NSGraphicsContext.current = context
+        context.cgContext.scaleBy(x: scale, y: scale)
+        text.draw(with: NSRect(x: 20, y: 40, width: 532, height: 120), options: [.usesLineFragmentOrigin])
+        NSGraphicsContext.restoreGraphicsState()
+        return inkRows(bitmap)
+    }
+
+    /// P2 of the T3f review (in 1.16 too): print drew each block clipped to
+    /// its frame, and SwiftUI `Text` gives some fonts a line shorter than
+    /// their glyphs, so a printed heading lost the bottom of its g and y (and
+    /// the top of an accent over a capital). Now the ink rows of a printed
+    /// H1 — accent, x-height, descenders — are the screen's at the same size:
+    /// the system font and Settings fonts; one of those fonts reaches outside
+    /// the line SwiftUI gives it (the control: the case is exercised).
+    @MainActor
+    func testAPrintedHeadingKeepsEveryGlyphOfItsFont() {
+        let scale: CGFloat = 4
+        var glyphsLeaveTheirLine = false
+        for family in [nil, "Hiragino Sans", "Georgia"] as [String?] {
+            // The export theme with that Settings body font (`exportTheme`).
+            let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family, code: nil))
+            let title = MarkdownRenderer(theme: theme).renderHeader("Ågyp", level: 1)
+            let block = MarkdownBlockParser(theme: theme, fontScale: 1).parse("# Ågyp\n")[0]
+            // As `MarkdownPrintableBlockView` prints a heading, in the column.
+            let view = Text(title).foregroundColor(.black)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white)
+                .frame(width: 532)
+                .fixedSize(horizontal: false, vertical: true)
+            guard let screen = Self.screenInkRows(title, scale: scale),
+                  let printed = Self.printedInkRows(view, of: block, scale: scale),
+                  let frame = ImageRenderer(content: view).nsImage?.size.height else {
+                return XCTFail("\(family ?? "system"): nothing drawn")
+            }
+            XCTAssertEqual(printed.count, screen.count, accuracy: 1,
+                           "\(family ?? "system"): the printed heading's ink rows are the screen's")
+            if CGFloat(screen.count) / scale > frame + 0.5 { glyphsLeaveTheirLine = true }
+        }
+        XCTAssertTrue(glyphsLeaveTheirLine, "control: a font whose glyphs reach outside SwiftUI's line is among them")
+    }
+
 }

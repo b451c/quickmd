@@ -545,6 +545,56 @@ enum PrintRhythm {
     /// it: two lines of body text.
     static let minimumFirstSlice: CGFloat = 40
 
+    /// Whether `block` prints as bare text (a heading, a paragraph, a list
+    /// item: SwiftUI `Text`, no box), whose glyphs may reach outside its
+    /// frame (`segmentClip`). A box — code, quote, alert, table, front
+    /// matter, picture — keeps its frame's clip: its text sits inside its
+    /// padding, and its border is drawn as it always was.
+    static func inkMayLeaveFrame(_ block: MarkdownBlock) -> Bool {
+        switch block.content {
+        case .heading, .text: return true
+        default: return false
+        }
+    }
+
+    /// Draws one placed segment on its PDF page (`PDFExportManager`): the
+    /// block's view (`render`, `viewHeight` tall) at `yOffset` below the
+    /// top margin, showing its slice `sliceOffset` ..< `sliceOffset +
+    /// sliceHeight`, clipped by `segmentClip`. PDF coordinates: origin at
+    /// the page's bottom left.
+    static func drawSegment(in context: CGContext, pageHeight: CGFloat, margin: CGFloat, contentWidth: CGFloat,
+                            yOffset: CGFloat, viewHeight: CGFloat, sliceOffset: CGFloat, sliceHeight: CGFloat,
+                            inkMayLeaveFrame: Bool, render: (CGContext) -> Void) {
+        context.saveGState()
+        context.clip(to: segmentClip(pageHeight: pageHeight, margin: margin, contentWidth: contentWidth,
+                                     yOffset: yOffset, viewHeight: viewHeight,
+                                     sliceOffset: sliceOffset, sliceHeight: sliceHeight,
+                                     inkMayLeaveFrame: inkMayLeaveFrame))
+        // The view draws upright: ImageRenderer flips it itself.
+        context.translateBy(x: margin, y: pageHeight - margin - yOffset - viewHeight + sliceOffset)
+        render(context)
+        context.restoreGState()
+    }
+
+    /// Where a segment may draw on its page: the column, and
+    /// - bare text printed whole (`inkMayLeaveFrame`): the page's full
+    ///   height. Its ink may leave its frame — SwiftUI `Text` gives some
+    ///   fonts a line shorter than their glyphs (Hiragino Sans: an H1's g
+    ///   and y 2.75 pt below the frame, the ring of Å 5.5 pt above it), and
+    ///   clipped to the frame a printed heading lost them (P2 of the T3f
+    ///   review; in 1.16 too). The frame, its height and every block's
+    ///   place stay as they were: only the clip is wider, and the gap to
+    ///   the next block holds the ink.
+    /// - anything else: its frame, as before; a slice of a block taller than
+    ///   a page: the slice — that cut is the page break.
+    static func segmentClip(pageHeight: CGFloat, margin: CGFloat, contentWidth: CGFloat, yOffset: CGFloat,
+                            viewHeight: CGFloat, sliceOffset: CGFloat, sliceHeight: CGFloat,
+                            inkMayLeaveFrame: Bool) -> CGRect {
+        let isWhole = sliceOffset <= 0 && sliceHeight >= viewHeight - 0.5
+        guard !(inkMayLeaveFrame && isWhole) else { return CGRect(x: margin, y: 0, width: contentWidth, height: pageHeight) }
+        return CGRect(x: margin, y: pageHeight - margin - yOffset - sliceHeight, width: contentWidth, height: sliceHeight)
+    }
+
     /// Lays `blocks` out top to bottom on pages `pageHeight` tall.
     ///
     /// - A block gets its `spacingAbove` unless it is first on its page — the
