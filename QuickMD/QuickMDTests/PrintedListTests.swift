@@ -68,7 +68,10 @@ import AppKit
 /// - the non-hanging runs of a hanging block drawn narrower than the column
 ///   → `testTheLinesBetweenHangingParagraphsKeepTheWholeColumn`;
 /// - an alert's body iterated without `quoteRuns` in MarkdownExport.swift →
-///   `testThePrintViewsDrawTheirTextThroughPrintedText`.
+///   `testThePrintViewsDrawTheirTextThroughPrintedText`;
+/// - a footnote's "N. " left unmarked (`FootnoteHang.apply` without its
+///   prefix length) → `testPrintedFootnotesHangAsInTheWindow` and
+///   `FootnoteHangTests.testOnPaperEveryNoteHangs`.
 final class PrintedListTests: XCTestCase {
 
     /// `PDFExportManager.contentWidth`: US Letter less two 40 pt margins.
@@ -85,9 +88,11 @@ final class PrintedListTests: XCTestCase {
     typealias InkLine = [ClosedRange<CGFloat>]
 
     /// The ink of `image` against `background`, top to bottom: rows with any
-    /// pixel off the background form a line, its columns the runs. The
-    /// bitmap is the context's own (CoreGraphics allocates and frees it).
-    static func inkLines(_ image: CGImage, background: NSColor) -> [InkLine] {
+    /// pixel more than `threshold` (of 255, in some channel) off the
+    /// background form a line, its columns the runs. The bitmap is the
+    /// context's own (CoreGraphics allocates and frees it). A faint role
+    /// (Nord's secondary text is within 48 of its page) needs a lower one.
+    static func inkLines(_ image: CGImage, background: NSColor, threshold: Int = 48) -> [InkLine] {
         let width = image.width, height = image.height
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -103,7 +108,7 @@ final class PrintedListTests: XCTestCase {
         let reference = [ground.redComponent, ground.greenComponent, ground.blueComponent].map { Int($0 * 255) }
         func inked(_ x: Int, _ y: Int) -> Bool {
             let offset = (y * width + x) * 4
-            return (0..<3).contains { abs(Int(pixels[offset + $0]) - reference[$0]) > 48 }
+            return (0..<3).contains { abs(Int(pixels[offset + $0]) - reference[$0]) > threshold }
         }
         var lines: [InkLine] = []
         var y = 0
@@ -209,9 +214,11 @@ final class PrintedListTests: XCTestCase {
     /// autorelease pool: what `ImageRenderer` and the bitmaps leave behind
     /// goes at once, not when the test ends (a test is never let grow).
     @MainActor
-    static func printedInk(_ block: MarkdownBlock, background: NSColor = .white) throws -> [InkLine] {
+    static func printedInk(_ block: MarkdownBlock, background: NSColor = .white,
+                           threshold: Int = 48) throws -> [InkLine] {
         try autoreleasepool {
-            inkLines(try image(printed(block, background: Color(nsColor: background))), background: background)
+            inkLines(try image(printed(block, background: Color(nsColor: background))), background: background,
+                     threshold: threshold)
         }
     }
 
@@ -219,11 +226,13 @@ final class PrintedListTests: XCTestCase {
     /// paragraph styles and all, on the measurer's TextKit 1 stack
     /// (`lineFragmentPadding` 0, `TaskBoxLine.rule`), moved in by the
     /// window's list inset, in the page's column.
-    static func screenInk(_ block: MarkdownBlock, background: NSColor = .white) throws -> [InkLine] {
-        try autoreleasepool { try drawnInWindow(block, background: background) }
+    static func screenInk(_ block: MarkdownBlock, background: NSColor = .white,
+                          threshold: Int = 48) throws -> [InkLine] {
+        try autoreleasepool { try drawnInWindow(block, background: background, threshold: threshold) }
     }
 
-    private static func drawnInWindow(_ block: MarkdownBlock, background: NSColor) throws -> [InkLine] {
+    private static func drawnInWindow(_ block: MarkdownBlock, background: NSColor,
+                                      threshold: Int) throws -> [InkLine] {
         let (layoutManager, container, storage, inset) = try windowLayout(block)
         defer { withExtendedLifetime(storage) {} }
         let height = ceil(layoutManager.usedRect(for: container).height)
@@ -240,7 +249,7 @@ final class PrintedListTests: XCTestCase {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         layoutManager.drawGlyphs(forGlyphRange: layoutManager.glyphRange(for: container), at: NSPoint(x: inset, y: 0))
         NSGraphicsContext.restoreGraphicsState()
-        return inkLines(try XCTUnwrap(context.makeImage()), background: background)
+        return inkLines(try XCTUnwrap(context.makeImage()), background: background, threshold: threshold)
     }
 
     /// The window's TextKit 1 stack for `block` (the measurer's recipe:
@@ -267,7 +276,7 @@ final class PrintedListTests: XCTestCase {
     /// its paragraph (0: none).
     static func windowLines(_ block: MarkdownBlock) throws -> [(startsWithText: Bool, head: CGFloat)] {
         let (layoutManager, container, storage, _) = try windowLayout(block)
-        return lines(layoutManager, container, storage)
+        return lines(layoutManager, container, storage).map { ($0.first == "n", $0.head) }
     }
 
     /// Where the text of each window line of `block` starts — its
@@ -278,12 +287,19 @@ final class PrintedListTests: XCTestCase {
         return lines(layoutManager, container, storage).map { inset + $0.head }
     }
 
+    /// The first visible character of each window line of `block`, in ink
+    /// order (as `windowHeads`).
+    static func windowFirsts(_ block: MarkdownBlock) throws -> [String] {
+        let (layoutManager, container, storage, _) = try windowLayout(block)
+        return lines(layoutManager, container, storage).map(\.first)
+    }
+
     /// The laid-out lines of `storage` with a visible character, top to
-    /// bottom: whether the first is an "n" and its paragraph's `headIndent`.
+    /// bottom: that first visible character and its paragraph's `headIndent`.
     static func lines(_ layoutManager: NSLayoutManager, _ container: NSTextContainer,
-                      _ storage: NSTextStorage) -> [(startsWithText: Bool, head: CGFloat)] {
+                      _ storage: NSTextStorage) -> [(first: String, head: CGFloat)] {
         let string = storage.string as NSString
-        var lines: [(Bool, CGFloat)] = []
+        var lines: [(String, CGFloat)] = []
         layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: container)) { _, _, _, glyphs, _ in
             let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
             var index = characters.location
@@ -293,7 +309,7 @@ final class PrintedListTests: XCTestCase {
             }
             guard index < NSMaxRange(characters) else { return }
             let style = storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
-            lines.append((string.substring(with: NSRange(location: index, length: 1)) == "n", style?.headIndent ?? 0))
+            lines.append((string.substring(with: NSRange(location: index, length: 1)), style?.headIndent ?? 0))
         }
         return lines
     }
@@ -315,19 +331,29 @@ final class PrintedListTests: XCTestCase {
         for block in Self.parse(markdown, theme: theme) {
             guard case .text = block.content else { continue }
             texts += 1
-            let paper = try Self.printedInk(block, background: background)
-            let window = try Self.screenInk(block, background: background)
-            let heads = try Self.windowHeads(block)
-            XCTAssertEqual(paper.count, window.count, "lines of \(block.id)", file: file, line: line)
-            XCTAssertEqual(heads.count, window.count, "\(block.id): one text x per ink line", file: file, line: line)
-            for (index, ((printed, drawn), head)) in zip(zip(paper, window), heads).enumerated() {
-                XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
-                               "\(block.id) line \(index): where it starts", file: file, line: line)
-                XCTAssertEqual(Self.textStart(printed, head: head) ?? -1, Self.textStart(drawn, head: head) ?? -2,
-                               accuracy: 0.5, "\(block.id) line \(index): where its text starts", file: file, line: line)
-            }
+            _ = try assertBlockPrintsAsTheWindowDraws(block, background: background, file: file, line: line)
         }
         XCTAssertGreaterThan(texts, 0, "the fixture has text blocks", file: file, line: line)
+    }
+
+    /// The same for one text block; returns its printed ink lines.
+    @MainActor
+    func assertBlockPrintsAsTheWindowDraws(_ block: MarkdownBlock, background: NSColor = .white, threshold: Int = 48,
+                                           label: String = "", file: StaticString = #filePath,
+                                           line: UInt = #line) throws -> [InkLine] {
+        let what = label.isEmpty ? block.id : label
+        let paper = try Self.printedInk(block, background: background, threshold: threshold)
+        let window = try Self.screenInk(block, background: background, threshold: threshold)
+        let heads = try Self.windowHeads(block)
+        XCTAssertEqual(paper.count, window.count, "lines of \(what)", file: file, line: line)
+        XCTAssertEqual(heads.count, window.count, "\(what): one text x per ink line", file: file, line: line)
+        for (index, ((printed, drawn), head)) in zip(zip(paper, window), heads).enumerated() {
+            XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
+                           "\(what) line \(index): where it starts", file: file, line: line)
+            XCTAssertEqual(Self.textStart(printed, head: head) ?? -1, Self.textStart(drawn, head: head) ?? -2,
+                           accuracy: 0.5, "\(what) line \(index): where its text starts", file: file, line: line)
+        }
+        return paper
     }
 
     // MARK: - The reader's defects
@@ -951,6 +977,71 @@ final class PrintedListTests: XCTestCase {
             XCTAssertTrue(Self.close(line.marker, marker), "\(what): the marker in its role, \(line.marker ?? [])")
             XCTAssertTrue(Self.close(line.text, body), "\(what): the text in its role, \(line.text ?? [])")
             XCTAssertFalse(Self.close(line.marker, standardInk, within: 0.2), "\(what): never the default ink")
+        }
+    }
+
+    // MARK: - Footnotes on paper
+
+    /// A document citing `count` notes in order. Notes 1, 9, 10 and the
+    /// last wrap; the last has a later paragraph too (its own line: equal
+    /// indents, no number). Every word of a note starts with an "n".
+    static func footnoteDocument(_ count: Int) -> String {
+        let citing = "Nnn" + (1...count).map { "[^\($0)]" }.joined() + " nnn."
+        let notes = (1...count).map { number -> String in
+            let note = "[^\(number)]: nnn \([1, 9, 10, count].contains(number) ? words : "note")"
+            return number == count ? note + "\n\n    nnn a later paragraph \(words)" : note
+        }
+        return citing + "\n\n" + notes.joined(separator: "\n")
+    }
+
+    /// The footnote list on paper — the list print draws
+    /// (`PrintPreparation.printable`: no back links) — hangs as the window
+    /// draws it (D46, `FootnoteHang`; on paper through each note's marked
+    /// "N. " and the equal indents of its later lines): line by line against
+    /// the window; every note's text and every later line of a note —
+    /// wrapped, or a later paragraph — on ONE edge, under the text, not the
+    /// number; the numbers right-aligned (their dots one above the other).
+    /// 9, 10 and 100 notes (one, two and three digits), the standard look
+    /// and Nord.
+    @MainActor
+    func testPrintedFootnotesHangAsInTheWindow() throws {
+        let nord = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        let looks: [(String, MarkdownTheme?, NSColor)] = [("standard", nil, .white),
+                                                          ("Nord", nord, NSColor(nord.backgroundColor))]
+        for (look, theme, page) in looks {
+            for count in [9, 10, 100] {
+                let label = "\(look), \(count) notes"
+                let blocks = PrintPreparation.printable(Self.parse(Self.footnoteDocument(count), theme: theme))
+                let block = try XCTUnwrap(blocks.last, label)
+                XCTAssertTrue(block.isFootnoteList, label)
+                // The notes are in the theme's secondary role: faint on Nord's page.
+                let paper = try assertBlockPrintsAsTheWindowDraws(block, background: page, threshold: 16, label: label)
+                let firsts = try Self.windowFirsts(block)
+                let heads = try Self.windowHeads(block)
+                XCTAssertEqual(paper.count, firsts.count, "\(label): every line found")
+                guard paper.count == firsts.count else { continue }
+                var edges: [CGFloat] = [], dots: [CGFloat] = [], later = 0
+                for (index, (line, first)) in zip(paper, firsts).enumerated() {
+                    if first.first?.isNumber == true {
+                        let text = try XCTUnwrap(Self.textStart(line, head: heads[index]), "\(label) line \(index)")
+                        edges.append(text)
+                        dots.append(try XCTUnwrap(line.last { $0.upperBound <= text - 1 }, "\(label) line \(index)")
+                            .upperBound)
+                    } else if first == "n" {
+                        later += 1
+                        edges.append(try XCTUnwrap(line.first, "\(label) line \(index)").lowerBound)
+                    }
+                }
+                XCTAssertEqual(dots.count, count, "\(label): one numbered line per note")
+                XCTAssertGreaterThanOrEqual(later, 5, "\(label): wrapped lines and a later paragraph")
+                let edge = try XCTUnwrap(edges.first, label)
+                for (index, x) in edges.enumerated() {
+                    XCTAssertEqual(x, edge, accuracy: 0.5, "\(label), text line \(index): on the notes' text edge")
+                }
+                for (number, dot) in zip(1..., dots) {
+                    XCTAssertEqual(dot, dots[0], accuracy: 0.5, "\(label), note \(number): its number right-aligned")
+                }
+            }
         }
     }
 
