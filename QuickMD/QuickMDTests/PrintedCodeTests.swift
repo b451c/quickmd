@@ -134,6 +134,89 @@ final class PrintedCodeTests: XCTestCase {
         XCTAssertNotNil(PrintedCode.text(code, language: "swift", theme: MarkdownTheme.cached(for: .light)))
     }
 
+    // MARK: The window is unchanged
+
+    /// The highlighter as it was before its tokens got roles (1.16 to
+    /// 34686c7), frozen here as the reference: the same regexes in the same
+    /// priority, each match coloured unless it overlaps an earlier one.
+    private static func windowBeforeTheSplit(_ code: String, language: String, theme: MarkdownTheme,
+                                             fontScale: CGFloat) -> NSAttributedString {
+        let plain = BlockTextConverter.plainCode(code, theme: theme, fontScale: fontScale)
+        guard BlockTextConverter.colorsCodeTokens(language: language) else { return plain }
+        let result = NSMutableAttributedString(attributedString: plain)
+        let fullRange = NSRange(location: 0, length: (code as NSString).length)
+        var colored = IndexSet()
+        func apply(_ pattern: String, _ color: Color) {
+            let nsColor = NSColor(color)
+            for match in try! NSRegularExpression(pattern: pattern).matches(in: code, range: fullRange) {
+                guard let range = Range(match.range), !range.isEmpty, !colored.intersects(integersIn: range) else { continue }
+                result.addAttribute(.foregroundColor, value: nsColor, range: match.range)
+                colored.insert(integersIn: range)
+            }
+        }
+        apply(#"\"[^\"]*\"|'[^']*'"#, theme.stringColor)
+        apply(#"(//.*|#.*|--.*)"#, theme.commentColor)
+        apply(#"\b\d+\.?\d*\b"#, theme.numberColor)
+        apply(#"\b(func|function|def|class|struct|enum|let|var|const|if|else|for|while|return|import|from|pub|fn|async|await|try|catch|throw|new|self|this|nil|null|true|false|None|True|False)\b"#, theme.keywordColor)
+        apply(#"\b[A-Z][a-zA-Z0-9]*\b"#, theme.typeColor)
+        return result
+    }
+
+    /// `color` as drawn on each side (a dynamic system colour resolves per
+    /// appearance), so two colours compare by what they paint.
+    private static func painted(_ color: NSColor?) -> [CGFloat] {
+        guard let color else { return [] }
+        var result: [CGFloat] = []
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
+                let c = color.usingColorSpace(.sRGB) ?? color
+                result += [c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent]
+            }
+        }
+        return result
+    }
+
+    /// Splitting the highlighter into token roles changed no colour on
+    /// screen: for every bundled theme (light and dark), the board's
+    /// languages, the plain words and an unknown word, at two zooms, the
+    /// window's string is the frozen highlighter's — the same characters,
+    /// the same font and the same painted colour on every character, so the
+    /// same pixels. (The window's pixels before / after are also compared by
+    /// the board's probe.)
+    func testTheWindowsColoursAreThoseOfBeforeTheSplit() throws {
+        let board = Self.samples.map(\.code).joined(separator: "\n")
+        let codes = Self.samples.map { ($0.language, $0.code) } + [
+            ("", board), ("text", board), ("plaintext", board), ("foo", board),
+            ("swift", "let długość = \"żółw 🐢 潮汐\" // 1234 'x'\n\tvar Tide = nil -- end"),
+            ("swift", (0..<300).map { "let height\($0) = \"Port \($0)\" // \($0 % 7) Tide" }.joined(separator: "\n")),
+        ]
+        var compared = 0
+        for theme in MarkdownTheme.allBuiltInThemes + [autoDark] {
+            for (language, code) in codes {
+                for fontScale: CGFloat in [1, 1.5] {
+                    let now = BlockTextConverter.highlightedCode(code, language: language, theme: theme, fontScale: fontScale)
+                    let before = Self.windowBeforeTheSplit(code, language: language, theme: theme, fontScale: fontScale)
+                    let context = "\(theme.name)\(theme.isDark ? " dark" : ""), ``` \(language), zoom \(fontScale)"
+                    XCTAssertEqual(now.string, before.string, context)
+                    var index = 0
+                    while index < now.length {
+                        var nowRange = NSRange(), beforeRange = NSRange()
+                        let nowAttributes = now.attributes(at: index, effectiveRange: &nowRange)
+                        let beforeAttributes = before.attributes(at: index, effectiveRange: &beforeRange)
+                        XCTAssertEqual(nowAttributes[.font] as? NSFont, beforeAttributes[.font] as? NSFont, context)
+                        XCTAssertEqual(Self.painted(nowAttributes[.foregroundColor] as? NSColor),
+                                       Self.painted(beforeAttributes[.foregroundColor] as? NSColor),
+                                       "\(context) at \(index): \((now.string as NSString).substring(with: nowRange))")
+                        XCTAssertEqual(Set(nowAttributes.keys), Set(beforeAttributes.keys), context)
+                        index = min(NSMaxRange(nowRange), NSMaxRange(beforeRange))
+                        compared += 1
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(compared, 10_000)
+    }
+
     // MARK: Only the ink changes
 
     /// The printed code text as the printed block lays it out
