@@ -532,8 +532,9 @@ struct ReloadDocumentButton: View {
 /// right here (constraints "Block hover buttons").
 struct EditSourceButton: View {
     let theme: MarkdownTheme
-    /// The pill's own window: only ITS resigning key resets the label.
-    let window: NSWindow?
+    /// The pill's own window: only ITS resigning key resets the label. Weak:
+    /// this view lives in the graph the window owns (T10).
+    let window: WeakWindowRef
     let action: () -> Void
     let sideBySideAction: () -> Void
 
@@ -561,7 +562,7 @@ struct EditSourceButton: View {
             stopWatchingOption()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
-            guard let resigned = note.object as? NSWindow, resigned === window else { return }
+            guard let resigned = note.object as? NSWindow, resigned === window.window else { return }
             stopWatchingOption()
         }
         .onDisappear { stopWatchingOption() }
