@@ -302,6 +302,31 @@ final class ReadableRolesTests: XCTestCase {
         }
     }
 
+    // MARK: Source Edit's tint
+
+    /// Source Edit tints headings, verbatim text and quotes in three theme
+    /// colours; each reads on the editor's page in every built-in look (it
+    /// is the text the reader edits), the hue of the theme's colour kept.
+    func testSourceEditsTintReadsOnTheEditorsPage() {
+        for theme in builtInThemes() {
+            onItsSide(theme) {
+                let style = SourceEditorController.Style.overDocument(theme: theme, fontScale: 1, shownFontScale: 1,
+                                                                      isReadingMode: false)
+                let page = MathGround.page(theme)
+                let written: [SourceTint.Kind: Color] = [.heading: theme.keywordColor, .verbatim: theme.secondaryTextColor,
+                                                         .quote: theme.blockquoteColor]
+                XCTAssertEqual(Set(style.tintColors.keys), Set(written.keys))
+                for (kind, color) in style.tintColors {
+                    XCTAssertGreaterThanOrEqual(contrast(color, page), MathColorRule.minimumContrast, "\(label(theme)) \(kind)")
+                    let before = NSColor(written[kind]!)
+                    if contrast(before, page) < MathColorRule.minimumContrast, MathColorRule.OKLCH(before).chroma > 0.02 {
+                        XCTAssertEqual(MathColorRule.OKLCH(color).hue, MathColorRule.OKLCH(before).hue, accuracy: 0.05)
+                    }
+                }
+            }
+        }
+    }
+
     /// `readable` moves only the roles that do not read; the grounds, the
     /// border, the quote colour, the name and the fonts are the theme's.
     func testReadableMovesOnlyTheRolesThatDoNotRead() {
