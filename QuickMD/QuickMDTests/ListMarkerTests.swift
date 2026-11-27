@@ -650,6 +650,22 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quoted("> c\n>    ***"), "c\n   ***", "three columns: a line of its own, as before")
         XCTAssertEqual(try quoted("> - a\n>     ***"), "• a\n    ***", "two columns past the item's content: as before")
         XCTAssertEqual(try quoted("> c\n>\n>     ***"), "c\n \n    ***", "no paragraph above: as before")
+        // …and a rule line the body's item reaches stays that item's line,
+        // drawn at its text (`ListNesting.read`), as two columns closer.
+        func indents(_ markdown: String) throws -> [CGFloat] {
+            guard case .blockquote(let quote, _) = try XCTUnwrap(parse(markdown).first).content else { return [] }
+            let body = try NSAttributedString(MarkdownRenderer(theme: theme).renderQuotedBody(quote), including: \.appKit)
+            var result: [CGFloat] = []
+            (body.string as NSString).enumerateSubstrings(in: NSRange(location: 0, length: body.length),
+                                                          options: .byParagraphs) { _, range, _, _ in
+                let style = range.length > 0
+                    ? body.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle : nil
+                result.append(style?.firstLineHeadIndent ?? 0)
+            }
+            return result
+        }
+        XCTAssertEqual(try indents("> - a\n>     ***"), try indents("> - a\n>   ***"))
+        XCTAssertGreaterThan(try indents("> - a\n>     ***").last ?? 0, 0, "at the item's text")
         // In a footnote: from the note's content (`<p>note<br>***<br>more</p>`).
         let note = try XCTUnwrap(textOf(try XCTUnwrap(parse("Text[^1]\n\n[^1]: note\n        ***\n        more").last)))
         XCTAssertTrue(String(note.characters).contains("1. note *** more"), String(note.characters))
