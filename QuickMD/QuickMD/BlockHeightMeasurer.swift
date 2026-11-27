@@ -136,6 +136,32 @@ enum BlockLayout {
         static let mermaidOuterVerticalPadding: CGFloat = 4
     }
 
+    // MARK: Blocks under a list item (v1.17)
+
+    /// A block a list item OWNS (`MarkdownBlock.listIndent`: a code block, a
+    /// quote, an alert, a table, a picture or row of pictures, a display
+    /// formula, an svg, a diagram, a `<details>` summary row) starts where
+    /// the item's text starts, as GitHub draws it inside the `<li>`: it is
+    /// the same block in a column narrower by `leading`, moved right by it.
+    /// ONE rule, for every kind, in the measurer (which measures the block at
+    /// `columnWidth`) and in the views (which pad by `leading` and are given
+    /// `columnWidth`, both from the width the table was measured at): an
+    /// `.exact` row laid out at another width than measured wraps
+    /// differently and clips, a `.reported` one reports on every frame.
+    enum ListInset {
+        /// How far the block is moved in: the item's text x, but never more
+        /// than half the column — a deep item at high zoom in a narrow window
+        /// would otherwise leave the block no width (or a negative one).
+        static func leading(listIndent: CGFloat, contentWidth: CGFloat) -> CGFloat {
+            max(0, min(listIndent, contentWidth / 2))
+        }
+
+        /// The column the block is laid out in: `contentWidth` less `leading`.
+        static func columnWidth(contentWidth: CGFloat, listIndent: CGFloat) -> CGFloat {
+            contentWidth - leading(listIndent: listIndent, contentWidth: contentWidth)
+        }
+    }
+
     // MARK: Code blocks
 
     enum Code {
@@ -186,19 +212,11 @@ enum BlockLayout {
             BlockLayout.singleLineHeight(for: languageLabelFont(fontScale: fontScale))
         }
 
-        /// How far the code box is moved in under a list item: the item's
-        /// text x (`MarkdownBlock.listIndent`), but never more than half the
-        /// column — a deep item at high zoom in a narrow window would
-        /// otherwise leave the box no width (or a negative one). The view pads
-        /// by exactly this, computed from the width the table was measured at.
-        static func leadingInset(listIndent: CGFloat, contentWidth: CGFloat) -> CGFloat {
-            max(0, min(listIndent, contentWidth / 2))
-        }
-
-        /// The width the code text wraps at: the column, less the block's
-        /// `leadingInset` and the horizontal padding on both sides.
+        /// The width the code text wraps at: the block's column under its list
+        /// item (`ListInset.columnWidth`), less the horizontal padding on both
+        /// sides.
         static func textWidth(contentWidth: CGFloat, listIndent: CGFloat) -> CGFloat {
-            BlockLayout.clampedWidth(contentWidth - leadingInset(listIndent: listIndent, contentWidth: contentWidth)
+            BlockLayout.clampedWidth(ListInset.columnWidth(contentWidth: contentWidth, listIndent: listIndent)
                                      - 2 * horizontalPadding)
         }
 
@@ -217,18 +235,117 @@ enum BlockLayout {
     /// A `<details>` summary row (`MarkdownBlock.opensContainer`): the
     /// disclosure control, then the caption's text view beside it — never
     /// under it, so the control is no part of the text (its cursor, clicks
-    /// and tooltip are its own). The measurer wraps the caption at
-    /// `textWidth`, the view gives the control `controlWidth`.
+    /// and tooltip are its own). The view pads the caption by
+    /// `controlColumnWidth` and lays the control over that padding; the
+    /// measurer wraps the caption at `textWidth` — both from the ONE
+    /// function, so the drawn wrap is the measured one.
     enum ContainerSummary {
         /// The control's column at 100 % zoom.
         static let controlWidth: CGFloat = 18
+        /// The triangle's point size at 100 % zoom (print: always this).
+        static let glyphSize: CGFloat = 9
 
-        static func controlWidth(fontScale: CGFloat) -> CGFloat { controlWidth * fontScale }
+        /// The control's column at `fontScale`, in WHOLE points: the caption
+        /// starts at this x, and SwiftUI would round a fractional one
+        /// (110 % made 19.8), so the drawn wrap width could differ from the
+        /// measured one. Print uses it at 100 %.
+        static func controlWidth(fontScale: CGFloat) -> CGFloat { (controlWidth * fontScale).rounded() }
 
-        /// The width the caption wraps at: the column less the control.
-        static func textWidth(contentWidth: CGFloat, fontScale: CGFloat) -> CGFloat {
-            BlockLayout.clampedWidth(contentWidth - min(controlWidth(fontScale: fontScale), contentWidth / 2))
+        /// The control's column in a `contentWidth` column: `controlWidth`,
+        /// never more than half the column (a narrow window keeps half for
+        /// the caption). A column not laid out yet (0) is not capped.
+        static func controlColumnWidth(contentWidth: CGFloat, fontScale: CGFloat) -> CGFloat {
+            let width = controlWidth(fontScale: fontScale)
+            return contentWidth > 0 ? min(width, floor(contentWidth / 2)) : width
         }
+
+        static func glyphSize(fontScale: CGFloat) -> CGFloat { glyphSize * fontScale }
+
+        /// The width the caption wraps at: the column less the control's.
+        static func textWidth(contentWidth: CGFloat, fontScale: CGFloat) -> CGFloat {
+            BlockLayout.clampedWidth(contentWidth - controlColumnWidth(contentWidth: contentWidth,
+                                                                       fontScale: fontScale))
+        }
+
+        /// Where the triangle's centre sits below the row's top: the middle
+        /// of the first line's CAPITALS, as a browser's disclosure marker
+        /// sits beside the first line's text.
+        ///
+        /// On a plain first line (the caption's text in `font`) that is
+        /// `capitalsMiddle`, where TextKit puts the capitals of a line set
+        /// in `font` alone — NOT the middle of its line box: a font with a
+        /// large line gap (leading, which TextKit 1 adds below the text) has
+        /// its text in the upper part of the box, and the triangle sat
+        /// visibly below the caption (a custom body font, round 6). At the
+        /// system font the capitals sit about half a point below the box's
+        /// middle (TextKit puts the baseline on the whole point below the
+        /// ascender). A first
+        /// line whose text sits lower — a caption that starts with a formula
+        /// taller than the text — moves it down by as much (`drop`), so it
+        /// stays beside the text. `firstLineInkTop` is where the measured
+        /// caption's first-line capitals start (`Spacing.Edges.inkAbove` of
+        /// its row, `MeasuredBlocks.rhythm` — the same layout the caption's
+        /// text view runs); nil before the row is measured: the plain line.
+        /// `font` is the body font at the row's zoom.
+        static func controlCentreY(firstLineInkTop: CGFloat?, font: NSFont) -> CGFloat {
+            capitalsMiddle(font) + drop(firstLineInkTop: firstLineInkTop, font: font)
+        }
+
+        /// How much lower than a plain first line's the measured caption's
+        /// first-line capitals start: never negative (a bold first word,
+        /// whose capitals are a fraction taller, moves nothing).
+        static func drop(firstLineInkTop: CGFloat?, font: NSFont) -> CGFloat {
+            let plain = plainLine(font)
+            return firstLineInkTop.map { max(0, $0 - (plain.baselineOffset - font.capHeight)) } ?? 0
+        }
+
+        /// The middle of the capitals of a line set in `font` alone, below
+        /// the line's top: its baseline less half the cap height.
+        static func capitalsMiddle(_ font: NSFont) -> CGFloat {
+            plainLine(font).baselineOffset - font.capHeight / 2
+        }
+
+        /// The control's frame — its hit area — is one plain line box tall
+        /// and starts `drop` below the row's top, as it always did; the
+        /// triangle is drawn this far from the frame's middle so that its
+        /// centre is `controlCentreY` (negative: up). The row's height and
+        /// the hit area do not depend on where the capitals are.
+        static func glyphOffset(_ font: NSFont) -> CGFloat {
+            capitalsMiddle(font) - plainLine(font).height / 2
+        }
+
+        /// Print (`MarkdownPrintableBlockView`): where, in the marker's own
+        /// frame `markerHeight` tall, the caption's first baseline lies —
+        /// the marker's first-text-baseline guide, so the marker's centre is
+        /// half the cap height of `font` (the caption's first font) above
+        /// the caption's first baseline: the middle of its capitals, the
+        /// screen's rule.
+        static func printedMarkerBaseline(markerHeight: CGFloat, font: NSFont) -> CGFloat {
+            markerHeight / 2 + font.capHeight / 2
+        }
+
+        /// TextKit 1's line box of a line set in `font` alone: its height and
+        /// where its baseline is. Computed once per font and size, not per
+        /// body evaluation of the control (a layout manager per call).
+        static func plainLine(_ font: NSFont) -> (height: CGFloat, baselineOffset: CGFloat) {
+            let key = "\(font.fontName)|\(font.pointSize)" as NSString
+            if let cached = plainLineCache.object(forKey: key) {
+                return (cached.sizeValue.height, cached.sizeValue.width)
+            }
+            let layoutManager = NSLayoutManager()
+            let line = (height: layoutManager.defaultLineHeight(for: font),
+                        baselineOffset: layoutManager.defaultBaselineOffset(for: font))
+            plainLineCache.setObject(NSValue(size: NSSize(width: line.baselineOffset, height: line.height)),
+                                     forKey: key)
+            return line
+        }
+
+        /// NSCache: thread-safe; a miss only recomputes two font metrics.
+        private static let plainLineCache: NSCache<NSString, NSValue> = {
+            let cache = NSCache<NSString, NSValue>()
+            cache.countLimit = 64
+            return cache
+        }()
 
         /// The text width of `block`'s row: the summary's, or `textWidth`
         /// for any other text row.
@@ -247,11 +364,22 @@ enum BlockLayout {
         static let leadingInset: CGFloat = 16
         static let verticalPadding: CGFloat = 2
 
-        /// Width the quote body's text view gets at nesting `level`.
-        /// Clamped — deep nesting in a narrow window takes the raw value
-        /// negative (see `BlockLayout.clampedWidth`).
-        static func bodyWidth(contentWidth: CGFloat, level: Int) -> CGFloat {
-            BlockLayout.clampedWidth(contentWidth - leadingInset
+        /// The quote's own indent inside its column when the block is moved
+        /// in by `listInset` (`ListInset.leading`) under a list item: what is
+        /// left of `leadingInset`. Under an item the bar starts at the item's
+        /// text x (GitHub draws the border at the `<li>`'s content edge), not
+        /// 16 pt past it; at the margin (`listInset` 0) it is `leadingInset`.
+        static func leadingInset(listInset: CGFloat) -> CGFloat {
+            max(0, leadingInset - listInset)
+        }
+
+        /// Width the quote body's text view gets at nesting `level` in a
+        /// column `contentWidth` wide — the block's column, `listInset` in
+        /// from the margin (`ListInset`; 0 at the margin). Clamped — deep
+        /// nesting in a narrow window takes the raw value negative (see
+        /// `BlockLayout.clampedWidth`).
+        static func bodyWidth(contentWidth: CGFloat, level: Int, listInset: CGFloat = 0) -> CGFloat {
+            BlockLayout.clampedWidth(contentWidth - leadingInset(listInset: listInset)
                                      - CGFloat(level) * (barWidth + barGap))
         }
     }
@@ -273,6 +401,13 @@ enum BlockLayout {
         static let titleFontSize: CGFloat = 14
         static let accentBarWidth: CGFloat = 3
         static let cornerRadius: CGFloat = 4
+
+        /// Width the alert body's text view gets in a column `contentWidth`
+        /// wide (the block's column, `ListInset.columnWidth`): the box's
+        /// horizontal padding comes off both sides.
+        static func bodyWidth(contentWidth: CGFloat) -> CGFloat {
+            BlockLayout.clampedWidth(contentWidth - 2 * horizontalPadding)
+        }
 
         /// Height of the icon + title row.
         ///
@@ -496,6 +631,50 @@ enum BlockLayout {
                 if let attachment = value as? NSTextAttachment { ascent = max(ascent, attachment.bounds.maxY) }
             }
             return max(fonts, ascent)
+        }
+
+        // MARK: Folding (v1.17)
+
+        /// The fold chevron beside a heading and the hint after a folded
+        /// title. Both are overlays that take no layout: the chevron sits in
+        /// the row's leading gutter (`Document.contentHorizontalPadding`,
+        /// outside the column the title wraps in), the hint in the copy
+        /// button's slot (the strip the title already gives up). So neither
+        /// changes a wrap width or a row height (`HeadingLayoutTests`), and
+        /// the measurer knows nothing about them. Neither scales with zoom,
+        /// like the copy button: the gutter does not either.
+        enum Fold {
+            /// The chevron glyph's point size.
+            static let glyphSize: CGFloat = 11
+            /// The gutter before the title the chevron lives in: the row's
+            /// leading padding (the hover covers it too).
+            static let gutterWidth: CGFloat = Document.contentHorizontalPadding
+            /// The chevron's clickable square around the glyph — small, so a
+            /// selection drag can still start in the margin beside a heading.
+            static let hitWidth: CGFloat = 18
+            static let hitHeight: CGFloat = 18
+            /// How far before the title's leading edge the chevron's centre
+            /// sits: the middle of the gutter.
+            static let centreBeforeTitle: CGFloat = gutterWidth / 2
+            /// The hint's capsule: as wide as the copy button's slot it takes
+            /// while the button is hidden.
+            static let hintWidth: CGFloat = copyButtonWidth
+            static let hintHeight: CGFloat = 14
+            static let hintGlyphSize: CGFloat = 10
+
+            /// The leading edge of the chevron's frame, from the title's
+            /// leading edge (negative: in the gutter).
+            static var hitLeading: CGFloat { -centreBeforeTitle - hitWidth / 2 }
+
+            /// Where the chevron's and the hint's centres sit, from the
+            /// heading row's top: the middle of the title's first-line
+            /// capitals — its first baseline (pushed down by `titleTopInset`
+            /// like the title itself, `titleGeometry`) less half the heading
+            /// font's cap height. Capitals, not the line box: a heading's box
+            /// carries its leading below the text.
+            static func centreY(titleTopInset: CGFloat, titleFirstBaseline: CGFloat, capHeight: CGFloat) -> CGFloat {
+                titleTopInset + titleFirstBaseline - capHeight / 2
+            }
         }
     }
 
@@ -788,6 +967,26 @@ enum BlockLayout {
             guard reported.isFinite else { return nil }
             guard rendered else { return max(CGFloat(reported), failedRenderMinimumHeight) }
             return reported > 0 ? CGFloat(reported) : nil
+        }
+
+        /// The template's `mermaidHeight` message (mermaid-template.html,
+        /// `reportHeight`): the page's height and whether the render
+        /// SUCCEEDED — `rendered: false` comes only from the render's catch
+        /// branch, where the page shows Mermaid's error text. The one signal
+        /// both hosts (the inline view, the offscreen print renderer) read
+        /// before a snapshot may become a picture of the diagram.
+        struct RenderReport: Equatable {
+            let height: Double
+            let rendered: Bool
+
+            /// nil for anything but `{height: number, rendered: bool}`.
+            init?(messageBody: Any) {
+                guard let body = messageBody as? [String: Any],
+                      let height = (body["height"] as? NSNumber)?.doubleValue,
+                      let rendered = body["rendered"] as? Bool else { return nil }
+                self.height = height
+                self.rendered = rendered
+            }
         }
 
         /// A diagram row: the diagram, the view's padding and the row's.
@@ -1785,6 +1984,41 @@ class DocumentCellTextView: NSTextView {
     }
 }
 
+// MARK: - Printed container summary
+
+/// A `<details>` summary as print draws it (`MarkdownPrintableBlockView`).
+/// Print shows every container open (the parse keeps their blocks), so the
+/// marker points down, in the control's column as on screen
+/// (`BlockLayout.ContainerSummary` at 100 %), the caption beside it on one
+/// first baseline — the marker's centre on the middle of the caption's
+/// first-line capitals, the screen's rule (`printedMarkerBaseline`). Here
+/// rather than in the export's file so the unit tests draw the very view.
+/// SwiftUI `Text`, no representable: the HStack is safe.
+struct PrintedContainerSummary: View {
+    let caption: Text
+    /// The caption's first font (`captionFont(of:fallback:)`).
+    let captionFont: NSFont
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Image(systemName: "arrowtriangle.down.fill")
+                .font(.system(size: BlockLayout.ContainerSummary.glyphSize))
+                .foregroundColor(.black)
+                .frame(width: BlockLayout.ContainerSummary.controlWidth(fontScale: 1), alignment: .center)
+                .alignmentGuide(.firstTextBaseline) { marker in
+                    BlockLayout.ContainerSummary.printedMarkerBaseline(markerHeight: marker.height, font: captionFont)
+                }
+            caption.foregroundColor(.black)
+        }
+    }
+
+    /// The font of the caption's first run, as its text carries it (the
+    /// renderer's AppKit scope); `fallback` when it carries none.
+    static func captionFont(of caption: AttributedString, fallback: NSFont) -> NSFont {
+        caption.runs.first?[AttributeScopes.AppKitAttributes.FontAttribute.self] ?? fallback
+    }
+}
+
 // MARK: - Image caption
 
 /// The italic alt-text line under an image (`ImageBlockView`). Here rather
@@ -1895,15 +2129,30 @@ enum MermaidGeometryStore {
 
 // MARK: - Mermaid snapshots
 
-/// Shared store of rendered-diagram snapshots, keyed by (isDark, source).
-/// Written by the inline MermaidBlockView after each successful render; read
-/// back by MermaidBlockView on re-creation AND by the PDF exporter
-/// (MermaidPDFRenderer) as a fast path before spinning up an offscreen
-/// WebView. NSCache evicts under memory pressure. Here rather than in the
-/// view's file so the unit tests compile it. Behind `ImageCache` only for its
-/// Debug test seam (same NSCache, no limits, in Release).
+/// Shared store of diagram snapshots, keyed by (isDark, source).
+///
+/// Two kinds of entry, never mixed:
+/// - SCREEN snapshots (`image` / `set`, `latest` / `setLatest`): what the
+///   inline MermaidBlockView's page showed — a diagram, or Mermaid's error
+///   text — for instant re-display when the row is re-created.
+/// - PRINT pictures (`printPicture`): only diagrams whose render REPORTED
+///   success (`BlockLayout.Mermaid.RenderReport.rendered`), in the light
+///   theme print uses, written by `recordInlineSnapshot` (at 100 %) and by
+///   the offscreen renderer (`DiagramPictures`). A diagram whose last render
+///   failed is marked instead, so print prints its source and never renders
+///   it again; until 1.17 the inline view stored its snapshot of the error
+///   text where print looked, and print showed that picture.
+///
+/// NSCache evicts under memory pressure. Here rather than in the view's file
+/// so the unit tests compile it. Behind `ImageCache` only for its Debug test
+/// seam (same NSCache, no limits, in Release).
 enum MermaidSnapshotStore {
     private static let cache = ImageCache<NSImage>()
+    /// Diagrams whose last render failed, by theme. Strings only, so a lock
+    /// and a cap instead of an NSCache; written and read on main.
+    private static let failedLock = NSLock()
+    private static var failed: Set<NSString> = []
+    static let failedLimit = 1024
 
     #if DEBUG
     /// Unit tests only: see `ImageCache.retainEntriesForTesting`. A test that
@@ -1911,10 +2160,24 @@ enum MermaidSnapshotStore {
     static func retainSnapshotsForTesting(_ retain: Bool) {
         cache.retainEntriesForTesting(retain)
     }
+
+    /// Unit tests only: forgets every failed-render mark (process-wide state,
+    /// emptied in setUp and tearDown — constraints "Tests (v1.15)").
+    static func forgetFailedDiagramsForTesting() {
+        failedLock.lock()
+        defer { failedLock.unlock() }
+        failed.removeAll()
+    }
     #endif
 
     private static func key(source: String, isDark: Bool) -> NSString {
         "\(isDark)|\(source)" as NSString
+    }
+
+    /// The inline view's screen key: its zoom and width decide the bitmap
+    /// (constraints "Mermaid snapshots (PR #29)").
+    static func screenKey(diagram: String, fontScale: CGFloat, contentWidth: CGFloat) -> String {
+        "\(fontScale)|\(contentWidth)|\(diagram)"
     }
 
     static func image(source: String, isDark: Bool) -> NSImage? {
@@ -1934,6 +2197,69 @@ enum MermaidSnapshotStore {
 
     static func setLatest(_ image: NSImage, diagram: String, isDark: Bool) {
         cache.setObject(image, forKey: key(source: "latest|" + diagram, isDark: isDark))
+    }
+
+    // MARK: Print pictures
+
+    /// What print and PDF know about `diagram` (light Mermaid theme).
+    enum PrintPicture: Equatable {
+        /// A picture of the rendered diagram.
+        case picture(NSImage)
+        /// Its last render failed: print its source, do not render it again.
+        case failed
+        /// Nothing yet: render it offscreen.
+        case unknown
+    }
+
+    static func printPicture(diagram: String) -> PrintPicture {
+        if hasFailed(diagram: diagram, isDark: false) { return .failed }
+        if let image = cache.object(forKey: key(source: "print|" + diagram, isDark: false)) {
+            return .picture(image)
+        }
+        return .unknown
+    }
+
+    /// A render of `diagram` reported success or failure (the template's
+    /// explicit signal): a failure marks it, a success clears the mark — the
+    /// mark is the LAST outcome in this theme, so a diagram that renders
+    /// again is printed again.
+    static func recordOutcome(rendered: Bool, diagram: String, isDark: Bool) {
+        let key = key(source: diagram, isDark: isDark)
+        failedLock.lock()
+        defer { failedLock.unlock() }
+        if rendered {
+            failed.remove(key)
+        } else {
+            if failed.count >= failedLimit, !failed.contains(key) { failed.removeAll() }
+            failed.insert(key)
+        }
+    }
+
+    static func hasFailed(diagram: String, isDark: Bool) -> Bool {
+        let key = key(source: diagram, isDark: isDark)
+        failedLock.lock()
+        defer { failedLock.unlock() }
+        return failed.contains(key)
+    }
+
+    /// A rendered diagram's picture for print (the offscreen renderer's, or
+    /// the inline view's at 100 % in a light window).
+    static func setPrintPicture(_ image: NSImage, diagram: String) {
+        cache.setObject(image, forKey: key(source: "print|" + diagram, isDark: false))
+    }
+
+    /// The inline view's snapshot, taken after a report of `rendered`: the
+    /// screen entries always (the row shows what the page showed, error text
+    /// included); the print picture only for a diagram that RENDERED, at
+    /// 100 %, in a light window — the only snapshot print can use as is.
+    static func recordInlineSnapshot(_ image: NSImage, rendered: Bool, diagram: String, isDark: Bool,
+                                     fontScale: CGFloat, contentWidth: CGFloat) {
+        set(image, source: screenKey(diagram: diagram, fontScale: fontScale, contentWidth: contentWidth),
+            isDark: isDark)
+        setLatest(image, diagram: diagram, isDark: isDark)
+        if rendered, !isDark, fontScale == 1 {
+            setPrintPicture(image, diagram: diagram)
+        }
     }
 }
 
@@ -2177,10 +2503,6 @@ enum BlockHeightMeasurer {
             for: theme.fonts.appKit(size: 14 * fontScale))
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
 
-        // Derived widths, clamped once (see `BlockLayout.clampedWidth`).
-        let textWidth = BlockLayout.clampedWidth(contentWidth)
-        let alertBodyWidth = BlockLayout.clampedWidth(contentWidth - 2 * BlockLayout.Alert.horizontalPadding)
-
         // `makeNSAttributedString` takes an engine even for strings that have no
         // math in them; those calls never reach it (`hasInlineMath: false`, and
         // paragraphs that do have math are deferred instead when `math` is nil).
@@ -2202,6 +2524,13 @@ enum BlockHeightMeasurer {
             // text's ink.
             var textEdges: BlockLayout.Spacing.Edges?
             var quoteInk: BlockLayout.Spacing.TextInk?
+            // The column the block's view is laid out in: the whole one, or —
+            // under its list item — the one that starts at the item's text
+            // (`ListInset`; the view pads by the same `listInset`). Derived
+            // widths are clamped (see `BlockLayout.clampedWidth`).
+            let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: contentWidth)
+            let column = contentWidth - listInset
+            let textWidth = BlockLayout.clampedWidth(column)
             switch block.content {
 
             case .text(let attributed):
@@ -2220,7 +2549,7 @@ enum BlockHeightMeasurer {
                         theme: theme, fontScale: fontScale, math: engine)
                     converted[block.id] = ns
                     let ink = textInk(text: ns, width: BlockLayout.ContainerSummary.textWidth(
-                        of: block, textWidth: textWidth, contentWidth: contentWidth, fontScale: fontScale))
+                        of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                     heights.append(ink.height)
                     kinds.append(.exact)
                     textEdges = .text(ink)
@@ -2240,7 +2569,7 @@ enum BlockHeightMeasurer {
                     break
                 }
                 converted[block.id] = ns
-                let width = BlockLayout.Quote.bodyWidth(contentWidth: contentWidth, level: level)
+                let width = BlockLayout.Quote.bodyWidth(contentWidth: column, level: level, listInset: listInset)
                 let ink = textInk(text: ns, width: width)
                 quoteInk = ink
                 heights.append(ink.height + 2 * BlockLayout.Quote.verticalPadding)
@@ -2257,7 +2586,7 @@ enum BlockHeightMeasurer {
                                                  reusing: reusing, math: math) {
                         converted[block.id] = ns
                         height += BlockLayout.Alert.stackSpacing
-                            + exactHeight(text: ns, width: alertBodyWidth)
+                            + exactHeight(text: ns, width: BlockLayout.Alert.bodyWidth(contentWidth: column))
                     } else {
                         mathPendingRows.append(heights.count)
                         height += BlockLayout.Alert.stackSpacing + pendingParagraphHeight
@@ -2281,7 +2610,7 @@ enum BlockHeightMeasurer {
                 let attributed = renderer.renderHeader(title, level: level)
                 let deferred = math == nil && BlockTextConverter.needsMath(attributed)
                 let heading = headingRow(attributed, level: level, renderer: renderer,
-                                         contentWidth: contentWidth, math: engine)
+                                         contentWidth: column, math: engine)
                 if deferred {
                     mathPendingRows.append(heights.count)
                 } else {
@@ -2293,7 +2622,7 @@ enum BlockHeightMeasurer {
 
             case .table(let headers, let rows, let alignments, let style):
                 // The string `TableTextView` installs (it is handed this very
-                // instance), at the width its frame gets: the whole column.
+                // instance), at the width its frame gets: the block's column.
                 // A `.properties` key column's 40 % cap depends on that width,
                 // so it is part of this measurement like wrapping is.
                 // A table with a formula in a cell is built on the main
@@ -2331,10 +2660,10 @@ enum BlockHeightMeasurer {
                 // `.reported`: a link whose file changed, or failed, reports.
                 let picture = imageSizes[url as NSString].map {
                     BlockLayout.ImageBlock.pictureSize(imageSize: $0, htmlWidth: htmlWidth, fontScale: fontScale,
-                                                       contentWidth: contentWidth).height
+                                                       contentWidth: column).height
                 } ?? BlockLayout.ImageBlock.placeholderHeight
                 heights.append(BlockLayout.ImageBlock.rowHeight(picture: picture, alt: alt, fontScale: fontScale,
-                                                                contentWidth: contentWidth))
+                                                                contentWidth: column))
                 kinds.append(.reported)
 
             case .imageRow(let images):
@@ -2343,7 +2672,7 @@ enum BlockHeightMeasurer {
                 // loading squares for the rest; `.reported` like an image,
                 // so each picture that arrives or fails corrects the row.
                 heights.append(BlockLayout.ImageRow.rowHeight(images: images, imageSizes: imageSizes,
-                                                              fontScale: fontScale, contentWidth: contentWidth))
+                                                              fontScale: fontScale, contentWidth: column))
                 kinds.append(.reported)
 
             case .svgImage(let source):
@@ -2353,7 +2682,7 @@ enum BlockHeightMeasurer {
                 // and reports.
                 let picture = SVGImageDecoder.size(of: source).map {
                     BlockLayout.ImageBlock.pictureSize(imageSize: $0, htmlWidth: nil, fontScale: fontScale,
-                                                       contentWidth: contentWidth).height
+                                                       contentWidth: column).height
                 } ?? BlockLayout.ImageBlock.placeholderHeight
                 heights.append(picture + 2 * BlockLayout.Document.imageOuterVerticalPadding)
                 kinds.append(.reported)
@@ -2364,7 +2693,7 @@ enum BlockHeightMeasurer {
                 // computed for this width and zoom; else this block's last
                 // height (a width-only re-measure), else the default.
                 let diagram = MermaidGeometryStore.diagramHeight(source: source, isDark: theme.isDark,
-                                                                 fontScale: fontScale, contentWidth: contentWidth)
+                                                                 fontScale: fontScale, contentWidth: column)
                     ?? heightSeeds[block.id]
                     ?? BlockLayout.Mermaid.defaultHeight
                 heights.append(BlockLayout.Mermaid.rowHeight(diagram: diagram))
@@ -2516,11 +2845,13 @@ enum BlockHeightMeasurer {
         var rhythm = measured.rhythm.count == blocks.count
             ? measured.rhythm
             : blocks.map { boxRhythm($0, fontScale: fontScale) }
-        let textWidth = BlockLayout.clampedWidth(contentWidth)
-
         for index in pending {
             guard index >= 0, index < heights.count, index < blocks.count else { continue }
             let block = blocks[index]
+            // The block's column, as `measure` has it (`ListInset`).
+            let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: contentWidth)
+            let column = contentWidth - listInset
+            let textWidth = BlockLayout.clampedWidth(column)
             switch block.content {
             case .text(let attributed):
                 if let existing = reusing[block.id] {
@@ -2530,7 +2861,7 @@ enum BlockHeightMeasurer {
                     // has to be recomputed.
                     converted[block.id] = existing
                     let ink = textInk(text: existing, width: BlockLayout.ContainerSummary.textWidth(
-                        of: block, textWidth: textWidth, contentWidth: contentWidth, fontScale: fontScale))
+                        of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                     heights[index] = ink.height
                     rhythm[index] = rhythmRow(block, edges: .text(ink))
                     continue
@@ -2544,7 +2875,7 @@ enum BlockHeightMeasurer {
                     theme: theme, fontScale: fontScale, math: math)
                 converted[block.id] = ns
                 let ink = textInk(text: ns, width: BlockLayout.ContainerSummary.textWidth(
-                    of: block, textWidth: textWidth, contentWidth: contentWidth, fontScale: fontScale))
+                    of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                 heights[index] = ink.height
                 rhythm[index] = rhythmRow(block, edges: .text(ink))
 
@@ -2554,8 +2885,8 @@ enum BlockHeightMeasurer {
                     ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
                                                      math: math)
                 converted[block.id] = ns
-                let ink = textInk(text: ns, width: BlockLayout.Quote.bodyWidth(contentWidth: contentWidth,
-                                                                               level: level))
+                let ink = textInk(text: ns, width: BlockLayout.Quote.bodyWidth(contentWidth: column, level: level,
+                                                                               listInset: listInset))
                 heights[index] = ink.height + 2 * BlockLayout.Quote.verticalPadding
                 rhythm[index] = boxRhythm(block, fontScale: fontScale, quoteInk: ink)
 
@@ -2568,12 +2899,11 @@ enum BlockHeightMeasurer {
                     + 2 * BlockLayout.Alert.verticalPadding
                     + 2 * BlockLayout.Document.alertOuterVerticalPadding
                     + BlockLayout.Alert.stackSpacing
-                    + exactHeight(text: ns, width: BlockLayout.clampedWidth(
-                        contentWidth - 2 * BlockLayout.Alert.horizontalPadding))
+                    + exactHeight(text: ns, width: BlockLayout.Alert.bodyWidth(contentWidth: column))
 
             case .heading(let level, let title, _):
                 let heading = headingRow(renderer.renderHeader(title, level: level), level: level,
-                                         renderer: renderer, contentWidth: contentWidth, math: math,
+                                         renderer: renderer, contentWidth: column, math: math,
                                          built: reusing[block.id])
                 converted[block.id] = heading.string
                 heights[index] = heading.height

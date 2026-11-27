@@ -7,6 +7,13 @@
   body { background: transparent; overflow: hidden; }
   #output { display: flex; justify-content: center; }
   #output svg { max-width: 100%; height: auto; }
+  /* Mermaid's error text (a diagram that did not render): the whole box
+     wide, left-aligned, every line wrapped inside it -- centred and unwrapped
+     it ran out of the box on both sides. Colour, font and size: inline below.
+     Only the direct child: a `pre` inside an SVG label (foreignObject) is
+     the diagram's own. */
+  #output > pre { width: 100%; min-width: 0; text-align: left;
+                white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -51,15 +58,20 @@
       } catch (e) { /* no handler in this host -- fine */ }
     }
 
-    // Report height back to Swift. The zoom viewer hosts this same template
-    // WITHOUT a mermaidHeight handler -- the report must never break rendering
-    // (an unguarded postMessage throws, and the catch() below would replace a
-    // perfectly good SVG with the error text).
-    function reportHeight() {
+    // Report height back to Swift, and whether the diagram RENDERED: false
+    // only from the catch() below, where the page shows the error text. Both
+    // hosts read it (BlockLayout.Mermaid.RenderReport) before a snapshot may
+    // become a picture of the diagram -- a failure must never print as one.
+    // The zoom viewer hosts this same template WITHOUT a mermaidHeight
+    // handler -- the report must never break rendering (an unguarded
+    // postMessage throws, and the catch() below would replace a perfectly
+    // good SVG with the error text).
+    function reportHeight(rendered) {
       try {
-        window.webkit.messageHandlers.mermaidHeight.postMessage(
-          container.getBoundingClientRect().height
-        );
+        window.webkit.messageHandlers.mermaidHeight.postMessage({
+          height: container.getBoundingClientRect().height,
+          rendered: rendered
+        });
       } catch (e) { /* no handler in this host -- fine */ }
     }
 
@@ -86,13 +98,16 @@
           svg.style.height = (naturalHeight * factor) + 'px';
           if (!fitWindow) reportGeometry(naturalWidth, naturalHeight, naturalHeight * factor);
         }
-        reportHeight();
+        reportHeight(true);
       };
       resizeDiagram();
     }).catch(function(err) {
       container.innerHTML = '<pre style="color:#e55;font-size:12px;padding:8px;">' +
         err.message.replace(/</g, '&lt;') + '</pre>';
-      reportHeight();
+      // The text wraps, so its height follows the width: report again when
+      // the view's width changes (the row follows the report).
+      resizeDiagram = function() { reportHeight(false); };
+      reportHeight(false);
     });
   }
 </script>

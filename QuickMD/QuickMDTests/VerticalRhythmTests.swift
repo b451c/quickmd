@@ -1281,7 +1281,7 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(spans.filter { $0.kind == .heading }.map { ns.substring(with: $0.range) },
                        ["Para one\nline two\n---"])
         let entries = ToCEntry.entries(of: blocks)
-        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[0], headings: entries),
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[0], blocks: blocks),
                        "Para one\nline two\n---\n\nAfter")
         // GitHub's id drops the line break (gfm/h1_words.html).
         let anchors = HeadingAnchors.headings(of: blocks, renderer: MarkdownRenderer(theme: .cached(for: .light)))

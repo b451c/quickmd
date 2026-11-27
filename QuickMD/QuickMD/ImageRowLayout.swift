@@ -163,10 +163,18 @@ enum PrintImageLayout {
     static let maxWidth: CGFloat = 500
     static let maxHeight: CGFloat = 700
 
-    static func displayWidth(imageWidth: CGFloat, requested: ImageWidth?) -> CGFloat {
-        if let requested { return requested.displayWidth(cap: maxWidth, fontScale: 1) }
-        guard imageWidth > 0 else { return maxWidth }
-        return min(maxWidth, imageWidth)
+    /// `column`: the printed column the picture is in — the page's, or less
+    /// under the list item that owns it (`MarkdownRenderer.printedListIndent`):
+    /// the cap is never wider than the column, and a `width="50%"` is half
+    /// of that cap, as on screen (`ImageBlock.displayWidth` of the block's
+    /// column). The page's column is wider than `maxWidth`, so outside a
+    /// list nothing changes.
+    static func displayWidth(imageWidth: CGFloat, requested: ImageWidth?,
+                             column: CGFloat = .greatestFiniteMagnitude) -> CGFloat {
+        let cap = max(1, min(maxWidth, column))
+        if let requested { return requested.displayWidth(cap: cap, fontScale: 1) }
+        guard imageWidth > 0 else { return cap }
+        return min(cap, imageWidth)
     }
 }
 

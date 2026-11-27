@@ -297,10 +297,6 @@ struct MarkdownTheme: Sendable, Identifiable {
     /// Captures: (1) hash marks, (2) header text
     static let headerPattern = #"^(#{1,6})[ \t]+(.*)$"#
 
-    /// Matches task list items: - [ ] or - [x] with optional indentation
-    /// Captures: (1) indent whitespace, (2) check state (space or x), (3) content
-    static let taskListPattern = #"^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$"#
-
     // MARK: - Escape Characters
 
     /// Characters that can be escaped with backslash in markdown
@@ -330,16 +326,8 @@ struct MarkdownTheme: Sendable, Identifiable {
     /// the text may follow the colon directly, or be empty.
     static let footnoteDefinitionPattern = #"^[ \t]*\[\^([^\] \t\r\n]+)\]:[ \t]*(.*)"#
 
-    // MARK: - Setext Headers
-
-    /// Matches setext H1 underline: one or more = signs
-    /// Example: Title\n=====
-    static let setextH1Pattern = #"^=+[ \t]*$"#
-
-    /// Matches setext H2 underline: three or more - signs
-    /// Example: Subtitle\n-------
-    /// Note: Must be 3+ to distinguish from horizontal rule in some contexts
-    static let setextH2Pattern = #"^-{3,}[ \t]*$"#
+    // Setext underlines (`===`, `---`, since 1.17 also `-` and `--`) are read
+    // by one byte scan, `MarkdownBlockParser.SetextUnderline` (v1.17).
 }
 
 // MARK: - Color Hex Extension

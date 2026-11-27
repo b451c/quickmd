@@ -71,6 +71,10 @@ struct FocusedExportDocumentLocationKey: FocusedValueKey {
     typealias Value = ExportDocumentLocation
 }
 
+struct FocusedExportWindowContextKey: FocusedValueKey {
+    typealias Value = ExportWindowContext
+}
+
 /// `SourceEditMenuState` lives in SideBySide.swift (compiled into the tests).
 struct FocusedSourceEditStateKey: FocusedValueKey {
     typealias Value = SourceEditMenuState
@@ -97,7 +101,37 @@ struct FocusedDiscardSourceChangesKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
+/// View ▸ Fold All Sections / Unfold All Sections, in the FOCUSED document
+/// only. `FoldMenuState` lives in HeadingFolds.swift (compiled into the
+/// tests).
+struct FocusedFoldMenuStateKey: FocusedValueKey {
+    typealias Value = FoldMenuState
+}
+
+struct FocusedFoldAllActionKey: FocusedValueKey {
+    typealias Value = (FoldAllCommand) -> Void
+}
+
+/// Go ▸ Back / Forward (⌘[ / ⌘]), in the FOCUSED document only.
+/// `NavigationMenuState` lives in NavigationPlaces.swift (compiled into the
+/// tests).
+struct FocusedNavigationMenuStateKey: FocusedValueKey {
+    typealias Value = NavigationMenuState
+}
+
+struct FocusedNavigationActionKey: FocusedValueKey {
+    typealias Value = (NavigationCommand) -> Void
+}
+
 extension FocusedValues {
+    var navigationMenuState: NavigationMenuState? {
+        get { self[FocusedNavigationMenuStateKey.self] }
+        set { self[FocusedNavigationMenuStateKey.self] = newValue }
+    }
+    var navigationAction: ((NavigationCommand) -> Void)? {
+        get { self[FocusedNavigationActionKey.self] }
+        set { self[FocusedNavigationActionKey.self] = newValue }
+    }
     var sourceEditState: SourceEditMenuState? {
         get { self[FocusedSourceEditStateKey.self] }
         set { self[FocusedSourceEditStateKey.self] = newValue }
@@ -129,6 +163,10 @@ extension FocusedValues {
     var exportDocumentLocation: ExportDocumentLocation? {
         get { self[FocusedExportDocumentLocationKey.self] }
         set { self[FocusedExportDocumentLocationKey.self] = newValue }
+    }
+    var exportWindowContext: ExportWindowContext? {
+        get { self[FocusedExportWindowContextKey.self] }
+        set { self[FocusedExportWindowContextKey.self] = newValue }
     }
     var searchAction: (() -> Void)? {
         get { self[FocusedSearchActionKey.self] }
@@ -165,6 +203,14 @@ extension FocusedValues {
     var isReadingMode: Bool? {
         get { self[FocusedReadingModeStateKey.self] }
         set { self[FocusedReadingModeStateKey.self] = newValue }
+    }
+    var foldMenuState: FoldMenuState? {
+        get { self[FocusedFoldMenuStateKey.self] }
+        set { self[FocusedFoldMenuStateKey.self] = newValue }
+    }
+    var foldAllAction: ((FoldAllCommand) -> Void)? {
+        get { self[FocusedFoldAllActionKey.self] }
+        set { self[FocusedFoldAllActionKey.self] = newValue }
     }
 }
 
@@ -231,14 +277,21 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// the export font, plus the cell's horizontal paddings); nil for `.grid`.
     private let keyColumnWidth: CGFloat?
 
+    /// The printed column the table is laid out in (see `init`).
+    private let column: CGFloat
+
     /// The printed cells' horizontal padding (each side).
     private static let horizontalPadding: CGFloat = 8
 
-    init(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle) {
+    /// `column`: the printed column the table is in — the page's, or less
+    /// under the list item that owns it (`printedListIndent`).
+    init(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle,
+         column: CGFloat = PrintableMath.columnWidth) {
         self.headers = headers
         self.rows = rows
         self.alignments = alignments
         self.style = style
+        self.column = column
         let renderer = MarkdownRenderer(colorScheme: .light)
         self.renderer = renderer
         self.columnCount = max(headers.count, alignments.count, rows.map(\.count).max() ?? 0)
@@ -287,7 +340,7 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// column, less the 1 pt dividers and 2 × 8 padding.
     private var printedCellWidth: CGFloat {
         let columns = CGFloat(max(1, columnCount))
-        return max(1, (PrintableMath.columnWidth - (columns - 1)) / columns - 16)
+        return max(1, (column - (columns - 1)) / columns - 16)
     }
 
     private var gridBody: some View {
@@ -396,10 +449,13 @@ struct PrintableImageView: View {
     /// False in an image row (`PrintableImageRowView`): its pictures have no
     /// caption, as on screen.
     var showsCaption = true
+    /// The printed column the picture is in: the page's, or less under the
+    /// list item that owns it (`PrintImageLayout.displayWidth`).
+    var column: CGFloat = PrintableMath.columnWidth
 
-    /// Page column cap. The D4 rule applies as on screen: an image is never
-    /// drawn wider than its own width, so icons stay icon-sized.
-    private static let maxWidth = PrintImageLayout.maxWidth
+    /// The D4 rule applies as on screen (`PrintImageLayout.displayWidth`, the
+    /// page cap, the column): an image is never drawn wider than its own
+    /// width, so icons stay icon-sized.
     private static let maxHeight = PrintImageLayout.maxHeight
 
     var body: some View {
@@ -409,7 +465,9 @@ struct PrintableImageView: View {
                 Image(nsImage: nsImage)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: Self.displayWidth(for: nsImage, requested: width), maxHeight: Self.maxHeight)
+                    .frame(maxWidth: PrintImageLayout.displayWidth(imageWidth: nsImage.size.width, requested: width,
+                                                                   column: column),
+                           maxHeight: Self.maxHeight)
             } else {
                 HStack {
                     Image(systemName: "photo")
@@ -431,12 +489,6 @@ struct PrintableImageView: View {
                     .italic()
             }
         }
-    }
-
-    /// Same rule as `ImageBlockView.displayWidth`, with the page cap and no
-    /// zoom: a requested `<img width>` wins over the image's own width.
-    private static func displayWidth(for image: NSImage, requested: ImageWidth?) -> CGFloat {
-        PrintImageLayout.displayWidth(imageWidth: image.size.width, requested: requested)
     }
 
     /// Local files first get the folder's SAVED bookmark restored, silently:
@@ -462,13 +514,15 @@ struct PrintableImageView: View {
 struct PrintableImageRowView: View {
     let images: [RowImage]
     var documentURL: URL? = nil
+    /// As `PrintableImageView.column`.
+    var column: CGFloat = PrintableMath.columnWidth
 
     var body: some View {
         ImageFlowLayout(separators: images.map(\.separator), fontScale: 1) {
             ForEach(images.indices, id: \.self) { index in
                 // The row's `<img width>` too, as the screen and a lone image honour it.
                 PrintableImageView(url: images[index].url, alt: images[index].alt, width: images[index].width,
-                                   documentURL: documentURL, showsCaption: false)
+                                   documentURL: documentURL, showsCaption: false, column: column)
             }
         }
     }
@@ -506,47 +560,48 @@ struct MarkdownPrintableBlockView: View {
     private let theme = MarkdownTheme.exportTheme(for: .light)
     private let renderer = MarkdownRenderer(colorScheme: .light)
 
+    /// A block its list item owns starts at the item's printed text
+    /// (`printedListIndent`): the block is padded by it and its widths —
+    /// formula fit, picture cap — come from the narrower column.
+    private var listIndent: CGFloat { MarkdownRenderer.printedListIndent(block.listIndent) }
+
     var body: some View {
         Group {
             switch block.content {
             case .text(let attributedString):
                 if block.opensContainer != nil {
-                    // A `<details>` summary. Print shows every container
-                    // open (the parse keeps their blocks), so its chevron
-                    // points down, in the control's column as on screen.
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        Image(systemName: "arrowtriangle.down.fill")
-                            .font(.system(size: 9))
-                            .foregroundColor(.black)
-                            .frame(width: BlockLayout.ContainerSummary.controlWidth, alignment: .center)
-                        PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString))
-                            .foregroundColor(.black)
-                    }
+                    // A `<details>` summary (`PrintedContainerSummary`):
+                    // print shows every container open, the marker on the
+                    // middle of the caption's first-line capitals.
+                    PrintedContainerSummary(
+                        caption: PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString)),
+                        captionFont: PrintedContainerSummary.captionFont(
+                            of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)))
                 } else {
                     PrintableMath.text(from: attributedString)
                         .foregroundColor(.black)
                 }
 
             case .table(let headers, let rows, let alignments, let style):
-                PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style)
+                PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style,
+                                   column: PrintableMath.columnWidth - listIndent)
 
             case .codeBlock(let code, let language):
                 PrintableCodeBlockView(code: code, language: language)
-                    // Print draws item text through SwiftUI `Text`, without
-                    // the on-screen gutter: the code lines up with it there.
-                    .padding(.leading, MarkdownRenderer.printedListIndent(block.listIndent))
 
             case .image(let url, let alt, let width, _):
-                PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL)
+                PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL,
+                                   column: PrintableMath.columnWidth - listIndent)
 
             case .imageRow(let images):
-                PrintableImageRowView(images: images, documentURL: documentURL)
+                PrintableImageRowView(images: images, documentURL: documentURL,
+                                      column: PrintableMath.columnWidth - listIndent)
 
             case .blockquote(let content, let level):
-                PrintableBlockquoteView(content: content, level: level)
+                PrintableBlockquoteView(content: content, level: level, listIndent: listIndent)
 
             case .alert(let kind, let content):
-                PrintableAlertView(kind: kind, content: content)
+                PrintableAlertView(kind: kind, content: content, listIndent: listIndent)
 
             case .heading(let level, let title, _):
                 // Formulas typeset at the heading's size, as on screen (v1.15).
@@ -573,6 +628,9 @@ struct MarkdownPrintableBlockView: View {
                 PrintableSVGView(source: source)
             }
         }
+        // Print draws item text through SwiftUI `Text`, without the
+        // on-screen gutter: the block lines up with that text there.
+        .padding(.leading, listIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.white)
     }
@@ -604,6 +662,10 @@ struct PrintableSVGView: View {
 struct PrintableBlockquoteView: View {
     let content: String
     let level: Int
+    /// The printed indent of the list item that owns the quote
+    /// (`printedListIndent`): the block is padded by it, the body is that
+    /// much narrower.
+    var listIndent: CGFloat = 0
     private let renderer = MarkdownRenderer(colorScheme: .light)
 
     var body: some View {
@@ -627,11 +689,14 @@ struct PrintableBlockquoteView: View {
                         Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                     case .text(let text):
                         PrintableMath.text(from: renderer.renderInline(text),
-                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: level))
+                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
+                                                                                     listIndent: listIndent))
                             .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                             .foregroundColor(Color(white: 0.3))
                     case .displayMath(let latex):
-                        PrintableQuotedFormula(latex: latex, maxWidth: PrintableQuotedFormula.bodyWidth(level: level),
+                        PrintableQuotedFormula(latex: latex,
+                                               maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
+                                                                                         listIndent: listIndent),
                                                followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
                     }
                 }
@@ -650,6 +715,8 @@ struct PrintableBlockquoteView: View {
 struct PrintableAlertView: View {
     let kind: AlertKind
     let content: String
+    /// As `PrintableBlockquoteView.listIndent`.
+    var listIndent: CGFloat = 0
     private let renderer = MarkdownRenderer(colorScheme: .light)
 
     private var accent: Color { kind.accentColor(isDark: false) }
@@ -675,11 +742,13 @@ struct PrintableAlertView: View {
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
                     PrintableMath.text(from: renderer.renderInline(text),
-                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0), ground: ground)
+                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
+                                       ground: ground)
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(Color(white: 0.2))
                 case .displayMath(let latex):
-                    PrintableQuotedFormula(latex: latex, maxWidth: PrintableQuotedFormula.bodyWidth(level: 0),
+                    PrintableQuotedFormula(latex: latex,
+                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
                                            followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index),
                                            ground: ground)
                 }
@@ -710,10 +779,38 @@ class PDFExportManager {
     static let contentWidth: CGFloat = pageWidth - (margin * 2)  // 532
     static let contentHeight: CGFloat = pageHeight - (margin * 2) // 712
 
+    /// Windows whose export is in progress: save panel, diagrams, write.
+    private static var exporting = PrintsInPreparation()
+    /// The "Preparing diagrams…" toast of each export waiting for diagrams.
+    private static var waitingToasts: [ObjectIdentifier?: WaitingToast] = [:]
+    /// The save panel of each export still choosing its file.
+    private static var savePanels: [ObjectIdentifier?: NSSavePanel] = [:]
+
+    /// `context`: the focused window's live state (`ExportWindowContext`).
+    /// The text is read again when the save panel closes — it can stay up
+    /// for minutes, during a reload or a Source Edit save — and that text is
+    /// written to the file the reader chose, whatever happens after (a Source
+    /// Edit session, the window closing): as in 1.16, a confirmed export always
+    /// writes its file. While diagrams render the window shows "Preparing
+    /// diagrams…" (`WaitingToast`).
     static func exportToPDF(documentText: String, suggestedName: String = "document",
-                            documentURL: URL? = nil) {
+                            documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
             showError("No document content to export")
+            return
+        }
+        // One export per window at a time, as Print: from the command until
+        // the PDF is written or the panel is cancelled. A second one shows
+        // what the first waits for (`PrintsInPreparation.secondRequest`).
+        let target = ExportTarget(context: context)
+        let key = target.key
+        guard exporting.begin(key) else {
+            switch PrintsInPreparation.secondRequest(savePanelIsUp: savePanels[key] != nil,
+                                                     waitingForDiagrams: waitingToasts[key]?.isWaiting == true) {
+            case .showSavePanel: savePanels[key]?.makeKeyAndOrderFront(nil)
+            case .showWaitingToast: waitingToasts[key]?.showNow()
+            case .beep: NSSound.beep()
+            }
             return
         }
 
@@ -722,25 +819,23 @@ class PDFExportManager {
         savePanel.nameFieldStringValue = "\(suggestedName).pdf"
         savePanel.title = "Export as PDF"
         savePanel.message = "Choose a location to save the PDF"
+        savePanels[key] = savePanel
 
         savePanel.begin { response in
-            guard response == .OK, let url = savePanel.url else { return }
+            let url = response == .OK ? savePanel.url : nil
 
             Task { @MainActor in
-                // Pre-render Mermaid diagrams (cached inline snapshot or
-                // offscreen WebView). Whatever fails within the time budget
-                // keeps the styled-code fallback — export never stalls on it.
-                let blocks = MarkdownBlockParser(colorScheme: .light).parse(documentText)
-                let mermaidSources = blocks.compactMap { block -> String? in
-                    if case .mermaidDiagram(let source) = block.content { return source }
-                    return nil
-                }
-                let mermaidImages = await MermaidPDFRenderer.renderAll(
-                    sources: mermaidSources, width: contentWidth)
-
-                guard let pdfData = Self.generateMultiPagePDF(blocks: blocks,
-                                                              mermaidImages: mermaidImages,
-                                                              documentURL: documentURL) else {
+                savePanels[key] = nil
+                defer { exporting.end(key) }
+                guard let url else { return }
+                let text = PrintPreparation.startingText(captured: documentText, window: target.state())
+                let toast = target.waitingToast()
+                waitingToasts[key] = toast
+                defer { waitingToasts[key] = nil }
+                toast.begin()
+                let document = await Self.prepare(documentText: text)
+                toast.end()
+                guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
                     Self.showError("Failed to generate PDF")
                     return
                 }
@@ -765,26 +860,31 @@ class PDFExportManager {
         let yOffset: CGFloat
     }
 
-    static func generateMultiPagePDF(documentText: String, documentURL: URL? = nil) -> Data? {
-        generateMultiPagePDF(blocks: MarkdownBlockParser(colorScheme: .light).parse(documentText),
-                             documentURL: documentURL)
+    /// The blocks and diagram pictures for Print AND Export as PDF — one path
+    /// (`PrintPreparation`), so both draw the same diagrams. Diagrams come
+    /// from the cached inline snapshot or an offscreen web view; whatever
+    /// fails within the time budget keeps the styled-code fallback, so
+    /// neither command stalls on it.
+    static func prepare(documentText: String) async -> PrintableDocument {
+        await PrintPreparation.prepare(documentText: documentText) { sources in
+            await MermaidPDFRenderer.renderAll(sources: sources, width: contentWidth)
+        }
     }
 
     /// `documentURL` is the base for relative image paths (nil = untitled).
-    static func generateMultiPagePDF(blocks: [MarkdownBlock],
-                                     mermaidImages: [String: NSImage] = [:],
-                                     documentURL: URL? = nil) -> Data? {
+    static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
         // The 2000 px image tier serves this export's two render passes only.
         defer { ImageLoader.clearPrintCache() }
-        guard !blocks.isEmpty else {
+        guard !document.blocks.isEmpty else {
             logger.error("No blocks parsed from document")
             return nil
         }
+        let mermaidImages = document.diagramImages
 
         // A display formula SwiftMath cannot typeset prints as the same
         // ```latex code block the screen shows (MarkdownView's parse task makes
         // the identical substitution). Main actor: the engine is main-only.
-        let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: blocks)
+        let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: document.blocks)
 
         // Measure each block's size in points
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
@@ -814,14 +914,8 @@ class PDFExportManager {
         // of the PRINTED views, at 1.0 zoom — print never follows the window's.
         let printRenderer = MarkdownRenderer(colorScheme: .light)
         let rhythm = measuredBlocks.map { measured in
-            let isPicture: Bool
-            if case .mermaidDiagram(let source) = measured.block.content {
-                isPicture = mermaidImages[source] != nil
-            } else {
-                isPicture = false
-            }
-            return PrintRhythm.row(for: measured.block, renderer: printRenderer, width: contentWidth,
-                                   diagramIsPicture: isPicture)
+            PrintRhythm.row(for: measured.block, renderer: printRenderer, width: contentWidth,
+                            diagramIsPicture: document.diagramImage(for: measured.block) != nil)
         }
         let spacing = BlockLayout.Spacing.column(rhythm, fontScale: 1)
 
@@ -915,24 +1009,109 @@ import PDFKit
 @MainActor
 class PrintManager {
 
-    static func printDocument(documentText: String, documentURL: URL? = nil) {
-        guard !documentText.isEmpty else { return }
+    /// Windows whose print is being prepared.
+    private static var preparing = PrintsInPreparation()
+    /// The "Preparing diagrams…" toast of each print being prepared.
+    private static var waitingToasts: [ObjectIdentifier?: WaitingToast] = [:]
 
+    /// The same blocks and diagram pictures as Export as PDF
+    /// (`PDFExportManager.prepare`), then PDFKit's print panel on the
+    /// document window the command came from (`ExportTarget`: the focused
+    /// scene's window, never a panel). A diagram a light window already
+    /// showed at 100 % is a cached snapshot, any other renders offscreen
+    /// (`MermaidPDFRenderer`: at most 8 s per diagram, 20 s per document);
+    /// meanwhile the app stays usable and, after `WaitingToast.delay`, the
+    /// window says "Preparing diagrams…".
+    ///
+    /// When the pages are ready the window decides (`PrintPreparation.next`):
+    /// closed or in Source Edit → no panel; its text changed → prepared again
+    /// (at most 3 times); not the reader's window right now (not key, not
+    /// visible, not its group's selected tab; a sheet, an app-modal panel, a
+    /// menu) → the job WAITS until it is (`WindowWake`: window events, never a
+    /// timer), never taking the keyboard; the reader typing (a key press
+    /// made after the command or the window's return, less than
+    /// `typingQuiet` ago; at most `maximumTypingPause` in all) → a short
+    /// pause first, so the panel never lands under a Return meant for
+    /// something else — the ⌘P press itself never counts, so a document
+    /// without diagrams prints at once; pages that waited more than
+    /// `maximumWaitForWindow` → dropped when the wait wakes. Closing the
+    /// window cancels the job: no more offscreen renders, no panel.
+    ///
+    /// One print per window (`PrintsInPreparation`) from ⌘P until the print
+    /// operation ends (`PrintSlot`: AppKit's didRun, or the sheet ending on
+    /// the window; a drop and a close free it too). The slot is held at
+    /// most: the preparations (≤ 3, each within the 20 s diagram budget) +
+    /// the wait for the window (until its next event; a job older than 5 min
+    /// is dropped then) + the print panel. That cannot lock the reader out: a
+    /// second ⌘P needs the window to be key, and the moment it is the waiting
+    /// job presents or is dropped. What could still hold it: a print
+    /// operation that neither calls didRun nor ends a sheet on the window —
+    /// held then until the window closes.
+    static func printDocument(documentText: String, documentURL: URL? = nil,
+                              context: ExportWindowContext? = nil) {
+        guard !documentText.isEmpty else { return }
+        let target = ExportTarget(context: context)
+        let key = target.key
+        guard preparing.begin(key) else {
+            switch PrintsInPreparation.secondRequest(savePanelIsUp: false,
+                                                     waitingForDiagrams: waitingToasts[key]?.isWaiting == true) {
+            case .showWaitingToast: waitingToasts[key]?.showNow()
+            case .showSavePanel, .beep: NSSound.beep()
+            }
+            return
+        }
+        let slot = PrintSlot(release: { preparing.end(key) })
+        let toast = target.waitingToast()
+        waitingToasts[key] = toast
+        let job = Task { @MainActor in
+            let document = await PrintPreparation.preparePrint(
+                text: documentText, window: { target.state() }, toast: toast,
+                now: { PrintPreparation.monotonicSeconds() },
+                prepare: { await PDFExportManager.prepare(documentText: $0) },
+                waitForWindow: { await WindowWake.wait(for: target.window) },
+                // A cancelled sleep returns at once; the loop then ends (it
+                // checks the task), so this never spins.
+                pause: { seconds in try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) })
+            if waitingToasts[key] === toast { waitingToasts[key] = nil }
+            guard let document, !Task.isCancelled, !target.isClosed else {
+                slot.end()
+                return
+            }
+            // On its window (the reader's by now); nil = no document window:
+            // the app-modal panel, as before.
+            present(document, documentURL: documentURL, on: target.window, slot: slot)
+        }
+        // Closing the window ends its job at once: the offscreen renders stop,
+        // no panel, the slot is free.
+        target.onClose {
+            job.cancel()
+            slot.end()
+        }
+    }
+
+    /// The slot ends once the print operation is over (printed or
+    /// cancelled), or right away when there is none.
+    private static func present(_ document: PrintableDocument, documentURL: URL?, on window: NSWindow?,
+                                slot: PrintSlot) {
         // Use the same multi-page PDF generation as export
-        guard let pdfData = PDFExportManager.generateMultiPagePDF(documentText: documentText,
-                                                                  documentURL: documentURL) else {
+        guard let pdfData = PDFExportManager.generateMultiPagePDF(document, documentURL: documentURL) else {
+            slot.end()
             showError("Failed to render document for printing")
             return
         }
 
         // Create PDFDocument from data
         guard let pdfDocument = PDFDocument(data: pdfData) else {
+            slot.end()
             showError("Failed to create PDF for printing")
             return
         }
 
         // Use PDFDocument's native print operation
-        guard let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo else { return }
+        guard let printInfo = NSPrintInfo.shared.copy() as? NSPrintInfo else {
+            slot.end()
+            return
+        }
         printInfo.horizontalPagination = .fit
         printInfo.verticalPagination = .fit
         printInfo.isHorizontallyCentered = true
@@ -946,16 +1125,25 @@ class PrintManager {
             scalingMode: .pageScaleNone,
             autoRotate: false
         ) else {
+            slot.end()
             showError("Failed to create print operation")
             return
         }
 
         printOperation.showsPrintPanel = true
         printOperation.showsProgressPanel = true
-        if let window = NSApp.keyWindow {
-            printOperation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+        // The window ⌘P came from — the reader's window by now (`next`
+        // waited for it), never one they are not in.
+        if let window {
+            // Before the sheet begins: no other sheet is on the window (`next`
+            // checked), so the next sheet end on it is this panel's.
+            slot.presented(on: window)
+            printOperation.runModal(for: window, delegate: slot,
+                                    didRun: #selector(PrintSlot.printOperationDidRun(_:success:contextInfo:)),
+                                    contextInfo: nil)
         } else {
             printOperation.run()
+            slot.end()
         }
     }
 
@@ -966,6 +1154,75 @@ class PrintManager {
         alert.alertStyle = .warning
         alert.addButton(withTitle: "OK")
         alert.runModal()
+    }
+}
+
+/// The document window a Print or an Export came from, and how to read it
+/// when the diagrams are ready (`PrintPreparation.WindowState`).
+@MainActor
+struct ExportTarget {
+    let window: NSWindow?
+    let context: ExportWindowContext?
+    private let closeWatch: WindowCloseWatch
+    private let secondsSinceKeyPress: (NSWindow?) -> TimeInterval
+
+    /// `secondsSinceKeyPress`: since the last key press delivered to the
+    /// window (`KeyPressRecorder`).
+    init(context: ExportWindowContext?,
+         secondsSinceKeyPress: @escaping (NSWindow?) -> TimeInterval = {
+             KeyPressRecorder.shared.secondsSinceKeyPress(in: $0)
+         }) {
+        // The focused scene's own window; else the main or key window if it
+        // is a document window — never a panel that happens to be key.
+        let window = PrintPreparation.documentWindow(focused: context?.window(), main: NSApp.mainWindow,
+                                                     key: NSApp.keyWindow,
+                                                     documentWindows: WindowTabbing.documentWindows)
+        self.window = window
+        self.context = context
+        self.closeWatch = WindowCloseWatch(window)
+        self.secondsSinceKeyPress = secondsSinceKeyPress
+    }
+
+    /// One job per window at a time (`PrintsInPreparation`); nil = no window.
+    var key: ObjectIdentifier? { window.map(ObjectIdentifier.init) }
+
+    var isClosed: Bool { closeWatch.didClose }
+
+    /// Runs once when the window closes.
+    func onClose(_ action: @escaping () -> Void) {
+        closeWatch.onClose = action
+    }
+
+    /// "Preparing diagrams…" in this window's toast while a job waits; its
+    /// own id, so two jobs of the window never clear each other's. Nothing is
+    /// written once the window closed.
+    func waitingToast() -> WaitingToast {
+        let context = context
+        let closeWatch = closeWatch
+        let id = UUID()
+        return WaitingToast(setShown: { shown in
+            guard !closeWatch.didClose else { return }
+            context?.setWaiting(id, shown)
+        })
+    }
+
+    /// The window now: closed, editing (its own session — not a path
+    /// lookup, which a rename would fool), its text, whether the reader sees
+    /// it and may type into it — the decision is `WindowState.isReadersWindow`
+    /// — and how long ago a key press reached it. We never make it key.
+    func state() -> PrintPreparation.WindowState {
+        let isClosed = closeWatch.didClose
+        return PrintPreparation.WindowState(
+            isClosed: isClosed,
+            isEditing: !isClosed && (context?.isEditing() ?? false),
+            currentText: isClosed ? nil : context?.currentText(),
+            isKey: window?.isKeyWindow ?? true,
+            isVisible: window?.isVisible ?? true,
+            isSelectedTab: window.map { window in window.tabGroup.map { $0.selectedWindow === window } ?? true }
+                ?? true,
+            hasSheet: window?.attachedSheet != nil,
+            isAppBusy: NSApp.modalWindow != nil || RunLoop.main.currentMode == .eventTracking,
+            secondsSinceKeyPress: secondsSinceKeyPress(window))
     }
 }
 
@@ -1085,9 +1342,10 @@ struct PrintableQuotedFormula: View {
     var ground: NSColor = .white
 
     /// A quote's (or alert's, level 0) body width in print: the column less
-    /// the box's 2 × 12 padding and 3 + 8 per level bar.
-    static func bodyWidth(level: Int) -> CGFloat {
-        PrintableMath.columnWidth - 24 - CGFloat(level) * 11
+    /// the box's 2 × 12 padding and 3 + 8 per level bar, and less the
+    /// printed indent of the list item that owns the block.
+    static func bodyWidth(level: Int, listIndent: CGFloat = 0) -> CGFloat {
+        PrintableMath.columnWidth - listIndent - 24 - CGFloat(level) * 11
     }
 
     var body: some View {
@@ -1148,12 +1406,13 @@ struct ExportPDFCommand: View {
     @FocusedValue(\.exportName) private var exportName
     @FocusedValue(\.exportDocumentLocation) private var documentLocation
     @FocusedValue(\.sourceEditState) private var sourceEditState
+    @FocusedValue(\.exportWindowContext) private var windowContext
 
     var body: some View {
         Button("Export as PDF\u{2026}") {
             if let text = documentText {
                 PDFExportManager.exportToPDF(documentText: text, suggestedName: exportName ?? "document",
-                                             documentURL: documentLocation?.url)
+                                             documentURL: documentLocation?.url, context: windowContext)
             }
         }
         // While editing the export would be of the saved text, not the screen
@@ -1167,11 +1426,13 @@ struct PrintCommand: View {
     @FocusedValue(\.documentText) private var documentText
     @FocusedValue(\.exportDocumentLocation) private var documentLocation
     @FocusedValue(\.sourceEditState) private var sourceEditState
+    @FocusedValue(\.exportWindowContext) private var windowContext
 
     var body: some View {
         Button("Print\u{2026}") {
             if let text = documentText {
-                PrintManager.printDocument(documentText: text, documentURL: documentLocation?.url)
+                PrintManager.printDocument(documentText: text, documentURL: documentLocation?.url,
+                                           context: windowContext)
             }
         }
         .disabled((documentText?.isEmpty ?? true) || sourceEditState?.allowsSavedTextCommands == false)

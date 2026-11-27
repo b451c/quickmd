@@ -54,6 +54,21 @@ extension AttributedString {
         self.strikethroughStyle = .single
         self[AttributeScopes.AppKitAttributes.StrikethroughStyleAttribute.self] = .single
     }
+
+    /// Add `points` after each character of `range` in both scopes (the gap
+    /// before a list marker nested on an item line,
+    /// `MarkdownRenderer.ItemLineLayout`).
+    mutating func setDualKern(_ points: CGFloat, in range: Range<AttributedString.Index>) {
+        self[range][AttributeScopes.SwiftUIAttributes.KerningAttribute.self] = points
+        self[range][AttributeScopes.AppKitAttributes.KernAttribute.self] = points
+    }
+
+    /// Set the foreground colour of `range` in both scopes (a nested task's
+    /// box).
+    mutating func setDualForeground(_ color: Color, in range: Range<AttributedString.Index>) {
+        self[range].foregroundColor = color
+        self[range][AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self] = NSColor(color)
+    }
 }
 
 // MARK: - Zoom (⌘+ / ⌘- / ⌘0)
@@ -151,6 +166,12 @@ struct MarkdownRenderer: Sendable {
     /// True only for a heading's id text (`headingAnchorText`): no formula
     /// atoms, the inline pass alone, as GitHub's id reads it.
     private var formulasDisabled = false
+    /// True only for a heading's id text (`headingAnchorText`): an inline
+    /// HTML comment leaves the spaces around it, as in GitHub's id
+    /// (`## Install <!-- old --> guide` is `install--guide`, `## Install
+    /// <!-- old -->` is `install-`). Everywhere else a comment collapses
+    /// them as a browser does (`renderInlineFormatting`).
+    private var commentSpacesKept = false
 
     /// `text` with its character references decoded, unless `entitiesLiteral`.
     private func decodedText(_ text: String) -> String {
@@ -158,7 +179,6 @@ struct MarkdownRenderer: Sendable {
     }
 
     // Static precompiled regex for parsing (avoid recompilation per line)
-    private static let taskListRegex = try! NSRegularExpression(pattern: MarkdownTheme.taskListPattern)
     private static let headerRegex = try! NSRegularExpression(pattern: MarkdownTheme.headerPattern)
 
     init(theme: MarkdownTheme, fontScale: CGFloat = 1.0, referenceDefinitions: [String: String] = [:], footnoteDefinitions: [(id: String, content: String)] = []) {
@@ -200,13 +220,15 @@ struct MarkdownRenderer: Sendable {
     /// list's widest marker.
     ///
     /// `itemColumns[i]` (when given) is the list item that owns line `i` — a
-    /// paragraph of the item after its first (`ListNesting`): that line is
-    /// drawn at the item's text column (`renderItemParagraph`).
+    /// paragraph of the item after its first, or a thematic break in it
+    /// (`ListNesting`): that line is drawn at the item's text column
+    /// (`renderItemParagraph`, `renderItemRule`).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = []) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
             if index < itemColumns.count, let column = itemColumns[index] {
-                result.append(renderItemParagraph(line, column: column))
+                result.append(Self.isThematicBreak(line) ? renderItemRule(column: column)
+                                                         : renderItemParagraph(line, column: column))
             } else {
                 result.append(renderLine(line, marker: index < markers.count ? markers[index] : nil))
             }
@@ -221,8 +243,14 @@ struct MarkdownRenderer: Sendable {
     /// the text that toggles the container (`HTMLBlockSyntax.toggleURL`): a
     /// click on the caption opens or closes it, as in a browser. A link of
     /// the caption's own keeps its destination.
+    ///
+    /// INLINE text only (the inline pass, never `renderLine`): a summary is
+    /// phrasing content, so `# Title`, `- x`, `- [ ] x`, `1. x`, `---` and
+    /// `> x` draw their characters — no heading, bullet, task box, rule or
+    /// list indent — while bold, code, links and formulas still work.
     func renderContainerSummary(_ markdown: String, container: Int) -> AttributedString {
-        var text = render(Self.asParagraphText(markdown))
+        var text = renderInlineFormatting(markdown)
+        text.append(AttributedString("\n"))
         let toggle = HTMLBlockSyntax.toggleURL(for: container)
         for (link, range) in text.runs[\.link] where link == nil {
             text[range].link = toggle
@@ -235,6 +263,12 @@ struct MarkdownRenderer: Sendable {
     struct OrderedMarker: Equatable {
         let prefix: String
         let hang: String
+        /// A line with markers nested on it (`itemMarkers`, one of them
+        /// ordered): each nested marker's own counted marker and its list's
+        /// widest (nil: a bullet), after the line's first marker, which
+        /// `prefix` and `hang` are (a bullet's glyph when it is one).
+        /// `ItemLineLayout` places each of them.
+        var nested: [OrderedMarker?] = []
     }
 
     /// For every line, the marker it is drawn with when it is an ordered
@@ -260,9 +294,36 @@ struct MarkdownRenderer: Sendable {
     /// The hang is the widest DISPLAYED marker, measured in the body font,
     /// not counted in characters: "9. " is wider than "1. " although both
     /// are three characters, and twelve `1.` items end in "12. ".
+    ///
+    /// A marker nested on an item line (`- 1. x`, `1. 1. a`; `itemMarkers`)
+    /// is an item of its own here, at the level of the column it stands at
+    /// (`nestedLevel`), right after its line's own marker: `   1. b` under
+    /// `1. 1. a` is the nested list's second item (GitHub). Such a line
+    /// gets ONE `OrderedMarker`: its first marker's, with every nested
+    /// marker's own in `nested`.
     func orderedMarkers(_ lines: [String], ownerLevels: [Int?]? = nil) -> [OrderedMarker?] {
-        let items = lines.map(Self.orderedItem)
-        var out = [OrderedMarker?](repeating: nil, count: lines.count)
+        // One entry per line, plus one per nested marker after its line's.
+        var entries: [WalkEntry] = []
+        entries.reserveCapacity(lines.count)
+        // The lines with nested markers: their markers and first entry.
+        var nestedLines: [(line: Int, markers: [ListMarker], firstEntry: Int)] = []
+        for (index, line) in lines.enumerated() {
+            let markers = Self.itemMarkers(line)
+            guard let outer = markers.first else {
+                entries.append(WalkEntry(line: index, item: nil, nestedLevel: nil))
+                continue
+            }
+            let firstEntry = entries.count
+            entries.append(WalkEntry(line: index, item: Self.orderedItem(outer, level: Self.listLevel(for: line[..<outer.start])),
+                                     nestedLevel: nil))
+            guard markers.count > 1 else { continue }
+            for marker in markers.dropFirst() {
+                let level = Self.nestedLevel(marker, in: line)
+                entries.append(WalkEntry(line: index, item: Self.orderedItem(marker, level: level), nestedLevel: level))
+            }
+            nestedLines.append((index, markers, firstEntry))
+        }
+        var out = [OrderedMarker?](repeating: nil, count: entries.count)
         var widths: [String: CGFloat] = [:]
         func measured(_ prefix: String) -> CGFloat {
             if let w = widths[prefix] { return w }
@@ -270,24 +331,29 @@ struct MarkdownRenderer: Sendable {
             widths[prefix] = w
             return w
         }
-        for start in lines.indices {
-            guard out[start] == nil, let first = items[start] else { continue }
+        for start in entries.indices {
+            guard out[start] == nil, let first = entries[start].item else { continue }
             var members = [start]
-            var i = start + 1
-            while i < lines.count {
-                if let item = items[i] {
+            var e = start + 1
+            while e < entries.count {
+                let entry = entries[e]
+                let i = entry.line
+                if let item = entry.item {
                     if item.level < first.level { break }
                     if item.level == first.level {
                         if item.delimiter != first.delimiter { break }
-                        members.append(i)
+                        members.append(e)
                     }
+                } else if let level = entry.nestedLevel {
+                    // A nested bullet: an item line at its level.
+                    if level <= first.level { break }
                 } else if let ownerLevels, !Self.isListItem(lines[i]) {
                     let owned = i < ownerLevels.count && (ownerLevels[i] ?? -1) >= first.level
                     if !owned && !Self.isBlankLine(lines[i]) { break }
                 } else if !Self.lineContinuesList(lines[i], atLevel: first.level) {
                     break
                 }
-                i += 1
+                e += 1
             }
             let indent = Self.indentSpaces(first.level)
             let prefixes = members.indices.map { indent + "\(first.number + $0). " }
@@ -295,35 +361,55 @@ struct MarkdownRenderer: Sendable {
             for prefix in prefixes.dropFirst() where measured(prefix) > measured(widest) { widest = prefix }
             for (m, prefix) in zip(members, prefixes) { out[m] = OrderedMarker(prefix: prefix, hang: widest) }
         }
-        return out
+        guard !nestedLines.isEmpty else { return out }
+        // Back to one marker per line.
+        var result = [OrderedMarker?](repeating: nil, count: lines.count)
+        for (e, entry) in entries.enumerated() where entry.nestedLevel == nil { result[entry.line] = out[e] }
+        for nested in nestedLines {
+            let counted = Array(out[nested.firstEntry..<(nested.firstEntry + nested.markers.count)])
+            guard counted.contains(where: { $0 != nil }) else { continue }   // bullets only: drawn as they are
+            let first = counted[0] ?? {
+                let glyph = Self.drawnItem(lines[nested.line], markers: nested.markers).glyphs[0]
+                return OrderedMarker(prefix: glyph, hang: glyph)
+            }()
+            result[nested.line] = OrderedMarker(prefix: first.prefix, hang: first.hang, nested: Array(counted.dropFirst()))
+        }
+        return result
     }
 
-    /// An ordered list item line as the source has it: its level, its number
-    /// (leading zeros dropped), its delimiter and how many characters of the
-    /// trimmed line its marker takes (digits, delimiter, one white space).
-    /// The ONE place a source number is read.
+    /// One marker in the ordered-list walk (`orderedMarkers`): a line's own
+    /// (its ordered item, nil for any other line) or one nested on an item
+    /// line (`nestedLevel`: the level it counts at).
+    private struct WalkEntry {
+        let line: Int
+        let item: OrderedItem?
+        let nestedLevel: Int?
+    }
+
+    /// An ordered list item as the source has it: its level, its number
+    /// (leading zeros dropped) and its delimiter — read from its marker
+    /// (`ListMarker`, the ONE place a source number is read).
     private struct OrderedItem {
         let level: Int
         let number: Int
         let delimiter: Character
-        let markerLength: Int
 
         /// The marker the item draws without list context: its own number.
         var ownPrefix: String { MarkdownRenderer.indentSpaces(level) + "\(number). " }
     }
 
-    private static func orderedItem(_ line: String) -> OrderedItem? {
-        orderedItem(line, trimmed: markerLine(line))
+    /// The ordered item `marker` is, at `level`; nil for a bullet.
+    private static func orderedItem(_ marker: ListMarker, level: Int) -> OrderedItem? {
+        guard case .ordered(let number, let delimiter) = marker.kind else { return nil }
+        return OrderedItem(level: level, number: number, delimiter: delimiter)
     }
 
-    /// `orderedItem(line)` for a caller that has `markerLine(line)` already.
-    private static func orderedItem(_ line: String, trimmed: String) -> OrderedItem? {
-        guard let match = trimmed.range(of: Self.orderedMarkerPattern, options: .regularExpression) else { return nil }
-        let digits = trimmed.prefix(while: { $0.isASCII && $0.isNumber })
-        return OrderedItem(level: listLevel(for: line.prefix(while: { $0 == " " || $0 == "\t" })),
-                           number: Int(digits) ?? 1,
-                           delimiter: trimmed[digits.endIndex],
-                           markerLength: trimmed.distance(from: trimmed.startIndex, to: match.upperBound))
+    /// The level a marker NESTED on an item line (`- 1. x`) counts at in
+    /// the walk: the level the column it stands at gives a line indented to
+    /// it (`listLevel`'s columns: a tab is 2), as `   2. b` under `1. 1. a`
+    /// is read.
+    private static func nestedLevel(_ marker: ListMarker, in line: String) -> Int {
+        min(listLevelColumns(line[..<marker.start]) / 2, 8)
     }
 
     /// A blank line or a line indented deeper than the list's own items keeps
@@ -350,6 +436,22 @@ struct MarkdownRenderer: Sendable {
 
     /// `joinSoftBreaks`, with the index in `lines` of each joined line's FIRST
     /// input line — how the parser maps a row back to its source line.
+    ///
+    /// An EMPTY item (`-`, `1.`, a marker followed by nothing; CommonMark)
+    /// opens no paragraph: nothing goes on lazily from it. The next line,
+    /// indented to its content column, is its first text and joins the
+    /// marker's line (GitHub: `-⏎  b` is `<li>b</li>`); any other line is not
+    /// the item's (`-⏎b` is an empty item, then a paragraph). An empty item
+    /// cannot interrupt a paragraph (`emptyItemContinuesParagraph`): `text⏎1.`
+    /// is one paragraph. `ListNesting.text` reads every line the same way —
+    /// change both together.
+    ///
+    /// Which item a PLAIN paragraph is in comes from a `ListNesting` of these
+    /// lines: an item outside it that may not interrupt it is the next item
+    /// (`ListNesting.itemLeavesParagraph`: `1. a⏎⏎   b⏎2. x`). That is all
+    /// of it for a quote's or a footnote's body, which holds every line from
+    /// its first; a document's text run may start inside an item, and the
+    /// parser ends the run before such a line itself.
     static func joinSoftBreaksIndexed(_ lines: [String]) -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
@@ -359,9 +461,30 @@ struct MarkdownRenderer: Sendable {
         // Inside any paragraph (an item's or not): a hard break does not end
         // it, only a blank or structural line does.
         var inParagraph = false
+        // The content column of the item whose OWN paragraph is open (the
+        // innermost marker of its line): what an empty item is measured by.
+        var itemColumn = 0
+        // The last joined line is an empty item and nothing came after it
+        // yet: its content column.
+        var emptyItemColumn: Int?
+        // The items of these lines, each line read as it is joined here.
+        var nesting = ListNesting()
 
         for (index, line) in lines.enumerated() {
             let kind = classify(line)
+            let markers = kind == .listItem ? itemMarkers(line) : []
+            let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
+            if kind != .structural {
+                _ = nesting.text(line, sourceLine: index, isRule: false, markers: markers)
+            } else if isBlankLine(line) {
+                nesting.blank()
+            } else if isThematicBreak(line) {
+                _ = nesting.text(line, sourceLine: index, isRule: true, markers: [])
+            } else {
+                nesting.block(startingAt: line)
+            }
+            let awaitingText = emptyItemColumn
+            emptyItemColumn = nil
             guard kind != .structural else {
                 joined.append((line, index))
                 openParagraph = false
@@ -375,31 +498,72 @@ struct MarkdownRenderer: Sendable {
             while text.last == " " || text.last == "\t" { text.removeLast() }
             if hardBreak && text.hasSuffix("\\") { text.removeLast() }
 
-            if kind == .listItem && inPlainParagraph && !canInterruptParagraph(line) {
-                // CommonMark: only a bullet or an ordered item numbered 1 may
-                // interrupt a paragraph. `1984. A year` after paragraph text
-                // is more of that text — drawn, copied and searched as such.
-                if openParagraph {
-                    joined[joined.count - 1].line += " " + continuationText(text)
+            if kind == .paragraph, let column = awaitingText, MarkdownBlockParser.indentColumns(line) >= column {
+                // The empty item's first text: on the marker's line, the
+                // item's own paragraph from here on.
+                joined[joined.count - 1].line += " " + continuationText(text)
+                inPlainParagraph = false
+                itemColumn = column
+            } else if kind == .listItem, let outer = markers.first {
+                // A plain paragraph takes every empty item and every item it
+                // may not be interrupted by, unless the line is outside the
+                // paragraph's item (`leavesParagraph`).
+                let isText = leavesParagraph ? false : outer.isEmpty
+                    ? emptyItemContinuesParagraph(indent: outer.column, inParagraph: inParagraph,
+                                                  ownerColumn: inPlainParagraph ? 0 : itemColumn)
+                    // CommonMark: only a bullet or an ordered item numbered 1
+                    // may interrupt a paragraph. `1984. A year` after
+                    // paragraph text is more of that text — drawn, copied and
+                    // searched as such.
+                    : inPlainParagraph && !canInterruptParagraph(line)
+                if isText {
+                    if openParagraph {
+                        joined[joined.count - 1].line += " " + continuationText(text)
+                    } else {
+                        // After a hard break: its own visual line, still text.
+                        joined.append((asParagraphText(text), index))
+                    }
                 } else {
-                    // After a hard break: its own visual line, still text.
-                    joined.append((asParagraphText(text), index))
+                    joined.append((text, index))
+                    inPlainParagraph = false
+                    let innermost = markers.last ?? outer
+                    itemColumn = innermost.contentColumn
+                    if innermost.isEmpty {
+                        // No paragraph: no lazy line, and trailing spaces on
+                        // the marker are no hard break.
+                        emptyItemColumn = innermost.contentColumn
+                        inParagraph = false
+                        openParagraph = false
+                        continue
+                    }
                 }
-            } else if kind == .paragraph && openParagraph {
+            } else if openParagraph {
                 joined[joined.count - 1].line += " " + continuationText(text)
             } else {
                 joined.append((text, index))
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).
-                let continuesAfterHardBreak = kind == .paragraph && inParagraph
-                if !continuesAfterHardBreak { inPlainParagraph = kind == .paragraph }
+                if !inParagraph { inPlainParagraph = true }
             }
             inParagraph = true
             openParagraph = !hardBreak
         }
 
         return joined
+    }
+
+    /// Whether an EMPTY item line (`ListMarker.isEmpty`), indented `indent`
+    /// columns, is text of the open paragraph rather than an item
+    /// (CommonMark: an empty item cannot interrupt a paragraph). Only a
+    /// paragraph the line is INSIDE can be interrupted: the line must reach
+    /// the content column of the item the paragraph is in (`ownerColumn`;
+    /// 0 outside lists, so `text⏎1.` is "text 1."). `- a⏎  1.` is "a 1.";
+    /// short of it, the line is the next item — `- a⏎-` two items, and so
+    /// is `- a⏎⏎  b⏎1.` after the item's later paragraph (GitHub). The one
+    /// rule for `joinSoftBreaksIndexed` and `ListNesting.text`.
+    static func emptyItemContinuesParagraph(indent: Int, inParagraph: Bool, ownerColumn: Int) -> Bool {
+        inParagraph && indent >= ownerColumn
     }
 
     private enum LineKind {
@@ -434,29 +598,47 @@ struct MarkdownRenderer: Sendable {
     /// reason. `MarkdownBlockParser.markerLine` trims with it too.
     static let markerWhitespace = CharacterSet(charactersIn: " \t")
 
-    /// `line` without the spaces and tabs around it — what every list,
-    /// rule and heading marker is looked for in.
-    private static func markerLine(_ line: String) -> String {
-        line.trimmingCharacters(in: markerWhitespace)
-    }
-
     /// A continuation line's text: CommonMark strips its leading spaces and
     /// tabs, and nothing else (a no-break space is text).
     private static func continuationText(_ text: String) -> String {
         String(text.drop(while: { $0 == " " || $0 == "\t" }))
     }
 
-    /// An ordered item's marker (CommonMark): one to nine ASCII digits (`\d`
-    /// would take `١.` too; GitHub keeps that text), then `.` or `)`, then
-    /// white space. Drawn as `n.` whichever delimiter it had, as
-    /// GitHub draws both (an HTML list).
-    static let orderedMarkerPattern = #"^([0-9]{1,9})[.)][ \t]"#
-
-    /// `line` (an ordered item line that may not interrupt a paragraph) as
-    /// paragraph text: its delimiter backslash-escaped, so `renderLine` draws
-    /// `1984. A year` as the words it is and never as an item.
+    /// `line` (an item line that may not interrupt a paragraph) as paragraph
+    /// text: an ordered item's delimiter or a bullet backslash-escaped, so
+    /// `renderLine` draws `1984. A year` (or an empty `-`) as the characters
+    /// it is and never as an item. Any other line is returned as it is.
+    /// (An ordered marker is drawn as `n.` whichever delimiter it had, as
+    /// GitHub draws both — an HTML list.)
     static func asParagraphText(_ line: String) -> String {
-        line.replacingOccurrences(of: #"^([ \t]*[0-9]{1,9})([.)])"#, with: "$1\\\\$2", options: .regularExpression)
+        guard let marker = ListMarker.read(line) else { return line }
+        var text = line
+        switch marker.kind {
+        case .ordered: text.insert("\\", at: line.index(before: marker.end))
+        case .bullet: text.insert("\\", at: marker.start)
+        }
+        return text
+    }
+
+    /// `text` as one line of paragraph TEXT whatever it starts with — for
+    /// text that is HTML content in the source and reaches the text rows
+    /// (the rest of a comment block's last line, text beside `<details>`
+    /// tags, a `<summary>` outside a container): every reader of a text row
+    /// (`flushTextBuffer`, `joinSoftBreaks`, `renderLine`) would otherwise
+    /// make `# x` a heading, `---` a rule, `- x` or `1. x` an item. Leading
+    /// white space is dropped (HTML shows none); a block marker's first
+    /// character is backslash-escaped, so it is drawn as itself.
+    static func asParagraphLine(_ text: String) -> String {
+        let line = String(text.drop(while: { $0 == " " || $0 == "\t" }))
+        guard let first = line.utf8.first else { return line }
+        switch classify(line) {
+        case .paragraph:
+            return line
+        case .listItem where first >= UInt8(ascii: "0") && first <= UInt8(ascii: "9"):
+            return asParagraphText(line)
+        case .listItem, .structural:
+            return "\\" + line
+        }
     }
 
     /// Whether this item line may interrupt a paragraph (CommonMark): a
@@ -465,27 +647,36 @@ struct MarkdownRenderer: Sendable {
     /// (`1984. was a year`) continues the paragraph: `joinSoftBreaks` makes
     /// it paragraph text, so it is no item and no block boundary.
     static func canInterruptParagraph(_ line: String) -> Bool {
-        guard isListItem(line) else { return false }
-        let trimmed = markerLine(line)
-        if let marker = trimmed.range(of: #"^[0-9]{1,9}[.)]"#, options: .regularExpression) {
-            guard Int(trimmed[marker].dropLast()) == 1 else { return false }
-            return !isBlankLine(trimmed[marker.upperBound...])
-        }
-        return !isBlankLine(trimmed.dropFirst(2))
+        guard let marker = listMarker(line), !marker.isEmpty else { return false }
+        if case .ordered(let number, _) = marker.kind { return number == 1 }
+        return true
     }
 
     /// A thematic break (`---`, `***`, `___`, also spaced: `* * *`) —
     /// `renderLine` draws it as a rule.
     static func isThematicBreak(_ line: String) -> Bool {
-        isRuleRun(markerLine(line))
+        // `isRuleRun(markerLine(line))` without the trimmed copy: the scan
+        // takes trailing spaces and tabs as it takes those between.
+        isRuleRun(line[afterLeadingWhitespace(line)...])
     }
 
-    /// Whether an ALREADY TRIMMED line (`markerLine`: spaces and tabs off
-    /// both ends) is a thematic break: three or more of ONE of `*`, `-`,
-    /// `_`, with any spaces or tabs between them (`* * *`, `- - -`,
-    /// `**  **`). The one rule test: every reader of a rule calls it, before
-    /// any list-item test. The front-matter fence and the setext underline
-    /// keep their own exact `---` checks.
+    /// The index after the spaces and tabs `line` starts with.
+    private static func afterLeadingWhitespace(_ line: String) -> String.Index {
+        let bytes = line.utf8
+        var index = bytes.startIndex
+        while index < bytes.endIndex, bytes[index] == UInt8(ascii: " ") || bytes[index] == UInt8(ascii: "\t") {
+            bytes.formIndex(after: &index)
+        }
+        return index
+    }
+
+    /// Whether a line WITHOUT its leading spaces and tabs (trailing ones
+    /// may stay: the scan takes them as it takes those between) is a
+    /// thematic break: three or more of ONE of `*`, `-`, `_`, with any
+    /// spaces or tabs between them (`* * *`, `- - -`, `**  **`). The one
+    /// rule test: every reader of a rule calls it, before any list-item
+    /// test (`isThematicBreak`, `listMarker`, `ListMarker.nested`). The
+    /// front-matter fence and the setext underline keep their own checks.
     ///
     /// A hand-written scan over the UTF-8 bytes, not a regular expression:
     /// it is asked about every line that starts with `-` or `*` (every
@@ -493,7 +684,7 @@ struct MarkdownRenderer: Sendable {
     /// equivalent regex cost ~40 ms more to open an 11 400-bullet document.
     /// `ListContentTests.testTheRuleScanAnswersAsThePatternDid` pins the
     /// equivalence with that regex.
-    static func isRuleRun(_ trimmed: String) -> Bool {
+    static func isRuleRun<S: StringProtocol>(_ trimmed: S) -> Bool {
         var bytes = trimmed.utf8.makeIterator()
         guard let marker = bytes.next(),
               marker == UInt8(ascii: "*") || marker == UInt8(ascii: "-") || marker == UInt8(ascii: "_")
@@ -510,18 +701,51 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// Must mirror the dispatch in `renderLine`, or a structural line could
-    /// get glued into the paragraph before it.
+    /// get glued into the paragraph before it. No regular expression unless
+    /// the line starts with `#` (it is asked about every line).
     private static func classify(_ line: String) -> LineKind {
         if isBlankLine(line) { return .structural }
-        let trimmed = markerLine(line)
-        let nsRange = NSRange(line.startIndex..., in: line)
-        if headerRegex.firstMatch(in: line, range: nsRange) != nil { return .structural }
-        if isRuleRun(trimmed) { return .structural }
-        if taskListRegex.firstMatch(in: line, range: nsRange) != nil { return .listItem }
-        if ["- ", "* ", "+ "].contains(where: { trimmed.hasPrefix($0) }) { return .listItem }
-        if trimmed.range(of: orderedMarkerPattern, options: .regularExpression) != nil { return .listItem }
+        if isATXHeading(line) { return .structural }
+        if isThematicBreak(line) { return .structural }
+        if ListMarker.read(line) != nil { return .listItem }
         return .paragraph
     }
+
+    /// `headerRegex` on `line`, asked only when the line starts with `#`
+    /// (the pattern has no leading white space).
+    private static func isATXHeading(_ line: String) -> Bool {
+        guard line.utf8.first == UInt8(ascii: "#") else { return false }
+        return headerRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+    }
+
+    /// The item marker `line` starts with (`ListMarker.read`), nil for a
+    /// line that is no item — a thematic break (`- - -`, `* * *`) included,
+    /// which is tested first.
+    static func listMarker(_ line: String) -> ListMarker? {
+        guard let marker = ListMarker.read(line) else { return nil }
+        if marker.kind == .bullet, isRuleRun(line[marker.start...]) { return nil }
+        return marker
+    }
+
+    /// The list item markers `line` opens, outermost first: one for an item
+    /// line, more when an item's content starts with another marker (`- - x`,
+    /// `1. - x`, `* *`: lists nested on one line, as CommonMark reads them),
+    /// none for any other line (a thematic break included). At most
+    /// `maxMarkersPerLine`, the deepest level `listLevel` draws; a further
+    /// marker is the innermost item's text.
+    static func itemMarkers(_ line: String) -> [ListMarker] {
+        guard let outer = listMarker(line) else { return [] }
+        var markers = [outer]
+        while markers.count < maxMarkersPerLine, let next = markers[markers.count - 1].nested(in: line) {
+            markers.append(next)
+        }
+        return markers
+    }
+
+    /// See `itemMarkers`: also what keeps a line of 50 000 `- ` (ended by
+    /// text, so no rule) linear — each marker scans the rest of the line once
+    /// for a rule.
+    static let maxMarkersPerLine = 8
 
     /// Two-plus trailing spaces, or an odd run of trailing backslashes (an
     /// even run is escaped literal backslashes, e.g. `foo\\`).
@@ -536,11 +760,9 @@ struct MarkdownRenderer: Sendable {
     /// for a line rendered without list context, which draws its own
     /// number and hangs under itself.
     private func renderLine(_ line: String, marker: OrderedMarker? = nil) -> AttributedString {
-        let trimmed = Self.markerLine(line)
-
         // Header - extract hash count from regex group, not space position
-        let nsRange = NSRange(line.startIndex..., in: line)
-        if let match = Self.headerRegex.firstMatch(in: line, range: nsRange),
+        if line.utf8.first == UInt8(ascii: "#"),
+           let match = Self.headerRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
            let hashRange = Range(match.range(at: 1), in: line),
            let contentRange = Range(match.range(at: 2), in: line) {
             let level = line[hashRange].count  // Count actual # characters
@@ -548,27 +770,19 @@ struct MarkdownRenderer: Sendable {
             return renderHeader(content, level: min(max(level, 1), 6))
         }
 
-        // Horizontal rule
-        if Self.isRuleRun(trimmed) {
+        // Horizontal rule — before any list reading (`- - -`).
+        if Self.isThematicBreak(line) {
             return renderHorizontalRule()
         }
 
-        // Task list (must check before unordered list)
-        if let taskMatch = parseTaskList(line) {
-            return renderTaskItem(taskMatch.content, level: taskMatch.level, checked: taskMatch.checked)
-        }
-
-        // Unordered list
-        if let bullet = ["- ", "* ", "+ "].first(where: { trimmed.hasPrefix($0) }) {
-            let level = Self.listLevel(for: line.prefix(while: { $0 == " " || $0 == "\t" }))
-            let content = String(trimmed.dropFirst(bullet.count))
-            return renderListItem(content, prefix: Self.indentSpaces(level) + "• ")
-        }
-
-        // Ordered list
-        if let item = Self.orderedItem(line, trimmed: trimmed) {
-            let content = String(trimmed.dropFirst(item.markerLength))
-            return renderListItem(content, prefix: marker?.prefix ?? item.ownPrefix, hangingUnder: marker?.hang)
+        // A list item: bullet, task or ordered, empty too, with the markers
+        // nested on it (`itemMarkers`). An ordered marker anywhere on the
+        // line is counted by the walk (`orderedMarkers`); the layout puts
+        // every marker and the text where they go (`itemLineLayout`).
+        let markers = Self.itemMarkers(line)
+        if !markers.isEmpty {
+            let item = Self.drawnItem(line, markers: markers)
+            return renderItemLine(item, layout: itemLineLayout(line, markers: markers, ordered: marker, drawn: item))
         }
 
         // Empty line
@@ -578,6 +792,109 @@ struct MarkdownRenderer: Sendable {
 
         // Regular paragraph
         return renderInlineFormatting(line)
+    }
+
+    /// What an item line draws without list context, from its markers
+    /// (`itemMarkers`, outermost first).
+    struct DrawnItem {
+        /// Each marker as drawn: the first with the line's indent spaces
+        /// (`"    • "`, `"1. "`), a nested one without (`"• "`, `"2. "`); a
+        /// task's box (`"☐ "`, `"☑ "`) in place of its bullet. An ordered
+        /// marker shows its own number here (`orderedMarkers` counts).
+        var glyphs: [String]
+        /// The innermost item's text: after its marker and one space or
+        /// tab (a task's: after the box and its white space), trailing white
+        /// space dropped. Empty for an empty item.
+        let text: String
+        /// A task item (the innermost marker): whether it is checked.
+        let task: Bool?
+    }
+
+    /// `markers`: `itemMarkers(line)`, at least one.
+    static func drawnItem(_ line: String, markers: [ListMarker]) -> DrawnItem {
+        let end = trailingWhitespaceStart(line)
+        var glyphs: [String] = []
+        glyphs.reserveCapacity(markers.count)
+        for (index, marker) in markers.enumerated() {
+            let lead = index == 0 ? indentSpaces(listLevel(for: line[..<marker.start])) : ""
+            if index == markers.count - 1, marker.kind == .bullet, let task = taskBox(line, after: marker) {
+                glyphs.append(lead + (task.checked ? "☑ " : "☐ "))
+                return DrawnItem(glyphs: glyphs, text: String(line[task.text..<max(task.text, end)]), task: task.checked)
+            }
+            switch marker.kind {
+            case .bullet: glyphs.append(lead + "• ")
+            case .ordered(let number, _): glyphs.append(lead + "\(number). ")
+            }
+        }
+        let start = markers.last?.textStart ?? end
+        return DrawnItem(glyphs: glyphs, text: start < end ? expandingLeadingTabs(line, from: start, to: end) : "",
+                         task: nil)
+    }
+
+    /// `line[start..<end]` (an item's drawn text) with the tabs in its
+    /// leading white space turned into the spaces they stand for (tab stops
+    /// every 4 columns, counted from the line's start, CommonMark): a raw tab
+    /// would jump to the text view's own tab stop (`-⇥⇥x`, `- ⇥x`). Spaces
+    /// stay as they were (`-   x` draws its spaces, as it always did).
+    private static func expandingLeadingTabs(_ line: String, from start: String.Index,
+                                             to end: String.Index) -> String {
+        let bytes = line.utf8
+        let space = UInt8(ascii: " "), tab = UInt8(ascii: "\t")
+        var index = start
+        var hasTab = false
+        while index < end, bytes[index] == space || bytes[index] == tab {
+            if bytes[index] == tab { hasTab = true }
+            bytes.formIndex(after: &index)
+        }
+        guard hasTab else { return String(line[start..<end]) }
+        var column = 0
+        var position = bytes.startIndex
+        while position < start {
+            column += bytes[position] == tab ? 4 - column % 4 : 1
+            bytes.formIndex(after: &position)
+        }
+        var spaces = 0
+        while position < index {
+            spaces += bytes[position] == tab ? 4 - (column + spaces) % 4 : 1
+            bytes.formIndex(after: &position)
+        }
+        return String(repeating: " ", count: spaces) + line[index..<end]
+    }
+
+    /// A task item's box after a bullet `marker` (`- [ ] text`, `* [x] text`:
+    /// white space, `[`, a space or `x`/`X`, `]`, white space, then the
+    /// text, as the task pattern until 1.16 read it; `ListMarkerTests` keeps
+    /// that pattern as the oracle): whether it is checked and where its text
+    /// starts. `- [ ]` alone is a bullet whose text is "[ ]" (GitHub).
+    private static func taskBox(_ line: String, after marker: ListMarker) -> (checked: Bool, text: String.Index)? {
+        guard !marker.isEmpty else { return nil }
+        let bytes = line.utf8
+        var index = marker.contentStart
+        func next() -> UInt8? {
+            guard index < bytes.endIndex else { return nil }
+            defer { bytes.formIndex(after: &index) }
+            return bytes[index]
+        }
+        guard next() == UInt8(ascii: "["), let state = next(),
+              state == UInt8(ascii: " ") || state == UInt8(ascii: "x") || state == UInt8(ascii: "X"),
+              next() == UInt8(ascii: "]"),
+              let gap = next(), gap == UInt8(ascii: " ") || gap == UInt8(ascii: "\t") else { return nil }
+        while index < bytes.endIndex, bytes[index] == UInt8(ascii: " ") || bytes[index] == UInt8(ascii: "\t") {
+            bytes.formIndex(after: &index)
+        }
+        return (state != UInt8(ascii: " "), index)
+    }
+
+    /// Where the spaces and tabs `line` ends with start (its end when none).
+    private static func trailingWhitespaceStart(_ line: String) -> String.Index {
+        let bytes = line.utf8
+        var index = bytes.endIndex
+        while index > bytes.startIndex {
+            let before = bytes.index(before: index)
+            guard bytes[before] == UInt8(ascii: " ") || bytes[before] == UInt8(ascii: "\t") else { break }
+            index = before
+        }
+        return index
     }
 
     // MARK: - Block Renderers
@@ -599,10 +916,12 @@ struct MarkdownRenderer: Sendable {
     /// Formulas are NOT atoms here (`formulasDisabled`): GitHub finds math
     /// after its inline pass and takes the id from that pass's text, so
     /// `# $(a)_n + x_{i}$` is `an--xi` there although QuickMD shows (and
-    /// Contents lists) the formula.
+    /// Contents lists) the formula. An inline HTML comment is no text, but
+    /// the spaces around it stay (`commentSpacesKept`), as in GitHub's id.
     func headingAnchorText(_ title: String) -> String {
         var githubText = self
         githubText.formulasDisabled = true
+        githubText.commentSpacesKept = true
         let attributed = githubText.renderInlineFormatting(title)
         var text = ""
         for run in attributed.runs {
@@ -820,24 +1139,131 @@ struct MarkdownRenderer: Sendable {
     /// step deeper than authored. Capped so a pathological indent can't push
     /// text off the right edge.
     static func listLevel(for whitespace: Substring) -> Int {
-        let columns = whitespace.reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
-        return min(columns / 2, 8)
+        min(listLevelColumns(whitespace) / 2, 8)
     }
 
-    /// `prefix`: the indent spaces + marker the item draws; `hang`: the
-    /// widest marker of its ordered list (nil: it hangs under itself).
-    private func renderListItem(_ text: String, prefix: String, hangingUnder hang: String? = nil) -> AttributedString {
-        var attr = AttributedString(prefix)
+    /// The columns `listLevel` counts in `text`: one per character, two for
+    /// a tab.
+    private static func listLevelColumns(_ text: Substring) -> Int {
+        text.utf8.reduce(0) { $0 + ($1 == UInt8(ascii: "\t") ? 2 : 1) }
+    }
+
+    /// Where an item line's markers and its text sit, in points from the
+    /// list gutter: every marker where it would sit on an item line of its
+    /// own at its level, so the items on the following lines line up under
+    /// it, marker under marker and text under text (`- - a⏎  - b`,
+    /// `1. - a⏎   - b`, `- 1. a⏎  2. b`; GitHub nests them one inside the
+    /// other).
+    /// - The line's first marker as always: an ordered one counted and
+    ///   pushed right under its list's widest marker (`orderedMarkers`), so
+    ///   the numbers are right-aligned and the texts share one edge.
+    /// - A marker nested on the line at the indent of its level
+    ///   (`nestedLevel`, `indentSpaces`); an ordered one right-aligned under
+    ///   its own list's widest, as its siblings below. Never closer to the
+    ///   marker before it than half a space.
+    ///
+    /// The characters do not change ("• • a"): `renderItemLine` turns each
+    /// gap into a kern on the space before the nested marker, so search,
+    /// copy and print read the same text. `listItemColumn` takes the text x
+    /// of each marker's item from here — one layout for the view, the
+    /// measurer and the blocks an item owns.
+    struct ItemLineLayout: Equatable {
+        /// Each marker as drawn (`DrawnItem.glyphs`, ordered ones counted).
+        let glyphs: [String]
+        /// Where each glyph starts (`starts[0]`: the first line's lead).
+        let starts: [CGFloat]
+        /// Where the text of each marker's item starts: its glyph's end.
+        let textXs: [CGFloat]
+        /// Each marker's list level (`listLevel`, `nestedLevel`).
+        let levels: [Int]
+    }
+
+    /// The layout of item line `line` with its `markers` (`itemMarkers`),
+    /// counted by `ordered` (the walk's marker for the line; nil: no list
+    /// context, every marker shows its own number).
+    /// `drawn`: `drawnItem(line, markers:)` when the caller has it already.
+    /// Measures each glyph once (a measurement is the costly part: every
+    /// item line of a document is laid out here).
+    func itemLineLayout(_ line: String, markers: [ListMarker], ordered: OrderedMarker?,
+                        drawn: DrawnItem? = nil) -> ItemLineLayout {
+        var glyphs = (drawn ?? Self.drawnItem(line, markers: markers)).glyphs
+        var starts: [CGFloat] = [], textXs: [CGFloat] = [], levels: [Int] = []
+        starts.reserveCapacity(markers.count)
+        textXs.reserveCapacity(markers.count)
+        levels.reserveCapacity(markers.count)
+        for (k, marker) in markers.enumerated() {
+            if k == 0 {
+                if let ordered { glyphs[0] = ordered.prefix }
+                // Ordered items of one list hang under the WIDEST marker of
+                // the list and push their own, narrower marker right by the
+                // difference — on the first line and wrapped lines alike.
+                let own = width(of: glyphs[0])
+                let hangWidth = ordered.map { $0.hang == $0.prefix ? own : width(of: $0.hang) } ?? own
+                starts.append(max(0, hangWidth - own))
+                textXs.append(hangWidth)
+                levels.append(Self.listLevel(for: line[..<marker.start]))
+                continue
+            }
+            let level = Self.nestedLevel(marker, in: line)
+            var start: CGFloat
+            var textX: CGFloat
+            if let counted = k - 1 < (ordered?.nested.count ?? 0) ? ordered?.nested[k - 1] : nil {
+                glyphs[k] = String(counted.prefix.drop(while: { $0 == " " }))
+                textX = width(of: counted.hang)
+                start = textX - width(of: glyphs[k])
+            } else {
+                start = width(of: Self.indentSpaces(level))
+                textX = start + width(of: glyphs[k])
+            }
+            // At most half of the space before it may go (the outer list's
+            // widest number can reach past the next level's indent: `1. - a`
+            // in a list up to `2.`); never more, so markers never touch.
+            if start < textXs[k - 1] {
+                let earliest = textXs[k - 1] - width(of: " ") / 2
+                if start < earliest {
+                    textX += earliest - start
+                    start = earliest
+                }
+            }
+            starts.append(start)
+            textXs.append(textX)
+            levels.append(level)
+        }
+        return ItemLineLayout(glyphs: glyphs, starts: starts, textXs: textXs, levels: levels)
+    }
+
+    /// An item line: its markers placed by `layout`, then its text, hanging
+    /// under the innermost item's text. A task's box takes the checkbox
+    /// colour when checked — a lone task's indent spaces with it, as before;
+    /// markers before a nested box (`- - [x] t`) keep the text colour.
+    private func renderItemLine(_ item: DrawnItem, layout: ItemLineLayout) -> AttributedString {
+        let glyphs = layout.glyphs
+        let nested = glyphs.count > 1
+        var attr = AttributedString(nested ? glyphs.joined() : glyphs[0])
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
-        attr.setDualForeground(theme.textColor)
-        attr.append(renderInlineFormatting(text))
-        // Ordered items of one list hang under the WIDEST marker of the list and
-        // push their own, narrower marker right by the difference, so the markers
-        // are right-aligned and every item's text starts at the same x — on the
-        // first line and on wrapped lines alike.
-        let hangWidth = width(of: hang ?? prefix)
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter),
-                           firstLineLead: max(0, hangWidth - width(of: prefix)), hangWidth: hangWidth)
+        attr.setDualForeground(item.task == true && !nested ? theme.checkboxColor : theme.textColor)
+        if nested {
+            var end = attr.startIndex
+            for k in glyphs.indices {
+                let start = end
+                end = attr.characters.index(start, offsetBy: glyphs[k].count)
+                if k + 1 < glyphs.count {
+                    // The gap up to the next marker, after this one's space.
+                    let kern = layout.starts[k + 1] - layout.textXs[k]
+                    if abs(kern) > 0.01 { attr.setDualKern(kern, in: attr.characters.index(before: end)..<end) }
+                } else if item.task == true {
+                    attr.setDualForeground(theme.checkboxColor, in: start..<end)
+                }
+            }
+        }
+        var content = renderInlineFormatting(item.text)
+        if item.task == true {
+            content.setDualStrikethrough()
+            content.setDualForeground(theme.secondaryTextColor)
+        }
+        attr.append(content)
+        let hangWidth = layout.textXs[layout.textXs.count - 1]
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth)
         return attr
     }
 
@@ -850,32 +1276,35 @@ struct MarkdownRenderer: Sendable {
         let textIndent: CGFloat
     }
 
-    /// The text column of the item `itemLine` renders (`renderLine`), hanging
-    /// under `hang` when it is an ordered item (`OrderedMarker.hang` from
-    /// `orderedMarkers`; nil: under its own source marker, as `renderLine`
-    /// draws it without list context).
+    /// The text column of the item whose marker is the `depth`-th on
+    /// `itemLine` (0: the line's own; `ListNesting.Owner.depth`), as
+    /// `renderLine` draws the line with `marker` (the walk's, nil without
+    /// list context): `ItemLineLayout.textXs` — the outer item of `- - a`
+    /// has its text after the first bullet, not after both.
     /// Nil for a line that is not an item.
-    func listItemColumn(itemLine: String, hang: String?) -> ListItemColumn? {
-        let indent = itemLine.prefix(while: { $0 == " " || $0 == "\t" })
-        let level = Self.listLevel(for: indent)
-        let prefix: String
-        if let task = parseTaskList(itemLine) {
-            prefix = Self.indentSpaces(task.level) + (task.checked ? "☑ " : "☐ ")
-        } else if let ordered = Self.orderedItem(itemLine) {
-            prefix = hang ?? ordered.ownPrefix
-        } else if Self.isListItem(itemLine) {
-            prefix = Self.indentSpaces(level) + "• "
-        } else {
-            return nil
-        }
-        return ListItemColumn(level: level, textIndent: scaled(Self.listGutter) + width(of: prefix))
+    func listItemColumn(itemLine: String, marker: OrderedMarker?, depth: Int = 0) -> ListItemColumn? {
+        let markers = Self.itemMarkers(itemLine)
+        guard !markers.isEmpty else { return nil }
+        let layout = itemLineLayout(itemLine, markers: markers, ordered: marker)
+        let d = min(depth, markers.count - 1)
+        return ListItemColumn(level: layout.levels[d], textIndent: scaled(Self.listGutter) + layout.textXs[d])
+    }
+
+    /// The list level of the item whose marker is the `depth`-th on
+    /// `itemLine` (the ordered-list walk's level for it): `listLevel` for
+    /// the line's own marker, `nestedLevel` for one nested on it.
+    static func itemLevel(_ itemLine: String, depth: Int) -> Int {
+        let markers = itemMarkers(itemLine)
+        guard !markers.isEmpty else { return listLevel(for: itemLine.prefix(while: { $0 == " " || $0 == "\t" })) }
+        let d = min(depth, markers.count - 1)
+        return d == 0 ? listLevel(for: itemLine[..<markers[0].start]) : nestedLevel(markers[d], in: itemLine)
     }
 
     /// `MarkdownBlock.listIndent` for print/PDF, which parses at 1.0 and
     /// draws text through SwiftUI `Text`: that ignores the paragraph style,
     /// so there is no list gutter and an item's text starts after its
-    /// marker characters alone. A code block under the item lines up with
-    /// that text by leaving the gutter out.
+    /// marker characters alone. A block under the item (every kind with a
+    /// `listIndent`) lines up with that text by leaving the gutter out.
     static func printedListIndent(_ listIndent: CGFloat) -> CGFloat {
         max(0, listIndent - listGutter)
     }
@@ -887,41 +1316,40 @@ struct MarkdownRenderer: Sendable {
     /// on screen the paragraph style puts every line at the item's text x,
     /// the first one pulled back by the width of those spaces.
     private func renderItemParagraph(_ line: String, column: ListItemColumn) -> AttributedString {
+        underItem(renderInlineFormatting(Self.continuationText(line)), column: column)
+    }
+
+    /// A thematic break inside a list item (`- a⏎⏎  ---`): GitHub draws the
+    /// `<hr>` inside the `<li>`, from the item's text to the column's end.
+    /// Placed as an item paragraph is (`underItem`: the item's indent in the
+    /// characters for print, copy and search, its text x in the paragraph
+    /// style), still the one clipped line of a rule (`ruleParagraphStyle`).
+    private func renderItemRule(column: ListItemColumn) -> AttributedString {
+        var attr = underItem(renderHorizontalRule(), column: column)
+        if let hanging = attr.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self],
+           let style = hanging.mutableCopy() as? NSMutableParagraphStyle {
+            style.lineBreakMode = Self.ruleParagraphStyle.lineBreakMode
+            attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
+        }
+        return attr
+    }
+
+    /// `content` as a block of the item at `column`: one indent unit deeper
+    /// than the item in the characters, every line at the item's text x.
+    private func underItem(_ content: AttributedString, column: ListItemColumn) -> AttributedString {
         let spaces = Self.indentSpaces(column.level + 1)
         var attr = AttributedString(spaces)
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
         attr.setDualForeground(theme.textColor)
-        attr.append(renderInlineFormatting(Self.continuationText(line)))
+        attr.append(content)
         let lead = width(of: spaces)
         applyHangingIndent(&attr, indent: max(0, column.textIndent - lead), firstLineLead: 0,
                            hangWidth: column.textIndent - max(0, column.textIndent - lead))
         return attr
     }
 
-    private func renderTaskItem(_ text: String, level: Int, checked: Bool) -> AttributedString {
-        let prefix = Self.indentSpaces(level) + (checked ? "☑ " : "☐ ")
-        var attr = AttributedString(prefix)
-        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
-        attr.setDualForeground(checked ? theme.checkboxColor : theme.textColor)
-
-        var content = renderInlineFormatting(text)
-        if checked {
-            content.setDualStrikethrough()
-            content.setDualForeground(theme.secondaryTextColor)
-        }
-        attr.append(content)
-        applyListParagraphStyle(&attr, hangingUnder: prefix)
-        return attr
-    }
-
     private static func indentSpaces(_ level: Int) -> String {
         String(repeating: listIndentUnit, count: level)
-    }
-
-    /// Indents the whole item by the list gutter and hangs its wrapped lines
-    /// under the item text, i.e. past `prefix` (the indent spaces + marker).
-    private func applyListParagraphStyle(_ attr: inout AttributedString, hangingUnder prefix: String) {
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter), hangingUnder: prefix)
     }
 
     /// Indents a whole paragraph by `indent` points and hangs its wrapped lines
@@ -950,21 +1378,6 @@ struct MarkdownRenderer: Sendable {
         (string as NSString)
             .size(withAttributes: [.font: theme.fonts.appKit(size: scaled(14))])
             .width
-    }
-
-    private func parseTaskList(_ line: String) -> (content: String, level: Int, checked: Bool)? {
-        let nsRange = NSRange(line.startIndex..., in: line)
-
-        guard let match = Self.taskListRegex.firstMatch(in: line, range: nsRange),
-              let indentRange = Range(match.range(at: 1), in: line),
-              let checkRange = Range(match.range(at: 2), in: line),
-              let contentRange = Range(match.range(at: 3), in: line) else { return nil }
-
-        let level = Self.listLevel(for: line[indentRange])
-        let checked = line[checkRange].lowercased() == "x"
-        let content = String(line[contentRange])
-
-        return (content: content, level: level, checked: checked)
     }
 
     // MARK: - Definition Lists (PHP Markdown Extra / Pandoc)
@@ -1126,17 +1539,19 @@ struct MarkdownRenderer: Sendable {
         // otherwise copy the rest of the line at every `[` / `![`.
         var text = text
         text.makeContiguousUTF8()
-        var parse = InlineParse(text: text)
-        var remaining = text[...]
-        let utf8 = text.utf8
+        let codeSpans = InlineSyntaxScanner.CodeSpanTable(text)
         // Formulas first, on the source (`InlineMathSegmenter.Cursor`): each
         // is one opaque atom, so no delimiter run, bracket, autolink or
-        // character reference inside it is ever seen. A properties value
+        // character reference inside it is ever seen — by this pass nor by
+        // its pair table, which decides pictures. A properties value
         // (`escapesDisabled`) is front matter, which has no math.
         var formulas = escapesDisabled || formulasDisabled ? InlineMathSegmenter.Cursor()
-            : InlineMathSegmenter.Cursor(text, codeSpans: parse.codeSpans, entities: !entitiesLiteral)
-        // An inline comment found no `-->` (see the `<` case).
-        var commentCloserMissing = false
+            : InlineMathSegmenter.Cursor(text, codeSpans: codeSpans, entities: !entitiesLiteral)
+        var parse = InlineParse(text: text, codeSpans: codeSpans, formulas: formulas.formulas)
+        var remaining = text[...]
+        let utf8 = text.utf8
+        // Every `-->` search of the line (the `<` case): linear.
+        var commentClosers = HTMLBlockSyntax.CommentCloserCache()
 
         while let byte = remaining.utf8.first {
             var plainLimit = remaining.endIndex
@@ -1198,21 +1613,33 @@ struct MarkdownRenderer: Sendable {
                 }
                 continue
             case UInt8(ascii: "<"):
-                // An HTML comment is drawn as nothing (GitHub). Once one
-                // finds no `-->`, no later `<!--` of the line can either:
-                // they are not searched again (no quadratic run of `<!--`).
-                if !commentCloserMissing, remaining.hasPrefix("<!--") {
-                    if var rest = HTMLBlockSyntax.skippingInlineComment(remaining) {
-                        // `a <!-- x --> b` reads "a b", one space, as a
-                        // browser collapses it.
-                        if remaining.startIndex > text.startIndex,
-                           text[text.index(before: remaining.startIndex)] == " " {
-                            rest = rest.drop(while: { $0 == " " })
+                // An HTML comment is drawn as nothing (GitHub). The `-->`
+                // searches go through `commentClosers`: once one finds no
+                // `-->`, no later `<!--` of the line is searched again (no
+                // quadratic run of `<!--`).
+                if HTMLBlockSyntax.opensComment(remaining) {
+                    if let end = commentClosers.closerEnd(in: text[...],
+                                                          from: utf8.index(remaining.startIndex, offsetBy: 2)) {
+                        var rest = text[end...]
+                        // As a browser shows it: `a <!-- x --> b` reads
+                        // "a b" (one space), and a comment at either end of
+                        // the text leaves no space there (`## Install
+                        // <!-- old -->` is "Install" in the heading and the
+                        // Contents). A heading's id keeps every space
+                        // (`commentSpacesKept`), as GitHub's does.
+                        if !commentSpacesKept {
+                            let atStart = remaining.startIndex == text.startIndex
+                            if atStart || utf8[utf8.index(before: remaining.startIndex)] == UInt8(ascii: " ") {
+                                rest = rest.drop(while: { $0 == " " })
+                            }
+                            if rest.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                                parse.dropTrailingSpaces()
+                                rest = rest[rest.endIndex...]
+                            }
                         }
                         remaining = rest
                         continue
                     }
-                    commentCloserMissing = true
                 }
                 if let (attr, rest) = tryParseAngleAutolink(remaining) {
                     parse.append(.atom(attr, .body))
@@ -1318,10 +1745,12 @@ struct MarkdownRenderer: Sendable {
         /// Which `]` closes a link: the shared rule.
         private var brackets = InlineSyntaxScanner.LinkBrackets<Opener>()
 
-        init(text: String) {
+        /// `formulas`: the pass's own (`InlineMathSegmenter.Cursor`, built
+        /// on `codeSpans`), so the pair table skips exactly what it skips.
+        init(text: String, codeSpans: InlineSyntaxScanner.CodeSpanTable, formulas: [InlineMathSegmenter.Formula]) {
             self.text = text
-            pairs = InlineSyntaxScanner.PairTable(text)
-            codeSpans = InlineSyntaxScanner.CodeSpanTable(text)
+            pairs = InlineSyntaxScanner.PairTable(text, formulas: formulas)
+            self.codeSpans = codeSpans
             closingBrackets = InlineSyntaxScanner.NextClosingBracket(text)
         }
 
@@ -1329,6 +1758,18 @@ struct MarkdownRenderer: Sendable {
             guard let range = plain else { return }
             nodes.append(.text(text[range]))
             plain = nil
+        }
+
+        /// The pending text loses its trailing spaces: an HTML comment ends
+        /// the line (a browser shows no space before it there).
+        mutating func dropTrailingSpaces() {
+            guard var range = plain else { return }
+            let utf8 = text.utf8
+            while range.lowerBound < range.upperBound,
+                  utf8[utf8.index(before: range.upperBound)] == UInt8(ascii: " ") {
+                range = range.lowerBound..<utf8.index(before: range.upperBound)
+            }
+            plain = range.isEmpty ? nil : range
         }
 
         /// `range` of the source as text (it continues the pending stretch).
@@ -1648,6 +2089,9 @@ struct MarkdownRenderer: Sendable {
     /// grammar as standalone image blocks (`InlineSyntaxScanner`): inline
     /// destinations with titles / `<…>`, and reference images through the
     /// document's definitions.
+    /// A `]` inside an inline comment closes nothing (`InlineSyntaxScanner
+    /// .PairTable`): `![a <!-- x](y) -->z` is no picture ("![a z"),
+    /// `![a <!-- b](x) c -->](y.png)` is one, its alt as written (GitHub).
     private func tryParseImage(_ remaining: inout Substring,
                                pairs: InlineSyntaxScanner.PairTable) -> (AttributedString, Substring)? {
         guard remaining.hasPrefix("!["),

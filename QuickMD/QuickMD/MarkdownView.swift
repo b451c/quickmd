@@ -33,18 +33,13 @@ struct MarkdownView: View {
     /// What the `fileMissing` banner says (gone, or there but unreadable).
     @State private var fileProblem: FileWatcher.Problem = .missing
     @State private var cachedBlocks: [MarkdownBlock] = []
-    /// Some block of `cachedBlocks` opens an HTML container (`<details>`):
-    /// only then is the list handed a `ContainerPresentation`.
-    @State private var documentHasContainers = false
-    /// The containers (`HTMLContainer.id`) the reader toggled away from
-    /// their default (`<details open>` or not). Positional ids, like block
-    /// ids: kept across a re-parse, so a reload or a keystroke side by side
-    /// does not close what the reader opened.
-    @State private var containerToggles = Set<Int>()
-    /// Bumped on every toggle: the list redraws its rows even when the
-    /// toggle showed or hid none (an empty `<details>`), so the disclosure
-    /// control turns.
-    @State private var containerToggleVersion = 0
+    /// The `<details>` of `cachedBlocks`: the reader's open / closed choices
+    /// (by caption key, so a reload or a keystroke side by side does not
+    /// close what the reader opened, even with a container added above) and
+    /// the rows the list shows (`RowPresentation`, built once per
+    /// parse, measurement or toggle — never per body evaluation). Nothing
+    /// for a document without containers.
+    @State private var containers = DocumentContainers()
     /// Incremented on every successful parse. Text blocks use it to invalidate
     /// their NSAttributedString caches — a font-size-only change leaves the
     /// characters identical, so nothing cheaper detects it reliably.
@@ -74,6 +69,13 @@ struct MarkdownView: View {
     @State private var headings: [ToCEntry] = []
     /// Transient bottom toast ("Copied 12 characters", "Opened in …"). Nil = hidden.
     @State private var toastText: String?
+    /// Print / Export jobs of this window showing "Preparing diagrams…"
+    /// (`WaitingToastJobs`): shown while any is, under a transient toast — one
+    /// shown meanwhile ends after its 1.5 s and the waiting one is back.
+    @State private var waitingToastJobs = WaitingToastJobs()
+    /// This window's live state for Print / Export as PDF: one instance for
+    /// the window's life, bound on appear, unbound on disappear.
+    @State private var exportContext = ExportWindowContext()
     /// Pre-computed focused block ID — updated only in navigateMatch/updateMatchResults
     @State private var focusedBlockId: String? = nil
     /// Pre-computed focused occurrence within the block — updated only in navigateMatch/updateMatchResults
@@ -154,6 +156,11 @@ struct MarkdownView: View {
     /// on demand. A reference in @State on purpose: the coordinator fills it,
     /// nothing observes it, so scrolling never re-evaluates this body (E-D1).
     @State private var readingPosition = DocumentReadingPosition()
+    /// Go ▸ Back / Forward (⌘[ / ⌘]): this tab's jumps — Contents clicks and
+    /// in-document links — with where the reader was when they made each.
+    /// Kept across re-parses (the places are found again when used),
+    /// forgotten at close; never stored.
+    @State private var history = NavigationHistory()
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
@@ -161,7 +168,8 @@ struct MarkdownView: View {
     /// the tab. Publishes only rare events (enter / leave, dirty, banner) — the
     /// body never reads anything per keystroke from it.
     @StateObject private var editSession = SourceEditSession()
-    /// This window's token in `SandboxAccessManager`'s Source Edit registry.
+    /// This window's token in `SandboxAccessManager`'s Source Edit registry,
+    /// and in `RecentDocumentsStore` (a window registers its document once).
     @State private var editAccessToken = UUID()
     /// The editor's find bar height (0 = hidden): the bar sits where the pills
     /// and banners float, so they move below it (`topChromeInset`).
@@ -295,7 +303,7 @@ struct MarkdownView: View {
             // Table of Contents sidebar
             if isToCVisible && !headings.isEmpty && !isReadingMode {
                 TableOfContentsView(headings: headings, onSelect: { targetId in
-                    selectHeading(targetId)
+                    selectHeading(targetId, isJump: true)
                 }, onCopy: { entry in
                     copySection(entry)
                 }, onCollapse: {
@@ -329,14 +337,15 @@ struct MarkdownView: View {
                     // `measured.table`, one layout path for every document size,
                     // nothing estimated — see VirtualBlockList.swift.
                     // Closed `<details>` leave their blocks out of the list
-                    // (`ContainerPresentation`); rows it reports are mapped
-                    // back to the parse's.
-                    let shown = shownContainers
+                    // (`RowPresentation`, already built — reading it
+                    // costs nothing); rows it reports are mapped back to the
+                    // parse's.
+                    let shown = containers.presentation
                     VirtualBlockList(
                         blocks: shown?.blocks ?? cachedBlocks,
                         table: shown?.table ?? measured.table,
                         contentVersion: contentVersion,
-                        rowStateVersion: containerToggleVersion,
+                        rowStateVersion: containers.version,
                         searchText: searchText,
                         focusedBlockId: focusedBlockId,
                         focusedOccInBlock: focusedOccInBlock,
@@ -344,7 +353,11 @@ struct MarkdownView: View {
                         layoutStyle: isReadingMode ? .reading(fontScale: CGFloat(renderedFontScale)) : .standard,
                         contentWidth: $contentWidth,
                         onHeightReport: { blockId, row, height in
-                            applyHeightReport(blockId: blockId, row: shown?.documentRow(row) ?? row, height: height)
+                            // By block id: a report measured before a toggle
+                            // may arrive after it (`documentRow(ofReportedBlock:)`).
+                            applyHeightReport(blockId: blockId,
+                                              row: containers.documentRow(ofReportedBlock: blockId, listRow: row),
+                                              height: height)
                         },
                         content: { block in AnyView(hostedBlockView(for: block)) },
                         selectableText: { block, version in
@@ -363,6 +376,11 @@ struct MarkdownView: View {
                         // half: not covered.
                         isCovered: graphicPreview != nil || (editSession.isActive && !isSideBySide),
                         readingPosition: readingPosition,
+                        // A place names the parse's row, by block id (the
+                        // rows the list leaves out are not counted).
+                        documentRow: { blockId, row in
+                            containers.documentRow(ofReportedBlock: blockId, listRow: row)
+                        },
                         column: documentColumn
                     )
                     .frame(maxWidth: .infinity)
@@ -506,7 +524,7 @@ struct MarkdownView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if let toastText {
+                if let toastText = WaitingToastJobs.text(transient: toastText, waiting: waitingToastJobs) {
                     Text(toastText)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.white)
@@ -743,14 +761,32 @@ struct MarkdownView: View {
         .focusedSceneValue(\.sourceEditState,
                            SourceEditMenuState(isEditing: editSession.isActive, isDirty: editSession.isDirty,
                                                isSideBySide: isSideBySide))
+        // View ▸ Fold All Sections / Unfold All Sections (⌥⇧⌘← / ⌥⇧⌘→):
+        // per tab, off while the editor alone covers the list.
+        .focusedSceneValue(\.foldMenuState, foldMenuState)
+        .focusedSceneValue(\.foldAllAction, { applyFoldAll($0) })
+        // Go ▸ Back / Forward (⌘[ / ⌘]): per tab, off while editing or
+        // while the picture preview covers the document.
+        .focusedSceneValue(\.navigationMenuState, navigationMenuState)
+        .focusedSceneValue(\.navigationAction, { navigate($0) })
         .focusedSceneValue(\.toggleSourceEditAction, { toggleSourceEdit() })
         .focusedSceneValue(\.toggleSideBySideAction, { toggleSideBySide() })
         .focusedSceneValue(\.saveSourceAction, { editSession.save() })
         .focusedSceneValue(\.discardSourceChangesAction, { editSession.discardChanges() })
+        // Print / Export as PDF read this window again when their diagrams
+        // are ready: its window, its text, whether it is editing — live. The
+        // same instance every pass (compared by identity): no command view
+        // is invalidated by a body pass (`ExportWindowContext`).
+        .focusedSceneValue(\.exportWindowContext, exportContext)
         // A document can be moved or renamed while open: the session's URL
-        // and the watcher follow the view's (both set on appear too). A
-        // "file missing" from the old path no longer applies.
+        // and the watcher follow the view's (both set on appear too), and so
+        // does its row in the recent list (found through this window's token:
+        // the old path no longer exists). A "file missing" from the old path
+        // no longer applies.
         .onChange(of: documentURL) { url in
+            if let url {
+                RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
+            }
             editSession.environment.documentURL = url
             startWatching(url)
             if fileMissing {
@@ -903,7 +939,6 @@ struct MarkdownView: View {
             let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: parsed.blocks)
             heightCache.removeAll()  // new content/theme — stale heights would mis-seed diagrams
             cachedBlocks = blocks
-            documentHasContainers = blocks.contains { $0.opensContainer != nil }
             renderedFontScale = Double(scale)
             contentVersion += 1
             // The column this parse was measured at, in the same transaction
@@ -921,6 +956,11 @@ struct MarkdownView: View {
                                                       theme: currentTheme, fontScale: scale,
                                                       contentWidth: width, math: .swiftMath)
                 : .empty
+            // Before anything below can ask to reveal a block (landing,
+            // cross-document anchor): the containers and sections of THESE
+            // blocks, the reader's choices and folds carried over.
+            containers.install(blocks: blocks, contentVersion: contentVersion, table: measured.table,
+                               rhythm: measured.rhythm, fontScale: scale)
             headings = ToCEntry.entries(of: blocks)
             // A landing that waited for THIS parse (Source Edit saved, then
             // left before the re-parse arrived): requested in the transaction
@@ -983,6 +1023,8 @@ struct MarkdownView: View {
                                                           math: .swiftMath,
                                                           reusing: reusableStrings,
                                                           reusingTables: reusableTables)
+            containers.install(blocks: blocks, contentVersion: version, table: measured.table,
+                               rhythm: measured.rhythm, fontScale: scale)
             if firstTableForParse {
                 rerunSearchAfterReparse()
                 followCrossDocumentAnchor()
@@ -1012,8 +1054,12 @@ struct MarkdownView: View {
         .onAppear {
             if MarkdownTheme.windowColorScheme(forThemeNamed: selectedThemeName) != nil { windowSchemeWasForced = true }
             configureEditSession()
+            bindExportContext()
             if let url = documentURL {
-                RecentDocumentsStore.shared.register(url)
+                // Once per window: a tab shown again, or the tabs that come
+                // forward while windows close at quit, add nothing, so Clear
+                // Menu / "Clear list" stay cleared.
+                RecentDocumentsStore.shared.noteOpened(url, window: editAccessToken)
             }
             startWatching(documentURL)
             // NSEvent.addLocalMonitorForEvents is GLOBAL for the app process —
@@ -1031,6 +1077,10 @@ struct MarkdownView: View {
             // consumes it. ⌘⇧R itself is a menu shortcut, routed through
             // `@FocusedValue` like ⌘F/⌘⇧T/⌘⇧D — a monitor would toggle every
             // open tab at once.
+            // Print's typing pause reads when a key last reached this window:
+            // the recorder's one timestamp-only monitor goes in before the
+            // first view's own, so it sees the ⌘G / Esc this one consumes.
+            KeyPressRecorder.shared.install()
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 // Every tab installs one of these monitors and ALL of them see
                 // every keypress. Per-view state alone is not enough to make
@@ -1115,6 +1165,7 @@ struct MarkdownView: View {
             previewScheduler.cancel()
             SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
             releaseEditSession()
+            exportContext.unbind()
         }
         #if APPSTORE
         // Rating prompt (App Store build only): counts this window's open once
@@ -1424,14 +1475,68 @@ struct MarkdownView: View {
     /// effort until the next save (the headings come from the saved parse)
     /// and the hidden list stays where the reader was; side by side the
     /// headings are the preview's (the buffer's) and the preview scrolls too.
-    private func selectHeading(_ targetId: String, animated: Bool = true) {
+    /// `isJump`: the reader's own jump, which Go ▸ Back returns from (D8.1);
+    /// false for a cross-document open.
+    private func selectHeading(_ targetId: String, animated: Bool = true, isJump: Bool) {
         if editSession.isActive {
             if let entry = headings.first(where: { $0.id == targetId }) {
                 editSession.editor.scroll(toLine: entry.sourceLine)
             }
             guard isSideBySide else { return }
         }
+        if isJump { recordJump(to: targetId) }
         requestScroll(to: targetId, anchor: .top, animated: animated)
+    }
+
+    // MARK: - Go ▸ Back / Forward (v1.17 T2b)
+
+    /// A Contents click or an in-document link to `targetId`, about to
+    /// scroll: remembered with where the reader is NOW — the place is asked
+    /// for here, once, never per scroll (`NavigationHistory.recordJump`).
+    /// Nothing while Source Edit is active (Back is off then; the editor
+    /// scrolls, and side by side the preview shows unsaved text). A
+    /// ⌘-click, a click and the keyboard reach here alike: every one of them
+    /// is the same Contents action or the same link handler.
+    private func recordJump(to targetId: String) {
+        guard !editSession.isActive else { return }
+        history.recordJump(toBlock: targetId, in: cachedBlocks, from: readingPosition,
+                           fontScale: CGFloat(renderedFontScale))
+    }
+
+    /// What the Go menu may do in this tab now: off while Source Edit is
+    /// active and while the picture / diagram preview covers the document.
+    private var navigationMenuState: NavigationMenuState {
+        NavigationMenuState(history: history, isEditing: editSession.isActive, isCovered: graphicPreview != nil)
+    }
+
+    /// Go ▸ Back / Forward (⌘[ / ⌘]). Gated by the menu's own state (a stale
+    /// key equivalent does nothing). The place is found in the parse shown
+    /// now and gone to by an ordinary scroll request — animated, as the jump
+    /// was — so a folded section or a closed `<details>` holding it opens on
+    /// the way (`requestScroll`). Beeps when no entry in that direction can
+    /// be found any more (the history dropped them).
+    private func navigate(_ command: NavigationCommand) {
+        guard navigationMenuState.allows(command) else { return }
+        // The heights of the layout shown now: a place read at another zoom
+        // or width lands on the same line of its block. The space above a
+        // block is the list's: the shown pair (a fold before it changes the
+        // pair), the parse's pair for a block the landing reveals (it lands
+        // among its own neighbours again).
+        let table = measured.table
+        let measuredNow = table.count == cachedBlocks.count
+        let shown = containers.presentation
+        guard let landing = history.go(command, in: cachedBlocks, blockHeight: { row in
+                  measuredNow && row < table.heights.count ? table.heights[row] : nil
+              }, gapAbove: { row in
+                  guard measuredNow, row < table.count else { return nil }
+                  if let shown, let listRow = shown.shownRow(ofDocumentRow: row) { return shown.table.spacing(listRow) }
+                  return table.spacing(row)
+              }),
+              landing.row < cachedBlocks.count else {
+            NSSound.beep()
+            return
+        }
+        requestScroll(to: cachedBlocks[landing.row].id, anchor: .offset(landing.offset), animated: true)
     }
 
     /// The fragment of an `other.md#section` link that opened (or brought
@@ -1439,11 +1544,12 @@ struct MarkdownView: View {
     /// list has a height table for these blocks: a scroll request before that
     /// finds no row and is dropped, so a new window waits for its first
     /// layout (parse transaction or the first heights task). A freshly opened
-    /// window jumps without animation.
+    /// window jumps without animation. Not a jump of THIS window's reader:
+    /// Go ▸ Back has nothing to return to here.
     private func followCrossDocumentAnchor() {
         guard !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
               let fragment = CrossDocumentAnchors.shared.take(for: documentURL) else { return }
-        followAnchor(fragment, animated: false)
+        followAnchor(fragment, animated: false, isJump: false)
     }
 
     // MARK: - Block Rendering
@@ -1484,6 +1590,18 @@ struct MarkdownView: View {
         #endif
         let focusedOcc = (block.id == focusedBlockId) ? focusedOccInBlock : nil
         let scale = CGFloat(renderedFontScale)
+        // A block its list item owns starts at the item's text: the row is
+        // padded by `listInset` (`BlockLayout.ListInset`), and a view that
+        // sizes itself to the column (a picture, a diagram, the summary's
+        // control) gets the column the measurer measured it in — both from
+        // the width the installed table was measured at, never the live
+        // width, which runs ahead of the table while it is re-measured. A
+        // block at the margin (every block outside a list) keeps the live
+        // width it always had.
+        let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent,
+                                                      contentWidth: measured.table.contentWidth)
+        let measuredColumn = measured.table.contentWidth - listInset
+        let column = listInset > 0 ? measuredColumn : contentWidth
         let view = Group {
             switch block.content {
             case .text(let attributedString):
@@ -1506,22 +1624,34 @@ struct MarkdownView: View {
                     toggleToolTip: block.opensContainer.map { container in
                         { url in
                             HTMLBlockSyntax.toggledContainer(url) == container.id
-                                ? ContainerDisclosureControl.toolTip(isOpen: isContainerOpen(container)) : nil
+                                ? ContainerDisclosureControl.toolTip(isOpen: containers.isOpen(container)) : nil
                         }
                     }
                 )
                 if let container = block.opensContainer {
-                    // A `<details>` summary: the control, then the caption
-                    // beside it (`BlockLayout.ContainerSummary`, the width
-                    // the measurer wrapped it at). A click on the caption
-                    // toggles too, through its link.
-                    HStack(alignment: .top, spacing: 0) {
-                        ContainerDisclosureControl(isOpen: isContainerOpen(container), theme: theme,
-                                                   fontScale: scale) {
-                            toggleContainer(container.id)
+                    // A `<details>` summary: the caption padded by the
+                    // control's column — the width the measurer wrapped it
+                    // at, from the same function — and the control laid OVER
+                    // that column. An overlay, not an HStack sibling: an
+                    // HStack re-negotiates a representable's width every
+                    // pass (constraints, "Scroll freeze" rule 4), and an
+                    // overlay cannot make the row taller than measured. A
+                    // click on the caption toggles too, through its link.
+                    let control = BlockLayout.ContainerSummary.controlColumnWidth(
+                        contentWidth: measuredColumn, fontScale: scale)
+                    text
+                        .padding(.leading, control)
+                        .overlay(alignment: .topLeading) {
+                            ContainerDisclosureControl(
+                                isOpen: containers.isOpen(container),
+                                caption: DocumentContainers.spokenCaption(
+                                    shown: measured.converted[block.id], rendered: attributedString,
+                                    fallback: MarkdownBlockParser.defaultSummary(of: container.kind)),
+                                theme: theme, fontScale: scale, width: control,
+                                firstLineInkTop: summaryFirstLineInkTop(block, container)) {
+                                toggleContainer(container.id)
+                            }
                         }
-                        text
-                    }
                 } else {
                     text
                 }
@@ -1541,27 +1671,23 @@ struct MarkdownView: View {
                 CodeBlockView(code: code, language: language, theme: theme,
                               fontScale: scale, searchText: searchText, focusedOccurrence: focusedOcc,
                               onCopy: { copyToClipboard($0) })
-                    // Under a list item: at the item's text (the measurer
-                    // narrows the code by the same amount, same width).
-                    .padding(.leading, BlockLayout.Code.leadingInset(listIndent: block.listIndent,
-                                                                     contentWidth: measured.table.contentWidth))
                     .padding(.vertical, Metrics.codeOuterVerticalPadding)
 
             case .image(let url, let alt, let width, let link):
                 ImageBlockView(url: url, alt: alt, width: width, link: link, theme: theme, documentURL: documentURL,
-                               fontScale: scale, contentWidth: contentWidth, heightCache: heightCache,
+                               fontScale: scale, contentWidth: column, heightCache: heightCache,
                                onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .imageRow(let images):
                 ImageRowView(images: images, theme: theme, documentURL: documentURL, fontScale: scale,
-                             contentWidth: contentWidth, heightCache: heightCache,
+                             contentWidth: column, heightCache: heightCache,
                              onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .blockquote(let content, let level):
-                BlockquoteView(blockId: block.id, content: content, level: level, theme: theme,
-                               fontScale: scale, contentVersion: contentVersion,
+                BlockquoteView(blockId: block.id, content: content, level: level, listInset: listInset,
+                               theme: theme, fontScale: scale, contentVersion: contentVersion,
                                searchText: searchText, focusedOccurrence: focusedOcc,
                                preconverted: measured.converted[block.id],
                                onLink: { handleLinkActivation($0) })
@@ -1590,7 +1716,12 @@ struct MarkdownView: View {
                             copySection(entry)
                         }
                     },
-                    isReadingMode: isReadingMode
+                    isReadingMode: isReadingMode,
+                    // A chevron only where the section holds something.
+                    fold: containers.canFold(blockId: block.id)
+                        ? HeadingBlockView.Fold(isFolded: containers.isFolded(blockId: block.id),
+                                                toggle: { toggleFold(block.id) })
+                        : nil
                 )
 
             case .mathBlock(let latex):
@@ -1600,52 +1731,76 @@ struct MarkdownView: View {
 
             case .svgImage(let source):
                 SVGBlockView(source: source, theme: theme, fontScale: scale,
-                             contentWidth: contentWidth, onEnlarge: presentGraphicPreview)
+                             contentWidth: column, onEnlarge: presentGraphicPreview)
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .mermaidDiagram(let source):
                 MermaidBlockView(blockId: block.id, source: source, theme: theme,
                                  heightCache: heightCache, fontScale: scale,
-                                 contentWidth: contentWidth,
+                                 contentWidth: column,
                                  onEnlarge: presentGraphicPreview)
-                    .id("\(block.id)|\(scale)|\(contentWidth)|\(theme.isDark)")
+                    .id("\(block.id)|\(scale)|\(column)|\(theme.isDark)")
                     .padding(.vertical, Metrics.mermaidOuterVerticalPadding)
             }
         }
 
         view
+            .padding(.leading, listInset)
             .id(block.id)
     }
 
     // MARK: - HTML containers (`<details>`)
 
-    /// What the list shows when the document has containers; nil when it
-    /// has none (every block shown, nothing to map).
-    private var shownContainers: ContainerPresentation? {
-        guard documentHasContainers else { return nil }
-        return ContainerPresentation(blocks: cachedBlocks, table: measured.table, rhythm: measured.rhythm,
-                                     fontScale: CGFloat(renderedFontScale), isOpen: isContainerOpen)
-    }
-
-    private func isContainerOpen(_ container: HTMLContainer) -> Bool {
-        container.kind.isOpenByDefault != containerToggles.contains(container.id)
-    }
-
+    /// Opens or closes container `id` of the current parse (its control, its
+    /// caption's link): the presentation is rebuilt once, here, and the list
+    /// reinstalls its rows or redraws them (`BlockListUpdate`).
     private func toggleContainer(_ id: Int) {
-        if containerToggles.remove(id) == nil { containerToggles.insert(id) }
-        containerToggleVersion += 1
+        containers.toggle(id)
     }
 
-    /// Opens every closed container block `blockId` is inside.
-    private func revealContainers(of blockId: String) {
-        guard documentHasContainers,
-              let block = cachedBlocks.first(where: { $0.id == blockId }), !block.containers.isEmpty else { return }
-        let around = Set(block.containers)
-        for summary in cachedBlocks {
-            guard let container = summary.opensContainer, around.contains(container.id),
-                  !isContainerOpen(container) else { continue }
-            toggleContainer(container.id)
+    /// Folds or unfolds the section under heading `blockId` (its chevron):
+    /// view state of this window only — side by side too, where the
+    /// preview re-parses keep it by the heading's id. The presentation is
+    /// rebuilt once, here; the list reinstalls its rows and keeps the
+    /// reader's place by block id (`BlockListUpdate`).
+    private func toggleFold(_ blockId: String) {
+        containers.toggleFold(blockId: blockId)
+    }
+
+    /// What the View menu's fold commands may do in this tab now.
+    private var foldMenuState: FoldMenuState {
+        FoldMenuState(canFoldAll: containers.folds.canFoldAll, hasFolds: containers.folds.hasFolds,
+                      isEditing: editSession.isActive, isSideBySide: isSideBySide)
+    }
+
+    /// View ▸ Fold All Sections / Unfold All Sections. Gated by the same
+    /// state as the menu (a stale key equivalent does nothing); the list
+    /// keeps the reader on the heading that folded their top row.
+    private func applyFoldAll(_ command: FoldAllCommand) {
+        let state = foldMenuState
+        switch command {
+        case .foldAll: guard state.canFoldAll else { return }
+        case .unfoldAll: guard state.canUnfoldAll else { return }
         }
+        containers.apply(command)
+    }
+
+    /// Shows block `blockId`: opens every closed container it is inside
+    /// (its innermost one and up its parents) and unfolds exactly the
+    /// folded sections that hide it — one rebuild (`DocumentContainers.reveal`).
+    private func revealHiddenRows(of blockId: String) {
+        containers.reveal(blockId: blockId)
+    }
+
+    /// Where the measured caption's first-line capitals start, from its row's
+    /// rhythm input (`BlockLayout.ContainerSummary.controlCentreY`) — nil
+    /// while `block` is not this parse's summary row or not measured yet.
+    private func summaryFirstLineInkTop(_ block: MarkdownBlock, _ container: HTMLContainer) -> CGFloat? {
+        guard let row = containers.summaryRow(of: container), row < cachedBlocks.count,
+              cachedBlocks[row].id == block.id, row < measured.rhythm.count,
+              measured.table.count == cachedBlocks.count,
+              measured.rhythm[row].role == .text else { return nil }
+        return measured.rhythm[row].edges.inkAbove
     }
 
     // MARK: - Search Helpers
@@ -1675,7 +1830,9 @@ struct MarkdownView: View {
     private func copySection(_ entry: ToCEntry) {
         let source = SideBySidePreview.sectionSource(isShowing: isSideBySideShowing, installed: installedText,
                                                      current: currentText)
-        if let section = SectionExtractor.extractSection(from: source, entry: entry, headings: headings) {
+        // The section as the chevron folds it (`SectionBounds`), read from
+        // the blocks the headings came from.
+        if let section = SectionExtractor.extractSection(from: source, entry: entry, blocks: cachedBlocks) {
             copyToClipboard(section)
         }
     }
@@ -1816,16 +1973,37 @@ struct MarkdownView: View {
         }
     }
 
+    /// "Preparing diagrams…" while a Print / Export as PDF job (`id`) waits
+    /// for this window's diagrams (`WaitingToast` decides when): kept up
+    /// until the last job's wait ends, apart from the transient toasts.
+    private func setWaitingToast(_ id: UUID, _ shown: Bool) {
+        var jobs = waitingToastJobs
+        guard jobs.set(id, shown: shown) else { return }
+        withAnimation(shown ? .easeIn(duration: 0.15) : .easeOut(duration: 0.3)) { waitingToastJobs = jobs }
+    }
+
+    /// The closures read this view's state when Print / Export call them —
+    /// as `configureEditSession`'s do, and dropped in `onDisappear` for the
+    /// same reason (they capture the view and its @State storage).
+    private func bindExportContext() {
+        exportContext.window = { hostWindow }
+        exportContext.currentText = { currentText }
+        exportContext.isEditing = { editSession.isActive }
+        exportContext.setWaiting = { id, shown in setWaitingToast(id, shown) }
+    }
+
     // MARK: - Virtualized List Plumbing
 
     /// Ask the virtualized list to scroll. The token — not the target — is what
     /// the coordinator acts on, so asking twice for the same block scrolls twice
     /// and an unrelated body re-evaluation scrolls not at all.
     private func requestScroll(to blockId: String, anchor: VirtualBlockList.Anchor, animated: Bool) {
-        // A heading, match or anchor inside a closed `<details>`: open it
-        // (and every one around it) first, as a browser's find does. The
-        // list installs the new rows before it scrolls.
-        revealContainers(of: blockId)
+        // A heading, match or anchor inside a closed `<details>` or a folded
+        // section: open it (and every one around it) first, as a browser's
+        // find does. The ONE place a jump reveals — Contents, links, search
+        // focus, the Source Edit landing all come through here. The list
+        // installs the new rows before it scrolls.
+        revealHiddenRows(of: blockId)
         scrollRequestToken += 1
         scrollRequest = VirtualBlockList.ScrollRequest(blockId: blockId, anchor: anchor,
                                                       animated: animated, token: scrollRequestToken)
@@ -1860,6 +2038,8 @@ struct MarkdownView: View {
         guard row < table.heights.count, abs(table.heights[row] - height) >= 0.5 else { return }
         // The block's height only: its space above stays as measured.
         measured = measured.replacingHeight(height, at: row)
+        // The list's rows follow without being rebuilt.
+        containers.replaceHeight(height, atDocumentRow: row)
     }
 
     /// Recompute focusedBlockId and focusedOccInBlock from currentMatchIndex
@@ -1961,7 +2141,7 @@ struct MarkdownView: View {
         // In-document link (`#install`, #43). Never a file: it used to resolve
         // to the document's folder and open it in Finder.
         if let fragment = HeadingAnchors.inDocumentFragment(of: url) {
-            followAnchor(fragment)
+            followAnchor(fragment, isJump: true)
             return
         }
 
@@ -2002,7 +2182,7 @@ struct MarkdownView: View {
             // README.md) is the same jump as `#install`
             if let fragment = url.fragment(percentEncoded: false),
                finalURL.standardizedFileURL.path == documentURL.standardizedFileURL.path {
-                followAnchor(fragment)
+                followAnchor(fragment, isJump: true)
                 return
             }
         }
@@ -2045,11 +2225,10 @@ struct MarkdownView: View {
             if let fragment = CrossDocumentAnchors.fragment(of: url) {
                 CrossDocumentAnchors.shared.request(fragment, for: finalURL)
             }
-            // Force open with our own app
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.open([finalURL], withApplicationAt: Bundle.main.bundleURL, configuration: config) { _, error in
-                reportFailure(error)
+            // Force open with our own app, through the one open path (it also
+            // tells the recent list about an already open document).
+            DocumentOpener.open(finalURL) { _ in
+                showToast(LocalLinkOpening.message(for: .openFailed, name: name))
             }
         } else {
             // Open in the default application for that file type — after a
@@ -2101,14 +2280,16 @@ struct MarkdownView: View {
 
     /// Scrolls to the heading an in-document link names, as a ToC click does
     /// (`HeadingAnchors.target`: `#` and an unclaimed `#top` are the top); an
-    /// id no heading has beeps.
-    private func followAnchor(_ fragment: String, animated: Bool = true) {
+    /// id no heading has beeps. `isJump`: a link the reader clicked here (Go ▸
+    /// Back returns from it), not a cross-document open.
+    private func followAnchor(_ fragment: String, animated: Bool = true, isJump: Bool) {
         let renderer = MarkdownRenderer(theme: theme, fontScale: CGFloat(renderedFontScale))
         let headings = HeadingAnchors.headings(of: cachedBlocks, renderer: renderer)
         switch HeadingAnchors.target(forFragment: fragment, in: headings) {
         case .heading(let id):
-            selectHeading(id, animated: animated)
+            selectHeading(id, animated: animated, isJump: isJump)
         case .top where !cachedBlocks.isEmpty:
+            if isJump { recordJump(to: cachedBlocks[0].id) }
             requestScroll(to: cachedBlocks[0].id, anchor: .top, animated: animated)
         case .top, .none:
             NSSound.beep()
@@ -2196,49 +2377,95 @@ struct SystemColorSchemeReader: NSViewRepresentable {
 
 /// The control of a `<details>` summary row: a filled triangle (GitHub's
 /// disclosure marker) in its own column left of the caption
-/// (`BlockLayout.ContainerSummary.controlWidth`), centred on the first
-/// line, pointing right when closed and down when open.
+/// (`BlockLayout.ContainerSummary.controlColumnWidth`), beside the caption's
+/// first line (`controlCentreY`), pointing right when closed and down when
+/// open. Every number comes from `BlockLayout.ContainerSummary`.
 ///
 /// No text view lies under it, so it is no part of the text. The click, the
 /// cursor and the tooltip belong to an AppKit view over the triangle
 /// (`DisclosureHitArea`): as the view under the pointer it receives the
 /// cursor updates, which the cell's hosting view would otherwise answer
 /// with the arrow.
+///
+/// Accessibility: one button, labelled with the caption's text as the
+/// caption view shows it (`DocumentContainers.spokenCaption`: formulas left
+/// out, never their `$…$` source), valued "expanded" / "collapsed"; its
+/// action toggles. VoiceOver then reads the caption's text view as well —
+/// the button, then the text, as for any linked text beside its control.
 struct ContainerDisclosureControl: View {
     let isOpen: Bool
+    /// The accessibility label (`DocumentContainers.spokenCaption`).
+    let caption: String
     let theme: MarkdownTheme
     let fontScale: CGFloat
+    /// The control's column, `BlockLayout.ContainerSummary.controlColumnWidth`.
+    let width: CGFloat
+    /// See `BlockLayout.ContainerSummary.controlCentreY`.
+    let firstLineInkTop: CGFloat?
     let toggle: () -> Void
 
     /// What a click does: the control's tooltip and the caption's.
     static func toolTip(isOpen: Bool) -> String { isOpen ? "Collapse" : "Expand" }
 
+    private typealias Metrics = BlockLayout.ContainerSummary
+
     var body: some View {
+        // The font is resolved through the fonts' cache, the line box once
+        // per font and size (`plainLine`): nothing is laid out per body.
         let font = theme.fonts.appKit(size: BlockLayout.Spacing.bodySize * fontScale)
-        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        let lineHeight = Metrics.plainLine(font).height
         Image(systemName: "arrowtriangle.right.fill")
-            .font(.system(size: 9 * fontScale))
+            .font(.system(size: Metrics.glyphSize(fontScale: fontScale)))
             .foregroundColor(theme.textColor)
             .rotationEffect(.degrees(isOpen ? 90 : 0))
-            .frame(width: BlockLayout.ContainerSummary.controlWidth(fontScale: fontScale), height: lineHeight)
+            // Centred on the first line's capitals (`controlCentreY`): drawn
+            // off the frame's middle, which moves neither the frame nor the
+            // hit area.
+            .offset(y: Metrics.glyphOffset(font))
+            // A first line's box tall, as low as the caption's first line.
+            .frame(width: width, height: lineHeight)
             .overlay(DisclosureHitArea(toolTip: Self.toolTip(isOpen: isOpen), action: toggle))
+            .padding(.top, Metrics.drop(firstLineInkTop: firstLineInkTop, font: font))
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(Self.toolTip(isOpen: isOpen))
+            .accessibilityLabel(caption)
+            .accessibilityValue(isOpen ? "expanded" : "collapsed")
             .accessibilityAction { toggle() }
     }
 }
 
 /// A transparent AppKit view that is clicked (`action` on a mouse-up inside
 /// it), shows the pointing hand while the pointer is over it, and has a
-/// tooltip.
+/// tooltip. A press on it gives the document the keyboard, as a press
+/// anywhere else in a row does, but starts no selection. A Control-click or
+/// a right click opens the DOCUMENT's context menu, as anywhere else in the
+/// document (`SelectionController.contextMenu`: Copy and Select All — Look
+/// Up only over a word, never over the triangle), and toggles nothing.
+/// `ignoresDrags` (the heading fold chevron): a press that moves more than
+/// `stillClickTolerance` before it is released does nothing — a drag that
+/// happens to start on the control is not a click.
 struct DisclosureHitArea: NSViewRepresentable {
     let toolTip: String
+    var ignoresDrags = false
     let action: () -> Void
+
+    /// How far a press may move and still count as a click (`ignoresDrags`).
+    static let stillClickTolerance: CGFloat = 3
 
     final class HitView: NSView {
         var action: () -> Void = {}
+        /// The row's document selection (`BlockSelectionContext`, from the
+        /// cell's environment): who takes the keyboard on a press, and whose
+        /// context menu a Control-click or right click opens.
+        weak var selectionController: SelectionController?
         private var tracking: NSTrackingArea?
+        /// The press was a Control-click: its menu was shown, its mouse-up
+        /// toggles nothing.
+        private var pressShowedMenu = false
+        /// See `DisclosureHitArea.ignoresDrags`.
+        var ignoresDrags = false
+        /// Where the press went down, in window coordinates.
+        private var pressLocation: NSPoint?
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -2252,25 +2479,59 @@ struct DisclosureHitArea: NSViewRepresentable {
         override func cursorUpdate(with event: NSEvent) { NSCursor.pointingHand.set() }
         // A click in a background window acts at once, like a link.
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        // Taken here, so the list starts no selection from it.
-        override func mouseDown(with event: NSEvent) {}
+        // Taken here, so the list starts no selection from it (and keeps the
+        // one it has). The document becomes first responder all the same: a
+        // press in the triangle with the find field focused left ⌘C and the
+        // arrow keys in the field.
+        override func mouseDown(with event: NSEvent) {
+            selectionController?.takeFocusForClick()
+            pressLocation = event.locationInWindow
+            pressShowedMenu = event.modifierFlags.contains(.control)
+            if pressShowedMenu { showContextMenu(for: event) }
+        }
         override func mouseUp(with event: NSEvent) {
+            guard !pressShowedMenu else {
+                pressShowedMenu = false
+                return
+            }
             guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            if ignoresDrags, let start = pressLocation,
+               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y)
+                > DisclosureHitArea.stillClickTolerance {
+                return
+            }
             action()
             // The rows may be re-laid out under the pointer: keep the hand.
             NSCursor.pointingHand.set()
+        }
+        override func rightMouseDown(with event: NSEvent) {
+            guard selectionController != nil else { return super.rightMouseDown(with: event) }
+            showContextMenu(for: event)
+        }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            selectionController?.contextMenu(for: event) ?? super.menu(for: event)
+        }
+        /// The document's menu, as `SelectionController.mouseDown` shows it
+        /// for a Control-click in a row.
+        private func showContextMenu(for event: NSEvent) {
+            guard let selectionController else { return }
+            NSMenu.popUpContextMenu(selectionController.contextMenu(for: event), with: event, for: self)
         }
     }
 
     func makeNSView(context: Context) -> HitView {
         let view = HitView()
         view.action = action
+        view.ignoresDrags = ignoresDrags
         view.toolTip = toolTip
+        view.selectionController = context.environment.blockSelection?.controller
         return view
     }
 
     func updateNSView(_ view: HitView, context: Context) {
         view.action = action
+        view.ignoresDrags = ignoresDrags
+        view.selectionController = context.environment.blockSelection?.controller
         if view.toolTip != toolTip { view.toolTip = toolTip }
     }
 }

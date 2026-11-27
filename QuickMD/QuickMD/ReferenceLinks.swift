@@ -159,7 +159,6 @@ enum ReferenceLinks {
         var text = line
         text.makeContiguousUTF8()
         let utf8 = text.utf8
-        let pairs = InlineSyntaxScanner.PairTable(text)
         let codeSpans = InlineSyntaxScanner.CodeSpanTable(text)
         let closingBrackets = InlineSyntaxScanner.NextClosingBracket(text)
         let autolinks = MarkdownRenderer.AutolinkScan()
@@ -169,6 +168,9 @@ enum ReferenceLinks {
         var brackets = InlineSyntaxScanner.LinkBrackets<Void>()
         var formulas = InlineMathSegmenter.Cursor(text, codeSpans: codeSpans,
                                                   lineBreaksAreSpaces: lineBreaksAreSpaces)
+        let pairs = InlineSyntaxScanner.PairTable(text, formulas: formulas.formulas)
+        // The renderer's comment rule: once a `<!--` finds no `-->`, none can.
+        var commentCloserMissing = false
 
         while let first = remaining.first {
             if !formulas.formulas.isEmpty,
@@ -188,12 +190,22 @@ enum ReferenceLinks {
                     continue
                 }
             }
-            // Code spans and autolinks hide brackets, as in the renderer.
+            // Code spans, inline comments and autolinks hide brackets, as in
+            // the renderer (a comment is copied as written: the renderer
+            // draws it as nothing): `A <!-- [ --> b][r]` opens no `[`.
             if first == "`" {
                 let end = codeSpans.span(at: remaining).end
                 out += remaining[..<end]
                 remaining = text[end...]
                 continue
+            }
+            if first == "<", !commentCloserMissing, HTMLBlockSyntax.opensComment(remaining) {
+                if let rest = HTMLBlockSyntax.skippingInlineComment(remaining) {
+                    out += remaining[..<rest.startIndex]
+                    remaining = rest
+                    continue
+                }
+                commentCloserMissing = true
             }
             if first == "<", let autolink = InlineSyntaxScanner.angleAutolink(atStartOf: remaining) {
                 out += remaining[..<autolink.end]

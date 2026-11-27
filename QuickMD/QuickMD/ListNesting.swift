@@ -24,12 +24,33 @@ import Foundation
 ///   after a hard break) changes nothing: it is in the paragraph's item.
 ///
 /// O(1) per line, apart from closing items (each one closed once).
+///
+/// What the parser records as a block's or a paragraph's OWNER is an
+/// item's `Owner`: its item line and the depth of its marker on that line
+/// (`- - a` opens two items on one line, and a paragraph indented to the
+/// outer one's content is the OUTER item's, at its text, not the inner
+/// one's).
 struct ListNesting {
-    /// An open list item: where its content starts, and the ORIGINAL source
-    /// line of its item line (how the parser finds the item's row again).
+    /// The item a block or a paragraph belongs to, as the parser records
+    /// it: the ORIGINAL source line of its item line (how the parser finds
+    /// the item's row again) and the depth of its marker on that line — 0
+    /// for the line's own marker, 1… for a marker nested on it. A type of
+    /// its own, never a bare line number: only
+    /// `MarkdownBlockParser.renderPendingRows`'s `ownedItem` reads it.
+    struct Owner: Hashable, Sendable {
+        let line: Int
+        let depth: Int
+    }
+
+    /// An open list item: where its content starts, the ORIGINAL source
+    /// line of its item line and its marker's depth on that line.
     struct Item: Equatable {
         let contentColumn: Int
         let sourceLine: Int
+        var depth = 0
+
+        /// What the parser records for it.
+        var owner: Owner { Owner(line: sourceLine, depth: depth) }
     }
 
     private(set) var items: [Item] = []
@@ -41,40 +62,146 @@ struct ListNesting {
     /// `joinSoftBreaks` makes any other item line its text).
     private var plainParagraph = false
     /// The item the open paragraph belongs to.
-    private var paragraphOwner: Int?
+    private var paragraphOwner: Owner?
+    /// The content column of the item the open paragraph is in — the item
+    /// whose own paragraph it is, or the item a plain paragraph's first
+    /// line reached (0: no item): what an empty item line is measured by
+    /// (`MarkdownRenderer.emptyItemContinuesParagraph`).
+    private var paragraphItemColumn = 0
+    /// The source line the open paragraph started on (an item's: its item
+    /// line).
+    private var paragraphStart = 0
+    /// The last item opened is EMPTY (`-`, `1.`) and nothing has come after
+    /// it yet: its content column, line and owner. Its first text is the
+    /// next line indented to that column; a blank line first ends it
+    /// (CommonMark: an item may begin with at most one blank line).
+    private var emptyItem: (contentColumn: Int, sourceLine: Int, owner: Owner)?
 
-    /// A blank line: closes the open paragraph, never an item.
+    /// The last line read opened an empty item, which has no content yet
+    /// (the definitions pre-pass: no paragraph is open after it).
+    var awaitsItemContent: Bool { emptyItem != nil }
+
+    /// A blank line: closes the open paragraph, never an item — but an empty
+    /// item with nothing in it yet is over (`-⏎⏎  b`: `b` is no item's).
     mutating func blank() {
         paragraphOpen = false
+        if emptyItem != nil, !items.isEmpty { items.removeLast() }
+        emptyItem = nil
     }
 
-    /// A line the block loop keeps as text (not blank). Returns the source
-    /// line of the item a NON-item line belongs to — the item that owns the
-    /// paragraph it starts or continues — or nil: for an item line (it draws
-    /// itself), a thematic break, or text outside any list.
-    mutating func text(_ line: String, sourceLine: Int) -> Int? {
+    /// A line the block loop keeps as text (not blank). Returns the owner
+    /// (`Item.owner`) of the item a NON-item line belongs to — the item that
+    /// owns the paragraph it starts or continues — or nil: for an item line
+    /// (it draws itself), a thematic break, or text outside any list.
+    ///
+    /// The lines are read as `MarkdownRenderer.joinSoftBreaksIndexed` joins
+    /// them (change both together): an empty item opens no paragraph, the
+    /// next line indented to its content column is its first text (it
+    /// belongs to the item), and an empty item cannot interrupt a paragraph
+    /// (`emptyItemContinuesParagraph`). A line holding nested markers
+    /// (`- - x`) opens one item per marker.
+    mutating func text(_ line: String, sourceLine: Int) -> Owner? {
+        text(line, sourceLine: sourceLine, isRule: MarkdownRenderer.isThematicBreak(line),
+             markers: MarkdownRenderer.itemMarkers(line))
+    }
+
+    /// `text(_:sourceLine:)` for a caller that has read the line already
+    /// (`MarkdownRenderer.joinSoftBreaksIndexed`): whether it is a thematic
+    /// break, and its `itemMarkers` — both scan the whole line, and a line
+    /// can be as long as the document.
+    mutating func text(_ line: String, sourceLine: Int, isRule: Bool,
+                       markers readMarkers: @autoclosure () -> [ListMarker]) -> Owner? {
         let indent = MarkdownBlockParser.indentColumns(line)
-        if MarkdownRenderer.isThematicBreak(line) {
+        let awaiting = emptyItem
+        emptyItem = nil
+        if isRule {
             close(deeperThan: indent)
             paragraphOpen = false
             return nil
         }
-        let isItem = MarkdownRenderer.isListItem(line)
-            && !(paragraphOpen && plainParagraph && !MarkdownRenderer.canInterruptParagraph(line))
-        if isItem {
-            close(deeperThan: indent)
-            items.append(Item(contentColumn: Self.contentColumn(ofItem: line), sourceLine: sourceLine))
+        let markers = readMarkers()
+        if markers.isEmpty, let awaiting, indent >= awaiting.contentColumn {
+            // The empty item's first text: its own paragraph.
             paragraphOpen = true
             plainParagraph = false
-            paragraphOwner = sourceLine
+            paragraphOwner = awaiting.owner
+            paragraphItemColumn = awaiting.contentColumn
+            paragraphStart = awaiting.sourceLine
+            return paragraphOwner
+        }
+        let isItem: Bool
+        if let outer = markers.first {
+            isItem = outer.isEmpty
+                ? !MarkdownRenderer.emptyItemContinuesParagraph(indent: indent, inParagraph: paragraphOpen,
+                                                                ownerColumn: paragraphItemColumn)
+                // Only a bullet or an item numbered 1 may interrupt a plain
+                // paragraph — one the line is inside (`itemLeavesParagraph`).
+                : !(paragraphOpen && plainParagraph && indent >= paragraphItemColumn
+                    && !MarkdownRenderer.canInterruptParagraph(line))
+        } else {
+            isItem = false
+        }
+        if isItem, let innermost = markers.last {
+            close(deeperThan: indent)
+            for (depth, marker) in markers.enumerated() {
+                items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine, depth: depth))
+            }
+            let owner = Owner(line: sourceLine, depth: markers.count - 1)
+            if innermost.isEmpty {
+                paragraphOpen = false
+                emptyItem = (innermost.contentColumn, sourceLine, owner)
+            } else {
+                paragraphOpen = true
+                plainParagraph = false
+                paragraphOwner = owner
+                paragraphItemColumn = innermost.contentColumn
+                paragraphStart = sourceLine
+            }
             return nil
         }
         if paragraphOpen { return paragraphOwner }
         close(deeperThan: indent)
         paragraphOpen = true
         plainParagraph = true
-        paragraphOwner = items.last?.sourceLine
+        paragraphOwner = items.last?.owner
+        paragraphItemColumn = items.last?.contentColumn ?? 0
+        paragraphStart = sourceLine
         return paragraphOwner
+    }
+
+    /// The paragraph `line` (on `sourceLine`, read next) is in, as a Setext
+    /// underline under it sees it: the line it started on and the content
+    /// column of the item it is in (0: none). Nil when that is no paragraph
+    /// a Setext underline may make a heading: an item's own text (its item
+    /// line, lazy lines, an empty item's first text — headings inside items
+    /// are not drawn), an empty item (`-⏎b⏎-`: `b` starts afresh), a rule.
+    /// Asks only: reads `line` on a copy.
+    func setextParagraph(endingWith line: String, sourceLine: Int) -> (start: Int, ownerColumn: Int)? {
+        var reading = self
+        _ = reading.text(line, sourceLine: sourceLine)
+        guard reading.paragraphOpen, reading.plainParagraph else { return nil }
+        return (reading.paragraphStart, reading.paragraphItemColumn)
+    }
+
+    /// The content column of the item the open paragraph is in, 0 when no
+    /// paragraph is open or it is in no item: what a Setext underline under
+    /// it must reach (`MarkdownBlockParser.SetextUnderline`; the definitions
+    /// pre-pass asks before it reads the line).
+    var openParagraphColumn: Int { paragraphOpen ? paragraphItemColumn : 0 }
+
+    /// Whether `line` is an item that may not interrupt a paragraph (an
+    /// empty one, or one numbered other than 1) and that the open PLAIN
+    /// paragraph's item does not reach (`- a⏎⏎  b⏎1.`, `1. a⏎⏎   b⏎2. x`):
+    /// the line is outside that item, so the paragraph is not there to
+    /// interrupt and the line is the next item (GitHub). The block loop ends
+    /// the text run before such a line (the run's own joining,
+    /// `MarkdownRenderer.joinSoftBreaksIndexed`, sees only the items opened
+    /// in the run), and the joining asks it of the items it reads. Asks
+    /// only.
+    func itemLeavesParagraph(_ line: String) -> Bool {
+        guard paragraphOpen, plainParagraph, emptyItem == nil, paragraphItemColumn > 0,
+              let marker = MarkdownRenderer.listMarker(line), marker.column < paragraphItemColumn else { return false }
+        return !MarkdownRenderer.canInterruptParagraph(line)
     }
 
     /// Any line of the document, classified by itself: blank, an item or
@@ -92,13 +219,29 @@ struct ListNesting {
         }
     }
 
+    /// A container line (`HTMLBlockSyntax.containerLine`), read the same
+    /// way by the block loop and the definitions pre-pass: a block starts on
+    /// it, and when its text ends the line (`ContainerLine.endsInText`) a
+    /// paragraph is open after it, which the next line goes on with (lazily
+    /// too) and under which an indented line is no code. Returns the item it
+    /// belongs to.
+    @discardableResult
+    mutating func containerLine(_ line: String, sourceLine: Int, endsInText: Bool) -> Owner? {
+        let owner = block(startingAt: line)
+        if endsInText { _ = text(line, sourceLine: sourceLine) }
+        return owner
+    }
+
     /// A non-text block (fenced code, `$$`, heading, picture, table, quote,
     /// definition list) starting on `line`. Returns the item it belongs to.
     @discardableResult
-    mutating func block(startingAt line: String) -> Int? {
+    mutating func block(startingAt line: String) -> Owner? {
         close(deeperThan: MarkdownBlockParser.indentColumns(line))
         paragraphOpen = false
-        return items.last?.sourceLine
+        // Inside an empty item the block is its content (it is no longer
+        // empty); outside, `close` has ended the item.
+        emptyItem = nil
+        return items.last?.owner
     }
 
     /// Whether `line` opens an INDENTED code block inside an item: no
@@ -107,12 +250,30 @@ struct ListNesting {
     /// of the deepest item it is inside. Returns that item and the columns to
     /// take off every code line (content column + 4). Outside a list: nil —
     /// top-level indented code is not read here.
-    func indentedCode(_ line: String) -> (owner: Int, columns: Int)? {
+    func indentedCode(_ line: String) -> (owner: Owner, columns: Int)? {
         guard !paragraphOpen, !MarkdownRenderer.isBlankLine(line) else { return nil }
         let indent = MarkdownBlockParser.indentColumns(line)
-        guard let item = items.last(where: { $0.contentColumn <= indent }),
-              indent >= item.contentColumn + 4 else { return nil }
-        return (item.sourceLine, item.contentColumn + 4)
+        guard let item = item(reachedBy: indent), indent >= item.contentColumn + 4 else { return nil }
+        return (item.owner, item.contentColumn + 4)
+    }
+
+    /// The content column of the item a block starting on `line` would
+    /// belong to (`item(reachedBy:)`), 0 outside every item: what an HTML
+    /// comment's indentation counts from (`HTMLBlockSyntax.commentStart`),
+    /// asked by the block loop and the definitions pre-pass alike, each of
+    /// its own nesting. Asks only: nothing is opened or closed.
+    func contentColumn(owning line: String) -> Int {
+        guard !items.isEmpty else { return 0 }
+        return item(reachedBy: MarkdownBlockParser.indentColumns(line))?.contentColumn ?? 0
+    }
+
+    /// The deepest open item whose content column `indent` reaches: the
+    /// item a line starting a block at that indentation belongs to. The ONE
+    /// "which item owns this line" rule, asked by `indentedCode` and
+    /// `contentColumn(owning:)` (`close(deeperThan:)` leaves exactly this
+    /// item last).
+    private func item(reachedBy indent: Int) -> Item? {
+        items.last(where: { $0.contentColumn <= indent })
     }
 
     /// Items whose content the column `indent` does not reach are over.
@@ -121,39 +282,141 @@ struct ListNesting {
             items.removeLast()
         }
     }
+}
 
-    /// The column an item's content starts at (CommonMark): its indent, the
-    /// marker (`-`, `*`, `+`, or 1–9 digits and `.`/`)`), and the one to four
-    /// columns of white space after it. Five or more (or none before the end
-    /// of the line) count as one: the rest is the content's own indentation.
-    /// A task item's `[ ]` is content — the box sits where the text would.
-    static func contentColumn(ofItem line: String) -> Int {
-        var column = 0
-        var index = line.startIndex
-        // Leading indentation (a tab runs to the next multiple of 4).
-        while index < line.endIndex, line[index] == " " || line[index] == "\t" {
-            column += line[index] == "\t" ? 4 - column % 4 : 1
-            index = line.index(after: index)
-        }
-        // The marker.
-        if index < line.endIndex, "-*+".contains(line[index]) {
-            column += 1
-            index = line.index(after: index)
-        } else {
-            while index < line.endIndex, line[index].isASCII, line[index].isNumber {
-                column += 1
-                index = line.index(after: index)
-            }
-            if index < line.endIndex { column += 1; index = line.index(after: index) }  // `.` or `)`
-        }
-        // White space after it.
-        let markerEnd = column
-        while index < line.endIndex, line[index] == " " || line[index] == "\t" {
-            column += line[index] == "\t" ? 4 - column % 4 : 1
-            index = line.index(after: index)
-        }
-        let spaces = column - markerEnd
-        if index == line.endIndex || spaces > 4 { return markerEnd + 1 }
-        return column
+// MARK: - List item markers (v1.17)
+
+/// One list item marker on a line, read as CommonMark reads it: up to the
+/// line's (or the outer marker's) white space, a bullet (`-`, `*`, `+`) or an
+/// ordered marker (one to nine ASCII digits, then `.` or `)`), then a space,
+/// a tab or the end of the line.
+///
+/// The ONE reader of item markers: "is this line an item, of which kind,
+/// where does its marker end, where does its content start, is it empty?"
+/// is answered here for the renderer (`classify` and so `isListItem`,
+/// `listMarker`, `itemMarkers`, `renderLine` with its task box `taskBox`
+/// (once `parseTaskList`), `orderedItem` and so `orderedMarkers`,
+/// `canInterruptParagraph`, `asParagraphText`, `listItemColumn`,
+/// `joinSoftBreaksIndexed`), the nesting (`ListNesting.text`) and the
+/// parser (`isTermCandidate`,
+/// `startsNoBlock` through `isListItem`, the row split in
+/// `flushTextBuffer`, `QuoteTip`). Until 1.16 each had its own pattern:
+/// bullets needed a space (not a tab), the term test knew no `)` and no
+/// nine-digit cap, and a marker at the end of the line (`-`, `1.`) was no
+/// item at all, so an empty item drew a literal `-` or nothing.
+///
+/// A hand-written scan over the UTF-8 bytes, never a regular expression:
+/// it is asked about every line of a document (the parse-time budget; the
+/// patterns it replaced ran on every line). A thematic break (`- - -`,
+/// `* * *`) reads as a bullet here: every caller tests `isRuleRun` FIRST
+/// (`MarkdownRenderer.itemMarkers` does it for the whole chain).
+struct ListMarker: Equatable {
+    enum Kind: Equatable {
+        case bullet
+        /// The number as written (leading zeros dropped) and `.` or `)`.
+        case ordered(number: Int, delimiter: Character)
     }
+
+    let kind: Kind
+    /// The marker's first character.
+    let start: String.Index
+    /// Right after the marker (the bullet, or the digits and the delimiter).
+    let end: String.Index
+    /// The column the marker starts at (a tab runs to the next multiple of 4).
+    let column: Int
+    /// The column the item's content starts at (CommonMark): the marker's
+    /// column, the marker, and the one to four columns of white space after
+    /// it. Five or more (or none before the end of the line) count as one:
+    /// the rest is the content's own indentation (indented code). A task
+    /// item's `[ ]` is content — the box sits where the text would.
+    let contentColumn: Int
+    /// The first character after the white space that follows the marker:
+    /// where the content starts when it is within four columns (CommonMark),
+    /// the line's end when nothing follows.
+    let contentStart: String.Index
+    /// Where the drawn text starts: after the marker and ONE space or tab,
+    /// as an item has always been drawn (more white space is the text's).
+    let textStart: String.Index
+    /// Nothing but spaces and tabs after the marker: an empty item. It
+    /// draws its marker, counts in its list, cannot interrupt a paragraph
+    /// and opens none (CommonMark).
+    let isEmpty: Bool
+
+    /// The marker at the start of `line` (after its spaces and tabs), or nil.
+    static func read(_ line: String) -> ListMarker? {
+        read(line, from: line.startIndex, column: 0)
+    }
+
+    /// The marker after the spaces and tabs at `from`, which is at `column`.
+    static func read(_ line: String, from: String.Index, column startColumn: Int) -> ListMarker? {
+        let bytes = line.utf8
+        var index = from
+        var column = startColumn
+        while index < bytes.endIndex, bytes[index] == space || bytes[index] == tab {
+            column += bytes[index] == tab ? 4 - column % 4 : 1
+            bytes.formIndex(after: &index)
+        }
+        guard index < bytes.endIndex else { return nil }
+        let start = index
+        let markerColumn = column
+        let kind: Kind
+        let first = bytes[index]
+        if first == UInt8(ascii: "-") || first == UInt8(ascii: "*") || first == UInt8(ascii: "+") {
+            kind = .bullet
+            bytes.formIndex(after: &index)
+            column += 1
+        } else if first >= zero && first <= nine {
+            // `[0-9]`, never `\d` (Unicode digits are text, GitHub).
+            var number = 0
+            var digits = 0
+            while index < bytes.endIndex, bytes[index] >= zero, bytes[index] <= nine {
+                digits += 1
+                guard digits <= 9 else { return nil }
+                number = number * 10 + Int(bytes[index] - zero)
+                bytes.formIndex(after: &index)
+            }
+            guard index < bytes.endIndex,
+                  bytes[index] == UInt8(ascii: ".") || bytes[index] == UInt8(ascii: ")") else { return nil }
+            kind = .ordered(number: number, delimiter: bytes[index] == UInt8(ascii: ".") ? "." : ")")
+            bytes.formIndex(after: &index)
+            column += digits + 1
+        } else {
+            return nil
+        }
+        let end = index
+        let endColumn = column
+        // A marker is followed by white space or ends the line.
+        guard index == bytes.endIndex || bytes[index] == space || bytes[index] == tab else { return nil }
+        let textStart = index == bytes.endIndex ? index : bytes.index(after: index)
+        while index < bytes.endIndex, bytes[index] == space || bytes[index] == tab {
+            column += bytes[index] == tab ? 4 - column % 4 : 1
+            bytes.formIndex(after: &index)
+        }
+        let isEmpty = index == bytes.endIndex
+        let gapIsCode = column - endColumn > 4
+        let contentColumn = isEmpty || gapIsCode ? endColumn + 1 : column
+        return ListMarker(kind: kind, start: start, end: end, column: markerColumn, contentColumn: contentColumn,
+                          contentStart: index, textStart: textStart, isEmpty: isEmpty,
+                          contentIsAtContentColumn: !isEmpty && !gapIsCode)
+    }
+
+    /// The content starts at `contentColumn`: one to four columns of white
+    /// space after the marker, not five or more (indented code), and not
+    /// an empty item.
+    private let contentIsAtContentColumn: Bool
+
+    /// The marker the item's content starts with (`- - x`, `1. - x`, `* *`:
+    /// CommonMark nests a list there, drawn on the same line), or nil: when
+    /// the item is empty, when its content is indented five or more columns
+    /// (indented code), and when the content is a thematic break
+    /// (`- * * *` is a rule inside the item; it stays the item's text here).
+    func nested(in line: String) -> ListMarker? {
+        guard contentIsAtContentColumn, !MarkdownRenderer.isRuleRun(line[contentStart...]) else { return nil }
+        return Self.read(line, from: contentStart, column: contentColumn)
+    }
+
+    private static let space = UInt8(ascii: " ")
+    private static let tab = UInt8(ascii: "\t")
+    private static let zero = UInt8(ascii: "0")
+    private static let nine = UInt8(ascii: "9")
 }

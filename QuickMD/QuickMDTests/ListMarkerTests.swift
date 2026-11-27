@@ -1,0 +1,881 @@
+import XCTest
+import SwiftUI
+import AppKit
+
+/// List item markers (v1.17, `ListMarker`): ONE reader answers "is this
+/// line an item, which kind, where does its marker end, where does its text
+/// start, is it empty?" for every reader of a marker. On top of it, as
+/// CommonMark and GitHub read them:
+/// - an EMPTY item (`-`, `1.`, a marker followed by nothing) draws its
+///   marker and counts in its list; it cannot interrupt a paragraph, opens
+///   none, takes the next line indented to it as its text, and ends at a
+///   blank line when nothing came yet;
+/// - one or two dashes under paragraph text (`foo⏎-`, `foo⏎--`) make it a
+///   Setext heading, as three always did;
+/// - a marker at the start of an item's text (`- - x`, `1. - x`, `* *`) is
+///   a list nested on that line, drawn as markers side by side.
+///
+/// Expected structures come from GitHub's renderer (`gh api markdown -f
+/// mode=gfm`, 2026-11-26, generic sample text); the relevant HTML is quoted
+/// at each case.
+///
+/// Negative controls (run on the base, release/1.17 c7e1c46, 2026-11-26):
+/// the seven tests of empty items, dash headings and nested markers fail
+/// there — empty items drew "-" / "1." as paragraph text, a tab after a
+/// bullet was text, `foo⏎--` was the text "foo --", `- - x` drew "• - x".
+/// `testKnownDeviationsOfEmptyItems` and `testListMarkersParseInLinearTime`
+/// pass there (a kept behaviour, a cost that was linear before too); the
+/// two reader tests need the reader and do not compile there.
+///
+/// Round 2 of the review (run on 2ab9dd9, 2026-11-26): the eight tests it
+/// added and the changed pins of
+/// `testAMarkerAtTheStartOfAnItemsTextIsANestedList` fail there, and so
+/// does the oracle (a tab after a marker was drawn raw). Round 3 (run on
+/// a7a28e1, log kept with the review): `testAnItemOwningManyParagraphsIsReadOnce`
+/// (ratio 36), `testANumberedItemOutsideTheParagraphsItemIsTheNextItem`
+/// and the Source Edit tint case of `testAnUnderlineIndentedFourColumnsIsText`
+/// fail there; the quote lines of the numbered-item test fail on c83d91d.
+final class ListMarkerTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    private func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(markdown)
+    }
+
+    /// Each paragraph of a text block: its text and its NSParagraphStyle.
+    private func paragraphs(_ block: MarkdownBlock) throws -> [(text: String, style: NSParagraphStyle?)] {
+        guard case .text(let attributed) = block.content else { return [] }
+        let string = try NSAttributedString(attributed, including: \.appKit)
+        var result: [(String, NSParagraphStyle?)] = []
+        let text = string.string as NSString
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) {
+            paragraph, range, _, _ in
+            result.append((paragraph ?? "",
+                           string.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle))
+        }
+        return result
+    }
+
+    /// The block list as text: a text block is its paragraphs, each without
+    /// the white space around it, joined by " | "; a heading is `H<level>:`
+    /// + title, a code block `C:` (`C>:` drawn at an item's text), a rule
+    /// `HR`, any other block its kind.
+    private func rows(_ markdown: String) throws -> [String] {
+        try parse(markdown).map { block in
+            switch block.content {
+            case .text:
+                return try paragraphs(block)
+                    .map { $0.text.trimmingCharacters(in: .whitespaces) }
+                    .map { $0 == String(repeating: "─", count: 32) ? "HR" : $0 }
+                    .joined(separator: " | ")
+            case .heading(let level, let title, _):
+                return "H\(level):" + title
+            case .codeBlock(let code, _):
+                return (block.listIndent > 0 ? "C>:" : "C:") + code
+            default:
+                return String(block.id.split(separator: "-").first ?? "")
+            }
+        }
+    }
+
+    /// Every list item's first marker, in document order, as
+    /// `ListContentTests.markers` reads them: the number of an ordered item,
+    /// `•` for a bullet, `☐`/`☑` for a task.
+    private func markers(_ markdown: String) throws -> String {
+        var out: [String] = []
+        for block in parse(markdown) {
+            for paragraph in try paragraphs(block) where paragraph.style != nil {
+                let rest = paragraph.text.drop(while: { $0 == " " })
+                if let first = rest.first, "•☐☑".contains(first) {
+                    out.append(String(first))
+                } else if let dot = rest.firstIndex(of: "."), !rest[..<dot].isEmpty,
+                          rest[..<dot].allSatisfy(\.isNumber), rest[dot...].hasPrefix(". ") {
+                    out.append(String(rest[..<dot]))
+                }
+            }
+        }
+        return out.joined(separator: " ")
+    }
+
+    /// The text x (`headIndent`) of the first paragraph of the first block.
+    private func firstTextX(_ markdown: String) throws -> CGFloat {
+        try XCTUnwrap(paragraphs(try XCTUnwrap(parse(markdown).first)).first?.style?.headIndent)
+    }
+
+    private func width(_ s: String) -> CGFloat {
+        (s as NSString).size(withAttributes: [.font: theme.fonts.appKit(size: 14)]).width
+    }
+
+    // MARK: - The marker reader
+
+    /// The readers until 1.16, kept as the oracle: `classify`'s three
+    /// patterns (the task pattern on the line, `- `/`* `/`+ ` and
+    /// `^([0-9]{1,9})[.)][ \t]` on the trimmed line), the drawn text after
+    /// the marker, the ordered number and delimiter, `canInterruptParagraph`
+    /// and `ListNesting.contentColumn(ofItem:)` (now `ListMarker.contentColumn`)
+    /// as they were written.
+    private enum Pre117 {
+        static let task = try! NSRegularExpression(pattern: #"^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+(.*)$"#)
+        static let header = try! NSRegularExpression(pattern: MarkdownTheme.headerPattern)
+        static let ordered = #"^([0-9]{1,9})[.)][ \t]"#
+
+        static func trimmed(_ line: String) -> String {
+            line.trimmingCharacters(in: MarkdownRenderer.markerWhitespace)
+        }
+        static func isListItem(_ line: String) -> Bool {
+            if MarkdownRenderer.isBlankLine(line) { return false }
+            let t = trimmed(line)
+            let range = NSRange(line.startIndex..., in: line)
+            if header.firstMatch(in: line, range: range) != nil { return false }
+            if MarkdownRenderer.isRuleRun(t) { return false }
+            if task.firstMatch(in: line, range: range) != nil { return true }
+            if ["- ", "* ", "+ "].contains(where: { t.hasPrefix($0) }) { return true }
+            return t.range(of: ordered, options: .regularExpression) != nil
+        }
+        /// What `renderLine` drew after the marker, and whether it was a task.
+        static func drawn(_ line: String) -> (text: String, task: Bool?)? {
+            guard isListItem(line) else { return nil }
+            let range = NSRange(line.startIndex..., in: line)
+            if let m = task.firstMatch(in: line, range: range),
+               let check = Range(m.range(at: 2), in: line), let content = Range(m.range(at: 3), in: line) {
+                return (String(line[content]), line[check] != " ")
+            }
+            let t = trimmed(line)
+            if ["- ", "* ", "+ "].contains(where: { t.hasPrefix($0) }) { return (String(t.dropFirst(2)), nil) }
+            guard let m = t.range(of: ordered, options: .regularExpression) else { return nil }
+            return (String(t[m.upperBound...]), nil)
+        }
+        static func number(_ line: String) -> (Int, Character)? {
+            let t = trimmed(line)
+            guard t.range(of: ordered, options: .regularExpression) != nil else { return nil }
+            let digits = t.prefix(while: { $0.isASCII && $0.isNumber })
+            return (Int(digits) ?? 1, t[digits.endIndex])
+        }
+        static func canInterruptParagraph(_ line: String) -> Bool {
+            guard isListItem(line) else { return false }
+            let t = trimmed(line)
+            if let marker = t.range(of: #"^[0-9]{1,9}[.)]"#, options: .regularExpression) {
+                guard Int(t[marker].dropLast()) == 1 else { return false }
+                return !MarkdownRenderer.isBlankLine(t[marker.upperBound...])
+            }
+            return !MarkdownRenderer.isBlankLine(t.dropFirst(2))
+        }
+        static func contentColumn(ofItem line: String) -> Int {
+            var column = 0
+            var index = line.startIndex
+            while index < line.endIndex, line[index] == " " || line[index] == "\t" {
+                column += line[index] == "\t" ? 4 - column % 4 : 1
+                index = line.index(after: index)
+            }
+            if index < line.endIndex, "-*+".contains(line[index]) {
+                column += 1
+                index = line.index(after: index)
+            } else {
+                while index < line.endIndex, line[index].isASCII, line[index].isNumber {
+                    column += 1
+                    index = line.index(after: index)
+                }
+                if index < line.endIndex { column += 1; index = line.index(after: index) }
+            }
+            let markerEnd = column
+            while index < line.endIndex, line[index] == " " || line[index] == "\t" {
+                column += line[index] == "\t" ? 4 - column % 4 : 1
+                index = line.index(after: index)
+            }
+            let spaces = column - markerEnd
+            if index == line.endIndex || spaces > 4 { return markerEnd + 1 }
+            return column
+        }
+    }
+
+    /// `text` (what the pre-1.17 readers drew after the marker of `line`)
+    /// with the tabs in its leading white space as the spaces they stand for
+    /// (columns counted from the line's start): the one change made to the
+    /// drawn text since (`testATabAfterAMarkerIsDrawnAsSpaces`).
+    private static func leadingTabsExpanded(_ text: String, in line: String) -> String {
+        let white = text.prefix(while: { $0 == " " || $0 == "\t" })
+        guard white.contains("\t") else { return text }
+        var column = 0
+        for character in line.prefix(line.count - text.count) { column += character == "\t" ? 4 - column % 4 : 1 }
+        var spaces = 0
+        for character in white { spaces += character == "\t" ? 4 - (column + spaces) % 4 : 1 }
+        return String(repeating: " ", count: spaces) + text.dropFirst(white.count)
+    }
+
+    /// What the reader reads as an item that the pre-1.17 readers did not:
+    /// a lone marker (an empty item) and a bullet followed by a tab
+    /// (`-⇥x`: GitHub `<ul><li>x</li></ul>`, `-⇥` an empty item).
+    private func isNewItem(_ line: String) -> Bool {
+        let t = Pre117.trimmed(line)
+        guard !MarkdownRenderer.isThematicBreak(line) else { return false }
+        return t.range(of: #"^([-*+]|[0-9]{1,9}[.)])$"#, options: .regularExpression) != nil
+            || t.range(of: #"^[-*+]\t"#, options: .regularExpression) != nil
+    }
+
+    /// The one reader answers as the pre-1.17 readers did for EVERY string
+    /// of up to five characters over `-` `*` `1` `0` `.` `)` space tab `[`
+    /// `]` `x` (177 155 strings) and a list of longer ones — except for what
+    /// it reads as an item on purpose (`isNewItem`): whether a line is an
+    /// item, the text it draws (as `renderLine` sees it: soft-break joined,
+    /// trailing white space gone), the number and delimiter, whether it may
+    /// interrupt a paragraph, and its content column.
+    func testTheMarkerReaderAnswersAsThePre117ReadersDid() {
+        let alphabet: [Character] = ["-", "*", "1", "0", ".", ")", " ", "\t", "[", "]", "x"]
+        var strings = [""]
+        var level = [""]
+        for _ in 1...5 {
+            level = level.flatMap { prefix in alphabet.map { prefix + String($0) } }
+            strings += level
+        }
+        strings += ["+ x", "007. a", "1234567890. a", "999999999. a", "# x", "#\tx", "\u{00A0}- a", "1.\u{00A0}a",
+                    "١. a", "- [X] y", "-\t[x]\tz", "  * [ ]  two  ", "  10) ten", "-  - x", "- [ ]a", "\t\t1. a"]
+        var checked = 0, newItems = 0
+        for s in strings {
+            let line = String(s.reversed().drop(while: { $0 == " " || $0 == "\t" }).reversed())
+            let new = isNewItem(s)
+            if new { newItems += 1 }
+            XCTAssertEqual(MarkdownRenderer.isListItem(s), Pre117.isListItem(s) || new, s.debugDescription)
+            XCTAssertEqual(MarkdownRenderer.canInterruptParagraph(s),
+                           Pre117.canInterruptParagraph(s) || (new && !(ListMarker.read(s)?.isEmpty ?? true)),
+                           s.debugDescription)
+            // A line ListNesting reads as an item: the same content column.
+            if Pre117.isListItem(s) {
+                XCTAssertEqual(ListMarker.read(s)?.contentColumn, Pre117.contentColumn(ofItem: s), s.debugDescription)
+            }
+            // A line `renderLine` drew as an item (soft-break joined, so
+            // without trailing white space): the same text, task and number.
+            guard Pre117.isListItem(line), let marker = MarkdownRenderer.listMarker(line) else { continue }
+            checked += 1
+            let drawn = MarkdownRenderer.drawnItem(line, markers: [marker])
+            let old = Pre117.drawn(line)
+            XCTAssertEqual(drawn.text, old.map { Self.leadingTabsExpanded($0.text, in: line) }, s.debugDescription)
+            XCTAssertEqual(drawn.task, old?.task, s.debugDescription)
+            if case .ordered(let number, let delimiter) = marker.kind {
+                XCTAssertEqual(number, Pre117.number(line)?.0, s.debugDescription)
+                XCTAssertEqual(delimiter, Pre117.number(line)?.1, s.debugDescription)
+            } else {
+                XCTAssertNil(Pre117.number(line), s.debugDescription)
+            }
+        }
+        XCTAssertEqual(strings.count, 177_172)
+        XCTAssertGreaterThan(checked, 4_000)
+        XCTAssertGreaterThan(newItems, 1_000)
+    }
+
+    /// A marker is followed by a space, a tab or the end of the line; the
+    /// white space around it is spaces and tabs only, the digits ASCII and
+    /// at most nine (GitHub: `<p>-x</p>`, `<p>1234567890. a</p>`,
+    /// `<p>١. a</p>`, `<p> - a</p>` after a no-break space).
+    func testWhatIsAMarker() throws {
+        for line in ["-", "- ", "-\t", "*", "+", "1.", "1)", "999999999.", "  - a", "\t1. a", "-\tx"] {
+            XCTAssertNotNil(ListMarker.read(line), line.debugDescription)
+        }
+        for line in ["-x", "1.x", "1234567890. a", "١. a", "\u{00A0}- a", "1.\u{00A0}a", "a. b", ".", ""] {
+            XCTAssertNil(ListMarker.read(line), line.debugDescription)
+        }
+        let empty = try XCTUnwrap(ListMarker.read("  1.  "))
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(empty.column, 2)
+        XCTAssertEqual(empty.contentColumn, 5)     // marker end + 1 (CommonMark)
+        XCTAssertEqual(empty.kind, .ordered(number: 1, delimiter: "."))
+        let item = try XCTUnwrap(ListMarker.read("007) seven"))
+        XCTAssertEqual(item.kind, .ordered(number: 7, delimiter: ")"))
+        XCTAssertFalse(item.isEmpty)
+        XCTAssertEqual(item.contentColumn, 5)
+        // A rule is no item, before any marker reading.
+        XCTAssertNil(MarkdownRenderer.listMarker("- - -"))
+        XCTAssertNil(MarkdownRenderer.listMarker(" * * * "))
+    }
+
+    // MARK: - Empty items
+
+    /// An empty item draws its marker, alone on its line, and counts in its
+    /// list; its text column is its list's.
+    func testAnEmptyItemDrawsItsMarkerAndCounts() throws {
+        // <ol><li></li><li>b</li></ol>
+        XCTAssertEqual(try rows("1. \n1. b"), ["1. | 2. b"])
+        XCTAssertEqual(try markers("1. \n1. b"), "1 2")
+        // <ul><li></li><li>b</li></ul>, also for `-` alone, `+` and `1)`
+        XCTAssertEqual(try rows("- \n- b"), ["• | • b"])
+        XCTAssertEqual(try rows("-\n- b"), ["• | • b"])
+        XCTAssertEqual(try rows("+ \n+ b"), ["• | • b"])
+        XCTAssertEqual(try rows("1) \n1) b"), ["1. | 2. b"])
+        // <ol><li></li><li></li><li></li></ol>
+        XCTAssertEqual(try markers("1. \n2. \n3. "), "1 2 3")
+        // <ol><li></li><li>b</li></ol>
+        XCTAssertEqual(try markers("1.\n2. b"), "1 2")
+        // <ul><li>a</li><li></li><li>c</li></ul> and <ol>…</ol>: one list, one row
+        XCTAssertEqual(try rows("- a\n-\n- c"), ["• a | • | • c"])
+        XCTAssertEqual(try rows("1. a\n2.\n3. c"), ["1. a | 2. | 3. c"])
+        // A loose list: <ul><li><p>a</p></li><li></li><li><p>c</p></li></ul>
+        XCTAssertEqual(try rows("- a\n\n-\n\n- c"), ["• a", "•", "• c"])
+        // <ol><li></li><li><p>b</p></li></ol> and <ol><li><p>a</p></li><li></li><li><p>c</p></li></ol>
+        XCTAssertEqual(try markers("1.\n\n2. b"), "1 2")
+        XCTAssertEqual(try markers("1. a\n2.\n\n3. c"), "1 2 3")
+        // The drawn characters are the marker alone, and the empty item
+        // hangs under its list's widest marker like the others.
+        let paragraphs = try paragraphs(try XCTUnwrap(parse("1.\n1. b").first))
+        XCTAssertEqual(paragraphs.map(\.text), ["1. ", "2. b"])
+        XCTAssertEqual(paragraphs[0].style?.headIndent, paragraphs[1].style?.headIndent)
+        // `- [ ]` alone is no task: <ul><li>[ ]</li><li>b</li></ul>
+        XCTAssertEqual(try rows("- [ ]\n- b"), ["• [ ] | • b"])
+        // A tab after a bullet: <ul><li>x</li></ul>, <ul><li></li></ul>
+        XCTAssertEqual(try rows("-\tx"), ["• x"])
+        XCTAssertEqual(try rows("-\t"), ["•"])
+        XCTAssertEqual(try rows("1.\tx"), ["1. x"])
+    }
+
+    /// The line after an empty item, indented to its content column, is the
+    /// item's text, drawn on the marker's line.
+    func testTheNextLineIndentedToAnEmptyItemIsItsText() throws {
+        // <ul><li>b</li></ul>
+        XCTAssertEqual(try rows("- \n  b"), ["• b"])
+        XCTAssertEqual(try rows("-\n  b"), ["• b"])
+        XCTAssertEqual(try rows("-  \n  b"), ["• b"], "trailing spaces on a marker are no hard break")
+        // <ol><li>b</li></ol>
+        XCTAssertEqual(try rows("1.\n   b"), ["1. b"])
+        XCTAssertEqual(try rows("1)\n   b"), ["1. b"])
+        // <ul><li>a</li><li>b</li><li>c</li></ul>
+        XCTAssertEqual(try rows("- a\n- \n  b\n- c"), ["• a | • b | • c"])
+        // <ol><li><p>a</p></li><li><p>b</p></li></ol>
+        XCTAssertEqual(try rows("1. a\n\n2.\n   b"), ["1. a", "2. b"])
+        // <ul><li>b<br>c</li></ul>: a lazy line goes on with that text
+        XCTAssertEqual(try rows("-\n  b\nc"), ["• b c"])
+        // A task: <ul class="contains-task-list"><li class="task-list-item"><input …> x</li></ul>
+        XCTAssertEqual(try rows("-\n  [ ] x"), ["☐ x"])
+        // A block as the item's first content is the item's:
+        // <ul><li><pre><code>code</code></pre></li></ul>
+        XCTAssertEqual(try rows("-\n      code"), ["•", "C>:code"])
+        // <ol><li><img></li><li>b</li></ol>: the list goes on past it
+        XCTAssertEqual(try markers("1.\n   ![a](x.png)\n2. b"), "1 2")
+    }
+
+    /// An empty item opens no paragraph: a line short of its content column
+    /// is not the item's, and a blank line ends an item with nothing in it
+    /// (CommonMark: "a list item can begin with at most one blank line").
+    func testAnEmptyItemOpensNoParagraph() throws {
+        // <ul><li></li></ul><p>b</p>
+        XCTAssertEqual(try rows("- \nb"), ["•", "b"])
+        // <ol><li></li></ol><p>b</p>
+        XCTAssertEqual(try rows("1.\n  b"), ["1.", "b"])
+        // <ol><li></li></ol><p>b<br>2. c</p>: `2. c` cannot interrupt `b`
+        XCTAssertEqual(try rows("1.\nb\n2. c"), ["1.", "b 2. c"])
+        // <ol><li></li></ol><p>b</p>, <ul><li></li></ul><p>b</p>
+        XCTAssertEqual(try rows("1. \n\n   b"), ["1.", "b"])
+        XCTAssertEqual(try rows("-\n\n  b"), ["•", "b"])
+        // <ul><li>a</li><li></li></ul><p>c</p>
+        XCTAssertEqual(try rows("- a\n- \n\n  c"), ["• a | •", "c"])
+        // …and that paragraph is no item's: no item column.
+        for markdown in ["1. \n\n   b", "-\n\n  b", "- a\n- \n\n  c", "- \nb"] {
+            let last = try XCTUnwrap(parse(markdown).last)
+            XCTAssertNil(try paragraphs(last).first?.style, markdown.debugDescription)
+        }
+        // <ol><li></li></ol><p>b<br>2. x</p>
+        XCTAssertEqual(try rows("1. \n\n   b\n2. x"), ["1.", "b 2. x"])
+        // A link definition may follow: no paragraph is open.
+        // <ul><li></li></ul><p><a href="http://e.com">x</a></p>, the same for
+        // `- a⏎-⏎[x]: …` and `-⏎  [x]: …`.
+        for markdown in ["-\n[x]: http://e.com\n\n[x]", "- a\n-\n[x]: http://e.com\n\n[x]",
+                         "-\n  [x]: http://e.com\n\n[x]"] {
+            guard case .text(let last) = try XCTUnwrap(parse(markdown).last).content else {
+                XCTFail(markdown.debugDescription); continue
+            }
+            XCTAssertEqual(String(last.characters).trimmingCharacters(in: .whitespacesAndNewlines), "x",
+                           markdown.debugDescription)
+            XCTAssertNotNil(last.runs.first(where: { $0.link != nil }), markdown.debugDescription)
+        }
+        // A line without `>` after a quote's empty item is not the quote's:
+        // <blockquote><ul><li></li></ul></blockquote><p>b</p>
+        XCTAssertEqual(try rows("> -\nb"), ["blockquote", "b"])
+        // Inside the quote (whose lines QuickMD draws literally) the empty
+        // item is a line of its own, not "- b":
+        // <blockquote><ul><li></li></ul><p>b</p></blockquote>
+        guard case .blockquote(let quote, _) = try XCTUnwrap(parse("> - \n> b").first).content else {
+            return XCTFail("quote")
+        }
+        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters), "-\nb")
+        // Against the document, an empty item ends a quote and a footnote:
+        // <blockquote><p>a</p></blockquote><ol><li></li></ol>
+        XCTAssertEqual(try rows("> a\n1."), ["blockquote", "1."])
+        XCTAssertEqual(try rows("> a\n-"), ["blockquote", "•"])
+        XCTAssertFalse(MarkdownBlockParser.startsNoBlock("1."))
+        XCTAssertFalse(MarkdownBlockParser.startsNoBlock("-"))
+        // <ol><li></li></ol><p>x<sup>1</sup></p>… the note is "a"
+        let footnote = try rows("[^1]: a\n1.\n\nx[^1]")
+        XCTAssertEqual(footnote.first, "1.")
+        XCTAssertTrue(footnote.last?.hasSuffix("1. a") == true, "\(footnote)")
+    }
+
+    /// An empty item cannot interrupt a paragraph: under plain text it is
+    /// that text, under an item's text only when it reaches the item's
+    /// content column; short of it, it is the next item.
+    func testAnEmptyItemCannotInterruptAParagraph() throws {
+        // <p>para<br>1.<br>more</p> (soft breaks)
+        XCTAssertEqual(try rows("para\n1. \nmore"), ["para 1. more"])
+        // <ul><li>a<br>1.</li></ul>, <ol><li>a<br>2.</li></ol>
+        XCTAssertEqual(try rows("- a\n  1."), ["• a 1."])
+        XCTAssertEqual(try rows("1. a\n   2."), ["1. a 2."])
+        // <ul><li>a</li><li></li></ul>: short of the content column
+        XCTAssertEqual(try rows("- a\n -"), ["• a | •"])
+        XCTAssertEqual(try rows("- a  \n-"), ["• a | •"])
+        // <p>para<br>1.</p>: after a hard break it is text on its own line
+        XCTAssertEqual(try rows("para  \n1."), ["para | 1."])
+        let afterBreak = try paragraphs(try XCTUnwrap(parse("para  \n1.").first))
+        XCTAssertNil(afterBreak.last?.style, "text, no list item")
+        XCTAssertEqual(MarkdownRenderer.asParagraphText("  -"), "  \\-")
+        XCTAssertEqual(MarkdownRenderer.asParagraphText("12) x"), "12\\) x")
+        XCTAssertEqual(MarkdownRenderer.asParagraphText("text"), "text")
+        XCTAssertFalse(MarkdownRenderer.canInterruptParagraph("1."))
+        XCTAssertFalse(MarkdownRenderer.canInterruptParagraph("- "))
+    }
+
+    /// An empty item can interrupt no paragraph it is INSIDE: under an
+    /// item's later paragraph, a marker short of that item's content column
+    /// is outside it and the next item (round 2: it was the paragraph's
+    /// text, "para 1.").
+    func testAnEmptyItemOutsideTheParagraphsItemIsTheNextItem() throws {
+        // <ul><li><p>a</p><p>para</p></li></ul><ol><li></li></ol>
+        XCTAssertEqual(try rows("- a\n\n  para\n1."), ["• a", "para", "1."])
+        XCTAssertEqual(try markers("- a\n\n  para\n1."), "• 1")
+        // <ol><li><p>a</p><p>b</p></li><li></li><li><p>c</p></li></ol>
+        XCTAssertEqual(try markers("1. a\n\n   b\n2.\n3. c"), "1 2 3")
+        // After a lazy line too: <ul><li><p>a</p><p>b<br>c</p></li></ul><ol><li></li></ol>
+        XCTAssertEqual(try rows("- a\n\n  b\nc\n1."), ["• a", "b c", "1."])
+        // Inside the item's column it is the paragraph's text:
+        // <ul><li><p>a</p><p>b<br>1.</p></li></ul>
+        XCTAssertEqual(try rows("- a\n\n  b\n  1."), ["• a", "b 1."])
+        // At the top level a paragraph takes it, as before: <p>text<br>1.</p>
+        XCTAssertEqual(try rows("text\n1."), ["text 1."])
+    }
+
+    /// The same for an item numbered other than 1 (round 3): it may not
+    /// interrupt a paragraph it is inside, but at the margin under an
+    /// item's later paragraph it is outside that item, so it is the next
+    /// item — of the same list, which counts on, or of a new one, which
+    /// starts at its own number (`orderedMarkers`). 1.16 drew "b 2. x".
+    func testANumberedItemOutsideTheParagraphsItemIsTheNextItem() throws {
+        // <ol><li><p>a</p><p>b</p></li><li><p>x</p></li></ol>
+        XCTAssertEqual(try rows("1. a\n\n   b\n2. x"), ["1. a", "b", "2. x"])
+        XCTAssertEqual(try markers("1. a\n\n   b\n2. x"), "1 2")
+        // After a lazy line too: <ol><li><p>a</p><p>b<br>c</p></li><li><p>x</p></li></ol>
+        XCTAssertEqual(try rows("1. a\n\n   b\nc\n2. x"), ["1. a", "b c", "2. x"])
+        // <ul><li><p>a</p><p>b</p></li></ul><ol start="2"><li>x</li></ol>
+        XCTAssertEqual(try rows("- a\n\n  b\n2. x"), ["• a", "b", "2. x"])
+        XCTAssertEqual(try markers("- a\n\n  b\n2. x"), "• 2")
+        // <ul>…</ul><ol><li>x</li></ol>
+        XCTAssertEqual(try rows("- a\n\n  b\n1. x"), ["• a", "b", "1. x"])
+        // A bullet always could: <ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul>
+        XCTAssertEqual(try rows("- a\n\n  b\n- c"), ["• a", "b", "• c"])
+        // Inside a quote, whose body is drawn as its lines, the same lines
+        // (the quote's joining reads the items of its own body):
+        // <blockquote><ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul></blockquote>
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> - c\nlazy"), ["- a", "", "  b", "- c lazy"])
+        // <blockquote><ol><li><p>a</p><p>b</p></li><li><p>x</p></li></ol></blockquote>
+        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n> 2. x"), ["1. a", "", "   b", "2. x"])
+        // <blockquote><ul>…</ul><ol start="2"><li>x</li></ol></blockquote>
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 2. x"), ["- a", "", "  b", "2. x"])
+        // An empty item too (round 2 fixed it only outside quotes):
+        // <blockquote><ul>…</ul><ol><li></li></ol></blockquote>
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 1."), ["- a", "", "  b", "1."])
+        // <blockquote><ol><li><p>a</p><p>b<br>2. x</p></li></ol></blockquote>
+        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n>    2. x"), ["1. a", "", "   b 2. x"])
+        // <blockquote><p>para<br>2. x</p></blockquote>
+        XCTAssertEqual(try quoteLines("> para\n> 2. x"), ["para 2. x"])
+        // Inside the item's column it is the paragraph's text:
+        // <ol><li><p>a</p><p>b<br>2. x</p></li></ol>
+        XCTAssertEqual(try rows("1. a\n\n   b\n   2. x"), ["1. a", "b 2. x"])
+        // At the top level too, as in 1.16: <p>para<br>2. x</p>
+        XCTAssertEqual(try rows("para\n2. x"), ["para 2. x"])
+        // The definitions pre-pass reads `2. x` as an item as well: the lines
+        // after it are its text (<li><p>x<br>--<br>[x]: …</p></li>, `[x]`
+        // undefined).
+        XCTAssertFalse(try lastBlockDefinesX("1. a\n\n   b\n2. x\n--\n[x]: http://e.com\n\n[x]"))
+        XCTAssertEqual(try rows("1. a\n\n   b\n2. x\n--\n[x]: http://e.com\n\n[x]").prefix(3),
+                       ["1. a", "b", "2. x -- [x]: http://e.com"])
+    }
+
+    /// The lines a document's only quote shows (`quotedBodyLines`; a blank
+    /// line as "").
+    private func quoteLines(_ markdown: String) throws -> [String] {
+        let quotes = parse(markdown).compactMap { block -> String? in
+            if case .blockquote(let content, _) = block.content { return content }
+            return nil
+        }
+        let content = try XCTUnwrap(quotes.first, "no quote in \(markdown)")
+        XCTAssertEqual(quotes.count, 1, markdown)
+        return MarkdownRenderer.quotedBodyLines(content).map { line in
+            if case .text(let text) = line { return text }
+            return ""
+        }
+    }
+
+    /// The white space after a marker is drawn as spaces: a tab stands for
+    /// the columns up to its tab stop (GitHub: `-⇥⇥x` is an item whose
+    /// content is the indented code "  x"; QuickMD draws the text with its
+    /// indent, as `-      x` always was). A raw tab jumped to the text
+    /// view's own tab stop.
+    func testATabAfterAMarkerIsDrawnAsSpaces() throws {
+        for (markdown, drawn) in [("-\t\tx", "•     x"), ("- \tx", "•   x"), ("1.\t\tx", "1.     x")] {
+            let text = try rows(markdown).joined()
+            XCTAssertFalse(text.contains("\t"), markdown.debugDescription)
+            XCTAssertEqual(text, drawn, markdown.debugDescription)
+        }
+    }
+
+    /// Known deviations kept (QuickMD's line model): an empty item followed
+    /// by an item line indented to it stays two lines, the second one
+    /// level deeper (GitHub nests it INSIDE the empty item,
+    /// `<ul><li><ul><li>x</li></ul></li></ul>`).
+    func testKnownDeviationsOfEmptyItems() throws {
+        XCTAssertEqual(try rows("-\n  - x"), ["• | • x"])
+    }
+
+    // MARK: - Setext headings with one or two dashes
+
+    /// `foo⏎-` and `foo⏎--` are headings, as `foo⏎---` always was.
+    func testOneOrTwoDashesUnderTextMakeAHeading() throws {
+        // <h2>text</h2> for each
+        for markdown in ["text\n-", "text\n--", "text\n- ", "text\n---", "text\n -"] {
+            XCTAssertEqual(try rows(markdown), ["H2:text"], markdown.debugDescription)
+        }
+        // <h2>para</h2><p>more</p>
+        XCTAssertEqual(try rows("para\n- \nmore"), ["H2:para", "more"])
+        // <h2>foo</h2><ul><li>b</li></ul>
+        XCTAssertEqual(try rows("foo\n-\n- b"), ["H2:foo", "• b"])
+        // <p>text</p><hr>: a spaced rule is no underline
+        XCTAssertEqual(try rows("text\n- - -"), ["text", "HR"])
+        // Under an item's text at the margin: <ul><li>a</li><li></li></ul>
+        // and <ul><li>a<br>--</li></ul> (a lazy line)
+        XCTAssertEqual(try rows("- a\n-"), ["• a | •"])
+        XCTAssertEqual(try rows("- a\n--"), ["• a --"])
+        // <h2>para</h2><p><a href="http://e.com">x</a></p>: the heading
+        // ends the paragraph, so the definition defines.
+        let defined = try rows("para\n-\n[x]: http://e.com\n\n[x]")
+        XCTAssertEqual(defined, ["H2:para", "x"])
+        // Under an item's text the underline is lazy text, and so is the
+        // definition after it: <ul><li>a<br>--<br>[x]: <a …>http://e.com</a></li></ul><p>[x]</p>
+        // (the same for `===`, which the pre-pass read as a heading's end
+        // until 1.16).
+        for underline in ["--", "==="] {
+            let lazy = try rows("- a\n\(underline)\n[x]: http://e.com\n\n[x]")
+            XCTAssertEqual(lazy, ["• a \(underline) [x]: http://e.com", "[x]"], underline)
+        }
+        // In a quote: <blockquote><h2>a</h2></blockquote><p>b</p> — the
+        // underline ends the quote's paragraph, `b` is not lazily the quote's.
+        XCTAssertEqual(try rows("> a\n> -\nb"), ["blockquote", "b"])
+        // Source Edit tints both lines as the heading.
+        let text = "foo\n--\nbody" as NSString
+        let spans = SourceTint.spans(for: parse(text as String), lineStarts: SourceEditSupport.lineStarts(in: text),
+                                     in: text)
+        XCTAssertEqual(spans.map { text.substring(with: $0.range) }, ["foo\n--"])
+        XCTAssertEqual(spans.map(\.kind), [.heading])
+    }
+
+    /// The text of a link definition after `markdown`'s last block: "x" and
+    /// a link when `[x]` was defined, "[x]" when it was not.
+    private func lastBlockDefinesX(_ markdown: String) throws -> Bool {
+        guard case .text(let last) = try XCTUnwrap(parse(markdown).last).content else { return false }
+        return String(last.characters).trimmingCharacters(in: .whitespacesAndNewlines) == "x"
+            && last.runs.contains(where: { $0.link != nil })
+    }
+
+    /// An underline counts only inside the item the paragraph is in: under
+    /// an item's later paragraph, a line at the margin is outside it — `-`
+    /// is the next item, `--` and `===` lazy text, `---` a rule (round 2:
+    /// each made the paragraph a heading at the margin).
+    func testAnUnderlineCountsOnlyInsideTheParagraphsItem() throws {
+        // <ul><li><p>a</p><p>b</p></li><li></li><li><p>c</p></li></ul>
+        XCTAssertEqual(try rows("- a\n\n  b\n-\n- c"), ["• a", "b", "• | • c"])
+        // <ul><li><p>a</p><p>b<br>--</p></li></ul>, the same for ===
+        XCTAssertEqual(try rows("- a\n\n  b\n--"), ["• a", "b --"])
+        XCTAssertEqual(try rows("- a\n\n  b\n==="), ["• a", "b ==="])
+        // <ol><li><p>a</p><p>b</p></li></ol><ul><li></li></ul>
+        XCTAssertEqual(try rows("1. a\n\n   b\n-"), ["1. a", "b", "•"])
+        // <ul><li><p>a</p><p>b</p></li></ul><hr>
+        XCTAssertEqual(try rows("- a\n\n  b\n---"), ["• a", "b", "HR"])
+        // The paragraph stays the item's (drawn at its text).
+        let blocks = parse("- a\n\n  b\n--")
+        XCTAssertEqual(try paragraphs(blocks[1]).first?.style?.headIndent,
+                       try paragraphs(blocks[0]).first?.style?.headIndent)
+        // The definitions pre-pass reads it so too:
+        // <ul>…<li></li></ul><p><a href="http://e.com">x</a></p> and
+        // <ul><li><p>a</p><p>b<br>--<br>[x]: …</p></li></ul><p>[x]</p>
+        XCTAssertTrue(try lastBlockDefinesX("- a\n\n  b\n-\n[x]: http://e.com\n\n[x]"))
+        XCTAssertFalse(try lastBlockDefinesX("- a\n\n  b\n--\n[x]: http://e.com\n\n[x]"))
+    }
+
+    /// An underline indented four or more columns past the paragraph's
+    /// content is its text (`<p>foo<br>--</p>`; round 2: 1.17 made it a
+    /// heading, as 1.16 did with `===`). Up to three columns it underlines
+    /// (`<h2>foo</h2>`). Three or more dashes keep 1.16's heading at any
+    /// indent (GitHub: text): without it the line would be a rule.
+    func testAnUnderlineIndentedFourColumnsIsText() throws {
+        XCTAssertEqual(try rows("foo\n    --"), ["foo --"])
+        XCTAssertEqual(try rows("foo\n    -"), ["foo -"])
+        XCTAssertEqual(try rows("foo\n\t--"), ["foo --"])
+        XCTAssertEqual(try rows("foo\n    ==="), ["foo ==="])
+        XCTAssertEqual(try rows("foo\n   --"), ["H2:foo"])
+        XCTAssertEqual(try rows("foo\n    ---"), ["H2:foo"], "kept from 1.16 (GitHub: text)")
+        // Under an item's paragraph the columns count from its content:
+        // <ul><li><p>a</p><h2>b</h2></li></ul> (the heading at the margin:
+        // headings inside items are not drawn there yet).
+        XCTAssertEqual(try rows("- a\n\n  b\n     --"), ["• a", "H2:b"])
+        XCTAssertEqual(try rows("- a\n\n  b\n      --"), ["• a", "b --"])
+        // In a quote: <blockquote><p>foo<br>--</p></blockquote>, then the
+        // next line is lazily the quote's.
+        XCTAssertEqual(try rows("> foo\n>     --\nbar"), ["blockquote"])
+        // Source Edit tints the whole title, the indented `--` inside it:
+        // <h2>foo<br>--<br>bar</h2>
+        let text = "foo\n    --\nbar\n--\nbody" as NSString
+        let spans = SourceTint.spans(for: parse(text as String), lineStarts: SourceEditSupport.lineStarts(in: text),
+                                     in: text)
+        XCTAssertEqual(spans.map { text.substring(with: $0.range) }, ["foo\n    --\nbar\n--"])
+        // …and what the parser reads under an item's later paragraph: the
+        // underline 3 columns past the item's content (round 3: the tint
+        // stopped at "  b").
+        let inItem = "- a\n\n  b\n     --\nnext" as NSString
+        let blocks = parse(inItem as String)
+        XCTAssertEqual(try rows(inItem as String), ["• a", "H2:b", "next"])
+        let tinted = SourceTint.spans(for: blocks, lineStarts: SourceEditSupport.lineStarts(in: inItem), in: inItem)
+            .filter { $0.kind == .heading }
+        XCTAssertEqual(tinted.map { inItem.substring(with: $0.range) }, ["  b\n     --"])
+    }
+
+    /// After an empty item a paragraph starts afresh, so an underline makes
+    /// it a heading (`<ul><li></li></ul><h2>b</h2>`; round 2: "b -").
+    func testAParagraphAfterAnEmptyItemMayBeAHeading() throws {
+        XCTAssertEqual(try rows("-\nb\n-"), ["•", "H2:b"])
+        XCTAssertEqual(try rows("1.\nfoo\n--"), ["1.", "H2:foo"])
+        // The empty item's own text is not: <ul><li>b<br>--</li></ul> is
+        // GitHub's `-⏎  b⏎--`.
+        XCTAssertEqual(try rows("-\n  b\n--"), ["• b --"])
+    }
+
+    /// Under a definition with terms above it, one or two dashes leave the
+    /// definition list as 1.16 drew it (round 2: the terms and definition
+    /// became one heading). Three dashes are a heading, as in 1.16.
+    func testADefinitionListKeepsOneOrTwoDashesUnderIt() throws {
+        XCTAssertEqual(try rows("Term\n: def\n--"), ["Term | def", "--"])
+        XCTAssertEqual(try rows("Term\n: def\n-").first, "Term | def")
+        XCTAssertEqual(try rows("Term\n: def\n---").first, "H2:Term\n: def")
+    }
+
+    // MARK: - Markers nested on an item line
+
+    /// A marker at the start of an item's text is a list nested on that line
+    /// (GitHub draws them side by side): every marker is drawn, the text
+    /// hangs under the innermost.
+    func testAMarkerAtTheStartOfAnItemsTextIsANestedList() throws {
+        // <ul><li><ul><li>x</li></ul></li></ul>
+        XCTAssertEqual(try rows("- - x"), ["• • x"])
+        XCTAssertEqual(try rows("* * x"), ["• • x"])
+        XCTAssertEqual(try rows("- + x"), ["• • x"])
+        XCTAssertEqual(try rows("-  - x"), ["• • x"])
+        // <ul><li><ul><li></li></ul></li></ul>
+        XCTAssertEqual(try rows("* *"), ["• •"])
+        XCTAssertEqual(try rows("- -"), ["• •"])
+        // <ul><li><ul><li><ul><li>x</li></ul></li></ul></li></ul>
+        XCTAssertEqual(try rows("- - - x"), ["• • • x"])
+        // <ul><li><ul><li>-x</li></ul></li></ul>
+        XCTAssertEqual(try rows("- - -x"), ["• • -x"])
+        // <ul><li><ol><li>x</li></ol></li></ul>, <ol><li><ul><li>x</li></ul></li></ol>
+        XCTAssertEqual(try rows("- 1. x"), ["• 1. x"])
+        XCTAssertEqual(try rows("1. - x"), ["1. • x"])
+        XCTAssertEqual(try rows("1) - x"), ["1. • x"])
+        XCTAssertEqual(try rows("- 1."), ["• 1."])
+        // <ol><li><ol start="2"><li>x</li></ol></li></ol>
+        XCTAssertEqual(try rows("1. 2. x"), ["1. 2. x"])
+        // A task nested on the line: <ul><li><ul class="contains-task-list"><li …><input …> x</li></ul></li></ul>;
+        // a box first keeps the rest as text: <li …><input …> - x</li>
+        XCTAssertEqual(try rows("- - [ ] x"), ["• ☐ x"])
+        XCTAssertEqual(try rows("- [ ] - x"), ["☐ - x"])
+        // A rule as an item's text (`<li><hr></li>` on GitHub) stays the
+        // item's text, as before: a row cannot draw a rule after a marker.
+        XCTAssertEqual(try rows("- * * *"), ["• * * *"])
+        XCTAssertEqual(try rows("* - - -"), ["• - - -"])
+        // The whole line a rule is a rule.
+        XCTAssertEqual(try rows("- - -"), ["HR"])
+        // The text hangs under the inner marker, which sits where an item of
+        // its level does (`testItemsUnderANestedMarkerLineUpWithIt`): the
+        // text where a level-1 item's text is.
+        XCTAssertEqual(try firstTextX("- - a"), try firstTextX("  - a"), accuracy: 0.5)
+        XCTAssertEqual(try firstTextX("1. - a"), try firstTextX("   - a"), accuracy: 0.5)
+        // Only the box takes the checkbox colour; the outer bullet keeps the
+        // text colour (the roles, not the values: `MarkdownTheme`).
+        let checked = try XCTUnwrap(parse("- - [x] done").first)
+        guard case .text(let attributed) = checked.content else { return XCTFail("text") }
+        let string = try NSAttributedString(attributed, including: \.appKit)
+        func colour(of character: String) -> NSColor? {
+            let at = (string.string as NSString).range(of: character).location
+            return string.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor
+        }
+        XCTAssertEqual(colour(of: "•"), NSColor(theme.textColor))
+        XCTAssertEqual(colour(of: "☑"), NSColor(theme.checkboxColor))
+    }
+
+    /// The nested list goes on below its line: an item there at the nested
+    /// marker's column is its next item, counted on.
+    func testANestedListOnAnItemLineGoesOnBelowIt() throws {
+        // <ol><li><ol><li>a</li><li>b</li></ol></li></ol>
+        XCTAssertEqual(try rows("1. 1. a\n   1. b"), ["1. 1. a | 2. b"])
+        // <ol><li><ol start="5"><li>a</li><li>b</li></ol></li></ol>
+        XCTAssertEqual(try rows("1. 5. a\n   1. b"), ["1. 5. a | 6. b"])
+        // <ul><li><ol><li>a</li><li>b</li></ol></li></ul>
+        XCTAssertEqual(try rows("- 1. a\n  1. b"), ["• 1. a | 2. b"])
+        // The outer list counts on too: <ol><li><ol><li>a</li></ol></li><li>b</li></ol>
+        XCTAssertEqual(try rows("1. 1. a\n1. b"), ["1. 1. a | 2. b"])
+        // <ul><li><ul><li>a</li><li>b</li></ul></li></ul>
+        XCTAssertEqual(try rows("- - a\n  - b"), ["• • a | • b"])
+        // <ol><li><ul><li><p>a</p><p>para</p></li></ul></li><li><p>b</p></li></ol>
+        XCTAssertEqual(try markers("1. - a\n\n     para\n\n2. b"), "1 2")
+        // A later paragraph of the inner item starts at its text:
+        // <ul><li><ul><li><p>a</p><p>para</p></li></ul></li></ul>
+        let blocks = parse("- - a\n\n    para")
+        XCTAssertEqual(blocks.count, 2)
+        let item = try XCTUnwrap(paragraphs(blocks[0]).first?.style?.headIndent)
+        XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent), item, accuracy: 0.01)
+    }
+
+    /// A block indented to the OUTER item of a nested-marker line is that
+    /// item's: at its text, after the first marker only, and it keeps the
+    /// outer list counting (round 2: it sat at the inner item's text).
+    /// An owner is an item line AND its marker's depth on it
+    /// (`ListNesting.Owner`).
+    func testABlockOfTheOuterItemOfANestedLineSitsAtItsText() throws {
+        let outerText = try firstTextX("- x")
+        // <ul><li><ul><li>a</li></ul><p>para</p></li></ul>
+        var blocks = parse("- - a\n\n  para")
+        XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent), outerText, accuracy: 0.01)
+        // <ul><li><ul><li></li></ul>b</li></ul>
+        blocks = parse("- -\n  b")
+        XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent), outerText, accuracy: 0.01)
+        // A fenced block of the outer item: <ul><li><ul><li>a</li></ul><pre>…</pre></li></ul>
+        blocks = parse("- - a\n\n  ```\n  code\n  ```")
+        XCTAssertEqual(blocks[1].listIndent, outerText, accuracy: 0.01)
+        // An ordered outer item: the paragraph at its list's text edge.
+        // <ol><li><ul><li>a</li></ul><p>para</p></li><li><p>b</p></li></ol>
+        blocks = parse("1. - a\n\n   para\n\n2. b")
+        XCTAssertEqual(try XCTUnwrap(paragraphs(blocks[1]).first?.style?.headIndent),
+                       try XCTUnwrap(paragraphs(blocks[2]).first?.style?.headIndent), accuracy: 0.01)
+        // The INNER item's paragraph keeps the inner list counting:
+        // <ol><li><ol><li><p>a</p><p>para</p></li><li><p>b</p></li></ol></li></ol>
+        XCTAssertEqual(try markers("1. 1. a\n\n      para\n\n   1. b"), "1 2")
+        XCTAssertEqual(try rows("1. 1. a\n\n      para\n\n   1. b").last, "2. b")
+    }
+
+    /// Lays `string` out as the text views do (TextKit 1, no padding) and
+    /// returns the x of the `occurrence`-th `character` on the line that
+    /// starts with paragraph `paragraph`.
+    private func xOf(_ character: Character, occurrence: Int = 0, paragraph: Int,
+                     in string: NSAttributedString) throws -> CGFloat {
+        let storage = NSTextStorage(attributedString: string)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 900, height: 10_000))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        let text = string.string as NSString
+        var ranges: [NSRange] = []
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) { _, range, _, _ in
+            ranges.append(range)
+        }
+        let line = text.substring(with: ranges[paragraph])
+        let offsets = line.indices.filter { line[$0] == character }.map { line.distance(from: line.startIndex, to: $0) }
+        let offset = try XCTUnwrap(offsets.dropFirst(occurrence).first, "\(character) in \(line)")
+        let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: ranges[paragraph].location + offset, length: 1),
+                                        actualCharacterRange: nil)
+        return manager.boundingRect(forGlyphRange: glyphs, in: container).minX
+    }
+
+    /// The items on the lines below a nested-marker line sit exactly under
+    /// its inner marker, and their text under its text (round 2: 1.4 to
+    /// 8.1 pt off) — measured in the string the measurer hands the view
+    /// (`MeasuredBlocks.converted`), so view and measurer agree. The
+    /// characters stay "• • a": the gap is a kern on the space before the
+    /// inner marker.
+    func testItemsUnderANestedMarkerLineUpWithIt() throws {
+        // (markdown, the inner marker's character on line 0 / the sibling's
+        // on line 1, compared at that character: a number's period)
+        let cases: [(String, Character, Int)] = [
+            ("- - a\n  - b", "•", 1),          // <ul><li><ul><li>a</li><li>b</li></ul></li></ul>
+            ("- 1. a\n  2. b", ".", 0),        // <ul><li><ol><li>a</li><li>b</li></ol></li></ul>
+            ("1. - a\n   - b", "•", 0),        // <ol><li><ul><li>a</li><li>b</li></ul></li></ol>
+            ("10. - a\n    - b", "•", 0),      // <ol start="10"><li><ul><li>a</li><li>b</li></ul></li></ol>
+            ("1. - a\n   - b\n2. c", "•", 0),  // the outer list's widest number reaches past the indent
+        ]
+        for (markdown, marker, occurrence) in cases {
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 640,
+                                                       math: nil)
+            let string = try XCTUnwrap(measured.converted[blocks[0].id], markdown)
+            XCTAssertEqual(string.string, try NSAttributedString(XCTUnwrap(textOf(blocks[0])), including: \.appKit).string)
+            let inner = try xOf(marker, occurrence: occurrence, paragraph: 0, in: string)
+            let sibling = try xOf(marker, paragraph: 1, in: string)
+            XCTAssertEqual(inner, sibling, accuracy: 0.5, "marker: \(markdown.debugDescription)")
+            let innerText = try xOf("a", paragraph: 0, in: string)
+            let siblingText = try xOf("b", paragraph: 1, in: string)
+            XCTAssertEqual(innerText, siblingText, accuracy: 0.5, "text: \(markdown.debugDescription)")
+            // The wrapped lines hang there too.
+            let style = try XCTUnwrap(string.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertEqual(style.headIndent, innerText, accuracy: 0.5, markdown.debugDescription)
+        }
+        XCTAssertEqual(try rows("1. - a\n   - b"), ["1. • a | • b"], "the characters are the markers, no padding")
+    }
+
+    private func textOf(_ block: MarkdownBlock) -> AttributedString? {
+        if case .text(let attributed) = block.content { return attributed }
+        return nil
+    }
+
+    // MARK: - Cost
+
+    /// Empty items, their text lines and nested markers parse in linear
+    /// time; so does one long line of markers (no rule: it ends in text),
+    /// which reads at most `maxMarkersPerLine` of them.
+    func testListMarkersParseInLinearTime() {
+        let parser = MarkdownBlockParser(theme: theme)
+        let unit = "-\n  text\n1.\n- - x\n1. 1. y\n   2. z\n\nparagraph\n-\n\n"
+        let document = CostScaling.compare(small: 200, limit: 24) { n in
+            let markdown = String(repeating: unit, count: n)
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(document.ratio, 24, "\(document) (quadratic would be ~64×)")
+        let line = CostScaling.compare(small: 20_000, limit: 24) { n in
+            let markdown = String(repeating: "- ", count: n) + "x"
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(line.ratio, 24, "\(line) (quadratic would be ~64×)")
+        // One paragraph of lines each over an underline that does not count
+        // (indented four columns): every line asks where its paragraph
+        // starts (`ListNesting.setextParagraph`, a binary search).
+        let lazy = CostScaling.compare(small: 2_000, limit: 24) { n in
+            let markdown = String(repeating: "text\n    --\n", count: n) + "end\n--"
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(lazy.ratio, 24, "\(lazy) (quadratic would be ~64×)")
+        XCTAssertEqual(MarkdownRenderer.itemMarkers(String(repeating: "- ", count: 50) + "x").count,
+                       MarkdownRenderer.maxMarkersPerLine)
+    }
+
+    /// An item line as long as the document, owning as many paragraphs: its
+    /// markers are read once per owner, not once per owned paragraph (round
+    /// 3: 0.5 s on 1.16, 9.4 s at a7a28e1 for 1 000 paragraphs under 20 000
+    /// `- `). And many owners, outer and inner items of nested lines, each
+    /// with paragraphs and a code block: one layout each.
+    func testAnItemOwningManyParagraphsIsReadOnce() {
+        let parser = MarkdownBlockParser(theme: theme)
+        let owned = CostScaling.compare(small: 500, limit: 24) { n in
+            let markdown = String(repeating: "- ", count: n) + "x\n" + String(repeating: "\n  p\n", count: n)
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(owned.ratio, 24, "\(owned) (quadratic would be ~64×)")
+        let owners = CostScaling.compare(small: 100, limit: 24) { n in
+            let unit = "- - x\n\n  outer\n\n    inner\n\n  ```\n  code\n  ```\n1. 1. y\n\n      z\n\n"
+            let markdown = String(repeating: unit, count: n)
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(owners.ratio, 24, "\(owners) (quadratic would be ~64×)")
+    }
+}
