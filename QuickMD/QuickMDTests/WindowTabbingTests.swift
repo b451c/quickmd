@@ -37,9 +37,10 @@ final class WindowTabbingTests: XCTestCase {
 
     private var savedArguments: [String: Any] = [:]
     private var savedSize: (Any?, Any?)
-    /// The Documents sidebar's settings: `apply` floors the remembered size
-    /// with them (T5i), so they are taken out of the runner's defaults.
+    /// The sidebars' settings: `apply` floors the remembered size with them
+    /// (T5i), so they are taken out of the runner's defaults.
     private var savedDocumentList: (Any?, Any?)
+    private var savedContents: Any?
     private var savedAllowsAutomaticTabbing: Bool = true
     /// The separate-windows setting lives here, never in the test runner's
     /// saved defaults: a crash mid-test must not leave it on for later runs.
@@ -54,8 +55,10 @@ final class WindowTabbingTests: XCTestCase {
                      standard.object(forKey: "lastWindowFrameHeight"))
         savedDocumentList = (standard.object(forKey: ColumnFloor.documentListVisibleKey),
                              standard.object(forKey: ColumnFloor.documentListWidthKey))
+        savedContents = standard.object(forKey: ColumnFloor.contentsVisibleKey)
         standard.removeObject(forKey: ColumnFloor.documentListVisibleKey)
         standard.removeObject(forKey: ColumnFloor.documentListWidthKey)
+        standard.removeObject(forKey: ColumnFloor.contentsVisibleKey)
         savedAllowsAutomaticTabbing = NSWindow.allowsAutomaticWindowTabbing
         suite = try TemporaryDefaults("WindowTabbing")
     }
@@ -68,6 +71,7 @@ final class WindowTabbingTests: XCTestCase {
         restore(savedSize.1, forKey: "lastWindowFrameHeight", in: standard)
         restore(savedDocumentList.0, forKey: ColumnFloor.documentListVisibleKey, in: standard)
         restore(savedDocumentList.1, forKey: ColumnFloor.documentListWidthKey, in: standard)
+        restore(savedContents, forKey: ColumnFloor.contentsVisibleKey, in: standard)
         NSWindow.allowsAutomaticWindowTabbing = savedAllowsAutomaticTabbing
         suite?.remove()
         suite = nil
@@ -237,6 +241,17 @@ final class WindowTabbingTests: XCTestCase {
         defaults.set(false, forKey: ColumnFloor.documentListVisibleKey)
         WindowSizeMemory.apply(to: window, in: defaults)
         XCTAssertEqual(window.frame.size, NSSize(width: 450, height: 400), "without the sidebar: the size remembered")
+    }
+
+    /// Contents left on counts in the remembered size too (F2, N5), before
+    /// the document is read.
+    func testTheRememberedSizeIsNoNarrowerThanTheFloorOfContents() {
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
+        defaults.set(true, forKey: ColumnFloor.contentsVisibleKey)
+        let window = FakeWindow(width: 800, height: 400)
+        WindowSizeMemory.apply(to: window, in: defaults)
+        XCTAssertEqual(window.frame.size, NSSize(width: 400 + 220 + 1, height: 400))
     }
 
     func testATabIsSizedAtOnceWithTheGroupsFrame() {

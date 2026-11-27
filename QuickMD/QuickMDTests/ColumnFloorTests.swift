@@ -84,6 +84,32 @@ final class ColumnFloorTests: XCTestCase {
         XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults), ColumnFloor.listWidth)
     }
 
+    /// Contents left on counts at open, before the document is read (F2,
+    /// N5): a window restored too narrow is at its floor from its first
+    /// frame instead of jumping when the headings arrive.
+    func testAWindowOpensWithTheFloorOfContentsWhenTheReaderLeftItOn() throws {
+        let suite = try TemporaryDefaults("ColumnFloor")
+        defer { suite.remove() }
+        let defaults = suite.defaults
+        defaults.set(true, forKey: ColumnFloor.contentsVisibleKey)
+        XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults), required(contents: true))
+        defaults.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults),
+                       required(documentList: 220, contents: true))
+    }
+
+    /// Before the first parse a remembered Contents counts; a document
+    /// without headings shows none.
+    func testContentsCountsUntilTheDocumentTurnsOutToHaveNoHeadings() {
+        func contents(_ headings: ColumnFloor.WindowState.Headings) -> Bool {
+            ColumnFloor.layout(documentListVisible: false, documentListWidth: 220, contentsVisible: true,
+                               state: ColumnFloor.WindowState(headings: headings)).contents
+        }
+        XCTAssertTrue(contents(.unknown))
+        XCTAssertTrue(contents(.some))
+        XCTAssertFalse(contents(.none))
+    }
+
     // MARK: - Never more than the window has
 
     func testTheMinimumIsTheNeedWhenTheWindowHasIt() {
@@ -373,6 +399,43 @@ final class ColumnFloorControllerTests: XCTestCase {
         let controller = attached(window)
         XCTAssertEqual(window.frame.width, 626)
         XCTAssertEqual(controller.viewerMinimum, 626)
+    }
+
+    /// Contents left on counts with the window's first size, before the
+    /// parse (F2, N5): no jump when the headings arrive.
+    func testRememberedContentsCountsBeforeTheFirstParse() {
+        settings.set(true, forKey: ColumnFloor.contentsVisibleKey)
+        let window = StandInWindow(width: 450)
+        let controller = attached(window, state: ColumnFloor.WindowState())
+        XCTAssertEqual(window.frame.width, 400 + 220 + 1)
+        XCTAssertEqual(controller.viewerMinimum, 400 + 220 + 1)
+        controller.stateChanged(withHeadings)
+        XCTAssertEqual(window.frameChanges, 1, "the headings arriving change nothing")
+    }
+
+    /// A document that turns out to have no headings keeps the wider window
+    /// (never shrink); only its minimum goes back to the plain floor.
+    func testADocumentWithoutHeadingsKeepsTheWiderWindow() {
+        settings.set(true, forKey: ColumnFloor.contentsVisibleKey)
+        let window = StandInWindow(width: 450)
+        let controller = attached(window, state: ColumnFloor.WindowState())
+        controller.stateChanged(ColumnFloor.WindowState(headings: .none))
+        XCTAssertEqual(window.frame.width, 621)
+        XCTAssertEqual(window.frameChanges, 1)
+        XCTAssertEqual(controller.viewerMinimum, ColumnFloor.listWidth)
+    }
+
+    /// A new tab is attached as it is created: selected, it grows its group
+    /// for a remembered Contents at once; hidden, it never does (constraint 11).
+    func testANewTabCountsContentsAtCreationOnlyWhenSelected() {
+        settings.set(true, forKey: ColumnFloor.contentsVisibleKey)
+        let hidden = StandInWindow(width: 450)
+        hidden.floorIsSelectedTab = false
+        _ = attached(hidden, state: ColumnFloor.WindowState())
+        XCTAssertEqual(hidden.frameChanges, 0)
+        let selected = StandInWindow(width: 450)
+        _ = attached(selected, state: ColumnFloor.WindowState())
+        XCTAssertEqual(selected.frame.width, 621)
     }
 
     func testAHiddenTabNeitherGrowsNorCarriesTheMinimum() {

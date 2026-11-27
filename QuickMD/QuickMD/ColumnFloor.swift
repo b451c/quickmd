@@ -76,14 +76,16 @@ enum ColumnFloor {
     }
 
     /// The floor a window opened now needs before its document is read: the
-    /// Documents sidebar as the reader left it. Contents counts only once
-    /// the first parse found headings (the view grows the window then, as
-    /// the sidebar appears); Reading Mode starts off.
+    /// sidebars as the reader left them. Contents counts whenever it was
+    /// left on (F2, N5): whether the document has headings is known only
+    /// after the parse, and growing then would be a visible jump; one that
+    /// has none keeps the wider window (never shrink). Reading Mode starts off.
     static func openingRequiredContentWidth(in defaults: UserDefaults) -> CGFloat {
-        guard defaults.bool(forKey: documentListVisibleKey) else { return listWidth }
         let width = (defaults.object(forKey: documentListWidthKey) as? Double).map { CGFloat($0) }
             ?? documentListDefaultWidth
-        return requiredContentWidth(sidebars: sidebarsWidth(documentList: width, contents: false))
+        return requiredContentWidth(sidebars: sidebarsWidth(
+            documentList: defaults.bool(forKey: documentListVisibleKey) ? width : nil,
+            contents: defaults.bool(forKey: contentsVisibleKey)))
     }
 
     /// What the window offers the view, read at the moments the floor is
@@ -195,13 +197,15 @@ extension ColumnFloor {
         var isSideBySide = false
     }
 
-    /// The sidebars a window shows: the shared settings (the Documents
+    /// The sidebars a window counts: the shared settings (the Documents
     /// sidebar and its width, Contents on or off) as `state` lets them show.
+    /// Contents counts until the document turns out to have no headings —
+    /// before the first parse too (F2: the floor at open, no jump later).
     static func layout(documentListVisible: Bool, documentListWidth: CGFloat, contentsVisible: Bool,
                        state: WindowState) -> SidebarLayout {
         guard !state.isReadingMode else { return SidebarLayout(documentList: nil, contents: false) }
         return SidebarLayout(documentList: documentListVisible ? documentListWidth : nil,
-                             contents: contentsVisible && state.headings == .some)
+                             contents: contentsVisible && state.headings != .none)
     }
 
     /// The moment a change of the sidebars is, nil for none: a sidebar that
