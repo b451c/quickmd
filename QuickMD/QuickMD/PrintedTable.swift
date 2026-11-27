@@ -247,6 +247,9 @@ enum PrintedLineCuts {
     /// Draws a block (`draw`, its render closure) alone into a one-page PDF
     /// of `size` and reads where it may be cut: offsets from its top.
     static func cuts(drawing draw: (CGContext) -> Void, size: CGSize) -> [CGFloat] {
+        #if DEBUG
+        scratches.record()
+        #endif
         let data = NSMutableData()
         var box = CGRect(origin: .zero, size: size)
         guard let consumer = CGDataConsumer(data: data),
@@ -278,6 +281,12 @@ enum PrintedLineCuts {
             lower.top > upper.bottom ? (upper.bottom + lower.top) / 2 : nil
         }
     }
+
+    #if DEBUG
+    /// Unit tests only: how many scratch PDFs were drawn to read lines (one
+    /// per block taller than a page, one per table row taller than one).
+    static let scratches = PrintedLayout.Count()
+    #endif
 }
 
 #if DEBUG

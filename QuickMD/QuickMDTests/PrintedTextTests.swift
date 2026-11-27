@@ -643,6 +643,102 @@ final class PrintCutTests: XCTestCase {
                                             ["f"], count: 900)
         try await assertEveryWordPrintedOnce("code", "```\n" + words("c", 90).map { "\($0) a line of code" }
                                                 .joined(separator: "\n") + "\n```", ["c"], count: 90)
+        try await assertEveryWordPrintedOnce("details body", "<details>\n<summary>More</summary>\n\n"
+                                                + words("b", 900).joined(separator: " ") + "\n\n</details>",
+                                            ["b"], count: 900)
+    }
+
+    /// A listing longer than a page (the common case): every line number
+    /// printed exactly once and in order, page by page, wrapped long lines
+    /// among them — no line cut in two, none lost, none on two pages.
+    func testALongCodeBlockPrintsEveryLineOnceInOrder() async throws {
+        let numbers = words("n", 200)
+        let long = " and a long tail that wraps past the edge of the printed column, with " + words("t", 12).joined(separator: " ")
+        let markdown = "```\n" + numbers.enumerated().map { index, number in
+            "\(number) let x = \(index)" + (index % 13 == 5 ? long.replacingOccurrences(of: "t0", with: "t\(index)x") : "")
+        }.joined(separator: "\n") + "\n```"
+        let printed = try await printedPages(markdown, words: numbers)
+        XCTAssertEqual(numbers.filter { printed[$0]?.count != 1 }, [], "every line number printed once")
+        let pages = numbers.compactMap { printed[$0]?.first }
+        XCTAssertEqual(pages, pages.sorted(), "in order")
+        XCTAssertGreaterThan(Set(pages).count, 2, "over pages")
+        let tails = (0..<200).filter { $0 % 13 == 5 }.flatMap { index in (0..<12).map { String(format: "t%dx%03d", index, $0) } }
+        let wrapped = try await printedPages(markdown, words: tails)
+        XCTAssertEqual(tails.filter { wrapped[$0]?.count != 1 }, [], "every word of the wrapped lines once")
+    }
+
+    /// The scratch PDF that reads lines is drawn only for a block taller than
+    /// a page: none for a document without one, one per tall block.
+    func testOnlyATallBlockIsDrawnToReadItsLines() async throws {
+        let short = (0..<30).map { "Paragraph \($0) " + words("s", 40).joined(separator: " ") }.joined(separator: "\n\n")
+        var document = await PDFExportManager.prepare(documentText: short)
+        PrintedLineCuts.scratches.reset()
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+        XCTAssertEqual(PrintedLineCuts.scratches.count, 0, "pages of short blocks: none")
+        document = await PDFExportManager.prepare(documentText: short + "\n\n" + words("l", 900).joined(separator: " ")
+                                                  + "\n\n```\n" + words("c", 90).joined(separator: "\n") + "\n```")
+        PrintedLineCuts.scratches.reset()
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+        XCTAssertEqual(PrintedLineCuts.scratches.count, 2, "one per block taller than a page")
+    }
+
+    /// At a cut the boxes continue as K1 made them: an alert's tint and bar
+    /// and a quote's box run to the cut on one page and from it on the next,
+    /// square there; rounded only at the block's own ends.
+    func testABoxCutByAPageContinuesSquareToTheCut() async throws {
+        // Two columns of ONE colour, so their edges anti-alias alike: the
+        // alert's bar (x 40-43) and the quote's ground. In a corner of radius
+        // 4 the column at x 40.1 starts about 2.5 pt in, the one at x 42.6
+        // under 0.3 pt; at a square edge both start at the same row.
+        for (label, markdown, inner) in [("alert", "> [!NOTE]\n> " + words("a", 900).joined(separator: " "), 42.6),
+                                         ("quote", "> " + words("q", 900).joined(separator: " "), 60.0)] {
+            let document = await PDFExportManager.prepare(documentText: markdown)
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            XCTAssertGreaterThan(pdf.pageCount, 1, label)
+            // The ink's lowest and highest row in a column, in points from
+            // the page's bottom (PDF space).
+            func extent(_ page: Grey, x: CGFloat) -> (bottom: CGFloat, top: CGFloat)? {
+                let column = Int(x * Grey.scale)
+                let rows = (0..<page.height).filter { page.bytes[(page.height - 1 - $0) * page.width + column] < 250 }
+                return rows.first.map { (CGFloat($0) / Grey.scale, CGFloat(rows.last ?? $0) / Grey.scale) }
+            }
+            for index in 0..<pdf.pageCount {
+                let page = try Grey(pdf, page: index), at = "\(label), page \(index + 1)"
+                let edge = try XCTUnwrap(extent(page, x: 40.1), at), middle = try XCTUnwrap(extent(page, x: inner), at)
+                let ownTop = index == 0, ownEnd = index == pdf.pageCount - 1
+                if !ownEnd { XCTAssertLessThan(middle.bottom, 60, "\(at): the box runs down to the cut") }
+                if !ownTop { XCTAssertGreaterThan(middle.top, 740, "\(at): the box starts at the page's top") }
+                if ownTop {
+                    XCTAssertGreaterThan(middle.top - edge.top, 1.5, "\(at): rounded at its own top")
+                } else {
+                    XCTAssertEqual(edge.top, middle.top, accuracy: 0.3, "\(at): square at the cut above")
+                }
+                if ownEnd {
+                    XCTAssertGreaterThan(edge.bottom - middle.bottom, 1.5, "\(at): rounded at its own end")
+                } else {
+                    XCTAssertEqual(edge.bottom, middle.bottom, accuracy: 0.3, "\(at): square at the cut below")
+                }
+            }
+        }
+    }
+
+    /// A page drawn in grey at `scale` pixels per point (US Letter).
+    private struct Grey {
+        static let scale: CGFloat = 4
+        let bytes: [UInt8], width: Int, height: Int
+        init(_ pdf: PDFDocument, page index: Int) throws {
+            let page = try XCTUnwrap(pdf.page(at: index))
+            width = Int(612 * Self.scale); height = Int(792 * Self.scale)
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                                  bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                                  bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.scaleBy(x: Self.scale, y: Self.scale)
+            page.draw(with: .mediaBox, to: context)
+            bytes = Array(UnsafeBufferPointer(start: try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self),
+                                              count: width * height))
+        }
     }
 
     /// One table row taller than a page: all its cells are cut at one gap
