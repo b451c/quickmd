@@ -369,7 +369,7 @@ enum HTMLBlockSyntax {
                     } else if let at = open.lastIndex(where: { $0.name == tag.name }), at > 0 {
                         while open.count > at { closeInnermost() }
                     }
-                case "br" where !tag.isClosing && !inCode:
+                case "br" where !inCode:   // `</br>` too (`lineBreakEnd`)
                     open[open.count - 1].text += " <br> "
                 default:
                     open[open.count - 1].text += " "
@@ -834,7 +834,9 @@ enum HTMLBlockSyntax {
     /// any case: `<br>`, `<br/>`, `<br />`, `<BR>`, with attributes
     /// (`<br class="x">`, `<br clear=all>`), white space before the `>`.
     /// Text, as on GitHub: `< br>`, `<br/ >`, `<br =x>`, `<brx>`, an
-    /// unclosed tag. A closing `</br>` stays text (GitHub drops it).
+    /// unclosed tag. A closing `</br>` (`</BR>`, `</br >`) is a break too:
+    /// browsers read it as `<br>` and GitHub draws one; a closing tag takes
+    /// no attributes and no `/`, so `</br x>` and `</br/>` stay text.
     ///
     /// A tag holding a byte another inline scanner has already read on the
     /// line — `[` `]` `(` `)` a backtick, `$`, `\`, `<` — is text as well
@@ -872,10 +874,18 @@ enum HTMLBlockSyntax {
         }
         guard peek() == UInt8(ascii: "<") else { return nil }
         advance()
+        let isClosing = peek() == UInt8(ascii: "/")
+        if isClosing { advance() }
         guard let b = peek(), b | 0x20 == UInt8(ascii: "b") else { return nil }
         advance()
         guard let r = peek(), r | 0x20 == UInt8(ascii: "r") else { return nil }
         advance()
+        if isClosing {
+            while let byte = peek(), isSpace(byte) { advance() }
+            guard peek() == UInt8(ascii: ">") else { return nil }
+            advance()
+            return i
+        }
         while true {
             var spaced = false
             while let byte = peek(), isSpace(byte) {

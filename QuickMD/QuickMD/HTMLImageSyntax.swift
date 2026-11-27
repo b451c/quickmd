@@ -330,10 +330,12 @@ enum HTMLImageSyntax {
         let name = string(bytes, nameStart..<i).lowercased()
 
         if isClosing {
-            guard closingWrappers.contains(name) else { return .invalid }
+            // `</br>` is a line break as `<br>` is (browsers; GitHub draws
+            // one, `HTMLBlockSyntax.lineBreakEnd`).
+            guard closingWrappers.contains(name) || name == "br" else { return .invalid }
             while i < bytes.count, isWhitespace(bytes[i]) { i += 1 }
             guard i < bytes.count, bytes[i] == UInt8(ascii: ">") else { return .invalid }
-            return .wrapper(end: i + 1, isLineBreak: false, closesLink: name == "a")
+            return .wrapper(end: i + 1, isLineBreak: name == "br", closesLink: name == "a")
         }
 
         let isImage = name == "img"

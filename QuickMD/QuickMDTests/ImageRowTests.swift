@@ -91,6 +91,9 @@ final class ImageRowTests: XCTestCase {
             XCTAssertEqual(shape("![a](a.png)\(tag)![b](b.png)"), ["row:a|b"], tag)
         }
         XCTAssertEqual(shape("![a](a.png)<br>\n![b](b.png)"), ["row:a|b"])
+        // A closing `</br>` is a break as well (B5), between `<img>` tags too.
+        XCTAssertEqual(shape("![a](a.png)</br>![b](b.png)"), ["row:a|b"])
+        XCTAssertEqual(shape("<img src=\"a.png\" alt=\"a\"></br><img src=\"b.png\" alt=\"b\">"), ["row:a|b"])
         XCTAssertEqual(shape("![a](a.png)<br>\n<img src=\"b.png\" alt=\"b\">"), ["row:a|b"])
         XCTAssertEqual(shape("![a](a.png) ![b](b.png)<br>\n![c](c.png) ![d](d.png)"), ["row:a_b|c_d"])
         XCTAssertEqual(shape("![a](a.png)\n![b](b.png)<br>"), ["row:a_b"])

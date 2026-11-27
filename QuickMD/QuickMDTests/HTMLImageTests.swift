@@ -259,7 +259,9 @@ final class HTMLImageTests: XCTestCase {
         for line in ["<span>x</span>", "<p>Some text</p>",
                      "<div>text</div>", "</img>", "<img src=\"a.png\"> caption", "<img src=a.png>text",
                      "<p", "<>", "< img src=a.png>", "<imgsrc=a.png>",
-                     "<img src=\"a.png\" alt=\"x\" <b>", "<table>", "</br>", "<p align=center>![a](x.png)</p>"] {
+                     // `</br>` left this list in 1.17: it is a line break,
+                     // as `<br>` is (`LineBreakTagTests.testAClosingBrIsABreakToo`).
+                     "<img src=\"a.png\" alt=\"x\" <b>", "<table>", "<p align=center>![a](x.png)</p>"] {
             let blocks = parse(line)
             XCTAssertTrue(images(blocks).isEmpty, line)
             XCTAssertEqual(kinds(blocks), ["text"], line)

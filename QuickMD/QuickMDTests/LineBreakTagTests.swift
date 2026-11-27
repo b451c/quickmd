@@ -69,6 +69,27 @@ final class LineBreakTagTests: XCTestCase {
         ])
     }
 
+    /// A closing `</br>` is a break too (B5: browsers read it as `<br>`, and
+    /// GitHub draws one): inline, as a line of its own, between pictures,
+    /// in a `<details>` summary. A closing tag has no attributes and no `/`
+    /// before its `>`: those stay text.
+    func testAClosingBrIsABreakToo() throws {
+        check([
+            ("a</br>b", "a\(br)b"),
+            ("a</BR>b", "a\(br)b"),
+            ("a</br >b", "a\(br)b"),
+            ("a</br/>b", "a</br/>b"),
+            ("a</ br>b", "a</ br>b"),
+            ("a</br x>b", "a</br x>b"),
+        ])
+        XCTAssertEqual(text("a\n</br>\nb"), text("a\n<br>\nb"), "a line of its own: the paragraph's break")
+        XCTAssertEqual(parse("</br>").count, parse("<br>").count, "alone: as `<br>` alone")
+        let blocks = parse("<details>\n<summary>One</br>two</summary>\n\nbody\n</details>")
+        let summary = try XCTUnwrap(blocks.first { $0.opensContainer != nil })
+        guard case .text(let caption) = summary.content else { return XCTFail("a caption") }
+        XCTAssertEqual(String(caption.characters).trimmingCharacters(in: .newlines), "One\(br)two")
+    }
+
     /// GitHub: `o&lt;br =x&gt;p`, `&lt; br&gt;`, `&lt;br/ &gt;`, `<code>a&lt;br&gt;b</code>`,
     /// `Escaped &lt;br&gt;`. Not a tag, a code span or an escape: text.
     /// `<brx>` and `<br:x>` are other names (the second an autolink).
