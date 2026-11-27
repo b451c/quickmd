@@ -279,6 +279,24 @@ final class ColumnFloorTests: XCTestCase {
                        1150 - 700 - 6 - 221)
     }
 
+    /// The edge is where the pointer is (F6): the width is the start plus
+    /// the WHOLE travel, both ways, until the range or the stop. The
+    /// gesture's space (the window's, not the moving handle's) is the
+    /// window check's.
+    func testTheDraggedEdgeFollowsThePointer() {
+        let range = 160.0...500.0
+        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 200, range: range, limit: 500), 420)
+        XCTAssertEqual(ColumnFloor.draggedWidth(start: 320, travel: -100, range: range, limit: 500), 220)
+        // Another window at 800 pt stops it at 800 - 400 - 6.
+        let stop = Double(limit(start: 220, window: 800))
+        XCTAssertEqual(stop, 394)
+        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 200, range: range, limit: stop), 394)
+        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 174, range: range, limit: stop), 394)
+        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 173, range: range, limit: stop), 393)
+        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: -500, range: range, limit: 500), 160)
+        XCTAssertEqual(ColumnFloor.draggedWidth(start: 220, travel: 900, range: range, limit: 900), 500)
+    }
+
     // MARK: - Side by side's give-back
 
     func testTheWidthGivenBackKeepsTheWindowsMinimum() {

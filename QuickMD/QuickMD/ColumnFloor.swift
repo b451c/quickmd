@@ -175,6 +175,16 @@ enum ColumnFloor {
         let limit = max(room, min(startWidth, documentListWidths.upperBound))
         return min(max(limit, documentListWidths.lowerBound), documentListWidths.upperBound)
     }
+
+    /// The width a sidebar drag gives: the width it started at plus the
+    /// pointer's travel, within `range` and the drag's stop `limit`. The
+    /// travel must be measured in a space that does not move with the
+    /// handle (`SidebarResizeHandle`: the window's): the handle sits on the
+    /// edge it moves, so in its own space every point of travel counted
+    /// half and the edge fell behind the pointer (F6; 1.16 too).
+    static func draggedWidth(start: Double, travel: Double, range: ClosedRange<Double>, limit: Double) -> Double {
+        max(range.lowerBound, min(min(limit, range.upperBound), start + travel))
+    }
 }
 
 // MARK: - The sidebars one window shows

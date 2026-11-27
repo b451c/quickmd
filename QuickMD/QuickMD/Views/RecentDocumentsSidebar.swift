@@ -440,15 +440,19 @@ struct SidebarResizeHandle: View {
                     }
                 }
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    // Measured in the window's space: the handle moves with
+                    // the edge it drags, and in its own space the edge
+                    // followed the pointer at half speed (F6).
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
                         .updating($isDragging) { _, dragging, _ in dragging = true }
                         .onChanged { value in
                             if startWidth == nil {
                                 startWidth = width
                                 limit = min(maxWidth, dragLimit?(width) ?? maxWidth)
                             }
-                            let new = (startWidth ?? width) + Double(value.translation.width)
-                            width = max(minWidth, min(limit ?? maxWidth, new))
+                            width = ColumnFloor.draggedWidth(start: startWidth ?? width,
+                                                             travel: Double(value.translation.width),
+                                                             range: minWidth...maxWidth, limit: limit ?? maxWidth)
                         }
                 )
                 .onChange(of: isDragging) { dragging in
