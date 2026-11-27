@@ -668,7 +668,14 @@ struct MarkdownBlockParser: Sendable {
             // (`ListNesting.readIndentedCode`).
             // FIRST: such a line is code whatever it looks like (a fence, `#`,
             // `- x`, `$$`). Blank lines inside it are code; trailing ones are not.
-            if let code = nesting.readIndentedCode(line) {
+            let code = nesting.readIndentedCode(line)
+            if nesting.htmlBlockEndedParagraph {
+                // An HTML block right under paragraph text (`- a⏎<div>`,
+                // `text⏎<pre>`) ends that paragraph (review I4): the text run
+                // ends before it, as the joining cannot tell.
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+            }
+            if let code {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 var codeLines: [String] = []
@@ -3219,20 +3226,22 @@ struct MarkdownBlockParser: Sendable {
                             options: .regularExpression) != nil
     }
 
-    /// Whether `line` opens an HTML block that runs to the next blank line,
-    /// in which no line is top-level indented code (`ListNesting
-    /// .readIndentedCode`; board 3, 1.17): kinds 6 and 7 (`startsHTMLBlock`;
-    /// kind 7 cannot interrupt `paragraphOpen`), and kind 1 (`<pre`,
-    /// `<script`, `<style`, `<textarea`) unless its closing tag is on the
-    /// same line — GitHub ends kind 1 at that tag wherever it is, this at the
-    /// blank line (a `<pre>` over several lines right above an indented
-    /// line, rare). Kinds 2-5 (comments, `<!X`, `<?`) end at their own
-    /// closers, which the comment branch reads as blocks of their own: no.
-    /// Up to three columns past `contentColumn` (four more are code or
-    /// paragraph text). A line that does not start with `<` after its
+    /// The HTML block `line` starts, as the list nesting reads it
+    /// (`ListNesting.readIndentedCode`; board 3, reviews I3 and I4, 1.17):
+    /// nil when none starts, else whether it runs to the next blank line.
+    /// Kinds 1, 6 and 7 (`startsHTMLBlock`; kind 7 cannot interrupt
+    /// `paragraphOpen`, kinds 1 and 6 can); kinds 2-5 (comments, `<!X`,
+    /// `<?`) end at their own closers, which the comment branch reads as
+    /// blocks of their own: nil. Up to three columns past `contentColumn`
+    /// (four more are code or paragraph text). It runs to the next blank
+    /// line — in which no line is top-level indented code — unless it is
+    /// kind 1 (`<pre`, `<script`, `<style`, `<textarea`) with its closing
+    /// tag on the same line: GitHub ends kind 1 at that tag wherever it is,
+    /// this at the blank line (a `<pre>` over several lines right above an
+    /// indented line, rare). A line that does not start with `<` after its
     /// indentation costs a byte scan.
-    static func opensHTMLBlockToBlankLine(_ line: String, contentColumn: @autoclosure () -> Int,
-                                          paragraphOpen: Bool) -> Bool {
+    static func htmlBlockStart(_ line: String, contentColumn: @autoclosure () -> Int,
+                               paragraphOpen: Bool) -> Bool? {
         let utf8 = line.utf8
         var index = utf8.startIndex
         var columns = 0
@@ -3240,10 +3249,10 @@ struct MarkdownBlockParser: Sendable {
             columns += utf8[index] == UInt8(ascii: "\t") ? 4 - columns % 4 : 1
             index = utf8.index(after: index)
         }
-        guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<"), columns < contentColumn() + 4 else { return false }
+        guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<"), columns < contentColumn() + 4 else { return nil }
         let marker = markerLine(line)
-        if marker.hasPrefix("<!") || marker.hasPrefix("<?") { return false }
-        guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return false }
+        if marker.hasPrefix("<!") || marker.hasPrefix("<?") { return nil }
+        guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return nil }
         let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
         return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
     }
