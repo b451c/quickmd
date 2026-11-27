@@ -663,6 +663,10 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertEqual(count(#"if numbersPages \{"#, in: code), 1)
         XCTAssertEqual(count(#"PDFOutlineWriter\.auxiliaryInfo\(title: options\.title\)"#, in: code), 1,
                        "the PDF's title is the options' title")
+        XCTAssertEqual(count(#"title: url\.map\(ExportOptions\.title\(forSavedFile:\)\)\)"#, in: code), 1,
+                       "the options' title is the saved file's name (C2)")
+        XCTAssertEqual(count(#"title: suggestedName|title: url\.path|title: documentURL"#, in: code), 0,
+                       "never the source's name, never a path")
         let prepared = Self.code(preparation.lines)
         XCTAssertEqual(count(#"let options = ExportOptions\.forPrint\(\)"#, in: prepared), 1)
         XCTAssertEqual(count(#"forExport\(|documentTheme\("#, in: prepared), 0, "Print never takes a theme")

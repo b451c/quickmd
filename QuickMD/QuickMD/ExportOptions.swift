@@ -84,6 +84,17 @@ struct ExportOptions {
         defaults.bool(forKey: usesCurrentThemeKey)
     }
 
+    /// The PDF's title (its info dictionary, shown by browser viewers in the
+    /// tab): the name the reader gave the PDF in the save panel — the saved
+    /// file's name without ".pdf". Never a path, never the SOURCE file's
+    /// name (`salary-draft.md` saved as `Plan.pdf` says "Plan"; owner's rule,
+    /// T3c review C2). CoreGraphics adds only its Producer (the macOS
+    /// version) and the dates; no Author, no Creator.
+    static func title(forSavedFile url: URL) -> String {
+        url.pathExtension.lowercased() == "pdf" ? url.deletingPathExtension().lastPathComponent
+            : url.lastPathComponent
+    }
+
     /// The save panel's "Page numbers" box, as the reader last SAVED it
     /// (`ExportPanelChoices`), like `usesCurrentThemeKey`. Off by default.
     static let pageNumbersKey = "exportPDFPageNumbers"

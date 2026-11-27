@@ -360,6 +360,46 @@ final class PrintPagesTests: XCTestCase {
 
     // MARK: The options
 
+    /// C2 (owner's rule): the PDF's title is the name the reader gave the
+    /// PDF — the saved file's name without ".pdf" — never a path, never the
+    /// source's name; the written info dictionary holds that title, the
+    /// Producer and the dates CoreGraphics adds, nothing else.
+    func testThePDFsTitleIsTheSavedFilesName() throws {
+        XCTAssertEqual(ExportOptions.title(forSavedFile: URL(fileURLWithPath: "/Users/someone/Docs/Plan.pdf")), "Plan")
+        XCTAssertEqual(ExportOptions.title(forSavedFile: URL(fileURLWithPath: "/tmp/Q3 report.final.PDF")),
+                       "Q3 report.final")
+        XCTAssertEqual(ExportOptions.title(forSavedFile: URL(fileURLWithPath: "/tmp/Notes")), "Notes")
+
+        let title = ExportOptions.title(forSavedFile: URL(fileURLWithPath: "/Users/someone/Private/Plan.pdf"))
+        let options = ExportOptions.forExport(usesCurrentTheme: false, windowTheme: nil, title: title)
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &box,
+                                              PDFOutlineWriter.auxiliaryInfo(title: options.title)))
+        context.beginPDFPage(nil)
+        context.endPDFPage()
+        context.closePDF()
+        // The document is kept: its info dictionary lives as long as it does.
+        let document = try XCTUnwrap(CGPDFDocument(XCTUnwrap(CGDataProvider(data: data))))
+        let info = try XCTUnwrap(document.info)
+        var entries: [String: String] = [:]
+        CGPDFDictionaryApplyBlock(info, { key, object, _ in
+            var string: CGPDFStringRef?
+            if CGPDFObjectGetValue(object, .string, &string), let string,
+               let text = CGPDFStringCopyTextString(string) {
+                entries[String(cString: key)] = text as String
+            }
+            return true
+        }, nil)
+        XCTAssertEqual(entries["Title"], "Plan")
+        XCTAssertEqual(Set(entries.keys), ["Title", "Producer", "CreationDate", "ModDate"],
+                       "no Author, no Creator, nothing of ours but the title")
+        for (key, value) in entries {
+            XCTAssertFalse(value.contains("/Users") || value.contains("Private"), "\(key): no path: \(value)")
+            XCTAssertFalse(value.contains("salary"), "\(key): never the source's name")
+        }
+    }
+
     /// Export as PDF always writes the outline and its title, numbers its
     /// pages only when asked; Print gets neither.
     func testExportHasTheOutlineAlwaysAndNumbersWhenAsked() throws {

@@ -923,7 +923,7 @@ class PDFExportManager {
                 let choices = accessory?.choices ?? choicesAtCommand
                 choices.panelEnded(saving: url != nil)
                 let options = choices.options(windowTheme: target.context?.theme() ?? themeAtCommand,
-                                              title: suggestedName)
+                                              title: url.map(ExportOptions.title(forSavedFile:)))
                 let pages = await early.pages(afterPanelSaving: text, options: options)
                 toast?.end()
                 guard let url, let document = pages else { return }
