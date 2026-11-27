@@ -21,11 +21,14 @@ struct ExportOptions {
     let theme: MarkdownTheme
     /// The colours the printable views and the page loop draw themselves.
     let palette: PrintPalette
-    /// T3c: page numbers in the bottom margin (off until T3c builds them).
+    /// T3c: page numbers in the bottom margin (off until they are built).
     var pageNumbers = false
-    /// T3c: the PDF outline from the headings (off until T3c builds it;
-    /// Print never gets one).
+    /// The PDF outline from the headings (`PDFOutlinePlan`): always in
+    /// Export as PDF (O6), never in Print.
     var outline = false
+    /// The PDF's title (its info dictionary): the document's name in Export
+    /// as PDF; none in Print.
+    var title: String?
 
     /// Mermaid's theme and the side every dynamic colour resolves on.
     var isDark: Bool { theme.isDark }
@@ -53,10 +56,20 @@ struct ExportOptions {
 
     /// Export as PDF: the window's theme when the reader asked for it and the
     /// window could say which (it may have closed while the save panel was
-    /// up and never told); the standard look otherwise.
-    static func forExport(usesCurrentTheme: Bool, windowTheme: MarkdownTheme?) -> ExportOptions {
-        guard usesCurrentTheme, let windowTheme else { return .standard() }
-        return .documentTheme(windowTheme)
+    /// up and never told), the standard look otherwise; the outline always
+    /// (it costs the reader nothing and stays hidden until the viewer's
+    /// sidebar is opened); `title` as the PDF's.
+    static func forExport(usesCurrentTheme: Bool, windowTheme: MarkdownTheme?,
+                          title: String? = nil) -> ExportOptions {
+        var options: ExportOptions
+        if usesCurrentTheme, let windowTheme {
+            options = .documentTheme(windowTheme)
+        } else {
+            options = .standard()
+        }
+        options.outline = true
+        options.title = title
+        return options
     }
 
     /// TEMPORARY switch until the save panel's control is decided (O7): a

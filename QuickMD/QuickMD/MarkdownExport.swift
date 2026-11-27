@@ -867,7 +867,8 @@ class PDFExportManager {
                 guard let url else { return }
                 let text = PrintPreparation.startingText(captured: documentText, window: target.state())
                 let options = ExportOptions.forExport(usesCurrentTheme: ExportOptions.usesCurrentTheme(),
-                                                      windowTheme: target.context?.theme() ?? themeAtCommand)
+                                                      windowTheme: target.context?.theme() ?? themeAtCommand,
+                                                      title: suggestedName)
                 let toast = target.waitingToast()
                 waitingToasts[key] = toast
                 defer { waitingToasts[key] = nil }
@@ -914,7 +915,11 @@ class PDFExportManager {
     /// The look is the document's own (`PrintableDocument.options`, the one
     /// its blocks were parsed with): every block view takes its theme and
     /// palette, renders under its colour scheme, and the page fill — the
-    /// whole media box, margins included — is the palette's page.
+    /// whole media box, margins included — is the palette's page. With
+    /// `options.outline` the PDF gets the headings as its outline
+    /// (`PDFOutlinePlan`, `PDFOutlineWriter`), and `options.title` as its
+    /// title. Neither moves a block: the outline reads the pagination, it
+    /// never feeds it.
     static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
         // The 2000 px image tier serves this export's two render passes only.
         defer { ImageLoader.clearPrintCache() }
@@ -976,6 +981,14 @@ class PDFExportManager {
                                          keepsWithNext: isHeading)
             },
             pageHeight: contentHeight)
+        // The outline, from where the pagination put the headings: through the
+        // MEASURED blocks (a block whose measure failed is not printed, so
+        // slice indices are not the parse's).
+        let outline = options.outline
+            ? PDFOutlinePlan.plan(headings: PDFOutlinePlan.headings(of: blocks, renderer: printRenderer),
+                                  measuredIDs: measuredBlocks.map(\.block.id), slices: slices)
+            : []
+
         var pages: [[PlacedSegment]] = [[]]
         for slice in slices {
             while pages.count <= slice.page { pages.append([]) }
@@ -990,7 +1003,8 @@ class PDFExportManager {
         var mediaBox = CGRect(x: 0, y: 0, width: pageWidth, height: pageHeight)
 
         guard let consumer = CGDataConsumer(data: pdfData),
-              let pdfContext = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+              let pdfContext = CGContext(consumer: consumer, mediaBox: &mediaBox,
+                                         PDFOutlineWriter.auxiliaryInfo(title: options.title)) else {
             logger.error("Failed to create PDF context")
             return nil
         }
@@ -1035,6 +1049,7 @@ class PDFExportManager {
             pdfContext.endPDFPage()
         }
 
+        PDFOutlineWriter.write(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin)
         pdfContext.closePDF()
         return pdfData as Data
     }

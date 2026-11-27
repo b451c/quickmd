@@ -196,7 +196,7 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertEqual(on.colorScheme, .dark)
         XCTAssertEqual(on.palette.page, dracula.backgroundColor)
         XCTAssertFalse(on.pageNumbers)
-        XCTAssertFalse(on.outline)
+        XCTAssertTrue(on.outline, "Export as PDF always writes the outline (PrintPagesTests)")
 
         let unknown = ExportOptions.forExport(usesCurrentTheme: true, windowTheme: nil)
         XCTAssertFalse(unknown.isDark, "no window theme to take: the standard look")
