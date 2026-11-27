@@ -347,6 +347,9 @@ final class ColumnFloorControllerTests: XCTestCase {
 
     private var suite: TemporaryDefaults!
     private var settings: UserDefaults { suite.defaults }
+    /// The test's own centre (F8): AppKit's observers on the default one
+    /// would take a stand-in window for an `NSWindow`.
+    private let center = NotificationCenter()
     private let withHeadings = ColumnFloor.WindowState(headings: .some)
 
     override func setUpWithError() throws {
@@ -368,7 +371,7 @@ final class ColumnFloorControllerTests: XCTestCase {
     private func attached(_ window: StandInWindow,
                           state: ColumnFloor.WindowState? = nil) -> ColumnFloorController {
         windows.append(window)
-        let controller = ColumnFloorController(settings: settings)
+        let controller = ColumnFloorController(settings: settings, notifications: center)
         controller.attach(window, state: state ?? withHeadings)
         return controller
     }
@@ -475,10 +478,10 @@ final class ColumnFloorControllerTests: XCTestCase {
         window.floorIsSelectedTab = false
         let controller = attached(window)
         settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        center.post(name: NSWindow.didBecomeKeyNotification, object: window)
         XCTAssertEqual(window.frameChanges, 0)
         XCTAssertEqual(controller.viewerMinimum, 450)
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
+        center.post(name: NSWindow.didBecomeKeyNotification, object: other)
         XCTAssertEqual(controller.viewerMinimum, ColumnFloor.listWidth)
     }
 
@@ -491,11 +494,11 @@ final class ColumnFloorControllerTests: XCTestCase {
         settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
         XCTAssertEqual(window.frameChanges, 0, "full screen never grows")
         XCTAssertEqual(controller.viewerMinimum, 626)
-        NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+        center.post(name: NSWindow.willExitFullScreenNotification, object: window)
         XCTAssertEqual(controller.viewerMinimum, ColumnFloor.listWidth)
         window.floorIsFullScreen = false
         window.frame.size.width = 450
-        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        center.post(name: NSWindow.didExitFullScreenNotification, object: window)
         XCTAssertEqual(window.frame.width, 626)
         XCTAssertEqual(controller.viewerMinimum, 626)
     }
@@ -578,7 +581,7 @@ final class ColumnFloorControllerTests: XCTestCase {
         defer { elsewhere.remove() }
         elsewhere.defaults.set(true, forKey: ColumnFloor.documentListVisibleKey)
         let strangersWindow = StandInWindow(width: 626)
-        let stranger = ColumnFloorController(settings: elsewhere.defaults)
+        let stranger = ColumnFloorController(settings: elsewhere.defaults, notifications: center)
         stranger.attach(strangersWindow, state: withHeadings)
         XCTAssertEqual(dragged.documentListDragLimit(from: 220), ColumnFloor.documentListWidths.upperBound)
     }

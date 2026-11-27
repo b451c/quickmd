@@ -314,6 +314,10 @@ final class ColumnFloorController: NSObject, ObservableObject {
     private(set) var layout = ColumnFloor.SidebarLayout(documentList: nil, contents: false)
     private var isChangingFullScreen = false
     private let settings: UserDefaults
+    /// Where AppKit's window notifications arrive: the default centre in the
+    /// app; a test's own centre in tests, so a stand-in window is never
+    /// posted where AppKit's observers would take it for an `NSWindow`.
+    private let notifications: NotificationCenter
     private var tokens: [NSObjectProtocol] = []
     private static let observedKeys = [ColumnFloor.documentListVisibleKey, ColumnFloor.documentListWidthKey,
                                        ColumnFloor.contentsVisibleKey]
@@ -322,8 +326,9 @@ final class ColumnFloorController: NSObject, ObservableObject {
     /// width are the ones reading the same settings (`peers`).
     private static let live = NSHashTable<ColumnFloorController>.weakObjects()
 
-    init(settings: UserDefaults = .standard) {
+    init(settings: UserDefaults = .standard, notifications: NotificationCenter = .default) {
         self.settings = settings
+        self.notifications = notifications
         super.init()
         Self.live.add(self)
         for key in Self.observedKeys {
@@ -335,7 +340,7 @@ final class ColumnFloorController: NSObject, ObservableObject {
         for key in Self.observedKeys {
             settings.removeObserver(self, forKeyPath: key, context: &Self.observationContext)
         }
-        tokens.forEach(NotificationCenter.default.removeObserver)
+        tokens.forEach(notifications.removeObserver)
     }
 
     /// The sidebars the shared settings and `state` give.
@@ -357,7 +362,7 @@ final class ColumnFloorController: NSObject, ObservableObject {
     /// now on this controller decides its floor, and grows it at once when
     /// it is narrower than that (`WindowConfigurator.sizeOnAttach`).
     func attach(_ window: ColumnFloorWindow, state: ColumnFloor.WindowState) {
-        tokens.forEach(NotificationCenter.default.removeObserver)
+        tokens.forEach(notifications.removeObserver)
         tokens = []
         self.window = window
         self.state = state
@@ -399,7 +404,7 @@ final class ColumnFloorController: NSObject, ObservableObject {
     /// it carries the minimum; another: this one is hidden), a full-screen
     /// change. One notification each, nothing per frame of a live resize.
     private func observeWindow(_ window: ColumnFloorWindow) {
-        let center = NotificationCenter.default
+        let center = notifications
         tokens.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil,
                                          queue: nil) { [weak self] note in
             guard let self, let window = self.window, let key = note.object as AnyObject? else { return }
