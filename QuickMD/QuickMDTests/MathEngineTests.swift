@@ -1027,17 +1027,17 @@ final class MathEngineTests: XCTestCase {
     /// document of 5 000 formulas in two colours on one ground pays two
     /// decisions, not one per formula (work counter).
     func testTheColourRuleRunsOncePerColourAndGround() {
-        // The decisions are dropped wholesale at their limit: start from a
-        // clean cache, whatever ran before (B3; the worst start first: one
-        // decision short of the limit, exactly, whatever the cache held).
-        var index = 0
-        while MathColorRule.drawnCacheCountForTesting != MathColorRule.drawnCacheLimit - 1,
-              index < 4 * MathColorRule.drawnCacheLimit {
+        // Start from a clean cache, whatever ran before (B3): the worst
+        // start first — the cache this test reads emptied, then filled to its
+        // limit, every further decision pushing out the oldest — then the
+        // seam. (Until round 11 the fill aimed at one short of the limit; an
+        // LRU that ran full before never comes back below it: round 11, M1.)
+        MathColorRule.resetCacheForTesting()
+        for index in 0..<MathColorRule.drawnCacheLimit {
             _ = MathColorRule.drawnColor(NSColor(srgbRed: CGFloat(index % 256) / 255, green: CGFloat(index / 256) / 255,
                                                  blue: 0.5, alpha: 1), on: .white, textColor: .black)
-            index += 1
         }
-        XCTAssertEqual(MathColorRule.drawnCacheCountForTesting, MathColorRule.drawnCacheLimit - 1, "the worst start")
+        XCTAssertEqual(MathColorRule.drawnCacheCountForTesting, MathColorRule.drawnCacheLimit, "the worst start: full")
         MathColorRule.resetCacheForTesting()
         let theme = Self.darkTheme
         let text = NSColor(theme.textColor), page = MathGround.page(theme), header = MathGround.tableHeader(theme)
