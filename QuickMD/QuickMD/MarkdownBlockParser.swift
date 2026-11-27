@@ -1696,7 +1696,10 @@ struct MarkdownBlockParser: Sendable {
     /// `a\⇥`) would end in the backslash — a backslash break, where the
     /// document's own line is no break and shows "a\ b" (GitHub too; 1.16
     /// broke it in a quote): such a line keeps one space after the
-    /// backslash.
+    /// backslash. And setext headings are not drawn in a quote (nor ATX
+    /// ones), so the line over a line shaped like an underline
+    /// (`SetextUnderline`: `===`, `--`) gets nothing back: `> Title␣␣⏎> ===`
+    /// is the text "Title ===", as in 1.16.
     private static func keepingHardBreaks(_ lines: [String]) -> [String] {
         func trimmed(_ line: String) -> String {
             let scalars = line.unicodeScalars
@@ -1711,6 +1714,7 @@ struct MarkdownBlockParser: Sendable {
         }
         let candidates = lines.indices.filter { index in
             lines[index].hasSuffix("  ") && !fences.opens[index] && !fences.inside[index]
+                && (index + 1 == lines.count || SetextUnderline(lines[index + 1]) == nil)
         }
         guard !candidates.isEmpty else { return bare }
         var withBreaks = bare

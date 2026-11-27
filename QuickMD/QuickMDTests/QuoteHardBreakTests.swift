@@ -167,6 +167,20 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["``` a\n```"])
     }
 
+    /// Setext headings are not drawn in a quote (nor ATX ones: `> # Title`
+    /// is its text), so `> Title⏎> ===` is the text "Title ===" as in 1.16:
+    /// the line over a line shaped like an underline (`SetextUnderline`)
+    /// gets no trailing white space back, so `> Title␣␣⏎> ===` stays that
+    /// text too, and `--`, `=`, a three-dash rule likewise.
+    func testTheLineOverAnUnderlineGetsNothingBack() throws {
+        for (markdown, shown) in [("> Title  \n> ===", "Title ==="), ("> Title\n> ===", "Title ==="),
+                                  ("> Title  \n> --", "Title --"), ("> Title  \n> =", "Title ="),
+                                  ("> Title  \n> ---", "Title\n---"), ("> Title   \n>   ==  ", "Title ==")] {
+            XCTAssertEqual(bodies(markdown), [shown], markdown.debugDescription)
+        }
+        XCTAssertEqual(try content("> Title  \n> ==="), "Title\n===")
+    }
+
     /// The trailing white space is kept only where it makes a hard break —
     /// a text line the soft-break join then ends (`joinSoftBreaksIndexed`
     /// decides, compared with the line read trimmed) — and the body is
