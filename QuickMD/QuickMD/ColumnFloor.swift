@@ -54,6 +54,8 @@ enum ColumnFloor {
     static let documentListVisibleKey = "isDocumentListVisible"
     static let documentListWidthKey = "documentListWidth"
     static let documentListDefaultWidth: CGFloat = 220
+    /// The Contents sidebar's setting, shared by every window.
+    static let contentsVisibleKey = "isToCVisible"
     /// The Contents sidebar and the divider after it.
     static let contentsWidth: CGFloat = 220
     static let contentsDividerWidth: CGFloat = 1
@@ -167,17 +169,81 @@ enum ColumnFloor {
     }
 }
 
+// MARK: - The sidebars one window shows
+
+extension ColumnFloor {
+    /// What sits beside one window's column: the Documents sidebar at its
+    /// width (nil: not shown), Contents or not.
+    struct SidebarLayout: Equatable {
+        var documentList: CGFloat?
+        var contents: Bool
+
+        var width: CGFloat { sidebarsWidth(documentList: documentList, contents: contents) }
+    }
+
+    /// What one window knows that the shared settings do not.
+    struct WindowState: Equatable {
+        /// Whether the document has headings (Contents shows only then);
+        /// unknown before its first parse.
+        enum Headings: Equatable { case unknown, none, some }
+        var headings: Headings = .unknown
+        /// Reading Mode hides both sidebars in this window.
+        var isReadingMode = false
+        var isSideBySide = false
+    }
+
+    /// The sidebars a window shows: the shared settings (the Documents
+    /// sidebar and its width, Contents on or off) as `state` lets them show.
+    static func layout(documentListVisible: Bool, documentListWidth: CGFloat, contentsVisible: Bool,
+                       state: WindowState) -> SidebarLayout {
+        guard !state.isReadingMode else { return SidebarLayout(documentList: nil, contents: false) }
+        return SidebarLayout(documentList: documentListVisible ? documentListWidth : nil,
+                             contents: contentsVisible && state.headings == .some)
+    }
+
+    /// The moment a change of the sidebars is, nil for none.
+    static func moment(from old: SidebarLayout, to new: SidebarLayout, byDragHere: Bool) -> Moment? {
+        guard old != new else { return nil }
+        return .sidebarsChanged(byDragHere: byDragHere)
+    }
+}
+
 // MARK: - The window
+
+/// What the floor reads of a document window and does to it. `NSWindow`
+/// is one; the tests use a stand-in, so nothing depends on a screen.
+protocol ColumnFloorWindow: AnyObject {
+    var frame: NSRect { get }
+    func setFrame(_ frameRect: NSRect, display flag: Bool, animate animateFlag: Bool)
+    var floorContentWidth: CGFloat { get }
+    /// A window of its own, or the selected tab of its group.
+    var floorIsSelectedTab: Bool { get }
+    /// Full screen or a Split View tile.
+    var floorIsFullScreen: Bool { get }
+    /// The visible frame of the screen it is on (the main one when it is on
+    /// none yet); nil without a screen.
+    var floorScreenFrame: NSRect? { get }
+    /// The windows of its tab group, itself included; nil outside a group.
+    var floorGroup: [AnyObject]? { get }
+}
+
+extension NSWindow: ColumnFloorWindow {
+    var floorContentWidth: CGFloat { contentView?.frame.width ?? frame.width }
+    var floorIsSelectedTab: Bool { (tabGroup?.selectedWindow ?? self) === self }
+    var floorIsFullScreen: Bool { styleMask.contains(.fullScreen) }
+    var floorScreenFrame: NSRect? { (screen ?? NSScreen.main)?.visibleFrame }
+    var floorGroup: [AnyObject]? { tabbedWindows }
+}
 
 extension ColumnFloor.Room {
     /// What `window` offers now. `isVisibleTab`: when the caller knows it
     /// (the window that just became key is its group's selected tab,
     /// whatever order AppKit updates `selectedWindow` in); nil: the group's
     /// selected window decides.
-    init(_ window: NSWindow, isChangingFullScreen: Bool, isVisibleTab: Bool? = nil) {
-        self.init(contentWidth: window.contentView?.frame.width ?? window.frame.width,
-                  isVisibleTab: isVisibleTab ?? ((window.tabGroup?.selectedWindow ?? window) === window),
-                  isFullScreen: window.styleMask.contains(.fullScreen),
+    init(_ window: ColumnFloorWindow, isChangingFullScreen: Bool, isVisibleTab: Bool? = nil) {
+        self.init(contentWidth: window.floorContentWidth,
+                  isVisibleTab: isVisibleTab ?? window.floorIsSelectedTab,
+                  isFullScreen: window.floorIsFullScreen,
                   isChangingFullScreen: isChangingFullScreen)
     }
 }
@@ -185,14 +251,257 @@ extension ColumnFloor.Room {
 extension ColumnFloor {
     /// The frame `window` should grow to at `moment` so that it has
     /// `required` points of content, or nil (`mayGrow`, `grownFrame`).
-    /// `screenFrame`: the visible frame it may use — the screen it is on (or
-    /// the main one) unless the caller says (tests: constraint 28).
-    static func grownFrame(for window: NSWindow, required: CGFloat, at moment: Moment,
+    /// `screenFrame`: the visible frame it may use — the window's own
+    /// (`floorScreenFrame`) unless the caller says (tests: constraint 28).
+    static func grownFrame(for window: ColumnFloorWindow, required: CGFloat, at moment: Moment,
                            isChangingFullScreen: Bool, screenFrame: NSRect?? = nil) -> NSRect? {
         let room = Room(window, isChangingFullScreen: isChangingFullScreen)
         guard mayGrow(at: moment, room: room) else { return nil }
         return grownFrame(windowFrame: window.frame, contentWidth: room.contentWidth,
-                          requiredContentWidth: required,
-                          screenFrame: screenFrame ?? (window.screen ?? NSScreen.main)?.visibleFrame)
+                          requiredContentWidth: required, screenFrame: screenFrame ?? window.floorScreenFrame)
+    }
+}
+
+// MARK: - One window's floor
+
+/// One document window's floor: its two minimums (the viewer's, side by
+/// side's), its growth, and the moments they are decided at — every rule
+/// `ColumnFloor` decides, applied to the window, in ONE place.
+/// `MarkdownView` holds one (`@StateObject`), gives it its window once it
+/// has its first size (`attach`) and what only the view knows
+/// (`WindowState`), and reads the minimums. The sidebars every window
+/// shares are read from the settings themselves (key-value observing), so
+/// showing one reaches every window with no view in between — and the
+/// tests drive exactly that path (`ColumnFloorControllerTests`).
+///
+/// Main thread, like every caller (AppKit's window notifications, SwiftUI
+/// updates, settings written by `@AppStorage`); deliberately not
+/// `@MainActor` — the CI runner's older toolchain (see `WindowSizeMemory`).
+final class ColumnFloorController: NSObject, ObservableObject {
+    /// The root `minWidth` outside side by side (`ColumnFloor.minimumContentWidth`).
+    @Published private(set) var viewerMinimum = ColumnFloor.listWidth
+    /// The root `minWidth` while side by side shows.
+    @Published private(set) var sideBySideMinimum = SideBySideLayout.standardMinimumWidth
+    /// The reader drags this window's Documents sidebar (`SidebarResizeHandle`):
+    /// the drag stops at the column's floor and never grows the window.
+    @Published var isDraggingDocumentList = false
+
+    private(set) weak var window: ColumnFloorWindow?
+    private(set) var state = ColumnFloor.WindowState()
+    /// The sidebars as last decided on.
+    private(set) var layout = ColumnFloor.SidebarLayout(documentList: nil, contents: false)
+    private var isChangingFullScreen = false
+    private let settings: UserDefaults
+    private var tokens: [NSObjectProtocol] = []
+    private static let observedKeys = [ColumnFloor.documentListVisibleKey, ColumnFloor.documentListWidthKey,
+                                       ColumnFloor.contentsVisibleKey]
+    private static var observationContext = 0
+
+    init(settings: UserDefaults = .standard) {
+        self.settings = settings
+        super.init()
+        for key in Self.observedKeys {
+            settings.addObserver(self, forKeyPath: key, options: [], context: &Self.observationContext)
+        }
+    }
+
+    deinit {
+        for key in Self.observedKeys {
+            settings.removeObserver(self, forKeyPath: key, context: &Self.observationContext)
+        }
+        tokens.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// The sidebars the shared settings and `state` give.
+    private func currentLayout() -> ColumnFloor.SidebarLayout {
+        let width = (settings.object(forKey: ColumnFloor.documentListWidthKey) as? Double).map { CGFloat($0) }
+            ?? ColumnFloor.documentListDefaultWidth
+        return ColumnFloor.layout(documentListVisible: settings.bool(forKey: ColumnFloor.documentListVisibleKey),
+                                  documentListWidth: width,
+                                  contentsVisible: settings.bool(forKey: ColumnFloor.contentsVisibleKey),
+                                  state: state)
+    }
+
+    private var viewerNeed: CGFloat { ColumnFloor.requiredContentWidth(sidebars: layout.width) }
+    private var sideBySideNeed: CGFloat { SideBySideLayout.requiredContentWidth(sidebars: layout.width) }
+
+    // MARK: Inputs
+
+    /// The window has its first size (opened, restored, a new tab): from
+    /// now on this controller decides its floor, and grows it at once when
+    /// it is narrower than that (`WindowConfigurator.sizeOnAttach`).
+    func attach(_ window: ColumnFloorWindow, state: ColumnFloor.WindowState) {
+        tokens.forEach(NotificationCenter.default.removeObserver)
+        tokens = []
+        self.window = window
+        self.state = state
+        layout = currentLayout()
+        observeWindow(window)
+        update(at: .windowSized)
+    }
+
+    /// What the view knows changed (headings, Reading Mode, side by side).
+    func stateChanged(_ state: ColumnFloor.WindowState) {
+        guard state != self.state else { return }
+        self.state = state
+        sidebarsMayHaveChanged()
+    }
+
+    override func observeValue(forKeyPath keyPath: String?, of object: Any?,
+                               change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+        guard context == &Self.observationContext else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+            return
+        }
+        // Every writer is on the main thread (`@AppStorage`, Open Folder);
+        // one that is not is answered there.
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.sidebarsMayHaveChanged() }
+            return
+        }
+        sidebarsMayHaveChanged()
+    }
+
+    private func sidebarsMayHaveChanged() {
+        let new = currentLayout()
+        // A drag cut short by the sidebar going away never ends.
+        if isDraggingDocumentList && new.documentList == nil { isDraggingDocumentList = false }
+        guard let moment = ColumnFloor.moment(from: layout, to: new, byDragHere: isDraggingDocumentList) else {
+            return
+        }
+        layout = new
+        update(at: moment)
+    }
+
+    /// AppKit's moments: a tab of this window's group selected (this one:
+    /// it carries the minimum; another: this one is hidden), a full-screen
+    /// change. One notification each, nothing per frame of a live resize.
+    private func observeWindow(_ window: ColumnFloorWindow) {
+        let center = NotificationCenter.default
+        tokens.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil,
+                                         queue: nil) { [weak self] note in
+            guard let self, let window = self.window, let key = note.object as AnyObject? else { return }
+            guard key === window || (window.floorGroup?.contains { $0 === key } ?? false) else { return }
+            // The key window is its group's selected tab.
+            self.update(at: .windowChanged, visibleTab: key === window)
+        })
+        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+            tokens.append(center.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
+                self?.fullScreenChangeStarts()
+            })
+        }
+        tokens.append(center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window,
+                                         queue: nil) { [weak self] _ in
+            self?.fullScreenChangeEnded(exited: false)
+        })
+        tokens.append(center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window,
+                                         queue: nil) { [weak self] _ in
+            self?.fullScreenChangeEnded(exited: true)
+        })
+    }
+
+    /// A full-screen change starts: no minimum above the plain 400 until it
+    /// ended — the frame the system picks (the one from before, a tile's)
+    /// may be narrower, and SwiftUI would grow it past the screen's edge.
+    private func fullScreenChangeStarts() {
+        isChangingFullScreen = true
+        viewerMinimum = ColumnFloor.listWidth
+        if state.isSideBySide { sideBySideMinimum = ColumnFloor.listWidth }
+    }
+
+    /// Full screen entered (nothing to grow) or left: the window has its own
+    /// frame again, and a sidebar shown in full screen may need more of it.
+    private func fullScreenChangeEnded(exited: Bool) {
+        isChangingFullScreen = false
+        update(at: exited ? .fullScreenEnded : .windowChanged)
+    }
+
+    // MARK: Decisions
+
+    /// The floor looked at again at `moment`. Where the moment allows it
+    /// the window grows first — outside side by side to the column's floor,
+    /// side by side through its growth state — then the minimums are set
+    /// from what the window has NOW. A tab selected never grows (constraint
+    /// 11) and leaves the growth state alone: only the minimums change.
+    private func update(at moment: ColumnFloor.Moment, visibleTab: Bool? = nil) {
+        guard let window else { return }
+        if moment != .windowChanged {
+            if state.isSideBySide {
+                applySideBySideFit(sideBySideFit(at: moment))
+                return
+            }
+            if let frame = ColumnFloor.grownFrame(for: window, required: viewerNeed, at: moment,
+                                                  isChangingFullScreen: isChangingFullScreen) {
+                window.setFrame(frame, display: true, animate: false)
+            }
+        }
+        updateMinimums(visibleTab: visibleTab)
+    }
+
+    /// Both minimums from what the window has now. `sideBySide`: a
+    /// side-by-side fit was just applied — on the way in it runs before the
+    /// view's layout flag flips, and its minimum must be set then.
+    private func updateMinimums(sideBySide: Bool = false, visibleTab: Bool? = nil) {
+        guard let window else { return }
+        let room = ColumnFloor.Room(window, isChangingFullScreen: isChangingFullScreen, isVisibleTab: visibleTab)
+        let viewer = ColumnFloor.minimumContentWidth(required: viewerNeed, room: room)
+        if viewer != viewerMinimum { viewerMinimum = viewer }
+        if sideBySide || state.isSideBySide {
+            let sideBySideValue = ColumnFloor.minimumContentWidth(required: sideBySideNeed, room: room)
+            if sideBySideValue != sideBySideMinimum { sideBySideMinimum = sideBySideValue }
+        }
+    }
+
+    // MARK: Side by side
+
+    /// Does the window have room for side by side (`SideBySideLayout.fit`)?
+    /// No window yet: nothing to measure, nothing to grow. Entering only.
+    func sideBySideEntryFit() -> SideBySideLayout.Fit {
+        guard let window else { return .fits }
+        return SideBySideLayout.fit(windowFrame: window.frame, contentWidth: window.floorContentWidth,
+                                    requiredContentWidth: sideBySideNeed, screenFrame: window.floorScreenFrame,
+                                    isFullScreen: window.floorIsFullScreen)
+    }
+
+    /// Side by side after a sidebar change or the end of full screen (N6):
+    /// grows as a sidebar shown does (`ColumnFloor`: the visible tab only,
+    /// clamped to the screen, never for the reader's own drag) and is never
+    /// refused there — the halves take what is left.
+    private func sideBySideFit(at moment: ColumnFloor.Moment) -> SideBySideLayout.Fit {
+        guard let window,
+              let frame = ColumnFloor.grownFrame(for: window, required: sideBySideNeed, at: moment,
+                                                 isChangingFullScreen: isChangingFullScreen) else { return .fits }
+        return .grow(to: frame)
+    }
+
+    /// Grows the window when `fit` says so (`WindowSizeMemory` owns what the
+    /// growth means for the group: what is remembered, what is given back),
+    /// then sets the minimum from what the window has now.
+    func applySideBySideFit(_ fit: SideBySideLayout.Fit) {
+        guard let window else {
+            sideBySideMinimum = SideBySideLayout.standardMinimumWidth
+            return
+        }
+        if case .grow(let frame) = fit {
+            let before = window.frame.size
+            window.setFrame(frame, display: true, animate: false)
+            if let window = window as? NSWindow { WindowSizeMemory.sideBySideDidGrow(window, from: before) }
+        } else if let window = window as? NSWindow {
+            WindowSizeMemory.sideBySideDidShow(window)
+        }
+        updateMinimums(sideBySide: true)
+    }
+
+    // MARK: The Documents drag
+
+    /// How wide a drag of the Documents sidebar starting at `start` may make
+    /// it in this window: where the column would drop under its floor —
+    /// 400, or side by side's 700 — beside Contents.
+    func documentListDragLimit(from start: CGFloat) -> CGFloat {
+        guard let window else { return ColumnFloor.documentListWidths.upperBound }
+        return ColumnFloor.documentListDragLimit(
+            startWidth: start, contentWidth: window.floorContentWidth,
+            otherSidebars: ColumnFloor.sidebarsWidth(documentList: nil, contents: layout.contents),
+            columnWidth: state.isSideBySide ? SideBySideLayout.minimumDocumentWidth : ColumnFloor.listWidth)
     }
 }

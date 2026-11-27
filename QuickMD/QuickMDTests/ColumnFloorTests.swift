@@ -260,3 +260,162 @@ final class ColumnFloorTests: XCTestCase {
         XCTAssertEqual(window.frame.width, 626)
     }
 }
+
+/// One window's floor as `MarkdownView` drives it (`ColumnFloorController`):
+/// the shared sidebar settings reach it with no view in between, so these
+/// tests pin the growth N2 promises end to end: a stand-in window, no
+/// screen, the settings in a temporary suite (constraint 28).
+final class ColumnFloorControllerTests: XCTestCase {
+    /// A document window without AppKit: what the floor reads and does.
+    final class StandInWindow: ColumnFloorWindow {
+        var frame: NSRect
+        var floorScreenFrame: NSRect? = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var floorIsSelectedTab = true
+        var floorIsFullScreen = false
+        var floorGroup: [AnyObject]?
+        private(set) var frameChanges = 0
+        var floorContentWidth: CGFloat { frame.width }
+
+        init(width: CGFloat) { frame = NSRect(x: 100, y: 100, width: width, height: 600) }
+
+        func setFrame(_ frameRect: NSRect, display flag: Bool, animate animateFlag: Bool) {
+            frame = frameRect
+            frameChanges += 1
+        }
+    }
+
+    private var suite: TemporaryDefaults!
+    private var settings: UserDefaults { suite.defaults }
+    private let withHeadings = ColumnFloor.WindowState(headings: .some)
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        suite = try TemporaryDefaults("ColumnFloorController")
+    }
+
+    override func tearDown() {
+        suite?.remove()
+        suite = nil
+        super.tearDown()
+    }
+
+    private func attached(_ window: StandInWindow,
+                          state: ColumnFloor.WindowState? = nil) -> ColumnFloorController {
+        let controller = ColumnFloorController(settings: settings)
+        controller.attach(window, state: state ?? withHeadings)
+        return controller
+    }
+
+    func testShowingDocumentsGrowsTheWindow() {
+        let window = StandInWindow(width: 450)
+        let controller = attached(window)
+        XCTAssertEqual(window.frameChanges, 0, "nothing shown: 450 is enough")
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frame.width, 400 + 220 + 6)
+        XCTAssertEqual(controller.viewerMinimum, 400 + 220 + 6)
+    }
+
+    func testShowingContentsGrowsTheWindowOfADocumentWithHeadings() {
+        let window = StandInWindow(width: 450)
+        let controller = attached(window)
+        settings.set(true, forKey: ColumnFloor.contentsVisibleKey)
+        XCTAssertEqual(window.frame.width, 400 + 220 + 1)
+        XCTAssertEqual(controller.viewerMinimum, 400 + 220 + 1)
+    }
+
+    func testLeavingReadingModeGrowsTheWindow() {
+        let window = StandInWindow(width: 450)
+        var state = withHeadings
+        state.isReadingMode = true
+        let controller = attached(window, state: state)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frameChanges, 0, "Reading Mode shows no sidebar")
+        state.isReadingMode = false
+        controller.stateChanged(state)
+        XCTAssertEqual(window.frame.width, 626)
+    }
+
+    func testHidingASidebarGivesNothingBack() {
+        let window = StandInWindow(width: 450)
+        let controller = attached(window)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        settings.set(false, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frame.width, 626, "the size is the reader's from then on")
+        XCTAssertEqual(controller.viewerMinimum, ColumnFloor.listWidth)
+    }
+
+    func testAWindowOpenedTooNarrowGrowsWithItsFirstSize() {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        let window = StandInWindow(width: 450)
+        let controller = attached(window)
+        XCTAssertEqual(window.frame.width, 626)
+        XCTAssertEqual(controller.viewerMinimum, 626)
+    }
+
+    func testAHiddenTabNeitherGrowsNorCarriesTheMinimum() {
+        let window = StandInWindow(width: 450)
+        window.floorIsSelectedTab = false
+        let controller = attached(window)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frameChanges, 0)
+        XCTAssertEqual(controller.viewerMinimum, ColumnFloor.listWidth)
+    }
+
+    /// Selected by AppKit (it became key): the minimum is what the window
+    /// has, never a resize (constraint 11). Another tab of its group
+    /// becoming key hides it: the plain 400.
+    func testATabSwitchNeverResizes() {
+        let window = StandInWindow(width: 450)
+        let other = StandInWindow(width: 450)
+        window.floorGroup = [window, other]
+        window.floorIsSelectedTab = false
+        let controller = attached(window)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertEqual(window.frameChanges, 0)
+        XCTAssertEqual(controller.viewerMinimum, 450)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
+        XCTAssertEqual(controller.viewerMinimum, ColumnFloor.listWidth)
+    }
+
+    /// The minimum is the plain 400 while full screen changes; leaving it
+    /// grows a window too narrow for what was shown in it.
+    func testLeavingFullScreenGrowsTheWindow() {
+        let window = StandInWindow(width: 1440)
+        window.floorIsFullScreen = true
+        let controller = attached(window)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frameChanges, 0, "full screen never grows")
+        XCTAssertEqual(controller.viewerMinimum, 626)
+        NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+        XCTAssertEqual(controller.viewerMinimum, ColumnFloor.listWidth)
+        window.floorIsFullScreen = false
+        window.frame.size.width = 450
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        XCTAssertEqual(window.frame.width, 626)
+        XCTAssertEqual(controller.viewerMinimum, 626)
+    }
+
+    /// Side by side keeps its own rule: 700 + the sidebars.
+    func testSideBySideMinimumFollowsItsOwnRule() {
+        let window = StandInWindow(width: 1200)
+        var state = withHeadings
+        state.isSideBySide = true
+        let controller = attached(window, state: state)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frameChanges, 0, "1200 is enough")
+        XCTAssertEqual(controller.sideBySideMinimum, 700 + 226)
+        XCTAssertEqual(controller.viewerMinimum, 626)
+    }
+
+    /// Nothing is kept alive or observed after the controller goes.
+    func testAReleasedControllerStopsObserving() {
+        let window = StandInWindow(width: 450)
+        var controller: ColumnFloorController? = attached(window)
+        weak var weakController = controller
+        controller = nil
+        XCTAssertNil(weakController)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frameChanges, 0)
+    }
+}
