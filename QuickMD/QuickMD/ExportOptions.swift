@@ -349,31 +349,32 @@ enum PrintedCode {
 
     /// `code` with its tokens in `theme`'s roles (SwiftUI colours; nothing
     /// else set), or nil when it has none: then the block prints as before.
-    /// Built in one pass over the tokens in code order: never an NSRange
-    /// converted into the string per token (a linear walk each, so a
-    /// 3 000-line block would cost tokens × length).
+    /// One string, coloured token by token while ONE index walks forward
+    /// over its unicode scalars (the tokens are in code order): never an
+    /// NSRange converted into the string per token (a walk from the start
+    /// each, tokens × length for a 3 000-line block), nor a string appended
+    /// piece by piece (measured: 2.8× the walk).
     static func text(_ code: String, language: String, theme: MarkdownTheme) -> AttributedString? {
         let tokens = BlockTextConverter.codeTokens(code, language: language)
             .sorted { $0.range.location < $1.range.location }
         guard !tokens.isEmpty else { return nil }
         let source = code as NSString
+        /// How many unicode scalars the UTF-16 range `from..<to` holds.
+        func scalars(_ from: Int, _ to: Int) -> Int {
+            source.substring(with: NSRange(location: from, length: to - from)).unicodeScalars.count
+        }
         var colours: [CodeTokenRole: Color] = [:]
-        var text = AttributedString()
-        var cursor = 0
+        var text = AttributedString(code)
+        var index = text.startIndex
+        var location = 0
         for token in tokens {
-            if token.range.location > cursor {
-                text.append(AttributedString(source.substring(with:
-                    NSRange(location: cursor, length: token.range.location - cursor))))
-            }
+            let start = text.unicodeScalars.index(index, offsetBy: scalars(location, token.range.location))
+            let end = text.unicodeScalars.index(start, offsetBy: scalars(token.range.location, NSMaxRange(token.range)))
             let colour = colours[token.role] ?? token.role.color(in: theme)
             colours[token.role] = colour
-            var piece = AttributedString(source.substring(with: token.range))
-            piece[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = colour
-            text.append(piece)
-            cursor = NSMaxRange(token.range)
-        }
-        if cursor < source.length {
-            text.append(AttributedString(source.substring(from: cursor)))
+            text[start..<end][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = colour
+            index = end
+            location = NSMaxRange(token.range)
         }
         return text
     }
