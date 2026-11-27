@@ -195,16 +195,29 @@ final class FontTests: XCTestCase {
         XCTAssertNotEqual(system ?? -1, serif ?? -1, "hang should track the marker's real width")
     }
 
+    // MARK: - Families the sweeps below run on
+
+    /// Families every macOS since 13 ships with (nil: the system font): a
+    /// fixed list, never the installed set, which differs from one Mac (or
+    /// CI image) to another (constraint 28). A missing one is skipped and
+    /// named in the log. (A sweep of every installed family is a script in
+    /// the 1.17 notes, not a test.)
+    private static let shippedFamilies: [String?] = [
+        nil, "Georgia", "Hiragino Sans", "Helvetica", "Palatino", "Courier New", "Times New Roman", "Menlo",
+        "Avenir Next", "Optima", "Gill Sans", "PingFang SC", "American Typewriter", "Arial Unicode MS", "Monaco",
+    ]
+
+    /// The `shippedFamilies` installed here, in order; each missing one is
+    /// named.
+    private static let installedShippedFamilies: [String?] = shippedFamilies.filter { family in
+        guard let family, !DocumentFonts.isInstalled(family) else { return true }
+        print("FontTests: \(family) is not installed here; skipped")
+        return false
+    }
+
     // MARK: - Task boxes keep the plain item's line (T5h)
 
     private static let boxes: [Character] = ["☐", "☑"]
-
-    private static func drawsItself(_ text: String, in family: String) -> Bool {
-        let font = DocumentFonts(body: family).appKit(size: 14)
-        let characters = Array(text.utf16)
-        var glyphs = [CGGlyph](repeating: 0, count: characters.count)
-        return CTFontGetGlyphsForCharacters(font as CTFont, characters, &glyphs, characters.count)
-    }
 
     private func theme(body family: String?) -> MarkdownTheme {
         MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family))
@@ -232,23 +245,16 @@ final class FontTests: XCTestCase {
     }
 
     /// An unchecked and a checked item's line are exactly as tall as a plain
-    /// item's: with the system font at every zoom step, with every installed
-    /// family at 100 %, and with a serif and a CJK family at every step.
-    /// (Until 1.17 "☐" fell back to a font with a deeper descender and a
-    /// leading: +2.17 pt with the system font; with most other families
-    /// both boxes fell back.)
+    /// item's: with the system font, a serif and a CJK family at every zoom
+    /// step, with every other shipped family at 100 %. (Until 1.17 "☐" fell
+    /// back to a font with a deeper descender and a leading: +2.17 pt with
+    /// the system font; with most other families both boxes fell back.)
     func testTaskBoxesKeepThePlainItemsLineHeight() throws {
-        var cases: [(String?, CGFloat)] = MarkdownZoom.steps.map { (nil, CGFloat($0)) }
-        for family in [Self.body, "Hiragino Sans"] where DocumentFonts.isInstalled(family) {
-            cases += MarkdownZoom.steps.map { (family, CGFloat($0)) }
+        var cases: [(String?, CGFloat)] = []
+        for family in Self.installedShippedFamilies {
+            let everyStep = family == nil || family == Self.body || family == "Hiragino Sans"
+            cases += (everyStep ? MarkdownZoom.steps : [1]).map { (family, CGFloat($0)) }
         }
-        // Every family that draws a plain item's line itself (its bullet and
-        // letters): in one without them (symbol, music, scripts without
-        // Latin) the plain line is made of fallback fonts too, chosen by
-        // TextKit per context, and the box is fitted as well as it can be.
-        cases += NSFontManager.shared.availableFontFamilies.filter { family in
-            DocumentFonts.isInstalled(family) && Self.drawsItself("• plain item open task done", in: family)
-        }.map { ($0, 1) }
         var failures: [String] = []
         for (family, scale) in cases {
             let theme = theme(body: family)
@@ -260,7 +266,7 @@ final class FontTests: XCTestCase {
                 failures.append("\(family ?? "system") @\(scale): plain \(plain[0]) ☐ \(open[0]) ☑ \(done[0])")
             }
         }
-        XCTAssertGreaterThan(cases.count, 30)
+        XCTAssertGreaterThanOrEqual(cases.count, MarkdownZoom.steps.count, "the system font at least")
         XCTAssertEqual(failures, [], "\(failures.count) of \(cases.count) cases")
     }
 
@@ -370,11 +376,11 @@ final class FontTests: XCTestCase {
         font.fontDescriptor.symbolicTraits.contains(.italic) || font.textTransform.m21 != 0
     }
 
-    /// Installed families with no italic or oblique member (Hiragino Sans is
-    /// one on every macOS QuickMD runs on).
-    private static let familiesWithoutItalic: [String] = NSFontManager.shared.availableFontFamilies.filter { family in
-        guard DocumentFonts.isInstalled(family),
-              let members = NSFontManager.shared.availableMembers(ofFontFamily: family) else { return false }
+    /// Shipped families with no italic or oblique member (Hiragino Sans,
+    /// PingFang SC, American Typewriter, Arial Unicode MS, Monaco on every
+    /// macOS QuickMD runs on).
+    private static let familiesWithoutItalic: [String] = installedShippedFamilies.compactMap { $0 }.filter { family in
+        guard let members = NSFontManager.shared.availableMembers(ofFontFamily: family) else { return false }
         return !members.contains { member in
             (member.count > 3 ? member[3] as? UInt : nil).map { NSFontTraitMask(rawValue: $0).contains(.italicFontMask) } ?? false
         }
@@ -443,13 +449,17 @@ final class FontTests: XCTestCase {
             ("print header cell", TableTextBuilder.printableCell("Head *emphasis* and ***both***", isHeader: true,
                                                                  renderer: renderer)),
         ]
-        // (Not the footnote list: it draws its text in one plain 12 pt run,
-        // emphasis and bold dropped, in every family — since before 1.16.)
-        for block in MarkdownBlockParser(theme: theme).parse("*Term emphasis* and ***both***\n: def\n") {
+        // Two kinds the parser sets itself: a definition term and the
+        // footnote list (whose runs keep their faces since 1.17, S2).
+        let parsed = "*Term emphasis* and ***both***\n: def\n\nCited[^1].\n\n[^1]: A note with *emphasis* and ***both***.\n"
+        var parsedKinds = 0
+        for block in MarkdownBlockParser(theme: theme).parse(parsed) {
             if case .text(let text) = block.content, String(text.characters).contains("emphasis") {
                 kinds.append(("parsed \(block.id)", text))
+                parsedKinds += 1
             }
         }
+        XCTAssertEqual(parsedKinds, 2, "the term and the footnote list")
         for (name, attributed) in kinds {
             var checked = 0
             for run in attributed.runs {
