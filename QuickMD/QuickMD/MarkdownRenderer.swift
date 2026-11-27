@@ -969,6 +969,34 @@ struct MarkdownRenderer: Sendable {
         return result
     }
 
+    /// A footnote's text (`renderInline` output) at the footnote list's size,
+    /// 12 pt × zoom: every run keeps its own look at 12/14 of the size the
+    /// inline pass gave it — bold, italic (a synthesized slant too), a code
+    /// span monospaced at 13/14 of the list's size on its chip, a footnote
+    /// number at 11/14 — as a paragraph's runs keep theirs at 14 pt. Until
+    /// 1.17 the whole note was set in the plain body font (since 1.7), so
+    /// `*important*`, `**bold**` and code faces were gone. Fonts only:
+    /// characters, links and colours are untouched.
+    func footnoteLook(_ text: AttributedString) -> AttributedString {
+        let ratio = scaled(12) / scaled(14)
+        var result = AttributedString()
+        for run in text.runs {
+            var piece = AttributedString(text[run.range])
+            let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+            if let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self] {
+                let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
+                let bold = font.fontDescriptor.symbolicTraits.contains(.bold)
+                    || (traits?[.weight] as? CGFloat ?? 0) >= NSFont.Weight.semibold.rawValue
+                piece.setDualFont(size: font.pointSize * ratio, bold: bold, italic: DocumentFonts.isItalic(font),
+                                  monospaced: isCode, fonts: theme.fonts)
+            } else {
+                piece.setDualFont(size: scaled(12), monospaced: isCode, fonts: theme.fonts)
+            }
+            result.append(piece)
+        }
+        return result
+    }
+
     /// Point size of a level-`level` heading at this renderer's scale.
     func headerFontSize(level: Int) -> CGFloat {
         let sizes: [CGFloat] = [32, 26, 22, 18, 16, 14]

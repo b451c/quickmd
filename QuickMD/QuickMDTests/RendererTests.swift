@@ -1386,7 +1386,9 @@ extension RendererTests {
     /// font at full size. The escapes' tag (`EscapedCharacterAttribute`) is
     /// gone since formulas are decided on the source (v1.15 seam review):
     /// with nothing left to tell them apart, the escaped characters are one
-    /// run with the text around them — same characters, same look.
+    /// run with the text around them — same characters, same look. Changed
+    /// on purpose in 1.17 (S2): the footnote's `*emphasis*` is italic at the
+    /// list's 12 pt — every run of a note was the plain body font before.
     static let ordinaryDocumentDump = #"""
     h1
       "Release notes for QuickMD and " font=32.00 bold fg=text bg=- ui=fc-
@@ -1517,7 +1519,9 @@ extension RendererTests {
       "────────────────────────────────
     " font=12.00 fg=secondary bg=- ui=fc-
       "1. " font=12.00 bold fg=secondary bg=- ui=fc-
-      "The footnote with emphasis." font=12.00 fg=secondary bg=- ui=fc-
+      "The footnote with " font=12.00 fg=secondary bg=- ui=fc-
+      "emphasis" font=12.00 italic fg=secondary bg=- ui=fc-
+      "." font=12.00 fg=secondary bg=- ui=fc-
     """#
 
     func testOrdinaryDocumentRendersExactlyAsBefore() {

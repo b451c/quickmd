@@ -424,4 +424,91 @@ final class FootnoteTests: XCTestCase {
         let long = String(repeating: "x", count: 1200)
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[^\(long)] [^a]", defined: [long, "a"]), [long, "a"])
     }
+
+    // MARK: - A note's inline look (S2, 1.17)
+
+    /// The footnote list's attributed text (the synthetic last block).
+    private func noteList(_ markdown: String, theme: MarkdownTheme, fontScale: CGFloat = 1) -> AttributedString? {
+        guard let last = MarkdownBlockParser(theme: theme, fontScale: fontScale).parse(markdown).last,
+              case .text(let attributed) = last.content,
+              String(attributed.characters).hasPrefix("─") else { return nil }
+        return attributed
+    }
+
+    private struct RunLook {
+        let size: CGFloat, bold: Bool, slanted: Bool, code: Bool, link: Bool, underlined: Bool, secondary: Bool
+    }
+
+    /// The look of the run that holds `word`, by role: size, bold (trait or
+    /// weight), slanted (italic trait or a skew matrix), code chip, link.
+    private func look(of word: String, in text: AttributedString, theme: MarkdownTheme) throws -> RunLook {
+        let run = try XCTUnwrap(text.runs.first { String(text[$0.range].characters).contains(word) }, word)
+        let font = try XCTUnwrap(run[AttributeScopes.AppKitAttributes.FontAttribute.self], word)
+        let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
+        let weight = traits?[.weight] as? CGFloat ?? 0
+        XCTAssertNotNil(run.font, "\(word): SwiftUI scope")
+        let colour = run[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self]?.usingColorSpace(.sRGB)
+        let secondary = NSColor(theme.secondaryTextColor).usingColorSpace(.sRGB)
+        return RunLook(size: font.pointSize,
+                       bold: font.fontDescriptor.symbolicTraits.contains(.bold) || weight >= NSFont.Weight.semibold.rawValue,
+                       slanted: font.fontDescriptor.symbolicTraits.contains(.italic) || font.textTransform.m21 != 0,
+                       code: run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil,
+                       link: run.link != nil,
+                       underlined: run[AttributeScopes.AppKitAttributes.UnderlineStyleAttribute.self] != nil,
+                       secondary: colour.map { c in secondary.map {
+                           abs(c.redComponent - $0.redComponent) + abs(c.greenComponent - $0.greenComponent)
+                               + abs(c.blueComponent - $0.blueComponent) < 0.01 } ?? false } ?? false)
+    }
+
+    /// A note's text goes through the paragraph's inline pass and keeps what
+    /// it found — emphasis, bold, code (monospaced on its chip), links —
+    /// at the list's size (12 pt × zoom, code 13/14 of it) in the list's
+    /// colour role. Until 1.17 (and in 1.16) every run was set in the plain
+    /// body font: `*important*` and `**bold**` read as plain text.
+    func testANoteKeepsItsEmphasisBoldCodeAndLinks() throws {
+        let markdown = "Text[^1].\n\n[^1]: Plain *important* and **strong** and `code` and [a link](https://example.com) end.\n"
+        for family in [nil, "Georgia", "Hiragino Sans"] as [String?] {
+            let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family))
+            for scale in [1.0, 1.5] as [CGFloat] {
+                let list = try XCTUnwrap(noteList(markdown, theme: theme, fontScale: scale))
+                let label = "\(family ?? "system") @\(scale)"
+                let plain = try look(of: "Plain", in: list, theme: theme)
+                XCTAssertEqual(plain.size, 12 * scale, accuracy: 0.001, label)
+                XCTAssertFalse(plain.bold || plain.slanted || plain.code, label)
+                XCTAssertTrue(plain.secondary, label)
+                let important = try look(of: "important", in: list, theme: theme)
+                XCTAssertTrue(important.slanted, "\(label): emphasis")
+                XCTAssertFalse(important.bold, label)
+                XCTAssertEqual(important.size, 12 * scale, accuracy: 0.001, label)
+                let strong = try look(of: "strong", in: list, theme: theme)
+                XCTAssertTrue(strong.bold, "\(label): bold")
+                XCTAssertFalse(strong.slanted, label)
+                let code = try look(of: "code", in: list, theme: theme)
+                XCTAssertTrue(code.code, "\(label): code chip")
+                XCTAssertEqual(code.size, 12 * scale * 13 / 14, accuracy: 0.001, "\(label): code at 13/14")
+                let link = try look(of: "a link", in: list, theme: theme)
+                XCTAssertTrue(link.link && link.underlined, "\(label): link")
+                XCTAssertEqual(link.size, 12 * scale, accuracy: 0.001, label)
+                // The number keeps its own look.
+                let number = try look(of: "1. ", in: list, theme: theme)
+                XCTAssertTrue(number.bold, label)
+                XCTAssertEqual(number.size, 12 * scale, accuracy: 0.001, label)
+            }
+        }
+    }
+
+    /// The characters do not change (search, selection, copy and the
+    /// numbering read them), and the list measures as the view lays it out.
+    func testANotesLookChangesNoCharacters() throws {
+        let blocks = parse("A[^a] b[^b].\n\n[^a]: *one* **two** `three`\n[^b]: [four](u) ~~five~~\n")
+        XCTAssertEqual(notes(blocks), ["1. one two three", "2. four five"])
+        guard case .text(let list)? = blocks.last?.content else { return XCTFail("no list") }
+        let ns = try NSAttributedString(list, including: \.appKit)
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 10))
+        view.configureForSelfSizing()
+        view.textStorage?.setAttributedString(ns)
+        view.layoutManager?.ensureLayout(for: view.textContainer!)
+        XCTAssertEqual(ceil(view.layoutManager!.usedRect(for: view.textContainer!).height),
+                       BlockHeightMeasurer.exactHeight(text: ns, width: 300))
+    }
 }
