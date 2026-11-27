@@ -1713,6 +1713,41 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(drawn(parse("[x]: http://y\n\"t\"\nmore text\n\nSee [x].")), ["more text", "See x."])
     }
 
+    /// `[x]:` alone takes its destination from the next line, and then
+    /// maybe a title from the one after (CommonMark; GitHub: `<p>See <a
+    /// href="http://y">x</a>.</p>`). It was a paragraph `[x]: http://y`.
+    func testALinkDefinitionTakesItsDestinationFromTheNextLine() {
+        for markdown in ["[x]:\n    http://y", "[x]:\nhttp://y", "[x]:\n<http://y>\n\"t\"", "[x]:\nhttp://y \"t\"",
+                         "[x]:\n    http://y\n    'a title'"] {
+            let blocks = parse(markdown + "\n\nSee [x].")
+            XCTAssertEqual(drawn(blocks), ["See x."], markdown)
+            XCTAssertEqual(links(blocks), ["x->http://y"], markdown)
+        }
+        // The destination line ends it: <p>more text</p>
+        XCTAssertEqual(drawn(parse("[x]:\nhttp://y\nmore text\n\nSee [x].")), ["more text", "See x."])
+        // Under a list item: <ul><li>a</li></ul><p>See <a href="http://y">
+        XCTAssertEqual(links(parse("- a\n\n  [x]:\n  http://y\n\nSee [x].")), ["x->http://y"])
+        // No definition, as before: a blank line between (<p>[x]:</p>), prose
+        // that is no destination and title (<p>[Note]:<br>This is important
+        // text</p>), a line that starts a block of its own (<h1>heading</h1>,
+        // <ul>, the Setext <h1>[x]:</h1>), and a definition that would
+        // interrupt a paragraph.
+        XCTAssertTrue(drawn(parse("[x]:\n\nhttp://y\n\nSee [x].")).contains("[x]:"))
+        let prose = parse("[Note]:\nThis is important text\n\nSee [Note].")
+        XCTAssertEqual(drawn(prose), ["[Note]: This is important text", "See [Note]."])
+        XCTAssertEqual(links(prose), [])
+        XCTAssertEqual(drawn(parse("[x]:\n# heading\n\nSee [x].")).first, "[x]:")
+        XCTAssertEqual(drawn(parse("[x]:\n- item")).first, "[x]:")
+        XCTAssertEqual(parse("[x]:\n===\n\nSee [x].").first.map { if case .heading = $0.content { return true }; return false }, true)
+        XCTAssertTrue(drawn(parse("Para\n[x]:\nhttp://y\n\nSee [x].")).first?.contains("[x]:") == true)
+        // Footnote definitions come first (constraint 6): `[^x]:` with its
+        // text below is a note, never a link definition (GitHub: note 1
+        // "http://y").
+        let note = parse("See [^x].\n\n[^x]:\n    http://y")
+        XCTAssertEqual(drawn(note).first, "See ¹.")
+        XCTAssertTrue(drawn(note).last?.hasSuffix("1. http://y") == true, "\(drawn(note))")
+    }
+
 }
 
 private extension CGFloat {

@@ -2329,14 +2329,18 @@ struct MarkdownBlockParser: Sendable {
         return result
     }
 
-    /// A link definition whose title stands on the lines below it
-    /// (CommonMark: a definition is a paragraph's opening text, so it goes
-    /// on over lines; GitHub). `text` is what the definition is read from
-    /// (`DefinitionPlacement.linkDefinitionText`), `next(k)` the k-th source
-    /// line after it, nil past the end. Returns the definition as one line
-    /// for `defineLink` and how many lines after the first it takes:
-    /// `[x]: url` and nothing after it may take a title from the next lines
-    /// (`titleLines`); any other text is returned as it is (no lines taken).
+    /// A link definition whose destination or title stands on the lines
+    /// below it (CommonMark: a definition is a paragraph's opening text, so
+    /// it goes on over lines; GitHub). `text` is what the definition is read
+    /// from (`DefinitionPlacement.linkDefinitionText`), `next(k)` the k-th
+    /// source line after it, nil past the end. Returns the definition as one
+    /// line for `defineLink` and how many lines after the first it takes:
+    /// - `[x]:` and nothing else takes its destination from the next line —
+    ///   `url` or `<url>`, then maybe a title, nothing more — and, without a
+    ///   title there, maybe a title from the lines after (`titleLines`);
+    ///   nil when the next line holds none: `[x]:` stays text;
+    /// - `[x]: url` and nothing after it may take a title from the next
+    ///   lines; any other text is returned as it is (no lines taken).
     /// Only lines that go on with a paragraph are read
     /// (`continuesDefinition`): a heading, list item, quote, fence, HTML
     /// block or Setext underline below ends the definition. QuickMD shows no
@@ -2344,17 +2348,47 @@ struct MarkdownBlockParser: Sendable {
     static func linkDefinitionLines(_ text: String, next: (Int) -> String?) -> (text: String, extraLines: Int)? {
         let marker = markerLine(text)
         guard marker.hasPrefix("[") else { return (text, 0) }
+        if marker.hasSuffix("]:"), bareLinkLabelRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker)) != nil {
+            guard let below = next(1), continuesDefinition(below),
+                  let destination = destinationAndTitle(markerLine(below)) else { return nil }
+            let definition = marker + " " + destination.destination
+            return (definition, destination.hasTitle ? 1 : 1 + titleLines(from: 2, next: next))
+        }
         guard let match = refLinkDefRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker)),
               let end = Range(match.range, in: marker)?.upperBound,
               marker[end...].allSatisfy({ $0 == " " || $0 == "\t" }) else { return (text, 0) }
         return (text, titleLines(from: 1, next: next))
     }
 
+    /// `[label]:` with nothing after the colon (the label as the link
+    /// definition pattern reads it).
+    private static let bareLinkLabelRegex = try! NSRegularExpression(pattern: #"^\[((?:[^\[\]\\]|\\.)+)\]:$"#)
+
     /// Whether `line` goes on with a link definition's paragraph: not blank,
     /// no block starts on it (`startsNoBlock`), no quote marker, no Setext
     /// underline (`[x]:⏎===` is a heading, GitHub).
     private static func continuesDefinition(_ line: String) -> Bool {
         startsNoBlock(line) && !markerLine(line).hasPrefix(">") && SetextUnderline(line) == nil
+    }
+
+    /// A destination line (`markerLine`): `url` or `<url>` (no white space
+    /// in either), then nothing or a whole title on the same line.
+    private static func destinationAndTitle(_ marker: String) -> (destination: String, hasTitle: Bool)? {
+        let destination: Substring
+        if marker.hasPrefix("<") {
+            guard let close = marker.firstIndex(of: ">") else { return nil }
+            destination = marker[...close]
+            guard destination.count > 2, !destination.dropFirst().dropLast().contains(where: { $0 == " " || $0 == "\t" || $0 == "<" })
+            else { return nil }
+        } else {
+            destination = marker.prefix(while: { $0 != " " && $0 != "\t" })
+        }
+        let rest = marker[destination.endIndex...]
+        let title = rest.drop(while: { $0 == " " || $0 == "\t" })
+        if title.isEmpty { return (String(destination), false) }
+        guard title.startIndex > rest.startIndex, let opener = title.first, opener == "\"" || opener == "'" || opener == "(",
+              titleRest(title.dropFirst(), opener: opener) == .whole else { return nil }
+        return (String(destination), true)
     }
 
     /// How many lines, from `next(first)` on, a title takes: `"…"`, `'…'`
