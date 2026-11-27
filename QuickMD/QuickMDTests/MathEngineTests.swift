@@ -3959,8 +3959,9 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// What `pictures` counts for a typeset formula follows what it holds:
-    /// its displays, at `bytesPerDisplay` each (measured), with the entry's
-    /// overhead — twice the formula, about twice the cost.
+    /// its displays at `bytesPerDisplay` and its glyphs at `bytesPerGlyph`
+    /// (measured), with the entry's overhead — twice the formula, about
+    /// twice the cost.
     func testAPicturesCostFollowsItsDisplays() {
         guard let short = MathFormula.typeset((1...10).map { "a_{\($0)}" }.joined(separator: " + "), fontSize: 20,
                                               textColor: .black, background: .white),
@@ -3969,11 +3970,53 @@ final class MathEngineTests: XCTestCase {
         else { return XCTFail("typesets") }
         let shortCost = MathFormula.estimatedBytes(of: short), longCost = MathFormula.estimatedBytes(of: long)
         XCTAssertEqual(shortCost, MathFormula.entryOverhead
-                       + MathFormula.bytesPerDisplay * MathFormula.displayCount(of: short.display))
+                       + MathFormula.bytesPerDisplay * MathFormula.displayCount(of: short.display)
+                       + MathFormula.bytesPerGlyph * MathFormula.glyphCount(of: short.display))
         XCTAssertGreaterThan(MathFormula.displayCount(of: short.display), 20, "every glyph run and script counts")
         XCTAssertEqual(Double(longCost - MathFormula.entryOverhead) / Double(shortCost - MathFormula.entryOverhead),
                        2, accuracy: 0.15)
         XCTAssertEqual(MathFormula.estimatedBytes(of: nil), MathFormula.entryOverhead)
+    }
+
+    /// Round 11, M2: a picture's cost counts the glyphs of its glyph runs —
+    /// 400 letters in one run hold 108 KB and were estimated at 3.5 KB, so
+    /// the 32 MiB budget could hold about 500 MB. The estimate of each kind
+    /// is within half to twice what it holds (`measuredBytes`: measured once,
+    /// not here — the allocator is not this test's subject), and it grows by
+    /// `bytesPerGlyph` for every glyph a run gains. Control: glyphs not
+    /// counted.
+    func testAPicturesCostCountsItsGlyphs() {
+        for (name, latex, held) in Self.measuredBytes {
+            guard let typeset = MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white)
+            else { XCTFail(name); continue }
+            let ratio = Double(MathFormula.estimatedBytes(of: typeset)) / Double(held)
+            XCTAssertGreaterThanOrEqual(ratio, 0.5, name)
+            XCTAssertLessThanOrEqual(ratio, 2, name)
+        }
+        let run = String(repeating: "abcdefghij", count: 40)
+        guard let short = MathFormula.typeset(run, fontSize: 20, textColor: .black, background: .white),
+              let long = MathFormula.typeset(run + run, fontSize: 20, textColor: .black, background: .white)
+        else { return XCTFail("typesets") }
+        XCTAssertEqual(MathFormula.glyphCount(of: long.display) - MathFormula.glyphCount(of: short.display), 400)
+        XCTAssertEqual(MathFormula.estimatedBytes(of: long) - MathFormula.estimatedBytes(of: short),
+                       400 * MathFormula.bytesPerGlyph
+                       + MathFormula.bytesPerDisplay * (MathFormula.displayCount(of: long.display)
+                                                        - MathFormula.displayCount(of: short.display)),
+                       "400 more glyphs: 400 × bytesPerGlyph more")
+    }
+
+    /// What a kept typeset formula holds, measured once (macOS 27.2, 20 pt,
+    /// black on white: malloc's bytes in use with the typesets kept, the
+    /// median of five after a first typeset of each), for
+    /// `testAPicturesCostCountsItsGlyphs`.
+    private static var measuredBytes: [(name: String, latex: String, bytes: Int)] {
+        let run = String(repeating: "abcdefghij", count: 40)
+        let matrix = #"\begin{pmatrix} "# + (1...20).map { _ in (1...20).map { _ in "a" }.joined(separator: " & ") }
+            .joined(separator: #" \\ "#) + #" \end{pmatrix}"#
+        return [("400 letters in one run", run, 107_512),
+                ("\\mathrm of 400 letters", #"\mathrm{"# + run + "}", 738_644),
+                ("a 20 × 20 matrix", matrix, 930_900),
+                ("a plain fraction", #"\frac{a}{b}"#, 4_966)]
     }
 }
 

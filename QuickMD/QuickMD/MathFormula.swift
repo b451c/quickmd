@@ -1737,8 +1737,8 @@ enum MathFormula {
     ///   displays with their parsed lists (a formula on one line, a broken
     ///   formula's stacked lines) and the line breaker's atoms. A window
     ///   shows a screenful of `$$` blocks; the largest formulas a document
-    ///   is likely to hold (60 terms, a 3 × 30 matrix) keep 0.2–0.7 MB each
-    ///   (1.6 KB per display), so 32 MiB holds every formula of several
+    ///   is likely to hold (60 terms, a 3 × 30 matrix) keep 0.2–0.5 MB each
+    ///   (`bytesPerDisplay`, `bytesPerGlyph`), so 32 MiB holds every formula of several
     ///   screens of them, or hundreds of ordinary ones, with their broken
     ///   layouts — and print draws one formula after another.
     /// - `geometry` (`geometryBudget`, 8 MiB): what MEASURING needs — a
@@ -1787,25 +1787,44 @@ enum MathFormula {
     /// key's colour arrays (a key's LaTeX is the document's own string,
     /// shared, not counted).
     static let entryOverhead = 256
-    /// What a typeset display keeps alive per display in its tree (a glyph
-    /// run with its attributed string, a fraction, a script…), with its
-    /// parsed list: measured 1.25–1.6 KB, 1.55 KB on average, over 140
-    /// generated formulas at 20 pt (malloc's bytes in use, -O).
-    static let bytesPerDisplay = 1_600
+    /// What a typeset formula keeps alive, with its parsed list, per display
+    /// in its tree (a glyph run, a fraction, a script…) and per glyph of its
+    /// glyph runs — measured as what a KEPT typeset holds (malloc's bytes in
+    /// use, the median of five after a first typeset, which grows the
+    /// process's font caches once): about 1.0 KB per display and 270 B per
+    /// glyph. 400 letters in one run hold 108 KB, 800 hold 215 KB; a 20 × 20
+    /// matrix 931 KB; `\frac{a}{b}` 5 KB; the generated corpus 60–460 KB,
+    /// each within 0.7–1.4 times its estimate. Until round 11, M2, glyphs
+    /// were not counted (a run of 400 letters was 3.5 KB of a 108 KB
+    /// picture, so the 32 MiB could hold about 500 MB), and 1.6 KB per
+    /// display was measured cold, with that one-time growth in it.
+    static let bytesPerDisplay = 1_000
+    static let bytesPerGlyph = 270
     /// What the line breaker's atoms keep alive per byte of LaTeX: measured
     /// 11.7 MB for the 190 KB of LaTeX of 500 generated formulas, 62.
     static let listBytesPerLatexByte = 64
 
     /// `typeset`'s bytes as `pictures` counts them.
     static func estimatedBytes(of typeset: Typeset?) -> Int {
-        entryOverhead + (typeset.map { bytesPerDisplay * displayCount(of: $0.display) } ?? 0)
+        guard let typeset else { return entryOverhead }
+        let held = contents(of: typeset.display)
+        return entryOverhead + bytesPerDisplay * held.displays + bytesPerGlyph * held.glyphs
     }
 
     /// The displays of `display`'s tree, itself included.
-    static func displayCount(of display: MTDisplay?) -> Int {
-        guard let display else { return 0 }
-        let parts: [MTDisplay?]
+    static func displayCount(of display: MTDisplay?) -> Int { contents(of: display).displays }
+
+    /// The glyphs of the glyph runs in `display`'s tree.
+    static func glyphCount(of display: MTDisplay?) -> Int { contents(of: display).glyphs }
+
+    /// What `display`'s tree holds: its displays, itself included, and the
+    /// glyphs of its glyph runs.
+    private static func contents(of display: MTDisplay?) -> (displays: Int, glyphs: Int) {
+        guard let display else { return (0, 0) }
+        var parts: [MTDisplay?] = []
+        var glyphs = 0
         switch display {
+        case let run as MTCTLineDisplay: glyphs = run.line.map { CTLineGetGlyphCount($0) } ?? 0
         case let list as MTMathListDisplay: parts = list.subDisplays
         case let fraction as MTFractionDisplay: parts = [fraction.numerator, fraction.denominator]
         case let radical as MTRadicalDisplay: parts = [radical.radicand, radical.degree]
@@ -1814,9 +1833,12 @@ enum MathFormula {
         case let box as MTBoxDisplay: parts = [box.inner]
         case let stretched as MTStretchedGlyphDisplay: parts = [stretched.inner]
         case let accent as MTAccentDisplay: parts = [accent.accentee, accent.accent]
-        default: parts = []
+        default: break
         }
-        return parts.reduce(1) { $0 + displayCount(of: $1) }
+        return parts.reduce((1, glyphs)) { total, part in
+            let held = contents(of: part)
+            return (total.0 + held.displays, total.1 + held.glyphs)
+        }
     }
 
     private static func keep(_ value: Any, picture key: PictureKey, cost: Int) {
