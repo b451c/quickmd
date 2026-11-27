@@ -1830,7 +1830,7 @@ struct MarkdownBlockParser: Sendable {
         // Since T5p a hard break the join takes continues its paragraph
         // (`hardBreakJoin`) rather than starting a joined line: the lines it
         // takes are told (`hardBreaksTaken`).
-        let taken = MarkdownRenderer.hardBreaksTaken(withBreaks)
+        let taken = MarkdownRenderer.hardBreaksTaken(withBreaks, quoteBody: true)
         var result = bare
         for index in candidates where taken.contains(index) {
             result[index] = lines[index]
@@ -2329,7 +2329,8 @@ struct MarkdownBlockParser: Sendable {
         // The lines whose hard break the join took, in order: since T5p such
         // a break is a drawn line INSIDE its joined line (`hardBreakJoin`).
         var taken: [Int] = []
-        let joined = MarkdownRenderer.joinSoftBreaksIndexed(buffer.map(\.line), tookHardBreak: { taken.append($0) })
+        let joined = MarkdownRenderer.joinSoftBreaksIndexed(buffer.map(\.line), quoteBody: false,
+                                                            tookHardBreak: { taken.append($0) })
         var nextTaken = 0
         /// The buffer index each drawn line of joined line `position` starts
         /// on: its first, then one after each break it holds. Called once

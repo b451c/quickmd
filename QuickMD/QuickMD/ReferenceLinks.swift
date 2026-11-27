@@ -124,17 +124,23 @@ enum ReferenceLinks {
         guard quoteBody else {
             return lines.map { inlinedLine($0, sources: sources) }.joined(separator: "\n")
         }
-        let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines)
+        let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines, quoteBody: true)
         var out: [String] = []
         for (index, group) in groups.enumerated() {
             let end = index + 1 < groups.count ? groups[index + 1].first : lines.count
+            // The group's first line keeps its indentation in the body, which
+            // the quote's nesting reads (an item's paragraph is the item's by
+            // it); the join drops a paragraph's (`paragraphLine`) and the
+            // renderer's join drops it again.
+            let lead = lines[group.first].prefix { $0 == " " || $0 == "\t" }
+            let line = group.line.hasPrefix(lead) ? group.line : String(lead) + group.line
             let rewritten: String
-            if let text = MarkdownRenderer.taskTextStart(group.line) {
-                rewritten = String(group.line[..<text]) + inlinedLine(String(group.line[text...]), sources: sources)
+            if let text = MarkdownRenderer.taskTextStart(line) {
+                rewritten = String(line[..<text]) + inlinedLine(String(line[text...]), sources: sources)
             } else {
-                rewritten = inlinedLine(group.line, sources: sources)
+                rewritten = inlinedLine(line, sources: sources)
             }
-            if rewritten == group.line {
+            if rewritten == line {
                 out.append(contentsOf: lines[group.first..<end])
             } else {
                 let breaks = rewritten.replacingOccurrences(of: MarkdownRenderer.hardBreakJoin,

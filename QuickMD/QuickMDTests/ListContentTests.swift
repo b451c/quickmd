@@ -258,11 +258,12 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(wrapped.minX, itemX, accuracy: 0.6)
     }
 
-    /// A paragraph outside any list is untouched.
+    /// A paragraph outside any list is untouched (its leading spaces are no
+    /// text since 1.17, `paragraphStart`: `<p>indented paragraph</p>`).
     func testAParagraphOutsideAListHasNoItemColumn() throws {
         let blocks = parse("Intro.\n\n  indented paragraph\n\n- item")
         XCTAssertNil(try paragraphs(blocks[1]).first?.style)
-        XCTAssertEqual(try paragraphs(blocks[1]).first?.text, "  indented paragraph")
+        XCTAssertEqual(try paragraphs(blocks[1]).first?.text, "indented paragraph")
     }
 
     /// A line after a hard break is more of the item's paragraph, so the
