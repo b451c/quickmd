@@ -1028,11 +1028,16 @@ final class MathEngineTests: XCTestCase {
     /// decisions, not one per formula (work counter).
     func testTheColourRuleRunsOncePerColourAndGround() {
         // The decisions are dropped wholesale at their limit: start from a
-        // clean cache, whatever ran before (B3; the worst start first).
-        for index in 0..<(MathColorRule.drawnCacheLimit - 1) {
+        // clean cache, whatever ran before (B3; the worst start first: one
+        // decision short of the limit, exactly, whatever the cache held).
+        var index = 0
+        while MathColorRule.drawnCacheCountForTesting != MathColorRule.drawnCacheLimit - 1,
+              index < 4 * MathColorRule.drawnCacheLimit {
             _ = MathColorRule.drawnColor(NSColor(srgbRed: CGFloat(index % 256) / 255, green: CGFloat(index / 256) / 255,
                                                  blue: 0.5, alpha: 1), on: .white, textColor: .black)
+            index += 1
         }
+        XCTAssertEqual(MathColorRule.drawnCacheCountForTesting, MathColorRule.drawnCacheLimit - 1, "the worst start")
         MathColorRule.resetCacheForTesting()
         let theme = Self.darkTheme
         let text = NSColor(theme.textColor), page = MathGround.page(theme), header = MathGround.tableHeader(theme)
@@ -1318,11 +1323,17 @@ final class MathEngineTests: XCTestCase {
 
     /// The display cache filled to `free` entries short of its limit: the
     /// `free + 1`-th formula after it drops the cache wholesale.
+    /// Exactly that many, whatever the cache held: formulas are added until
+    /// the count is reached (one already kept adds nothing; a drop at the
+    /// limit starts the count again).
     private static func fillDisplayCache(leavingFree free: Int) {
         MathFormula.resetCachesForTesting()
-        for index in 0..<(MathFormula.cacheLimit - free) {
+        var index = 0
+        while MathFormula.cachedDisplayCountForTesting != MathFormula.cacheLimit - free, index < 4 * MathFormula.cacheLimit {
             _ = MathFormula.cachedDisplay("y_{\(index)}", fontSize: 7.5, textColor: .black, background: .white)
+            index += 1
         }
+        XCTAssertEqual(MathFormula.cachedDisplayCountForTesting, MathFormula.cacheLimit - free, "the worst start")
     }
 
     /// The glyph runs of `latex` typeset in the light theme, each with its colour.
