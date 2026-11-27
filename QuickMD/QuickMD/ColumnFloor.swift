@@ -323,15 +323,23 @@ final class ColumnFloorController: NSObject, ObservableObject {
     private static let observedKeys = [ColumnFloor.documentListVisibleKey, ColumnFloor.documentListWidthKey,
                                        ColumnFloor.contentsVisibleKey]
     private static var observationContext = 0
-    /// Every live controller (weakly): the windows that share the Documents
-    /// width are the ones reading the same settings (`peers`).
-    private static let live = NSHashTable<ColumnFloorController>.weakObjects()
+    /// Every live controller, weakly: the windows that share the Documents
+    /// width are the ones reading the same settings. Swift weak references,
+    /// not an `NSHashTable`: its `allObjects` returns every live object
+    /// AUTORELEASED, which kept each window's controller alive until the
+    /// pool drained after any drag-stop question (F9, measured: a closed
+    /// window still stopped the drag within the same event).
+    private struct Entry {
+        weak var controller: ColumnFloorController?
+    }
+    private static var live: [Entry] = []
 
     init(settings: UserDefaults = .standard, notifications: NotificationCenter = .default) {
         self.settings = settings
         self.notifications = notifications
         super.init()
-        Self.live.add(self)
+        Self.live.removeAll { $0.controller == nil }
+        Self.live.append(Entry(controller: self))
         for key in Self.observedKeys {
             settings.addObserver(self, forKeyPath: key, options: [], context: &Self.observationContext)
         }
@@ -536,8 +544,14 @@ final class ColumnFloorController: NSObject, ObservableObject {
     /// column is narrower until a sidebar is shown or hidden or the reader
     /// widens it, and its minimum is what it has.
     func documentListDragLimit(from start: CGFloat) -> CGFloat {
-        let limits = Self.live.allObjects.filter { $0.settings === settings }.compactMap { $0.dragLimit(from: start) }
-        return limits.min() ?? ColumnFloor.documentListWidths.upperBound
+        var stop: CGFloat?
+        for entry in Self.live {
+            guard let peer = entry.controller, peer.settings === settings, let limit = peer.dragLimit(from: start) else {
+                continue
+            }
+            stop = min(stop ?? limit, limit)
+        }
+        return stop ?? ColumnFloor.documentListWidths.upperBound
     }
 
     /// This window's own stop for a drag from `start`, nil when the drag

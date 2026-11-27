@@ -629,4 +629,19 @@ final class ColumnFloorControllerTests: XCTestCase {
         settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
         XCTAssertEqual(window.frameChanges, 0)
     }
+
+    /// Asking for the drag stop holds no controller past the question (F9):
+    /// the other windows are read through weak references that leave
+    /// nothing in the autorelease pool, so a window closed right after is
+    /// gone at once, not when the event (or the test) ends.
+    func testTheDragStopHoldsNoController() {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        let dragged = attached(StandInWindow(width: 1200))
+        var other: ColumnFloorController? = attached(StandInWindow(width: 700))
+        weak var weakOther = other
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), 700 - 400 - 6)
+        other = nil
+        XCTAssertNil(weakOther)
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), ColumnFloor.documentListWidths.upperBound)
+    }
 }
