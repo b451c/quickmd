@@ -321,8 +321,7 @@ struct MarkdownView: View {
                 SidebarResizeHandle(width: $documentListWidth,
                                     minWidth: Double(ColumnFloor.documentListWidths.lowerBound),
                                     maxWidth: Double(ColumnFloor.documentListWidths.upperBound),
-                                    dragLimit: { Double(columnFloor.documentListDragLimit(from: CGFloat($0))) },
-                                    isDragging: $columnFloor.isDraggingDocumentList)
+                                    dragLimit: { Double(columnFloor.documentListDragLimit(from: CGFloat($0))) })
             }
 
             // Table of Contents sidebar

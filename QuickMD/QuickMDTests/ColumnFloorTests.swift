@@ -174,7 +174,7 @@ final class ColumnFloorTests: XCTestCase {
     }
 
     func testOnlyTheVisibleTabOutsideFullScreenMayGrow() {
-        let shown = ColumnFloor.Moment.sidebarsChanged(byDragHere: false)
+        let shown = ColumnFloor.Moment.sidebarShownOrHidden
         XCTAssertTrue(ColumnFloor.mayGrow(at: shown, room: room(450)))
         XCTAssertFalse(ColumnFloor.mayGrow(at: shown, room: room(450, visible: false)), "a hidden tab")
         XCTAssertFalse(ColumnFloor.mayGrow(at: shown, room: room(450, fullScreen: true)), "full screen, a tile")
@@ -182,12 +182,28 @@ final class ColumnFloorTests: XCTestCase {
     }
 
     func testWhichMomentsMayGrow() {
-        XCTAssertTrue(ColumnFloor.mayGrow(at: .sidebarsChanged(byDragHere: false), room: room(450)))
-        XCTAssertFalse(ColumnFloor.mayGrow(at: .sidebarsChanged(byDragHere: true), room: room(450)),
-                       "the reader's own drag never grows the window")
+        XCTAssertTrue(ColumnFloor.mayGrow(at: .sidebarShownOrHidden, room: room(450)))
+        XCTAssertFalse(ColumnFloor.mayGrow(at: .sidebarWidthChanged, room: room(450)),
+                       "a drag, here or in another window, never grows a window")
         XCTAssertTrue(ColumnFloor.mayGrow(at: .windowSized, room: room(450)))
         XCTAssertTrue(ColumnFloor.mayGrow(at: .fullScreenEnded, room: room(450)))
         XCTAssertFalse(ColumnFloor.mayGrow(at: .windowChanged, room: room(450)), "a tab switch never resizes")
+    }
+
+    /// A sidebar that appears or goes away is a show or hide; the Documents
+    /// width alone is a width change; the same sidebars are no moment.
+    func testWhichSidebarChangeIsWhichMoment() {
+        typealias Layout = ColumnFloor.SidebarLayout
+        let documents = Layout(documentList: 220, contents: false)
+        XCTAssertNil(ColumnFloor.moment(from: documents, to: documents))
+        XCTAssertEqual(ColumnFloor.moment(from: Layout(documentList: nil, contents: false), to: documents),
+                       .sidebarShownOrHidden)
+        XCTAssertEqual(ColumnFloor.moment(from: documents, to: Layout(documentList: nil, contents: false)),
+                       .sidebarShownOrHidden)
+        XCTAssertEqual(ColumnFloor.moment(from: documents, to: Layout(documentList: 220, contents: true)),
+                       .sidebarShownOrHidden)
+        XCTAssertEqual(ColumnFloor.moment(from: documents, to: Layout(documentList: 400, contents: false)),
+                       .sidebarWidthChanged)
     }
 
     func testARealWindowGrowsToTheFloorForTheSidebarsShown() {
@@ -195,7 +211,7 @@ final class ColumnFloorTests: XCTestCase {
         let required = ColumnFloor.requiredContentWidth(sidebars: ColumnFloor.sidebarsWidth(documentList: 220,
                                                                                             contents: false))
         let frame = ColumnFloor.grownFrame(for: window, required: required,
-                                           at: .sidebarsChanged(byDragHere: false), isChangingFullScreen: false,
+                                           at: .sidebarShownOrHidden, isChangingFullScreen: false,
                                            screenFrame: screen)
         XCTAssertEqual(frame?.width, 626)
         XCTAssertNil(ColumnFloor.grownFrame(for: window, required: required, at: .windowChanged,
@@ -272,6 +288,7 @@ final class ColumnFloorControllerTests: XCTestCase {
         var floorScreenFrame: NSRect? = NSRect(x: 0, y: 0, width: 1440, height: 900)
         var floorIsSelectedTab = true
         var floorIsFullScreen = false
+        var floorIsVisible = true
         var floorGroup: [AnyObject]?
         private(set) var frameChanges = 0
         var floorContentWidth: CGFloat { frame.width }
@@ -294,13 +311,19 @@ final class ColumnFloorControllerTests: XCTestCase {
     }
 
     override func tearDown() {
+        windows = []
         suite?.remove()
         suite = nil
         super.tearDown()
     }
 
+    /// The controller holds its window weakly, as the view's window is held
+    /// by AppKit: the test holds them.
+    private var windows: [StandInWindow] = []
+
     private func attached(_ window: StandInWindow,
                           state: ColumnFloor.WindowState? = nil) -> ColumnFloorController {
+        windows.append(window)
         let controller = ColumnFloorController(settings: settings)
         controller.attach(window, state: state ?? withHeadings)
         return controller
@@ -406,6 +429,77 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertEqual(window.frameChanges, 0, "1200 is enough")
         XCTAssertEqual(controller.sideBySideMinimum, 700 + 226)
         XCTAssertEqual(controller.viewerMinimum, 626)
+    }
+
+    // MARK: The Documents width is shared by every window (F1, N3)
+
+    /// Window A's drag reaches window B through the shared setting: B keeps
+    /// its frame. Only a sidebar shown or hidden grows a window.
+    func testADragNeverGrowsAnotherWindow() {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        let dragged = StandInWindow(width: 1200)
+        let other = StandInWindow(width: 626)
+        let controllers = [attached(dragged), attached(other)]
+        settings.set(400.0, forKey: ColumnFloor.documentListWidthKey)
+        XCTAssertEqual(dragged.frameChanges, 0)
+        XCTAssertEqual(other.frameChanges, 0, "a width change never grows any window")
+        XCTAssertEqual(other.frame.width, 626)
+        XCTAssertEqual(controllers[1].viewerMinimum, 626, "never more than the window has")
+    }
+
+    /// The drag stops where the column of ANY visible document window would
+    /// drop under its floor, the dragged one included.
+    func testTheDragStopsAtTheFloorOfEveryVisibleWindow() {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        let dragged = attached(StandInWindow(width: 1200))
+        let other = StandInWindow(width: 700)
+        let controllers = [dragged, attached(other)]
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), 700 - 400 - 6)
+        other.frame.size.width = 626
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), 220, "B is at its floor: no wider")
+        XCTAssertEqual(controllers.count, 2)
+    }
+
+    /// Another window's Contents and side by side count with its own rule.
+    func testTheDragStopsAtAnotherWindowsSideBySideFloor() {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        settings.set(true, forKey: ColumnFloor.contentsVisibleKey)
+        var sideBySide = withHeadings
+        sideBySide.isSideBySide = true
+        let dragged = attached(StandInWindow(width: 1400))
+        let other = attached(StandInWindow(width: 1150), state: sideBySide)
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), 1150 - 700 - 6 - 221)
+        XCTAssertNotNil(other.window)
+    }
+
+    /// Windows whose column the width does not reach do not stop the drag:
+    /// one off screen (minimized), a hidden tab (N4: it gets what the group
+    /// has when selected), one in Reading Mode.
+    func testWindowsTheDragDoesNotReachDoNotStopIt() {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        var reading = withHeadings
+        reading.isReadingMode = true
+        let dragged = attached(StandInWindow(width: 1200))
+        let minimized = StandInWindow(width: 626)
+        minimized.floorIsVisible = false
+        let hiddenTab = StandInWindow(width: 626)
+        hiddenTab.floorIsSelectedTab = false
+        let others = [attached(minimized), attached(hiddenTab), attached(StandInWindow(width: 450), state: reading)]
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), ColumnFloor.documentListWidths.upperBound)
+        XCTAssertEqual(others.count, 3)
+    }
+
+    /// Windows reading other settings (another suite) are not peers.
+    func testOnlyWindowsSharingTheSettingStopTheDrag() throws {
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        let dragged = attached(StandInWindow(width: 1200))
+        let elsewhere = try TemporaryDefaults("ColumnFloorControllerOther")
+        defer { elsewhere.remove() }
+        elsewhere.defaults.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        let strangersWindow = StandInWindow(width: 626)
+        let stranger = ColumnFloorController(settings: elsewhere.defaults)
+        stranger.attach(strangersWindow, state: withHeadings)
+        XCTAssertEqual(dragged.documentListDragLimit(from: 220), ColumnFloor.documentListWidths.upperBound)
     }
 
     /// Nothing is kept alive or observed after the controller goes.

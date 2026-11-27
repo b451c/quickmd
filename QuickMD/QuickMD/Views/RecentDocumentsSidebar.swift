@@ -409,11 +409,10 @@ struct SidebarResizeHandle: View {
     let minWidth: Double
     let maxWidth: Double
     /// The widest a drag starting at the given width may go (T5i: where the
-    /// document column would drop under its floor), asked once as the drag
-    /// starts — the window does not change during it. Nil: `maxWidth`.
+    /// document column of any visible window would drop under its floor),
+    /// asked once as the drag starts — no window changes during it.
+    /// Nil: `maxWidth`.
     var dragLimit: ((Double) -> Double)? = nil
-    /// True while the reader drags (T5i: the window never grows for it).
-    var isDragging: Binding<Bool>? = nil
     @State private var startWidth: Double?
     @State private var limit: Double?
 
@@ -440,7 +439,6 @@ struct SidebarResizeHandle: View {
                             if startWidth == nil {
                                 startWidth = width
                                 limit = min(maxWidth, dragLimit?(width) ?? maxWidth)
-                                isDragging?.wrappedValue = true
                             }
                             let new = (startWidth ?? width) + Double(value.translation.width)
                             width = max(minWidth, min(limit ?? maxWidth, new))
@@ -448,7 +446,6 @@ struct SidebarResizeHandle: View {
                         .onEnded { _ in
                             startWidth = nil
                             limit = nil
-                            isDragging?.wrappedValue = false
                         }
                 )
         }

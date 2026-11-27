@@ -111,10 +111,14 @@ enum ColumnFloor {
 
     /// Why the floor is looked at again.
     enum Moment: Equatable {
-        /// A sidebar was shown, hidden or got another width (headings came,
-        /// reading mode ended, another window's drag). `byDragHere`: the
-        /// reader drags this window's own Documents sidebar.
-        case sidebarsChanged(byDragHere: Bool)
+        /// A sidebar was shown or hidden (the reader's toggle, headings
+        /// came, Reading Mode left): the one sidebar change that may grow.
+        case sidebarShownOrHidden
+        /// The Documents sidebar got another width: the reader's drag, in
+        /// this window or in another (the width is shared). Never grows any
+        /// window — the drag stops at every visible window's floor instead
+        /// (`ColumnFloorController.documentListDragLimit`).
+        case sidebarWidthChanged
         /// The window got its first size (opened, restored at launch).
         case windowSized
         /// The window left full screen (or a tile) and has its own frame again.
@@ -124,14 +128,13 @@ enum ColumnFloor {
     }
 
     /// May the window grow at `moment`? Only the visible tab, never in full
-    /// screen or a tile, never for the reader's own drag and never on a tab
+    /// screen or a tile, never for a width change and never on a tab
     /// switch (constraint 11).
     static func mayGrow(at moment: Moment, room: Room) -> Bool {
         guard room.isVisibleTab, !room.isFullScreen, !room.isChangingFullScreen else { return false }
         switch moment {
-        case .sidebarsChanged(let byDragHere): return !byDragHere
-        case .windowSized, .fullScreenEnded: return true
-        case .windowChanged: return false
+        case .sidebarShownOrHidden, .windowSized, .fullScreenEnded: return true
+        case .sidebarWidthChanged, .windowChanged: return false
         }
     }
 
@@ -201,10 +204,12 @@ extension ColumnFloor {
                              contents: contentsVisible && state.headings == .some)
     }
 
-    /// The moment a change of the sidebars is, nil for none.
-    static func moment(from old: SidebarLayout, to new: SidebarLayout, byDragHere: Bool) -> Moment? {
+    /// The moment a change of the sidebars is, nil for none: a sidebar that
+    /// appeared or went away, otherwise only the Documents width changed.
+    static func moment(from old: SidebarLayout, to new: SidebarLayout) -> Moment? {
         guard old != new else { return nil }
-        return .sidebarsChanged(byDragHere: byDragHere)
+        let shownOrHidden = (old.documentList == nil) != (new.documentList == nil) || old.contents != new.contents
+        return shownOrHidden ? .sidebarShownOrHidden : .sidebarWidthChanged
     }
 }
 
@@ -220,6 +225,8 @@ protocol ColumnFloorWindow: AnyObject {
     var floorIsSelectedTab: Bool { get }
     /// Full screen or a Split View tile.
     var floorIsFullScreen: Bool { get }
+    /// On screen (a minimized window is not; one on another Space is).
+    var floorIsVisible: Bool { get }
     /// The visible frame of the screen it is on (the main one when it is on
     /// none yet); nil without a screen.
     var floorScreenFrame: NSRect? { get }
@@ -231,6 +238,7 @@ extension NSWindow: ColumnFloorWindow {
     var floorContentWidth: CGFloat { contentView?.frame.width ?? frame.width }
     var floorIsSelectedTab: Bool { (tabGroup?.selectedWindow ?? self) === self }
     var floorIsFullScreen: Bool { styleMask.contains(.fullScreen) }
+    var floorIsVisible: Bool { isVisible }
     var floorScreenFrame: NSRect? { (screen ?? NSScreen.main)?.visibleFrame }
     var floorGroup: [AnyObject]? { tabbedWindows }
 }
@@ -282,9 +290,6 @@ final class ColumnFloorController: NSObject, ObservableObject {
     @Published private(set) var viewerMinimum = ColumnFloor.listWidth
     /// The root `minWidth` while side by side shows.
     @Published private(set) var sideBySideMinimum = SideBySideLayout.standardMinimumWidth
-    /// The reader drags this window's Documents sidebar (`SidebarResizeHandle`):
-    /// the drag stops at the column's floor and never grows the window.
-    @Published var isDraggingDocumentList = false
 
     private(set) weak var window: ColumnFloorWindow?
     private(set) var state = ColumnFloor.WindowState()
@@ -296,10 +301,14 @@ final class ColumnFloorController: NSObject, ObservableObject {
     private static let observedKeys = [ColumnFloor.documentListVisibleKey, ColumnFloor.documentListWidthKey,
                                        ColumnFloor.contentsVisibleKey]
     private static var observationContext = 0
+    /// Every live controller (weakly): the windows that share the Documents
+    /// width are the ones reading the same settings (`peers`).
+    private static let live = NSHashTable<ColumnFloorController>.weakObjects()
 
     init(settings: UserDefaults = .standard) {
         self.settings = settings
         super.init()
+        Self.live.add(self)
         for key in Self.observedKeys {
             settings.addObserver(self, forKeyPath: key, options: [], context: &Self.observationContext)
         }
@@ -364,11 +373,7 @@ final class ColumnFloorController: NSObject, ObservableObject {
 
     private func sidebarsMayHaveChanged() {
         let new = currentLayout()
-        // A drag cut short by the sidebar going away never ends.
-        if isDraggingDocumentList && new.documentList == nil { isDraggingDocumentList = false }
-        guard let moment = ColumnFloor.moment(from: layout, to: new, byDragHere: isDraggingDocumentList) else {
-            return
-        }
+        guard let moment = ColumnFloor.moment(from: layout, to: new) else { return }
         layout = new
         update(at: moment)
     }
@@ -465,7 +470,7 @@ final class ColumnFloorController: NSObject, ObservableObject {
 
     /// Side by side after a sidebar change or the end of full screen (N6):
     /// grows as a sidebar shown does (`ColumnFloor`: the visible tab only,
-    /// clamped to the screen, never for the reader's own drag) and is never
+    /// clamped to the screen, never for a width change) and is never
     /// refused there — the halves take what is left.
     private func sideBySideFit(at moment: ColumnFloor.Moment) -> SideBySideLayout.Fit {
         guard let window,
@@ -494,11 +499,25 @@ final class ColumnFloorController: NSObject, ObservableObject {
 
     // MARK: The Documents drag
 
-    /// How wide a drag of the Documents sidebar starting at `start` may make
-    /// it in this window: where the column would drop under its floor —
-    /// 400, or side by side's 700 — beside Contents.
+    /// How wide a drag of the Documents sidebar starting at `start` (in this
+    /// window) may make it. The width is shared, and a width change grows no
+    /// window, so the drag stops where the column of ANY visible document
+    /// window showing the sidebar would drop under its floor — 400, or side
+    /// by side's 700, beside its Contents (`ColumnFloor.documentListDragLimit`
+    /// per window, the smallest wins). Asked once as the drag starts: no
+    /// window changes during it. A hidden tab is not asked (N4: selected, it
+    /// gets what its group has); a minimized window neither.
     func documentListDragLimit(from start: CGFloat) -> CGFloat {
-        guard let window else { return ColumnFloor.documentListWidths.upperBound }
+        let limits = Self.live.allObjects.filter { $0.settings === settings }.compactMap { $0.dragLimit(from: start) }
+        return limits.min() ?? ColumnFloor.documentListWidths.upperBound
+    }
+
+    /// This window's own stop for a drag from `start`, nil when the drag
+    /// does not reach its column.
+    private func dragLimit(from start: CGFloat) -> CGFloat? {
+        guard let window, window.floorIsVisible, window.floorIsSelectedTab, layout.documentList != nil else {
+            return nil
+        }
         return ColumnFloor.documentListDragLimit(
             startWidth: start, contentWidth: window.floorContentWidth,
             otherSidebars: ColumnFloor.sidebarsWidth(documentList: nil, contents: layout.contents),
