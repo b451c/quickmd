@@ -389,6 +389,42 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "- a").matchBlockIds.count, 0)
     }
 
+    /// A `<br>` (a line break inside the text, U+2028), a `<br>` line
+    /// standing alone, list lines and two-space hard breaks in ONE quote:
+    /// each keeps its own reading. The `<br>` parts are drawn as without the
+    /// list (an empty line for the standing tag: a quote's text, as release
+    /// 209b7d0 draws it), the list as outside a quote with its `<br>` and
+    /// hard break (the line after a break at the item's text), the hard
+    /// breaks end their lines; print writes the item's `<br>` lead as the
+    /// document's list does (`printedLines`).
+    func testABreakTagAListAndAHardBreakInOneQuote() throws {
+        let br = MarkdownRenderer.lineBreak
+        let body = ["Intro one<br>two", "", "<br>", "", "- item one<br>more", "- [x] task  ", "  after the break",
+                    "1. one", "1. two", "", "end  ", "line"]
+        let markdown = body.map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
+        let drawn = try quoteBody(markdown)
+        XCTAssertEqual(lines(drawn), ["Intro one\(br)two", " ", "", " ", "• item one\(br)more", "☑ task",
+                                      "    after the break", "1. one", "2. two", " ", "end", "line"])
+        // The `<br>` lines read as in a quote without list lines.
+        let withoutList = try quoteBody("> Intro one<br>two\n>\n> <br>\n>\n> end  \n> line")
+        XCTAssertEqual(Array(signature(drawn).prefix(4)), Array(signature(withoutList).prefix(4)))
+        XCTAssertEqual(Array(signature(drawn).suffix(2)), Array(signature(withoutList).suffix(2)))
+        // The list as outside a quote, its `<br>` and its hard break too.
+        let list = "- item one<br>more\n- [x] task  \n  after the break\n1. one\n1. two"
+        XCTAssertEqual(Array(signature(drawn)[4...8]), try shown(list).flatMap(signature))
+        // Print: the item's `<br>` lead as the document's list prints it.
+        guard case .blockquote(let content, _) = try XCTUnwrap(parse(markdown).first).content else {
+            return XCTFail("quote")
+        }
+        let printed = MarkdownRenderer(theme: theme).printedQuotedBody(content).compactMap { line -> String? in
+            if case .text(let text) = line { return String(MarkdownRenderer.printedLines(text).characters) }
+            return nil
+        }
+        guard case .text(let outside) = try XCTUnwrap(parse(list).first).content else { return XCTFail("list") }
+        let printedOutside = String(MarkdownRenderer.printedLines(outside).characters).split(separator: "\n").map(String.init)
+        XCTAssertEqual(Array(printed[2...6]), printedOutside)
+    }
+
     /// The row is measured with the string the view shows, wrapped items
     /// hanging under their text: a long item in a narrow quote takes the
     /// height of its string laid out at the quote's body width.
