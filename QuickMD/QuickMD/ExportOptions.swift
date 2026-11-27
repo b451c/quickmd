@@ -1,0 +1,214 @@
+import SwiftUI
+import AppKit
+
+// MARK: - Export options (v1.17, T3)
+//
+// ONE value says how a Print or an Export as PDF looks. It is built once per
+// command (`PDFExportManager.exportToPDF`, `PrintManager.printDocument`),
+// travels with the prepared document (`PrintableDocument.options`) and is the
+// only source of the theme, the fonts and every colour the page generator and
+// the printable views use (MarkdownExport.swift). Print, and Export as PDF by
+// default, draw the light print look of 1.0–1.16 (`standard`), byte for byte;
+// Export as PDF can draw the theme the window shows instead (`documentTheme`).
+// Here rather than in MarkdownExport.swift so the tests compile it: the export
+// file stays out of the test target by design (pattern: `PrintableTableTests`).
+
+struct ExportOptions {
+    /// The parse's and every printable view's theme: the run colours the
+    /// renderer stamps (text, links, inline code, task boxes, footnotes,
+    /// rules, front-matter keys) and the fonts. Zoom is never part of it:
+    /// print and PDF are always at 1.0 (constraints "Default zoom").
+    let theme: MarkdownTheme
+    /// The colours the printable views and the page loop draw themselves.
+    let palette: PrintPalette
+    /// T3c: page numbers in the bottom margin (off until T3c builds them).
+    var pageNumbers = false
+    /// T3c: the PDF outline from the headings (off until T3c builds it;
+    /// Print never gets one).
+    var outline = false
+
+    /// Mermaid's theme and the side every dynamic colour resolves on.
+    var isDark: Bool { theme.isDark }
+
+    /// What the block views are rendered under (`ImageRenderer` uses the
+    /// DEFAULT environment, which is light whatever the app's appearance:
+    /// the Auto palettes' system colours resolve on this side only when the
+    /// views are told).
+    var colorScheme: ColorScheme { isDark ? .dark : .light }
+
+    /// Print, and Export as PDF unless the reader asks for the theme: the
+    /// Auto light palette with the Settings fonts (`exportTheme(for: .light)`
+    /// when `fonts` are the stored ones) and the print colours of 1.0–1.16
+    /// (`PrintPalette.standard`).
+    static func standard(fonts: DocumentFonts = .fromUserDefaults()) -> ExportOptions {
+        let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts)
+        return ExportOptions(theme: theme, palette: .standard(theme: theme))
+    }
+
+    /// Export as PDF in `theme` — the window's, colours and fonts as the
+    /// window resolved them (`MarkdownView`'s theme, Settings fonts merged).
+    static func documentTheme(_ theme: MarkdownTheme) -> ExportOptions {
+        ExportOptions(theme: theme, palette: .themed(theme))
+    }
+
+}
+
+// MARK: - Print palette
+
+/// Every colour print draws itself, by ROLE — never a literal at a drawing
+/// site (`ExportOptionsTests` scans the print files for one). Two sources:
+/// `standard`, the light print look of 1.0–1.16 kept value for value so the
+/// default export stays byte for byte what it was; `themed`, the theme's own
+/// roles as the screen uses them. Colours the renderer stamps on runs are not
+/// here: they come from `ExportOptions.theme`.
+struct PrintPalette {
+    /// The page, margins included (the whole media box).
+    let page: Color
+    /// Behind every block. White in the standard look (on a white page);
+    /// clear in a theme, so no block paints a band over the page.
+    let blockBackground: Color
+    /// Text without a colour of its own (a `Text` modifier: formula
+    /// sources, summaries, the fallback for runs the renderer left bare).
+    let text: Color
+    /// Code-block language label, image placeholder and caption.
+    let secondaryText: Color
+    /// Code box, image placeholder box.
+    let codeBackground: Color
+    /// Code text (T3e adds the token colours on top, from the theme).
+    let codeText: Color
+    /// A quote's level bars, its body's fallback text and its box.
+    let quoteBar: Color
+    let quoteText: Color
+    let quoteBackground: Color
+    /// An alert's body fallback text (its accent: `alertAccent`).
+    let alertText: Color
+    /// Inside a table's outline; the rules and the header band.
+    let tableBackground: Color
+    let tableBorder: Color
+    let tableHeaderBackground: Color
+    /// Formulas (display and inline; a linked one takes the link's colour).
+    let mathText: NSColor
+    /// Which side of the alert palette and of dynamic colours.
+    let isDark: Bool
+    /// The appearance every SwiftUI colour handed to AppKit resolves under
+    /// (`nsColor`); nil = whatever is current, as before 1.17 (standard).
+    let appearanceName: NSAppearance.Name?
+
+    /// The roles a test enumerates (`color(for:)`): every one is defined for
+    /// the standard look, a light, a dark and a custom theme.
+    enum Role: CaseIterable {
+        case page, blockBackground, text, secondaryText, codeBackground, codeText
+        case quoteBar, quoteText, quoteBackground, alertText
+        case tableBackground, tableBorder, tableHeaderBackground
+    }
+
+    func color(for role: Role) -> Color {
+        switch role {
+        case .page: return page
+        case .blockBackground: return blockBackground
+        case .text: return text
+        case .secondaryText: return secondaryText
+        case .codeBackground: return codeBackground
+        case .codeText: return codeText
+        case .quoteBar: return quoteBar
+        case .quoteText: return quoteText
+        case .quoteBackground: return quoteBackground
+        case .alertText: return alertText
+        case .tableBackground: return tableBackground
+        case .tableBorder: return tableBorder
+        case .tableHeaderBackground: return tableHeaderBackground
+        }
+    }
+
+    /// GitHub's alert accent on the palette's side (`AlertKind.accentColor`).
+    func alertAccent(_ kind: AlertKind) -> Color { kind.accentColor(isDark: isDark) }
+
+    /// `color` for AppKit drawing (a formula's ink): resolved on the
+    /// palette's side. A system colour (`.blue`, `.gray` in the Auto
+    /// palettes) is dynamic, and AppKit would resolve it under the app's
+    /// appearance, not the page's. The standard look converts as before.
+    func nsColor(_ color: Color) -> NSColor { Self.resolved(color, under: appearanceName) }
+
+    private static func resolved(_ color: Color, under appearanceName: NSAppearance.Name?) -> NSColor {
+        let converted = NSColor(color)
+        guard let appearanceName, let appearance = NSAppearance(named: appearanceName) else { return converted }
+        var resolved = converted
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = converted.usingColorSpace(.sRGB) ?? converted
+        }
+        return resolved
+    }
+
+    /// The page fill for CoreGraphics, in sRGB — the space SwiftUI fills in,
+    /// so a page and a block of the same colour meet without a seam. White
+    /// in the standard look, as `setFillColor(red: 1, green: 1, blue: 1,
+    /// alpha: 1)` drew it.
+    var pageFill: CGColor {
+        let resolved = nsColor(page).usingColorSpace(.sRGB)
+        return CGColor(srgbRed: resolved?.redComponent ?? 1, green: resolved?.greenComponent ?? 1,
+                       blue: resolved?.blueComponent ?? 1, alpha: resolved?.alphaComponent ?? 1)
+    }
+
+    /// Paints the page before its blocks: the page colour over the WHOLE
+    /// media box, margins included — a dark page with a white frame would
+    /// look like a mistake. PDF has no page colour; this is a filled rect in
+    /// the content stream, as the white one always was.
+    func fillPage(_ context: CGContext, mediaBox: CGRect) {
+        context.setFillColor(pageFill)
+        context.fill(mediaBox)
+    }
+
+    /// The print look of 1.0–1.16, value for value (each was a literal in
+    /// the printable view named): a white page and white blocks, black text,
+    /// fixed greys, the light alert palette; the table's rules and header
+    /// band from the light export theme, as they were.
+    static func standard(theme: MarkdownTheme) -> PrintPalette {
+        PrintPalette(
+            page: .white,                                   // the page loop's white fill
+            blockBackground: .white,                        // MarkdownPrintableBlockView
+            text: .black,                                   // text, headings, summaries, formula sources
+            secondaryText: Color(white: 0.5),               // code label, image placeholder, caption
+            codeBackground: Color(white: 0.95),             // code box, image placeholder box
+            codeText: .black,                               // PrintableCodeBlockView
+            quoteBar: Color.gray.opacity(0.4),              // PrintableBlockquoteView
+            quoteText: Color(white: 0.3),
+            quoteBackground: Color(white: 0.96),
+            alertText: Color(white: 0.2),                   // PrintableAlertView
+            tableBackground: .white,                        // PrintableTableView
+            tableBorder: theme.borderColor,
+            tableHeaderBackground: theme.headerBackgroundColor,
+            mathText: .black,                               // PrintableMath
+            isDark: false,
+            appearanceName: nil)
+    }
+
+    /// The theme's roles as the screen draws them: the page is the
+    /// document background; text, code and formulas the text colour; the
+    /// code language label, captions and placeholders the secondary colour;
+    /// code boxes and placeholders the code background; quote bars the
+    /// quote colour at the screen's half opacity; table rules and header
+    /// band the theme's (the screen's table background IS the document's,
+    /// so a printed table lets the page show through). A printed quote keeps
+    /// print's box, in the code background (the screen draws none; the box
+    /// is print's layout, its height is the same in every look).
+    static func themed(_ theme: MarkdownTheme) -> PrintPalette {
+        let appearanceName: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
+        return PrintPalette(
+            page: theme.backgroundColor,
+            blockBackground: .clear,
+            text: theme.textColor,
+            secondaryText: theme.secondaryTextColor,
+            codeBackground: theme.codeBackgroundColor,
+            codeText: theme.textColor,
+            quoteBar: theme.blockquoteColor.opacity(0.5),
+            quoteText: theme.textColor,
+            quoteBackground: theme.codeBackgroundColor,
+            alertText: theme.textColor,
+            tableBackground: .clear,
+            tableBorder: theme.borderColor,
+            tableHeaderBackground: theme.headerBackgroundColor,
+            mathText: resolved(theme.textColor, under: appearanceName),
+            isDark: theme.isDark,
+            appearanceName: appearanceName)
+    }
+}

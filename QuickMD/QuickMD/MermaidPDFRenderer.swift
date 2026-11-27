@@ -16,22 +16,25 @@ import AppKit
 @MainActor
 final class MermaidPDFRenderer {
 
-    /// Pictures of the distinct sources that rendered, [source: image].
+    /// Pictures of the distinct sources that rendered, [source: image], in
+    /// Mermaid's dark theme when `isDark` (an export in a dark theme,
+    /// `ExportOptions.isDark`), its light one otherwise.
     /// Sequential — documents rarely hold more than a handful of diagrams,
     /// and one WebView at a time keeps memory flat. `totalBudget` caps the
     /// whole document so a file full of slow diagrams cannot stall print or
     /// export.
-    static func renderAll(sources: [String], width: CGFloat,
+    static func renderAll(sources: [String], width: CGFloat, isDark: Bool,
                           totalBudget: TimeInterval = 20) async -> [String: NSImage] {
-        await DiagramPictures.collect(sources: sources, budget: totalBudget, now: { Date() }) { source, timeout in
-            await renderOffscreen(source: source, width: width, timeout: timeout)
+        await DiagramPictures.collect(sources: sources, isDark: isDark, budget: totalBudget,
+                                      now: { Date() }) { source, timeout in
+            await renderOffscreen(source: source, width: width, isDark: isDark, timeout: timeout)
         }
     }
 
     /// `OffscreenMermaidRender.render`: a cancelled task (Print's window
     /// closed) ends the render in flight at once, as a timeout.
-    private static func renderOffscreen(source: String, width: CGFloat,
+    private static func renderOffscreen(source: String, width: CGFloat, isDark: Bool,
                                         timeout: TimeInterval) async -> DiagramPictures.Outcome {
-        await OffscreenMermaidRender.render(source: source, width: width, timeout: timeout)
+        await OffscreenMermaidRender.render(source: source, width: width, isDark: isDark, timeout: timeout)
     }
 }

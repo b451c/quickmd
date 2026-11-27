@@ -22,6 +22,9 @@ import WebKit
 final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private let source: String
     private let width: CGFloat
+    /// Mermaid's dark theme (an export in a dark theme, v1.17); light for
+    /// Print and the default export.
+    private let isDark: Bool
     private let timeout: TimeInterval
     private let templateURL: URL?
     private let resourcesURL: URL?
@@ -31,12 +34,13 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
     private var webView: WKWebView?
     private var finished = false
 
-    init(source: String, width: CGFloat, timeout: TimeInterval,
+    init(source: String, width: CGFloat, isDark: Bool = false, timeout: TimeInterval,
          templateURL: URL? = Bundle.main.url(forResource: "mermaid-template", withExtension: "html"),
          resourcesURL: URL? = Bundle.main.resourceURL,
          completion: @escaping (DiagramPictures.Outcome) -> Void) {
         self.source = source
         self.width = width
+        self.isDark = isDark
         self.timeout = timeout
         self.templateURL = templateURL
         self.resourcesURL = resourcesURL
@@ -79,7 +83,7 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
             finish(.timedOut)
             return
         }
-        webView.evaluateJavaScript("renderDiagram(\(jsLiteral), false);", completionHandler: nil)
+        webView.evaluateJavaScript("renderDiagram(\(jsLiteral), \(isDark ? "true" : "false"));", completionHandler: nil)
     }
 
     func userContentController(_ controller: WKUserContentController,
@@ -136,14 +140,14 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
     /// task (Print's window closed) ends the render in flight at once, as a
     /// timeout; `DiagramPictures.collect` then starts no more.
     @MainActor
-    static func render(source: String, width: CGFloat, timeout: TimeInterval,
+    static func render(source: String, width: CGFloat, isDark: Bool = false, timeout: TimeInterval,
                        templateURL: URL? = Bundle.main.url(forResource: "mermaid-template", withExtension: "html"),
                        resourcesURL: URL? = Bundle.main.resourceURL) async -> DiagramPictures.Outcome {
         let inFlight = InFlightRender()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 var render: OffscreenMermaidRender!
-                render = OffscreenMermaidRender(source: source, width: width, timeout: timeout,
+                render = OffscreenMermaidRender(source: source, width: width, isDark: isDark, timeout: timeout,
                                                 templateURL: templateURL, resourcesURL: resourcesURL) { outcome in
                     // The render releases this closure after calling it
                     // (`finish`): no cycle, no leak.

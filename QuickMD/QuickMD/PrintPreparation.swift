@@ -11,22 +11,30 @@ import AppKit
 // not in the test target (by design), so the decisions live here, compiled
 // into both targets, and the diagram renderer is handed in.
 
-/// What the page generator receives: the document parsed for print, and a
-/// picture for every Mermaid diagram that rendered.
+/// What the page generator receives: the document parsed for print, a
+/// picture for every Mermaid diagram that rendered, and the options both were
+/// made with — the generator draws with the very theme the blocks were parsed
+/// in.
 struct PrintableDocument {
-    /// The light parse at 1.0 zoom with the Settings fonts
-    /// (`MarkdownBlockParser(colorScheme: .light)`): print and PDF never take
-    /// the window's theme or zoom (constraints "Document fonts", "Default zoom").
+    /// The parse in `options.theme` at 1.0 zoom: the light export theme with
+    /// the Settings fonts for Print and the default export
+    /// (`MarkdownBlockParser(colorScheme: .light)`'s); the window's theme
+    /// when the export asked for it. Never the window's zoom (constraints
+    /// "Default zoom").
     let blocks: [MarkdownBlock]
     /// Rendered diagrams by their source, as `MermaidPDFRenderer.renderAll`
-    /// returns them. A source without an entry failed or ran out of time.
+    /// returns them (in `options.isDark`'s Mermaid theme). A source without
+    /// an entry failed or ran out of time.
     let diagramImages: [String: NSImage]
+    /// The look of the pages (`ExportOptions`).
+    let options: ExportOptions
 
     /// Only `PrintPreparation.prepare` builds one, so no caller can reach the
     /// generator with diagrams that were never asked for.
-    fileprivate init(blocks: [MarkdownBlock], diagramImages: [String: NSImage]) {
+    fileprivate init(blocks: [MarkdownBlock], diagramImages: [String: NSImage], options: ExportOptions) {
         self.blocks = blocks
         self.diagramImages = diagramImages
+        self.options = options
     }
 
     /// The picture `block` prints as; nil when it prints its source instead —
@@ -52,18 +60,21 @@ enum PrintPreparation {
     }
 
     /// Parses `documentText` for print and renders its diagrams — the ONE
-    /// preparation Print and Export as PDF share. `renderDiagrams` is
-    /// `MermaidPDFRenderer.renderAll` in the app: asynchronous (an offscreen
-    /// web view per diagram, at most 20 s per document), so the main thread
-    /// stays free while it runs. A document without diagrams never asks it.
+    /// preparation Print and Export as PDF share. `options`: the look, built
+    /// once by the command (Print: `.standard()`); the parse takes its theme
+    /// at 1.0 zoom. `renderDiagrams` is `MermaidPDFRenderer.renderAll` in
+    /// the app, asked for `options.isDark`'s Mermaid theme: asynchronous (an
+    /// offscreen web view per diagram, at most 20 s per document), so the
+    /// main thread stays free while it runs. A document without diagrams
+    /// never asks it.
     @MainActor
-    static func prepare(documentText: String,
+    static func prepare(documentText: String, options: ExportOptions = .standard(),
                         renderDiagrams: @MainActor ([String]) async -> [String: NSImage]) async
         -> PrintableDocument {
-        let blocks = MarkdownBlockParser(colorScheme: .light).parse(documentText)
+        let blocks = MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(documentText)
         let sources = diagramSources(in: blocks)
         let images = sources.isEmpty ? [:] : await renderDiagrams(sources)
-        return PrintableDocument(blocks: blocks, diagramImages: images)
+        return PrintableDocument(blocks: blocks, diagramImages: images, options: options)
     }
 
     // MARK: Print: the window when the pages are ready
@@ -268,8 +279,10 @@ enum PrintPreparation {
 }
 
 /// Where print's diagram pictures come from (`MermaidPDFRenderer.renderAll`
-/// runs this with its offscreen web view as `render`): per distinct source,
-/// once —
+/// runs this with its offscreen web view as `render`), in one Mermaid theme
+/// (`isDark`: a dark export's; light for Print and the default export — the
+/// pictures, the failure marks and the outcomes are kept per theme): per
+/// distinct source, once —
 /// 1. a diagram whose last render FAILED (inline or offscreen, the template's
 ///    explicit signal) prints its source and is not rendered again;
 /// 2. a picture print may use (`MermaidSnapshotStore.printPicture`: only ever
@@ -296,7 +309,7 @@ enum DiagramPictures {
     static let minimumTimeLeft: TimeInterval = 1
 
     @MainActor
-    static func collect(sources: [String], budget: TimeInterval, now: () -> Date,
+    static func collect(sources: [String], isDark: Bool = false, budget: TimeInterval, now: () -> Date,
                         render: @MainActor (_ source: String, _ timeout: TimeInterval) async -> Outcome) async
         -> [String: NSImage] {
         var pictures: [String: NSImage] = [:]
@@ -304,7 +317,7 @@ enum DiagramPictures {
         guard !sources.isEmpty else { return pictures }
         let deadline = now().addingTimeInterval(budget)
         for source in sources where seen.insert(source).inserted {
-            switch MermaidSnapshotStore.printPicture(diagram: source) {
+            switch MermaidSnapshotStore.printPicture(diagram: source, isDark: isDark) {
             case .picture(let image):
                 pictures[source] = image
                 continue
@@ -320,10 +333,10 @@ enum DiagramPictures {
             switch await render(source, min(perDiagramTimeout, remaining)) {
             case .rendered(let image):
                 pictures[source] = image
-                MermaidSnapshotStore.setPrintPicture(image, diagram: source)
-                MermaidSnapshotStore.recordOutcome(rendered: true, diagram: source, isDark: false)
+                MermaidSnapshotStore.setPrintPicture(image, diagram: source, isDark: isDark)
+                MermaidSnapshotStore.recordOutcome(rendered: true, diagram: source, isDark: isDark)
             case .failed:
-                MermaidSnapshotStore.recordOutcome(rendered: false, diagram: source, isDark: false)
+                MermaidSnapshotStore.recordOutcome(rendered: false, diagram: source, isDark: isDark)
             case .timedOut:
                 break
             }
