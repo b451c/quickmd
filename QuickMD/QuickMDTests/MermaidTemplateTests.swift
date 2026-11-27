@@ -425,6 +425,25 @@ final class MermaidTemplateTests: XCTestCase {
         XCTAssertTrue(run.freed, "still alive: \(run.alive)")
     }
 
+    /// The 1.17 window run (W1): a valid diagram far wider than the column
+    /// is drawn at the column's width, however flat that makes it — as the
+    /// screen draws it (`BlockLayout.Mermaid.acceptedHeight`: no floor since
+    /// 1.14.4). Until now the print path ignored a report under 10 pt, so
+    /// such a diagram waited for its timeout and printed as code.
+    func testADiagramFarWiderThanTheColumnIsDrawnHoweverFlat() async {
+        let nodes = (0..<60).map { "N\($0)[Step \($0)]" }
+        let wide = "graph LR\n    " + zip(nodes, nodes.dropFirst()).map { "\($0) --> \($1)" }
+            .joined(separator: "\n    ")
+        let run = await runSession([wide], template: Self.template)
+        guard let image = picture(run.outcomes.first) else {
+            return XCTFail("printed as code: \(run.outcomes)")
+        }
+        XCTAssertEqual(image.size.width, 532, accuracy: 0.5, "the column's width")
+        XCTAssertGreaterThan(image.size.height, 0)
+        XCTAssertLessThan(image.size.height, 10, "the case of the window run: flatter than the old floor")
+        XCTAssertTrue(run.freed, "still alive: \(run.alive)")
+    }
+
     /// T3f: every diagram of the job on ONE page, loaded once — each picture
     /// its own diagram (a tall one is taller than a wide one, in the order
     /// asked: a picture of the diagram before would have its shape), and a

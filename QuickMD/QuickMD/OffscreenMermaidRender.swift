@@ -231,10 +231,13 @@ final class OffscreenDiagramSession: NSObject, WKNavigationDelegate, WKScriptMes
             finish(job, .failed)
             return
         }
-        guard report.height > 10 else { return }
+        // The screen's rule (`acceptedHeight`, no floor since 1.14.4): a
+        // diagram far wider than the column is that flat at its width. The
+        // old 10 pt floor dated from before the template said `rendered`; it
+        // left such a diagram waiting for its timeout, printed as code.
+        guard let height = BlockLayout.Mermaid.acceptedHeight(reported: report.height, rendered: true) else { return }
         job.reported = true
         mark("reported")
-        let height = CGFloat(report.height)
 
         // Belt and braces: a picture also needs an SVG in `#output`.
         webView.evaluateJavaScript("document.querySelector('#output svg') !== null") { [weak self, weak job] value, _ in
