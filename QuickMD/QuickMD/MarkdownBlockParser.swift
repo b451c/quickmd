@@ -661,6 +661,13 @@ struct MarkdownBlockParser: Sendable {
                 var end = i
                 var j = i
                 while j < lines.count {
+                    // A line the pre-pass took out (a link definition) ends the
+                    // code: CommonMark reads it where it stands, so the code
+                    // stops above it (`lines` no longer holds it).
+                    if j > i, lineMap[j] > lineMap[j - 1] + 1,
+                       (lineMap[j - 1] + 1..<lineMap[j]).contains(where: { !Self.isBlank(allLines[$0]) }) {
+                        break
+                    }
                     if Self.isBlank(lines[j]) {
                         codeLines.append(Self.removingIndentation(lines[j], upTo: code.columns))
                     } else if Self.indentColumns(lines[j]) >= code.columns {

@@ -1087,6 +1087,26 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(yaml.count, 2, "\(yaml)")
     }
 
+    /// A definition the pre-pass took out between two code lines ends the
+    /// code there: the block loop's run stops where `lineMap` skips a
+    /// non-blank source line (review I1). GitHub: `<pre><code>code1</code>
+    /// </pre><p>code2</p>`, and two code blocks around a definition between
+    /// blank lines. A footnote definition takes every line indented four
+    /// columns past its container (its continuation), so no code run can
+    /// reach past one: pinned with the two shapes GitHub draws as the note's
+    /// text. Fenced code and `$$` runs walk the same filtered lines, but the
+    /// pre-pass takes nothing out of a fence or a `$$` block (verbatim).
+    func testADefinitionTakenOutEndsTheCodeRun() {
+        let tight = shape(parse("    code1\n[x]: /u\n    code2"))
+        XCTAssertEqual(tight.first, "C:code1", "\(tight)")
+        XCTAssertEqual(shape(parse("Intro\n\n    code1\n\n[x]: /u\n\n    code2")), ["T:Intro", "C:code1", "C:code2"])
+        let note = shape(parse("    code1\n\n[^1]: note\n\n    code2\n\nT[^1]"))
+        XCTAssertEqual(note.filter { $0.hasPrefix("C") }, ["C:code1"], "\(note)")
+        XCTAssertTrue(note.last?.hasSuffix("1. note\ncode2") == true, "\(note)")
+        // A definition inside a fence is the fence's code, and the fence one block.
+        XCTAssertEqual(shape(parse("```\na\n[x]: /u\nb\n```")), ["C:a\n[x]: /u\nb"])
+    }
+
     /// The trap of 4-space bullets: who OWNS the line decides first, with
     /// the one ownership rule (`ListNesting.item(reachedBy:)`, the deepest
     /// open item whose content column the line's indentation reaches).
