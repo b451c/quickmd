@@ -1,5 +1,12 @@
 import AppKit
 import WebKit
+#if DEBUG
+import os
+
+/// Timing of the offscreen diagram renders (T3f), DEBUG only: Instruments'
+/// os_signpost instrument, category "PrintDiagrams".
+private let printDiagramSignpost = OSSignposter(subsystem: "pl.falami.studio.QuickMD", category: "PrintDiagrams")
+#endif
 
 // MARK: - Offscreen Render (one diagram)
 
@@ -22,6 +29,8 @@ import WebKit
 final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private let source: String
     private let width: CGFloat
+    /// The Mermaid theme: print draws the light one (false).
+    private let isDark: Bool
     private let timeout: TimeInterval
     private let templateURL: URL?
     private let resourcesURL: URL?
@@ -31,12 +40,13 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
     private var webView: WKWebView?
     private var finished = false
 
-    init(source: String, width: CGFloat, timeout: TimeInterval,
+    init(source: String, width: CGFloat, isDark: Bool = false, timeout: TimeInterval,
          templateURL: URL? = Bundle.main.url(forResource: "mermaid-template", withExtension: "html"),
          resourcesURL: URL? = Bundle.main.resourceURL,
          completion: @escaping (DiagramPictures.Outcome) -> Void) {
         self.source = source
         self.width = width
+        self.isDark = isDark
         self.timeout = timeout
         self.templateURL = templateURL
         self.resourcesURL = resourcesURL
@@ -44,6 +54,7 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
     }
 
     func start() {
+        mark("start")
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "mermaidHeight")
 
@@ -57,6 +68,7 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
         window.contentView = webView
         window.orderBack(nil)
         self.window = window
+        mark("created")
 
         guard let templateURL, FileManager.default.isReadableFile(atPath: templateURL.path) else {
             finish(.timedOut)
@@ -74,12 +86,13 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        mark("loaded")
         guard let data = try? JSONSerialization.data(withJSONObject: source, options: [.fragmentsAllowed]),
               let jsLiteral = String(data: data, encoding: .utf8) else {
             finish(.timedOut)
             return
         }
-        webView.evaluateJavaScript("renderDiagram(\(jsLiteral), false);", completionHandler: nil)
+        webView.evaluateJavaScript("renderDiagram(\(jsLiteral), \(isDark ? "true" : "false"));", completionHandler: nil)
     }
 
     func userContentController(_ controller: WKUserContentController,
@@ -94,6 +107,7 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
         }
         guard report.height > 10 else { return }
         let height = report.height
+        mark("reported")
 
         // Belt and braces: a picture also needs an SVG in `#output`.
         webView.evaluateJavaScript("document.querySelector('#output svg') !== null") { [weak self] value, _ in
@@ -102,6 +116,7 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
                 self.finish(.failed)
                 return
             }
+            self.mark("checked")
             let size = NSSize(width: self.width, height: CGFloat(height))
             webView.setFrameSize(size)
             self.window?.setContentSize(size)
@@ -109,6 +124,7 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
             // (same 0.4s the inline snapshot path uses).
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 guard let self, !self.finished, let webView = self.webView else { return }
+                self.mark("snapshotAsked")
                 webView.takeSnapshot(with: WKSnapshotConfiguration()) { [weak self] image, _ in
                     self?.finish(image.map { .rendered($0) } ?? .timedOut)
                 }
@@ -125,7 +141,23 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
     #if DEBUG
     /// Unit tests only: the offscreen window while the render works.
     var windowForTesting: NSWindow? { window }
+
+    /// The timing probe only (T3f): each phase of each render as it happens
+    /// — `start`, `created` (window and web view), `loaded` (the template and
+    /// mermaid.min.js), `reported` (the page's height report), `checked` (the
+    /// SVG is there), `snapshotAsked`, `finished` — with the render's
+    /// identity and the process's uptime.
+    static var phaseObserverForTesting: ((_ render: ObjectIdentifier, _ phase: String, _ uptime: TimeInterval) -> Void)?
     #endif
+
+    /// A phase of this render, for the timing probe and Instruments (DEBUG);
+    /// nothing in Release.
+    private func mark(_ phase: StaticString) {
+        #if DEBUG
+        printDiagramSignpost.emitEvent("phase", "\(phase.description, privacy: .public)")
+        Self.phaseObserverForTesting?(ObjectIdentifier(self), phase.description, ProcessInfo.processInfo.systemUptime)
+        #endif
+    }
 
     // MARK: One render, awaited
 
@@ -136,14 +168,14 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
     /// task (Print's window closed) ends the render in flight at once, as a
     /// timeout; `DiagramPictures.collect` then starts no more.
     @MainActor
-    static func render(source: String, width: CGFloat, timeout: TimeInterval,
+    static func render(source: String, width: CGFloat, isDark: Bool = false, timeout: TimeInterval,
                        templateURL: URL? = Bundle.main.url(forResource: "mermaid-template", withExtension: "html"),
                        resourcesURL: URL? = Bundle.main.resourceURL) async -> DiagramPictures.Outcome {
         let inFlight = InFlightRender()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 var render: OffscreenMermaidRender!
-                render = OffscreenMermaidRender(source: source, width: width, timeout: timeout,
+                render = OffscreenMermaidRender(source: source, width: width, isDark: isDark, timeout: timeout,
                                                 templateURL: templateURL, resourcesURL: resourcesURL) { outcome in
                     // The render releases this closure after calling it
                     // (`finish`): no cycle, no leak.
@@ -165,6 +197,7 @@ final class OffscreenMermaidRender: NSObject, WKNavigationDelegate, WKScriptMess
     private func finish(_ outcome: DiagramPictures.Outcome) {
         guard !finished else { return }
         finished = true
+        mark("finished")
         // The message-handler registration retains self — break the cycle.
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "mermaidHeight")
         window?.orderOut(nil)
