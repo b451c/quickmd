@@ -21,12 +21,17 @@ struct PrintableDocument {
     /// Rendered diagrams by their source, as `MermaidPDFRenderer.renderAll`
     /// returns them. A source without an entry failed or ran out of time.
     let diagramImages: [String: NSImage]
+    /// Distinct diagrams that print as their source only because there was
+    /// not time to draw them (`DiagramPictures.Collected.outOfTime`): the
+    /// window says so (`DiagramPictures.outOfTimeMessage`).
+    let diagramsOutOfTime: Int
 
     /// Only `PrintPreparation.prepare` builds one, so no caller can reach the
     /// generator with diagrams that were never asked for.
-    fileprivate init(blocks: [MarkdownBlock], diagramImages: [String: NSImage]) {
+    fileprivate init(blocks: [MarkdownBlock], diagramImages: [String: NSImage], diagramsOutOfTime: Int) {
         self.blocks = blocks
         self.diagramImages = diagramImages
+        self.diagramsOutOfTime = diagramsOutOfTime
     }
 
     /// The picture `block` prints as; nil when it prints its source instead —
@@ -58,12 +63,13 @@ enum PrintPreparation {
     /// free while it runs. A document without diagrams never asks it.
     @MainActor
     static func prepare(documentText: String,
-                        renderDiagrams: @MainActor ([String]) async -> [String: NSImage]) async
+                        renderDiagrams: @MainActor ([String]) async -> DiagramPictures.Collected) async
         -> PrintableDocument {
         let blocks = MarkdownBlockParser(colorScheme: .light).parse(documentText)
         let sources = diagramSources(in: blocks)
-        let images = sources.isEmpty ? [:] : await renderDiagrams(sources)
-        return PrintableDocument(blocks: blocks, diagramImages: images)
+        let collected = sources.isEmpty ? DiagramPictures.Collected() : await renderDiagrams(sources)
+        return PrintableDocument(blocks: blocks, diagramImages: collected.pictures,
+                                 diagramsOutOfTime: collected.outOfTime)
     }
 
     // MARK: Print: the window when the pages are ready
@@ -278,8 +284,19 @@ enum PrintPreparation {
 ///    outcome is recorded — a success as a print picture, a failure as a
 ///    mark. A timeout records nothing: a busy machine may manage it later.
 /// Only `.rendered` pictures are returned, so a failure can never reach the
-/// page generator, whichever path produced it.
+/// page generator, whichever path produced it. What printed as source only
+/// for lack of time is counted, so the reader is told (`outOfTime`).
 enum DiagramPictures {
+
+    /// What `collect` found.
+    struct Collected {
+        /// Pictures of the distinct sources that rendered, by source.
+        var pictures: [String: NSImage] = [:]
+        /// Distinct diagrams without a picture only for lack of time: the
+        /// budget ran out before their render, or it timed out. A diagram
+        /// that FAILED is not counted (it prints its source, as always).
+        var outOfTime = 0
+    }
 
     /// One offscreen render (`OffscreenDiagramSession.render`).
     enum Outcome: Equatable {
@@ -290,6 +307,19 @@ enum DiagramPictures {
         case timedOut
     }
 
+    /// What the window says after a Print or an Export in which `count`
+    /// diagrams printed as their source only for lack of time; nil for none.
+    /// The words are PROPOSED (T3f) — the owner's to accept.
+    static func outOfTimeMessage(count: Int, exported: Bool) -> String? {
+        guard count > 0 else { return nil }
+        let diagrams = count == 1 ? "1 diagram" : "\(count) diagrams"
+        return "\(diagrams) \(exported ? "exported" : "printed") as code: drawing \(count == 1 ? "it" : "them") took too long"
+    }
+
+    /// How long that message stays: longer than a "Copied" toast, it is a
+    /// sentence to read.
+    static let outOfTimeMessageDuration: TimeInterval = 4
+
     /// Longest offscreen render of one diagram.
     static let perDiagramTimeout: TimeInterval = 8
     /// A render is not started with less than this left of the budget.
@@ -298,37 +328,40 @@ enum DiagramPictures {
     @MainActor
     static func collect(sources: [String], budget: TimeInterval, now: () -> Date,
                         render: @MainActor (_ source: String, _ timeout: TimeInterval) async -> Outcome) async
-        -> [String: NSImage] {
-        var pictures: [String: NSImage] = [:]
+        -> Collected {
+        var collected = Collected()
         var seen: Set<String> = []
-        guard !sources.isEmpty else { return pictures }
+        guard !sources.isEmpty else { return collected }
         let deadline = now().addingTimeInterval(budget)
         for source in sources where seen.insert(source).inserted {
             switch MermaidSnapshotStore.printPicture(diagram: source) {
             case .picture(let image):
-                pictures[source] = image
+                collected.pictures[source] = image
                 continue
             case .failed:
                 continue
             case .unknown:
                 break
             }
-            // The print's window closed: no more renders for it.
+            // The print's window closed: no more renders, nothing to tell.
             if Task.isCancelled { break }
             let remaining = deadline.timeIntervalSince(now())
-            guard remaining > minimumTimeLeft else { continue }
+            guard remaining > minimumTimeLeft else {
+                collected.outOfTime += 1
+                continue
+            }
             switch await render(source, min(perDiagramTimeout, remaining)) {
             case .rendered(let image):
-                pictures[source] = image
+                collected.pictures[source] = image
                 MermaidSnapshotStore.setPrintPicture(image, diagram: source)
                 MermaidSnapshotStore.recordOutcome(rendered: true, diagram: source, isDark: false)
             case .failed:
                 MermaidSnapshotStore.recordOutcome(rendered: false, diagram: source, isDark: false)
             case .timedOut:
-                break
+                if !Task.isCancelled { collected.outOfTime += 1 }
             }
         }
-        return pictures
+        return collected
     }
 }
 
@@ -463,6 +496,9 @@ final class ExportWindowContext: Equatable {
     /// (`WaitingToast.id`): a Print and an Export of the window never clear
     /// each other's.
     var setWaiting: (UUID, Bool) -> Void = { _, _ in }
+    /// Shows a message in the window's toast for that many seconds
+    /// (`DiagramPictures.outOfTimeMessage`).
+    var showMessage: (String, TimeInterval) -> Void = { _, _ in }
 
     /// The window's view is gone: every closure answers "nothing".
     func unbind() {
@@ -470,6 +506,7 @@ final class ExportWindowContext: Equatable {
         currentText = { nil }
         isEditing = { false }
         setWaiting = { _, _ in }
+        showMessage = { _, _ in }
     }
 
     static func == (lhs: ExportWindowContext, rhs: ExportWindowContext) -> Bool { lhs === rhs }

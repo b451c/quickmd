@@ -13,7 +13,8 @@ import AppKit
 /// `evaluateJavaScript`, NEVER concatenated into the HTML (constraints.md).
 /// Any failure (timeout, mermaid parse error) yields no image and the caller
 /// keeps the styled-code fallback, so print and export can never get stuck
-/// or embed an error screenshot.
+/// or embed an error screenshot; what had no time is counted
+/// (`DiagramPictures.Collected.outOfTime`) and the window says so.
 @MainActor
 final class MermaidPDFRenderer {
 
@@ -24,13 +25,13 @@ final class MermaidPDFRenderer {
     /// when every picture is cached) and is closed before this returns — also
     /// when the job was cancelled.
     static func renderAll(sources: [String], width: CGFloat,
-                          totalBudget: TimeInterval = 20) async -> [String: NSImage] {
+                          totalBudget: TimeInterval = 20) async -> DiagramPictures.Collected {
         let session = OffscreenDiagramSession(width: width)
-        let pictures = await DiagramPictures.collect(sources: sources, budget: totalBudget,
+        let collected = await DiagramPictures.collect(sources: sources, budget: totalBudget,
                                                       now: { Date() }) { source, timeout in
             await session.render(source, timeout: timeout)
         }
         session.close()
-        return pictures
+        return collected
     }
 }

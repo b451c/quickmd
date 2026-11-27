@@ -528,14 +528,15 @@ final class MermaidTemplateTests: XCTestCase {
         XCTAssertEqual(outcome, .timedOut, "not the picture it would have been")
 
         let broken = Self.broken + "\n%% " + UUID().uuidString
-        let pictures = await bounded("a cancelled print job",
+        let collected = await bounded("a cancelled print job",
                                       seconds: Self.offscreenRenderTimeout + Self.stepTimeout) {
             await DiagramPictures.collect(sources: [broken], budget: 60, now: { Date() }) { source, _ in
                 withUnsafeCurrentTask { $0?.cancel() }
                 return await session.render(source, timeout: Self.offscreenRenderTimeout)
             }
         }
-        XCTAssertEqual(pictures?.isEmpty, true)
+        XCTAssertEqual(collected?.pictures.isEmpty, true)
+        XCTAssertEqual(collected?.outOfTime, 0, "a cancelled job has nothing to tell")
         XCTAssertEqual(MermaidSnapshotStore.printPicture(diagram: broken), .unknown,
                        "rendered for the next print, not printed as source for good")
     }

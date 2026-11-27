@@ -841,6 +841,10 @@ class PDFExportManager {
                     try pdfData.write(to: url)
                 } catch {
                     Self.showError("Failed to save PDF: \(error.localizedDescription)")
+                    return
+                }
+                if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: true) {
+                    target.showMessage(message)
                 }
             }
         }
@@ -1075,6 +1079,11 @@ class PrintManager {
                 slot.end()
                 return
             }
+            // Diagrams that print as code only for lack of time: said in the
+            // window, under the panel (T3f).
+            if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: false) {
+                target.showMessage(message)
+            }
             // On its window (the reader's by now); nil = no document window:
             // the app-modal panel, as before.
             present(document, documentURL: documentURL, on: target.window, slot: slot)
@@ -1202,6 +1211,13 @@ struct ExportTarget {
             guard !closeWatch.didClose else { return }
             context?.setWaiting(id, shown)
         })
+    }
+
+    /// A message in the window's toast (`DiagramPictures.outOfTimeMessage`);
+    /// nothing once the window closed.
+    func showMessage(_ message: String, for seconds: TimeInterval = DiagramPictures.outOfTimeMessageDuration) {
+        guard !closeWatch.didClose else { return }
+        context?.showMessage(message, seconds)
     }
 
     /// The window now: closed, editing (its own session — not a path
