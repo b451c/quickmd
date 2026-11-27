@@ -208,6 +208,14 @@ struct MarkdownView: View {
     /// growing (`SideBySideLayout.minimumContentWidth`), never more than the
     /// window can have.
     @State private var sideBySideMinimum = SideBySideLayout.standardMinimumWidth
+    /// The minimum content width outside side by side (T5i): the column's
+    /// floor plus the sidebars shown, never more than the window has
+    /// (`ColumnFloor.minimumContentWidth`), set from the real window at the
+    /// moments `updateColumnFloor` names — never derived in the body from a
+    /// stale width, or SwiftUI would grow the window past the screen.
+    @State private var columnFloorMinimum = ColumnFloor.listWidth
+    /// Between will- and did-Enter/Exit full screen (`ColumnFloor.Room`).
+    @State private var isChangingFullScreen = false
     /// "Rendering…" on the preview half only once it has been pending a
     /// moment (not on every step of a live resize or a sidebar drag).
     @State private var showsPreviewPending = false
@@ -327,7 +335,7 @@ struct MarkdownView: View {
                 }, onCollapse: {
                     withAnimation(.easeInOut(duration: 0.2)) { isToCVisible = false }
                 })
-                .frame(width: 220)
+                .frame(width: ColumnFloor.contentsWidth)
                 Divider()
             }
 
@@ -867,22 +875,51 @@ struct MarkdownView: View {
         }
     }
 
+    /// The moments the column's floor is looked at again besides a sidebar
+    /// change (T5i, `updateColumnFloor`): a tab of this window's group
+    /// selected (this one: it carries the minimum; another: this one is
+    /// hidden), a full-screen change. One notification each, nothing per
+    /// frame of a live resize. Its own layer for the type-checker's budget.
+    private var columnFloorStack: some View {
+        rememberingStack
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard let window = hostWindow, let key = note.object as? NSWindow,
+                  key === window || (window.tabbedWindows?.contains(key) ?? false) else { return }
+            updateColumnFloor(tabChanged: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
+            if isHostWindow(note) { fullScreenChangeStarts() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { note in
+            if isHostWindow(note) { fullScreenChangeStarts() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+            if isHostWindow(note) { fullScreenChangeEnded() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            if isHostWindow(note) { fullScreenChangeEnded() }
+        }
+    }
+
     /// The window's content while it is open.
     private var documentBody: some View {
-        rememberingStack
+        columnFloorStack
         .environment(\.openURL, OpenURLAction { url in
             handleLinkActivation(url)
             return .handled
         })
         // Side by side keeps the width it needs while it shows (entering grew
-        // the window to it); leaving restores the floor, never shrinks.
-        .frame(minWidth: isSideBySideShowing ? sideBySideMinimum : SideBySideLayout.standardMinimumWidth,
-               minHeight: 300)
+        // the window to it); leaving restores the column's floor (T5i: 400 +
+        // the sidebars shown, never more than the window has), never shrinks.
+        .frame(minWidth: isSideBySideShowing ? sideBySideMinimum : columnFloorMinimum, minHeight: 300)
         // A sidebar shown, hidden or dragged side by side: the same decision
         // again — grow if the screen allows, otherwise narrower halves.
         .onChange(of: visibleSidebarsWidth) { _ in
-            guard isSideBySideShowing else { return }
-            applySideBySideFit(sideBySideFit())
+            if isSideBySideShowing {
+                applySideBySideFit(sideBySideFit())
+            } else {
+                updateColumnFloor()
+            }
         }
         .onChange(of: isSideBySideShowing && isPreviewPending) { pending in
             previewPendingWork?.cancel()
@@ -1544,12 +1581,46 @@ struct MarkdownView: View {
     /// by side; the editor and the preview share the rest).
     private var visibleSidebarsWidth: CGFloat {
         guard !isReadingMode else { return 0 }
-        var width: CGFloat = 0
-        // The recent-documents sidebar and its 6 pt resize handle.
-        if isDocumentListVisible { width += CGFloat(documentListWidth) + 6 }
-        // Contents and its divider.
-        if isToCVisible && !headings.isEmpty { width += 220 + 1 }
-        return width
+        return ColumnFloor.sidebarsWidth(documentList: isDocumentListVisible ? CGFloat(documentListWidth) : nil,
+                                         contents: isToCVisible && !headings.isEmpty)
+    }
+
+    /// What the column's floor needs beside the sidebars shown (T5i).
+    private var columnFloorRequiredWidth: CGFloat {
+        ColumnFloor.requiredContentWidth(sidebars: visibleSidebarsWidth)
+    }
+
+    /// The column's floor looked at again (T5i, `ColumnFloor`): the minimum
+    /// from what the window has NOW. Side by side keeps its own minimum; a
+    /// tab selected or hidden also re-decides that one (a hidden tab carries
+    /// only the plain 400, so a tab switch never resizes the window).
+    private func updateColumnFloor(tabChanged: Bool = false) {
+        guard let window = hostWindow else { return }
+        let room = ColumnFloor.Room(window, isChangingFullScreen: isChangingFullScreen)
+        let minimum = ColumnFloor.minimumContentWidth(required: columnFloorRequiredWidth, room: room)
+        if minimum != columnFloorMinimum { columnFloorMinimum = minimum }
+        if tabChanged, isSideBySideShowing {
+            sideBySideMinimum = ColumnFloor.minimumContentWidth(required: sideBySideRequiredWidth, room: room)
+        }
+    }
+
+    /// A full-screen change starts: no minimum above the plain 400 until it
+    /// ended — the frame the system picks (the one from before, a tile's)
+    /// may be narrower, and SwiftUI would grow it past the screen's edge.
+    private func fullScreenChangeStarts() {
+        isChangingFullScreen = true
+        columnFloorMinimum = ColumnFloor.listWidth
+        if isSideBySideShowing { sideBySideMinimum = ColumnFloor.listWidth }
+    }
+
+    private func isHostWindow(_ note: Notification) -> Bool {
+        guard let window = hostWindow, let other = note.object as? NSWindow else { return false }
+        return other === window
+    }
+
+    private func fullScreenChangeEnded() {
+        isChangingFullScreen = false
+        updateColumnFloor(tabChanged: true)
     }
 
     private var sideBySideRequiredWidth: CGFloat {
@@ -1586,8 +1657,10 @@ struct MarkdownView: View {
         } else {
             WindowSizeMemory.sideBySideDidShow(window)
         }
-        sideBySideMinimum = SideBySideLayout.minimumContentWidth(required: sideBySideRequiredWidth,
-                                                                 contentWidth: Self.contentWidth(of: window))
+        sideBySideMinimum = ColumnFloor.minimumContentWidth(
+            required: sideBySideRequiredWidth,
+            room: ColumnFloor.Room(window, isChangingFullScreen: isChangingFullScreen))
+        updateColumnFloor()
     }
 
     /// Side by side ended in this tab (toggled off, the session left): the
