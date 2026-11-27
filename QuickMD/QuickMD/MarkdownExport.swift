@@ -334,72 +334,38 @@ struct PrintableTableView: View, TableAlignmentProvider {
                 }
             }
         }
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.borderColor, lineWidth: 1))
+        .modifier(PrintedTableBox(background: Color.white, border: theme.borderColor))
     }
 
-    /// A grid cell's text width in print: equal columns of the printed
-    /// column, less the 1 pt dividers and 2 × 8 padding.
+    /// A grid cell's text width in print (`PrintedGrid.cellTextWidth`): a
+    /// formula in a cell fits this.
     private var printedCellWidth: CGFloat {
-        let columns = CGFloat(max(1, columnCount))
-        return max(1, (column - (columns - 1)) / columns - 16)
+        PrintedGrid<Text>.cellTextWidth(width: column, columns: columnCount)
     }
 
+    /// The grid (`PrintedGrid`: equal columns that add up to `column`, rules,
+    /// the box), its cells the printable text of each header and row cell.
     private var gridBody: some View {
-        VStack(spacing: 0) {
-            if showsHeader {
-                // Header row
-                HStack(spacing: 0) {
-                    ForEach(0..<columnCount, id: \.self) { index in
-                        PrintableMath.text(from: TableTextBuilder.printableCell(
-                            index < headers.count ? headers[index] : "", isHeader: true, renderer: renderer),
-                                           maxWidth: printedCellWidth)
-                            .foregroundColor(.black)
-                            .multilineTextAlignment(textAlignmentFor(index))
-                            .frame(maxWidth: .infinity, alignment: alignmentFor(index))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-
-                        if index < columnCount - 1 {
-                            Rectangle().fill(theme.borderColor).frame(width: 1)
-                        }
-                    }
-                }
-                .background(theme.headerBackgroundColor)
-
-                // Header separator
-                Rectangle().fill(theme.borderColor).frame(height: 1)
-            }
-
-            // Data rows
-            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                HStack(spacing: 0) {
-                    ForEach(0..<columnCount, id: \.self) { colIndex in
-                        let cell = colIndex < row.count ? row[colIndex] : ""
-                        PrintableMath.text(from: TableTextBuilder.printableCell(cell, isHeader: false,
-                                                                                renderer: renderer),
-                                           maxWidth: printedCellWidth)
-                            .foregroundColor(.black)
-                            .multilineTextAlignment(textAlignmentFor(colIndex))
-                            .frame(maxWidth: .infinity, alignment: alignmentFor(colIndex))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-
-                        if colIndex < columnCount - 1 {
-                            Rectangle().fill(theme.borderColor).frame(width: 1)
-                        }
-                    }
-                }
-
-                if rowIndex < rows.count - 1 {
-                    Rectangle().fill(theme.borderColor).frame(height: 1)
-                }
-            }
+        PrintedGrid(columnCount: columnCount, rowCount: rows.count, showsHeader: showsHeader, width: column,
+                    border: theme.borderColor, headerBackground: theme.headerBackgroundColor, background: .white,
+                    alignment: { alignmentFor($0) }) { row, column in
+            cellText(row: row, column: column)
         }
-        .background(Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(theme.borderColor, lineWidth: 1))
+    }
+
+    /// A cell's printable text (`row` nil: the header), formulas fitted to
+    /// the cell (`printedCellWidth`).
+    private func cellText(row: Int?, column index: Int) -> some View {
+        let source: String
+        if let row {
+            source = index < rows[row].count ? rows[row][index] : ""
+        } else {
+            source = index < headers.count ? headers[index] : ""
+        }
+        return PrintableMath.text(from: TableTextBuilder.printableCell(source, isHeader: row == nil, renderer: renderer),
+                                  maxWidth: printedCellWidth)
+            .foregroundColor(.black)
+            .multilineTextAlignment(textAlignmentFor(index))
     }
 }
 
