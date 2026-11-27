@@ -109,7 +109,14 @@ enum PDFOutlineWriter {
     /// The top of the page area a bookmark opens at, in PDF points (origin
     /// bottom left): the block's top plus `headroom`, never above the page.
     static func destinationTop(of node: PDFOutlinePlan.Node, pageHeight: CGFloat, topMargin: CGFloat) -> CGFloat {
-        min(pageHeight, pageHeight - topMargin - node.y + headroom)
+        destinationTop(blockTop: node.y, pageHeight: pageHeight, topMargin: topMargin)
+    }
+
+    /// The same for a block whose top is `blockTop` points below the top of
+    /// the page's content area (`PrintRhythm.Slice.y`): an in-document link
+    /// opens its heading where the heading's bookmark does (`PrintedLinkPlan`).
+    static func destinationTop(blockTop: CGFloat, pageHeight: CGFloat, topMargin: CGFloat) -> CGFloat {
+        min(pageHeight, pageHeight - topMargin - blockTop + headroom)
     }
 
     /// `nodes` as CoreGraphics' outline dictionary. Each bookmark opens its

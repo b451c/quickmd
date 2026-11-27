@@ -1,0 +1,666 @@
+import XCTest
+import PDFKit
+import SwiftUI
+
+/// Links in Export as PDF (v1.17, T3k): web and mail links open, in-document
+/// links jump to their heading, nothing else is a link; each is annotated
+/// over its own words — every line of it, on every page it is drawn on —
+/// and what cannot be placed with certainty gets no annotation. The PDF is
+/// otherwise the one written without links; Print has none. Every test
+/// exports through the page generator and reads the annotations back with
+/// PDFKit.
+@MainActor
+final class PrintedLinksTests: XCTestCase {
+
+    /// The math fonts from the source tree (formula link text is tested).
+    override class func setUp() {
+        super.setUp()
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()   // QuickMDTests
+            .deletingLastPathComponent()   // the project folder
+            .appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+    }
+
+    override class func tearDown() {
+        MathFontsBundle.overrideURL = nil
+        super.tearDown()
+    }
+
+    // MARK: - Exporting and reading back
+
+    /// Export as PDF's options with every setting explicit (no defaults
+    /// read): the standard look, or `theme`'s.
+    private func exportOptions(theme: MarkdownTheme? = nil, links: Bool = true,
+                               pageNumbers: Bool = false) -> ExportOptions {
+        var options = theme.map { ExportOptions.documentTheme($0.resolvingFonts(defaults: .system)) }
+            ?? ExportOptions.standard(fonts: .system)
+        options.outline = true
+        options.links = links
+        options.pageNumbers = pageNumbers
+        options.title = "Links"
+        return options
+    }
+
+    private func exportData(_ markdown: String, _ options: ExportOptions) async throws -> Data {
+        let document = await PrintPreparation.prepare(documentText: markdown, options: options) { _ in
+            DiagramPictures.Collected()
+        }
+        return try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+    }
+
+    private func export(_ markdown: String, _ options: ExportOptions? = nil) async throws -> PDFDocument {
+        let data = try await exportData(markdown, options ?? exportOptions())
+        return try XCTUnwrap(PDFDocument(data: data))
+    }
+
+    /// A link annotation as a reader meets it.
+    private struct Found {
+        let page: Int
+        let rect: CGRect
+        let url: URL?
+        /// A jump's page and the top it opens at.
+        let jump: (page: Int, y: CGFloat)?
+        /// The words under the rect.
+        let words: String
+    }
+
+    private func links(in pdf: PDFDocument) -> [Found] {
+        (0..<pdf.pageCount).flatMap { index -> [Found] in
+            guard let page = pdf.page(at: index) else { return [] }
+            return page.annotations.filter { $0.type == "Link" }.map { annotation in
+                let jump = annotation.destination.flatMap { destination in
+                    destination.page.map { (pdf.index(for: $0), destination.point.y) }
+                }
+                let words = page.selection(for: annotation.bounds.insetBy(dx: 0.5, dy: 2))?.string ?? ""
+                return Found(page: index, rect: annotation.bounds, url: annotation.url, jump: jump,
+                             words: Self.words(words))
+            }
+        }
+    }
+
+    /// Words joined by single spaces (a line break is a space).
+    private static func words(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+    }
+
+    /// Where PDFKit finds `word` (every occurrence, in page order).
+    private func places(of word: String, in pdf: PDFDocument) -> [(page: Int, rect: CGRect)] {
+        pdf.findString(word, withOptions: []).compactMap { selection in
+            guard let page = selection.pages.first else { return nil }
+            return (pdf.index(for: page), selection.bounds(for: page))
+        }
+    }
+
+    private func covers(_ found: Found, _ place: (page: Int, rect: CGRect)) -> Bool {
+        found.page == place.page && found.rect.insetBy(dx: -0.5, dy: -0.5).contains(
+            CGPoint(x: place.rect.midX, y: place.rect.midY))
+    }
+
+    // MARK: - What becomes a link
+
+    /// http, https and mailto open; a relative path, a file URL, another
+    /// scheme and a fragment that names no heading are no links in a PDF.
+    func testWebAndMailLinksOpenAndNothingElseIsALink() async throws {
+        let pdf = try await export("""
+            Go [web](https://example.com/a), [plain web](http://example.com/b), [mail](mailto:a@example.com), \
+            [notes](notes.md), [hosts](file:///etc/hosts), [app](shortcuts://run), [gone](#missing) \
+            and <https://example.com/auto>.
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.url?.absoluteString), ["https://example.com/a", "http://example.com/b",
+                                                          "mailto:a@example.com", "https://example.com/auto"])
+        XCTAssertEqual(found.map(\.words), ["web", "plain web", "mail", "https://example.com/auto"])
+        XCTAssertTrue(found.allSatisfy { $0.jump == nil })
+    }
+
+    /// `#heading` jumps to the heading where its bookmark does (same page,
+    /// same top); `#top` to the top of the first page; two links to one
+    /// heading share its destination.
+    func testAnInDocumentLinkJumpsToItsHeading() async throws {
+        let filler = (1...70).map { "Filler line \($0) to push the heading down." }.joined(separator: "\n\n")
+        let pdf = try await export("""
+            # Start
+
+            Jump to [the end](#the-end), [again](#The-End) or back to [the top](#top).
+
+            \(filler)
+
+            ## The end
+
+            Done.
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.words), ["the end", "again", "the top"])
+        XCTAssertTrue(found.allSatisfy { $0.url == nil })
+        let outline = try XCTUnwrap(pdf.outlineRoot)
+        let start = try XCTUnwrap(outline.child(at: 0))
+        let end = try XCTUnwrap(start.child(at: 0))
+        XCTAssertEqual(end.label, "The end")
+        let bookmark = try XCTUnwrap(end.destination)
+        let bookmarkPage = pdf.index(for: try XCTUnwrap(bookmark.page))
+        XCTAssertGreaterThan(bookmarkPage, 0, "the heading is on a later page")
+        for link in found.prefix(2) {
+            XCTAssertEqual(link.jump?.page, bookmarkPage, "\(link.words): the heading's page")
+            XCTAssertEqual(link.jump?.y ?? 0, bookmark.point.y, accuracy: 0.01, "\(link.words): where its bookmark opens")
+        }
+        let startBookmark = try XCTUnwrap(start.destination)
+        XCTAssertEqual(found[2].jump?.page, 0)
+        XCTAssertEqual(found[2].jump?.y ?? 0, startBookmark.point.y, accuracy: 0.01, "#top: the first block's top")
+    }
+
+    // MARK: - Over its own words
+
+    /// The same link text twice, and also as plain text before them: each
+    /// link over its own occurrence, in order; the plain one gets none. In a
+    /// paragraph and across a table's cells.
+    func testTheSameTextIsMappedInOrder() async throws {
+        let pdf = try await export("""
+            Read the docs here, then [docs](https://example.com/1) and [docs](https://example.com/2).
+
+            | Plain | Linked |
+            |---|---|
+            | docs | [docs](https://example.com/3) |
+            | [docs](https://example.com/4) | docs |
+            """)
+        let found = links(in: pdf)
+        let docs = places(of: "docs", in: pdf)
+        XCTAssertEqual(docs.count, 7)
+        XCTAssertEqual(found.count, 4)
+        for (url, occurrence) in [("https://example.com/1", 1), ("https://example.com/2", 2)] {
+            let link = try XCTUnwrap(found.first { $0.url?.absoluteString == url })
+            XCTAssertTrue(covers(link, docs[occurrence]), "\(url) over the \(occurrence + 1). docs")
+        }
+        XCTAssertFalse(found.contains { covers($0, docs[0]) }, "the plain docs is no link")
+        // The table: whichever order PDFKit reads the cells in, each linked
+        // cell's docs is its link's, the plain cells none.
+        let cells = Array(docs[3...])
+        let linked = found.filter { ["https://example.com/3", "https://example.com/4"].contains($0.url?.absoluteString) }
+        XCTAssertEqual(linked.count, 2)
+        for link in linked {
+            XCTAssertEqual(cells.filter { covers(link, $0) }.count, 1)
+        }
+        XCTAssertEqual(cells.filter { cell in found.contains { covers($0, cell) } }.count, 2, "two plain cells")
+        let three = try XCTUnwrap(linked.first { $0.url?.absoluteString == "https://example.com/3" })
+        let four = try XCTUnwrap(linked.first { $0.url?.absoluteString == "https://example.com/4" })
+        XCTAssertGreaterThan(three.rect.minX, four.rect.minX, "3 in the second column, 4 in the first")
+        XCTAssertGreaterThan(three.rect.minY, four.rect.minY, "3 in the first row")
+    }
+
+    /// A link that wraps has a rect on every line it is drawn on, each over
+    /// that line's words of it and nothing else.
+    func testAWrappedLinkHasARectOnEachOfItsLines() async throws {
+        let text = "this link text is long enough to wrap over three lines of the printed column, with "
+            + "a few more words after the second line ends so that a third one is needed for sure"
+        let pdf = try await export("Before it [\(text)](https://example.com/long) and after it.")
+        let found = links(in: pdf)
+        XCTAssertEqual(found.count, 3)
+        XCTAssertTrue(found.allSatisfy { $0.url?.absoluteString == "https://example.com/long" })
+        XCTAssertEqual(found.map(\.words).joined(separator: " "), text, "every word of it, once, and no other")
+        XCTAssertEqual(Set(found.map { Int($0.rect.minY.rounded()) }).count, 3, "three lines")
+    }
+
+    /// A link broken across pages (a paragraph taller than a page, all of it
+    /// a link) is annotated on each page it is drawn on, every line once.
+    func testALinkBrokenAcrossPagesIsAnnotatedOnEachPage() async throws {
+        let text = (1...900).map { "w\($0)" }.joined(separator: " ")
+        let pdf = try await export("[\(text)](https://example.com/all)")
+        let found = links(in: pdf)
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        XCTAssertEqual(Set(found.map(\.page)), Set(0..<pdf.pageCount), "on every page")
+        XCTAssertEqual(found.map(\.words).joined(separator: " "), text,
+                       "each line once: none lost at the cut, none on both pages")
+        for link in found {
+            let page = try XCTUnwrap(pdf.page(at: link.page)).bounds(for: .mediaBox)
+            XCTAssertTrue(page.insetBy(dx: 39, dy: 39).contains(link.rect), "inside the page's margins: \(link.rect)")
+        }
+    }
+
+    // MARK: - Linked pictures
+
+    /// A folder with a 120 x 60 px picture (three fit a row), for the
+    /// exports' relative paths.
+    private func pictureFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PrintedLinksTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 120, pixelsHigh: 60,
+                                                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                 isPlanar: false, colorSpaceName: .deviceRGB,
+                                                 bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.systemTeal.setFill()
+        NSRect(x: 0, y: 0, width: 120, height: 60).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+            .write(to: folder.appendingPathComponent("pic.png"))
+        return folder
+    }
+
+    /// A linked picture is annotated over the picture as it prints; in a row
+    /// each linked picture over its own, the plain one not. One that cannot
+    /// be shown prints its placeholder, whose words are the link — also in a
+    /// row with pictures that print, and with two placeholders of the same
+    /// words but other links (reading order pairs them).
+    func testALinkedPictureIsAnnotatedOverIt() async throws {
+        let folder = try pictureFolder()
+        let markdown = """
+            [![lone](pic.png)](https://example.com/lone)
+
+            [![one](pic.png)](https://example.com/one) ![two](pic.png) [![three](pic.png)](#end)
+
+            [![gone](missing.png)](https://example.com/gone1) [![here](pic.png)](https://example.com/here) \
+            [![gone](missing.png)](https://example.com/gone2)
+
+            [![lost](https://example.com/badge.svg)](https://example.com/badge)
+
+            ## End
+            """
+        let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
+            DiagramPictures.Collected()
+        }
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(
+            document, documentURL: folder.appendingPathComponent("doc.md")))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let all = links(in: pdf)
+        XCTAssertEqual(all.map { $0.url?.absoluteString ?? "jump" }, [
+            "https://example.com/lone", "https://example.com/one", "jump", "https://example.com/gone1",
+            "https://example.com/here", "https://example.com/gone2", "https://example.com/badge"])
+        // The placeholders: their words, each its own picture's link.
+        XCTAssertEqual(all[3].words, "Image: gone")
+        XCTAssertEqual(all[5].words, "Image: gone")
+        XCTAssertLessThan(all[3].rect.minX, all[4].rect.minX, "gone1 left of here")
+        XCTAssertEqual(all[6].words, "Image: lost", "a remote picture: print reads no network")
+        let found = [all[0], all[1], all[2], all[4]]
+        let frames = try pictureFrames(data)
+        XCTAssertEqual(frames.count, 5, "five pictures print, the others their placeholders")
+        for (link, frame) in zip(found, [frames[0], frames[1], frames[3], frames[4]]) {
+            XCTAssertEqual(link.page, frame.page)
+            XCTAssertEqual(link.rect.minX, frame.rect.minX, accuracy: 0.5)
+            XCTAssertEqual(link.rect.minY, frame.rect.minY, accuracy: 0.5)
+            XCTAssertEqual(link.rect.width, frame.rect.width, accuracy: 0.5)
+            XCTAssertEqual(link.rect.height, frame.rect.height, accuracy: 0.5)
+        }
+        // Independently of that reading: the page shows the picture's teal
+        // inside each annotation and the page's white just outside it.
+        for link in found {
+            let page = try XCTUnwrap(pdf.page(at: link.page))
+            XCTAssertEqual(try colour(page, at: CGPoint(x: link.rect.midX, y: link.rect.midY)), "teal",
+                           "\(link.url?.absoluteString ?? "jump"): over its picture")
+            XCTAssertEqual(try colour(page, at: CGPoint(x: link.rect.midX, y: link.rect.maxY + 3)), "white")
+            XCTAssertEqual(try colour(page, at: CGPoint(x: link.rect.midX, y: link.rect.minY - 3)), "white")
+        }
+        XCTAssertEqual(found[1].rect.minY, found[2].rect.minY, accuracy: 0.5, "one row")
+        XCTAssertEqual(all[3].rect.midY, all[4].rect.midY, accuracy: 30, "gone1 and here: one row")
+        XCTAssertGreaterThan(found[2].rect.minX, found[1].rect.maxX + frames[2].rect.width, "three right of two")
+    }
+
+    /// A picture cut by a page break is annotated on both pages, over the
+    /// part each shows: every part of every picture is a link somewhere
+    /// (a line of text, by contrast, is the page's that shows most of it).
+    func testAPictureCutByAPageIsAnnotatedOnBothPages() async throws {
+        let folder = try pictureFolder()
+        let markdown = (1...30).map { "[![p\($0)](pic.png)](https://example.com/p\($0))" }.joined(separator: "  \n")
+        let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
+            DiagramPictures.Collected()
+        }
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(
+            document, documentURL: folder.appendingPathComponent("doc.md")))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertGreaterThan(pdf.pageCount, 1, "the row is taller than a page")
+        let frames = try pictureFrames(data)
+        let found = links(in: pdf)
+        var covered: [String: CGFloat] = [:], height: [String: CGFloat] = [:], pages: [String: Set<Int>] = [:]
+        for link in found {
+            let url = try XCTUnwrap(link.url?.absoluteString)
+            let frame = try XCTUnwrap(frames.first { $0.page == link.page && $0.rect.insetBy(dx: -0.5, dy: -0.5)
+                .contains(link.rect) }, "\(url) inside a picture drawn on its page")
+            height[url] = frame.rect.height
+            covered[url, default: 0] += link.rect.height
+            pages[url, default: []].insert(link.page)
+        }
+        XCTAssertEqual(covered.count, 30, "every picture")
+        for (url, total) in covered {
+            XCTAssertGreaterThanOrEqual(total, (height[url] ?? 0) - 0.5, "\(url): every part of it")
+        }
+        XCTAssertTrue(pages.values.contains { $0.count == 2 }, "a picture is cut by a page break (the case tested)")
+    }
+
+    /// Placeholders are paired with their pictures by reading order, each
+    /// checked against its picture's words: words where another picture's
+    /// are expected leave the block's pictures without links.
+    func testAPlaceholderIsCheckedAgainstItsPicture() throws {
+        func page(_ texts: [(String, CGFloat)]) throws -> PDFPage {
+            let data = NSMutableData()
+            var box = CGRect(x: 0, y: 0, width: 400, height: 100)
+            let context = try XCTUnwrap(CGContext(consumer: XCTUnwrap(CGDataConsumer(data: data)),
+                                                  mediaBox: &box, nil))
+            context.beginPDFPage(nil)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            for (text, x) in texts {
+                NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)])
+                    .draw(at: CGPoint(x: x, y: 40))
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            context.endPDFPage()
+            context.closePDF()
+            return try XCTUnwrap(PDFDocument(data: data as Data)?.page(at: 0))
+        }
+        func words(_ text: String) -> [Unicode.Scalar] { text.flatMap { PrintedLinks.comparable($0) } }
+        let a = PrintedLinkTarget.web(URL(string: "https://example.com/a")!)
+        let b = PrintedLinkTarget.web(URL(string: "https://example.com/b")!)
+        let links = PrintedLinks.BlockLinks(pictures: [a, b], placeholders: [words("Image: a"), words("Image: b")])
+        let inOrder = PrintedLinks.locatePictures(links, frames: [], page: try page([("Image: a", 10), ("Image: b", 200)]))
+        XCTAssertEqual(inOrder.map(\.target), [a, b])
+        XCTAssertLessThan(try XCTUnwrap(inOrder.first?.rects.first).maxX, 200)
+        let swapped = PrintedLinks.locatePictures(links, frames: [], page: try page([("Image: b", 10), ("Image: a", 200)]))
+        XCTAssertEqual(swapped, [], "b where a is expected: no picture links")
+        let picture = CGRect(x: 10, y: 30, width: 100, height: 50)
+        let mixed = PrintedLinks.locatePictures(links, frames: [picture], page: try page([("Image: b", 200)]))
+        XCTAssertEqual(mixed, [PrintedLinks.Placed(target: a, rects: [picture], isPicture: true),
+                               PrintedLinks.Placed(target: b, rects: mixed.last?.rects ?? [])])
+    }
+
+    /// The frames follow every transform of the stream, nested ones too, in
+    /// PDF's order (a `cm` applies before the transform it is inside), and
+    /// only images: a form XObject is no picture.
+    func testPictureFramesFollowEveryTransform() throws {
+        let content = "q 1 0 0 1 100 50 cm q 2 0 0 2 0 0 cm q 20 0 0 10 10 10 cm /Im1 Do Q Q Q "
+            + "/Fm1 Do q 30 0 0 30 200 200 cm /Im1 Do Q"
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] "
+                + "/Resources << /XObject << /Im1 5 0 R /Fm1 6 0 R >> >> /Contents 4 0 R >>",
+            "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 "
+                + "/Length 1 >>\nstream\n\u{7F}\nendstream",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream",
+        ]
+        var pdf = "%PDF-1.4\n", offsets: [Int] = []
+        for (index, object) in objects.enumerated() {
+            offsets.append(pdf.utf8.count)
+            pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let xref = pdf.utf8.count
+        pdf += "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n"
+        pdf += offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        pdf += "trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        let document = try XCTUnwrap(CGPDFDocument(XCTUnwrap(CGDataProvider(data: Data(pdf.utf8) as CFData))))
+        let frames = PrintedLinks.pictureFrames(on: try XCTUnwrap(document.page(at: 1)))
+        XCTAssertEqual(frames, [CGRect(x: 120, y: 70, width: 40, height: 20), CGRect(x: 200, y: 200, width: 30, height: 30)])
+    }
+
+    /// The page's colour at `point` (PDF points), drawn at 2 px per point:
+    /// "teal" (the test picture), "white" (the page) or the bytes.
+    private func colour(_ page: PDFPage, at point: CGPoint) throws -> String {
+        let box = page.bounds(for: .mediaBox)
+        let width = Int(box.width) * 2, height = Int(box.height) * 2
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4,
+                                              space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.scaleBy(x: 2, y: 2)
+        page.draw(with: .mediaBox, to: context)
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        let x = Int(point.x * 2), y = height - 1 - Int(point.y * 2)
+        let offset = (y * width + x) * 4
+        let rgb = [bytes[offset], bytes[offset + 1], bytes[offset + 2]]
+        if rgb.allSatisfy({ $0 > 245 }) { return "white" }
+        if rgb[0] < 120, rgb[1] > 120, rgb[2] > 150 { return "teal" }
+        return "\(rgb)"
+    }
+
+    /// Where the exported pages draw their pictures (the generator's own
+    /// reading, `PrintedLinks.pictureFrames`), page by page.
+    private func pictureFrames(_ data: Data) throws -> [(page: Int, rect: CGRect)] {
+        let document = try XCTUnwrap(CGPDFDocument(XCTUnwrap(CGDataProvider(data: data as CFData))))
+        return (1...document.numberOfPages).flatMap { index in
+            document.page(at: index).map { page in
+                PrintedLinks.pictureFrames(on: page).map { (index - 1, $0) }
+            } ?? []
+        }
+    }
+
+    // MARK: - Not covered: no annotation, nothing wrong
+
+    /// A formula in link text is drawn as a picture: that link gets no
+    /// annotation, the other links of the paragraph do. Emoji are pictures
+    /// too: the words of their link are found.
+    func testWhatIsNotCoveredGetsNoAnnotation() async throws {
+        let pdf = try await export("""
+            A [$x^2$ squared](https://example.com/f) formula link, then [plain](https://example.com/p).
+
+            🚀 Rocket [🚀 launch now](https://example.com/r) here.
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.url?.absoluteString), ["https://example.com/p", "https://example.com/r"])
+        XCTAssertEqual(found.first?.words, "plain")
+        XCTAssertEqual(found.last?.words, "launch now")
+    }
+
+    // MARK: - Every printed kind
+
+    /// Every kind of printed text draws its links and gets them: what
+    /// `PrintedLinks.units` lists is what the views draw (a unit listed but
+    /// drawn otherwise would lose its links here).
+    func testEveryPrintedKindHasItsLinks() async throws {
+        let kinds: [(String, String)] = [
+            ("paragraph", "A paragraph with [k01 link](https://example.com/k01)."),
+            ("heading", "## Heading with [k02 link](https://example.com/k02)"),
+            ("bullet", "- item with [k03 link](https://example.com/k03)"),
+            ("ordered", "1. item with [k04 link](https://example.com/k04)"),
+            ("task", "- [ ] task with [k05 link](https://example.com/k05)"),
+            ("nested", "- a\n    - nested with [k06 link](https://example.com/k06)"),
+            ("quote", "> quote with [k07 link](https://example.com/k07)"),
+            ("quote2", "> > nested quote with [k08 link](https://example.com/k08)"),
+            ("alert", "> [!WARNING]\n> alert with [k09 link](https://example.com/k09)"),
+            ("header", "| [k10 link](https://example.com/k10) | B |\n|---|---|\n| x | y |"),
+            ("cell", "| A | B |\n|---|---|\n| x | cell [k11 link](https://example.com/k11) |"),
+            ("summary", "<details>\n<summary>Summary [k12 link](https://example.com/k12)</summary>\n\nBody.\n\n</details>"),
+            ("quoted item", "- item\n\n    > quote under it with [k13 link](https://example.com/k13)"),
+            ("bold", "**bold [k14 link](https://example.com/k14)** and `code` after"),
+        ]
+        let pdf = try await export(kinds.map(\.1).joined(separator: "\n\n"))
+        let found = links(in: pdf)
+        for (index, kind) in kinds.enumerated() {
+            let tag = String(format: "k%02d", index + 1)
+            let matches = found.filter { $0.url?.absoluteString == "https://example.com/\(tag)" }
+            XCTAssertEqual(matches.count, 1, "\(kind.0): one annotation")
+            XCTAssertEqual(matches.first?.words, "\(tag) link", "\(kind.0): over its words")
+        }
+        XCTAssertEqual(found.count, kinds.count)
+    }
+
+    // MARK: - The rest of the PDF is the same
+
+    /// Links add annotations and nothing else: with them and without, the
+    /// pages' content streams are the same bytes, the text, page numbers,
+    /// outline and title are kept, and the size grows by the annotations
+    /// only — in the standard look and in a dark theme. (No copy of the PDF
+    /// is made: the annotations are written with the pages.)
+    func testLinksChangeNothingElse() async throws {
+        let markdown = """
+            # Guide
+
+            See [the site](https://example.com/site) and [the end](#end).
+
+            \((1...60).map { "Line \($0) with [link \($0)](https://example.com/\($0)) inside." }.joined(separator: "\n\n"))
+
+            ## End
+
+            The end.
+            """
+        for theme in [nil, MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)] {
+            let label = theme?.name ?? "standard"
+            let with = try await exportData(markdown, exportOptions(theme: theme, pageNumbers: true))
+            let without = try await exportData(markdown, exportOptions(theme: theme, links: false, pageNumbers: true))
+            let a = try XCTUnwrap(PDFDocument(data: with)), b = try XCTUnwrap(PDFDocument(data: without))
+            XCTAssertEqual(a.pageCount, b.pageCount, label)
+            XCTAssertGreaterThan(a.pageCount, 1, label)
+            XCTAssertEqual(try contentStreams(with), try contentStreams(without), "\(label): the pages' drawing")
+            for index in 0..<a.pageCount {
+                XCTAssertEqual(a.page(at: index)?.string, b.page(at: index)?.string, "\(label) page \(index + 1)")
+                XCTAssertEqual(b.page(at: index)?.annotations.count, 0, label)
+            }
+            XCTAssertEqual(links(in: a).count, 62, label)
+            XCTAssertEqual(outline(a), outline(b), label)
+            XCTAssertEqual(outline(a).count, 2, label)
+            XCTAssertEqual(a.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String, "Links", label)
+            // The bytes added are the annotations' (CoreGraphics writes each
+            // as an annotation, an action and its address: about 300 bytes).
+            let perLink = Double(with.count - without.count) / Double(links(in: a).count)
+            XCTAssertLessThan(perLink, 400, "\(label): \(with.count) vs \(without.count) bytes")
+        }
+    }
+
+    /// A PDF without a working link is the same bytes as one written without
+    /// links at all (dates and /ID aside): nothing is drawn twice, nothing
+    /// added — also when its links are local paths, which are no PDF links.
+    func testAPDFWithoutLinksIsTheSameBytes() async throws {
+        for markdown in ["# Title\n\nPlain text, `https://example.com/in-code`, a table:\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+                         "Local [notes](notes.md) and [hosts](file:///etc/hosts) and [gone](#missing) only."] {
+            let with = try await exportData(markdown, exportOptions())
+            let without = try await exportData(markdown, exportOptions(links: false))
+            XCTAssertEqual(Self.normalized(with), Self.normalized(without), markdown)
+        }
+    }
+
+    /// Print has no links: its options never ask for them; only Export as
+    /// PDF's do.
+    func testOnlyExportAsPDFHasLinks() {
+        XCTAssertFalse(ExportOptions.forPrint(fonts: .system).links)
+        XCTAssertFalse(ExportOptions.standard(fonts: .system).links)
+        XCTAssertFalse(ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)).links)
+        XCTAssertTrue(ExportOptions.forExport(usesCurrentTheme: false, windowTheme: nil).links)
+        XCTAssertTrue(ExportOptions.forExport(usesCurrentTheme: true,
+                                              windowTheme: MarkdownTheme.theme(named: ThemeName.nord,
+                                                                               colorScheme: .dark)).links)
+    }
+
+    // MARK: - Placing units
+
+    private func unit(_ text: String, _ links: [(Range<Int>, String)] = [], order: Int = 0) -> PrintedLinks.Unit {
+        PrintedLinks.Unit(text: Array(text.unicodeScalars),
+                          links: links.map { .init(range: $0.0, target: .web(URL(string: $0.1)!)) }, order: order)
+    }
+
+    private func starts(_ units: [PrintedLinks.Unit], in text: String,
+                        bounds: ((Range<Int>) -> CGRect?)? = nil) -> [String: [Int]] {
+        var result: [String: [Int]] = [:]
+        for (unit, start) in PrintedLinks.place(units, in: Array(text.unicodeScalars), bounds: bounds) {
+            result[String(String.UnicodeScalarView(unit.text)), default: []].append(start)
+        }
+        return result.mapValues { $0.sorted() }
+    }
+
+    /// A unit is found by its whole text; a longer one first, so a short one
+    /// never lands inside it; the same unit drawn twice is placed twice; a
+    /// text shared by units with other links, or drawn more often than
+    /// listed, is placed nowhere; a unit not drawn is not found.
+    func testUnitsArePlacedOnlyWhereCertain() {
+        let link = [(0..<4, "https://example.com/a")]
+        XCTAssertEqual(starts([unit("docs", link), unit("readthedocs")], in: "readthedocsdocs"), ["docs": [11]],
+                       "inside the longer unit: taken")
+        XCTAssertEqual(starts([unit("docs", link), unit("docs", link)], in: "xdocsydocs"), ["docs": [1, 6]],
+                       "the same unit twice")
+        XCTAssertEqual(starts([unit("docs", link), unit("docs", link), unit("docs", link)], in: "docsxdocs"),
+                       ["docs": [0, 5]], "a page draws some of the same units (a table's rows)")
+        XCTAssertEqual(starts([unit("docs", link), unit("docs", [(0..<4, "https://example.com/b")])],
+                              in: "docsxdocs"), [:], "same text, other links: the order is open")
+        XCTAssertEqual(starts([unit("docs", link), unit("docs")], in: "docsxdocs"), [:],
+                       "same text, one plain: the order is open")
+        XCTAssertEqual(starts([unit("docs", link)], in: "docsxdocs"), [:], "drawn more often than listed")
+        XCTAssertEqual(starts([unit("docs", link)], in: "nothinghere"), [:])
+        XCTAssertEqual(starts([unit("docs", link), unit("docs")], in: "docs"), [:],
+                       "one drawn, which one is open")
+    }
+
+    /// Units that share a text but not their links are paired with the
+    /// occurrences by reading order — only when every one of them is found.
+    func testUnitsThatShareATextArePairedInReadingOrder() {
+        let a = [(0..<4, "https://example.com/a")], b = [(0..<4, "https://example.com/b")]
+        // A two-by-two table read column by column ("docs" at 0, 4, 8, 12):
+        // column 1 is rows 1 and 2, column 2 too. Units in row order:
+        // row 1 (plain, a), row 2 (b, plain).
+        let cells: [Int: CGRect] = [0: CGRect(x: 0, y: 100, width: 30, height: 10),
+                                    4: CGRect(x: 0, y: 80, width: 30, height: 10),
+                                    8: CGRect(x: 50, y: 100, width: 30, height: 10),
+                                    12: CGRect(x: 50, y: 80, width: 30, height: 10)]
+        let units = [unit("docs", order: 0), unit("docs", a, order: 1), unit("docs", b, order: 2),
+                     unit("docs", order: 3)]
+        var placed: [String: Int] = [:]
+        for (unit, start) in PrintedLinks.place(units, in: Array("docsdocsdocsdocs".unicodeScalars),
+                                                bounds: { cells[$0.lowerBound] }) {
+            placed[unit.links[0].target == .web(URL(string: "https://example.com/a")!) ? "a" : "b"] = start
+        }
+        XCTAssertEqual(placed, ["a": 8, "b": 4], "a: row 1 column 2; b: row 2 column 1")
+        XCTAssertEqual(starts(Array(units.prefix(3)), in: "docsdocsdocsdocs", bounds: { cells[$0.lowerBound] }),
+                       [:], "one more occurrence than units: open")
+        XCTAssertEqual(starts(units, in: "docsdocsdocsdocs"), [:], "no positions: open")
+    }
+
+    /// Reading order: rows top to bottom (rects that overlap vertically are
+    /// one row, however each is aligned in it), left to right in a row.
+    func testReadingOrderKeepsARowTogether() {
+        let rects = [CGRect(x: 100, y: 90, width: 20, height: 10),   // row 1, right, centred lower
+                     CGRect(x: 0, y: 60, width: 20, height: 10),     // row 2, left
+                     CGRect(x: 0, y: 80, width: 20, height: 30),     // row 1, left, tall
+                     CGRect(x: 100, y: 60, width: 20, height: 10)]   // row 2, right
+        XCTAssertEqual(PrintedLinks.readingOrder(rects), [2, 0, 1, 3])
+    }
+
+    /// What is compared: no white space or line breaks (wrapping moves
+    /// them), no invisible format characters, no emoji (pictures), composed.
+    func testTheComparedTextIsWhatAPDFHolds() {
+        func compared(_ text: String) -> String {
+            String(String.UnicodeScalarView(text.flatMap { PrintedLinks.comparable($0) }))
+        }
+        XCTAssertEqual(compared("a b\nc\u{00A0}d\u{2060}e\u{00AD}f"), "abcdef")
+        XCTAssertEqual(compared("go 🚀 now 👍🏽 ok ❤️"), "gonowok")
+        XCTAssertEqual(compared("#1 * © e\u{0301}"), "#1*©é", "text-presentation symbols stay; composed")
+    }
+
+    // MARK: - Helpers
+
+    /// Each page's content stream, decoded.
+    private func contentStreams(_ data: Data) throws -> [Data] {
+        let document = try XCTUnwrap(CGPDFDocument(XCTUnwrap(CGDataProvider(data: data as CFData))))
+        return try (1...document.numberOfPages).map { index in
+            let dictionary = try XCTUnwrap(document.page(at: index)?.dictionary)
+            var stream: CGPDFStreamRef?
+            XCTAssertTrue(CGPDFDictionaryGetStream(dictionary, "Contents", &stream))
+            var format = CGPDFDataFormat.raw
+            return try XCTUnwrap(CGPDFStreamCopyData(XCTUnwrap(stream), &format)) as Data
+        }
+    }
+
+    /// The outline as labels with their destination page and top.
+    private func outline(_ pdf: PDFDocument) -> [String] {
+        var result: [String] = []
+        func walk(_ item: PDFOutline) {
+            for index in 0..<item.numberOfChildren {
+                guard let child = item.child(at: index) else { continue }
+                let page = child.destination?.page.map { pdf.index(for: $0) } ?? -1
+                result.append("\(child.label ?? "") p\(page) y\(Int(child.destination?.point.y ?? -1))")
+                walk(child)
+            }
+        }
+        if let root = pdf.outlineRoot { walk(root) }
+        return result
+    }
+
+    /// The bytes with the creation and modification dates and the /ID
+    /// blanked: the only fields two writes of the same pages differ in.
+    private static func normalized(_ data: Data) -> Data {
+        var text = String(data: data, encoding: .isoLatin1) ?? ""
+        for pattern in [#"\(D:[0-9Z'+\-]+\)"#, #"/ID \[\s*<[0-9a-fA-F]+>\s*<[0-9a-fA-F]+>\s*\]"#] {
+            let regex = try? NSRegularExpression(pattern: pattern)
+            text = regex?.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
+                                                   withTemplate: "(X)") ?? text
+        }
+        return text.data(using: .isoLatin1) ?? Data()
+    }
+}

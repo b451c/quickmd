@@ -1078,6 +1078,16 @@ class PDFExportManager {
             return nil
         }
 
+        // Links that work in the PDF (Export as PDF only): which blocks draw
+        // one, where the headings they jump to start (`PrintedLinkPlan`).
+        // Each such block's links are found once, on its first slice.
+        let linkPlan = options.links
+            ? PrintedLinkPlan(blocks: measuredBlocks.map(\.block), slices: slices, renderer: printRenderer,
+                              anchors: PrintedLinks.Anchors(blocks: blocks, renderer: printRenderer),
+                              pageHeight: pageHeight, topMargin: margin)
+            : nil
+        var placedLinks: [String: [PrintedLinks.Placed]] = [:]
+
         // Render each page to the PDF context
         let numbersPages = options.pageNumbers && PageNumbers.shows(pageCount: pages.count)
         for (pageIndex, pageSegments) in pages.enumerated() {
@@ -1085,6 +1095,9 @@ class PDFExportManager {
             // included: a dark page must have no white frame (white in the
             // standard look).
             options.beginPage(pdfContext, mediaBox: mediaBox)
+            for destination in linkPlan?.destinations[pageIndex] ?? [] {
+                pdfContext.addDestination(destination.name as CFString, at: CGPoint(x: 0, y: destination.top))
+            }
 
             // Draw each placed segment using the vector renderer
             for placed in pageSegments {
@@ -1110,6 +1123,17 @@ class PDFExportManager {
                     renderInContext(pdfContext)
 
                     pdfContext.restoreGState()
+
+                    // Its links: read from the same render drawn alone
+                    // (`PrintedLinks.locate`), annotated where this slice
+                    // shows them.
+                    if let blockLinks = linkPlan?.blocks[segment.block.id] {
+                        let links = placedLinks[segment.block.id]
+                            ?? PrintedLinks.locate(blockLinks, size: size, draw: renderInContext)
+                        placedLinks[segment.block.id] = links
+                        PrintedLinks.annotate(links, in: pdfContext, offset: CGPoint(x: margin, y: translationY),
+                                              clip: clipRect)
+                    }
                 }
             }
 
