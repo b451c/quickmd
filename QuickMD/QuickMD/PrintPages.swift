@@ -166,13 +166,49 @@ enum PageNumbers {
                width: size.width, height: size.height)
     }
 
-    /// The number as drawn: the options' body font at `fontSize`, the
-    /// palette's secondary text role, resolved on the page's side.
+    /// The number as drawn: the options' body font at `fontSize`, in
+    /// `color(options:)`.
     static func attributed(page index: Int, options: ExportOptions) -> NSAttributedString {
         NSAttributedString(string: text(page: index), attributes: [
             .font: options.theme.fonts.appKit(size: fontSize),
-            .foregroundColor: options.palette.nsColor(options.palette.secondaryText),
+            .foregroundColor: color(options: options),
         ])
+    }
+
+    /// The least contrast a number may have on its page (WCAG AA for text).
+    static let minimumContrast: CGFloat = 4.5
+
+    /// The number's colour (owner's rule, T3c review C3): in a themed export
+    /// the palette's secondary text role when it reads on the page at
+    /// `minimumContrast` or more, else the text role — some themes'
+    /// secondary role is nearly the page (Nord 1.69 : 1, Dracula 3.03 : 1).
+    /// The standard look keeps its grey as decided ("the default light
+    /// export keeps today's grey"), although it reads at 3.98 : 1 only:
+    /// asked back (2026-11-27). Resolved on the page's side.
+    static func color(options: ExportOptions) -> NSColor {
+        let secondary = options.palette.nsColor(options.palette.secondaryText)
+        if options.palette == .standard(theme: options.theme) { return secondary }
+        let page = options.palette.nsColor(options.palette.page)
+        return contrast(secondary, on: page) >= minimumContrast
+            ? secondary : options.palette.nsColor(options.palette.text)
+    }
+
+    /// WCAG contrast ratio of `ink` (over `page`, when it is translucent)
+    /// on `page`: (L1 + 0.05) / (L2 + 0.05) of their relative luminances.
+    static func contrast(_ ink: NSColor, on page: NSColor) -> CGFloat {
+        guard let ink = ink.usingColorSpace(.sRGB), let page = page.usingColorSpace(.sRGB) else { return 0 }
+        func linear(_ component: CGFloat) -> CGFloat {
+            component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGFloat {
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        let alpha = ink.alphaComponent
+        let blended = [(ink.redComponent, page.redComponent), (ink.greenComponent, page.greenComponent),
+                       (ink.blueComponent, page.blueComponent)].map { alpha * $0.0 + (1 - alpha) * $0.1 }
+        let a = luminance(blended[0], blended[1], blended[2])
+        let b = luminance(page.redComponent, page.greenComponent, page.blueComponent)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
     /// Draws page `index`'s number into `context` (a PDF page being drawn,

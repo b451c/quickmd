@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import AppKit
 import PDFKit
 
@@ -312,14 +313,21 @@ final class PrintPagesTests: XCTestCase {
     }
 
     /// Drawn: the number is real text ("3", found by search), inside the
-    /// margin, centred, in the options' body font and the palette's
-    /// secondary text role on the page's side.
-    func testThePageNumberIsDrawnInTheSecondaryTextColour() throws {
-        let theme = MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .light)
-            .resolvingFonts(defaults: DocumentFonts(body: "Georgia", code: nil))
+    /// margin, centred, in the options' body font role at the number's size
+    /// and in its colour (`PageNumbers.color`) on the page's side.
+    func testThePageNumberIsDrawnInItsColour() throws {
+        // Nord: its secondary role is too faint, the number takes the text
+        // role — a number drawn in the plain secondary role shows here.
+        let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+            .resolvingFonts(defaults: .system)
         let options = ExportOptions.documentTheme(theme)
-        XCTAssertEqual(PageNumbers.attributed(page: 2, options: options).attribute(.font, at: 0, effectiveRange: nil)
-                       as? NSFont, theme.fonts.appKit(size: PageNumbers.fontSize))
+        XCTAssertEqual(PageNumbers.color(options: options), options.palette.nsColor(options.palette.text))
+        let font = try XCTUnwrap(PageNumbers.attributed(page: 2, options: options)
+            .attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(font, theme.fonts.appKit(size: PageNumbers.fontSize), "the body font role")
+        XCTAssertEqual(font.pointSize, PageNumbers.fontSize)
+        XCTAssertFalse(font.fontDescriptor.symbolicTraits.contains(.bold))
+        XCTAssertFalse(font.fontDescriptor.symbolicTraits.contains(.italic))
 
         let data = NSMutableData()
         var box = CGRect(x: 0, y: 0, width: 612, height: 792)
@@ -352,10 +360,52 @@ final class PrintPagesTests: XCTestCase {
             if ink != nil { break }
         }
         let pixel = try XCTUnwrap(ink, "the number covers some pixels fully")
-        let expected = try XCTUnwrap(options.palette.nsColor(options.palette.secondaryText).usingColorSpace(.sRGB))
+        let expected = try XCTUnwrap(PageNumbers.color(options: options).usingColorSpace(.sRGB))
         XCTAssertEqual(CGFloat(pixel[0]) / 255, expected.redComponent, accuracy: 2.0 / 255)
         XCTAssertEqual(CGFloat(pixel[1]) / 255, expected.greenComponent, accuracy: 2.0 / 255)
         XCTAssertEqual(CGFloat(pixel[2]) / 255, expected.blueComponent, accuracy: 2.0 / 255)
+    }
+
+    /// C3 (owner's rule): the number reads on its page — the secondary role
+    /// at 4.5 : 1 or more, else the text role — in every bundled theme on
+    /// both sides and a custom theme whose secondary role is its page; the
+    /// standard look keeps its grey (decided, though it reads at 3.98 : 1).
+    func testThePageNumberReadsOnItsPage() {
+        func check(_ options: ExportOptions, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+            let page = options.palette.nsColor(options.palette.page)
+            let secondary = options.palette.nsColor(options.palette.secondaryText)
+            let text = options.palette.nsColor(options.palette.text)
+            let chosen = PageNumbers.color(options: options)
+            if PageNumbers.contrast(secondary, on: page) >= PageNumbers.minimumContrast {
+                XCTAssertEqual(chosen, secondary, "\(label): the secondary role reads", file: file, line: line)
+            } else {
+                XCTAssertEqual(chosen, text, "\(label): too faint, the text role", file: file, line: line)
+            }
+        }
+        for name in ThemeName.allBuiltIn {
+            for scheme in [ColorScheme.light, .dark] {
+                check(.documentTheme(MarkdownTheme.theme(named: name, colorScheme: scheme)), "\(name) \(scheme)")
+            }
+        }
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        XCTAssertEqual(PageNumbers.color(options: nord), nord.palette.nsColor(nord.palette.text), "Nord: 1.69 : 1")
+        let dracula = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .dark))
+        XCTAssertEqual(PageNumbers.color(options: dracula), dracula.palette.nsColor(dracula.palette.text),
+                       "Dracula: 3.03 : 1")
+        let faint = MarkdownTheme(name: "Faint", isDark: false, textColor: .black,
+                                  secondaryTextColor: Color(white: 0.96), linkColor: .blue, blockquoteColor: .gray,
+                                  backgroundColor: .white, codeBackgroundColor: Color(white: 0.95),
+                                  headerBackgroundColor: Color(white: 0.9), borderColor: .gray,
+                                  keywordColor: .purple, stringColor: .brown, commentColor: .gray,
+                                  numberColor: .green, typeColor: .blue, checkboxColor: .green)
+        check(.documentTheme(faint), "custom")
+        let standard = ExportOptions.standard()
+        XCTAssertEqual(PageNumbers.color(options: standard), standard.palette.nsColor(standard.palette.secondaryText),
+                       "the standard look keeps its grey (decided)")
+        XCTAssertEqual(PageNumbers.contrast(PageNumbers.color(options: standard),
+                                            on: standard.palette.nsColor(standard.palette.page)), 3.98, accuracy: 0.01,
+                       "below the 4.5 bar: the exception asked back")
+        XCTAssertEqual(PageNumbers.contrast(.black, on: .white), 21, accuracy: 0.01, "the ratio itself")
     }
 
     // MARK: The options
