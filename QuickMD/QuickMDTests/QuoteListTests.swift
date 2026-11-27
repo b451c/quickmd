@@ -345,14 +345,38 @@ final class QuoteListTests: XCTestCase {
     // MARK: - Every reader
 
     /// Print draws each line of the body from the same per-line render as
-    /// the screen (`renderedQuotedBodyLines`), and search finds what is
-    /// shown: the bullet and the counted number, never the typed markers.
+    /// the screen: both print views iterate `printedQuotedBody` (they live
+    /// outside the test target, so the printed lines are decided and pinned
+    /// here) — a quote's and an alert's list lines print their bullets, boxes
+    /// and counted numbers, as the screen draws them, blanks and display
+    /// formulas keep their places. Search finds what is shown: the bullet
+    /// and the counted number, never the typed markers.
     func testPrintAndSearchReadTheDrawnLines() throws {
         let content = "- a\n1. one\n1. two"
         let renderer = MarkdownRenderer(theme: theme)
-        let printed = renderer.renderedQuotedBodyLines(content).map { String($0.text.characters) }
-        XCTAssertEqual(printed, ["• a", "1. one", "2. two"])
-        XCTAssertEqual(printed.joined(separator: "\n"), String(renderer.renderQuotedBody(content).characters))
+        func printed(_ content: String) -> [String] {
+            renderer.printedQuotedBody(content).map { line in
+                switch line {
+                case .blank: return "<blank>"
+                case .text(let text): return String(text.characters)
+                case .formula(let latex, let followsDisplay): return "<$$\(latex)$$ \(followsDisplay)>"
+                }
+            }
+        }
+        XCTAssertEqual(printed(content), ["• a", "1. one", "2. two"])
+        XCTAssertEqual(printed(content).joined(separator: "\n"), String(renderer.renderQuotedBody(content).characters))
+        XCTAssertEqual(printed("Steps:\n\n1. one\n1. two\n- [ ] open\n\n$$x$$\n$$y$$"),
+                       ["Steps:", "<blank>", "1. one", "2. two", "☐ open", "<blank>", "<$$x$$ false>", "<$$y$$ true>"])
+        for (markdown, body) in [("> - [x] done\n> 1. one", ["☑ done", "1. one"]),
+                                 ("> [!TIP]\n> - [x] done\n> 1. one", ["☑ done", "1. one"])] {
+            guard let block = parse(markdown).first else { return XCTFail(markdown) }
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content):
+                XCTAssertEqual(printed(content), body, markdown.debugDescription)
+            default:
+                XCTFail(markdown.debugDescription)
+            }
+        }
         let blocks = parse("> - a\n> 1. one\n> 1. two")
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "2. two").matchBlockIds.count, 1)
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "- a").matchBlockIds.count, 0)

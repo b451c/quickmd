@@ -1132,6 +1132,41 @@ struct MarkdownRenderer: Sendable {
         }
     }
 
+    /// One line a printed quote or alert body draws (`printedQuotedBody`).
+    enum PrintedQuoteLine: Equatable {
+        /// A blank source line (a paragraph break).
+        case blank
+        /// A shown line as drawn: inline Markdown, or a list line with its
+        /// marker, box and hang (`renderedQuotedBodyLines`).
+        case text(AttributedString)
+        /// A display formula; `followsDisplay`: right after another one (two
+        /// in a row are one padding apart, as on screen).
+        case formula(latex: String, followsDisplay: Bool)
+    }
+
+    /// What print and PDF draw for a quote's or an alert's body, line by
+    /// line: the screen's lines (`renderedQuotedBodyLines`). Both print views
+    /// (`PrintableBlockquoteView`, `PrintableAlertView`) iterate this and only
+    /// choose fonts, colours and frames — the drawn text is decided HERE,
+    /// because MarkdownExport.swift is outside the test target by design and
+    /// a view that rendered the source line itself (`renderInline`, as until
+    /// 1.17) would print "- [ ]" and the typed numbers again unnoticed
+    /// (`QuoteListTests` pins this).
+    func printedQuotedBody(_ content: String) -> [PrintedQuoteLine] {
+        let rendered = renderedQuotedBodyLines(content)
+        let lines = rendered.map(\.line)
+        return rendered.enumerated().map { index, line in
+            switch line.line {
+            case .blank:
+                return .blank
+            case .text:
+                return .text(line.text)
+            case .displayMath(let latex):
+                return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index))
+            }
+        }
+    }
+
     /// The list lines of a quote or alert body: which shown line is an item,
     /// which an item's paragraph, which the quote's own text, and the
     /// `ListLayout` that places them. Built only for a body with an item

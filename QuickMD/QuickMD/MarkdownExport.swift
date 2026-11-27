@@ -682,26 +682,24 @@ struct PrintableBlockquoteView: View {
 
             // Same soft-break pre-pass as the on-screen BlockquoteView, so a
             // quote written one sentence per line prints as one paragraph.
-            // Display formulas (v1.15) are the screen's: `quotedBodyLines`;
-            // so are list lines (1.17): `renderedQuotedBodyLines`.
+            // Display formulas (v1.15) and list lines (1.17) are the
+            // screen's: `printedQuotedBody` decides every drawn line.
             VStack(alignment: .leading, spacing: 4) {
-                let rendered = renderer.renderedQuotedBodyLines(content)
-                let lines = rendered.map(\.line)
-                ForEach(Array(rendered.enumerated()), id: \.offset) { index, line in
-                    switch line.line {
+                ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
+                    switch line {
                     case .blank:
                         Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
-                    case .text:
-                        PrintableMath.text(from: line.text,
+                    case .text(let text):
+                        PrintableMath.text(from: text,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
                                                                                      listIndent: listIndent))
                             .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                             .foregroundColor(Color(white: 0.3))
-                    case .displayMath(let latex):
+                    case .formula(let latex, let followsDisplay):
                         PrintableQuotedFormula(latex: latex,
                                                maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
                                                                                          listIndent: listIndent),
-                                               followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
+                                               followsDisplay: followsDisplay)
                     }
                 }
             }
@@ -736,23 +734,21 @@ struct PrintableAlertView: View {
             .foregroundColor(accent)
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
-            // (display formulas too, `quotedBodyLines`; list lines, 1.17,
-            // `renderedQuotedBodyLines`).
-            let rendered = renderer.renderedQuotedBodyLines(content)
-            let lines = rendered.map(\.line)
-            ForEach(Array(rendered.enumerated()), id: \.offset) { index, line in
-                switch line.line {
+            // (display formulas and, 1.17, list lines too: every drawn line
+            // is `printedQuotedBody`'s).
+            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
+                switch line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
-                case .text:
-                    PrintableMath.text(from: line.text,
+                case .text(let text):
+                    PrintableMath.text(from: text,
                                        maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent))
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(Color(white: 0.2))
-                case .displayMath(let latex):
+                case .formula(let latex, let followsDisplay):
                     PrintableQuotedFormula(latex: latex,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
-                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
+                                           followsDisplay: followsDisplay)
                 }
             }
         }
