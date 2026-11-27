@@ -930,7 +930,7 @@ struct MarkdownView: View {
                 await previewScheduler.waitUntilIdle(isEditing: isEditing)
                 // Woken before SwiftUI re-evaluated an id the same publish
                 // changed: that newer task parses — this one would be wasted.
-                guard !Task.isCancelled, renderedSource == queuedText else { return }
+                guard !Task.isCancelled, !isClosed, renderedSource == queuedText else { return }
             }
             let text = renderedSource
             let currentTheme = theme
@@ -996,8 +996,11 @@ struct MarkdownView: View {
             // SwiftUI cancels this task when the id changes (new text, theme or
             // zoom) but the detached parse above keeps running to completion —
             // without this guard a superseded parse can land last and win, which
-            // is what made repeated ⌘+/⌘- jump to arbitrary sizes.
-            guard !Task.isCancelled else { return }
+            // is what made repeated ⌘+/⌘- jump to arbitrary sizes. A window
+            // closed meanwhile (T10) is not cancelled until the body has
+            // re-rendered without the list: a result queued before that would
+            // refill what the close dropped.
+            guard !Task.isCancelled, !isClosed else { return }
             let parsed = out.parsed
             // A display formula SwiftMath cannot typeset would draw an empty
             // row: show its source as a ```latex code block instead. Decided
@@ -1089,8 +1092,9 @@ struct MarkdownView: View {
                                             imageSizes: imageSizes, reusing: reusableStrings, math: nil)
             }.value
             // A parse that landed while we were measuring owns the state now —
-            // its own transaction published a matching table.
-            guard !Task.isCancelled, version == contentVersion else { return }
+            // its own transaction published a matching table. A closed window
+            // takes no late table either (see the parse task).
+            guard !Task.isCancelled, !isClosed, version == contentVersion else { return }
             measured = BlockHeightMeasurer.measureMathRows(raw.mathPendingRows, in: raw,
                                                           blocks: blocks, theme: currentTheme,
                                                           fontScale: scale, contentWidth: width,
@@ -2380,7 +2384,8 @@ struct MarkdownView: View {
                                                         tables: measuredBlocks.tables,
                                                         theme: currentTheme, fontScale: scale)
             await MainActor.run {
-                guard generation == searchGeneration else { return }
+                // A window closed meanwhile takes no late matches (T10).
+                guard generation == searchGeneration, !isClosed else { return }
                 searchInFlight = nil
                 let count = results.matchBlockIds.count
                 matchBlockIds = results.matchBlockIds
