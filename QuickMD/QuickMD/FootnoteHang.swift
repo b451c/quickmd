@@ -1,19 +1,20 @@
 import AppKit
 
-/// The footnote list's hang (board B1, prototype on `proto/footnote-indent`;
-/// merges only on the owner's yes): every line of a note — a wrapped line,
-/// a later paragraph, a list or code line inside it, the line its back link
-/// ends — starts at the note's TEXT edge, as an ordered list item hangs
-/// (GitHub: the notes are an `<ol>`). The numbers sit right-aligned in a hang
-/// as wide as the WIDEST drawn "N. " of the list, so 9 and 10 share one text
-/// edge (`MarkdownRenderer.orderedMarkers`' rule for ordered lists).
+/// The footnote list's hang (v1.17, D46; board B1): every line of a note —
+/// a wrapped line, a later paragraph, a list or code line inside it (drawn
+/// as plain lines), the line its back link ends — starts at the note's TEXT
+/// edge, as an ordered list item hangs (GitHub: the notes are an `<ol>`).
+/// The numbers sit right-aligned in a hang as wide as the WIDEST drawn "N. "
+/// of the list, so 9 and 10 share one text edge
+/// (`MarkdownRenderer.orderedMarkers`' rule for ordered lists).
 ///
 /// The paragraph style of the list's lines is the only thing set: the
 /// characters do not change (search, selection, copy, Source Edit, the
 /// landing aims and the mark read the same string), and the text view and
 /// the measurer lay out the same string, so measured == drawn. Print / PDF
 /// draw SwiftUI `Text`, which ignores the style, and measure without it
-/// (`PrintRhythm.row` strips it): print is unchanged. AppKit scope only, the
+/// (`PrintRhythm.row` strips it): print does not hang the notes yet (it
+/// will through fix/print-lists' `PrintedText`). AppKit scope only, the
 /// documented NSParagraphStyle exception to the dual-scope rule.
 enum FootnoteHang {
 

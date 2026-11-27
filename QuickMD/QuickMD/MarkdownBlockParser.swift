@@ -1418,7 +1418,7 @@ struct MarkdownBlockParser: Sendable {
             let returnable = FootnoteLinks.returnableNotes(in: blocks, notes: citing, renderer: renderer)
 
             // Each note's "N. ", and the hang: the widest of them drawn
-            // (`FootnoteHang`, board B1), numbers right-aligned in it.
+            // (`FootnoteHang`, D46), numbers right-aligned in it.
             let prefixes = footnoteDefinitions.indices.map { index -> AttributedString in
                 let number = index + 1
                 var prefix = AttributedString("\(number). ")
