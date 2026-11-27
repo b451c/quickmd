@@ -53,8 +53,8 @@ extension AttributeScopes {
 /// keep the plain pitch.
 ///
 /// ONE rule for every TextKit stack that lays out document text: a text view
-/// (`configureForSelfSizing`), a text view's measuring layout manager
-/// (`SelfSizingTextView`) and the measurer (`BlockHeightMeasurer.laidOut`)
+/// (`configureForSelfSizing`), a text view's measuring stack
+/// (`addMeasuringStack`) and the measurer (`BlockHeightMeasurer.laidOut`)
 /// make it their layout manager's delegate, so the measured row is the drawn
 /// one (constraint 1). A line without a tag costs two attribute lookups;
 /// a box line's change is cached per run of fonts (`FontRuns`).

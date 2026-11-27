@@ -1749,6 +1749,24 @@ extension NSTextView {
         // measurer's stack has (`BlockHeightMeasurer.laidOut`).
         layoutManager?.delegate = TaskBoxLine.rule
     }
+
+    /// A second TextKit 1 stack on this view's own text storage, to measure
+    /// the text at a proposed width without touching the display container
+    /// (`SelfSizingTextView.measuredHeight`): the container's width is set
+    /// per measurement, its height unbounded, no padding, and the document's
+    /// line rule (`TaskBoxLine`) — the recipe `BlockHeightMeasurer.exactHeight`
+    /// runs, so a row reports the height it is measured at and drawn at.
+    func addMeasuringStack() -> (layoutManager: NSLayoutManager, container: NSTextContainer) {
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        let layoutManager = NSLayoutManager()
+        layoutManager.delegate = TaskBoxLine.rule
+        layoutManager.addTextContainer(container)
+        textStorage?.addLayoutManager(layoutManager)
+        return (layoutManager, container)
+    }
 }
 
 // MARK: - Document cell text view
@@ -2177,7 +2195,7 @@ enum BlockHeightMeasurer {
     /// Height of `ns` laid out at `width` by a standalone TextKit 1 stack.
     ///
     /// Deliberately the same recipe `SelfSizingTextView.measuredHeight` runs on
-    /// its measuring layout manager: `lineFragmentPadding = 0`, an unbounded
+    /// its measuring stack (`addMeasuringStack`): `lineFragmentPadding = 0`, an unbounded
     /// container height, the line rule (`TaskBoxLine`), `ensureLayout`,
     /// `ceil(usedRect.height)`. Anything else here breaks parity.
     static func exactHeight(text ns: NSAttributedString, width: CGFloat) -> CGFloat {

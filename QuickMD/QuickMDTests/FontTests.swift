@@ -402,8 +402,9 @@ final class FontTests: XCTestCase {
     }
 
     /// The document path: the parser's task list is measured exactly as tall
-    /// as the same list without boxes, and the view lays it out at that
-    /// height (constraint 1: the row is `.exact`).
+    /// as the same list without boxes, the view lays it out at that height
+    /// and the row's own measuring stack reports it (constraint 1: the row
+    /// is `.exact`).
     func testATaskListIsMeasuredAsTallAsAPlainList() throws {
         for family in [nil, Self.body] as [String?] {
             let theme = theme(body: family)
@@ -423,6 +424,17 @@ final class FontTests: XCTestCase {
             view.layoutManager?.ensureLayout(for: view.textContainer!)
             XCTAssertEqual(ceil(view.layoutManager!.usedRect(for: view.textContainer!).height),
                            BlockHeightMeasurer.exactHeight(text: text, width: 500), label(family))
+            // A row's own measuring stack, what its `sizeThatFits` reports
+            // (`SelfSizingTextView.measuredHeight`).
+            let row = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 10))
+            row.configureForSelfSizing()
+            row.installDocumentSelectionLayoutManager()
+            row.textStorage?.setAttributedString(text)
+            let (layoutManager, container) = row.addMeasuringStack()
+            container.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+            layoutManager.ensureLayout(for: container)
+            XCTAssertEqual(ceil(layoutManager.usedRect(for: container).height),
+                           BlockHeightMeasurer.exactHeight(text: text, width: 500), "\(label(family)): row's measure")
         }
     }
 
