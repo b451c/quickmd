@@ -124,7 +124,9 @@ final class ExportOptionsTests: XCTestCase {
         case .page: return .white
         case .blockBackground: return .white
         case .text: return .black
-        case .secondaryText: return Color(white: 0.5)
+        // 1.17: the theme's secondary colour, as the printed footnotes (the
+        // 1.16 grey #808080 read at 3.56 : 1 on the code box).
+        case .secondaryText: return printTheme.secondaryTextColor
         case .codeBackground: return Color(white: 0.95)
         case .codeText: return .black
         case .quoteBar: return Color.gray.opacity(0.4)
@@ -166,7 +168,7 @@ final class ExportOptionsTests: XCTestCase {
     func testPrintAndTheDefaultExportAreTheStandardLook() {
         suite.defaults.set("Georgia", forKey: DocumentFonts.bodyDefaultsKey)
         let fonts = DocumentFonts.fromUserDefaults(suite.defaults)
-        let printTheme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts)
+        let printTheme = ExportOptions.paperTheme.resolvingFonts(defaults: fonts)
         XCTAssertEqual(ExportOptions.standard().theme.fonts, MarkdownTheme.exportTheme(for: .light).fonts,
                        "by default the stored Settings fonts, as `exportTheme(for: .light)`")
         let standard = ExportOptions.standard(fonts: fonts)

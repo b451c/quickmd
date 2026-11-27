@@ -430,15 +430,16 @@ final class PrintPagesTests: XCTestCase {
                                   keywordColor: .purple, stringColor: .brown, commentColor: .gray,
                                   numberColor: .green, typeColor: .blue, checkboxColor: .green)
         check(.documentTheme(faint), "custom")
-        // The default print palette (Export's standard look): its grey reads
-        // at 3.98 : 1 only, so the number is in the text role.
+        // The default print palette (Export's standard look): since 1.17 its
+        // secondary text is the theme's (#666, 5.74 : 1; 1.16's #808080 read
+        // at 3.98), so the number is in the secondary role, as the rule says.
         let standard = ExportOptions.standard()
         check(standard, "the default print palette")
-        XCTAssertLessThan(PageNumbers.contrast(standard.palette.nsColor(standard.palette.secondaryText),
-                                               on: standard.palette.nsColor(standard.palette.page)),
-                          PageNumbers.minimumContrast, "its grey is under the bar")
-        XCTAssertEqual(PageNumbers.color(options: standard), standard.palette.nsColor(standard.palette.text),
-                       "so the default number takes the text role")
+        XCTAssertGreaterThanOrEqual(PageNumbers.contrast(standard.palette.nsColor(standard.palette.secondaryText),
+                                                         on: standard.palette.nsColor(standard.palette.page)),
+                                    PageNumbers.minimumContrast, "its grey reads")
+        XCTAssertEqual(PageNumbers.color(options: standard), standard.palette.nsColor(standard.palette.secondaryText),
+                       "so the default number takes the secondary role")
         XCTAssertEqual(PageNumbers.contrast(.black, on: .white), 21, accuracy: 0.01, "the ratio itself")
         // The one theme whose own body text reads under 4.5 : 1 on its page
         // (4.13 : 1): its number is its text, as the rule says.

@@ -273,6 +273,35 @@ final class ReadableRolesTests: XCTestCase {
         }
     }
 
+    // MARK: The standard print
+
+    /// The standard look (Print, and Export as PDF by default) reads on its
+    /// paper: the code label, placeholder and caption (the palette's
+    /// secondary text) on the page and on the code box, every text role of
+    /// its theme on the page or the code box it prints on, the checked box
+    /// at 3 : 1.
+    func testTheStandardPrintReadsOnItsPaper() {
+        let options = ExportOptions.standard()
+        let palette = options.palette, theme = options.theme
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance {
+            let page = palette.nsColor(palette.page), box = palette.nsColor(palette.codeBackground)
+            let secondary = palette.nsColor(palette.secondaryText)
+            XCTAssertGreaterThanOrEqual(contrast(secondary, page), MathColorRule.minimumContrast, "label on the page")
+            XCTAssertGreaterThanOrEqual(contrast(secondary, box), MathColorRule.minimumContrast, "label on the code box")
+            let grounds: [ReadableRoles.Role: [NSColor]] = [
+                .text: [page, box], .secondaryText: [page, box], .link: [page],
+                .keyword: [box], .string: [box], .comment: [box], .number: [box], .type: [box], .checkbox: [page],
+            ]
+            for role in ReadableRoles.Role.allCases {
+                let color = palette.nsColor(ReadableRoles.color(of: role, in: theme))
+                for ground in grounds[role] ?? [] {
+                    XCTAssertGreaterThanOrEqual(contrast(color, ground), ReadableRoles.minimumContrast(of: role),
+                                                "printed \(role)")
+                }
+            }
+        }
+    }
+
     /// `readable` moves only the roles that do not read; the grounds, the
     /// border, the quote colour, the name and the fonts are the theme's.
     func testReadableMovesOnlyTheRolesThatDoNotRead() {

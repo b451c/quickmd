@@ -41,13 +41,24 @@ struct ExportOptions {
     var colorScheme: ColorScheme { isDark ? .dark : .light }
 
     /// Print, and Export as PDF unless the reader asks for the theme: the
-    /// Auto light palette with the Settings fonts (`exportTheme(for: .light)`
-    /// when `fonts` are the stored ones) and the print colours of 1.0–1.16
+    /// Auto light palette as it reads on paper (`paperTheme`) with the
+    /// Settings fonts and the print colours of 1.0–1.16
     /// (`PrintPalette.standard`).
     static func standard(fonts: DocumentFonts = .fromUserDefaults()) -> ExportOptions {
-        let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts)
+        let theme = paperTheme.resolvingFonts(defaults: fonts)
         return ExportOptions(theme: theme, palette: .standard(theme: theme))
     }
+
+    /// The Auto light palette with every text role readable on white paper
+    /// (`ReadableRoles.readable`, resolved on the light side, once per
+    /// process): 1.16 printed links in the system blue at 3.52 : 1 and the
+    /// number token at 4.42 on the code box. A role that reads is the
+    /// palette's own.
+    static let paperTheme: MarkdownTheme = {
+        var theme = MarkdownTheme.cached(for: .light)
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { theme = ReadableRoles.readable(theme) }
+        return theme
+    }()
 
     /// Export as PDF in `theme` — the window's, colours and fonts as the
     /// window resolved them (`MarkdownView`'s theme, Settings fonts merged).
@@ -314,13 +325,16 @@ struct PrintPalette {
     /// The print look of 1.0–1.16, value for value (each was a literal in
     /// the printable view named): a white page and white blocks, black text,
     /// fixed greys, the light alert palette; the table's rules and header
-    /// band from the light export theme, as they were.
+    /// band from the light export theme, as they were. One change (1.17):
+    /// the code label, placeholder and caption print in the theme's
+    /// secondary colour, as the footnotes already did — 1.16's #808080 read
+    /// at 3.56 : 1 on the code box.
     static func standard(theme: MarkdownTheme) -> PrintPalette {
         PrintPalette(
             page: .white,                                   // the page loop's white fill
             blockBackground: .white,                        // MarkdownPrintableBlockView
             text: .black,                                   // text, headings, summaries, formula sources
-            secondaryText: Color(white: 0.5),               // code label, image placeholder, caption
+            secondaryText: theme.secondaryTextColor,        // code label, image placeholder, caption: as the footnotes
             codeBackground: Color(white: 0.95),             // code box, image placeholder box
             codeText: .black,                               // PrintableCodeBlockView
             quoteBar: Color.gray.opacity(0.4),              // PrintableBlockquoteView
