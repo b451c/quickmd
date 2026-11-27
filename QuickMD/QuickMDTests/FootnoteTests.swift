@@ -157,6 +157,8 @@ final class FootnoteTests: XCTestCase {
                        ["1. A"], "alt text")
         XCTAssertEqual(notes(parse("P[^b]\n\n[^b]: B cites[^c].\n[^c]: C\n")), ["1. B cites\u{00B2}.", "2. C"],
                        "a listed note's citation counts")
+        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: A[^b]\n[^b]: B[^c]\n[^c]: C\n")),
+                       ["1. A\u{00B2}", "2. B\u{00B3}", "3. C"], "a chain of listed notes")
         XCTAssertEqual(notes(parse("[^x]: X[^b]\n\nP[^a] and[^b]\n\n[^a]: A\n[^b]: B\n")), ["1. A", "2. B"],
                        "an uncounted citation above gives no number")
         // A link's text is drawn: a reference there counts.

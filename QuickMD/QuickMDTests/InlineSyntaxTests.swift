@@ -494,15 +494,19 @@ final class InlineSyntaxTests: XCTestCase {
     }
 
     /// The footnote numbering scan reads a text as the renderer draws it:
-    /// a link's destination holds no reference, its text and an image's alt
-    /// do. GitHub: `[t](x[^a]) then[^b]` numbers b only (a unlisted);
-    /// `<y [^a]>` destinations too.
+    /// a link's destination holds no reference, its text does; a picture
+    /// the renderer draws holds none (its alt is drawn as plain text, v1.17
+    /// T2d; GitHub numbers it). GitHub: `[t](x[^a]) then[^b]` numbers b only
+    /// (a unlisted); `<y [^a]>` destinations too.
     func testFootnoteScanSkipsLinkDestinations() {
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[t](x[^a]) then[^b] and [u](<y [^a]>)",
                                                     defined: ["a", "b"]), ["b"])
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[![i](img)](u[^a]) x[^b] [t [^a]](v)",
                                                     defined: ["a", "b"]), ["b", "a"])
-        XCTAssertEqual(FootnoteReferenceScan.labels(in: "![x [^a]](y[^b])", defined: ["a", "b"]), ["a"])
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "![x [^a]](y[^b])", defined: ["a", "b"]), [])
+        XCTAssertEqual(FootnoteReferenceScan.labels(in: "![x [^a]][pic] and ![y [^b]][none]", defined: ["a", "b"],
+                                                    references: ["pic": "p.png"]), ["b"],
+                       "a reference picture is one only with its definition")
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[a [b](x) c](y[^a])", defined: ["a"]), ["a"],
                        "the inner link wins, so the outer `](y…)` is text")
     }

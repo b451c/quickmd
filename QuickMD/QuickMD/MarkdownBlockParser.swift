@@ -380,9 +380,10 @@ struct MarkdownBlockParser: Sendable {
         }
         closeFootnote(ending: nil)
 
-        // Footnotes are numbered by their first reference, and only those
-        // referenced are listed (`FootnoteNumbering`, GitHub): the renderers
-        // number a reference by its definition's position in this list.
+        // Footnotes are numbered by their first DRAWN reference, and only
+        // those a drawn reference cites are listed (`FootnoteNumbering`):
+        // the renderers number a reference by its definition's position in
+        // this list.
         if !footnoteDefinitions.isEmpty {
             let order = footnoteNumbering.order(defined: footnoteIds, references: referenceDefinitions)
             let contents = Dictionary(footnoteDefinitions.map { ($0.id, $0.content) },
