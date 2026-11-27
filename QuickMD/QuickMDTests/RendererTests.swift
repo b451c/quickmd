@@ -1034,6 +1034,26 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(languages.map(BlockTextConverter.colorsCodeTokens(language:)), [false, false, true])
     }
 
+    /// Board 3 meets board 2: top-level indented code (1.17) has no info
+    /// string, so it is drawn plain like a bare fence — the same
+    /// `plainCode`, in both schemes. GitHub: `<pre><code>` with no spans.
+    func testTopLevelIndentedCodeIsPlain() throws {
+        let code = "$ cmake -B build # \"Release\" 42\nReturn Value 0x1F"
+        let blocks = MarkdownBlockParser(colorScheme: .light)
+            .parse("Install:\n\n" + code.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
+        guard case .codeBlock(let parsed, let language)? = blocks.last?.content else {
+            return XCTFail("no top-level code block: \(blocks.map(\.id))")
+        }
+        XCTAssertEqual(parsed, code)
+        XCTAssertEqual(language, "")
+        for scheme in [ColorScheme.light, .dark] {
+            let theme = MarkdownTheme.cached(for: scheme)
+            let shown = BlockTextConverter.highlightedCode(parsed, language: language, theme: theme, fontScale: 1)
+            XCTAssertTrue(shown.isEqual(to: BlockTextConverter.plainCode(parsed, theme: theme, fontScale: 1)), "\(scheme)")
+            XCTAssertEqual(foregroundColours(shown), [NSColor(theme.textColor)], "\(scheme)")
+        }
+    }
+
     /// Board 2 changes colours only: the same block laid out coloured (as it
     /// was) and plain (as it is now) has the same lines and every glyph in
     /// the same place, at a width that wraps — so the row the measurer sizes
