@@ -1105,7 +1105,8 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape(parse("Intro\n\n    code1\n\n[x]: /u\n\n    code2")), ["T:Intro", "C:code1", "C:code2"])
         let note = shape(parse("    code1\n\n[^1]: note\n\n    code2\n\nT[^1]"))
         XCTAssertEqual(note.filter { $0.hasPrefix("C") }, ["C:code1"], "\(note)")
-        XCTAssertTrue(note.last?.hasSuffix("1. note\ncode2") == true, "\(note)")
+        // The note ends with its way back (v1.17 T2d).
+        XCTAssertTrue(note.last?.hasSuffix("1. note\ncode2" + FootnoteLinks.backLinkText) == true, "\(note)")
         // A definition inside a fence is the fence's code, and the fence one block.
         XCTAssertEqual(shape(parse("```\na\n[x]: /u\nb\n```")), ["C:a\n[x]: /u\nb"])
     }

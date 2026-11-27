@@ -73,6 +73,19 @@ enum PrintPreparation {
         }
     }
 
+    /// The parse as paper shows it: the footnote list without its back links
+    /// (v1.17 T2d) — a ↩ on a page goes nowhere, so the notes print as
+    /// they did before the links. A reference prints as before: the same
+    /// superscript in the theme's link colour (the parse's theme is the
+    /// options'), as plain text (`FootnoteLinks.onPaper`).
+    static func printable(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
+        blocks.map { block in
+            guard block.isFootnoteList, case .text(let list) = block.content else { return block }
+            return block.replacingContent(.text(FootnoteLinks.removingBackLinks(list)),
+                                          substitutesFormula: block.substitutesFormula)
+        }
+    }
+
     /// Parses `documentText` for print and renders its diagrams — the ONE
     /// preparation Print and Export as PDF share. `options`: the look, built
     /// once per command (Print: `preparePrint`'s `ExportOptions.forPrint()`;
@@ -107,7 +120,7 @@ enum PrintPreparation {
             #if DEBUG
             printParseThreadsForTesting.record()
             #endif
-            return MarkdownBlockParser(theme: theme, fontScale: 1).parse(text)
+            return printable(MarkdownBlockParser(theme: theme, fontScale: 1).parse(text))
         }.value
     }
 
