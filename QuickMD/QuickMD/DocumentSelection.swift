@@ -271,11 +271,59 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         for rect in rects { rect.fill(using: .sourceOver) }
     }
 
+    /// A footnote landing's mark (v1.17 T2d, `FootnoteLandingMarkPresenter`):
+    /// the characters and the fill, whose alpha is the fade's. Nil: none.
+    var landingMark: (range: NSRange, color: NSColor)?
+
+    /// The landing mark's rects in the coordinates `origin` puts the
+    /// container at: per line fragment, the rect of the mark's glyphs on
+    /// that line alone (what AppKit fills for a range on one line) — never
+    /// on to the container's edges, as a selection's wrapped lines run, and
+    /// never a line's end-of-paragraph glyph (selecting it reaches the right
+    /// edge). Drawing only: the laid-out line fragments, no layout. `limit`:
+    /// only the mark's glyphs among these (one drawing pass's), so no part
+    /// is filled twice.
+    func landingMarkRects(origin: NSPoint, within limit: NSRange? = nil) -> [NSRect] {
+        guard let mark = landingMark, mark.range.length > 0, let storage = textStorage,
+              NSMaxRange(mark.range) <= storage.length else { return [] }
+        var glyphs = glyphRange(forCharacterRange: mark.range, actualCharacterRange: nil)
+        if let limit { glyphs = NSIntersectionRange(glyphs, limit) }
+        guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil,
+                                                               withoutAdditionalLayout: true) else { return [] }
+        let string = storage.string as NSString
+        var rects: [NSRect] = []
+        var index = glyphs.location
+        while index < NSMaxRange(glyphs) {
+            var line = NSRange()
+            _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
+            var part = NSIntersectionRange(glyphs, line)
+            guard part.length > 0 else { break }
+            while part.length > 0 {
+                let character = characterIndexForGlyph(at: NSMaxRange(part) - 1)
+                guard character < string.length, let scalar = UnicodeScalar(string.character(at: character)),
+                      CharacterSet.newlines.contains(scalar) else { break }
+                part.length -= 1
+            }
+            if part.length > 0 {
+                enumerateEnclosingRects(forGlyphRange: part, withinSelectedGlyphRange: part, in: container) { rect, _ in
+                    rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
+                }
+            }
+            index = NSMaxRange(line)
+        }
+        return rects
+    }
+
     /// The glyphs, then the underline of every formula that is link text
     /// (`FittingMathAttachment.drawLinkUnderlines`, v1.16): TextKit skips an
     /// attachment when it underlines a link. Drawing only, like everything
-    /// here.
+    /// here. A footnote landing's mark goes first: under the glyphs, over
+    /// every background (the selection, a chip, a search match).
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        if let mark = landingMark {
+            mark.color.setFill()
+            for rect in landingMarkRects(origin: origin, within: glyphsToShow) { rect.fill(using: .sourceOver) }
+        }
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin)
     }

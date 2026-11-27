@@ -181,6 +181,9 @@ struct MarkdownView: View {
     @State private var readingPlaceURL: URL?
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
+    /// A footnote landing's brief mark (v1.17 T2d): drawn by the list,
+    /// cancelled with the document's services (`stopDocumentServices`).
+    @State private var landingMark = FootnoteLandingMarkPresenter()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
     /// buffer, saving and the close guard's answers. One per window, lives with
     /// the tab. Publishes only rare events (enter / leave, dirty, banner) — the
@@ -399,7 +402,9 @@ struct MarkdownView: View {
                         documentRow: { blockId, row in
                             containers.documentRow(ofReportedBlock: blockId, listRow: row)
                         },
-                        column: documentColumn
+                        column: documentColumn,
+                        landingMark: landingMark,
+                        landingMarkColor: NSColor(theme.linkColor)
                     )
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .center) {
@@ -1280,6 +1285,9 @@ struct MarkdownView: View {
         fileWatcher?.stop()
         fileWatcher = nil
         previewScheduler.cancel()
+        // A footnote landing's fade (T2d): nothing scheduled outlives the
+        // window or a tab selected away.
+        landingMark.cancel()
         SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
         releaseEditSession()
         exportContext.unbind()

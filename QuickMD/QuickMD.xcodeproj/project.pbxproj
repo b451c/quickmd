@@ -155,6 +155,7 @@
 		A1B2C3D401000D2B /* FootnoteLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D2B /* FootnoteLinks.swift */; };
 		A1B2C3D401000D2C /* FootnoteLinks.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D2B /* FootnoteLinks.swift */; };
 		A1B2C3D401000D2D /* FootnoteLinksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D2D /* FootnoteLinksTests.swift */; };
+		A1B2C3D401000D2E /* FootnoteLandingMarkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D2E /* FootnoteLandingMarkTests.swift */; };
 		A1B2C3D401000B00 /* HTMLBlockParsingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000B00 /* HTMLBlockParsingTests.swift */; };
 		A1B2C3D40100004D /* FileWatchManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000049 /* FileWatchManager.swift */; };
 		A1B2C3D40100004E /* ExternalEditorManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000004A /* ExternalEditorManager.swift */; };
@@ -465,6 +466,7 @@
 		A1B2C3D400000D29 /* ReadingPlacesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingPlacesTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D2B /* FootnoteLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteLinks.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D2D /* FootnoteLinksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteLinksTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D2E /* FootnoteLandingMarkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteLandingMarkTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000B00 /* HTMLBlockParsingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLBlockParsingTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000049 /* FileWatchManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileWatchManager.swift; sourceTree = "<group>"; };
 		A1B2C3D40000004A /* ExternalEditorManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalEditorManager.swift; sourceTree = "<group>"; };
@@ -547,6 +549,7 @@
 				A1B2C3D400000D22 /* NavigationPlacesTests.swift */,
 				A1B2C3D400000D29 /* ReadingPlacesTests.swift */,
 				A1B2C3D400000D2D /* FootnoteLinksTests.swift */,
+				A1B2C3D400000D2E /* FootnoteLandingMarkTests.swift */,
 				A1B2C3D400000B00 /* HTMLBlockParsingTests.swift */,
 				A1B2C3D4000000F0 /* HeadingLayoutTests.swift */,
 				A1B2C3D4000001B2 /* TableTextTests.swift */,
@@ -1059,6 +1062,7 @@
 				A1B2C3D401000D22 /* NavigationPlacesTests.swift in Sources */,
 				A1B2C3D401000D29 /* ReadingPlacesTests.swift in Sources */,
 				A1B2C3D401000D2D /* FootnoteLinksTests.swift in Sources */,
+				A1B2C3D401000D2E /* FootnoteLandingMarkTests.swift in Sources */,
 				A1B2C3D401000B00 /* HTMLBlockParsingTests.swift in Sources */,
 				A1B2C3D4010000C1 /* DocumentSelection.swift in Sources (Tests) */,
 				A1B2C3D4010001C1 /* SelectionRows.swift in Sources (Tests) */,

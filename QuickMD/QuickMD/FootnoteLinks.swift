@@ -288,4 +288,264 @@ enum FootnoteLinks {
             return firstReferenceRow(to: number, in: blocks, renderer: renderer).map { ($0, aim) }
         }
     }
+
+    /// Note `number`'s back link in a footnote list's string.
+    static func backLinkRange(of number: Int, in text: NSAttributedString) -> NSRange? {
+        var found: NSRange?
+        let string = text.string as NSString
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            if aim(ofLink: value) == .reference(number), string.substring(with: range) == backLinkText {
+                found = range
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+}
+
+// MARK: - The landing mark
+
+/// A brief mark on what a footnote link landed on, so the eye finds it: a
+/// footnote list usually sits within the document's last screen, so the
+/// note often cannot come to the top, and a reference is a 9 pt number in
+/// the middle of a paragraph. The note's lines (its "N." to its ↩) or the
+/// reference with the word it hangs on, filled behind the glyphs line by
+/// line (`DocumentSelectionLayoutManager.landingMarkRects`), shown for
+/// `hold` seconds and then faded out over `fade`. Drawing only: no layout,
+/// no selection, nothing in copy, print or Source Edit.
+enum FootnoteLandingMark {
+
+    /// How much of a reference a ↩ landing marks.
+    enum ReferenceReach: Equatable {
+        /// The superscript alone.
+        case superscript
+        /// The word it hangs on and the superscript (`chain,⁵`): a mark on a
+        /// 9 pt number alone is a speck.
+        case word
+    }
+
+    static let referenceReach: ReferenceReach = .word
+
+    /// What the mark is drawn in: a low-alpha tint of a role the app has.
+    /// Both stand on the decision board (T2d); the one not chosen goes.
+    enum Tint: Equatable {
+        /// The theme's link colour. In the default themes it reads as a
+        /// text selection (a light blue fill), which a reader may take for
+        /// one and copy.
+        case link
+        /// The focused search match's orange, weaker: "what you went to
+        /// find", in every theme, and never a selection's colour.
+        case searchMatch
+    }
+
+    static let tint: Tint = .searchMatch
+
+    /// Seconds at full strength, then seconds of fading out.
+    static let hold: TimeInterval = 1.2
+    static let fade: TimeInterval = 0.35
+
+    /// The characters marked for `aim` in the string a block's view laid
+    /// out: the note's "N. " to the end of its back link, or the first
+    /// reference to the note (`referenceRange`), reaching back over the word
+    /// it hangs on when `reach` says so. Nil when the string has neither.
+    static func range(for aim: FootnoteAim, in text: NSAttributedString,
+                      reach: ReferenceReach = referenceReach) -> NSRange? {
+        switch aim {
+        case .note(let number):
+            guard let start = FootnoteLinks.noteStart(number, in: text),
+                  let back = FootnoteLinks.backLinkRange(of: number, in: text), NSMaxRange(back) > start else {
+                return nil
+            }
+            return NSRange(location: start, length: NSMaxRange(back) - start)
+        case .reference(let number):
+            guard let reference = FootnoteLinks.referenceRange(to: number, in: text) else { return nil }
+            guard reach == .word else { return reference }
+            let start = wordStart(before: reference.location, in: text.string as NSString)
+            return NSRange(location: start, length: NSMaxRange(reference) - start)
+        }
+    }
+
+    /// Where the word a reference hangs on starts: the last word of the run
+    /// of non-space characters right before it (`chain,⁵` → "chain", `2001)⁵`
+    /// → "2001"; text without spaces, CJK, by the system's word breaks), so
+    /// the mark takes the punctuation between them too. The reference itself
+    /// when a space, a line start or nothing word-like stands before it.
+    private static func wordStart(before location: Int, in string: NSString) -> Int {
+        let limit = max(0, location - 64)
+        var runStart = location
+        while runStart > limit, let scalar = UnicodeScalar(string.character(at: runStart - 1)),
+              !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+            runStart -= 1
+        }
+        guard runStart < location else { return location }
+        var start = location
+        string.enumerateSubstrings(in: NSRange(location: runStart, length: location - runStart),
+                                   options: [.byWords, .reverse, .substringNotRequired]) { _, word, _, stop in
+            start = word.location
+            stop.pointee = true
+        }
+        return start
+    }
+
+    /// How strongly the mark shows `elapsed` seconds after the landing: 1
+    /// for `hold`, then down to 0 over `fade`; nil once it is gone. With
+    /// Reduce Motion it is shown, then removed without a fade.
+    static func strength(after elapsed: TimeInterval, reduceMotion: Bool) -> CGFloat? {
+        if elapsed <= hold { return 1 }
+        guard !reduceMotion, elapsed < hold + fade else { return nil }
+        return CGFloat(1 - (elapsed - hold) / fade)
+    }
+
+    /// The fill at full strength for `tint`; `linkColor` is the theme's.
+    static func color(linkColor: NSColor, tint: Tint = tint) -> NSColor {
+        switch tint {
+        case .link: return linkColor.withAlphaComponent(0.22)
+        case .searchMatch: return NSColor.systemOrange.withAlphaComponent(0.30)
+        }
+    }
+}
+
+/// When a landing mark is due and when it goes — pure, driven by the list's
+/// coordinator (`VirtualBlockList`), which shows what `landed()` returns
+/// through `FootnoteLandingMarkPresenter`.
+///
+/// A footnote jump asks for a mark; it is shown when the jump has LANDED
+/// (no glide running, nothing left to aim at), so its time starts where
+/// the reader looks. Anything else takes it away at once: a scroll the
+/// reader starts (before or after the landing), a second jump of any kind,
+/// a new table (a reload, a zoom), the window's close.
+struct FootnoteLandingMarkState: Equatable {
+    struct Target: Equatable {
+        let blockId: String
+        let aim: FootnoteAim
+    }
+
+    /// A footnote jump on its way.
+    private(set) var pending: Target?
+    /// The mark on screen.
+    private(set) var shown: Target?
+
+    /// A scroll request: `target` for a footnote jump, nil for any other.
+    mutating func requested(_ target: Target?) {
+        pending = target
+        shown = nil
+    }
+
+    /// The jump has landed: what to mark now (once), if anything.
+    mutating func landed() -> Target? {
+        guard let target = pending else { return nil }
+        pending = nil
+        shown = target
+        return target
+    }
+
+    /// The reader scrolled.
+    mutating func readerScrolled() { clear() }
+
+    /// A new table, or the window closes.
+    mutating func dropped() { clear() }
+
+    /// The mark faded out (or could not be drawn).
+    mutating func gone() { shown = nil }
+
+    private mutating func clear() {
+        pending = nil
+        shown = nil
+    }
+}
+
+/// Draws the one landing mark of a document window and fades it: owned by
+/// the document view (`MarkdownView`, `@State`), handed to its list, and
+/// cancelled by the view's close (T10: nothing scheduled outlives the
+/// window — a pending step holds this object weakly, and `cancel()` stops
+/// it). Main thread by convention, like the list. The mark is a property of
+/// the text view's layout manager, never an attribute of its text: copy,
+/// print, the accessibility text and Source Edit never see it, and the
+/// selection is never touched.
+final class FootnoteLandingMarkPresenter {
+    /// The theme's link colour (`FootnoteLandingMark.color`), set by the list.
+    var linkColor: NSColor = .linkColor
+
+    /// The clock, the delayed step and the Reduce Motion setting — the
+    /// system's; a test drives its own (no wall clock in the suite).
+    private let now: () -> TimeInterval
+    private let schedule: (_ delay: TimeInterval, _ step: DispatchWorkItem) -> Void
+    private let reducesMotion: () -> Bool
+
+    private weak var layoutManager: DocumentSelectionLayoutManager?
+    private var range = NSRange(location: NSNotFound, length: 0)
+    private var fill: NSColor = .clear
+    private var started: TimeInterval = 0
+    private var reduceMotion = false
+    private var step: DispatchWorkItem?
+    private var onGone: (() -> Void)?
+
+    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         schedule: @escaping (_ delay: TimeInterval, _ step: DispatchWorkItem) -> Void = { delay, step in
+             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: step)
+         },
+         reducesMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
+        self.now = now
+        self.schedule = schedule
+        self.reducesMotion = reducesMotion
+    }
+
+    /// A mark is drawn now.
+    var isShowing: Bool { layoutManager?.landingMark != nil }
+
+    /// Marks `range` of `textView`'s text, replacing any mark; `onGone`
+    /// runs when it has faded out (never after `cancel()`).
+    func show(_ range: NSRange, in textView: NSTextView, onGone: @escaping () -> Void) {
+        show(range, drawnBy: textView.layoutManager as? DocumentSelectionLayoutManager, onGone: onGone)
+    }
+
+    /// The same, given the layout manager that draws the text (held weakly).
+    func show(_ range: NSRange, drawnBy layoutManager: DocumentSelectionLayoutManager?,
+              onGone: @escaping () -> Void) {
+        cancel()
+        guard let layoutManager, let storage = layoutManager.textStorage,
+              range.length > 0, NSMaxRange(range) <= storage.length else {
+            onGone()
+            return
+        }
+        self.layoutManager = layoutManager
+        self.range = range
+        self.onGone = onGone
+        fill = FootnoteLandingMark.color(linkColor: linkColor)
+        reduceMotion = reducesMotion()
+        started = now()
+        advance()
+    }
+
+    /// Takes the mark away now, without a fade.
+    func cancel() {
+        step?.cancel()
+        step = nil
+        onGone = nil
+        if let layoutManager, layoutManager.landingMark != nil {
+            layoutManager.landingMark = nil
+            layoutManager.invalidateDisplay(forCharacterRange: range)
+        }
+        layoutManager = nil
+    }
+
+    /// One step of the mark's life: its strength now, the next step when
+    /// the hold ends or the fade goes on.
+    private func advance() {
+        let elapsed = now() - started
+        // Gone with its view (a row reused, the window closed), or done.
+        guard let layoutManager,
+              let strength = FootnoteLandingMark.strength(after: elapsed, reduceMotion: reduceMotion) else {
+            let gone = onGone
+            cancel()
+            gone?()
+            return
+        }
+        layoutManager.landingMark = (range, fill.withAlphaComponent(fill.alphaComponent * strength))
+        layoutManager.invalidateDisplay(forCharacterRange: range)
+        let next = elapsed < FootnoteLandingMark.hold ? FootnoteLandingMark.hold - elapsed : 1.0 / 30
+        let work = DispatchWorkItem { [weak self] in self?.advance() }
+        step = work
+        schedule(max(next, 0.001), work)
+    }
 }

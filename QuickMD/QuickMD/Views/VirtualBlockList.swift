@@ -207,6 +207,11 @@ struct VirtualBlockList: NSViewRepresentable {
     var documentRow: (_ blockId: String, _ listRow: Int) -> Int = { _, row in row }
     /// Answers "how wide is the column's room" on demand (`DocumentColumn`).
     var column: DocumentColumn?
+    /// Draws a footnote landing's brief mark (v1.17 T2d); the document view
+    /// owns it and cancels it at close. `landingMarkColor`: the theme's
+    /// link colour, what the mark is tinted with.
+    var landingMark: FootnoteLandingMarkPresenter?
+    var landingMarkColor: NSColor = .linkColor
 
     typealias Metrics = BlockLayout.Document
 
@@ -330,6 +335,8 @@ struct VirtualBlockList: NSViewRepresentable {
         // this view's inputs (`DocumentReadingPosition.placeProvider`).
         readingPosition?.placeProvider = coordinator
         column?.innerWidth = { [weak coordinator] in coordinator?.columnInnerWidth() ?? 0 }
+        coordinator.landingMark = landingMark
+        landingMark?.linkColor = landingMarkColor
         readingPosition?.selectionProvider = { [weak coordinator] in
             guard let coordinator,
                   let hint = coordinator.selection.sourceEditHint(
@@ -449,6 +456,11 @@ struct VirtualBlockList: NSViewRepresentable {
         /// A search jump into a block taller than the content area whose match
         /// could not be located yet (`aimAtPendingMatch`).
         private var matchAim = PendingMatchAim()
+        /// A footnote landing's mark: due when the jump lands, gone with the
+        /// reader's scroll, the next jump or a new table (v1.17 T2d).
+        private var landingMarks = FootnoteLandingMarkState()
+        /// What draws it (the document view's, `VirtualBlockList.landingMark`).
+        var landingMark: FootnoteLandingMarkPresenter?
         /// Scroller drags and trackpad scrolls (`PendingMatchAim.readerScrolled`).
         private var liveScrollObserver: NSObjectProtocol?
         #if DEBUG
@@ -559,6 +571,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 // the scroller: new input.
                 if NSApp.currentEvent?.type == .scrollWheel {
                     self?.matchAim.readerScrolled()
+                    self?.clearLandingMark()
                 } else {
                     self?.readerScrolled()
                 }
@@ -689,6 +702,8 @@ struct VirtualBlockList: NSViewRepresentable {
             glide.settle()
             isSwitchingLayout = false
             matchAim.drop()
+            landingMarks.dropped()
+            landingMark?.cancel()
             reportedBlocks = []
 
             blocks = newBlocks
@@ -929,6 +944,7 @@ struct VirtualBlockList: NSViewRepresentable {
                     listLog.debug("glide landed at top \(self.contentTopY(), format: .fixed(precision: 1))")
                     #endif
                     self.aimAtPendingMatch()
+                    self.jumpSettled()
                 }
             } else {
                 glide.settle()
@@ -956,7 +972,31 @@ struct VirtualBlockList: NSViewRepresentable {
         /// live-scroll notification).
         private func readerScrolled() {
             matchAim.readerScrolled()
+            clearLandingMark()
             if glide.readerScrolled() { stopGlide() }
+        }
+
+        /// A footnote landing's mark goes at once — due or shown — when the
+        /// reader scrolls (the aim's rule: whatever moves the document).
+        private func clearLandingMark() {
+            landingMarks.readerScrolled()
+            landingMark?.cancel()
+        }
+
+        /// A jump has landed — no glide running, nothing left to aim at: a
+        /// footnote jump's mark goes on now, on what the text view of its
+        /// block shows (`FootnoteLandingMark.range`), so its time starts
+        /// where the reader looks.
+        private func jumpSettled() {
+            guard matchAim.blockId == nil, !isJumping, let target = landingMarks.landed() else { return }
+            guard let tableView, let landingMark,
+                  let textView = selection.displayedTextView(for: target.blockId, in: tableView),
+                  let storage = textView.textStorage,
+                  let range = FootnoteLandingMark.range(for: target.aim, in: storage) else {
+                landingMarks.gone()
+                return
+            }
+            landingMark.show(range, in: textView) { [weak self] in self?.landingMarks.gone() }
         }
 
         /// A wheel / trackpad event, BEFORE AppKit scrolls by it: the aim
@@ -966,6 +1006,7 @@ struct VirtualBlockList: NSViewRepresentable {
         private func scrollWheel(_ event: NSEvent) {
             if PendingMatchAim.isReaderScroll(event.phase, event.momentumPhase, event.scrollingDeltaY) {
                 matchAim.readerScrolled()
+                clearLandingMark()
             }
             #if DEBUG
             let wasGliding = glide.isRunning
@@ -1107,6 +1148,12 @@ struct VirtualBlockList: NSViewRepresentable {
         // MARK: - Programmatic scrolling (D6)
 
         func scroll(to request: ScrollRequest) {
+            // Every jump takes a landing mark away; a footnote jump asks for
+            // its own, shown when it lands (`jumpSettled`).
+            var markTarget: FootnoteLandingMarkState.Target?
+            if case .footnote(let aim) = request.anchor { markTarget = .init(blockId: request.blockId, aim: aim) }
+            landingMarks.requested(markTarget)
+            landingMark?.cancel()
             guard let tableView, let scrollView,
                   let row = rowForBlockId[request.blockId],
                   row < tableView.numberOfRows else { return }
@@ -1173,7 +1220,13 @@ struct VirtualBlockList: NSViewRepresentable {
             }
             if needsMatch, !isJumping {
                 // No glide to wait for (not animated, or already there).
-                DispatchQueue.main.async { [weak self] in self?.aimAtPendingMatch() }
+                DispatchQueue.main.async { [weak self] in
+                    self?.aimAtPendingMatch()
+                    self?.jumpSettled()
+                }
+            } else if markTarget != nil, !isJumping {
+                // A footnote jump that landed at once.
+                DispatchQueue.main.async { [weak self] in self?.jumpSettled() }
             }
         }
 
@@ -1224,6 +1277,7 @@ struct VirtualBlockList: NSViewRepresentable {
             guard let tableView, let scrollView, let row = rowForBlockId[blockId],
                   anchoredRow(contentTop: contentTopY()) == row else {
                 matchAim.drop()
+                landingMarks.dropped()   // it did not land where it aimed
                 return
             }
             let insets = scrollView.contentInsets
@@ -1245,11 +1299,15 @@ struct VirtualBlockList: NSViewRepresentable {
                     DispatchQueue.main.async { [weak self] in self?.aimAtPendingMatch(retries: retries - 1) }
                 } else {
                     matchAim.drop()
+                    jumpSettled()   // the block is there; a mark if its view can draw one
                 }
                 return
             }
             matchAim.drop()
-            guard abs(target - contentTopY()) > 0.5 else { return }
+            guard abs(target - contentTopY()) > 0.5 else {
+                jumpSettled()   // already there: a footnote's mark goes on now
+                return
+            }
             place(row: row, offset: target - blockTopY(row), animated: true)
         }
 
