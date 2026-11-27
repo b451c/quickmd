@@ -1294,7 +1294,8 @@ struct MarkdownBlockParser: Sendable {
                     if lineIndex > 0 { content.append(AttributedString("\n")) }
                     content.append(activeRenderer.renderInline(line))
                 }
-                content.setDualFont(size: renderer.scaled(12), fonts: theme.fonts)
+                // Each run keeps its look (emphasis, bold, code) at 12 pt.
+                content = renderer.footnoteLook(content)
                 content.setDualForeground(theme.secondaryTextColor)
 
                 footnoteText.append(prefix)
