@@ -707,6 +707,29 @@ final class PrintCutTests: XCTestCase {
         assertTextHoldsEachOnce("code", pdf, groups: [numbers, tails])
     }
 
+    /// A dark theme (Nord, H6): the same cuts on the theme's page — every
+    /// word printed once (light ink on the dark ground) and the pages' text
+    /// holding each once, in order: a paragraph, a quote as the window
+    /// draws it, a table row taller than a page.
+    func testAThemedExportIsCutBetweenLinesAsTheStandardLookIs() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        XCTAssertTrue(nord.isDark)
+        let cases: [(String, String, [[String]])] = [
+            ("paragraph", words("p", 1500).joined(separator: " "), [words("p", 1500)]),
+            ("quote", "> " + words("lq", 900).joined(separator: " "), [words("lq", 900)]),
+            ("tall row", "| A | B |\n|---|---|\n| before | row |\n| " + words("rg", 700).joined(separator: " ")
+                + " | " + words("sy", 250).joined(separator: " ") + " |\n| after | row |", [words("rg", 700), words("sy", 250)]),
+        ]
+        for (label, markdown, groups) in cases {
+            let pdf = try await exported(markdown, options: nord)
+            XCTAssertGreaterThan(pdf.pageCount, 1, label)
+            assertTextHoldsEachOnce("Nord \(label)", pdf, groups: groups)
+            let all = Array(groups.joined())
+            let printed = try printedPages(in: pdf, words: all)
+            XCTAssertEqual(all.filter { printed[$0]?.count != 1 }, [], "Nord \(label): every word printed once")
+        }
+    }
+
     /// The text of the pages of a long paragraph (the lead's pin, V3
     /// follow-up): each word once, in order. PDFKit reads a glyph into a
     /// page's text when the page's clip comes within about 1.2 pt of it,
@@ -832,9 +855,13 @@ final class PrintCutTests: XCTestCase {
     /// nothing that large in a block that can be taller than a page.)
     @MainActor
     func testACutKeepsEachLineOutOfTheOtherPagesTextAtEverySize() throws {
-        for type in [9.0, 11, 12, 14, 20, 28] as [CGFloat] {
+        // Dark ink and light ink (a dark theme's text): PDFKit reaches
+        // further for light ink.
+        for (type, ink) in [9.0, 11, 12, 14, 16, 20, 28].flatMap({ size in
+            [(CGFloat(size), Color.black), (CGFloat(size), Color(red: 0.97, green: 0.97, blue: 0.95))]
+        }) {
             let tokens = words("lpg", 60)
-            let view = Text(tokens.joined(separator: " ")).font(.system(size: type))
+            let view = Text(tokens.joined(separator: " ")).font(.system(size: type)).foregroundColor(ink)
                 .frame(width: 300).fixedSize(horizontal: false, vertical: true)
             var pages: [String] = []
             ImageRenderer(content: view).render { size, draw in

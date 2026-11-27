@@ -248,12 +248,14 @@ enum PrintedLineCuts {
     /// How near a page's clip may come to the glyphs of a line the page
     /// does not draw before PDFKit reads that line into the page's text
     /// anyway — the WHOLE line, for one glyph in reach. It grows with the
-    /// type; measured 2026-11-27 on macOS 27.2, the same in every font
-    /// tried: 1.15 pt at 9 to 12 pt type, 1.2 at 14, 1.25 at 20, 1.35 at
-    /// 28, 1.5 at 40. From the taller line's box (`lineHeight`, about 1.18
-    /// times the type in the system font, never less than the type): those
-    /// figures plus 0.1 pt or more at every size measured.
-    static func textReach(lineHeight: CGFloat) -> CGFloat { 1.12 + lineHeight / 80 }
+    /// type and is larger for light ink (a dark theme's text), the same in
+    /// every font tried; measured 2026-11-27 on macOS 27.2 — dark ink: 1.15
+    /// pt at 9 to 12 pt type, 1.2 at 14, 1.25 at 20, 1.35 at 28; light ink:
+    /// 1.3 at 9, 1.35 at 11, 1.4 at 12, 1.45 at 14, 1.55 at 16, 1.6 at 20
+    /// and 28. From the taller line's box (`lineHeight`, about 1.18 times
+    /// the type in the system font): those figures plus 0.1 pt or more at
+    /// every size measured, either ink (1.61 pt for 14 pt body text).
+    static func textReach(lineHeight: CGFloat) -> CGFloat { 1.2 + lineHeight / 40 }
 
     /// Draws a block (`draw`, its render closure) alone into a one-page PDF
     /// of `size` and reads where it may be cut, from its top.
