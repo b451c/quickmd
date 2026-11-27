@@ -207,15 +207,23 @@ struct ListNesting {
     /// Any line of the document, classified by itself: blank, an item or
     /// paragraph text (`text`), or the start of a block (`block`) — a
     /// fence, `$$`, heading, rule, HTML block or quote. For the definition
-    /// pre-pass, which reads the lines before the block loop decides them.
-    mutating func read(_ line: String, sourceLine: Int) {
+    /// pre-pass, which reads the lines before the block loop decides them,
+    /// and for a quote's or an alert's body
+    /// (`MarkdownRenderer.renderedQuotedBodyLines`), whose lines no block
+    /// loop reads. Returns the item the line belongs to: the one that owns
+    /// the paragraph it starts or goes on with, or the one a block starting
+    /// on it is in — nil for a blank line, an item line (it draws itself)
+    /// and a line outside every item.
+    @discardableResult
+    mutating func read(_ line: String, sourceLine: Int) -> Owner? {
         if MarkdownRenderer.isBlankLine(line) {
             blank()
+            return nil
         } else if MarkdownRenderer.isListItem(line)
                     || (MarkdownBlockParser.startsNoBlock(line) && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
-            _ = text(line, sourceLine: sourceLine)
+            return text(line, sourceLine: sourceLine)
         } else {
-            block(startingAt: line)
+            return block(startingAt: line)
         }
     }
 

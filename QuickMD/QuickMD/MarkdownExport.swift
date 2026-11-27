@@ -682,15 +682,17 @@ struct PrintableBlockquoteView: View {
 
             // Same soft-break pre-pass as the on-screen BlockquoteView, so a
             // quote written one sentence per line prints as one paragraph.
-            // Display formulas (v1.15) are the screen's: `quotedBodyLines`.
+            // Display formulas (v1.15) are the screen's: `quotedBodyLines`;
+            // so are list lines (1.17): `renderedQuotedBodyLines`.
             VStack(alignment: .leading, spacing: 4) {
-                let lines = MarkdownRenderer.quotedBodyLines(content)
-                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                    switch line {
+                let rendered = renderer.renderedQuotedBodyLines(content)
+                let lines = rendered.map(\.line)
+                ForEach(Array(rendered.enumerated()), id: \.offset) { index, line in
+                    switch line.line {
                     case .blank:
                         Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
-                    case .text(let text):
-                        PrintableMath.text(from: renderer.renderInline(text),
+                    case .text:
+                        PrintableMath.text(from: line.text,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
                                                                                      listIndent: listIndent))
                             .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
@@ -734,14 +736,16 @@ struct PrintableAlertView: View {
             .foregroundColor(accent)
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
-            // (display formulas too, `quotedBodyLines`).
-            let lines = MarkdownRenderer.quotedBodyLines(content)
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                switch line {
+            // (display formulas too, `quotedBodyLines`; list lines, 1.17,
+            // `renderedQuotedBodyLines`).
+            let rendered = renderer.renderedQuotedBodyLines(content)
+            let lines = rendered.map(\.line)
+            ForEach(Array(rendered.enumerated()), id: \.offset) { index, line in
+                switch line.line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
-                case .text(let text):
-                    PrintableMath.text(from: renderer.renderInline(text),
+                case .text:
+                    PrintableMath.text(from: line.text,
                                        maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent))
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(Color(white: 0.2))

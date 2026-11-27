@@ -2864,8 +2864,10 @@ struct MarkdownBlockParser: Sendable {
     /// an item of that list's level or deeper OWNS the block
     /// (`ListOwners.everyBlock`: a step's code block, a picture under an
     /// item), as an owned nested paragraph would. Its indentation alone
-    /// decides nothing since 1.16 (see `renderPendingRows`).
-    private static let blockStandIn = "\u{FFFC}"
+    /// decides nothing since 1.16 (see `renderPendingRows`). A quote's body
+    /// stands its formulas and fenced lines in by it too
+    /// (`MarkdownRenderer.renderedQuotedBodyLines`).
+    static let blockStandIn = "\u{FFFC}"
 
     /// Renders the text rows, every ordered item numbered within ITS list
     /// and hanging under that list's widest marker
@@ -2923,37 +2925,12 @@ struct MarkdownBlockParser: Sendable {
                 lineOwners.append(owners.everyBlock[position])
             }
         }
-        /// THE one reader of an owner (`ListNesting.Owner`): where its item
-        /// line landed in `lines` and the list level of its marker
-        /// (`MarkdownRenderer.itemLevel`: a nested marker's own). Worked out
-        /// once per owner — an item line can own thousands of paragraphs,
-        /// and reading its markers is as long as the line (`- - - … x`).
-        var ownedItems: [ListNesting.Owner: (row: Int, level: Int)?] = [:]
-        func ownedItem(_ owner: ListNesting.Owner) -> (row: Int, level: Int)? {
-            if let known = ownedItems[owner] { return known }
-            let item = itemLines[owner.line].map { row in
-                (row: row, level: MarkdownRenderer.itemLevel(lines[row], depth: owner.depth))
-            }
-            ownedItems[owner] = item
-            return item
-        }
-        // What keeps an ordered list going past a line that is not a list
-        // item is OWNERSHIP (`ListNesting`), never its indentation alone: a
-        // paragraph indented two columns under `1.` is not the item's and
-        // ends the list on GitHub, so it must restart the count here too.
-        // The level is the owning marker's: a paragraph of the inner item of
-        // `1. 1. a` keeps the INNER list counting.
-        let ownerLevels: [Int?] = lineOwners.map { owner in owner.flatMap(ownedItem)?.level }
-        let markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels)
-        /// The text column of the item `owner`, once per owner.
-        var columns: [ListNesting.Owner: MarkdownRenderer.ListItemColumn?] = [:]
+        // Markers and item columns from who owns which line: the one
+        // `ListLayout`, shared with a quote's or an alert's body.
+        let layout = MarkdownRenderer.ListLayout(renderer, lines: lines, owners: lineOwners, itemRows: itemLines)
+        let markers = layout.markers
         func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
-            if let known = columns[owner] { return known }
-            let column = ownedItem(owner).flatMap { item in
-                renderer.listItemColumn(itemLine: lines[item.row], marker: markers[item.row], depth: owner.depth)
-            }
-            columns[owner] = column
-            return column
+            layout.column(ofItem: owner)
         }
         for (row, start) in zip(pending, starts) {
             let itemColumns = owners.paragraphs.isEmpty && owners.rules.isEmpty ? [] : row.sources.map { source in

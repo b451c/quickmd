@@ -658,7 +658,8 @@ final class ListContentTests: XCTestCase {
     }
 
     /// Kept deviations from GitHub (the pre-existing nesting model: a level
-    /// is 2 columns; quotes, alerts and footnotes draw list lines literally).
+    /// is 2 columns; footnotes draw list lines literally — quotes and alerts
+    /// did until 1.17, checked last).
     func testKnownDeviationsFromGitHub() throws {
         // GitHub 1 2 3 (`<ol><li>a</li><li>b</li><li>c</li></ol>`); QuickMD nests at 2 columns.
         XCTAssertEqual(try markers("1. a\n 1. b\n  1. c"), "1 2 [1]")
@@ -680,12 +681,11 @@ final class ListContentTests: XCTestCase {
         // and `<ol start="10"><li>a</li></ol><ul><li>x</li></ul><ol start="10"><li>b</li></ol>`.
         XCTAssertEqual(try markers("1. a\n  - x\n1. b"), "1 [•] 2")
         XCTAssertEqual(try markers("10. a\n   - x\n10. b"), "10 [•] 11")
-        // GitHub `<blockquote><ol start="7">…`; QuickMD keeps a quote's lines literal.
+        // As GitHub since 1.17: `<blockquote><ol start="7">…`, counted (`QuoteListTests`).
         guard case .blockquote(let quote, _) = try XCTUnwrap(parse("> 7. a\n> 7. b").first).content
         else { return XCTFail("quote") }
         let shown = String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters)
-        XCTAssertEqual(shown.components(separatedBy: "7. ").count - 1, 2, shown)
-        XCTAssertFalse(shown.contains("8."), shown)
+        XCTAssertEqual(shown, "7. a\n8. b")
     }
 
     // MARK: - Thematic breaks with spaces

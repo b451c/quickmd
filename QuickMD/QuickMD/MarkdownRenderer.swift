@@ -1000,15 +1000,54 @@ struct MarkdownRenderer: Sendable {
     /// one line per formula: its source on one line, tagged with
     /// `DisplayMathAttribute`, which `BlockTextConverter.makeMathString`
     /// typesets as a display formula.
+    ///
+    /// The lines are `renderedQuotedBodyLines`', which print draws one by
+    /// one: a list line is drawn as a list line outside a quote (1.17).
     func renderQuotedBody(_ content: String) -> AttributedString {
         var result = AttributedString()
-        let lines = Self.quotedBodyLines(content)
+        let lines = renderedQuotedBodyLines(content)
         for (index, line) in lines.enumerated() {
-            switch line {
+            result.append(line.text)
+            if index < lines.count - 1 {
+                result.append(AttributedString("\n"))
+            }
+        }
+        return result
+    }
+
+    /// Every shown line of a quote or alert body (`quotedBodyLines`) and how
+    /// it is drawn — screen, measurer and search (`renderQuotedBody`) and
+    /// print (`PrintableBlockquoteView`, `PrintableAlertView`) alike: a blank
+    /// line as one space, a display formula as its tagged source, a line of
+    /// text as inline Markdown — unless the body holds list lines.
+    ///
+    /// A list inside a quote or an alert is drawn as a list outside one
+    /// (1.17; until then its lines showed "- [ ]", "- " and the typed
+    /// numbers): an item line with its marker counted and hung by
+    /// `orderedMarkers`, a bullet or a task box, its text at the item's
+    /// column (`listItemColumn`), an item's later paragraph at that text —
+    /// the same `ListLayout` the document's rows use, fed by the same
+    /// nesting (`ListNesting.read`, one pass over the body's lines). Which
+    /// lines are items is the soft-break join's decision, the document's own
+    /// rule (`joinSoftBreaksIndexed`: only a bullet or `1.` with text
+    /// interrupts a paragraph; `2. x` or an empty `-` after paragraph text
+    /// is more of that text). What only looks like an item stays the text it
+    /// was: a line inside a fenced block of the body (`fenceOpening` /
+    /// `closesFence`, as the parser's `QuoteTip` reads the quote's fences),
+    /// a code span, `-x`. Every other line is the quote text it always was.
+    func renderedQuotedBodyLines(_ content: String) -> [(line: QuotedBodyLine, text: AttributedString)] {
+        let body = Self.quotedBodyLinesIndexed(content)
+        let hasItem = body.lines.contains { entry in
+            if case .text(let text) = entry.line { return Self.isListItem(text) }
+            return false
+        }
+        let lists = hasItem ? QuotedBodyLists(body, renderer: self) : nil
+        return body.lines.enumerated().map { row, entry in
+            switch entry.line {
             case .blank:
-                result.append(AttributedString(" "))
+                return (entry.line, AttributedString(" "))
             case .text(let text):
-                result.append(renderInline(text))
+                return (entry.line, lists?.render(row: row, text, renderer: self) ?? renderInline(text))
             case .displayMath(let latex):
                 // One line whatever the source's line breaks: the converter
                 // replaces the whole run, and every other consumer reads lines.
@@ -1016,13 +1055,152 @@ struct MarkdownRenderer: Sendable {
                 source.setDualFont(size: scaled(14), fonts: theme.fonts)
                 source.setDualForeground(theme.textColor)
                 source[DisplayMathAttribute.self] = latex
-                result.append(source)
-            }
-            if index < lines.count - 1 {
-                result.append(AttributedString("\n"))
+                return (entry.line, source)
             }
         }
-        return result
+    }
+
+    /// The list lines of a quote or alert body: which shown line is an item,
+    /// which an item's paragraph, which the quote's own text, and the
+    /// `ListLayout` that places them. Built only for a body with an item
+    /// line; one pass over its lines.
+    private struct QuotedBodyLists {
+        private enum Role { case item, owned(ListNesting.Owner), text }
+        private let roles: [Role]
+        private let layout: ListLayout
+
+        init(_ body: (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]), renderer: MarkdownRenderer) {
+            // The body's fenced blocks: the opening line starts a block, the
+            // lines after it, its closing one included, are its code.
+            var inFence = [Bool](repeating: false, count: body.raw.count)
+            var opensFence = [Bool](repeating: false, count: body.raw.count)
+            var fence: MarkdownBlockParser.Fence?
+            for (index, line) in body.raw.enumerated() {
+                let marker = MarkdownBlockParser.markerLine(line)
+                if let open = fence {
+                    inFence[index] = true
+                    if MarkdownBlockParser.closesFence(marker, open) { fence = nil }
+                } else if let opening = MarkdownBlockParser.fenceOpening(marker) {
+                    fence = opening
+                    opensFence[index] = true
+                }
+            }
+            // Who owns each source line: the document's nesting, read line by
+            // line as the definitions pre-pass reads a document.
+            var nesting = ListNesting()
+            var owners = [ListNesting.Owner?](repeating: nil, count: body.raw.count)
+            for (index, line) in body.raw.enumerated() where !inFence[index] {
+                owners[index] = opensFence[index] ? nesting.block(startingAt: line)
+                    : nesting.read(line, sourceLine: index)
+            }
+            // The shown lines as the ordered walk reads them: an item line,
+            // a paragraph line, a blank; a formula or a fence's line stands
+            // in for a block (it may look like an item: `- x` in the code).
+            var lines: [String] = []
+            var lineOwners: [ListNesting.Owner?] = []
+            var itemRows: [Int: Int] = [:]
+            var roles: [Role] = []
+            for (row, entry) in body.lines.enumerated() {
+                switch entry.line {
+                case .blank:
+                    lines.append("")
+                    lineOwners.append(nil)
+                    roles.append(.text)
+                case .displayMath:
+                    lines.append(MarkdownBlockParser.blockStandIn)
+                    lineOwners.append(owners[entry.first])
+                    roles.append(.text)
+                case .text(let text):
+                    if inFence[entry.first] || opensFence[entry.first] {
+                        lines.append(MarkdownBlockParser.blockStandIn)
+                        lineOwners.append(owners[entry.first])
+                        roles.append(.text)
+                    } else if MarkdownRenderer.isListItem(text) {
+                        lines.append(text)
+                        lineOwners.append(nil)
+                        itemRows[entry.first] = row
+                        roles.append(.item)
+                    } else {
+                        lines.append(text)
+                        lineOwners.append(owners[entry.first])
+                        roles.append(owners[entry.first].map(Role.owned) ?? .text)
+                    }
+                }
+            }
+            self.roles = roles
+            self.layout = ListLayout(renderer, lines: lines, owners: lineOwners, itemRows: itemRows)
+        }
+
+        /// Shown line `row` (`text`): an item line with its counted marker,
+        /// an item's paragraph at its text, anything else as quote text.
+        func render(row: Int, _ text: String, renderer: MarkdownRenderer) -> AttributedString {
+            switch roles[row] {
+            case .item:
+                return renderer.renderLine(text, marker: layout.markers[row])
+            case .owned(let owner):
+                guard let column = layout.column(ofItem: owner) else { return renderer.renderInline(text) }
+                return renderer.renderItemParagraph(text, column: column)
+            case .text:
+                return renderer.renderInline(text)
+            }
+        }
+    }
+
+    /// The ordered markers and the item columns of one run of shown lines —
+    /// a document's text rows with every other block standing in
+    /// (`MarkdownBlockParser.renderPendingRows`), or a quote's or an alert's
+    /// body (`renderedQuotedBodyLines`): THE one place either is worked out
+    /// from who owns which line (`ListNesting.Owner`).
+    ///
+    /// What keeps an ordered list going past a line that is not a list item
+    /// is OWNERSHIP, never its indentation alone: a paragraph indented two
+    /// columns under `1.` is not the item's and ends the list on GitHub, so
+    /// it restarts the count here too. The level is the owning marker's: a
+    /// paragraph of the inner item of `1. 1. a` keeps the INNER list
+    /// counting.
+    final class ListLayout {
+        /// What each line draws as its ordered marker (`orderedMarkers`).
+        private(set) var markers: [OrderedMarker?] = []
+        private let renderer: MarkdownRenderer
+        private let lines: [String]
+        private let itemRows: [Int: Int]
+        private var ownedItems: [ListNesting.Owner: (row: Int, level: Int)?] = [:]
+        private var columns: [ListNesting.Owner: ListItemColumn?] = [:]
+
+        /// `owners[i]`: the item that owns line `i` (nil for a line no item
+        /// owns, an item line included: it draws itself); `itemRows`: the
+        /// line of `lines` each item line is, by the line its `Owner` names.
+        init(_ renderer: MarkdownRenderer, lines: [String], owners: [ListNesting.Owner?], itemRows: [Int: Int]) {
+            self.renderer = renderer
+            self.lines = lines
+            self.itemRows = itemRows
+            let ownerLevels: [Int?] = owners.map { owner in owner.flatMap(ownedItem)?.level }
+            markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels)
+        }
+
+        /// THE one reader of an owner: where its item line is in `lines` and
+        /// the list level of its marker (`itemLevel`: a nested marker's own).
+        /// Worked out once per owner — an item line can own thousands of
+        /// paragraphs, and reading its markers is as long as the line
+        /// (`- - - … x`).
+        func ownedItem(_ owner: ListNesting.Owner) -> (row: Int, level: Int)? {
+            if let known = ownedItems[owner] { return known }
+            let item = itemRows[owner.line].map { row in
+                (row: row, level: MarkdownRenderer.itemLevel(lines[row], depth: owner.depth))
+            }
+            ownedItems[owner] = item
+            return item
+        }
+
+        /// The text column of the item `owner`, once per owner.
+        func column(ofItem owner: ListNesting.Owner) -> ListItemColumn? {
+            if let known = columns[owner] { return known }
+            let column = ownedItem(owner).flatMap { item in
+                renderer.listItemColumn(itemLine: lines[item.row], marker: markers[item.row], depth: owner.depth)
+            }
+            columns[owner] = column
+            return column
+        }
     }
 
     /// Whether the line right before `index` is a display formula (two in a
@@ -1061,31 +1239,45 @@ struct MarkdownRenderer: Sendable {
     /// reset its state, so joining paragraph by paragraph equals joining the
     /// whole body).
     static func quotedBodyLines(_ content: String) -> [QuotedBodyLine] {
+        quotedBodyLinesIndexed(content).lines.map(\.line)
+    }
+
+    /// `quotedBodyLines` with the body's source lines (`raw`) and, for each
+    /// shown line, the source line it starts on (`first`; a paragraph's
+    /// formulas all name its first line): how the list lines of a body are
+    /// read (`renderedQuotedBodyLines`).
+    static func quotedBodyLinesIndexed(_ content: String)
+        -> (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]) {
         let raw = content.components(separatedBy: "\n")
-        guard content.contains("$$") else {
-            return joinSoftBreaks(raw).map { isBlankLine($0) ? .blank : .text($0) }
+        func shown(_ joined: [(line: String, first: Int)], from start: Int) -> [(line: QuotedBodyLine, first: Int)] {
+            joined.map { (isBlankLine($0.line) ? .blank : .text($0.line), start + $0.first) }
         }
-        var result: [QuotedBodyLine] = []
+        guard content.contains("$$") else {
+            return (raw, shown(joinSoftBreaksIndexed(raw), from: 0))
+        }
+        var result: [(line: QuotedBodyLine, first: Int)] = []
         var paragraph: [String] = []
+        var paragraphStart = 0
         func flush() {
             guard !paragraph.isEmpty else { return }
             if let formulas = displayFormulas(paragraph) {
-                result.append(contentsOf: formulas.map { .displayMath(latex: $0) })
+                result.append(contentsOf: formulas.map { (.displayMath(latex: $0), paragraphStart) })
             } else {
-                result.append(contentsOf: joinSoftBreaks(paragraph).map { isBlankLine($0) ? .blank : .text($0) })
+                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph), from: paragraphStart))
             }
             paragraph = []
         }
-        for line in raw {
+        for (index, line) in raw.enumerated() {
             if isBlankLine(line) {
                 flush()
-                result.append(.blank)
+                result.append((.blank, index))
             } else {
+                if paragraph.isEmpty { paragraphStart = index }
                 paragraph.append(line)
             }
         }
         flush()
-        return result
+        return (raw, result)
     }
 
     /// The formulas of a paragraph made only of `$$…$$` formulas (white space
