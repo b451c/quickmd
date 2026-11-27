@@ -1934,7 +1934,7 @@ struct MarkdownView: View {
                 // notification every open document would observe.
                 CodeBlockView(code: code, language: language, theme: theme,
                               fontScale: scale, searchText: searchText, focusedOccurrence: focusedOcc,
-                              onCopy: { copyToClipboard($0) })
+                              onCopy: { copyCode($0) })
                     .padding(.vertical, Metrics.codeOuterVerticalPadding)
 
             case .image(let url, let alt, let width, let link):
@@ -2077,13 +2077,22 @@ struct MarkdownView: View {
 
     // MARK: - Clipboard Helpers
 
-    /// Copy Markdown (⌘⇧C, the Copy pill), Copy section (heading button, ToC)
-    /// and the code block's copy button: plain text through the one clipboard
-    /// path, with the same "Copied N characters · M words" toast as a
-    /// selection copy (S-D9) — the count tells the reader WHAT was copied,
-    /// which "Copied!" never did (a section can be one line or fifty).
+    /// Copy Markdown (⌘⇧C, the Copy pill) and Copy section (heading button,
+    /// ToC): plain text through the one clipboard path, with the same
+    /// "Copied N characters · M words" toast as a selection copy (S-D9) —
+    /// the count tells the reader WHAT was copied, which "Copied!" never did
+    /// (a section can be one line or fifty).
     private func copyToClipboard(_ text: String) {
         showToast(DocumentClipboard.write(plain: text, rtf: nil))
+    }
+
+    /// The code block's copy button (T5o): what `CopiedCode` decided, through
+    /// the same clipboard path. Commands copied without their prompts say
+    /// how many ("Copied 3 commands"); a block copied as it is shows the
+    /// toast every copy shows.
+    private func copyCode(_ copied: CopiedCode.Result) {
+        let summary = DocumentClipboard.write(plain: copied.text, rtf: nil)
+        showToast(copied.commands.map { CopiedCode.toast(commands: $0) } ?? summary)
     }
 
     /// Copy section (heading button, Contents ▸ Copy): sliced from the text the
