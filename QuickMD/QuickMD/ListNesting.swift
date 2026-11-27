@@ -15,13 +15,20 @@ import Foundation
 // records the answer per block (`MarkdownBlockParser.renderPendingRows` turns
 // it into points once the list's widest marker is known).
 
-/// The open list items at the line the block loop is on, CommonMark's way:
-/// - an item line closes the items its indent is not inside and opens itself;
+/// The open list items at the line the block loop is on:
+/// - an item line is nested under the nearest open item whose MARKER starts
+///   two or more columns to its left, closes the others and opens itself
+///   (`items`: QuickMD's drawing rule, which differs from CommonMark under a
+///   parent whose text starts more than two columns after its marker);
 /// - a line that starts a paragraph or a block (after a blank line, after
 ///   another block) belongs to the deepest open item whose content column
-///   its indent reaches, and closes the deeper ones;
+///   its indent reaches, and closes the deeper ones (CommonMark);
 /// - a line that continues an open paragraph (soft break, lazy line, a line
 ///   after a hard break) changes nothing: it is in the paragraph's item.
+///
+/// ONE tree answers both "whom is this item line drawn under" and "who owns
+/// this line or block" (1.17, T5j): what follows a nested item at its
+/// parent's text is the parent's, as the drawing has it open.
 ///
 /// O(1) per line, apart from closing items (each one closed once).
 ///
@@ -42,9 +49,11 @@ struct ListNesting {
         let depth: Int
     }
 
-    /// An open list item: where its content starts, the ORIGINAL source
-    /// line of its item line and its marker's depth on that line.
+    /// An open list item: where its marker and its content start, the
+    /// ORIGINAL source line of its item line and its marker's depth on that
+    /// line.
     struct Item: Equatable {
+        let markerColumn: Int
         let contentColumn: Int
         let sourceLine: Int
         var depth = 0
@@ -53,6 +62,20 @@ struct ListNesting {
         var owner: Owner { Owner(line: sourceLine, depth: depth) }
     }
 
+    /// The open items, outermost first. An item line closes them by
+    /// MARKER (it is nested under the nearest one whose marker starts two or
+    /// more columns to its left, whatever that marker's width — `1. a⏎  - x`,
+    /// two columns under `1.` and short of its text, is a sub-list, as
+    /// QuickMD always drew it and counted on past it, where CommonMark ends
+    /// the numbered list); every other line closes them by CONTENT column
+    /// (`close(deeperThan:)`). The two rules differ under any parent whose
+    /// text starts more than two columns after its marker's start: an
+    /// ordered one (`1.`: three, `10.`: four) or a bullet with a wide gap
+    /// (`-   a`, `-⇥a`: four), whose child `  - b` CommonMark puts after the
+    /// list. Under `- a` (text two columns in) they agree. One column is a
+    /// sibling (`1. a⏎ 1. b⏎  1. c` counts 1 2 3). The content columns along
+    /// the stack need not grow (`100. a⏎  - x`: 5, then 4): nothing may
+    /// assume they do.
     private(set) var items: [Item] = []
     /// A paragraph goes on into the next line: it is not closed by a blank
     /// line or a block. A hard break does not close it (CommonMark).
@@ -90,41 +113,15 @@ struct ListNesting {
     /// (`MarkdownBlockParser.opensHTMLBlockToBlankLine`), cleared by `blank`.
     private var htmlBlockOpen = false
 
-    /// An open item as an item LINE sees it when it asks whom it is drawn
-    /// nested under (`drawn`): its marker's column, its content column and
-    /// what the parser records for it.
-    private struct DrawnItem {
-        let markerColumn: Int
-        let contentColumn: Int
-        let owner: Owner
-    }
-
-    /// The open items item lines nest under, which can be more than `items`:
-    /// an item line is drawn nested under the nearest one whose MARKER
-    /// starts at least two columns to its left, whatever that marker's
-    /// width — `1. a⏎  - x` (two columns under `1.`, short of its text) is a
-    /// sub-list, as QuickMD always drew it and counted on past it, where
-    /// CommonMark (`items`) ends the numbered list. That differs from
-    /// CommonMark under any parent whose text starts more than two columns
-    /// after its marker's start: an ordered one (`1.`: three, `10.`: four),
-    /// or a bullet with a wide gap (`-   a`, `-⇥a`: four), whose child
-    /// `  - b` CommonMark puts after the list. Under `- a` (text two columns
-    /// in) the two rules agree. One column is a sibling
-    /// (`1. a⏎ 1. b⏎  1. c` counts 1 2 3). Every other line closes these as
-    /// it closes `items` — by content column — so who OWNS a line or block
-    /// (`text`, `block`) never changes: only where an item line is drawn,
-    /// its level (`itemDepth`) and its parent (`itemParent`).
-    private var drawn: [DrawnItem] = []
-
     /// The item the item line `text` read last is drawn nested under — the
     /// nearest open item whose marker starts two or more columns to its left
-    /// (`drawn`; `1. a⏎  - b`, `1. a⏎   - b`: `a`) — nil when that line was
+    /// (`items`; `1. a⏎  - b`, `1. a⏎   - b`: `a`) — nil when that line was
     /// no item line or is at the top. A nested item's marker never starts
     /// left of its parent's text (`MarkdownBlockParser.ListOwners.itemParents`).
     private(set) var itemParent: Owner?
 
     /// The depth of the item line `text` read last — how many items it is
-    /// drawn nested in (`drawn`; 0: a list at the top, however indented) —
+    /// drawn nested in (`items`; 0: a list at the top, however indented) —
     /// nil when that line was no item line. An item's list level is this
     /// depth, never its indentation over two (`ListOwners.itemLevels`): a
     /// list under `10.`, indented two, three or four columns, is as deep as
@@ -138,7 +135,6 @@ struct ListNesting {
         htmlBlockOpen = false
         if emptyItem != nil, !items.isEmpty {
             items.removeLast()
-            if !drawn.isEmpty { drawn.removeLast() }
         }
         emptyItem = nil
     }
@@ -198,16 +194,15 @@ struct ListNesting {
             isItem = false
         }
         if isItem, let innermost = markers.last {
-            // Who owns what follows: content columns (CommonMark). Whom the
-            // line is drawn under: the nearest marker two columns left.
-            closeItems(deeperThan: indent)
-            while let last = drawn.last, last.markerColumn + 2 > indent { drawn.removeLast() }
-            itemParent = drawn.last?.owner
-            itemDepth = drawn.count
+            // Nested under the nearest marker two columns left (`items`):
+            // whom the line is drawn under, and so who is open for what
+            // follows it.
+            while let last = items.last, last.markerColumn + 2 > indent { items.removeLast() }
+            itemParent = items.last?.owner
+            itemDepth = items.count
             for (depth, marker) in markers.enumerated() {
-                items.append(Item(contentColumn: marker.contentColumn, sourceLine: sourceLine, depth: depth))
-                drawn.append(DrawnItem(markerColumn: marker.column, contentColumn: marker.contentColumn,
-                                       owner: Owner(line: sourceLine, depth: depth)))
+                items.append(Item(markerColumn: marker.column, contentColumn: marker.contentColumn,
+                                  sourceLine: sourceLine, depth: depth))
             }
             let owner = Owner(line: sourceLine, depth: markers.count - 1)
             if innermost.isEmpty {
@@ -393,21 +388,16 @@ struct ListNesting {
     /// item a line starting a block at that indentation belongs to. The ONE
     /// "which item owns this line" rule, asked by `readIndentedCode` and
     /// `contentColumn(owning:)` (`close(deeperThan:)` leaves exactly this
-    /// item last).
+    /// item last). A search from the end, never a binary one: the content
+    /// columns along `items` need not grow.
     private func item(reachedBy indent: Int) -> Item? {
         items.last(where: { $0.contentColumn <= indent })
     }
 
     /// Items whose content the column `indent` does not reach are over —
     /// for what a paragraph, a rule or a block starting there sees, and for
-    /// the item lines after it (`drawn`).
+    /// the item lines after it.
     private mutating func close(deeperThan indent: Int) {
-        closeItems(deeperThan: indent)
-        while let last = drawn.last, last.contentColumn > indent { drawn.removeLast() }
-    }
-
-    /// `close` for the owners only: an item line closes `drawn` by markers.
-    private mutating func closeItems(deeperThan indent: Int) {
         while let last = items.last, last.contentColumn > indent {
             items.removeLast()
         }
