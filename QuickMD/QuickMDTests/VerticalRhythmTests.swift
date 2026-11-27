@@ -1210,7 +1210,9 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(try quoteShape("  ```\n code\n   code2\nflush\n  ```\n"), ["c:code\n code2\nflush"])
         XCTAssertEqual(try quoteShape("1. Step\n   ```\n   cmd\n   ```\n"), ["t:1. Step", "c:cmd"])
         XCTAssertEqual(try quoteShape("```\n  keep\n```\n"), ["c:  keep"])
-        XCTAssertEqual(try quoteShape("    ~~~\n    a\n\n    b\n    ~~~\n"), ["c:a\n\nb"])
+        // Four spaces at the top level: no fence but indented code, fence
+        // lines included (board 3, 1.17; GitHub: `<pre><code>` with them).
+        XCTAssertEqual(try quoteShape("    ~~~\n    a\n\n    b\n    ~~~\n"), ["c:~~~\na\n\nb\n~~~"])
         // Search counts, and copy reads, what is drawn.
         let blocks = try XCTUnwrap(parseReturning("1. Step\n\n    ```\n    let needle = 1\n    ```\n"))
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "    let").matchBlockIds, [])

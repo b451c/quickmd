@@ -49,10 +49,12 @@ final class HTMLBlockTests: XCTestCase {
     }
 
     func testCommentIndentedFourSpacesIsNotAComment() {
-        // Four spaces: not an HTML block start (CommonMark). This parser has no
-        // top-level indented code, so the line stays visible.
+        // Four spaces: not an HTML block start (CommonMark) but indented code
+        // (board 3, 1.17), so the line stays visible. GitHub:
+        // `<pre><code>&lt;!-- shown --&gt;`.
         let blocks = parse("    <!-- shown -->")
-        XCTAssertFalse(texts(blocks).isEmpty)
+        guard case .codeBlock(let code, _)? = blocks.first?.content else { return XCTFail("no code block") }
+        XCTAssertEqual(code, "<!-- shown -->")
     }
 
     func testCommentInsideFenceIsCode() {

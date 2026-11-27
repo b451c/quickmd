@@ -291,7 +291,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
               NSMaxRange(mark.range) <= storage.length else { return [] }
         var glyphs = glyphRange(forCharacterRange: mark.range, actualCharacterRange: nil)
         if let limit { glyphs = NSIntersectionRange(glyphs, limit) }
-        return lineGlyphRects(forGlyphRange: glyphs, origin: origin)
+        return lineGlyphRects(forGlyphRange: glyphs, origin: origin).rects
     }
 
     /// The ONE per-line walker for what is filled behind its own glyphs —
@@ -300,17 +300,20 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// (`landingMarkRects`, T2d): per line fragment, the rect of `glyphs` on
     /// that line alone, exactly what AppKit fills for a range on one line —
     /// never on to the container's edges, as a selection's wrapped lines
-    /// run. A line's ending newline is left out (selecting it reaches the
-    /// right edge); a space the line ends with is a glyph like any other and
-    /// stays covered, as print (SwiftUI `Text`) covers it. In the
-    /// coordinates `origin` puts the container at. Drawing only, no layout:
-    /// the laid-out line fragments, and only the lines of `glyphs`.
-    func lineGlyphRects(forGlyphRange glyphs: NSRange, origin: NSPoint) -> [NSRect] {
+    /// run. A line's ending newline — a paragraph end, a `<br>`
+    /// (`MarkdownRenderer.lineBreak`) — is left out (its rect runs to the
+    /// right edge, as a selected line end's does; `leftOutLineEnd` says one
+    /// was); a space the line ends with is a glyph like any other and stays
+    /// covered, as print (SwiftUI `Text`) covers it. In the coordinates
+    /// `origin` puts the container at. Drawing only, no layout: the laid-out
+    /// line fragments, and only the lines of `glyphs`.
+    func lineGlyphRects(forGlyphRange glyphs: NSRange, origin: NSPoint) -> (rects: [NSRect], leftOutLineEnd: Bool) {
         guard glyphs.length > 0, let storage = textStorage,
               let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil,
-                                            withoutAdditionalLayout: true) else { return [] }
+                                            withoutAdditionalLayout: true) else { return ([], false) }
         let string = storage.string as NSString
         var rects: [NSRect] = []
+        var leftOutLineEnd = false
         var index = glyphs.location
         while index < NSMaxRange(glyphs) {
             var line = NSRange()
@@ -322,6 +325,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                 guard character < string.length, let scalar = UnicodeScalar(string.character(at: character)),
                       CharacterSet.newlines.contains(scalar) else { break }
                 part.length -= 1
+                leftOutLineEnd = true
             }
             if part.length > 0 {
                 enumerateEnclosingRects(forGlyphRange: part, withinSelectedGlyphRange: part, in: container) { rect, _ in
@@ -330,7 +334,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             }
             index = NSMaxRange(line)
         }
-        return rects
+        return (rects, leftOutLineEnd)
     }
 
     /// The glyphs, then the underline of every formula that is link text
@@ -366,7 +370,13 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// S1 for matches). Here each line fragment gets the rects of the run's
     /// glyphs on that line alone (`lineGlyphRects`) — exactly what AppKit
     /// fills for a run that fits on one line, which is left as AppKit draws
-    /// it (one rect, never asked here).
+    /// it (one rect, never asked here). A space the line ends with is a
+    /// glyph of the run and stays covered, as print (SwiftUI `Text`) covers
+    /// it. A line break (`MarkdownRenderer.lineBreak`) the line ends with is
+    /// NOT: a search match may run across a `<br>` (B7), and AppKit's rect
+    /// for the break runs on to the right edge, as a selected line end's
+    /// does — so a run on one line that ends with a break is asked here too,
+    /// and a run that is nothing but a break draws nothing.
     ///
     /// Nil — draw AppKit's rects — when the fill is not one such run over
     /// all of `charRange` (a table cell's block background has no background
@@ -386,18 +396,33 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                     in: charRange) != nil else { return nil }
         }
         guard run == charRange else { return nil }
-        let rects = lineGlyphRects(forGlyphRange: glyphRange(forCharacterRange: charRange, actualCharacterRange: nil),
-                                   origin: origin)
-        return rects.isEmpty ? nil : rects
+        let walked = lineGlyphRects(forGlyphRange: glyphRange(forCharacterRange: charRange, actualCharacterRange: nil),
+                                    origin: origin)
+        // Empty: a run of line ends alone draws nothing; anything else AppKit's.
+        return walked.rects.isEmpty && !walked.leftOutLineEnd ? nil : walked.rects
+    }
+
+    /// `MarkdownRenderer.lineBreak` as the one UTF-16 unit it is.
+    private static let lineBreakUnit = (MarkdownRenderer.lineBreak as NSString).character(at: 0)
+
+    /// Whether the run `charRange` ends with a line break: AppKit's single
+    /// rect for it would run to the right edge (see `wrappedBackgroundRects`).
+    private func endsWithLineBreak(_ charRange: NSRange) -> Bool {
+        guard charRange.length > 0, let storage = textStorage, NSMaxRange(charRange) <= storage.length else {
+            return false
+        }
+        return (storage.string as NSString).character(at: NSMaxRange(charRange) - 1) == Self.lineBreakUnit
     }
 
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                           forCharacterRange charRange: NSRange, color: NSColor) {
-        // A run on one line is ONE rect: AppKit's own, untouched.
-        if rectCount > 1, let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
+        // A run on one line is ONE rect: AppKit's own, untouched — unless it
+        // ends with a line break, whose rect runs to the right edge.
+        if rectCount > 1 || endsWithLineBreak(charRange),
+           let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
             rects.withUnsafeBufferPointer { buffer in
-                fillOutsideSelection(buffer.baseAddress!, count: buffer.count, forCharacterRange: charRange,
-                                     color: color)
+                guard let first = buffer.baseAddress else { return }
+                fillOutsideSelection(first, count: buffer.count, forCharacterRange: charRange, color: color)
             }
             return
         }
@@ -505,8 +530,13 @@ enum SelectionPiece {
     case mermaid(source: String)
 }
 
-/// What a copy writes to the pasteboard. `plain == rtf.string` by construction.
+/// What a copy writes to the pasteboard. `plain` is `rtf.string` with every
+/// `<br>` break (U+2028, `MarkdownRenderer.lineBreak`) as a new line: plain
+/// text has no line inside a paragraph, and every app reads "\n" as one;
+/// RTF keeps U+2028, the break inside its paragraph as drawn (T5n). Every
+/// other character is the same in both.
 struct DocumentCopyOutput {
+    /// What `.string` carries.
     let plain: String
     /// Theme colours removed: pasting a dark-theme selection into Mail must not
     /// produce white text on white paper. Fonts, traits, links and paragraph
@@ -558,7 +588,12 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
-        return DocumentCopyOutput(plain: result.string, rtf: result)
+        // A `<br>` draws U+2028 (`MarkdownRenderer.lineBreak`): plain text
+        // gets a new line, which every app reads as one; RTF keeps the break
+        // inside its paragraph, as drawn.
+        return DocumentCopyOutput(plain: result.string.replacingOccurrences(of: MarkdownRenderer.lineBreak,
+                                                                            with: "\n"),
+                                  rtf: result)
     }
 
     private static func attributed(for piece: SelectionPiece) -> NSAttributedString {
