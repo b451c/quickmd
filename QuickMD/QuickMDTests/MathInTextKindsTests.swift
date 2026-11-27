@@ -110,6 +110,65 @@ final class MathInTextKindsTests: XCTestCase {
                        "Before\n\n$$\n\\frac{a}{b}\n$$\n\n$$\na+b\n$$")
     }
 
+    /// A `$$` line written one to three spaces in is still a display formula
+    /// wherever a paragraph's leading white space is dropped (1.17, T5k:
+    /// `MarkdownRenderer.paragraphLine`): a top-level paragraph, under a list
+    /// item, in a quote and an alert, under an item in a quote (in the
+    /// item's column, `displayMathLine(_:under:)`), and in a note's
+    /// continuation — at the note's own four columns and one to three past
+    /// them. The formula's source is untouched: the block's or the line's
+    /// LaTeX is `x^2 + 1`, and a copy of the row writes it between `$$`.
+    @MainActor
+    func testADisplayFormulaWrittenWithLeadingSpacesStaysOne() {
+        let formula = "$$x^2 + 1$$"
+        /// Every display formula of the document: its LaTeX, the copy of its
+        /// row (nil for a `$$` block, which is its own row) and its line's indent.
+        func formulas(_ markdown: String) -> [(latex: String, copy: String?, indent: CGFloat)] {
+            let blocks = parse(markdown)
+            let measured = measure(blocks, math: engine())
+            var found: [(latex: String, copy: String?, indent: CGFloat)] = []
+            for block in blocks {
+                if case .mathBlock(let latex) = block.content {
+                    found.append((latex, nil, 0))
+                    continue
+                }
+                guard let shown = measured.converted[block.id] else { continue }
+                shown.enumerateAttribute(.qmdDisplayMathSource, in: NSRange(location: 0, length: shown.length)) {
+                    value, range, _ in
+                    guard let latex = value as? String else { return }
+                    let style = shown.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+                        as? NSParagraphStyle
+                    found.append((latex, DocumentCopyBuilder.build([.text(shown)]).plain, style?.headIndent ?? 0))
+                }
+            }
+            return found
+        }
+        var checked = 0
+        for pad in ["", " ", "  ", "   "] {
+            let cases: [(String, String)] = [
+                ("paragraph", "Intro.\n\n\(pad)\(formula)\n\nAfter.\n"),
+                ("under an item", "- item\n\n  \(pad)\(formula)\n"),
+                ("quote", "> Intro.\n>\n> \(pad)\(formula)\n"),
+                ("alert", "> [!NOTE]\n> Intro.\n>\n> \(pad)\(formula)\n"),
+                ("under an item in a quote", "> - item\n>\n>   \(pad)\(formula)\n"),
+                ("note", "T[^1]\n\n[^1]: Intro.\n\n    \(pad)\(formula)\n"),
+            ]
+            for (kind, markdown) in cases {
+                let label = "\(kind), \(pad.count) spaces in"
+                let shown = formulas(markdown)
+                XCTAssertEqual(shown.map(\.latex), ["x^2 + 1"], "\(label): one display formula")
+                if let copy = shown.first?.copy {
+                    XCTAssertTrue(copy.contains("$$\nx^2 + 1\n$$"), "\(label): copied as its source: \(copy)")
+                }
+                if kind == "under an item in a quote" {
+                    XCTAssertGreaterThan(shown.first?.indent ?? 0, 8, "\(label): in the item's column")
+                }
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 24)
+    }
+
     /// GitHub keeps these as text: a `$$` that shares its paragraph with text
     /// (`<p>Before<br>$$E=mc^2$$<br>after</p>` is inline math on GitHub, see
     /// the report — the segmenter never pairs `$$`), prices, an escaped `$`.
