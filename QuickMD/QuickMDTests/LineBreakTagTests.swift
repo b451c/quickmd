@@ -372,6 +372,23 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(output.rtf.string, "one\(br)two")
     }
 
+    /// What each pasteboard type carries (B5): plain text a new line where
+    /// the break is (every app reads it as one), RTF the break inside its
+    /// paragraph, as drawn (U+2028, read back as such); every other
+    /// character the same in both.
+    func testEachPasteboardTypeCarriesTheBreakItsOwnWay() throws {
+        let attributed = NSAttributedString(string: "one\(br)two\(br)three",
+                                            attributes: [.font: NSFont.systemFont(ofSize: 13)])
+        let output = DocumentCopyBuilder.build([.text(attributed)])
+        XCTAssertEqual(output.plain, output.rtf.string.replacingOccurrences(of: br, with: "\n"))
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("pl.falami.studio.QuickMD.tests.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        DocumentClipboard.write(plain: output.plain, rtf: output.rtf, to: pasteboard)
+        XCTAssertEqual(pasteboard.string(forType: .string), "one\ntwo\nthree")
+        let rtf = try XCTUnwrap(pasteboard.data(forType: .rtf))
+        XCTAssertEqual(NSAttributedString(rtf: rtf, documentAttributes: nil)?.string, "one\(br)two\(br)three")
+    }
+
     // MARK: - Linear
 
     /// The tag scan stops at the next `<` at the latest: a line of N

@@ -452,8 +452,13 @@ enum SelectionPiece {
     case mermaid(source: String)
 }
 
-/// What a copy writes to the pasteboard. `plain == rtf.string` by construction.
+/// What a copy writes to the pasteboard. `plain` is `rtf.string` with every
+/// `<br>` break (U+2028, `MarkdownRenderer.lineBreak`) as a new line: plain
+/// text has no line inside a paragraph, and every app reads "\n" as one;
+/// RTF keeps U+2028, the break inside its paragraph as drawn (T5n). Every
+/// other character is the same in both.
 struct DocumentCopyOutput {
+    /// What `.string` carries.
     let plain: String
     /// Theme colours removed: pasting a dark-theme selection into Mail must not
     /// produce white text on white paper. Fonts, traits, links and paragraph
