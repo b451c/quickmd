@@ -910,16 +910,28 @@ struct MarkdownBlockParser: Sendable {
             // NOT flush the text buffer either: it is a no-op, as if the line
             // were not there. So a `</p>` between two list items or two
             // paragraph lines does not split them, and it never shows up as
-            // literal text. The one exception is a `<br>`-only line right
-            // after buffered text: GitHub renders it as a line break, so it
-            // becomes a CommonMark hard break (two trailing spaces) on that
-            // line. At a block boundary (empty buffer, or a blank line last)
-            // it stays a no-op. The definition-list forward scans skip
-            // wrapper lines the same way (`wrapperOnlyLine`).
+            // literal text. The exceptions are `<br>`-only lines: right after
+            // buffered text GitHub renders one as a line break, so it becomes
+            // a CommonMark hard break (two trailing spaces) on that line; a
+            // run of them standing ALONE (`standingLineBreaks`: a blank line
+            // or the document's edge on both sides) is a line of space per
+            // tag (B8). Anywhere else (next to a picture line) it stays a
+            // no-op. The definition-list forward scans skip wrapper lines the
+            // same way (`wrapperOnlyLine`).
             if let html = htmlImageLine(lines, at: i) {
                 if html.images.isEmpty {
                     if html.lineBreakOnly, let last = textBuffer.indices.last, !Self.isBlank(textBuffer[last].line) {
                         textBuffer[last].line += "  "
+                    } else if html.lineBreakOnly,
+                              let run = Self.standingLineBreaks(lines, at: i, lineMap: lineMap, allLines: allLines,
+                                                                firstContentLine: firstContentLine) {
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                        turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
+                        blocks.append(.text(index: blockIndex, renderer.emptyLines(run.breaks), sourceLine: sourceLine,
+                                            joinsPrevious: false))
+                        blockIndex += 1
+                        i = run.end
+                        continue
                     }
                 } else {
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
@@ -1675,8 +1687,9 @@ struct MarkdownBlockParser: Sendable {
     /// (`paragraphEnds`), holds nothing else. GitHub (`gh api markdown`,
     /// 2026-11-11): such a paragraph is one `<p>` of inline pictures; a soft
     /// line break between them is a space, a hard one (two trailing spaces,
-    /// a `\` at the end of a line) a `<br>`; a `\` on the paragraph's LAST
-    /// line is a literal backslash, i.e. text. A line of text, a setext
+    /// a `\` at the end of a line) a `<br>`, and so is an inline `<br>`
+    /// between pictures (`InlineSyntaxScanner.imageOnlyLine`, T5n); a `\`
+    /// on the paragraph's LAST line is a literal backslash, i.e. text. A line of text, a setext
     /// underline (the paragraph is a heading then) or any line that goes on
     /// with the paragraph and is not images → `.notImages`.
     ///
@@ -1727,25 +1740,25 @@ struct MarkdownBlockParser: Sendable {
                                            link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
                                            separator: separator, width: tag.width))
                 }
-                lineBreakBefore = lines[html.end - 1].hasSuffix("  ")
+                lineBreakBefore = lines[html.end - 1].hasSuffix("  ") || html.endsWithBreak
                 index = html.end
                 continue
             }
             if startsHTMLBlock { return .notImages(checkedUntil: index) }
-            for (offset, image) in found.enumerated() {
+            for (offset, image) in found.images.enumerated() {
                 let separator: RowImage.Separator
                 if images.isEmpty {
                     separator = .none
                 } else if offset == 0 {
                     separator = lineBreakBefore ? .lineBreak : .space
                 } else {
-                    separator = image.spaceBefore ? .space : .none
+                    separator = image.breakBefore ? .lineBreak : (image.spaceBefore ? .space : .none)
                 }
                 images.append(RowImage(url: image.url, alt: HTMLEntities.decode(image.alt),
                                        link: image.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
                                        separator: separator))
             }
-            lineBreakBefore = backslash || line.hasSuffix("  ")
+            lineBreakBefore = backslash || line.hasSuffix("  ") || found.endsWithBreak
             index += 1
         }
         return Self.endsWithBackslashBreak(lines[index - 1])
@@ -1835,9 +1848,34 @@ struct MarkdownBlockParser: Sendable {
     /// `<br>`, …) — the lines the block loop skips without a block. Nil when
     /// the line is anything else; otherwise whether it is `<br>`-only.
     private static func wrapperOnlyLine(_ line: String) -> Bool? {
-        guard case .tags(let images, let lineBreakOnly)? = HTMLImageSyntax.scan(line[...]),
+        guard case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
               images.isEmpty else { return nil }
         return lineBreakOnly
+    }
+
+    /// A run of lines of nothing but `<br>` tags (`HTMLBlockSyntax
+    /// .lineBreakCount`) starting at `index` that stands ALONE: a blank line
+    /// or the document's edge (its first line after the front matter, its
+    /// end) right before it and right after it, in the original lines. GitHub
+    /// draws one line of space per tag there (`<br>` alone is an HTML block,
+    /// `<br><br>` a paragraph of two breaks), so it is ONE paragraph of that
+    /// many empty lines (B8). Its tag count and the first line after it; nil
+    /// when it does not stand alone (a `<br>` line under a picture line is
+    /// the pictures' paragraph's, GitHub's one `<p>`).
+    private static func standingLineBreaks(_ lines: [String], at index: Int, lineMap: [Int], allLines: [String],
+                                           firstContentLine: Int) -> (breaks: Int, end: Int)? {
+        let before = lineMap[index] - 1
+        guard before < firstContentLine || isBlank(allLines[before]) else { return nil }
+        var breaks = 0
+        var end = index
+        while end < lines.count, let count = HTMLBlockSyntax.lineBreakCount(lines[end][...]) {
+            breaks += count
+            end += 1
+        }
+        guard breaks > 0 else { return nil }
+        let after = lineMap[end - 1] + 1
+        guard after >= allLines.count || isBlank(allLines[after]) else { return nil }
+        return (breaks, end)
     }
 
     /// How many lines AFTER an unterminated `<img` line may complete the tag.
@@ -1850,12 +1888,12 @@ struct MarkdownBlockParser: Sendable {
     /// of them, and never across a blank line; if it does not close, nil, and
     /// every one of those lines is ordinary text again.
     private func htmlImageLine(_ lines: [String], at index: Int)
-        -> (images: [HTMLImageSyntax.Tag], lineBreakOnly: Bool, end: Int)? {
+        -> (images: [HTMLImageSyntax.Tag], lineBreakOnly: Bool, endsWithBreak: Bool, end: Int)? {
         switch HTMLImageSyntax.scan(lines[index][...]) {
         case nil:
             return nil
-        case .tags(let images, let lineBreakOnly)?:
-            return (images, lineBreakOnly, index + 1)
+        case .tags(let images, let lineBreakOnly, let endsWithBreak)?:
+            return (images, lineBreakOnly, endsWithBreak, index + 1)
         case .unterminatedImage?:
             var joined = lines[index]
             var end = index + 1
@@ -1870,7 +1908,7 @@ struct MarkdownBlockParser: Sendable {
                 // once per line).
                 guard next.utf8.contains(UInt8(ascii: ">")) else { continue }
                 switch HTMLImageSyntax.scan(joined[...]) {
-                case .tags(let images, _)?: return (images, false, end)
+                case .tags(let images, _, let endsWithBreak)?: return (images, false, endsWithBreak, end)
                 case .unterminatedImage?: continue   // the `>` was inside a quoted value
                 case nil: return nil
                 }
