@@ -1205,9 +1205,8 @@ struct MarkdownBlockParser: Sendable {
                     // Quote and alert bodies are rendered later without the
                     // definitions, so references are resolved here, once per
                     // body (`ReferenceLinks`, soft-break groups as one line).
-                    let content = Self.quoteBody(groupLines[...])
                     let footnoteIds = footnoteDefinitions.map(\.id)
-                    if !content.isEmpty, let groupSourceLine {
+                    if groupLines.contains(where: Self.isQuoteTextLine), let groupSourceLine {
                         // GFM alert: level-1 quote whose first line is exactly
                         // `[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` /
                         // `[!CAUTION]` (marker alone on the line, per GitHub spec)
@@ -1221,7 +1220,10 @@ struct MarkdownBlockParser: Sendable {
                         // the body starts after the marker, no empty row.
                         let markerAt = groupLines.firstIndex { !MarkdownRenderer.isBlankLine($0) } ?? 0
                         let alertKind = groupLevel == 1 ? AlertKind(markerLine: groupLines[markerAt]) : nil
-                        let rawBody = Self.quoteBody(groupLines[(markerAt + 1)...])
+                        // Each body is built once, and only the one drawn: an
+                        // alert's from the lines after its marker, a quote's
+                        // from all of them (`quoteBody` reads every line).
+                        let rawBody = alertKind == nil ? "" : Self.quoteBody(groupLines[(markerAt + 1)...])
                         // Not after text that ended the run (`textOutside`):
                         // a quote after it is a quote of its own.
                         let nestedQuoteFollows = textOutside == nil && i < lines.count
@@ -1232,7 +1234,8 @@ struct MarkdownBlockParser: Sendable {
                             blocks.append(.alert(index: blockIndex, kind: kind, content: body, sourceLine: groupSourceLine))
                             previousGroupWasQuote = false
                         } else {
-                            let body = ReferenceLinks.inlined(content, definitions: referenceDefinitions,
+                            let body = ReferenceLinks.inlined(Self.quoteBody(groupLines[...]),
+                                                              definitions: referenceDefinitions,
                                                               footnoteIds: footnoteIds, quoteBody: true)
                             blocks.append(.blockquote(index: blockIndex, content: body, level: groupLevel,
                                                       sourceLine: groupSourceLine,
@@ -1656,10 +1659,11 @@ struct MarkdownBlockParser: Sendable {
     /// line's trailing white space stays only where it is a hard break
     /// (`keepingHardBreaks`).
     static func quoteBody(_ lines: ArraySlice<String>) -> String {
+        #if DEBUG
+        quoteBodiesBuiltForTesting += 1
+        #endif
         let blank = CharacterSet.whitespacesAndNewlines
-        guard let first = lines.firstIndex(where: { line in
-            !line.unicodeScalars.allSatisfy { blank.contains($0) }
-        }) else { return "" }
+        guard let first = lines.firstIndex(where: isQuoteTextLine) else { return "" }
         let body = keepingHardBreaks(Array(lines[first...])).joined(separator: "\n").unicodeScalars
         // There is text: a scalar that is not white space.
         let start = MarkdownRenderer.isListItem(lines[first])
@@ -1672,6 +1676,19 @@ struct MarkdownBlockParser: Sendable {
         }
         return String(body[start...end])
     }
+
+    /// Whether a quote line holds text: a scalar that is no white space or
+    /// line break — the lines a body (`quoteBody`) keeps from its first to
+    /// its last; a group without one draws nothing.
+    static func isQuoteTextLine(_ line: String) -> Bool {
+        !line.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    #if DEBUG
+    /// Tests: how many quote and alert bodies were built (`quoteBody`) —
+    /// one per drawn quote or alert, never two.
+    static var quoteBodiesBuiltForTesting = 0
+    #endif
 
     /// Whether `scalars` end in an odd run of backslashes — an unescaped
     /// one last: at a line's end, a hard break (`endsWithHardBreak`).

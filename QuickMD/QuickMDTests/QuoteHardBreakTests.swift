@@ -181,6 +181,30 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(try content("> Title  \n> ==="), "Title\n===")
     }
 
+    /// Each quote's and alert's body is built once (review R3: every group
+    /// built an alert's body as well as a quote's, so a body full of hard
+    /// breaks ran the soft-break join twice as often): a document of quotes,
+    /// alerts and a nested quote, every one with a hard break, builds exactly
+    /// one body per block drawn (a work counter, never the clock).
+    func testEachQuoteBodyIsBuiltOnce() {
+        #if DEBUG
+        let quotes = (0..<20).map { "> quote \($0)  \n> more" }
+        let alerts = (0..<10).map { "> [!NOTE]\n> alert \($0)  \n> more" }
+        let markdown = (quotes + alerts + ["> outer\n> > inner  \n> > more"]).joined(separator: "\n\n")
+        let before = MarkdownBlockParser.quoteBodiesBuiltForTesting
+        let blocks = parse(markdown)
+        let built = MarkdownBlockParser.quoteBodiesBuiltForTesting - before
+        let drawn = blocks.filter { block in
+            switch block.content {
+            case .blockquote, .alert: return true
+            default: return false
+            }
+        }.count
+        XCTAssertEqual(drawn, 32)
+        XCTAssertEqual(built, drawn)
+        #endif
+    }
+
     /// The trailing white space is kept only where it makes a hard break —
     /// a text line the soft-break join then ends (`joinSoftBreaksIndexed`
     /// decides, compared with the line read trimmed) — and the body is
