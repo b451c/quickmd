@@ -1,0 +1,181 @@
+import XCTest
+import AppKit
+
+/// Headings inside list items and ATX headings written one to three columns
+/// in (1.17, T5b). Until 1.17 an ATX heading was read only at the margin:
+/// `  ## h` at the top level and `- a⏎⏎  ## h` inside an item were drawn as
+/// the literal text "## h". CommonMark (and GitHub) read an ATX heading up
+/// to three columns past the content column of the item that owns the line
+/// — ONE reader, `MarkdownBlockParser.atxHeading`, for the block loop, the
+/// definitions pre-pass, the list nesting and every "does a block start
+/// here" question. A heading an item owns is drawn at the item's text
+/// (`listIndent`), is listed in Contents with GitHub's id, and opens and ends
+/// no section (`MarkdownBlock.sectionLevel`). Expected structures from
+/// `gh api markdown -f mode=gfm` (2026-11-27), quoted at each test.
+final class HeadingsInItemsTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    private func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(markdown)
+    }
+
+    private struct Heading: Equatable {
+        let level: Int
+        let title: String
+        let owned: Bool
+    }
+
+    private func headings(_ markdown: String) -> [Heading] {
+        parse(markdown).compactMap { block in
+            guard case .heading(let level, let title, _) = block.content else { return nil }
+            return Heading(level: level, title: title, owned: block.listIndent > 0)
+        }
+    }
+
+    /// Every block's text as the measurer hands it to the view, one entry
+    /// per block (a heading's title; nil for a block without text).
+    private func shown(_ blocks: [MarkdownBlock]) -> [String?] {
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: nil)
+        return blocks.map { block in
+            if case .heading(_, let title, _) = block.content { return "# " + title }
+            return measured.converted[block.id]?.string
+        }
+    }
+
+    /// The head indent of the first line of block `index` (an item line's:
+    /// where its text starts).
+    private func textIndent(_ blocks: [MarkdownBlock], _ index: Int) throws -> CGFloat {
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: nil)
+        let string = try XCTUnwrap(measured.converted[blocks[index].id])
+        let style = try XCTUnwrap(string.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        return style.headIndent
+    }
+
+    // MARK: - At the top level (O8)
+
+    /// `<h2>top two</h2>`, `<h1>top three</h1>`, `<h2>h</h2>` (closing
+    /// hashes dropped): one to three columns in, an ATX line is a heading.
+    /// Four columns: after a blank line code (D44), after text more of that
+    /// text (`<p>para<br>## h</p>`).
+    func testAnATXHeadingMayStandUpToThreeColumnsIn() {
+        XCTAssertEqual(headings(" # one"), [Heading(level: 1, title: "one", owned: false)])
+        XCTAssertEqual(headings("  ## top two"), [Heading(level: 2, title: "top two", owned: false)])
+        XCTAssertEqual(headings("   # top three"), [Heading(level: 1, title: "top three", owned: false)])
+        XCTAssertEqual(headings("   ## h ##"), [Heading(level: 2, title: "h", owned: false)])
+        XCTAssertEqual(headings("para\n\n  ### three"), [Heading(level: 3, title: "three", owned: false)])
+        // It interrupts a paragraph: <p>para</p><h2>h</h2>
+        XCTAssertEqual(headings("para\n  ## h"), [Heading(level: 2, title: "h", owned: false)])
+        XCTAssertEqual(headings("    ## code"), [])
+        XCTAssertEqual(headings("para\n    ## h"), [])
+        XCTAssertEqual(shown(parse("para\n    ## h")), ["para ## h"])
+        // A lazy line of a quote it is not: <blockquote><p>a</p></blockquote><h2>h</h2>
+        XCTAssertEqual(headings("> a\n  ## h"), [Heading(level: 2, title: "h", owned: false)])
+    }
+
+    // MARK: - Inside an item
+
+    /// `<ul><li><p>a</p><h2>h</h2><p>text</p></li></ul>`: at the item's
+    /// content column (and up to three past it) the heading is the item's,
+    /// drawn at its text; what follows it at that column is the item's too.
+    func testAnATXHeadingInAnItemIsTheItems() throws {
+        let blocks = parse("- a\n\n  ## h\n\n  text")
+        XCTAssertEqual(shown(blocks), ["• a", "# h", "    text"])
+        XCTAssertEqual(blocks[1].listIndent, try textIndent(blocks, 0), accuracy: 0.01)
+        // <ul><li><p>a</p><h2>h</h2></li></ul>, three past the content
+        XCTAssertEqual(headings("- a\n\n     ## h"), [Heading(level: 2, title: "h", owned: true)])
+        // <ul><li><p>a</p><pre><code>## h</code></pre></li></ul>: four past it
+        XCTAssertEqual(headings("- a\n\n      ## h"), [])
+        // <ol start="10"><li><p>a</p><h2>h</h2></li></ol>: 10.'s text is four in
+        XCTAssertEqual(headings("10. a\n\n    ## h"), [Heading(level: 2, title: "h", owned: true)])
+        // Short of the item's text it is no item's: <ul><li>a</li></ul><h1>h</h1>
+        XCTAssertEqual(headings("- a\n # h"), [Heading(level: 1, title: "h", owned: false)])
+    }
+
+    /// `<ul><li>a<h2>h</h2></li></ul>`: a heading interrupts the item's
+    /// paragraph (it was joined into the item line: "• a ## h").
+    func testAHeadingInterruptsTheItemsParagraph() throws {
+        let blocks = parse("- a\n  ## h")
+        XCTAssertEqual(shown(blocks), ["• a", "# h"])
+        XCTAssertGreaterThan(try XCTUnwrap(blocks.dropFirst().first).listIndent, 0)
+    }
+
+    /// `<ol><li><p>a</p><h3>h</h3></li><li><p>b</p></li></ol>`: the
+    /// numbered list goes on past a heading its item owns.
+    func testANumberedListCountsOnPastAnOwnedHeading() {
+        let blocks = parse("1. a\n\n   ### h\n1. b")
+        XCTAssertEqual(shown(blocks).last, "2. b")
+        XCTAssertEqual(headings("1. a\n\n   ### h\n1. b"), [Heading(level: 3, title: "h", owned: true)])
+    }
+
+    /// `<ul><li>a<h2>h</h2>see <a href="https://e.com">x</a></li></ul>`:
+    /// after the heading a definition may start — the definitions pre-pass
+    /// reads the heading as the block loop does, so the definition is taken
+    /// out and its link works.
+    func testADefinitionAfterAnOwnedHeadingIsTakenOut() throws {
+        // Under `10.` the heading is four columns in: only the item's
+        // content column makes it one, in the pre-pass as in the block loop.
+        for markdown in ["- a\n  ## h\n  [x]: https://e.com\n\n  see [x]",
+                         "10. a\n    ## h\n    [x]: https://e.com\n\n    see [x]"] {
+            let blocks = parse(markdown)
+            let texts = shown(blocks).compactMap { $0 }
+            XCTAssertFalse(texts.contains { $0.contains("https://") }, "\(texts)")
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            let see = try XCTUnwrap(blocks.compactMap { measured.converted[$0.id] }
+                                        .first { $0.string.contains("see x") }, markdown.debugDescription)
+            let x = (see.string as NSString).range(of: "see x").location + 4
+            XCTAssertNotNil(see.attribute(.link, at: x, effectiveRange: nil), markdown.debugDescription)
+        }
+    }
+
+    /// `<ul><li><p>a</p><h2>Title</h2></li><li><p>b</p></li></ul>`: a
+    /// Setext heading of an item's later paragraph is the item's, at its
+    /// text (it was drawn at the margin, and the list it ended went on as a
+    /// new one), and a numbered list counts on past it
+    /// (`<ol><li><p>a</p><h1>T</h1></li><li><p>b</p></li></ol>`).
+    func testASetextHeadingInAnItemIsTheItems() throws {
+        let blocks = parse("- a\n\n  Title\n  -----\n\n- b")
+        XCTAssertEqual(shown(blocks), ["• a", "# Title", "• b"])
+        XCTAssertEqual(blocks[1].listIndent, try textIndent(blocks, 0), accuracy: 0.01)
+        XCTAssertEqual(headings("- a\n\n  Title\n  ====="), [Heading(level: 1, title: "Title", owned: true)])
+        XCTAssertEqual(shown(parse("1. a\n\n   T\n   ===\n1. b")).last, "2. b")
+    }
+
+    /// `<ol start="10"><li><p>a</p><h2>h</h2><pre><code>[x]: https://e.com</code></pre><p>see [x]</p></li></ol>`:
+    /// after the heading no paragraph is open, so a line four columns past
+    /// the item's text is code — for the definitions pre-pass's nesting too,
+    /// which then leaves the definition in the code.
+    func testCodeAfterAnOwnedHeadingKeepsItsDefinition() {
+        let blocks = parse("10. a\n    ## h\n        [x]: https://e.com\n\n    see [x]")
+        let code = blocks.compactMap { block -> String? in
+            if case .codeBlock(let code, _) = block.content { return code }
+            return nil
+        }
+        XCTAssertEqual(code, ["[x]: https://e.com"])
+        XCTAssertTrue(shown(blocks).contains { $0?.contains("see [x]") == true }, "\(shown(blocks))")
+    }
+
+    // MARK: - Outline
+
+    /// An owned heading is in Contents (GitHub's ids, counted with the
+    /// others: `# Top`, `## Top` in the item, `## Next` are `top`, `top-1`,
+    /// `next`), but no section: section copy of `# Top` runs past it to the
+    /// end, and it folds nothing.
+    func testAnOwnedHeadingIsListedButOpensAndEndsNoSection() {
+        let blocks = parse("# Top\n\n- a\n\n  ## Top\n\n  text\n\n## Next\n\nend")
+        let entries = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(entries.map(\.title), ["Top", "Top", "Next"])
+        XCTAssertEqual(entries.map(\.opensSection), [true, false, true], "no copy button for the item's heading")
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(HeadingAnchors.ids(for: HeadingAnchors.headings(of: blocks, renderer: renderer).map(\.text)),
+                       ["top", "top-1", "next"])
+        let owned = blocks.firstIndex { if case .heading(2, "Top", _) = $0.content { return true }; return false }
+        XCTAssertNotNil(owned)
+        XCTAssertNil(owned.flatMap { blocks[$0].sectionLevel })
+        let sections = SectionBounds.sections(of: blocks)
+        XCTAssertEqual(sections.count, 2, "\(sections)")
+    }
+}

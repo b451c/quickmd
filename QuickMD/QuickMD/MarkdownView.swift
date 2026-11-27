@@ -1982,6 +1982,7 @@ struct MarkdownView: View {
                         }
                     },
                     isReadingMode: isReadingMode,
+                    opensSection: block.sectionLevel != nil,
                     // A chevron only where the section holds something.
                     fold: containers.canFold(blockId: block.id)
                         ? HeadingBlockView.Fold(isFolded: containers.isFolded(blockId: block.id),

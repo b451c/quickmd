@@ -36,6 +36,10 @@ struct HeadingBlockView: View {
     /// Reading Mode: no copy button; the title keeps its reserved strip
     /// (`Metrics.titleTrailingPadding`), so nothing re-wraps.
     var isReadingMode: Bool = false
+    /// The heading opens a section (`MarkdownBlock.sectionLevel`): a
+    /// heading a list item owns (1.17, T5b) opens none, so it has no copy
+    /// button — it would copy nothing. Its strip stays, as in Reading Mode.
+    var opensSection: Bool = true
     /// Folding (v1.17): nil for a heading whose section holds nothing (no
     /// chevron at all).
     var fold: Fold? = nil
@@ -69,7 +73,7 @@ struct HeadingBlockView: View {
         // The fold chevron and hint, on the first line's capitals.
         let foldCentreY = Metrics.Fold.centreY(titleTopInset: geometry.titleTopInset,
                                                titleFirstBaseline: firstBaseline, capHeight: headerFont.capHeight)
-        let showsCopyButton = Metrics.showsCopyButton(isReadingMode: isReadingMode)
+        let showsCopyButton = opensSection && Metrics.showsCopyButton(isReadingMode: isReadingMode)
         // What the chevron is called: the heading's text as its view shows
         // it, formulas left out (as a `<details>` control speaks its caption).
         let spokenTitle = fold == nil ? "" : DocumentContainers.spokenCaption(

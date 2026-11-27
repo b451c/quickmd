@@ -12,6 +12,10 @@ struct ToCEntry: Identifiable, Sendable {
     /// As shown (`MarkdownRenderer.shownHeadingTitle`): one line.
     let title: String
     let sourceLine: Int
+    /// The heading opens a section (`MarkdownBlock.sectionLevel`): one a
+    /// list item owns (1.17, T5b) is listed, but has no section to copy, so
+    /// its row offers no copy button.
+    var opensSection = true
 
     /// What the Contents sidebar lists: exactly the text the heading shows
     /// (`renderHeader`'s characters — markup gone, references decoded, a code
@@ -28,7 +32,7 @@ struct ToCEntry: Identifiable, Sendable {
         blocks.compactMap { block in
             guard case .heading(let level, let title, let sourceLine) = block.content else { return nil }
             return ToCEntry(id: block.id, level: level, title: MarkdownRenderer.shownHeadingTitle(title),
-                            sourceLine: sourceLine)
+                            sourceLine: sourceLine, opensSection: block.sectionLevel != nil)
         }
     }
 }

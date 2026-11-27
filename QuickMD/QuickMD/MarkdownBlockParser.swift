@@ -392,7 +392,8 @@ struct MarkdownBlockParser: Sendable {
             } else {
                 lines.append(line)
                 lineMap.append(originalIndex)
-                if let quoteComment = placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn) {
+                if let quoteComment = placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn,
+                                                     contentColumn: definitionNesting.contentColumn(owning: line)) {
                     // A line of a comment block in a quote: only the text
                     // beside the comments is drawn (a paragraph of its own).
                     footnoteNumbering.note((quoteComment.shown ?? quoteComment.containerTail)
@@ -826,16 +827,13 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
 
-            // ATX headers (# H1 ... ###### H6) — detect at block level
-            let nsRange = NSRange(line.startIndex..., in: line)
-            if let match = Self.headerRegex.firstMatch(in: line, range: nsRange),
-               let hashRange = Range(match.range(at: 1), in: line),
-               let contentRange = Range(match.range(at: 2), in: line) {
+            // ATX headers (# H1 ... ###### H6) — detect at block level, up
+            // to three columns past the content column of the item that owns
+            // the line (`atxHeading`): such a heading is the item's, drawn at
+            // its text (`startsAtItemText`).
+            if let (level, title) = Self.atxHeading(line, contentColumn: nesting.contentColumn(owning: line)) {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
-                let level = min(max(line[hashRange].count, 1), 6)
-                let title = Self.withoutClosingSequence(
-                    String(line[contentRange]).trimmingCharacters(in: .whitespaces))
                 // Headings are rendered later without the definitions (`ReferenceLinks`).
                 blocks.append(.heading(index: blockIndex, level: level,
                                        title: ReferenceLinks.inlinedHeading(title, definitions: referenceDefinitions,
@@ -855,7 +853,8 @@ struct MarkdownBlockParser: Sendable {
             // paragraph can start, and only when the paragraph ends with its
             // images: text before or after keeps the lines below.
             if i >= imageParagraphSkip, Self.noParagraphOpen(textBuffer) {
-                switch imageParagraph(at: i, in: lines, references: referenceDefinitions) {
+                switch imageParagraph(at: i, in: lines, references: referenceDefinitions,
+                                      contentColumn: nesting.contentColumn(owning: line)) {
                 case .images(let images, let end):
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Paragraph text for the list nesting, as an image line
@@ -1463,6 +1462,41 @@ struct MarkdownBlockParser: Sendable {
 
     // MARK: - Heading Helpers
 
+    /// An ATX heading line (`# h` … `###### h`): its level and its title
+    /// (closing sequence dropped) — the ONE reader every "is this a heading"
+    /// question asks: the block loop, the definitions pre-pass, the list
+    /// nesting (`ListNesting.read`), paragraph ends, term lines and lazy
+    /// lines. CommonMark: the `#`s may stand up to three columns past
+    /// `contentColumn` — the content column of the list item that owns the
+    /// line (`ListNesting.contentColumn(owning:)`), 0 outside every list —
+    /// so `  ## h` is a heading and so is `- a⏎⏎  ## h` (both were text
+    /// until 1.17); four columns past it the line is code or more of a
+    /// paragraph. A byte scan first: most lines start with no `#`.
+    static func atxHeading(_ line: String, contentColumn: Int = 0) -> (level: Int, title: String)? {
+        let bytes = line.utf8
+        var start = bytes.startIndex
+        var columns = 0
+        while start < bytes.endIndex {
+            let byte = bytes[start]
+            if byte == UInt8(ascii: " ") {
+                columns += 1
+            } else if byte == UInt8(ascii: "\t") {
+                columns += 4 - columns % 4
+            } else {
+                break
+            }
+            bytes.formIndex(after: &start)
+        }
+        guard start < bytes.endIndex, bytes[start] == UInt8(ascii: "#"),
+              columns >= contentColumn, columns - contentColumn <= 3 else { return nil }
+        let rest = String(line[start...])
+        guard let match = headerRegex.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)),
+              let hashRange = Range(match.range(at: 1), in: rest),
+              let contentRange = Range(match.range(at: 2), in: rest) else { return nil }
+        let level = min(max(rest[hashRange].count, 1), 6)
+        return (level, withoutClosingSequence(String(rest[contentRange]).trimmingCharacters(in: .whitespaces)))
+    }
+
     /// An ATX heading's optional closing sequence (CommonMark): a run of `#`
     /// at the end of the (trimmed) title, after a space or tab, is not text —
     /// `## Install ##` is "Install", `## ##` is empty, while `# C#` and
@@ -1799,7 +1833,7 @@ struct MarkdownBlockParser: Sendable {
     /// a rule, a bullet or an item numbered 1 with text
     /// (`canInterruptParagraph`), an HTML block of kinds 1-6, a table (row
     /// and separator). A setext underline makes the line a heading instead.
-    private func paragraphEnds(after index: Int, in lines: [String]) -> Bool {
+    private func paragraphEnds(after index: Int, in lines: [String], contentColumn: Int = 0) -> Bool {
         guard index + 1 < lines.count else { return true }
         let next = lines[index + 1]
         if Self.isBlank(next) { return true }
@@ -1808,7 +1842,7 @@ struct MarkdownBlockParser: Sendable {
             return false
         }
         if Self.fenceOpening(marker) != nil || Self.startsMathBlock(marker) || marker.hasPrefix(">") { return true }
-        if Self.headerRegex.firstMatch(in: next, range: NSRange(next.startIndex..., in: next)) != nil { return true }
+        if Self.atxHeading(next, contentColumn: contentColumn) != nil { return true }
         if MarkdownRenderer.isThematicBreak(next) { return true }
         if MarkdownRenderer.isListItem(next) { return MarkdownRenderer.canInterruptParagraph(next) }
         if Self.startsHTMLBlock(next, marker: marker, interruptingParagraph: true) { return true }
@@ -1848,7 +1882,8 @@ struct MarkdownBlockParser: Sendable {
     /// HTML block (`<img src="a">` alone, `<p …><img></p>`) takes no
     /// Markdown image line after it: GitHub shows that line as literal text
     /// inside the HTML block; QuickMD keeps its pre-1.15 picture blocks.
-    func imageParagraph(at start: Int, in lines: [String], references: [String: String]) -> ImageParagraph {
+    func imageParagraph(at start: Int, in lines: [String], references: [String: String],
+                        contentColumn: Int = 0) -> ImageParagraph {
         var images: [RowImage] = []
         var lineBreakBefore = false
         var startsHTMLBlock = false
@@ -1857,7 +1892,7 @@ struct MarkdownBlockParser: Sendable {
             #if DEBUG
             Self.imageParagraphLineScans.add()
             #endif
-            if index > start, paragraphEnds(after: index - 1, in: lines) {
+            if index > start, paragraphEnds(after: index - 1, in: lines, contentColumn: contentColumn) {
                 // A `\` hard break needs a line after it IN the paragraph.
                 return Self.endsWithBackslashBreak(lines[index - 1])
                     ? .notImages(checkedUntil: index) : .images(images, end: index)
@@ -1963,8 +1998,7 @@ struct MarkdownBlockParser: Sendable {
 
         // ATX headings and standalone image lines — the SAME predicate the
         // block loop uses, so a line is never both an image and a term.
-        let nsRange = NSRange(line.startIndex..., in: line)
-        if Self.headerRegex.firstMatch(in: line, range: nsRange) != nil { return false }
+        if Self.atxHeading(line, contentColumn: itemColumn) != nil { return false }
         if InlineSyntaxScanner.standaloneImages(in: line[...], references: references) != nil { return false }
         // Single-line HTML image / wrapper lines (the multi-line `<img` form
         // needs the following lines — `isTermCandidate(in:at:)`).
@@ -2874,8 +2908,7 @@ struct MarkdownBlockParser: Sendable {
                 endsInParagraph = false
                 return
             }
-            let nsRange = NSRange(content.startIndex..., in: content)
-            if MarkdownBlockParser.headerRegex.firstMatch(in: content, range: nsRange) != nil
+            if MarkdownBlockParser.atxHeading(content) != nil
                 || MarkdownRenderer.isThematicBreak(content) {
                 endsInParagraph = false
                 return
@@ -2937,13 +2970,14 @@ struct MarkdownBlockParser: Sendable {
 
     /// CommonMark's part of `continuesQuoteLazily`: not blank, and no block
     /// starts on the line (fence, `$$`, ATX heading, rule, list item, HTML
-    /// block) — checked against the document, as cmark does.
-    static func startsNoBlock(_ line: String) -> Bool {
+    /// block) — checked against the document, as cmark does. `contentColumn`:
+    /// the content column of the item that owns the line (`atxHeading`), 0
+    /// outside lists.
+    static func startsNoBlock(_ line: String, contentColumn: Int = 0) -> Bool {
         guard !isBlank(line) else { return false }
         let marker = markerLine(line)
         if fenceOpening(marker) != nil || startsMathBlock(marker) { return false }
-        let nsRange = NSRange(line.startIndex..., in: line)
-        if headerRegex.firstMatch(in: line, range: nsRange) != nil { return false }
+        if atxHeading(line, contentColumn: contentColumn) != nil { return false }
         // A list item, empty ones too (`-`, `1.`): checked against the
         // document, an empty item starts a list (`> a⏎1.` is a quote and an
         // empty item, GitHub).
@@ -3117,7 +3151,8 @@ struct MarkdownBlockParser: Sendable {
         /// `ownerColumn`: the content column of the item the open paragraph
         /// is in (`ListNesting.openParagraphColumn`, read before this line),
         /// which a Setext underline must reach, as in the block loop.
-        mutating func kept(_ line: String, ownerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
+        mutating func kept(_ line: String, ownerColumn: Int = 0,
+                           contentColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.markerLine(line)
                 let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
@@ -3163,8 +3198,7 @@ struct MarkdownBlockParser: Sendable {
                 return nil
             }
             quote = nil
-            let nsRange = NSRange(line.startIndex..., in: line)
-            if MarkdownBlockParser.headerRegex.firstMatch(in: line, range: nsRange) != nil
+            if MarkdownBlockParser.atxHeading(line, contentColumn: contentColumn) != nil
                 || MarkdownRenderer.isThematicBreak(line)
                 || (paragraphOpen && !itemParagraph
                     && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
@@ -3421,15 +3455,16 @@ struct MarkdownBlockParser: Sendable {
     /// caption) and a definition list (`isDefinitionList`: a text row of its
     /// own; its terms and definitions keep their own indents inside it). Not
     /// a paragraph row — its paragraph style puts an owned paragraph there
-    /// already — and not a heading.
+    /// already. A heading too (1.17, T5b: `- a⏎⏎  ## h`, GitHub's `<h2>`
+    /// inside the `<li>`), which then opens no section
+    /// (`MarkdownBlock.sectionLevel`).
     static func startsAtItemText(_ block: MarkdownBlock, isDefinitionList: Bool = false) -> Bool {
         switch block.content {
-        case .codeBlock, .image, .imageRow, .table, .blockquote, .alert, .mathBlock, .svgImage, .mermaidDiagram:
+        case .codeBlock, .image, .imageRow, .table, .blockquote, .alert, .mathBlock, .svgImage, .mermaidDiagram,
+             .heading:
             return true
         case .text:
             return block.opensContainer != nil || isDefinitionList
-        case .heading:
-            return false
         }
     }
 }

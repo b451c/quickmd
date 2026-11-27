@@ -55,7 +55,7 @@ struct TableOfContentsView: View {
                     ForEach(shown) { entry in
                         ToCEntryRow(entry: entry, theme: theme, onSelect: {
                             onSelect(entry.id)
-                        }, onCopy: onCopy != nil ? {
+                        }, onCopy: onCopy != nil && entry.opensSection ? {
                             onCopy?(entry)
                         } : nil)
                     }

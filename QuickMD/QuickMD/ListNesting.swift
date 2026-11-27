@@ -283,7 +283,8 @@ struct ListNesting {
             blank()
             return nil
         } else if MarkdownRenderer.isListItem(line)
-                    || (MarkdownBlockParser.startsNoBlock(line) && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
+                    || (MarkdownBlockParser.startsNoBlock(line, contentColumn: contentColumn(owning: line))
+                        && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
             return text(line, sourceLine: sourceLine)
         } else {
             return block(startingAt: line)
