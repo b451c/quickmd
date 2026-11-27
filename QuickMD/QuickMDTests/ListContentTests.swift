@@ -659,10 +659,11 @@ final class ListContentTests: XCTestCase {
 
     /// Kept deviations from GitHub (quotes, alerts and footnotes draw list
     /// lines literally; a nested ordered item may interrupt its parent's
-    /// text; an item line two or more columns right of an ordered item's
-    /// marker is drawn nested under it even when it is short of the item's
-    /// text). Until 1.17 a level was 2 columns of indentation: one-column
-    /// steps are now siblings, as on GitHub (checked first).
+    /// text; an item line two or more columns right of an item's marker is
+    /// drawn nested under it even when it is short of the item's text —
+    /// under an ordered item or a bullet with a wide gap). Until 1.17 a
+    /// level was 2 columns of indentation: one-column steps are now
+    /// siblings, as on GitHub (checked first).
     func testKnownDeviationsFromGitHub() throws {
         // As GitHub since 1.17: `<ol><li>a</li><li>b</li><li>c</li></ol>`.
         XCTAssertEqual(try markers("1. a\n 1. b\n  1. c"), "1 2 3")
@@ -675,6 +676,12 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(try markers("1. a\n  - x\n1. b"), "1 [•] 2")
         XCTAssertEqual(try markers("10. a\n   - x\n10. b"), "10 [•] 11")
         XCTAssertEqual(try markers("10. a\n  - x\n10. b"), "10 [•] 11")
+        // The same under a bullet whose text is more than one space past it
+        // (`-   a`, `-⇥a`: text four columns in): GitHub `<ul><li>a</li><li>b</li><li>c</li></ul>`
+        // for both and `<ul><li>a</li><li>b</li></ul>` for three spaces; QuickMD nests `b`.
+        XCTAssertEqual(try markers("-   a\n  - b\n-   c"), "• [•] •")
+        XCTAssertEqual(try markers("-\ta\n  - b\n-\tc"), "• [•] •")
+        XCTAssertEqual(try markers("-   a\n   - b"), "• [•]")
         // GitHub `<ol start="2"><li>a<br>5. x<br>5. y</li><li>b</li></ol>`; QuickMD nests them.
         XCTAssertEqual(try markers("2. a\n   5. x\n   5. y\n3. b"), "2 [5 6] 3")
         // GitHub draws checkboxes (`<li><input type="checkbox" disabled=""> a</li>…<li>c</li>`);

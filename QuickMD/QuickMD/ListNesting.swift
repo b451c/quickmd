@@ -96,8 +96,11 @@ struct ListNesting {
     /// width — `1. a⏎  - x` (two columns under `1.`, short of its text) is a
     /// sub-list, as QuickMD always drew it and counted on past it, where
     /// CommonMark (`items`) ends the numbered list. That differs from
-    /// CommonMark only under an ordered parent: a bullet's content is at
-    /// least two columns past its marker. One column is a sibling
+    /// CommonMark under any parent whose text starts more than two columns
+    /// after its marker's start: an ordered one (`1.`: three, `10.`: four),
+    /// or a bullet with a wide gap (`-   a`, `-⇥a`: four), whose child
+    /// `  - b` CommonMark puts after the list. Under `- a` (text two columns
+    /// in) the two rules agree. One column is a sibling
     /// (`1. a⏎ 1. b⏎  1. c` counts 1 2 3). Every other line closes these as
     /// it closes `items` — by content column — so who OWNS a line or block
     /// (`text`, `block`) never changes: only where an item line is drawn,
