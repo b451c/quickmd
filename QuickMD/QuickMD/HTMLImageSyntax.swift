@@ -59,7 +59,9 @@ enum HTMLImageSyntax {
         /// wrapper-only line (`<p align="center">`, `</p>`, …);
         /// `lineBreakOnly` is true when that line is nothing but `<br>` tags —
         /// the parser turns it into a hard break of the paragraph above.
-        case tags(images: [Tag], lineBreakOnly: Bool)
+        /// `endsWithBreak`: a `<br>` follows the last image (B6: the next
+        /// line's first picture starts a new line of the row).
+        case tags(images: [Tag], lineBreakOnly: Bool, endsWithBreak: Bool)
         /// Recognised tags so far, then the text ends INSIDE an `<img` tag
         /// (no closing `>` yet): the parser may join following lines and scan
         /// again. Any other unterminated tag is simply not recognised.
@@ -276,7 +278,8 @@ enum HTMLImageSyntax {
             if next > i { pendingSpace = true }
             i = next
         }
-        return .tags(images: images, lineBreakOnly: images.isEmpty && onlyLineBreaks)
+        return .tags(images: images, lineBreakOnly: images.isEmpty && onlyLineBreaks,
+                     endsWithBreak: !images.isEmpty && pendingBreak)
     }
 
     /// What may sit BETWEEN (or after) tags: ASCII whitespace, a literal

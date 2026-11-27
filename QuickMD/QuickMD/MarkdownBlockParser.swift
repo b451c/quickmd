@@ -1676,7 +1676,7 @@ struct MarkdownBlockParser: Sendable {
                                            link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
                                            separator: separator, width: tag.width))
                 }
-                lineBreakBefore = lines[html.end - 1].hasSuffix("  ")
+                lineBreakBefore = lines[html.end - 1].hasSuffix("  ") || html.endsWithBreak
                 index = html.end
                 continue
             }
@@ -1784,7 +1784,7 @@ struct MarkdownBlockParser: Sendable {
     /// `<br>`, …) — the lines the block loop skips without a block. Nil when
     /// the line is anything else; otherwise whether it is `<br>`-only.
     private static func wrapperOnlyLine(_ line: String) -> Bool? {
-        guard case .tags(let images, let lineBreakOnly)? = HTMLImageSyntax.scan(line[...]),
+        guard case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
               images.isEmpty else { return nil }
         return lineBreakOnly
     }
@@ -1799,12 +1799,12 @@ struct MarkdownBlockParser: Sendable {
     /// of them, and never across a blank line; if it does not close, nil, and
     /// every one of those lines is ordinary text again.
     private func htmlImageLine(_ lines: [String], at index: Int)
-        -> (images: [HTMLImageSyntax.Tag], lineBreakOnly: Bool, end: Int)? {
+        -> (images: [HTMLImageSyntax.Tag], lineBreakOnly: Bool, endsWithBreak: Bool, end: Int)? {
         switch HTMLImageSyntax.scan(lines[index][...]) {
         case nil:
             return nil
-        case .tags(let images, let lineBreakOnly)?:
-            return (images, lineBreakOnly, index + 1)
+        case .tags(let images, let lineBreakOnly, let endsWithBreak)?:
+            return (images, lineBreakOnly, endsWithBreak, index + 1)
         case .unterminatedImage?:
             var joined = lines[index]
             var end = index + 1
@@ -1819,7 +1819,7 @@ struct MarkdownBlockParser: Sendable {
                 // once per line).
                 guard next.utf8.contains(UInt8(ascii: ">")) else { continue }
                 switch HTMLImageSyntax.scan(joined[...]) {
-                case .tags(let images, _)?: return (images, false, end)
+                case .tags(let images, _, let endsWithBreak)?: return (images, false, endsWithBreak, end)
                 case .unterminatedImage?: continue   // the `>` was inside a quoted value
                 case nil: return nil
                 }

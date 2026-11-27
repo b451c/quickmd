@@ -103,6 +103,31 @@ final class ImageRowTests: XCTestCase {
         }
     }
 
+    /// ONE rule for a `<br>` tag after a picture (B6): between two pictures
+    /// of a line or ending an image line — after an `<img>` tag or a
+    /// Markdown picture alike — it is the row's line break (before: a space
+    /// after an `<img>` line). A tag after the last picture draws nothing.
+    /// A line of `<br>` alone keeps its v1.15 shape (`testHTMLImageLinesJoinTheRow`).
+    func testEveryBreakTagBetweenPicturesIsOneRule() {
+        let img = { (name: String) in "<img src=\"\(name).png\" alt=\"\(name)\">" }
+        let cases: [(String, [String])] = [
+            ("![a](a.png)<br>![b](b.png)", ["row:a|b"]),
+            ("![a](a.png)<br>\n![b](b.png)", ["row:a|b"]),
+            ("\(img("a"))<br>\(img("b"))", ["row:a|b"]),
+            ("\(img("a"))<br>\n![b](b.png)", ["row:a|b"]),
+            ("\(img("a"))<br>\n\(img("b"))", ["row:a|b"]),
+            ("\(img("a")) </br> \n\(img("b"))", ["row:a|b"]),
+            ("![a](a.png) ![b](b.png)<br>\n![c](c.png)", ["row:a_b|c"]),
+            // After the last picture: nothing.
+            ("![a](a.png)<br>", ["img:a"]),
+            ("\(img("a"))<br>", ["img:a"]),
+            ("\(img("a"))\n\(img("b"))<br>", ["row:a_b"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(shape(markdown), expected, markdown.replacingOccurrences(of: "\n", with: "⏎"))
+        }
+    }
+
     /// `[![a](a.png)](https://e.com) [![b](b.png)](https://f.com)` → one `<p>`
     /// of two `<a href><img></a>`; badges one per line likewise.
     func testLinkedImagesAreARowOfLinks() {
