@@ -1741,11 +1741,16 @@ enum MathFormula {
     ///   (`bytesPerDisplay`, `bytesPerGlyph`), so 32 MiB holds every formula of several
     ///   screens of them, or hundreds of ordinary ones, with their broken
     ///   layouts — and print draws one formula after another.
-    /// - `geometry` (`geometryBudget`, 8 MiB): what MEASURING needs — a
+    /// - `geometry` (`geometryBudget`, 16 MiB): what MEASURING needs — a
     ///   formula's size, its pieces' widths, the lines chosen per wrap width,
-    ///   a stack's size; a few hundred bytes each, about 6 KB for a formula
-    ///   measured at ten wrap widths, so 8 MiB holds a 1 200-formula
-    ///   document resized through ten buckets.
+    ///   a stack's size; a few hundred bytes each by estimate, about 4.6 KB
+    ///   for a long formula measured at ten wrap widths, so 16 MiB holds a
+    ///   document of about 3 500 such formulas resized through ten buckets.
+    ///   At 8 MiB it cycled past about 2 000 (2 500 formulas, the same ten
+    ///   widths twice: 17 029 typesets again in the second pass, none at
+    ///   16 MiB; round 11, M3). Measured, the entries hold about 1.8 times
+    ///   their estimate (20.7 MB for those 2 500 formulas, estimated
+    ///   11.6 MB; with the pictures, 56.7 MB in all).
     /// The measurer measures every row again at each width and reads only
     /// `geometry` (`displayGeometry`), so a document of any length resizes
     /// without its pictures: until round 11 the caches were emptied
@@ -1755,7 +1760,7 @@ enum MathFormula {
     /// last document window closes (`ClosedDocumentCaches`) and on memory
     /// pressure (`releaseCaches`).
     static let pictureBudget = 32 << 20
-    static let geometryBudget = 8 << 20
+    static let geometryBudget = 16 << 20
     private static let pictures = MathCache<PictureKey, Any>(costLimit: pictureBudget)
     private static let geometry = MathCache<GeometryKey, Any>(costLimit: geometryBudget)
 
