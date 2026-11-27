@@ -134,6 +134,39 @@ final class FootnoteHangTests: XCTestCase {
         }
     }
 
+    /// The style's own numbers say where the number and the text go — what
+    /// print reads when it hangs a paragraph (fix/print-lists' rule: the
+    /// marked prefix at `firstLineHeadIndent`, the text at `headIndent`):
+    /// for every note, `firstLineHeadIndent` + its "N. " = `headIndent` =
+    /// the hang on its first paragraph, and both = the hang on every later
+    /// line. Read from the list's string at two zooms, never recomputed.
+    func testTheStylesNumbersAreTheNumberColumnAndTheTextEdge() throws {
+        for fontScale: CGFloat in [1, 2] {
+            let list = try listText(fontScale: fontScale)
+            let notes = prefixes(list)
+            let hang = try XCTUnwrap(notes.map(\.width).max())
+            let string = list.string as NSString
+            let starts = Dictionary(uniqueKeysWithValues: notes.map { ($0.range.location, $0) })
+            var paragraphs = 0
+            string.enumerateSubstrings(in: NSRange(location: 0, length: string.length), options: .byParagraphs) {
+                _, range, _, _ in
+                guard range.location > string.range(of: "\n").location, range.length > 0 else { return }
+                let style = list.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+                let text = string.substring(with: range).prefix(24)
+                if let note = starts[range.location] {
+                    XCTAssertEqual((style?.firstLineHeadIndent ?? 0) + note.width, style?.headIndent ?? 0,
+                                   accuracy: 0.01, "zoom \(fontScale): \(text)")
+                    XCTAssertEqual(style?.headIndent ?? 0, hang, accuracy: 0.01, "zoom \(fontScale): \(text)")
+                } else {
+                    XCTAssertEqual(style?.firstLineHeadIndent ?? 0, hang, accuracy: 0.01, "zoom \(fontScale): \(text)")
+                    XCTAssertEqual(style?.headIndent ?? 0, hang, accuracy: 0.01, "zoom \(fontScale): \(text)")
+                }
+                paragraphs += 1
+            }
+            XCTAssertEqual(paragraphs, notes.count + 4, "ten notes; later lines: two list lines, a code line, a paragraph")
+        }
+    }
+
     /// The same, by ink: every line's leftmost ink is where its first glyph
     /// is drawn (within the glyph's own side bearing), so a reader sees one
     /// text edge for each note and the numbers in a column of their own.
