@@ -1764,7 +1764,8 @@ final class ParserTests: XCTestCase {
         // "http://y").
         let note = parse("See [^x].\n\n[^x]:\n    http://y")
         XCTAssertEqual(drawn(note).first, "See ¹.")
-        XCTAssertTrue(drawn(note).last?.hasSuffix("1. http://y") == true, "\(drawn(note))")
+        // The note ends with its way back (v1.17 T2d).
+        XCTAssertTrue(drawn(note).last?.hasSuffix("1. http://y" + FootnoteLinks.backLinkText) == true, "\(drawn(note))")
     }
 
 }
