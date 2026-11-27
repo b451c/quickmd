@@ -218,4 +218,26 @@ final class FootnoteHangTests: XCTestCase {
         XCTAssertEqual(kept?.headIndent, 16)
         XCTAssertEqual(style.headIndent, 0, "the style it had is not changed in place")
     }
+
+    /// The hang is what a line's own indents stand on: a line inside a note
+    /// that hangs by itself (a list item's marker hang, a code line's
+    /// indent — not built inside notes today) keeps its shape, moved to the
+    /// note's text edge, never flattened to it.
+    func testALinesOwnIndentsStandOnTheHang() throws {
+        var note = AttributedString("1. One\n- an item that wraps\nlast\n")
+        let item = NSMutableParagraphStyle()
+        item.firstLineHeadIndent = 2
+        item.headIndent = 12
+        note[try XCTUnwrap(note.range(of: "- an item that wraps\n"))][AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = item
+        FootnoteHang.apply(to: &note, prefixWidth: 10, hang: 16)
+        let ns = try NSAttributedString(note, including: \.appKit)
+        let moved = ns.attribute(.paragraphStyle, at: 7, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(moved?.firstLineHeadIndent, 18)
+        XCTAssertEqual(moved?.headIndent, 28)
+        let plain = ns.attribute(.paragraphStyle, at: (ns.string as NSString).range(of: "last").location,
+                                 effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(plain?.firstLineHeadIndent, 16)
+        XCTAssertEqual(plain?.headIndent, 16)
+        XCTAssertEqual(item.headIndent, 12, "the style it had is not changed in place")
+    }
 }

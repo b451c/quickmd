@@ -26,27 +26,32 @@ enum FootnoteHang {
     /// Hangs `note` — its "N. " (`prefixWidth` wide), its text, its later
     /// paragraphs, its back link and the newline that ends it — at `hang`:
     /// the first paragraph starts `hang - prefixWidth` in (the number
-    /// right-aligned), every other line of the note at `hang`. Only the two
-    /// head indents are set; a paragraph style a line already has (a centred
-    /// display formula's) keeps everything else, and the style it had is
-    /// never changed in place.
+    /// right-aligned), every other line of the note at `hang`.
+    ///
+    /// The hang is what a line's own indents STAND ON: they are added to,
+    /// never replaced, so a line that hangs by itself (a list item's marker
+    /// hang or a code line's indent, if notes ever draw them as such; today
+    /// they are plain lines) keeps its shape at the note's text edge. Only
+    /// the two head indents change; a style a line already has (a centred
+    /// display formula's) keeps everything else and is copied, never changed
+    /// in place.
     static func apply(to note: inout AttributedString, prefixWidth: CGFloat, hang: CGFloat) {
         let characters = note.characters
         let laterStart = characters.firstIndex(of: "\n").map { characters.index(after: $0) } ?? note.endIndex
-        setIndents(in: note.startIndex..<laterStart, of: &note, firstLine: max(0, hang - prefixWidth), head: hang)
+        addIndents(in: note.startIndex..<laterStart, of: &note, firstLine: max(0, hang - prefixWidth), head: hang)
         if laterStart < note.endIndex {
-            setIndents(in: laterStart..<note.endIndex, of: &note, firstLine: hang, head: hang)
+            addIndents(in: laterStart..<note.endIndex, of: &note, firstLine: hang, head: hang)
         }
     }
 
-    private static func setIndents(in range: Range<AttributedString.Index>, of note: inout AttributedString,
+    private static func addIndents(in range: Range<AttributedString.Index>, of note: inout AttributedString,
                                    firstLine: CGFloat, head: CGFloat) {
         typealias Key = AttributeScopes.AppKitAttributes.ParagraphStyleAttribute
         let runs = note[range].runs[Key.self].map { ($0.0, $0.1) }
         for (existing, part) in runs {
             let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
-            style.firstLineHeadIndent = firstLine
-            style.headIndent = head
+            style.firstLineHeadIndent += firstLine
+            style.headIndent += head
             note[part][Key.self] = style
         }
     }
