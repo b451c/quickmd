@@ -598,7 +598,10 @@ struct MarkdownRenderer: Sendable {
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).
-                joined[joined.count - 1].line += Self.hardBreakJoin + continuationText(text)
+                // Text whatever it starts with (`asParagraphLine`): the
+                // parser's cut may start a row with it, which `renderLine`
+                // reads (`␣␣␣␣***` is no rule there).
+                joined[joined.count - 1].line += Self.hardBreakJoin + Self.asParagraphLine(text)
                 tookHardBreak?(index - 1)
             } else {
                 joined.append((text, index))
