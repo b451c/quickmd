@@ -300,7 +300,12 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// glyphs on that line alone — exactly what AppKit fills for a run that
     /// fits on one line, which is left as AppKit draws it (one rect, never
     /// asked here). A space the line ends with is a glyph of the run and
-    /// stays covered, as print (SwiftUI `Text`) covers it.
+    /// stays covered, as print (SwiftUI `Text`) covers it. A line break
+    /// (`MarkdownRenderer.lineBreak`) the line ends with is NOT: a search
+    /// match may run across a `<br>` (B7), and AppKit's rect for the break
+    /// runs on to the right edge, as a selected line end's does — so a run
+    /// on one line that ends with a break is asked here too, and a run that
+    /// is nothing but a break draws nothing.
     ///
     /// Nil — draw AppKit's rects — when the fill is not one such run over
     /// all of `charRange` (a table cell's block background has no background
@@ -323,28 +328,54 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil,
                                                                withoutAdditionalLayout: true) else { return nil }
+        let characters = storage.string as NSString
         var rects: [NSRect] = []
+        var leftOutBreak = false
         var index = glyphs.location
         while index < NSMaxRange(glyphs) {
             var line = NSRange()
             _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
             let part = NSIntersectionRange(glyphs, line)
             guard part.length > 0 else { break }
-            enumerateEnclosingRects(forGlyphRange: part, withinSelectedGlyphRange: part, in: container) { rect, _ in
-                rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
+            var inked = part
+            while inked.length > 0,
+                  characters.character(at: characterIndexForGlyph(at: NSMaxRange(inked) - 1)) == Self.lineBreakUnit {
+                inked.length -= 1
+                leftOutBreak = true
+            }
+            if inked.length > 0 {
+                enumerateEnclosingRects(forGlyphRange: inked, withinSelectedGlyphRange: inked,
+                                        in: container) { rect, _ in
+                    rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
+                }
             }
             index = NSMaxRange(line)
         }
-        return rects.isEmpty ? nil : rects
+        // Empty: a run of breaks alone draws nothing; anything else AppKit's.
+        return rects.isEmpty && !leftOutBreak ? nil : rects
+    }
+
+    /// `MarkdownRenderer.lineBreak` as the one UTF-16 unit it is.
+    private static let lineBreakUnit = (MarkdownRenderer.lineBreak as NSString).character(at: 0)
+
+    /// Whether the run `charRange` ends with a line break: AppKit's single
+    /// rect for it would run to the right edge (see `wrappedBackgroundRects`).
+    private func endsWithLineBreak(_ charRange: NSRange) -> Bool {
+        guard charRange.length > 0, let storage = textStorage, NSMaxRange(charRange) <= storage.length else {
+            return false
+        }
+        return (storage.string as NSString).character(at: NSMaxRange(charRange) - 1) == Self.lineBreakUnit
     }
 
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                           forCharacterRange charRange: NSRange, color: NSColor) {
-        // A run on one line is ONE rect: AppKit's own, untouched.
-        if rectCount > 1, let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
+        // A run on one line is ONE rect: AppKit's own, untouched — unless it
+        // ends with a line break, whose rect runs to the right edge.
+        if rectCount > 1 || endsWithLineBreak(charRange),
+           let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
             rects.withUnsafeBufferPointer { buffer in
-                fillOutsideSelection(buffer.baseAddress!, count: buffer.count, forCharacterRange: charRange,
-                                     color: color)
+                guard let first = buffer.baseAddress else { return }
+                fillOutsideSelection(first, count: buffer.count, forCharacterRange: charRange, color: color)
             }
             return
         }
