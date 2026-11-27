@@ -125,10 +125,13 @@ final class MermaidTemplateTests: XCTestCase {
 
     /// `inWindow`: the web view is the content of a borderless window far
     /// off screen, as in `OffscreenMermaidRender`; else it is in no window.
-    private func load(width: CGFloat, inWindow: Bool = false) -> Page {
+    /// `forwarded`: the page talks to its host through
+    /// `WeakScriptMessageHandler`, as the inline diagram does (the page holds
+    /// the host strongly, as SwiftUI holds the inline coordinator).
+    private func load(width: CGFloat, inWindow: Bool = false, forwarded: Bool = false) -> Page {
         let host = Host()
         let config = WKWebViewConfiguration()
-        config.userContentController.add(host, name: "mermaidHeight")
+        config.userContentController.add(forwarded ? WeakScriptMessageHandler(host) : host, name: "mermaidHeight")
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: 600), configuration: config)
         webView.navigationDelegate = host
         var window: NSWindow?
@@ -217,6 +220,17 @@ final class MermaidTemplateTests: XCTestCase {
         XCTAssertEqual(report?.rendered, true, "\(String(describing: body))")
         XCTAssertGreaterThan(report?.height ?? 0, 10)
         XCTAssertEqual(evaluate("document.querySelector('#output svg') !== null", on: page) as? Bool, true)
+    }
+
+    /// The inline diagram's page reaches its coordinator through a weak
+    /// forwarder (T10: WebKit keeps the page's controller, and with a direct
+    /// handler the closed document, after the web view is gone): the reports
+    /// arrive as they did.
+    func testAReportReachesItsHostThroughTheWeakForwarder() {
+        let page = load(width: 532, forwarded: true)
+        let report = render(Self.flowchart, on: page).flatMap(BlockLayout.Mermaid.RenderReport.init(messageBody:))
+        XCTAssertEqual(report?.rendered, true)
+        XCTAssertGreaterThan(report?.height ?? 0, 10)
     }
 
     // MARK: The error text of a broken diagram

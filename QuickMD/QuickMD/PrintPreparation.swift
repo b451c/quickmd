@@ -431,6 +431,15 @@ final class WaitingToast {
 
 // MARK: - The window's side of Print and Export
 
+/// The focused document's file URL for print / PDF export, so relative image
+/// paths resolve against the document's folder (before #32 no document URL
+/// reached the export path and every relative image printed as a placeholder).
+/// Wrapped because the value is optional (untitled buffers) and the optional
+/// `focusedSceneValue(_:_:)` overload is macOS 14+ — see `FocusedExportNameKey` (MarkdownExport.swift).
+struct ExportDocumentLocation {
+    let url: URL?
+}
+
 /// The focused document window as Print and Export as PDF need it AFTER the
 /// command: their diagrams render for up to 20 s, and by then the window may
 /// show other text (a reload, a Source Edit save) or be editing.

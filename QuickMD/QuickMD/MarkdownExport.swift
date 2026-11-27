@@ -3,43 +3,51 @@ import AppKit
 import os
 
 // MARK: - Focused Value Keys (multi-window document context)
+//
+// A menu command's key carries a `FocusedDocumentAction` (or its argument
+// variant): a weak relay and a plain command, never a closure. A closure built
+// in the document view's body would capture the whole document and outlive
+// its window in the menu (T10, `DocumentLifetime.swift`). Every key here is
+// listed, with its value type, in `DocumentLifetimeTests`' focused-value
+// registry, which reads these declarations: a new key fails there until it is
+// listed as a command or as plain values.
 
 struct FocusedDocumentTextKey: FocusedValueKey {
     typealias Value = String
 }
 
 struct FocusedSearchActionKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 struct FocusedToggleToCKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 struct FocusedCopyDocumentActionKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 struct FocusedToggleDocumentListKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 struct FocusedOpenInExternalEditorKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 /// View ▸ Reload (⌘R) and the reload pill.
 struct FocusedReloadDocumentKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 struct FocusedZoomActionKey: FocusedValueKey {
-    typealias Value = (MarkdownZoom) -> Void
+    typealias Value = FocusedDocumentArgumentAction<MarkdownZoom>
 }
 
 /// ⌘⇧R — enter or leave distraction-free reading in the FOCUSED document only.
 struct FocusedToggleReadingModeKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 /// Reading mode's current state, so the View menu item can read "Reading Mode" or
@@ -58,14 +66,9 @@ struct FocusedExportNameKey: FocusedValueKey {
     typealias Value = String
 }
 
-/// The focused document's file URL for print / PDF export, so relative image
-/// paths resolve against the document's folder (before #32 no document URL
-/// reached the export path and every relative image printed as a placeholder).
-/// Wrapped because the value is optional (untitled buffers) and the optional
-/// `focusedSceneValue(_:_:)` overload is macOS 14+ — see `FocusedExportNameKey`.
-struct ExportDocumentLocation {
-    let url: URL?
-}
+// `ExportDocumentLocation` (the value below) lives in PrintPreparation.swift,
+// beside `ExportWindowContext`: both targets compile it, so the focused-value
+// registry test can check it is plain values.
 
 struct FocusedExportDocumentLocationKey: FocusedValueKey {
     typealias Value = ExportDocumentLocation
@@ -82,23 +85,23 @@ struct FocusedSourceEditStateKey: FocusedValueKey {
 
 /// ⌥⌘E — enter or leave Source Edit in the FOCUSED document only.
 struct FocusedToggleSourceEditKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 /// ⌥⇧⌘E — Source Edit side by side with the rendered document, or back to
 /// the editor only, in the FOCUSED document only.
 struct FocusedToggleSideBySideKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 /// ⌘S while editing.
 struct FocusedSaveSourceKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 /// File ▸ Discard Changes while editing.
 struct FocusedDiscardSourceChangesKey: FocusedValueKey {
-    typealias Value = () -> Void
+    typealias Value = FocusedDocumentAction
 }
 
 /// View ▸ Fold All Sections / Unfold All Sections, in the FOCUSED document
@@ -109,7 +112,7 @@ struct FocusedFoldMenuStateKey: FocusedValueKey {
 }
 
 struct FocusedFoldAllActionKey: FocusedValueKey {
-    typealias Value = (FoldAllCommand) -> Void
+    typealias Value = FocusedDocumentArgumentAction<FoldAllCommand>
 }
 
 /// Go ▸ Back / Forward (⌘[ / ⌘]), in the FOCUSED document only.
@@ -120,7 +123,7 @@ struct FocusedNavigationMenuStateKey: FocusedValueKey {
 }
 
 struct FocusedNavigationActionKey: FocusedValueKey {
-    typealias Value = (NavigationCommand) -> Void
+    typealias Value = FocusedDocumentArgumentAction<NavigationCommand>
 }
 
 extension FocusedValues {
@@ -128,7 +131,7 @@ extension FocusedValues {
         get { self[FocusedNavigationMenuStateKey.self] }
         set { self[FocusedNavigationMenuStateKey.self] = newValue }
     }
-    var navigationAction: ((NavigationCommand) -> Void)? {
+    var navigationAction: FocusedDocumentArgumentAction<NavigationCommand>? {
         get { self[FocusedNavigationActionKey.self] }
         set { self[FocusedNavigationActionKey.self] = newValue }
     }
@@ -136,19 +139,19 @@ extension FocusedValues {
         get { self[FocusedSourceEditStateKey.self] }
         set { self[FocusedSourceEditStateKey.self] = newValue }
     }
-    var toggleSourceEditAction: (() -> Void)? {
+    var toggleSourceEditAction: FocusedDocumentAction? {
         get { self[FocusedToggleSourceEditKey.self] }
         set { self[FocusedToggleSourceEditKey.self] = newValue }
     }
-    var toggleSideBySideAction: (() -> Void)? {
+    var toggleSideBySideAction: FocusedDocumentAction? {
         get { self[FocusedToggleSideBySideKey.self] }
         set { self[FocusedToggleSideBySideKey.self] = newValue }
     }
-    var saveSourceAction: (() -> Void)? {
+    var saveSourceAction: FocusedDocumentAction? {
         get { self[FocusedSaveSourceKey.self] }
         set { self[FocusedSaveSourceKey.self] = newValue }
     }
-    var discardSourceChangesAction: (() -> Void)? {
+    var discardSourceChangesAction: FocusedDocumentAction? {
         get { self[FocusedDiscardSourceChangesKey.self] }
         set { self[FocusedDiscardSourceChangesKey.self] = newValue }
     }
@@ -168,35 +171,35 @@ extension FocusedValues {
         get { self[FocusedExportWindowContextKey.self] }
         set { self[FocusedExportWindowContextKey.self] = newValue }
     }
-    var searchAction: (() -> Void)? {
+    var searchAction: FocusedDocumentAction? {
         get { self[FocusedSearchActionKey.self] }
         set { self[FocusedSearchActionKey.self] = newValue }
     }
-    var toggleToCAction: (() -> Void)? {
+    var toggleToCAction: FocusedDocumentAction? {
         get { self[FocusedToggleToCKey.self] }
         set { self[FocusedToggleToCKey.self] = newValue }
     }
-    var copyDocumentAction: (() -> Void)? {
+    var copyDocumentAction: FocusedDocumentAction? {
         get { self[FocusedCopyDocumentActionKey.self] }
         set { self[FocusedCopyDocumentActionKey.self] = newValue }
     }
-    var toggleDocumentListAction: (() -> Void)? {
+    var toggleDocumentListAction: FocusedDocumentAction? {
         get { self[FocusedToggleDocumentListKey.self] }
         set { self[FocusedToggleDocumentListKey.self] = newValue }
     }
-    var openInExternalEditorAction: (() -> Void)? {
+    var openInExternalEditorAction: FocusedDocumentAction? {
         get { self[FocusedOpenInExternalEditorKey.self] }
         set { self[FocusedOpenInExternalEditorKey.self] = newValue }
     }
-    var reloadDocumentAction: (() -> Void)? {
+    var reloadDocumentAction: FocusedDocumentAction? {
         get { self[FocusedReloadDocumentKey.self] }
         set { self[FocusedReloadDocumentKey.self] = newValue }
     }
-    var zoomAction: ((MarkdownZoom) -> Void)? {
+    var zoomAction: FocusedDocumentArgumentAction<MarkdownZoom>? {
         get { self[FocusedZoomActionKey.self] }
         set { self[FocusedZoomActionKey.self] = newValue }
     }
-    var toggleReadingModeAction: (() -> Void)? {
+    var toggleReadingModeAction: FocusedDocumentAction? {
         get { self[FocusedToggleReadingModeKey.self] }
         set { self[FocusedToggleReadingModeKey.self] = newValue }
     }
@@ -208,7 +211,7 @@ extension FocusedValues {
         get { self[FocusedFoldMenuStateKey.self] }
         set { self[FocusedFoldMenuStateKey.self] = newValue }
     }
-    var foldAllAction: ((FoldAllCommand) -> Void)? {
+    var foldAllAction: FocusedDocumentArgumentAction<FoldAllCommand>? {
         get { self[FocusedFoldAllActionKey.self] }
         set { self[FocusedFoldAllActionKey.self] = newValue }
     }
