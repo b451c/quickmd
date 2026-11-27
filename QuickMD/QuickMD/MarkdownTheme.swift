@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // MARK: - Theme Name (built-in identifiers)
@@ -328,6 +329,139 @@ struct MarkdownTheme: Sendable, Identifiable {
 
     // Setext underlines (`===`, `---`, since 1.17 also `-` and `--`) are read
     // by one byte scan, `MarkdownBlockParser.SetextUnderline` (v1.17).
+}
+
+// MARK: - Readable roles (v1.17)
+
+/// A theme's colour roles as they must be drawn to read: every role that
+/// draws TEXT at WCAG AA (4.5 : 1) on each ground it is drawn on, the
+/// checked box glyph at 3 : 1 (WCAG's non-text contrast).
+///
+/// A role's uses grew over the releases while its colour stayed the one a
+/// palette chose for muted chrome: the secondary colour draws the whole
+/// footnotes list, done task items, captions, image placeholders, the code
+/// label and front-matter keys (audit of 2026-11-27: Nord's #4C566A read at
+/// 1.69 : 1 on its page, Solarized Light's body text at 4.13). One rule
+/// for "a colour that does not read on its ground", the one a formula's
+/// author colours follow (`MathColorRule.adjusted`, the owner's board of
+/// 2026-11-26): the colour keeps its hue and only its OKLCH lightness moves,
+/// exactly as far as the ground needs; a colour that reads is drawn as
+/// written.
+///
+/// The grounds are the ones the views paint (`grounds(of:in:)`); a role
+/// drawn on several takes the move its worst one needs. The quote colour is
+/// not a role here: it draws the quote bars (decorative, left as written)
+/// and Source Edit's tint, which the editor makes readable itself.
+enum ReadableRoles {
+    /// The roles a reader reads (and the checked box, which shows a state).
+    enum Role: CaseIterable {
+        case text, secondaryText, link, keyword, string, comment, number, type, checkbox
+    }
+
+    /// What `role` must reach on each of its grounds.
+    static func minimumContrast(of role: Role) -> CGFloat {
+        role == .checkbox ? 3 : MathColorRule.minimumContrast
+    }
+
+    /// What `role` is drawn on in `theme`, the page first:
+    /// - text: paragraphs, headings, quotes, table cells (page), code blocks
+    ///   and inline code (code background), header cells (band), alert
+    ///   bodies (each kind's tint);
+    /// - secondary text: footnotes, done items, captions, keys, rules (page);
+    ///   the code label, image placeholders, the folded hint (code
+    ///   background);
+    /// - link: the page, the header band, the alert tints;
+    /// - the five token colours: the code background (the keyword colour
+    ///   also tints Source Edit's headings, on the page);
+    /// - the checked box: the page.
+    static func grounds(of role: Role, in theme: MarkdownTheme) -> [NSColor] {
+        let page = MathGround.page(theme)
+        let code = MathGround.composite(NSColor(theme.codeBackgroundColor), over: page)
+        let header = MathGround.tableHeader(theme)
+        let alerts = AlertKind.allCases.map { MathGround.alert($0, theme: theme) }
+        switch role {
+        case .text: return [page, code, header] + alerts
+        case .secondaryText: return [page, code]
+        case .link: return [page, header] + alerts
+        case .keyword: return [code, page]
+        case .string, .comment, .number, .type: return [code]
+        case .checkbox: return [page]
+        }
+    }
+
+    static func color(of role: Role, in theme: MarkdownTheme) -> Color {
+        switch role {
+        case .text: return theme.textColor
+        case .secondaryText: return theme.secondaryTextColor
+        case .link: return theme.linkColor
+        case .keyword: return theme.keywordColor
+        case .string: return theme.stringColor
+        case .comment: return theme.commentColor
+        case .number: return theme.numberColor
+        case .type: return theme.typeColor
+        case .checkbox: return theme.checkboxColor
+        }
+    }
+
+    /// `color` as it must be drawn to reach `minimum` on every one of
+    /// `grounds`: the very object when it does; else its OKLCH lightness
+    /// moved, ground by ground, only as far as each needs
+    /// (`MathColorRule.adjusted`), never to less contrast on a ground than
+    /// it had there.
+    static func floored(_ color: NSColor, on grounds: [NSColor],
+                        minimum: CGFloat = MathColorRule.minimumContrast) -> NSColor {
+        var drawn = color
+        for ground in grounds {
+            guard let ratio = MathColorRule.contrast(drawn, on: ground), ratio < minimum,
+                  let srgb = drawn.usingColorSpace(.sRGB), let back = ground.usingColorSpace(.sRGB) else { continue }
+            let groundIsDark = (MathColorRule.contrast(.white, on: back) ?? 0)
+                > (MathColorRule.contrast(.black, on: back) ?? 0)
+            let made = MathColorRule.adjusted(srgb, on: back, lighter: groundIsDark, target: minimum)
+            if (MathColorRule.contrast(made, on: back) ?? 0) > ratio { drawn = made }
+        }
+        return drawn
+    }
+
+    #if DEBUG
+    /// Tests: how many themes `readable` resolved (it runs once per theme
+    /// load, never per block or per draw).
+    static var resolutionsForTesting = 0
+    #endif
+
+    /// `theme` with every role that does not read moved until it does
+    /// (`floored`); a role that reads comes back as the very `Color` it was,
+    /// and every other field — the grounds, the border, the quote colour,
+    /// the fonts, the name — as it is.
+    static func readable(_ theme: MarkdownTheme) -> MarkdownTheme {
+        #if DEBUG
+        resolutionsForTesting += 1
+        #endif
+        func resolved(_ role: Role) -> Color {
+            let written = color(of: role, in: theme)
+            let ns = NSColor(written)
+            let drawn = floored(ns, on: grounds(of: role, in: theme), minimum: minimumContrast(of: role))
+            return drawn === ns ? written : Color(nsColor: drawn)
+        }
+        return MarkdownTheme(
+            name: theme.name,
+            isDark: theme.isDark,
+            textColor: resolved(.text),
+            secondaryTextColor: resolved(.secondaryText),
+            linkColor: resolved(.link),
+            blockquoteColor: theme.blockquoteColor,
+            backgroundColor: theme.backgroundColor,
+            codeBackgroundColor: theme.codeBackgroundColor,
+            headerBackgroundColor: theme.headerBackgroundColor,
+            borderColor: theme.borderColor,
+            keywordColor: resolved(.keyword),
+            stringColor: resolved(.string),
+            commentColor: resolved(.comment),
+            numberColor: resolved(.number),
+            typeColor: resolved(.type),
+            checkboxColor: resolved(.checkbox),
+            fonts: theme.fonts
+        )
+    }
 }
 
 // MARK: - Color Hex Extension

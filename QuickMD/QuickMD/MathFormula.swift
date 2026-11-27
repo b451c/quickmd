@@ -111,15 +111,17 @@ enum MathColorRule {
     }
 
     /// `written` (sRGB) with its OKLCH lightness moved only as far as
-    /// `minimumContrast` against `ground` needs: lighter on a dark ground,
+    /// `target` (`minimumContrast` unless asked; a theme's non-text roles
+    /// ask for 3 : 1, `ReadableRoles`) against `ground` needs: lighter on a dark ground,
     /// darker on a light one — the other way when that end cannot reach it
     /// (a mid-tone box); black or white when neither can. Hue kept, chroma
     /// kept unless sRGB cannot hold it at that lightness (then the most it
     /// can, same lightness and hue). Two fixed bisections: deterministic.
-    static func adjusted(_ written: NSColor, on ground: NSColor, lighter: Bool) -> NSColor {
+    static func adjusted(_ written: NSColor, on ground: NSColor, lighter: Bool,
+                         target: CGFloat = minimumContrast) -> NSColor {
         let start = OKLCH(written)
         func reaches(_ lightness: Double) -> Bool {
-            (contrast(start.color(lightness: lightness), on: ground) ?? 0) >= minimumContrast
+            (contrast(start.color(lightness: lightness), on: ground) ?? 0) >= target
         }
         var lighter = lighter
         if !reaches(lighter ? 1 : 0) { lighter.toggle() }

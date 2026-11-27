@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 
 /// Document decoding/normalization + custom-theme validation tests.
@@ -120,5 +122,135 @@ final class DocumentAndThemeTests: XCTestCase {
             XCTAssertEqual(MarkdownTheme.windowColorScheme(forThemeNamed: name),
                            theme.isDark ? .dark : .light, name)
         }
+    }
+}
+
+/// A theme's colour roles as they must be drawn to read (`ReadableRoles`,
+/// audit of 2026-11-27): text at 4.5 : 1 on each ground it is drawn on, the
+/// checked box at 3 : 1; the formula colours' rule (lightness only, hue
+/// kept). Roles and ratios only, each palette on its own side.
+final class ReadableRolesTests: XCTestCase {
+
+    func builtInThemes() -> [MarkdownTheme] {
+        ThemeName.allBuiltIn.flatMap { name in
+            name == ThemeName.auto
+                ? [MarkdownTheme.theme(named: name, colorScheme: .light), MarkdownTheme.theme(named: name, colorScheme: .dark)]
+                : [MarkdownTheme.theme(named: name, colorScheme: .light)]
+        }
+    }
+
+    func onItsSide(_ theme: MarkdownTheme, _ body: () -> Void) {
+        NSAppearance(named: theme.isDark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance(body)
+    }
+
+    func label(_ theme: MarkdownTheme) -> String { "\(theme.name)\(theme.isDark ? " dark" : " light")" }
+
+    func contrast(_ color: NSColor, _ ground: NSColor) -> CGFloat { MathColorRule.contrast(color, on: ground) ?? 0 }
+
+    func worst(_ color: NSColor, _ grounds: [NSColor]) -> CGFloat { grounds.map { contrast(color, $0) }.min() ?? 0 }
+
+    /// The same sRGB colour (components within a 16-bit step).
+    func same(_ a: NSColor, _ b: NSColor) -> Bool {
+        guard let x = a.usingColorSpace(.sRGB), let y = b.usingColorSpace(.sRGB) else { return false }
+        return zip([x.redComponent, x.greenComponent, x.blueComponent, x.alphaComponent],
+                   [y.redComponent, y.greenComponent, y.blueComponent, y.alphaComponent]).allSatisfy { abs($0 - $1) < 1e-5 }
+    }
+
+    /// Every role at its minimum on every ground of `theme`, except `exempt`.
+    func assertReads(_ theme: MarkdownTheme, exempt: Set<ReadableRoles.Role> = [],
+                     file: StaticString = #filePath, line: UInt = #line) {
+        for role in ReadableRoles.Role.allCases where !exempt.contains(role) {
+            let color = NSColor(ReadableRoles.color(of: role, in: theme))
+            for (index, ground) in ReadableRoles.grounds(of: role, in: theme).enumerated() {
+                XCTAssertGreaterThanOrEqual(contrast(color, ground), ReadableRoles.minimumContrast(of: role),
+                                            "\(label(theme)): \(role) on ground \(index)", file: file, line: line)
+            }
+        }
+    }
+
+    // MARK: The rule
+
+    /// A colour that reads on all its grounds comes back as the very
+    /// object: nothing is computed into what the author wrote.
+    func testAColourThatReadsIsDrawnAsWritten() {
+        let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .light)
+        let grounds = ReadableRoles.grounds(of: .text, in: theme)
+        let text = NSColor(theme.textColor)
+        XCTAssertGreaterThanOrEqual(worst(text, grounds), 4.5, "precondition")
+        XCTAssertTrue(ReadableRoles.floored(text, on: grounds) === text)
+    }
+
+    /// A colour that does not read keeps its hue, and only its lightness
+    /// moves, until its WORST ground reaches the minimum, exactly: a
+    /// lighter colour on a dark ground, a darker one on a light ground.
+    func testAColourThatDoesNotReadMovesOnlyItsLightnessUntilTheWorstGroundReads() throws {
+        for name in [ThemeName.nord, ThemeName.solarizedLight] {
+            let theme = MarkdownTheme.theme(named: name, colorScheme: .light)
+            let grounds = ReadableRoles.grounds(of: .secondaryText, in: theme)
+            let page = try XCTUnwrap(grounds.first?.usingColorSpace(.sRGB))
+            // A tone close to the page's own: the page shifted a fifth of the way to the far end.
+            let faint = try XCTUnwrap(page.blended(withFraction: 0.2, of: theme.isDark ? .white : .black))
+            XCTAssertLessThan(worst(faint, grounds), 2, "precondition: \(name)")
+            let drawn = ReadableRoles.floored(faint, on: grounds)
+            XCTAssertEqual(worst(drawn, grounds), 4.5, accuracy: 0.02, "\(name): exactly as far as 4.5 on the worst ground")
+            XCTAssertEqual(MathColorRule.OKLCH(drawn).hue, MathColorRule.OKLCH(faint).hue, accuracy: 0.05, "\(name): hue")
+            XCTAssertEqual(MathColorRule.OKLCH(drawn).lightness > MathColorRule.OKLCH(faint).lightness, theme.isDark,
+                           "\(name): lighter on a dark page, darker on a light one")
+        }
+    }
+
+    /// The checked box shows a state, not text: WCAG's 3 : 1 for non-text,
+    /// and the same rule reaches it exactly.
+    func testTheCheckedBoxNeedsThreeToOne() throws {
+        XCTAssertEqual(ReadableRoles.minimumContrast(of: .checkbox), 3)
+        for role in ReadableRoles.Role.allCases where role != .checkbox {
+            XCTAssertEqual(ReadableRoles.minimumContrast(of: role), MathColorRule.minimumContrast, "\(role)")
+        }
+        let theme = MarkdownTheme.theme(named: ThemeName.github, colorScheme: .light)
+        let page = try XCTUnwrap(MathGround.page(theme).usingColorSpace(.sRGB))
+        let faint = try XCTUnwrap(page.blended(withFraction: 0.15, of: .black))
+        let drawn = ReadableRoles.floored(faint, on: [page], minimum: 3)
+        XCTAssertEqual(contrast(drawn, page), 3, accuracy: 0.02)
+    }
+
+    /// The grounds are the ones the views paint, the page first: the
+    /// secondary colour also on the code background (the code label), the
+    /// text colour on the header band and every alert tint, the keyword
+    /// colour on the page too (Source Edit's heading tint).
+    func testTheGroundsAreThePageTheCodeBoxTheHeaderBandAndTheAlertTints() {
+        let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .light)
+        let page = MathGround.page(theme)
+        let code = MathGround.composite(NSColor(theme.codeBackgroundColor), over: page)
+        let alerts = AlertKind.allCases.map { MathGround.alert($0, theme: theme) }
+        XCTAssertEqual(ReadableRoles.grounds(of: .text, in: theme), [page, code, MathGround.tableHeader(theme)] + alerts)
+        XCTAssertEqual(ReadableRoles.grounds(of: .secondaryText, in: theme), [page, code])
+        XCTAssertEqual(ReadableRoles.grounds(of: .link, in: theme), [page, MathGround.tableHeader(theme)] + alerts)
+        XCTAssertEqual(ReadableRoles.grounds(of: .keyword, in: theme), [code, page])
+        for role in [ReadableRoles.Role.string, .comment, .number, .type] {
+            XCTAssertEqual(ReadableRoles.grounds(of: role, in: theme), [code], "\(role)")
+        }
+        XCTAssertEqual(ReadableRoles.grounds(of: .checkbox, in: theme), [page])
+    }
+
+    /// `readable` moves only the roles that do not read; the grounds, the
+    /// border, the quote colour, the name and the fonts are the theme's.
+    func testReadableMovesOnlyTheRolesThatDoNotRead() {
+        let theme = MarkdownTheme.theme(named: ThemeName.github, colorScheme: .light)
+        let made = ReadableRoles.readable(theme)
+        assertReads(made)
+        for role in ReadableRoles.Role.allCases {
+            let written = NSColor(ReadableRoles.color(of: role, in: theme))
+            if worst(written, ReadableRoles.grounds(of: role, in: theme)) >= ReadableRoles.minimumContrast(of: role) {
+                XCTAssertEqual(ReadableRoles.color(of: role, in: made), ReadableRoles.color(of: role, in: theme), "\(role)")
+            }
+        }
+        XCTAssertEqual(made.backgroundColor, theme.backgroundColor)
+        XCTAssertEqual(made.codeBackgroundColor, theme.codeBackgroundColor)
+        XCTAssertEqual(made.headerBackgroundColor, theme.headerBackgroundColor)
+        XCTAssertEqual(made.borderColor, theme.borderColor)
+        XCTAssertEqual(made.blockquoteColor, theme.blockquoteColor)
+        XCTAssertEqual(made.name, theme.name)
+        XCTAssertEqual(made.isDark, theme.isDark)
+        XCTAssertEqual(made.fonts, theme.fonts)
     }
 }
