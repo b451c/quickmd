@@ -286,6 +286,35 @@ final class QuoteListTests: XCTestCase {
         XCTAssertGreaterThan(ink.height, 6 * 14, "the items wrap")
     }
 
+    /// The gap above a list in a quote is the quote's own (owner's decision,
+    /// 2026-11-27: no rhythm change): right under a paragraph line the list
+    /// follows on the next line with no gap, as a second line of the
+    /// paragraph would (`> para\⏎> b`); a blank `>` line between them gives
+    /// exactly the gap between two paragraphs of a quote (`> para⏎>⏎> b`) —
+    /// in a quote and in an alert.
+    func testABlankQuoteLineGivesAListTheParagraphGap() throws {
+        func row(_ markdown: String) throws -> (lines: [String], height: CGFloat) {
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            let string = try XCTUnwrap(measured.converted[blocks[0].id], markdown.debugDescription)
+            return (lines(string), measured.table.heights[0])
+        }
+        for opening in ["", "> [!NOTE]\n"] {
+            let tight = try row(opening + "> para\n> - a")
+            let spaced = try row(opening + "> para\n>\n> - a")
+            let oneParagraph = try row(opening + "> para\\\n> b")
+            let twoParagraphs = try row(opening + "> para\n>\n> b")
+            XCTAssertEqual(tight.lines, ["para", "• a"], opening)
+            XCTAssertEqual(spaced.lines, ["para", " ", "• a"], opening)
+            XCTAssertEqual(oneParagraph.lines, ["para", "b"], opening)
+            XCTAssertEqual(twoParagraphs.lines, ["para", " ", "b"], opening)
+            XCTAssertEqual(tight.height, oneParagraph.height, opening)
+            XCTAssertEqual(spaced.height, twoParagraphs.height, opening)
+            XCTAssertLessThan(tight.height, spaced.height, opening)
+        }
+    }
+
     /// A task box inside a quote or an alert keeps the plain line's height,
     /// as outside one (`TaskBoxLine`): the boxes are tagged in the shown
     /// string, and the measured rows of `- [ ] a` / `- [x] b` are those of
