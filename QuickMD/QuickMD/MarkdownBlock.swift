@@ -171,7 +171,8 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// it inside the `<li>`. 0 outside a list. Set by the parser alone
     /// (`renderPendingRows`) on the kinds `MarkdownBlockParser.startsAtItemText`
     /// names — code, pictures, picture rows, tables, quotes, alerts, `$$`,
-    /// svg, diagrams, a `<details>` summary row; a paragraph row carries its
+    /// svg, diagrams, a `<details>` summary row, a definition list; a
+    /// paragraph row carries its
     /// item's x in its paragraph style instead — in points at the parse's
     /// zoom (like every font size in the rendered strings: zoom re-parses).
     /// The view pads and the measurer narrows the block by

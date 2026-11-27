@@ -28,21 +28,6 @@ enum FootnoteNoteAttribute: AttributedStringKey {
     static let name = "qmdFootnoteNote"
 }
 
-extension AttributeScopes {
-    /// What a document text view's string carries (`BlockTextConverter`):
-    /// AppKit's attributes, and the footnote marks — which run is a
-    /// reference to which note, which line starts which note. They draw and
-    /// lay out nothing (as `.qmdInlineMathSource`); RTF and plain copies
-    /// leave them out.
-    struct DocumentTextAttributes: AttributeScope {
-        let appKit: AttributeScopes.AppKitAttributes
-        let footnoteNumber: FootnoteNumberAttribute
-        let footnoteNote: FootnoteNoteAttribute
-    }
-
-    var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
-}
-
 extension NSAttributedString.Key {
     /// `FootnoteNumberAttribute` in a text view's string.
     static let qmdFootnoteNumber = NSAttributedString.Key(FootnoteNumberAttribute.name)

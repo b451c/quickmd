@@ -319,7 +319,7 @@ final class FootnoteLinksTests: XCTestCase {
         }
         XCTAssertEqual(PrintPreparation.printable(parse("No notes.\n")).count, 1)
 
-        let prepared = await PrintPreparation.prepare(documentText: Self.document) { _ in [:] }
+        let prepared = await PrintPreparation.prepare(documentText: Self.document) { _ in DiagramPictures.Collected() }
         guard case .text(let preparedList)? = prepared.blocks.last?.content else { return XCTFail("list") }
         XCTAssertFalse(String(preparedList.characters).contains("\u{21A9}"), "Print and Export as PDF")
     }
