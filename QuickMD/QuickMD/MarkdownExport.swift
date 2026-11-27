@@ -740,7 +740,7 @@ struct PrintableBlockquoteView: View {
                     }
                 }
             }
-            .padding(.leading, Metrics.leadingInset(listInset: listIndent))
+            .padding(.leading, Metrics.printedLeadingInset(printedListIndent: listIndent))
             .padding(.vertical, Metrics.verticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -856,10 +856,11 @@ class PDFExportManager {
     /// writes its file. While diagrams render the window shows "Preparing
     /// diagrams…" (`WaitingToast`).
     ///
-    /// The look (`ExportOptions`) is decided once, at the command — the
-    /// pages are prepared while the panel is up (T3f) — the standard light
-    /// print look, or, when the reader asked for it (for now the defaults key
-    /// `ExportOptions.usesCurrentThemeKey`), the theme the window shows.
+    /// The look (`ExportOptions`) is the save panel's choice
+    /// (`ExportPanelChoices`, its accessory): the standard light print look,
+    /// or the theme the window shows. The pages are prepared from the moment
+    /// the panel opens, in the choices at the command, and again at Save when
+    /// the reader changed them (or the window's theme changed) meanwhile.
     static func exportToPDF(documentText: String, suggestedName: String = "document",
                             documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
@@ -881,25 +882,26 @@ class PDFExportManager {
             return
         }
 
-        // The look is decided here, once, with the command (T3f prepares the
-        // pages from the moment the panel opens, as with the fonts): the
-        // standard light print look, or — when the reader asked for it (for
-        // now the defaults key `ExportOptions.usesCurrentThemeKey`) — the
-        // theme the window shows; page numbers when asked
-        // (`ExportOptions.pageNumbersKey`); the document's name as the title.
-        let options = ExportOptions.forExport(usesCurrentTheme: ExportOptions.usesCurrentTheme(),
-                                              windowTheme: context?.theme(),
-                                              pageNumbers: ExportOptions.pageNumbers(),
-                                              title: suggestedName)
+        // The panel's choices (`ExportPanelChoices`): as the reader last saved
+        // them, for the theme the window shows at the command. The pages are
+        // prepared in those from the moment the panel opens (T3f); Save
+        // prepares again when the choices or the theme changed meanwhile.
+        let themeAtCommand = context?.theme()
+        let choicesAtCommand = ExportPanelChoices.atCommand(windowTheme: themeAtCommand)
+        let accessory = ExportPanelAccessory(choices: choicesAtCommand)
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.pdf]
         savePanel.nameFieldStringValue = "\(suggestedName).pdf"
         savePanel.title = "Export as PDF"
         savePanel.message = "Choose a location to save the PDF"
+        savePanel.accessoryView = accessory?.view
         savePanels[key] = savePanel
         // The pages are prepared while the reader picks a place (T3f): from
-        // the moment the panel opens, with the text at the command.
-        let early = EarlyExportPreparation(text: documentText) { await Self.prepare(documentText: $0, options: options) }
+        // the moment the panel opens, with the text and choices at the command.
+        let early = EarlyExportPreparation(text: documentText,
+                                           options: choicesAtCommand.options(windowTheme: themeAtCommand)) {
+            await Self.prepare(documentText: $0, options: $1)
+        }
 
         savePanel.begin { response in
             let url = response == .OK ? savePanel.url : nil
@@ -916,7 +918,13 @@ class PDFExportManager {
                     toast.begin()
                 }
                 defer { waitingToasts[key] = nil }
-                let pages = await early.pages(afterPanelSaving: text)
+                // The boxes as the reader left them: remembered on Save only;
+                // the theme the window shows now (the command's if it closed).
+                let choices = accessory?.choices ?? choicesAtCommand
+                choices.panelEnded(saving: url != nil)
+                let options = choices.options(windowTheme: target.context?.theme() ?? themeAtCommand,
+                                              title: suggestedName)
+                let pages = await early.pages(afterPanelSaving: text, options: options)
                 toast?.end()
                 guard let url, let document = pages else { return }
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
@@ -1472,7 +1480,7 @@ struct PrintableQuotedFormula: View {
     /// (`boxed` false), the window's indent — and 3 + 8 per level bar, and
     /// less the printed indent of the list item that owns the block.
     static func bodyWidth(level: Int, listIndent: CGFloat = 0, boxed: Bool = true) -> CGFloat {
-        let inset = boxed ? 24 : BlockLayout.Quote.leadingInset(listInset: listIndent)
+        let inset = boxed ? 24 : BlockLayout.Quote.printedLeadingInset(printedListIndent: listIndent)
         return PrintableMath.columnWidth - listIndent - inset - CGFloat(level) * 11
     }
 

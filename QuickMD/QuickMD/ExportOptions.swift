@@ -74,10 +74,10 @@ struct ExportOptions {
         return options
     }
 
-    /// TEMPORARY switch until the save panel's control is decided (O7): a
-    /// Bool in the defaults (or `-exportPDFUsesCurrentTheme YES` on the
-    /// command line, the argument domain). Off by default. The control, when
-    /// built, is meant to remember the reader's choice under this key.
+    /// The save panel's "Use the current theme" box, as the reader last
+    /// SAVED it (`ExportPanelChoices`): a Bool in the defaults, off by
+    /// default (`-exportPDFUsesCurrentTheme YES` on the command line, the
+    /// argument domain, wins for a run).
     static let usesCurrentThemeKey = "exportPDFUsesCurrentTheme"
 
     static func usesCurrentTheme(in defaults: UserDefaults = .standard) -> Bool {
@@ -92,6 +92,43 @@ struct ExportOptions {
         defaults.bool(forKey: pageNumbersKey)
     }
 }
+
+// MARK: - Same preparation
+
+// Export as PDF prepares its document while the save panel is up, from the
+// options at the command; the reader may change them in the panel (a box),
+// or the window's theme may change meanwhile. What a preparation makes
+// depends on the THEME only — the parse stamps its colours and fonts, the
+// diagrams render on its side — while the palette, page numbers, outline and
+// title are applied when the pages are drawn. So Save always draws in the
+// options at Save (never the early look), and prepares again only when their
+// theme differs (`PrintPreparation.exportPreparation`).
+extension ExportOptions {
+    /// Would `other` prepare the same document: the same theme, every stored
+    /// value of it (`MarkdownTheme.drawsLike`).
+    func preparesLike(_ other: ExportOptions) -> Bool {
+        theme.drawsLike(other.theme)
+    }
+}
+
+extension MarkdownTheme {
+    /// Every stored value of the theme, compared (`ExportOptions.preparesLike`;
+    /// a test counts them, so a new one cannot be missed). Not `Equatable`:
+    /// SwiftUI compares the views' inputs, and the theme stays out of that.
+    func drawsLike(_ other: MarkdownTheme) -> Bool {
+        name == other.name && isDark == other.isDark && fonts == other.fonts
+            && textColor == other.textColor && secondaryTextColor == other.secondaryTextColor
+            && linkColor == other.linkColor && blockquoteColor == other.blockquoteColor
+            && backgroundColor == other.backgroundColor && codeBackgroundColor == other.codeBackgroundColor
+            && headerBackgroundColor == other.headerBackgroundColor && borderColor == other.borderColor
+            && keywordColor == other.keywordColor && stringColor == other.stringColor
+            && commentColor == other.commentColor && numberColor == other.numberColor
+            && typeColor == other.typeColor && checkboxColor == other.checkboxColor
+    }
+}
+
+/// Tests compare a written look with the one asked for, role by role.
+extension PrintPalette: Equatable {}
 
 // MARK: - The page generator's decisions
 
