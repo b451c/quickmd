@@ -3722,6 +3722,53 @@ final class MathEngineTests: XCTestCase {
             }
         }
     }
+
+    /// Round 10, M2: a width change that keeps a formula's lines typesets
+    /// nothing, and a document's broken formulas keep their pieces. B2 made
+    /// formulas break that used to fall back to one line, and while one
+    /// piece is wider than a line the lines do not depend on the column —
+    /// yet every 32 pt bucket stacked them again (a live resize of 30 wide
+    /// formulas: 991 typesets over 311 steps where 555 had been); and the
+    /// pieces were kept for 256 formulas, so a document of 500 typeset every
+    /// formula's pieces again at every width. Stacked layouts are now kept by
+    /// their lines (`stackCacheLimit`), the pieces for as many formulas as
+    /// the one-line cache keeps. Work counters, no clock. Controls: no
+    /// stacked layout kept; the pieces kept for 256 formulas.
+    @MainActor
+    func testAWidthChangeThatKeepsTheLinesTypesetsNothing() {
+        MathFormula.resetCachesForTesting()
+        let id = UUID().uuidString.prefix(8)
+        // One piece wider than a line from 250 to 479 pt (B2 widens the lines to it): the same lines throughout.
+        let latex = "E = \\left(" + (1...14).map { "a_{\($0)}" }.joined(separator: " + ") + "\\right)^2 + "
+            + (1...8).map { "b_{\($0)}" }.joined(separator: " + ") + " + \\text{\(id)}"
+        func layout(_ column: CGFloat) -> MathFormula.Typeset? {
+            MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white, columnWidth: column)
+        }
+        let first = layout(250)
+        var before = MathFormula.typesetsForTesting
+        var lineCounts = Set<Int>()
+        for column in stride(from: CGFloat(250), through: 479, by: 1) {
+            lineCounts.insert(layout(column)?.lineCount ?? 0)
+        }
+        XCTAssertEqual(lineCounts, [first?.lineCount ?? -1], "the same lines at every width")
+        XCTAssertEqual(MathFormula.typesetsForTesting - before, 0, "eight buckets, the same lines: no typeset")
+        // A document of 400 broken formulas (more than 256, fewer than the one-line cache keeps),
+        // laid out at one width and then another: the second width typesets each formula's new
+        // lines at most, never its pieces again.
+        let formulas = (0..<400).map { index in (1...24).map { "a_{\($0)}" }.joined(separator: " + ") + " = z_{\(index)}\(id)" }
+        for formula in formulas {
+            _ = MathFormula.displayLayout(formula, fontSize: 20, textColor: .black, background: .white, columnWidth: 610)
+        }
+        before = MathFormula.typesetsForTesting
+        var lines = 0
+        for formula in formulas {
+            lines += MathFormula.displayLayout(formula, fontSize: 20, textColor: .black, background: .white,
+                                               columnWidth: 400)?.lineCount ?? 0
+        }
+        XCTAssertGreaterThanOrEqual(lines, 2 * formulas.count, "broken at 400 pt")
+        XCTAssertLessThanOrEqual(MathFormula.typesetsForTesting - before, lines, "the lines at most, never the pieces")
+        XCTAssertLessThanOrEqual(MathFormula.stackedLayoutCountForTesting, MathFormula.stackCacheLimit)
+    }
 }
 
 /// A view that paints itself white (a row's background, a board's ground).

@@ -1722,6 +1722,7 @@ enum MathFormula {
         cache.removeAll()
         brokenCache.removeAll()
         breakCache.removeAll()
+        stackCache.removeAll()
     }
     #endif
 
@@ -1768,10 +1769,11 @@ enum MathFormula {
     ///   break that saves the indent it costs: a matrix after `A =`) the one
     ///   line, which `displayFrame` shrinks below the floor to the column.
     /// So nothing is ever wider than the column. Broken layouts are kept per
-    /// wrap width (`brokenCacheLimit`), the measured pieces per formula
+    /// wrap width (`brokenCacheLimit`), stacked lines by which pieces they
+    /// hold (`stackCacheLimit`), the measured pieces per formula
     /// (`breakCacheLimit`): a resize typesets only when the column crosses a
-    /// `wrapBucket` — then only the new lines — and never for a formula that
-    /// fits.
+    /// `wrapBucket` into lines not stacked before — then only those lines —
+    /// and never for a formula that fits.
     static func displayLayout(_ latex: String, fontSize: CGFloat, textColor: NSColor, background: NSColor,
                               columnWidth: CGFloat,
                               indent: CGFloat = BlockLayout.Math.continuationIndent) -> Typeset? {
@@ -1810,8 +1812,12 @@ enum MathFormula {
     private static var brokenCache: [CacheKey: CacheEntry] = [:]
 
     /// The most formulas whose pieces are kept (`BreakAnalysis`), dropped
-    /// wholesale past it.
-    static let breakCacheLimit = 256
+    /// wholesale past it: as many as `cacheLimit` keeps on one line. Every
+    /// broken formula of a document is laid out again at each width change,
+    /// so a document whose formulas all stay in that cache measures each
+    /// one's pieces once — at 256, a document of 500 broken formulas typeset
+    /// every formula's pieces again at every width (round 10, M2).
+    static let breakCacheLimit = cacheLimit
     private static var breakCache: [BreakKey: BreakEntry] = [:]
 
     #if DEBUG
@@ -1819,6 +1825,8 @@ enum MathFormula {
     static var brokenLayoutCountForTesting: Int { brokenCache.count }
     /// Tests: how many formulas' pieces are kept.
     static var breakAnalysisCountForTesting: Int { breakCache.count }
+    /// Tests: how many stacked layouts are kept.
+    static var stackedLayoutCountForTesting: Int { stackCache.count }
     #endif
 
     private struct BreakKey: Hashable {
@@ -2049,8 +2057,8 @@ enum MathFormula {
         var tried: [ClosedRange<Int>]?
         for _ in 0..<fitAttempts {
             guard let chosen = lines(bound), chosen != tried,
-                  let stacked = stack(chosen, of: analysis, list: list, fontSize: fontSize, textColor: textColor,
-                                      background: background, indent: indent) else { break }
+                  let stacked = kept(chosen, latex: latex, of: analysis, list: list, fontSize: fontSize,
+                                     textColor: textColor, background: background, indent: indent) else { break }
             made = stacked
             tried = chosen
             guard stacked.size.width > wrapWidth else { break }
@@ -2059,8 +2067,40 @@ enum MathFormula {
         if let made { return made }
         // A piece wider than the room the overhangs leave: the lines at the wrap width.
         guard let chosen = lines(wrapWidth) else { return nil }
-        return stack(chosen, of: analysis, list: list, fontSize: fontSize, textColor: textColor,
-                     background: background, indent: indent)
+        return kept(chosen, latex: latex, of: analysis, list: list, fontSize: fontSize, textColor: textColor,
+                    background: background, indent: indent)
+    }
+
+    /// `stack`, kept by the LINES (which pieces go on which line): a width
+    /// change that keeps a formula's lines typesets nothing — every width
+    /// while one piece is wider than a line (B2: the lines are filled to that
+    /// piece, whatever the column), and the buckets where a formula's lines
+    /// stay the same (round 10, M2: B2 re-stacked the same lines at every
+    /// bucket). At most `stackCacheLimit`, dropped wholesale.
+    private static func kept(_ lines: [ClosedRange<Int>], latex: String, of analysis: BreakAnalysis, list: MTMathList,
+                             fontSize: CGFloat, textColor: NSColor, background: NSColor,
+                             indent: CGFloat) -> Typeset? {
+        let key = StackKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
+                           background: CacheKey.components(background), indent: indent, lines: lines)
+        if let hit = stackCache[key] { return hit }
+        guard let made = stack(lines, of: analysis, list: list, fontSize: fontSize, textColor: textColor,
+                               background: background, indent: indent) else { return nil }
+        if stackCache.count >= stackCacheLimit { stackCache.removeAll() }
+        stackCache[key] = made
+        return made
+    }
+
+    /// The most stacked layouts kept (`kept`), dropped wholesale past it.
+    static let stackCacheLimit = 512
+    private static var stackCache: [StackKey: Typeset] = [:]
+
+    private struct StackKey: Hashable {
+        let latex: String
+        let fontSize: CGFloat
+        let textColor: [CGFloat]
+        let background: [CGFloat]
+        let indent: CGFloat
+        let lines: [ClosedRange<Int>]
     }
 
     /// How many times `brokenLines` breaks a formula narrower when its box
