@@ -465,6 +465,61 @@ final class FootnoteLinksTests: XCTestCase {
         XCTAssertEqual(aim, PendingMatchAim())
     }
 
+    // MARK: - What VoiceOver is told
+
+    /// The custom accessibility text (`AXCustom`) on each run of `text`
+    /// that has one, with the run's characters.
+    private func customTexts(_ text: NSAttributedString) -> [String] {
+        var found: [String] = []
+        text.enumerateAttribute(.accessibilityCustomText, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let words = value as? [String] else { return }
+            found.append((text.string as NSString).substring(with: range) + "=" + words.joined(separator: "|"))
+        }
+        return found
+    }
+
+    /// VoiceOver is told what a footnote link is, not only its glyph
+    /// ("superscript one", "leftwards arrow with hook"): the superscript
+    /// carries the custom text "Footnote N" (also inside an outer link's
+    /// text), the ↩ "Back to reference" — in the string the view lays out
+    /// and in what the text view gives accessibility for a range (what
+    /// `AXAttributedStringForRange` answers). The row's value, its
+    /// characters (search), its drawing and the RTF of a copy are as before.
+    func testVoiceOverIsToldWhatTheFootnoteLinksAre() throws {
+        let blocks = parse("A tide[^t] and [linked[^t]](https://example.org).\n\n[^t]: Note.\n")
+        guard case .text(let paragraph) = blocks[0].content else { return XCTFail("paragraph") }
+        let body = try NSAttributedString(paragraph, including: \.documentText)
+        XCTAssertEqual(customTexts(body), ["\u{00B9}=Footnote 1", "\u{00B9}=Footnote 1"])
+        XCTAssertEqual(body.string, "A tide\u{00B9} and linked\u{00B9}.", "the characters as before")
+
+        let list = try NSAttributedString(try list(parse()), including: \.documentText)
+        let listed = customTexts(list)
+        XCTAssertEqual(listed.filter { $0.hasSuffix("=Back to reference") }.count, 7)
+        XCTAssertTrue(listed.allSatisfy { $0 == FootnoteLinks.backLinkText + "=Back to reference" || $0 == "\u{2077}=Footnote 7" },
+                      "\(listed)")
+        XCTAssertEqual(listed.count, 8, "note 4 cites note 7")
+
+        // What accessibility is given for the whole note list.
+        let textView = DocumentCellTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        textView.configureForSelfSizing()
+        textView.installDocumentSelectionLayoutManager()
+        textView.textStorage?.setAttributedString(list)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = textView
+        defer { window.contentView = nil }
+        let given = try XCTUnwrap(textView.accessibilityAttributedString(for: NSRange(location: 0, length: list.length)))
+        XCTAssertEqual(customTexts(given), listed)
+        XCTAssertEqual(textView.accessibilityValue() as? String, list.string, "the row's value is unchanged")
+
+        // A copy's RTF carries none of it.
+        let rtf = DocumentCopyBuilder.build([.text(body), .text(list)]).rtf
+        let data = try rtf.data(from: NSRange(location: 0, length: rtf.length),
+                                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        XCTAssertEqual(customTexts(try XCTUnwrap(NSAttributedString(rtf: data, documentAttributes: nil))), [])
+    }
+
     // MARK: - No back link goes nowhere
 
     /// The notes whose ↩ the list draws.

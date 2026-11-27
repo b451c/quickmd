@@ -2390,6 +2390,8 @@ struct MarkdownRenderer: Sendable {
         attr.setDualFont(size: scaled(11), bold: true, fonts: theme.fonts)
         attr.setDualForeground(theme.linkColor)
         attr.link = FootnoteLinks.noteURL(number)
+        // VoiceOver: "Footnote 2", not "superscript two".
+        FootnoteLinks.tellAccessibility(&attr, FootnoteLinks.referenceWords(number))
         return (attr, afterBracket[afterBracket.index(after: closeIndex)...])
     }
 

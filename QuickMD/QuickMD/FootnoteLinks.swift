@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Accessibility
 
 // MARK: - Footnote links (v1.17 T2d)
 //
@@ -239,7 +240,24 @@ enum FootnoteLinks {
         link.setDualFont(size: fontSize, fonts: theme.fonts)
         link.setDualForeground(theme.linkColor)
         link.link = backURL(number)
+        tellAccessibility(&link, backLinkWords)
         return link
+    }
+
+    // MARK: What VoiceOver is told
+
+    /// What accessibility is told a reference and a back link are: their
+    /// glyphs alone read as "superscript two" and "leftwards arrow with
+    /// hook". English, like the app's other accessibility labels.
+    static func referenceWords(_ number: Int) -> String { "Footnote \(number)" }
+    static let backLinkWords = "Back to reference"
+
+    /// Puts `words` on `text` as its custom accessibility text (`AXCustom`,
+    /// in the AppKit scope, so every text view's string carries it and the
+    /// text view hands it out for its ranges, `AXAttributedStringForRange`).
+    /// Draws and lays out nothing; the RTF of a copy leaves it out.
+    static func tellAccessibility(_ text: inout AttributedString, _ words: String) {
+        text.accessibilityTextCustom = [words]
     }
 
     /// Whether `characters` under `link` are a back link, or a part of one
