@@ -485,8 +485,13 @@ struct ListMarker: Equatable {
     /// where the content starts when it is within four columns (CommonMark),
     /// the line's end when nothing follows.
     let contentStart: String.Index
-    /// Where the drawn text starts: after the marker and ONE space or tab,
-    /// as an item has always been drawn (more white space is the text's).
+    /// Where the drawn text starts (`MarkdownRenderer.drawnItem`): at the
+    /// content when it is within four columns of the marker — that white
+    /// space is the marker's ONE space, whatever was written (`-   a` draws
+    /// as `- a`, GitHub; until 1.17 the extra spaces were drawn) — else
+    /// after the marker and one space or tab: five or more columns are the
+    /// content's own indentation (indented code, D44), drawn as written.
+    /// Only the drawing: `contentColumn` decides what belongs to the item.
     let textStart: String.Index
     /// Nothing but spaces and tabs after the marker: an empty item. It
     /// draws its marker, counts in its list, cannot interrupt a paragraph
@@ -538,7 +543,7 @@ struct ListMarker: Equatable {
         let endColumn = column
         // A marker is followed by white space or ends the line.
         guard index == bytes.endIndex || bytes[index] == space || bytes[index] == tab else { return nil }
-        let textStart = index == bytes.endIndex ? index : bytes.index(after: index)
+        let afterOneSpace = index == bytes.endIndex ? index : bytes.index(after: index)
         while index < bytes.endIndex, bytes[index] == space || bytes[index] == tab {
             column += bytes[index] == tab ? 4 - column % 4 : 1
             bytes.formIndex(after: &index)
@@ -547,7 +552,8 @@ struct ListMarker: Equatable {
         let gapIsCode = column - endColumn > 4
         let contentColumn = isEmpty || gapIsCode ? endColumn + 1 : column
         return ListMarker(kind: kind, start: start, end: end, column: markerColumn, contentColumn: contentColumn,
-                          contentStart: index, textStart: textStart, isEmpty: isEmpty,
+                          contentStart: index, textStart: isEmpty || gapIsCode ? afterOneSpace : index,
+                          isEmpty: isEmpty,
                           contentIsAtContentColumn: !isEmpty && !gapIsCode)
     }
 
