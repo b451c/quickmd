@@ -2591,8 +2591,10 @@ final class VerticalRhythmTests: XCTestCase {
         }
     }
 
-    /// How far, at least, a freed segment's ink reaches past its frame here.
-    private static let freedInk: CGFloat = 4
+    /// How far bare text's printed ink may reach above and below its frame:
+    /// the rule of P3 of the rev-t9 review, pinned as a number (real fonts
+    /// need at most 6 pt: Hiragino's Å over an H1).
+    private static let inkAllowance: CGFloat = 8
 
     /// The print clip by itself, with a synthetic view whose ink is exact: a
     /// black bar 600 × 100 pt in a 532 × 20 frame — 34 pt past the column on
@@ -2600,7 +2602,8 @@ final class VerticalRhythmTests: XCTestCase {
     /// review; the control no longer rests on a font this OS happens to draw
     /// past its line). Per kind of block:
     /// - bare text printed whole — heading, paragraph, list item, rule — is freed
-    ///   above and below its frame, never past the column (`inkMayLeaveFrame`);
+    ///   above and below its frame by the allowance (P3) and no further,
+    ///   never past the column (`inkMayLeaveFrame`);
     /// - a box (code, quote, alert, table, front matter, formula, picture)
     ///   keeps its frame;
     /// - a slice of bare text keeps its slice: that cut is the page break.
@@ -2621,8 +2624,9 @@ final class VerticalRhythmTests: XCTestCase {
             XCTAssertEqual(ink.minX, column.lowerBound, accuracy: 0.5, "\(name): left edge")
             XCTAssertEqual(ink.maxX, column.upperBound, accuracy: 0.5, "\(name): right edge")
             if freed && slice == nil {
-                XCTAssertLessThan(ink.minY, segment.minY - Self.freedInk, "\(name): freed above its frame")
-                XCTAssertGreaterThan(ink.maxY, segment.maxY + Self.freedInk, "\(name): freed below its frame")
+                // Freed, and only as far as the allowance (P3): the bar goes on 40 pt.
+                XCTAssertEqual(ink.minY, segment.minY - Self.inkAllowance, accuracy: 0.5, "\(name): freed above its frame")
+                XCTAssertEqual(ink.maxY, segment.maxY + Self.inkAllowance, accuracy: 0.5, "\(name): freed below its frame")
             } else {
                 XCTAssertEqual(ink.minY, segment.minY, accuracy: 0.5, "\(name): top at the frame")
                 XCTAssertEqual(ink.maxY, segment.maxY, accuracy: 0.5, "\(name): bottom at the frame")
@@ -2639,9 +2643,52 @@ final class VerticalRhythmTests: XCTestCase {
         check("formula", "$$\nx^2\n$$", freed: false)
         check("picture", "![alt](a.png)", freed: false)
         check("rule", "***", freed: true)
+        // Never past the page's edges, even with a margin narrower than the
+        // allowance (PDF space: origin at the page's bottom left).
+        func clip(yOffset: CGFloat) -> CGRect {
+            PrintRhythm.segmentClip(pageHeight: 100, margin: 4, contentWidth: 92, yOffset: yOffset, viewHeight: 20,
+                                    sliceOffset: 0, sliceHeight: 20, inkMayLeaveFrame: true)
+        }
+        XCTAssertEqual(clip(yOffset: 0), CGRect(x: 4, y: 68, width: 92, height: 32), "at the page's top edge")
+        XCTAssertEqual(clip(yOffset: 72), CGRect(x: 4, y: 0, width: 92, height: 32), "at the page's bottom edge")
         // A paragraph taller than a page prints in slices: each keeps its own.
         check("paragraph slice", "A paragraph.", freed: true, slice: (offset: 4, height: 12))
         check("paragraph first slice", "A paragraph.", freed: true, slice: (offset: 0, height: 12))
     }
 
+    /// P3 of the rev-t9 review: bare text printed whole was clipped to the
+    /// PAGE, so stacked combining marks printed up to the page's edge, over
+    /// the block above, over a table's header, and at a page's foot into the
+    /// margin where page numbers go. Its clip is its frame and 8 pt above
+    /// and below (`PrintRhythm.textInkAllowance`; the column in x): a
+    /// paragraph of stacked marks, printed as Export prints it, draws no ink
+    /// further out — in the middle of a page, at the top of its column and
+    /// at its foot — while every glyph of a real font still prints
+    /// (`testAPrintedHeadingKeepsEveryGlyphOfItsFont`; the exact cut:
+    /// `testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame`).
+    @MainActor
+    func testStackedMarksPrintNoFurtherThanTheInkAllowance() {
+        let above = (0x300...0x314).compactMap(Unicode.Scalar.init)
+        let below = (0x316...0x333).compactMap(Unicode.Scalar.init)
+        let stacked = "Z" + String(String.UnicodeScalarView(above + below))
+        let block = MarkdownBlockParser(colorScheme: .light).parse("Text \(stacked) and \(stacked) text.")[0]
+        guard case .text(let paragraph) = block.content else { return XCTFail("no paragraph") }
+        XCTAssertTrue(PrintRhythm.inkMayLeaveFrame(block))
+        // As `MarkdownPrintableBlockView` prints a paragraph without a
+        // formula (`PrintableMath.text`: its Text), in the column.
+        let view = Text(paragraph).foregroundColor(.black)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 532)
+            .fixedSize(horizontal: false, vertical: true)
+        guard let middle = Self.printedSegment(view, inkMayLeaveFrame: true, yOffset: 300, band: 120) else {
+            return XCTFail("nothing drawn")
+        }
+        // The top of the column, the middle of the page, the column's foot.
+        for yOffset in [0, 300, 712 - middle.segment.height] {
+            guard let printed = Self.printedSegment(view, inkMayLeaveFrame: true, yOffset: yOffset, band: 120),
+                  let ink = printed.ink else { return XCTFail("\(yOffset): nothing drawn") }
+            XCTAssertGreaterThanOrEqual(ink.minY, printed.segment.minY - Self.inkAllowance - 0.5, "\(yOffset): above")
+            XCTAssertLessThanOrEqual(ink.maxY, printed.segment.maxY + Self.inkAllowance + 0.5, "\(yOffset): below")
+        }
+    }
 }

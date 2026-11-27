@@ -545,6 +545,15 @@ enum PrintRhythm {
     /// it: two lines of body text.
     static let minimumFirstSlice: CGFloat = 40
 
+    /// How far the ink of bare text printed whole may reach above and below
+    /// its frame (`segmentClip`): what real fonts need — SwiftUI gives
+    /// Hiragino Sans a line its Å rises 6 pt above, its g and y fall 2.75 pt
+    /// below — with room to spare. Stacked combining marks reach further and
+    /// are cut here: never over the block above or a table's header, and at
+    /// a page's foot never into the bottom margin's page number (8 pt into a
+    /// 40 pt margin).
+    static let textInkAllowance: CGFloat = 8
+
     /// Whether `block` prints as bare text (a heading, a paragraph, a list
     /// item: SwiftUI `Text`, no box), whose glyphs may reach outside its
     /// frame (`segmentClip`). A box — code, quote, alert, table, front
@@ -577,22 +586,29 @@ enum PrintRhythm {
     }
 
     /// Where a segment may draw on its page: the column, and
-    /// - bare text printed whole (`inkMayLeaveFrame`): the page's full
-    ///   height. Its ink may leave its frame — SwiftUI `Text` gives some
-    ///   fonts a line shorter than their glyphs (Hiragino Sans: an H1's g
-    ///   and y 2.75 pt below the frame, the ring of Å 5.5 pt above it), and
-    ///   clipped to the frame a printed heading lost them (P2 of the T3f
-    ///   review; in 1.16 too). The frame, its height and every block's
-    ///   place stay as they were: only the clip is wider, and the gap to
-    ///   the next block holds the ink.
+    /// - bare text printed whole (`inkMayLeaveFrame`): its frame and
+    ///   `textInkAllowance` above and below it, on the page. Its ink may
+    ///   leave its frame — SwiftUI `Text` gives some fonts a line shorter
+    ///   than their glyphs (Hiragino Sans: an H1's g and y 2.75 pt below
+    ///   the frame, the ring of Å 6 pt above it), and clipped to the frame
+    ///   a printed heading lost them (P2 of the T3f review; in 1.16 too).
+    ///   The frame, its height and every block's place stay as they were:
+    ///   only the clip is taller, and the gap to the next block holds the
+    ///   ink. Not the page's height (P3 of the rev-t9 review): stacked marks
+    ///   printed to the page's edge.
     /// - anything else: its frame, as before; a slice of a block taller than
     ///   a page: the slice — that cut is the page break.
     static func segmentClip(pageHeight: CGFloat, margin: CGFloat, contentWidth: CGFloat, yOffset: CGFloat,
                             viewHeight: CGFloat, sliceOffset: CGFloat, sliceHeight: CGFloat,
                             inkMayLeaveFrame: Bool) -> CGRect {
+        let frame = CGRect(x: margin, y: pageHeight - margin - yOffset - sliceHeight,
+                           width: contentWidth, height: sliceHeight)
         let isWhole = sliceOffset <= 0 && sliceHeight >= viewHeight - 0.5
-        guard !(inkMayLeaveFrame && isWhole) else { return CGRect(x: margin, y: 0, width: contentWidth, height: pageHeight) }
-        return CGRect(x: margin, y: pageHeight - margin - yOffset - sliceHeight, width: contentWidth, height: sliceHeight)
+        guard inkMayLeaveFrame && isWhole else { return frame }
+        // Never past the page's top or bottom edge.
+        let top = min(frame.maxY + textInkAllowance, pageHeight)
+        let bottom = max(frame.minY - textInkAllowance, 0)
+        return CGRect(x: frame.minX, y: bottom, width: frame.width, height: top - bottom)
     }
 
     /// Lays `blocks` out top to bottom on pages `pageHeight` tall.
