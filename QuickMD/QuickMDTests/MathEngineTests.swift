@@ -455,18 +455,29 @@ final class MathEngineTests: XCTestCase {
     private func gap(_ command: String) -> CGFloat { width("a \(command) b") - width("ab") }
 
     /// A 2× bitmap of `size` points on `background`, `draw` called with it current.
+    ///
+    /// Memory (a unit test stays under 1 GB): a test method drains no
+    /// autorelease pool until it ends, so the drawing here and every pixel
+    /// reader of this class (one `{ autoreleasepool {` per row) drain their
+    /// own: `colorAt` and `usingColorSpace` autorelease two `NSColor`s per
+    /// pixel, and six tests that read a few hundred bitmaps passed 2 GB that
+    /// way (1.6 GB after 21 rows of the list-item test; 45 MB in all now).
     private static func bitmap(_ size: CGSize, background: NSColor = .white, draw: () -> Void) -> NSBitmapImageRep {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: max(1, Int(ceil(size.width * 2))),
                                    pixelsHigh: max(1, Int(ceil(size.height * 2))), bitsPerSample: 8,
                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                    bytesPerRow: 0, bitsPerPixel: 0)!
         rep.size = size
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        background.setFill()
-        NSRect(origin: .zero, size: size).fill()
-        draw()
-        NSGraphicsContext.restoreGraphicsState()
+        // The context is autoreleased and keeps `rep`'s pixels; a test that
+        // draws hundreds of bitmaps would hold every one until it ends.
+        autoreleasepool {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            background.setFill()
+            NSRect(origin: .zero, size: size).fill()
+            draw()
+            NSGraphicsContext.restoreGraphicsState()
+        }
         return rep
     }
 
@@ -487,12 +498,12 @@ final class MathEngineTests: XCTestCase {
         guard let image, image.size.width > 0, image.size.height > 0 else { return 0 }
         let rep = bitmap(image.size, background: background) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
         var count = 0
-        for y in 0..<rep.pixelsHigh {
+        for y in 0..<rep.pixelsHigh { autoreleasepool {
             for x in 0..<rep.pixelsWide {
                 if let pixel = rep.colorAt(x: x, y: y),
                    (MathColorRule.contrast(pixel, on: background) ?? 0) >= above { count += 1 }
             }
-        }
+        } }
         return count
     }
 
@@ -501,12 +512,12 @@ final class MathEngineTests: XCTestCase {
         guard let image, image.size.width > 0, image.size.height > 0 else { return 0 }
         let rep = bitmap(image.size) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
         var count = 0
-        for y in 0..<rep.pixelsHigh {
+        for y in 0..<rep.pixelsHigh { autoreleasepool {
             for x in 0..<rep.pixelsWide {
                 if let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
                    min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.95 { count += 1 }
             }
-        }
+        } }
         return count
     }
 
@@ -1129,11 +1140,11 @@ final class MathEngineTests: XCTestCase {
         func strongest(_ image: NSImage, on ground: NSColor) -> CGFloat {
             let rep = Self.bitmap(image.size, background: ground) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
             var most: CGFloat = 1
-            for y in 0..<rep.pixelsHigh {
+            for y in 0..<rep.pixelsHigh { autoreleasepool {
                 for x in 0..<rep.pixelsWide {
                     if let pixel = rep.colorAt(x: x, y: y) { most = max(most, MathColorRule.contrast(pixel, on: ground) ?? 1) }
                 }
-            }
+            } }
             return most
         }
         let formula = "$\\textcolor{\(hex)}{x}$"
@@ -1711,14 +1722,14 @@ final class MathEngineTests: XCTestCase {
             display.draw(context)
         }
         var inkRows = (Int.max, Int.min), inkColumns = (Int.max, Int.min)
-        for y in 0..<rep.pixelsHigh {
+        for y in 0..<rep.pixelsHigh { autoreleasepool {
             for x in 0..<rep.pixelsWide {
                 guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
                       min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.9 else { continue }
                 inkRows = (min(inkRows.0, y), max(inkRows.1, y))
                 inkColumns = (min(inkColumns.0, x), max(inkColumns.1, x))
             }
-        }
+        } }
         guard inkRows.0 <= inkRows.1 else { return "draws nothing" }
         // The box in pixels (2×; the bitmap's rows run from the top).
         let box = (left: Int(margin * 2) - 1, right: Int((margin + size.width) * 2),
@@ -1820,7 +1831,7 @@ final class MathEngineTests: XCTestCase {
         guard a.pixelsWide == b.pixelsWide, a.pixelsHigh == b.pixelsHigh else { return (Int.max, 1) }
         var pixels = 0
         var largest: CGFloat = 0
-        for y in 0..<a.pixelsHigh {
+        for y in 0..<a.pixelsHigh { autoreleasepool {
             for x in 0..<a.pixelsWide {
                 guard let p = a.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
                       let q = b.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
@@ -1828,7 +1839,7 @@ final class MathEngineTests: XCTestCase {
                             abs(p.blueComponent - q.blueComponent), abs(p.alphaComponent - q.alphaComponent))
                 if d > 0 { pixels += 1; largest = max(largest, d) }
             }
-        }
+        } }
         return (pixels, largest)
     }
 
@@ -1836,13 +1847,13 @@ final class MathEngineTests: XCTestCase {
     /// from the bottom left (nil: nothing drawn).
     private static func inkBox(_ rep: NSBitmapImageRep) -> CGRect? {
         var minX = Int.max, minY = Int.max, maxX = Int.min, maxY = Int.min
-        for y in 0..<rep.pixelsHigh {
+        for y in 0..<rep.pixelsHigh { autoreleasepool {
             for x in 0..<rep.pixelsWide {
                 guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
                       min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.95 else { continue }
                 minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
             }
-        }
+        } }
         guard minX <= maxX else { return nil }
         let unit = rep.size.width / CGFloat(rep.pixelsWide)
         // colorAt counts rows from the top.
@@ -2948,14 +2959,14 @@ final class MathEngineTests: XCTestCase {
         func differing(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, lastRows: Int? = nil) -> Int {
             var count = 0
             let rows = min(a.pixelsHigh, b.pixelsHigh)
-            for y in (rows - min(rows, lastRows ?? rows))..<rows {
+            for y in (rows - min(rows, lastRows ?? rows))..<rows { autoreleasepool {
                 for x in 0..<min(a.pixelsWide, b.pixelsWide) {
                     guard let p = a.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
                           let q = b.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                     if abs(p.redComponent - q.redComponent) + abs(p.greenComponent - q.greenComponent)
                         + abs(p.blueComponent - q.blueComponent) > 0.25 { count += 1 }
                 }
-            }
+            } }
             return count
         }
         /// The formula's area of a container drawn with `cacheDisplay`: a text field first (or hidden), then `formula`.
@@ -3851,13 +3862,13 @@ final class MathEngineTests: XCTestCase {
         let image = MathFormula.rendered(typeset).image
         let rep = bitmap(image.size, background: ground) { image.draw(in: NSRect(origin: .zero, size: image.size)) }
         var strongest = ground, farthest: CGFloat = -1
-        for y in 0..<rep.pixelsHigh {
+        for y in 0..<rep.pixelsHigh { autoreleasepool {
             for x in 0..<rep.pixelsWide {
                 guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                 let away = distance(pixel, ground)
                 if away > farthest { farthest = away; strongest = pixel }
             }
-        }
+        } }
         return strongest
     }
 
