@@ -16,7 +16,7 @@ import AppKit
 struct RecentDocumentsSidebar: View {
     /// The `@AppStorage` key of "the Documents sidebar is shown" (all
     /// windows): Open Folder sets it from outside any window.
-    static let visibilityDefaultsKey = "isDocumentListVisible"
+    static let visibilityDefaultsKey = ColumnFloor.documentListVisibleKey
 
     @ObservedObject var store: RecentDocumentsStore = .shared
     @ObservedObject var folders: FolderBrowserStore = .shared

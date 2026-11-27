@@ -37,6 +37,9 @@ final class WindowTabbingTests: XCTestCase {
 
     private var savedArguments: [String: Any] = [:]
     private var savedSize: (Any?, Any?)
+    /// The Documents sidebar's settings: `apply` floors the remembered size
+    /// with them (T5i), so they are taken out of the runner's defaults.
+    private var savedDocumentList: (Any?, Any?)
     private var savedAllowsAutomaticTabbing: Bool = true
     /// The separate-windows setting lives here, never in the test runner's
     /// saved defaults: a crash mid-test must not leave it on for later runs.
@@ -49,6 +52,10 @@ final class WindowTabbingTests: XCTestCase {
         savedArguments = standard.volatileDomain(forName: UserDefaults.argumentDomain)
         savedSize = (standard.object(forKey: "lastWindowFrameWidth"),
                      standard.object(forKey: "lastWindowFrameHeight"))
+        savedDocumentList = (standard.object(forKey: ColumnFloor.documentListVisibleKey),
+                             standard.object(forKey: ColumnFloor.documentListWidthKey))
+        standard.removeObject(forKey: ColumnFloor.documentListVisibleKey)
+        standard.removeObject(forKey: ColumnFloor.documentListWidthKey)
         savedAllowsAutomaticTabbing = NSWindow.allowsAutomaticWindowTabbing
         suite = try TemporaryDefaults("WindowTabbing")
     }
@@ -59,6 +66,8 @@ final class WindowTabbingTests: XCTestCase {
         standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
         restore(savedSize.0, forKey: "lastWindowFrameWidth", in: standard)
         restore(savedSize.1, forKey: "lastWindowFrameHeight", in: standard)
+        restore(savedDocumentList.0, forKey: ColumnFloor.documentListVisibleKey, in: standard)
+        restore(savedDocumentList.1, forKey: ColumnFloor.documentListWidthKey, in: standard)
         NSWindow.allowsAutomaticWindowTabbing = savedAllowsAutomaticTabbing
         suite?.remove()
         suite = nil
@@ -180,6 +189,65 @@ final class WindowTabbingTests: XCTestCase {
         new.fakeFullScreen = true
         XCTAssertFalse(WindowTabbing.joinExistingTabs(new, among: [host, new], in: defaults))
         XCTAssertTrue(host.addedTabs.isEmpty)
+    }
+
+    // MARK: - First size, then the column's floor (T5i)
+
+    /// Runs the main queue until what is already queued on it has run.
+    private func drainMainQueue() {
+        var drained = false
+        DispatchQueue.main.async { drained = true }
+        while !drained { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+    }
+
+    /// A window of its own opened (or restored) at a remembered 450 pt with
+    /// Documents shown: it grows to the column's floor after the second
+    /// `apply`, which would otherwise put 450 back over the growth.
+    func testAWindowOfItsOwnGrowsToItsFloorAfterTheRememberedSize() {
+        UserDefaults.standard.set(450.0, forKey: "lastWindowFrameWidth")
+        UserDefaults.standard.set(400.0, forKey: "lastWindowFrameHeight")
+        let window = FakeWindow(width: 800, height: 400)
+        let required = ColumnFloor.requiredContentWidth(sidebars: ColumnFloor.sidebarsWidth(documentList: 220,
+                                                                                            contents: false))
+        var widthWhenSized: CGFloat?
+        WindowConfigurator.sizeOnAttach(window, merged: false) { attached in
+            widthWhenSized = attached.frame.width
+            if let frame = ColumnFloor.grownFrame(for: attached, required: required, at: .windowSized,
+                                                  isChangingFullScreen: false) {
+                attached.setFrame(frame, display: false)
+            }
+        }
+        XCTAssertNil(widthWhenSized, "not before the remembered size is applied again")
+        drainMainQueue()
+        XCTAssertEqual(widthWhenSized, 450)
+        XCTAssertEqual(window.frame.width, required)
+    }
+
+    /// The remembered size itself is no narrower than the floor of the
+    /// Documents sidebar the window opens with: right from the first frame.
+    func testTheRememberedSizeIsNoNarrowerThanTheFloorOfTheDocumentsSidebar() {
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
+        defaults.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        defaults.set(300.0, forKey: ColumnFloor.documentListWidthKey)
+        let window = FakeWindow(width: 800, height: 400)
+        WindowSizeMemory.apply(to: window, in: defaults)
+        XCTAssertEqual(window.frame.size, NSSize(width: 400 + 300 + 6, height: 400))
+        defaults.set(false, forKey: ColumnFloor.documentListVisibleKey)
+        WindowSizeMemory.apply(to: window, in: defaults)
+        XCTAssertEqual(window.frame.size, NSSize(width: 450, height: 400), "without the sidebar: the size remembered")
+    }
+
+    func testATabIsSizedAtOnceWithTheGroupsFrame() {
+        UserDefaults.standard.set(450.0, forKey: "lastWindowFrameWidth")
+        UserDefaults.standard.set(400.0, forKey: "lastWindowFrameHeight")
+        let window = FakeWindow(width: 800, height: 400)
+        var sized = 0
+        WindowConfigurator.sizeOnAttach(window, merged: true) { _ in sized += 1 }
+        XCTAssertEqual(sized, 1)
+        drainMainQueue()
+        XCTAssertEqual(sized, 1)
+        XCTAssertEqual(window.frame.width, 800, "a tab keeps the group's frame")
     }
 
     // MARK: - WindowSizeMemory in full screen

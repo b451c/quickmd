@@ -75,7 +75,8 @@ struct MarkdownView: View {
     @State private var commands = DocumentCommandRelay()
     @AppStorage("isToCVisible") private var isToCVisible: Bool = false
     @AppStorage(RecentDocumentsSidebar.visibilityDefaultsKey) private var isDocumentListVisible: Bool = false
-    @AppStorage("documentListWidth") private var documentListWidth: Double = 220
+    @AppStorage(ColumnFloor.documentListWidthKey)
+    private var documentListWidth = Double(ColumnFloor.documentListDefaultWidth)
     @State private var headings: [ToCEntry] = []
     /// Transient bottom toast ("Copied 12 characters", "Opened in …"). Nil = hidden.
     @State private var toastText: String?
@@ -740,13 +741,17 @@ struct MarkdownView: View {
             }
         }
         .background(theme.backgroundColor)
-        .background(WindowConfigurator { window in
+        .background(WindowConfigurator(configure: { window in
             // Tabbing is set up app-wide (WindowTabbing.applyWindowPreferenceAtLaunch); the
             // window keeps SwiftUI's shared tabbingIdentifier.
             // Remembered so the process-global key monitor below can ignore
             // key events addressed to OTHER windows (tabs are separate windows).
             hostWindowRef = WeakWindowRef(window)
-        })
+        }, sized: { window in
+            // Opened or restored narrower than the column's floor for the
+            // sidebars it shows: grown now, with its first size (T5i).
+            updateColumnFloor(at: .windowSized, in: window)
+        }))
         .preferredColorScheme(windowColorScheme)
         .background(SystemColorSchemeReader { systemColorScheme = $0 })
         // Keyed on the scheme actually forced, not on the theme name: a custom
@@ -1604,8 +1609,9 @@ struct MarkdownView: View {
     /// state (`sideBySideFit(at:)`) — then the minimums are set from what
     /// the window has NOW. A tab selected never grows (constraint 11) and
     /// leaves the growth state alone: only the minimums change.
-    private func updateColumnFloor(at moment: ColumnFloor.Moment, visibleTab: Bool? = nil) {
-        guard let window = hostWindow else { return }
+    private func updateColumnFloor(at moment: ColumnFloor.Moment, in attached: NSWindow? = nil,
+                                   visibleTab: Bool? = nil) {
+        guard let window = attached ?? hostWindow else { return }
         if moment != .windowChanged {
             if isSideBySideShowing {
                 applySideBySideFit(sideBySideFit(at: moment))

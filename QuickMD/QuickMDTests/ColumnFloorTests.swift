@@ -68,6 +68,22 @@ final class ColumnFloorTests: XCTestCase {
         XCTAssertEqual(ColumnFloor.requiredContentWidth(sidebars: -5), ColumnFloor.listWidth)
     }
 
+    // MARK: - A window opened now
+
+    func testAWindowOpensWithTheFloorOfTheDocumentsSidebarAsTheReaderLeftIt() throws {
+        let suite = try TemporaryDefaults("ColumnFloor")
+        defer { suite.remove() }
+        let defaults = suite.defaults
+        XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults), ColumnFloor.listWidth, "hidden by default")
+        defaults.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults), required(documentList: 220),
+                       "never dragged: the default width")
+        defaults.set(500.0, forKey: ColumnFloor.documentListWidthKey)
+        XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults), required(documentList: 500))
+        defaults.set(false, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults), ColumnFloor.listWidth)
+    }
+
     // MARK: - Never more than the window has
 
     func testTheMinimumIsTheNeedWhenTheWindowHasIt() {

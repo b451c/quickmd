@@ -28,6 +28,9 @@ import AppKit
 ///   size is the reader's from then on).
 /// - Dragging the Documents sidebar never grows the window: the drag stops
 ///   where the column would drop under its floor (`documentListDragLimit`).
+/// - A window opened or restored narrower than its floor gets it with its
+///   first size, not later (`openingRequiredContentWidth`,
+///   `Moment.windowSized`).
 /// - Tabs: AppKit hands the group's frame to a tab when it is selected
 ///   (measured), and SwiftUI then grows that window to its own minimum —
 ///   so only the SELECTED tab carries its minimum and may grow the window;
@@ -45,6 +48,12 @@ enum ColumnFloor {
     static let documentListHandleWidth: CGFloat = 6
     /// How wide the reader may drag the Documents sidebar.
     static let documentListWidths: ClosedRange<CGFloat> = 160...500
+    /// The Documents sidebar's settings, shared by every window (the keys
+    /// `MarkdownView`'s `@AppStorage` reads; `RecentDocumentsSidebar`
+    /// names the first).
+    static let documentListVisibleKey = "isDocumentListVisible"
+    static let documentListWidthKey = "documentListWidth"
+    static let documentListDefaultWidth: CGFloat = 220
     /// The Contents sidebar and the divider after it.
     static let contentsWidth: CGFloat = 220
     static let contentsDividerWidth: CGFloat = 1
@@ -62,6 +71,17 @@ enum ColumnFloor {
     /// `sidebars` points of sidebars (outside side by side).
     static func requiredContentWidth(sidebars: CGFloat) -> CGFloat {
         listWidth + max(sidebars, 0)
+    }
+
+    /// The floor a window opened now needs before its document is read: the
+    /// Documents sidebar as the reader left it. Contents counts only once
+    /// the first parse found headings (the view grows the window then, as
+    /// the sidebar appears); Reading Mode starts off.
+    static func openingRequiredContentWidth(in defaults: UserDefaults) -> CGFloat {
+        guard defaults.bool(forKey: documentListVisibleKey) else { return listWidth }
+        let width = (defaults.object(forKey: documentListWidthKey) as? Double).map { CGFloat($0) }
+            ?? documentListDefaultWidth
+        return requiredContentWidth(sidebars: sidebarsWidth(documentList: width, contents: false))
     }
 
     /// What the window offers the view, read at the moments the floor is
