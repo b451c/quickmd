@@ -347,6 +347,13 @@ struct ListNesting {
            MarkdownBlockParser.opensHTMLBlockToBlankLine(line, contentColumn: contentColumn(owning: line),
                                                          paragraphOpen: paragraphOpen) {
             htmlBlockOpen = true
+            // At a block start the HTML block is a block of its own: it ends
+            // the items its indent does not reach (`- a⏎⏎<div>`: the list
+            // ends, GitHub; review I3). The block loop draws a line of layout
+            // tags as nothing and told the nesting nothing, so a `<div>`
+            // kept the item open where a comment, a picture or a table
+            // closed it.
+            if !paragraphOpen { block(startingAt: line) }
         }
         return nil
     }

@@ -1132,6 +1132,27 @@ final class ListContentTests: XCTestCase {
         }
     }
 
+    /// What stands at the margin after a list item ends the list, so the
+    /// indented code below it is top-level code — four columns, not the
+    /// item's six (review I3; constraint 21: `ListNesting` decides, in both
+    /// passes). Each closer was checked with `gh api markdown`: `<ul><li>a
+    /// </li></ul>`, the closer, `<pre><code>code` (and `    code` from eight
+    /// spaces). An HTML block made of layout tags (`<div>`, `<p
+    /// align="center">`, which the block loop draws as nothing) kept the item
+    /// open.
+    func testWhatStandsAtTheMarginAfterAnItemEndsTheList() {
+        let closers = ["<div>\n</div>", "<!-- c -->", "<img src=\"a.png\">", "<section>\n</section>",
+                       "| a |\n|---|\n| 1 |", "```\nx\n```", "$$\nx\n$$", "![i](a.png)",
+                       "<p align=\"center\">\n  <img src=\"a.png\">\n</p>",
+                       "<details>\n<summary>S</summary>\n\nbody\n</details>", "> q", "# H", "***"]
+        for closer in closers {
+            XCTAssertEqual(shape(parse("- a\n\n\(closer)\n\n    code")).last, "C:code", closer)
+            XCTAssertEqual(shape(parse("- a\n\n\(closer)\n\n        code")).last, "C:    code", closer)
+        }
+        // Inside the item (indented to its text) the HTML is the item's, and so is its code.
+        XCTAssertEqual(shape(parse("- a\n\n  <div>\n  </div>\n\n      code")).last, "C>:code")
+    }
+
     /// The trap of 4-space bullets: who OWNS the line decides first, with
     /// the one ownership rule (`ListNesting.item(reachedBy:)`, the deepest
     /// open item whose content column the line's indentation reaches).
