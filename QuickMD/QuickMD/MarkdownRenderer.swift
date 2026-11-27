@@ -320,7 +320,11 @@ struct MarkdownRenderer: Sendable {
     /// nesting, `listLevel(depth:)`; nil for any other line) are the levels
     /// the runs are made of; without them (direct callers) a line's level is
     /// read from its indentation (`listLevel(for:)`, `nestedLevel`).
-    func orderedMarkers(_ lines: [String], ownerLevels: [Int?]? = nil, levels: [Int?]? = nil) -> [OrderedMarker?] {
+    ///
+    /// `widths`: the pass's measured widths (`ListLayout`), which its item
+    /// lines' layouts measure the same markers with — each measured once.
+    func orderedMarkers(_ lines: [String], ownerLevels: [Int?]? = nil, levels: [Int?]? = nil,
+                        widths shared: ItemWidths? = nil) -> [OrderedMarker?] {
         // One entry per line, plus one per nested marker after its line's.
         var entries: [WalkEntry] = []
         entries.reserveCapacity(lines.count)
@@ -344,11 +348,11 @@ struct MarkdownRenderer: Sendable {
             nestedLines.append((index, markers, firstEntry))
         }
         var out = [OrderedMarker?](repeating: nil, count: entries.count)
-        var widths: [String: CGFloat] = [:]
+        let widths = shared ?? ItemWidths()
         func measured(_ prefix: String) -> CGFloat {
-            if let w = widths[prefix] { return w }
+            if let w = widths.known[prefix] { return w }
             let w = width(of: prefix)
-            widths[prefix] = w
+            widths.known[prefix] = w
             return w
         }
         for start in entries.indices {
@@ -1261,7 +1265,7 @@ struct MarkdownRenderer: Sendable {
             switch roles[row] {
             case .item:
                 return renderer.renderLine(text, marker: layout.markers[row], parent: layout.parentColumn(atRow: row),
-                                           layout: layout.laidOut(atRow: row), level: layout.level(atRow: row))
+                                           layout: layout.itemLayout(atRow: row), level: layout.level(atRow: row))
             case .owned(let owner):
                 guard let column = layout.column(ofItem: owner) else { return renderer.renderInline(text) }
                 return renderer.renderItemParagraph(text, column: column)
@@ -1318,7 +1322,7 @@ struct MarkdownRenderer: Sendable {
             self.itemRows = itemRows
             self.levels = levels
             let ownerLevels: [Int?] = owners.map { owner in owner.flatMap(ownedItem)?.level }
-            markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels, levels: levels)
+            markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels, levels: levels, widths: widths)
             // In order, so an item's own parent is placed before it: one walk
             // down the nesting, no recursion however deep it goes, each item
             // line laid out once — a nested one here, with its parent and the
@@ -1363,6 +1367,9 @@ struct MarkdownRenderer: Sendable {
         func parentColumn(atRow row: Int) -> ListItemColumn? { parentColumns[row] }
         /// The item line at `row` as laid out for a column, if it was.
         func laidOut(atRow row: Int) -> ItemLineLayout? { layouts[row] }
+        /// The item line at `row` laid out — once, with the pass's widths —
+        /// to be drawn as it is (a quote's body draws every item row so).
+        func itemLayout(atRow row: Int) -> ItemLineLayout? { layout(ofRow: row) }
         /// The list level of the item line at `row` (its depth).
         func level(atRow row: Int) -> Int? { levels[row] }
 
