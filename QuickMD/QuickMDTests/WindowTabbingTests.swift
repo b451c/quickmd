@@ -208,13 +208,15 @@ final class WindowTabbingTests: XCTestCase {
     /// Documents shown: it grows to the column's floor after the second
     /// `apply`, which would otherwise put 450 back over the growth.
     func testAWindowOfItsOwnGrowsToItsFloorAfterTheRememberedSize() {
-        UserDefaults.standard.set(450.0, forKey: "lastWindowFrameWidth")
-        UserDefaults.standard.set(400.0, forKey: "lastWindowFrameHeight")
+        // The test's own suite: another test process writing the runner's
+        // shared domain at the same time must not change the size read.
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
         let window = FakeWindow(width: 800, height: 400)
         let required = ColumnFloor.requiredContentWidth(sidebars: ColumnFloor.sidebarsWidth(documentList: 220,
                                                                                             contents: false))
         var widthWhenSized: CGFloat?
-        WindowConfigurator.sizeOnAttach(window, merged: false) { attached in
+        WindowConfigurator.sizeOnAttach(window, merged: false, in: defaults) { attached in
             widthWhenSized = attached.frame.width
             if let frame = ColumnFloor.grownFrame(for: attached, required: required, at: .windowSized,
                                                   isChangingFullScreen: false,
@@ -255,11 +257,11 @@ final class WindowTabbingTests: XCTestCase {
     }
 
     func testATabIsSizedAtOnceWithTheGroupsFrame() {
-        UserDefaults.standard.set(450.0, forKey: "lastWindowFrameWidth")
-        UserDefaults.standard.set(400.0, forKey: "lastWindowFrameHeight")
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
         let window = FakeWindow(width: 800, height: 400)
         var sized = 0
-        WindowConfigurator.sizeOnAttach(window, merged: true) { _ in sized += 1 }
+        WindowConfigurator.sizeOnAttach(window, merged: true, in: defaults) { _ in sized += 1 }
         XCTAssertEqual(sized, 1)
         drainMainQueue()
         XCTAssertEqual(sized, 1)

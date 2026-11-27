@@ -36,8 +36,10 @@ struct WindowConfigurator: NSViewRepresentable {
     /// that size, before the window is seen at it (T5i: a window opened or
     /// restored narrower than its column's floor grows THERE, not later
     /// with a visible jump). After the second `apply`, which would otherwise
-    /// put the remembered size back over the growth.
-    static func sizeOnAttach(_ window: NSWindow, merged: Bool, sized: ((NSWindow) -> Void)?) {
+    /// put the remembered size back over the growth. `defaults`: where the
+    /// size is remembered (tests pass their own suite: constraint 28).
+    static func sizeOnAttach(_ window: NSWindow, merged: Bool, in defaults: UserDefaults = .standard,
+                             sized: ((NSWindow) -> Void)?) {
         guard !merged else {
             // A tab has the group's frame.
             sized?(window)
@@ -46,14 +48,14 @@ struct WindowConfigurator: NSViewRepresentable {
         // Standalone window (first of the session, or all others closed):
         // give it the last size the user chose instead of the hardcoded
         // default. Tabs skip this — they adopt the host window's frame.
-        WindowSizeMemory.apply(to: window)
+        WindowSizeMemory.apply(to: window, in: defaults)
         // SwiftUI applies the scene's defaultSize to the window AFTER
         // this callback (same runloop turn), clobbering the resize
         // above — verified empirically on macOS 15. Re-apply once
         // scene setup has finished; apply() is a no-op when the size
         // already matches, so this never causes a visible double-jump.
         DispatchQueue.main.async {
-            WindowSizeMemory.apply(to: window)
+            WindowSizeMemory.apply(to: window, in: defaults)
             sized?(window)
         }
     }
