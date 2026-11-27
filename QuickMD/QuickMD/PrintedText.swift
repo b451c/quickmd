@@ -138,6 +138,59 @@ enum PrintedText {
         return runs
     }
 
+    /// A display formula line of a printed text block (the footnote list,
+    /// v1.17 T5c): what `BlockTextConverter.printedPieces` says it is, and
+    /// the column it stands in.
+    struct Formula {
+        let latex: String
+        let fontSize: CGFloat
+        let followsDisplay: Bool
+        let ink: Color?
+        /// Where its column starts: its line's own indent — a note's hang
+        /// (`FootnoteHang`; a note's formula line starts every line there).
+        let indent: CGFloat
+    }
+
+    /// One printed piece of a text block with display formula lines.
+    enum FormulaPiece {
+        case text(AttributedString)
+        case formula(Formula)
+    }
+
+    /// `attributed`'s pieces for print: `BlockTextConverter.printedPieces`
+    /// (runs of text lines, each display formula alone, at the screen's
+    /// size and ink), every formula given its line's indent — read from the
+    /// line's paragraph style, the style the window centres it in
+    /// (`BlockTextConverter.displayFormula` keeps it), the larger of its two
+    /// head indents as the window's fit takes it
+    /// (`FittingMathAttachment.availableWidth`); 0 without a style.
+    static func formulaPieces(of attributed: AttributedString) -> [FormulaPiece] {
+        // The display lines' indents, in order: the converter's line walk.
+        var indents: [CGFloat] = []
+        let characters = attributed.characters
+        var lineStart = attributed.startIndex
+        while true {
+            let lineEnd = characters[lineStart...].firstIndex(of: "\n") ?? attributed.endIndex
+            let line = attributed[lineStart..<lineEnd]
+            if let run = line.runs.first(where: { $0[DisplayMathAttribute.self] != nil }) {
+                let style = paragraphStyle(of: line[run.range])
+                indents.append(max(style?.headIndent ?? 0, style?.firstLineHeadIndent ?? 0))
+            }
+            guard lineEnd < attributed.endIndex else { break }
+            lineStart = characters.index(after: lineEnd)
+        }
+        var next = indents.makeIterator()
+        return BlockTextConverter.printedPieces(of: attributed).map { piece in
+            switch piece {
+            case .text(let text):
+                return .text(text)
+            case .formula(let latex, let fontSize, let followsDisplay, let ink):
+                return .formula(Formula(latex: latex, fontSize: fontSize, followsDisplay: followsDisplay, ink: ink,
+                                        indent: next.next() ?? 0))
+            }
+        }
+    }
+
     /// The paragraphs of `attributed`, without their newlines; a string
     /// ending in a newline ends with an empty one (`Text` draws that line).
     private static func paragraphs(of attributed: AttributedString) -> [Range<AttributedString.Index>] {
@@ -282,6 +335,38 @@ struct PrintedTextBlock: View {
             text(hanging.text, width)
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(width: width, alignment: .leading)
+        }
+    }
+}
+
+/// A printed text block with display formula lines — the footnote list
+/// (v1.17, T5c; `PrintableTextWithFormulas`), top to bottom with no space
+/// between pieces: its runs of text lines as `PrintedTextBlock` (a note
+/// hangs, numbers right-aligned, as in a list without formulas), each
+/// display formula on a line of its own IN ITS LINE'S COLUMN — from the
+/// note's hang (`PrintedText.Formula.indent`) to the column's end, the width
+/// the window fits it to and centres it in (on paper there is no ↩:
+/// `PrintPreparation.printable`). Until this, print fitted and centred a
+/// note's formula on the whole column, under the numbers. `formula` makes
+/// the formula's view for the width it is centred in
+/// (`PrintableMathBlockView`'s `column`).
+struct PrintedFormulaTextBlock<Formula: View>: View {
+    let attributed: AttributedString
+    let column: CGFloat
+    let text: (AttributedString, CGFloat) -> Text
+    let formula: (PrintedText.Formula, CGFloat) -> Formula
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(PrintedText.formulaPieces(of: attributed).enumerated()), id: \.offset) { _, piece in
+                switch piece {
+                case .text(let lines):
+                    PrintedTextBlock(attributed: lines, column: column, text: text)
+                case .formula(let line):
+                    formula(line, max(0, column - line.indent))
+                        .padding(.leading, line.indent)
+                }
+            }
         }
     }
 }

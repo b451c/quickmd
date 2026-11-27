@@ -74,7 +74,10 @@ import AppKit
 ///   `testThePrintViewsDrawTheirTextThroughPrintedText`;
 /// - a footnote's "N. " left unmarked (`FootnoteHang.apply` without its
 ///   prefix length) → `testPrintedFootnotesHangAsInTheWindow` and
-///   `FootnoteHangTests.testOnPaperEveryNoteHangs`.
+///   `FootnoteHangTests.testOnPaperEveryNoteHangs`;
+/// - a note's display formula fitted and centred on the whole column (as
+///   release printed it), and the text of a list with formulas drawn
+///   without its hang → `testANotesDisplayFormulaPrintsInItsHangingColumn`.
 final class PrintedListTests: XCTestCase {
 
     /// `PDFExportManager.contentWidth`: US Letter less two 40 pt margins.
@@ -1051,6 +1054,130 @@ final class PrintedListTests: XCTestCase {
         }
     }
 
+    // MARK: - A note's display formula on paper
+
+    /// A note's display formula prints in the note's HANGING column, as the
+    /// window draws it (T5c; `MathEngineTests
+    /// .testEveryDisplayFormulaOfANoteHasOneCentre` pins the window's rule):
+    /// fitted to the column less the hang and centred between the hang and
+    /// the column's end — not on the whole column, under the numbers. The
+    /// list print draws (`PrintPreparation.printable`: no ↩), drawn as
+    /// `PrintableTextWithFormulas` draws it (`PrintedFormulaTextBlock`; the
+    /// formula as `PrintableMathBlockView` sizes and centres it: the
+    /// palette's display formula box in a frame the width it is handed),
+    /// against the window's TextKit layout of the same list
+    /// (`makeMathString`, `lineFragmentPadding` 0): every formula as wide
+    /// (1 pt: the window floors its line's width) and centred where the
+    /// window centres it (0.5 pt); the notes' text hangs (handed the column
+    /// less the hang). A formula-only note, a formula between two lines of
+    /// text, a wide one that is scaled, under a "10." hang.
+    @MainActor
+    func testANotesDisplayFormulaPrintsInItsHangingColumn() throws {
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        let wide = (1...16).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{16} a_i"#
+        let source = "T " + (1...10).map { "[^\($0)]" }.joined(separator: " ")
+            + ".\n\n[^1]: One.\n[^2]: $$x^2 + y^2 = z^2$$\n[^3]: See\n\n    $$a + b$$\n\n    after.\n"
+            + (4...9).map { "[^\($0)]: Plain \($0).\n" }.joined() + "[^10]: Wide:\n\n    $$\n    \(wide)\n    $$\n"
+        let theme = MarkdownTheme.cached(for: .light)
+        let blocks = PrintPreparation.printable(MarkdownBlockParser(theme: theme, fontScale: 1).parse(source))
+        guard let block = blocks.last, block.isFootnoteList, case .text(let list) = block.content else {
+            return XCTFail("no footnote list")
+        }
+        let column = Self.column
+        // The window: the list's shown string laid out in the column.
+        let shown = BlockTextConverter.makeMathString(from: list, theme: theme, fontScale: 1, math: .swiftMath)
+        let storage = NSTextStorage(attributedString: shown)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: column, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var window: [(minX: CGFloat, maxX: CGFloat, hang: CGFloat)] = []
+        shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+            guard value is DisplayMathAttachment else { return }
+            let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            let box = manager.boundingRect(forGlyphRange: glyphs, in: container)
+            let style = shown.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+            window.append((box.minX, box.maxX, style?.headIndent ?? 0))
+        }
+        XCTAssertEqual(window.count, 3, "three display formulas")
+        // Paper: drawn as `PrintableTextWithFormulas` draws it, each formula
+        // a red box of the palette's size, centred in the width it is handed.
+        let palette = ExportOptions.standard(fonts: .system).palette
+        var handed: [CGFloat] = [], textWidths: [CGFloat] = []
+        let view = PrintedFormulaTextBlock(attributed: list, column: column) { text, width in
+            textWidths.append(width)
+            return Text(MarkdownRenderer.printedLines(text))
+        } formula: { formula, width in
+            handed.append(width)
+            let box = palette.displayFormula(formula.latex, fontSize: formula.fontSize, column: width)?.box ?? .zero
+            return Rectangle().fill(Color(red: 1, green: 0, blue: 0))
+                .frame(width: box.width, height: max(4, box.height))
+                .frame(width: width)
+                .padding(.vertical, 6)
+        }
+        let image = try autoreleasepool {
+            try Self.image(view.frame(width: column, alignment: .leading).background(Color.white)
+                .fixedSize(horizontal: false, vertical: true))
+        }
+        let paper = Self.redBoxes(image)
+        XCTAssertEqual(paper.count, window.count, "every formula printed")
+        for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+            XCTAssertGreaterThan(drawn.hang, 10, "formula \(index): its line hangs in the window")
+            XCTAssertEqual((printed.minX + printed.maxX) / 2, (drawn.minX + drawn.maxX) / 2, accuracy: 0.5,
+                           "formula \(index): centred where the window centres it")
+            XCTAssertEqual((drawn.minX + drawn.maxX) / 2, (drawn.hang + column) / 2, accuracy: 0.5,
+                           "formula \(index): the window's centre is the hanging column's")
+            XCTAssertEqual(printed.maxX - printed.minX, drawn.maxX - drawn.minX, accuracy: 1,
+                           "formula \(index): as wide as the window's")
+        }
+        let hang = try XCTUnwrap(window.first?.hang)
+        XCTAssertGreaterThanOrEqual(handed.count, 3, "every formula built (SwiftUI may build a piece twice)")
+        for width in handed {
+            XCTAssertEqual(width, column - hang, accuracy: 0.01, "a formula is handed the hanging column")
+        }
+        XCTAssertGreaterThanOrEqual(textWidths.filter { abs($0 - (column - hang)) < 0.01 }.count, 10,
+                                    "every note's text hangs")
+        XCTAssertTrue(textWidths.allSatisfy { abs($0 - column) < 0.01 || abs($0 - (column - hang)) < 0.01 },
+                      "text in the column or the hanging column: \(textWidths)")
+    }
+
+    /// The red boxes of `image` (pure red, `testANotesDisplayFormulaPrintsInItsHangingColumn`),
+    /// top to bottom: their left and right edges in points.
+    static func redBoxes(_ image: CGImage) -> [(minX: CGFloat, maxX: CGFloat)] {
+        let width = image.width, height = image.height
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data else { return [] }
+        defer { withExtendedLifetime(context) {} }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+        func red(_ x: Int, _ y: Int) -> Bool {
+            let offset = (y * width + x) * 4
+            return pixels[offset] > 200 && pixels[offset + 1] < 60 && pixels[offset + 2] < 60
+        }
+        var boxes: [(CGFloat, CGFloat)] = []
+        var y = 0
+        while y < height {
+            guard (0..<width).contains(where: { red($0, y) }) else { y += 1; continue }
+            var low = width, high = 0
+            while y < height, let first = (0..<width).first(where: { red($0, y) }) {
+                let last = (0..<width).last(where: { red($0, y) }) ?? first
+                low = min(low, first)
+                high = max(high, last + 1)
+                y += 1
+            }
+            boxes.append((CGFloat(low) / scale, CGFloat(high) / scale))
+        }
+        return boxes
+    }
+
     // MARK: - Lists in a printed quote or alert
 
     /// The width a quote's body is drawn in, on paper and in the window
@@ -1465,5 +1592,12 @@ final class PrintedListTests: XCTestCase {
         XCTAssertEqual(count(#"printedQuotedBody\("#), 2, "no body drawn line by line, unjoined")
         XCTAssertEqual(count(#"case \.text\(let text\):\s*PrintedTextBlock\(attributed: text,\s*column: (maxWidth|PrintableQuotedFormula\.bodyWidth\(level: 0, listIndent: listIndent\))\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1(, ground: ground)?\)\s*\}"#),
                        2, "each run in the body's width, its formulas at the width it is drawn in")
+        // The footnote list with display formulas: its text hangs, each
+        // formula in its line's column (`PrintedFormulaTextBlock`).
+        XCTAssertEqual(count(#"else if BlockTextConverter\.containsDisplayMath\(attributedString\) \{\s*PrintableTextWithFormulas\(attributed: attributedString, palette: palette,\s*column: PrintableMath\.columnWidth - listIndent\)"#),
+                       1, "a text block with display formulas, in the column its item leaves")
+        XCTAssertEqual(count(#"PrintedFormulaTextBlock\(attributed: attributed, column: column\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1\)\s*\} formula: \{ formula, width in\s*PrintableMathBlockView\(latex: formula\.latex, palette: palette, column: width, fontSize: formula\.fontSize,"#),
+                       1, "its text hanging, each formula sized and centred in the width it is handed")
+        XCTAssertEqual(count(#"printedPieces\("#), 0, "no piece drawn past PrintedFormulaTextBlock")
     }
 }

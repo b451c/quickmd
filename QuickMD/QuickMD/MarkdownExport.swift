@@ -1609,11 +1609,13 @@ struct PrintableMathBlockView: View {
 }
 
 /// A printed text block with display formula lines — the footnote list
-/// (v1.17, T5c): its runs of text lines as `PrintableMath.text`, each display
-/// formula on a line of its own, centred, by the `$$` block's rule at the
-/// printed column (`PrintableMathBlockView`), at the size the screen gives
-/// it (`BlockTextConverter.printedPieces`). `Text` cannot hold a centred
-/// line, so the block is a stack; a block without one prints as before.
+/// (v1.17, T5c): its runs of text lines hanging as in the window
+/// (`PrintedTextBlock`), each display formula on a line of its own, centred
+/// by the `$$` block's rule (`PrintableMathBlockView`) in its line's column
+/// — a note's hanging column, as the window fits and centres it — at the
+/// size the screen gives it (`PrintedFormulaTextBlock`,
+/// `PrintedText.formulaPieces`). `Text` cannot hold a centred line, so the
+/// block is a stack; a block without one prints as before.
 struct PrintableTextWithFormulas: View {
     let attributed: AttributedString
     /// The export's colours (`ExportOptions.palette`): the text's, the
@@ -1622,18 +1624,14 @@ struct PrintableTextWithFormulas: View {
     var column: CGFloat = PrintableMath.columnWidth
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(BlockTextConverter.printedPieces(of: attributed).enumerated()), id: \.offset) { _, piece in
-                switch piece {
-                case .text(let text):
-                    PrintableMath.text(from: text, palette: palette)
-                        .foregroundColor(palette.text)
-                case .formula(let latex, let fontSize, let followsDisplay, let ink):
-                    PrintableMathBlockView(latex: latex, palette: palette, column: column, fontSize: fontSize,
-                                           ink: ink, topPadding: followsDisplay ? 0 : BlockLayout.Math.verticalPadding)
-                }
-            }
+        PrintedFormulaTextBlock(attributed: attributed, column: column) {
+            PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+        } formula: { formula, width in
+            PrintableMathBlockView(latex: formula.latex, palette: palette, column: width, fontSize: formula.fontSize,
+                                   ink: formula.ink,
+                                   topPadding: formula.followsDisplay ? 0 : BlockLayout.Math.verticalPadding)
         }
+        .foregroundColor(palette.text)
     }
 }
 
