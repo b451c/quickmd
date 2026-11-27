@@ -2073,7 +2073,17 @@ enum BlockTextConverter {
     /// follows it on its line, appended by the caller; `lineStyle`: the
     /// line's own paragraph style — its indents, a note's hang — which the
     /// formula's line starts from, centred, with the `$$` block's air; a
-    /// fallback keeps it as it is). With an engine
+    /// fallback keeps it as it is).
+    ///
+    /// The FORMULA is what is centred, never the formula with what follows
+    /// it (a note's ↩): its line starts `trailing`'s width further in, so
+    /// the formula and its ↩, centred together between that start and the
+    /// right edge, put the formula's centre on the column's — every display
+    /// formula of a note has one centre, its last one too (rev-t7 on
+    /// 47bca62: until then the last one sat half a ↩ left of the others).
+    /// The fit still takes the ↩'s room off the narrower line
+    /// (`DisplayMathAttachment.reserved`): a formula that fills its line
+    /// leaves the ↩ its place, one ↩ clear of the column's start. With an engine
     /// that lays out display formulas in text (`MathRendering.displayInText`)
     /// it is a `DisplayMathAttachment`: the `$$` block's rule at its line's
     /// width less `trailing`'s; without one (stubs, the search placeholder),
@@ -2087,11 +2097,16 @@ enum BlockTextConverter {
         let formulaSize = displayFormulaSize(textSize: textSize, fontScale: fontScale)
         // The text's font (the body's, exactly, at the body size).
         let textFont = theme.fonts.appKit(size: abs(textSize - 14 * fontScale) < 0.001 ? 14 * fontScale : textSize)
+        // What follows the formula on its line, as wide as it is laid out:
+        // the line's start moves in by it (above).
+        let follower = trailing.map { $0.size().width } ?? 0
         func embedded(_ attachment: NSTextAttachment) -> NSAttributedString {
             // Its line's indents kept (centred between them), a copy: the
             // line's style is shared with its runs.
             let paragraph = (lineStyle?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
             paragraph.alignment = .center
+            paragraph.firstLineHeadIndent += follower
+            paragraph.headIndent += follower
             // The air a `$$` block keeps around its formula (`MathBlockView`'s
             // `.padding(.vertical, Math.verticalPadding)`, unscaled there too),
             // as paragraph spacing of the formula's own line: it is part of the

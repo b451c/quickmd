@@ -4191,13 +4191,16 @@ final class MathEngineTests: XCTestCase {
         let ink = NSColor(theme.secondaryTextColor), page = MathGround.page(theme)
         let natural = try XCTUnwrap(MathFormula.cachedDisplay(wide, fontSize: size, textColor: ink, background: page)).size
         var shapes: [String] = []
-        for width in [natural.width + 40, natural.width * 0.85, natural.width * 0.5] {
+        // Natural: the column holds the hang, the ↩'s lead and the ↩'s room
+        // (`testEveryDisplayFormulaOfANoteHasOneCentre`) besides the formula.
+        for width in [natural.width + 60, natural.width * 0.85, natural.width * 0.5] {
             let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
                                                        math: .swiftMath)
             let shown = try XCTUnwrap(measured.converted[list.id])
             let textWidth = BlockLayout.clampedWidth(width)
-            // The width a formula's line gives it: the column less the note's
-            // hang (`FootnoteHang`), whole points (`FittingMathAttachment.availableWidth`).
+            // The width a formula's line gives it: the column less its line's
+            // indent — the note's hang (`FootnoteHang`) and, as the note's last
+            // formula, its ↩'s lead — whole points (`FittingMathAttachment.availableWidth`).
             let formulaAt = (shown.string as NSString).range(of: "\u{FFFC}").location
             let hang = (shown.attribute(.paragraphStyle, at: formulaAt, effectiveRange: nil) as? NSParagraphStyle)?
                 .headIndent ?? 0
@@ -4270,7 +4273,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(shapes, ["natural", "scaled", "broken"])
         // A width seen before: laid out again, nothing typeset.
         let typesets = MathFormula.typesetsForTesting
-        for width in [natural.width * 0.5, natural.width + 40] {
+        for width in [natural.width * 0.5, natural.width + 60] {
             let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
                                                        math: .swiftMath)
             _ = BlockHeightMeasurer.exactHeight(text: try XCTUnwrap(measured.converted[list.id]),
@@ -4338,7 +4341,9 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertGreaterThan(arrow, 6 * fontScale, "\(label): the ↩ takes room")
 
                 let textWidth = BlockLayout.clampedWidth(width)
-                // The column less the note's hang (`FootnoteHang`).
+                // The column less the line's indent: the note's hang
+                // (`FootnoteHang`) and the ↩'s lead, which keeps the formula
+                // centred (`testEveryDisplayFormulaOfANoteHasOneCentre`).
                 let hang = (shown.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
                     .headIndent ?? 0
                 XCTAssertGreaterThan(hang, 0, "\(label): the note's hang")
@@ -4477,15 +4482,17 @@ final class MathEngineTests: XCTestCase {
 
     /// A note's display formula sits in the note's HANGING column (the
     /// footnote hang, D46, `FootnoteHang`): its line keeps the hang the
-    /// list gave it (the converter changes only the alignment and the air
-    /// of the line's OWN style), so the formula is fitted to the column
-    /// less the hang and less its ↩, centred between the hang and the right
-    /// edge together with its ↩, which stays on its line and inside it; a
-    /// formula-only note too (its number's line, then the formula); a
-    /// formula followed by more text as well. Measured == laid out. At 560
-    /// and 330 pt, at 100 and 200 %. Before (the plain merge of the hang):
-    /// the formula's line got a fresh centred style, so it lost the hang and
-    /// was centred on the whole column.
+    /// list gave it (the converter changes only the alignment, the air of
+    /// the line's OWN style and, before a ↩, its start: the ↩'s lead), so
+    /// the formula is fitted to the column less the hang (and, with a ↩,
+    /// less the ↩'s lead and room) and centred between the hang and the
+    /// right edge, its ↩ on its line and inside it
+    /// (`testEveryDisplayFormulaOfANoteHasOneCentre`); a formula-only note
+    /// too (its number's line, then the formula); a formula followed by
+    /// more text as well. Measured == laid out. At 560 and 330 pt, at 100
+    /// and 200 %. Before (the plain merge of the hang): the formula's line
+    /// got a fresh centred style, so it lost the hang and was centred on the
+    /// whole column.
     @MainActor
     func testANotesDisplayFormulaIsCentredInTheHangingColumn() throws {
         MathFormula.resetCachesForTesting()
@@ -4525,13 +4532,21 @@ final class MathEngineTests: XCTestCase {
                     let latex = shown.attribute(.qmdDisplayMathSource, at: range.location, effectiveRange: nil)
                         as? String ?? "?"
                     formulas.append(String(latex.prefix(5)))
+                    // A ↩ after it moves its line's start in by the ↩'s width.
+                    let after = NSMaxRange(range)
+                    let back = after < string.length
+                        && string.substring(from: after).hasPrefix(FootnoteLinks.backLinkText)
+                    let lead = back ? shown.attributedSubstring(from: NSRange(
+                        location: after, length: FootnoteLinks.backLinkText.utf16.count)).size().width : 0
                     let style = shown.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
                         as? NSParagraphStyle
-                    XCTAssertEqual(style?.headIndent ?? 0, hang, accuracy: 0.001, "\(label) \(latex.prefix(5)): the hang")
-                    XCTAssertEqual(style?.firstLineHeadIndent ?? 0, hang, accuracy: 0.001, "\(label): its first line too")
+                    XCTAssertEqual(style?.headIndent ?? 0, hang + lead, accuracy: 0.001,
+                                   "\(label) \(latex.prefix(5)): the hang")
+                    XCTAssertEqual(style?.firstLineHeadIndent ?? 0, hang + lead, accuracy: 0.001,
+                                   "\(label): its first line too")
                     XCTAssertEqual(style?.alignment, .center, label)
-                    // Fitted to the hanging column less the ↩.
-                    let line = floor(textWidth - hang)
+                    // Fitted to the hanging column less the ↩'s lead and room.
+                    let line = floor(textWidth - hang - lead)
                     XCTAssertEqual(DisplayMathAttachment.lineWidth(textContainer: container, characterIndex: range.location),
                                    line, "\(label): the column the formula is laid out in")
                     let glyph = manager.glyphIndexForCharacter(at: range.location)
@@ -4543,22 +4558,18 @@ final class MathEngineTests: XCTestCase {
                                                             columnWidth: attachment.formulaWidth(onLine: line)) {
                         XCTAssertEqual(laidOut.width, block.box.width, accuracy: 0.001, "\(label): the box at the column")
                     } else { XCTFail(label) }
-                    // Centred in the hanging column, with its ↩ when it has one.
+                    // The formula centred in the hanging column, its ↩ on its line.
                     let box = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
                     XCTAssertGreaterThanOrEqual(box.minX, hang - 0.5, "\(label): inside the hanging column")
-                    var unitMaxX = box.maxX
-                    let after = NSMaxRange(range)
-                    if after < string.length,
-                       string.substring(from: after).hasPrefix(FootnoteLinks.backLinkText) {
+                    if back {
                         let arrow = manager.glyphIndexForCharacter(at: after + FootnoteLinks.backLinkText.utf16.count - 1)
                         let arrowBox = manager.boundingRect(forGlyphRange: NSRange(location: arrow, length: 1), in: container)
                         XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: arrow, effectiveRange: nil).minY,
                                        manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY,
                                        "\(label): the ↩ on the formula's line")
                         XCTAssertLessThanOrEqual(arrowBox.maxX, textWidth + 0.5, "\(label): the ↩ inside the line")
-                        unitMaxX = arrowBox.maxX
                     }
-                    XCTAssertEqual((box.minX + unitMaxX) / 2, (hang + textWidth) / 2, accuracy: 2,
+                    XCTAssertEqual((box.minX + box.maxX) / 2, (hang + textWidth) / 2, accuracy: 0.5,
                                    "\(label) \(latex.prefix(5)): centred in the hanging column")
                     checked += 1
                 }
@@ -4566,6 +4577,102 @@ final class MathEngineTests: XCTestCase {
             }
         }
         XCTAssertEqual(checked, 12)
+    }
+
+    /// Every display formula of one note has ONE centre: the centre of the
+    /// note's hanging column (`FootnoteHang`), the note's LAST formula too,
+    /// whose ↩ follows it on its line without shifting it (rev-t7 on 47bca62:
+    /// "[^1]: Two:⏎⏎    $$x^2$$⏎⏎    $$y^3+1$$" at 640 pt put the two
+    /// centres at 320.0 and 312.3, the last centred together with its ↩). The
+    /// ↩ stays on the formula's line and inside it, right after the formula,
+    /// also after a wide formula that its line scales or breaks (the ↩'s
+    /// room in the fit, `DisplayMathAttachment.reserved`, stays), and in a
+    /// formula-only note; the list is measured as laid out, and each box is
+    /// the block rule at the width its line gives it. At 560 and 330 pt, at
+    /// 100 and 200 %.
+    @MainActor
+    func testEveryDisplayFormulaOfANoteHasOneCentre() throws {
+        MathFormula.resetCachesForTesting()
+        defer { MathFormula.resetCachesForTesting() }
+        let theme = MarkdownTheme.cached(for: .light)
+        let wide = (1...16).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{16} a_i"#
+        let source = "T[^1] [^2] [^3].\n\n[^1]: Two:\n\n    $$x^2$$\n\n    $$y^3+1$$\n"
+            + "[^2]: Wide last:\n\n    $$x^2$$\n\n    $$\(wide)$$\n[^3]: $$a + b$$\n"
+        // The formulas in order, one group per note.
+        let notes = [["x^2", "y^3+1"], ["x^2", wide], ["a + b"]]
+        var checked = 0, shapes: Set<String> = []
+        for fontScale: CGFloat in [1, 2] {
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: fontScale).parse(source)
+            let list = try XCTUnwrap(blocks.last)
+            for width: CGFloat in [560, 330] {
+                let label = "\(Int(width)) ×\(fontScale)"
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: fontScale,
+                                                           contentWidth: width, math: .swiftMath)
+                let shown = try XCTUnwrap(measured.converted[list.id])
+                let string = shown.string as NSString
+                let hang = try XCTUnwrap((shown.attribute(.paragraphStyle, at: string.range(of: "Two:").location,
+                                                          effectiveRange: nil) as? NSParagraphStyle)?.headIndent)
+                XCTAssertGreaterThan(hang, 10 * fontScale, "\(label): the notes hang")
+                let textWidth = BlockLayout.clampedWidth(width)
+                let view = NSTextView(frame: NSRect(x: 0, y: 0, width: textWidth, height: 10))
+                view.configureForSelfSizing()
+                view.textStorage?.setAttributedString(shown)
+                let manager = try XCTUnwrap(view.layoutManager), container = try XCTUnwrap(view.textContainer)
+                manager.ensureLayout(for: container)
+                XCTAssertEqual(ceil(manager.usedRect(for: container).height),
+                               BlockHeightMeasurer.exactHeight(text: shown, width: textWidth), "\(label): measured")
+                let column = (hang + textWidth) / 2
+                var formulas: [(latex: String, centre: CGFloat)] = []
+                shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+                    guard let attachment = value as? DisplayMathAttachment else { return }
+                    let latex = shown.attribute(.qmdDisplayMathSource, at: range.location, effectiveRange: nil)
+                        as? String ?? "?"
+                    let glyph = manager.glyphIndexForCharacter(at: range.location)
+                    let box = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+                    formulas.append((latex, (box.minX + box.maxX) / 2))
+                    XCTAssertEqual((box.minX + box.maxX) / 2, column, accuracy: 0.5,
+                                   "\(label) \(latex.prefix(5)): centred in the hanging column")
+                    // The block rule at the width its line gives it (view == measurer).
+                    guard let line = DisplayMathAttachment.lineWidth(textContainer: container,
+                                                                     characterIndex: range.location),
+                          let block = MathFormula.displayBlock(
+                            latex, fontSize: BlockTextConverter.displayFormulaSize(textSize: 12 * fontScale,
+                                                                                   fontScale: fontScale),
+                            textColor: NSColor(theme.secondaryTextColor), background: MathGround.page(theme),
+                            columnWidth: attachment.formulaWidth(onLine: line)) else {
+                        return XCTFail("\(label) \(latex.prefix(5)): no line or block")
+                    }
+                    XCTAssertEqual(box.width, block.box.width, accuracy: 0.01, "\(label) \(latex.prefix(5)): the box")
+                    if latex == wide {
+                        shapes.insert(block.layout.lineCount > 1 ? "broken" : block.box.width < block.layout.size.width - 0.5
+                                      ? "scaled" : "natural")
+                    }
+                    // The ↩ after a note's last formula: on its line, inside it, after it.
+                    let after = NSMaxRange(range)
+                    guard after < string.length, string.substring(from: after).hasPrefix(FootnoteLinks.backLinkText)
+                    else { return }
+                    let arrow = manager.glyphIndexForCharacter(at: after + FootnoteLinks.backLinkText.utf16.count - 1)
+                    let arrowBox = manager.boundingRect(forGlyphRange: NSRange(location: arrow, length: 1), in: container)
+                    XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: arrow, effectiveRange: nil).minY,
+                                   manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY,
+                                   "\(label) \(latex.prefix(5)): the ↩ on the formula's line")
+                    XCTAssertLessThanOrEqual(arrowBox.maxX, textWidth + 0.5, "\(label): the ↩ inside the line")
+                    XCTAssertLessThanOrEqual(box.maxX, arrowBox.minX + 0.5, "\(label): the ↩ after the formula")
+                    checked += 1
+                }
+                XCTAssertEqual(formulas.map(\.latex), notes.flatMap { $0 }, label)
+                var start = 0
+                for note in notes {
+                    let centres = formulas.dropFirst(start).prefix(note.count).map(\.centre)
+                    start += note.count
+                    XCTAssertLessThanOrEqual((centres.max() ?? 0) - (centres.min() ?? 0), 0.5,
+                                             "\(label) \(note.first ?? ""): one centre for the note's formulas")
+                }
+            }
+        }
+        // Three notes, each ending in a formula with its ↩, at four sizes.
+        XCTAssertEqual(checked, 12)
+        XCTAssertTrue(shapes.contains("scaled") || shapes.contains("broken"), "the wide one fills its line: \(shapes)")
     }
 
     /// A display formula under a list item INSIDE a quote or an alert is
