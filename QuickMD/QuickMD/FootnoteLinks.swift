@@ -242,9 +242,13 @@ enum FootnoteLinks {
         return link
     }
 
+    /// Whether `characters` under `link` are a back link, or a part of one
+    /// (a selection may start or end inside its run): a link back to a
+    /// note whose characters are the back link's or some of them, never a
+    /// hand-written `[see](#fnref:2)`.
     private static func isBackLink<S: StringProtocol>(link: Any?, characters: S) -> Bool {
-        guard case .reference = aim(ofLink: link) else { return false }
-        return characters == backLinkText
+        guard case .reference = aim(ofLink: link), !characters.isEmpty else { return false }
+        return (backLinkText as NSString).range(of: String(characters)).location != NSNotFound
     }
 
     /// `text` without its back links: print and PDF have nothing to click,

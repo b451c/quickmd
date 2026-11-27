@@ -283,6 +283,28 @@ final class FootnoteLinksTests: XCTestCase {
                        "Water rises twice a day\u{00B2} and the pull\u{00B2} is the moon's.")
     }
 
+    /// A selection that starts or ends inside the back link — its word
+    /// joiner, no-break space and arrow are one link — copies none of it:
+    /// a drag ending before the arrow, one starting at the arrow, one
+    /// inside the run. Before: half the run was copied (a stray no-break
+    /// space, a lone ↩).
+    func testAPartlySelectedBackLinkIsNotCopied() throws {
+        let ns = try NSAttributedString(try list(parse()), including: \.documentText)
+        let string = ns.string as NSString
+        let note = string.range(of: "3. From a list item.")
+        let back = NSRange(location: NSMaxRange(note), length: (FootnoteLinks.backLinkText as NSString).length)
+        XCTAssertEqual(string.substring(with: back), FootnoteLinks.backLinkText, "fixture")
+        func copied(_ range: NSRange) -> String {
+            DocumentCopyBuilder.build([.text(ns.attributedSubstring(from: range))]).plain
+        }
+        XCTAssertEqual(copied(NSRange(location: note.location, length: note.length + back.length - 1)),
+                       "3. From a list item.", "ends before the arrow")
+        XCTAssertEqual(copied(NSRange(location: NSMaxRange(back) - 1, length: 1 + 1 + 7)), "4. From",
+                       "starts at the arrow")
+        XCTAssertEqual(copied(NSRange(location: back.location + 1, length: 1)), "", "inside it")
+        XCTAssertEqual(copied(NSRange(location: back.location, length: back.length - 1)), "", "inside it")
+    }
+
     /// Print and PDF show no ↩: on paper it goes nowhere, so the notes print
     /// as they did before; every other block prints as parsed.
     func testPrintShowsTheNotesWithoutBackLinks() async throws {
