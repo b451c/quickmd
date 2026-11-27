@@ -28,7 +28,7 @@ final class PrintedTableTests: XCTestCase {
                       width: CGFloat = 532) -> some View {
         let columns = max(header?.count ?? 0, rows.map(\.count).max() ?? 0)
         let text: [TextAlignment] = alignments.map { $0 == .trailing ? .trailing : $0 == .center ? .center : .leading }
-        return PrintedGrid(columnCount: columns, rowCount: rows.count, showsHeader: header != nil, width: width,
+        return PrintedGrid(columnCount: columns, rows: 0..<rows.count, showsHeader: header != nil, width: width,
                            border: Color(white: 0.85), headerBackground: Color(white: 0.9), background: .white,
                            alignment: { $0 < alignments.count ? alignments[$0] : .leading }) { row, column in
             let source = row.map { $0 < rows.count && column < rows[$0].count ? rows[$0][column] : "" }
@@ -152,7 +152,7 @@ final class PrintedTableTests: XCTestCase {
     func testATableIsExactlyAsWideAsItsColumn() {
         for (columns, width) in [(2, CGFloat(532)), (3, 532), (4, 532), (6, 532), (3, 500.5)] {
             let row = (0..<columns).map { $0 == columns - 1 ? long : "cell \($0)" }
-            let table = PrintedGrid(columnCount: columns, rowCount: 1, showsHeader: true, width: width,
+            let table = PrintedGrid(columnCount: columns, rows: 0..<1, showsHeader: true, width: width,
                                     border: .gray, headerBackground: .gray, background: .white,
                                     alignment: { _ in .leading }) { rowIndex, column in
                 Text(rowIndex == nil ? "Header \(column)" : row[column]).font(.system(size: 14))
@@ -175,7 +175,7 @@ final class PrintedTableTests: XCTestCase {
     func testTheBandsAddUpToTheGrid() {
         let rows = [["Row 1", long], ["Row 2", "short"], ["Row 3", long + " " + long]]
         for header in [["Item", "A header long enough to wrap in its narrow column, it goes on and on and on"], nil] {
-            let table = PrintedGrid(columnCount: 2, rowCount: rows.count, showsHeader: header != nil, width: 532,
+            let table = PrintedGrid(columnCount: 2, rows: 0..<rows.count, showsHeader: header != nil, width: 532,
                                     border: .gray, headerBackground: .gray, background: .white,
                                     alignment: { _ in .leading }) { row, column in
                 let source = row.map { rows[$0][column] } ?? header?[column] ?? ""
@@ -190,6 +190,162 @@ final class PrintedTableTests: XCTestCase {
             XCTAssertGreaterThan(bands.rows[2], bands.rows[0], "a longer cell, a taller row")
             XCTAssertGreaterThan(bands.rows[0], bands.rows[1], "a wrapped cell, a taller row")
         }
+    }
+
+    // MARK: - A page of a long table (H2 of the T3h review)
+
+    /// A grid of `count` rows of one short line each, `rows` drawn, with
+    /// the slice's furniture.
+    private func longGrid(_ count: Int, rows: Range<Int>, slice: PrintRhythm.TableSlice? = nil)
+        -> PrintedGrid<Text> {
+        PrintedGrid(columnCount: 3, rows: slice?.rows ?? rows, showsHeader: slice?.showsHeader ?? true, width: 532,
+                    border: .gray, headerBackground: .gray, background: .white, alignment: { _ in .leading },
+                    leadingRule: slice?.leadingRule ?? false, trailingRule: slice?.trailingRule ?? false,
+                    roundsTop: slice?.roundsTop ?? true, roundsBottom: slice?.roundsBottom ?? true) { row, column in
+            Text(row.map { "row \($0) cell \(column)" } ?? "Header \(column)").font(.system(size: 14))
+        }
+    }
+
+    /// Each page of a long table builds its own rows and its header only —
+    /// never the whole table (which made a 600-row export quadratic) — and
+    /// each slice's view is exactly its head and slice tall, so the page
+    /// loop draws it unclipped where the pagination put it. Work counters,
+    /// no clock: the rows a page builds are its rows; twice the rows, twice
+    /// the builds (SwiftUI may build a band more than once per render: the
+    /// count is compared, not pinned).
+    func testAPageOfALongTableBuildsItsRowsOnly() throws {
+        var totals: [Int: Int] = [:]
+        for count in [150, 300] {
+            let whole = longGrid(count, rows: 0..<count)
+            let bands = whole.bandHeights()
+            let rule = PrintedTableBox.rule
+            let total = PrintedLayout.height(of: whole, width: 532)
+            let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: bands.header, rows: bands.rows, rule: rule,
+                                                               total: total), "the bands add up")
+            let block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false, cuts: breaks.cuts,
+                                          cutOverlap: breaks.cutOverlap, repeatedHead: breaks.repeatedHead)
+            let slices = PrintRhythm.paginate([block], pageHeight: 712)
+            XCTAssertGreaterThan(slices.count, 3)
+            _ = PrintedGridWork.bands.take()
+            var built = 0, drawn = 0
+            for (index, slice) in slices.enumerated() {
+                let named = try XCTUnwrap(PrintRhythm.tableSlice(offset: slice.offset, height: slice.height,
+                                                                 head: slice.head, header: bands.header,
+                                                                 rows: bands.rows, rule: rule), "page \(index)")
+                let height = PrintedLayout.height(of: longGrid(count, rows: named.rows, slice: named), width: 532)
+                let work = PrintedGridWork.bands.take()
+                XCTAssertEqual(work.rows, Set(named.rows), "\(count) rows, page \(index): its rows, no other")
+                XCTAssertEqual(work.header, named.showsHeader, "\(count) rows, page \(index): its header")
+                let bandsBuilt = work.builds
+                XCTAssertEqual(height, slice.head + slice.height, accuracy: 0.01,
+                               "\(count) rows, page \(index): the slice's view is the slice")
+                built += bandsBuilt
+                drawn += named.rows.count
+            }
+            XCTAssertEqual(drawn, count, "every row once")
+            totals[count] = built
+        }
+        let ratio = Double(totals[300] ?? 0) / Double(max(1, totals[150] ?? 0))
+        XCTAssertEqual(ratio, 2, accuracy: 0.05, "linear: twice the rows, twice the work (\(totals))")
+    }
+
+    /// A slice is rounded only at the table's real ends, exactly as a whole
+    /// table there; a cut edge keeps only its row's rule (the translucent
+    /// box line is not laid over it); a continued top under the repeated
+    /// header is closed square by the line a whole table has on top.
+    func testASliceIsRoundedOnlyAtTheTablesEnds() throws {
+        let border = Color.black.opacity(0.3)
+        func grid(_ rows: Range<Int>, top: Bool, bottom: Bool, trailing: Bool) -> some View {
+            PrintedGrid(columnCount: 2, rows: rows, showsHeader: true, width: 200, border: border,
+                        headerBackground: Color(white: 0.9), background: .white, alignment: { _ in .leading },
+                        trailingRule: trailing, roundsTop: top, roundsBottom: bottom) { row, column in
+                Text(row.map { "r\($0)c\(column)" } ?? "H\(column)").font(.system(size: 12))
+            }
+        }
+        let whole = try Bitmap(grid(0..<3, top: true, bottom: true, trailing: false))
+        let first = try Bitmap(grid(0..<2, top: true, bottom: false, trailing: true))
+        let middle = try Bitmap(grid(1..<2, top: false, bottom: false, trailing: true))
+        let last = try Bitmap(grid(2..<3, top: false, bottom: true, trailing: false))
+        // Corners, a quarter point in.
+        XCTAssertEqual(whole.alpha(x: 0.25, y: 0.25), 0, "a whole table is rounded")
+        XCTAssertEqual(first.pixel(x: 0.25, y: 0.25), whole.pixel(x: 0.25, y: 0.25), "the table's top: as a whole table")
+        XCTAssertGreaterThan(first.alpha(x: 0.25, fromBottom: 0.25), 0, "a cut end is square")
+        XCTAssertGreaterThan(middle.alpha(x: 0.25, y: 0.25), 0, "a continued top is square")
+        XCTAssertGreaterThan(middle.alpha(x: 0.25, fromBottom: 0.25), 0)
+        XCTAssertGreaterThan(last.alpha(x: 0.25, y: 0.25), 0)
+        XCTAssertEqual(last.pixel(x: 0.25, fromBottom: 0.25), whole.pixel(x: 0.25, fromBottom: 0.25),
+                       "the table's end: as a whole table")
+        // A cut edge: the rule under the row, as between two rows — not darker.
+        XCTAssertEqual(first.pixel(x: 100, fromBottom: 0.25), first.pixel(x: 100, fromBottom: 0.75),
+                       "the cut's rule is one colour: no box line over its lower half")
+        XCTAssertEqual(middle.pixel(x: 100, fromBottom: 0.25), middle.pixel(x: 100, fromBottom: 0.75))
+        // A continued top: the line a whole table has on top, square.
+        XCTAssertEqual(middle.pixel(x: 100, y: 0.25), whole.pixel(x: 100, y: 0.25), "the continued top's line")
+        XCTAssertEqual(middle.pixel(x: 100, y: 0.75), whole.pixel(x: 100, y: 0.75), "half a line, as a whole table")
+    }
+
+    /// A view laid out as print lays it out (1 pt = 1 layout pixel: frames
+    /// round to whole points) and drawn at 4 px/pt, read back as RGBA.
+    private struct Bitmap {
+        static let scale: CGFloat = 4
+        let width: Int
+        let heightPixels: Int
+        let bytes: [UInt8]
+        var height: CGFloat { CGFloat(heightPixels) / Self.scale }
+
+        @MainActor init(_ view: some View) throws {
+            let renderer = ImageRenderer(content: view.fixedSize(horizontal: false, vertical: true))
+            renderer.scale = 1
+            var size = CGSize.zero
+            var data: [UInt8] = []
+            renderer.render { rendered, draw in
+                size = rendered
+                let width = Int((rendered.width * Self.scale).rounded(.up))
+                let height = Int((rendered.height * Self.scale).rounded(.up))
+                data = [UInt8](repeating: 0, count: width * height * 4)
+                data.withUnsafeMutableBytes { raw in
+                    guard let context = CGContext(data: raw.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                    context.scaleBy(x: Self.scale, y: Self.scale)
+                    draw(context)
+                }
+            }
+            width = Int((size.width * Self.scale).rounded(.up))
+            heightPixels = Int((size.height * Self.scale).rounded(.up))
+            XCTAssertEqual(data.count, width * heightPixels * 4)
+            bytes = data
+        }
+
+        /// The pixel at (`x`, `y`) points from the top left.
+        func pixel(x: CGFloat, y: CGFloat) -> [UInt8] {
+            let column = min(width - 1, Int(x * Self.scale)), row = min(heightPixels - 1, Int(y * Self.scale))
+            let index = (row * width + column) * 4
+            return Array(bytes[index..<(index + 4)])
+        }
+
+        func pixel(x: CGFloat, fromBottom y: CGFloat) -> [UInt8] { pixel(x: x, y: height - y) }
+        func alpha(x: CGFloat, y: CGFloat) -> UInt8 { pixel(x: x, y: y)[3] }
+        func alpha(x: CGFloat, fromBottom y: CGFloat) -> UInt8 { pixel(x: x, fromBottom: y)[3] }
+    }
+
+    /// The page loop (MarkdownExport.swift, not compiled here) draws a
+    /// long table's slices by rows: from the kept bands, through
+    /// `PrintRhythm.tableSlice`, clipped only to its own frame; the breaks are checked against
+    /// the measured height (no second whole render).
+    func testThePageLoopDrawsALongTableByRows() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD/MarkdownExport.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(source.contains("total: measured.size.height)"))
+        XCTAssertTrue(source.contains("tableBands[measured.block.id] = bands"))
+        XCTAssertTrue(source.contains("let tableSlice = PrintRhythm.tableSlice(offset: segment.sliceOffset"))
+        XCTAssertTrue(source.contains("documentURL: documentURL, tableSlice: tableSlice)"))
+        XCTAssertTrue(source.contains("pdfContext.clip(to: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))"),
+                      "clipped to its own frame, as every block")
+        XCTAssertTrue(source.contains("if let table = Self.printedTable(block, slice: tableSlice) { table }"))
+        XCTAssertFalse(source.contains("PrintedLayout.height(of: self"), "no second render of the whole table")
     }
 
     // MARK: - The printable table uses this grid

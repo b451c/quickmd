@@ -32,25 +32,83 @@ import SwiftUI
 struct PrintedTableBox: ViewModifier {
     let background: Color
     let border: Color
+    /// A slice of a table broken between rows is rounded only at the
+    /// table's real ends (`PrintRhythm.TableSlice`); a whole table at both.
+    var roundsTop = true
+    var roundsBottom = true
+    /// A slice's top that is not the table's (a continued page under its
+    /// repeated header) is closed by the box's line; a cut edge is closed
+    /// by the rule of the row there, not by this.
+    var closesTop = false
     static let cornerRadius: CGFloat = 4
     /// The rule between two bands (header and rows, row and row) and
     /// between two cells.
     static let rule: CGFloat = 1
 
     func body(content: Content) -> some View {
-        content
-            .background(RoundedRectangle(cornerRadius: Self.cornerRadius).fill(background))
-            .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius).stroke(border, lineWidth: 1))
+        if roundsTop && roundsBottom {
+            content
+                .background(RoundedRectangle(cornerRadius: Self.cornerRadius).fill(background))
+                .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius).stroke(border, lineWidth: 1))
+        } else {
+            // The whole table's own rounded rectangle, run past every edge
+            // that is not a real end of the table (its corners and its line
+            // there fall outside) and cut there: a real end is rounded exactly
+            // as a whole table (`RoundedRectangle`'s corners —
+            // `UnevenRoundedRectangle` is macOS 14), and a cut edge keeps only
+            // its row's rule, never doubled by the translucent box line.
+            let past = 2 * Self.cornerRadius + Self.rule
+            content
+                .background(RoundedRectangle(cornerRadius: Self.cornerRadius).fill(background)
+                    .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past))
+                .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius).stroke(border, lineWidth: 1)
+                    .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past))
+                .overlay {
+                    if closesTop && !roundsTop {
+                        // The box's top line, square: a stroke (never a frame
+                        // print rounds to a whole point) between the sides'
+                        // lines, so the corner is not painted twice.
+                        PrintedSliceTopLine(inset: Self.rule / 2).stroke(border, lineWidth: Self.rule)
+                    }
+                }
+                .clipShape(PrintedSliceClip(outset: past))
+        }
+    }
+}
+
+/// The top edge of a slice, `inset` in from each side.
+struct PrintedSliceTopLine: Shape {
+    let inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + inset, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - inset, y: rect.minY))
+        return path
+    }
+}
+
+/// A slice's cut: its top and bottom, never its sides — the page clips the
+/// sides as for every block (a table under a list item keeps its left line
+/// whole, as before).
+struct PrintedSliceClip: Shape {
+    let outset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(rect.insetBy(dx: -outset, dy: 0))
     }
 }
 
 /// A printed `.grid` table: an optional header band, rows, 1 pt rules and
 /// dividers, equal columns that add up to exactly `width`, in the box.
 /// `cell(row, column)` is a cell's content (`row` nil: the header); the grid
-/// sets its width, alignment and padding.
+/// sets its width, alignment and padding. A slice of a table broken between
+/// rows (`PrintRhythm.TableSlice`) is a grid of ITS rows: equal columns make
+/// a row's height its own, so the rows lay out as in the whole table.
 struct PrintedGrid<Cell: View>: View {
     let columnCount: Int
-    let rowCount: Int
+    /// The rows drawn, as indices handed to `cell`.
+    let rows: Range<Int>
     let showsHeader: Bool
     /// The table's width: the printed column it is in.
     let width: CGFloat
@@ -58,7 +116,33 @@ struct PrintedGrid<Cell: View>: View {
     let headerBackground: Color
     let background: Color
     let alignment: (Int) -> Alignment
+    /// A rule above the first row (a continued slice without its header),
+    /// and under the last (a slice that ends at a cut).
+    var leadingRule = false
+    var trailingRule = false
+    /// Rounded at the table's real top and bottom only.
+    var roundsTop = true
+    var roundsBottom = true
     @ViewBuilder let cell: (_ row: Int?, _ column: Int) -> Cell
+
+    init(columnCount: Int, rows: Range<Int>, showsHeader: Bool, width: CGFloat, border: Color,
+         headerBackground: Color, background: Color, alignment: @escaping (Int) -> Alignment,
+         leadingRule: Bool = false, trailingRule: Bool = false, roundsTop: Bool = true, roundsBottom: Bool = true,
+         @ViewBuilder cell: @escaping (_ row: Int?, _ column: Int) -> Cell) {
+        self.columnCount = columnCount
+        self.rows = rows
+        self.showsHeader = showsHeader
+        self.width = width
+        self.border = border
+        self.headerBackground = headerBackground
+        self.background = background
+        self.alignment = alignment
+        self.leadingRule = leadingRule
+        self.trailingRule = trailingRule
+        self.roundsTop = roundsTop
+        self.roundsBottom = roundsBottom
+        self.cell = cell
+    }
 
     /// A cell's horizontal padding (each side).
     static var horizontalPadding: CGFloat { 8 }
@@ -75,28 +159,43 @@ struct PrintedGrid<Cell: View>: View {
         VStack(spacing: 0) {
             if showsHeader {
                 band(row: nil)
-                    // The box's own rounded shape, its top only: taller than
-                    // the band and cut to it (a rectangular cut of a
-                    // background — no text under it).
-                    .background(RoundedRectangle(cornerRadius: PrintedTableBox.cornerRadius)
-                        .fill(headerBackground)
-                        .padding(.bottom, -2 * PrintedTableBox.cornerRadius)
-                        .clipped())
+                    .background(headerBand)
+                Rectangle().fill(border).frame(height: PrintedTableBox.rule)
+            } else if leadingRule {
                 Rectangle().fill(border).frame(height: PrintedTableBox.rule)
             }
-            ForEach(0..<rowCount, id: \.self) { row in
+            ForEach(rows, id: \.self) { row in
                 band(row: row)
-                if row < rowCount - 1 {
+                if row < rows.upperBound - 1 || trailingRule {
                     Rectangle().fill(border).frame(height: PrintedTableBox.rule)
                 }
             }
         }
-        .modifier(PrintedTableBox(background: background, border: border))
+        .modifier(PrintedTableBox(background: background, border: border, roundsTop: roundsTop,
+                                  roundsBottom: roundsBottom, closesTop: showsHeader))
+    }
+
+    /// The header band's background: at the table's top the box's own
+    /// rounded shape, its top only (taller than the band and cut to it: a
+    /// rectangular cut of a background, no text under it); repeated on a
+    /// continued page, square like that slice's top.
+    @ViewBuilder private var headerBand: some View {
+        if roundsTop {
+            RoundedRectangle(cornerRadius: PrintedTableBox.cornerRadius)
+                .fill(headerBackground)
+                .padding(.bottom, -2 * PrintedTableBox.cornerRadius)
+                .clipped()
+        } else {
+            Rectangle().fill(headerBackground)
+        }
     }
 
     /// One band (the header, or a row): its cells and the dividers between.
     private func band(row: Int?) -> some View {
-        HStack(spacing: 0) {
+        #if DEBUG
+        PrintedGridWork.bands.record(row)
+        #endif
+        return HStack(spacing: 0) {
             ForEach(0..<columnCount, id: \.self) { column in
                 cell(row, column)
                     .frame(width: Self.cellTextWidth(width: width, columns: columnCount), alignment: alignment(column))
@@ -122,9 +221,44 @@ extension PrintedGrid: PrintedBands {
     /// grid stacks, so their heights and the rules add up to the grid's.
     @MainActor func bandHeights() -> (header: CGFloat?, rows: [CGFloat]) {
         (showsHeader ? PrintedLayout.height(of: band(row: nil), width: width) : nil,
-         (0..<rowCount).map { PrintedLayout.height(of: band(row: $0), width: width) })
+         rows.map { PrintedLayout.height(of: band(row: $0), width: width) })
     }
 }
+
+#if DEBUG
+/// Unit tests only: which bands (the header: nil, or a row) the printed
+/// grids built, and how many times — the work a page of a long table costs
+/// (`PrintedTableTests`).
+enum PrintedGridWork {
+    static let bands = Counter()
+
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var builds = 0
+        private var rows: Set<Int> = []
+        private var header = false
+
+        func record(_ row: Int?) {
+            lock.lock()
+            builds += 1
+            if let row { rows.insert(row) } else { header = true }
+            lock.unlock()
+        }
+
+        /// What was built since the last call.
+        func take() -> (builds: Int, rows: Set<Int>, header: Bool) {
+            lock.lock()
+            defer {
+                builds = 0
+                rows = []
+                header = false
+                lock.unlock()
+            }
+            return (builds, rows, header)
+        }
+    }
+}
+#endif
 
 enum PrintedLayout {
     /// `view`'s height at `width` as print lays it out (`ImageRenderer`'s
