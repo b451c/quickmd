@@ -1245,9 +1245,18 @@ struct MarkdownRenderer: Sendable {
     /// level deeper than the one before it.
     /// `drawn`: `drawnItem(line, markers:level:)` when the caller has it already.
     /// Measures each glyph once (a measurement is the costly part: every
-    /// item line of a document is laid out here).
+    /// item line of a document is laid out here) — once per pass with
+    /// `widths`.
     func itemLineLayout(_ line: String, markers: [ListMarker], ordered: OrderedMarker?,
-                        drawn: DrawnItem? = nil, parent: ListItemColumn? = nil, level: Int? = nil) -> ItemLineLayout {
+                        drawn: DrawnItem? = nil, parent: ListItemColumn? = nil, level: Int? = nil,
+                        widths: ItemWidths? = nil) -> ItemLineLayout {
+        func width(of string: String) -> CGFloat {
+            guard let widths else { return self.width(of: string) }
+            if let known = widths.known[string] { return known }
+            let measured = self.width(of: string)
+            widths.known[string] = measured
+            return measured
+        }
         var glyphs = (drawn ?? Self.drawnItem(line, markers: markers, level: level)).glyphs
         var starts: [CGFloat] = [], textXs: [CGFloat] = [], levels: [Int] = []
         var characterTextXs: [CGFloat] = []
@@ -1396,10 +1405,20 @@ struct MarkdownRenderer: Sendable {
     /// `parent` and `level` (as `listItemColumn`); nil for a line that is not
     /// an item.
     func itemLineLayout(itemLine: String, marker: OrderedMarker?, parent: ListItemColumn?,
-                        level: Int? = nil) -> ItemLineLayout? {
+                        level: Int? = nil, widths: ItemWidths? = nil) -> ItemLineLayout? {
         let markers = Self.itemMarkers(itemLine)
         guard !markers.isEmpty else { return nil }
-        return itemLineLayout(itemLine, markers: markers, ordered: marker, parent: parent, level: level)
+        return itemLineLayout(itemLine, markers: markers, ordered: marker, parent: parent, level: level,
+                              widths: widths)
+    }
+
+    /// The widths item lines are laid out with, remembered for one pass over
+    /// a document's rows (`MarkdownBlockParser.renderPendingRows`): the same
+    /// few markers and indents ("    • ", "    ") come back on thousands of
+    /// lines, and a measurement is the costly part of a line's layout. Made
+    /// and used by one pass on one thread, never kept or shared.
+    final class ItemWidths {
+        fileprivate var known: [String: CGFloat] = [:]
     }
 
     /// The list level of the item whose marker is the `depth`-th on

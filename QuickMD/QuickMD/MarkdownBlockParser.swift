@@ -1254,8 +1254,9 @@ struct MarkdownBlockParser: Sendable {
             } else if let owner = nesting.text(line, sourceLine: sourceLine) {
                 paragraphOwners[sourceLine] = owner
             } else if let depth = nesting.itemDepth {
-                // An item line: its level is its depth in the nesting; a
-                // nested one's marker never left of its parent's text.
+                // An item line: its level is how deep it is drawn nested
+                // (two columns right of a marker: inside that item); a nested
+                // one's marker never left of its parent's text.
                 itemLevels[sourceLine] = depth
                 if let parent = nesting.itemParent { itemParents[sourceLine] = parent }
             } else if let owner = nesting.items.last?.owner, MarkdownRenderer.isThematicBreak(line) {
@@ -2900,13 +2901,15 @@ struct MarkdownBlockParser: Sendable {
         let paragraphs: [Int: ListNesting.Owner]
         /// A thematic break (kept in a text row) inside an item, by line.
         var rules: [Int: ListNesting.Owner] = [:]
-        /// A NESTED item line, by line: the item that owns it
-        /// (`ListNesting.itemParent`), left of whose text its marker never
-        /// starts.
+        /// A NESTED item line, by line: the item it is drawn nested under
+        /// (`ListNesting.itemParent`: the nearest open item whose marker is
+        /// two or more columns to its left), left of whose text its marker
+        /// never starts.
         var itemParents: [Int: ListNesting.Owner] = [:]
-        /// EVERY item line, by line: its depth in the nesting
+        /// EVERY item line, by line: its depth in that nesting
         /// (`ListNesting.itemDepth`) — its list level for the run walk, the
-        /// drawing and the characters (`MarkdownRenderer.listLevel(depth:)`).
+        /// drawing and the characters (`MarkdownRenderer.listLevel(depth:)`),
+        /// and so the level `ownerLevels` reads for what the item owns.
         var itemLevels: [Int: Int] = [:]
         /// EVERY block an item owns, by position: what keeps an ordered
         /// list going past a picture, a table or a quote under it, and what
@@ -3033,23 +3036,30 @@ struct MarkdownBlockParser: Sendable {
         /// The text column of the item `owner`, once per owner — placed
         /// after the item that owns ITS line, if any (`parentColumns`).
         var columns: [ListNesting.Owner: MarkdownRenderer.ListItemColumn?] = [:]
+        // The widths these layouts measure, once for the whole pass.
+        let widths = MarkdownRenderer.ItemWidths()
+        func layout(ofRow row: Int) -> MarkdownRenderer.ItemLineLayout? {
+            if let known = layouts[row] { return known }
+            let layout = renderer.itemLineLayout(itemLine: lines[row], marker: markers[row],
+                                                 parent: parentColumns[row], level: lineLevels[row], widths: widths)
+            layouts[row] = layout
+            return layout
+        }
         func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
             if let known = columns[owner] { return known }
-            let column = ownedItem(owner).flatMap { item -> MarkdownRenderer.ListItemColumn? in
-                let layout = layouts[item.row] ?? renderer.itemLineLayout(
-                    itemLine: lines[item.row], marker: markers[item.row], parent: parentColumns[item.row],
-                    level: lineLevels[item.row])
-                layouts[item.row] = layout
-                return layout.map { renderer.listItemColumn($0, depth: owner.depth) }
+            let column = ownedItem(owner).flatMap { item in
+                layout(ofRow: item.row).map { renderer.listItemColumn($0, depth: owner.depth) }
             }
             columns[owner] = column
             return column
         }
         // In document order, so an item's own parent is placed before it:
         // one walk down the nesting, no recursion however deep it goes, each
-        // item line laid out once.
+        // item line laid out once — a nested one here, with its parent and
+        // the pass's widths (it measures its indent as well as its marker).
         for (row, parent) in nestedItemRows {
             parentColumns[row] = column(ofItem: parent)
+            if parentColumns[row] != nil { _ = layout(ofRow: row) }
         }
         for (row, start) in zip(pending, starts) {
             let itemColumns = owners.paragraphs.isEmpty && owners.rules.isEmpty ? [] : row.sources.map { source in

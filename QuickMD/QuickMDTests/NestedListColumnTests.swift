@@ -314,6 +314,76 @@ final class NestedListColumnTests: XCTestCase {
         XCTAssertTrue(try lines(outer, index: parse(outer).count - 1).contains("    1. y"))
     }
 
+    /// An item line is drawn nested under the nearest open item whose marker
+    /// starts at least two columns to its left, whatever that marker's width
+    /// (`ListNesting.itemDepth`): a bullet two spaces under `1.`, or two or
+    /// three under `10.`, is a sub-list as QuickMD always showed it, and the
+    /// numbers count on past it. GitHub ends the list there (the bullet is
+    /// short of the item's text) — a deviation kept on purpose: it is one of
+    /// the most common ways a nested list is written. Its marker starts at
+    /// its parent's text (T5f), as the lists under `9.` do.
+    func testABulletTwoColumnsUnderANumberIsNestedUnderIt() throws {
+        XCTAssertEqual(try lines("1. a\n  - x\n1. b"), ["1. a", "    • x", "2. b"])
+        let markdown = ((1...8).map { "\($0). step" }
+                        + ["9. nine", "   - three under nine", "10. ten", "  - two under ten",
+                           "11. eleven", "    - four under eleven", "12. twelve", "   1. three under twelve"])
+            .joined(separator: "\n")
+        let string = try converted(parse(markdown))
+        let nine = try x("•", line: 9, in: string)
+        XCTAssertEqual(nine, try x("nine", line: 8, in: string), accuracy: 0.01, "at the parent's text")
+        XCTAssertEqual(try x("•", line: 11, in: string), nine, accuracy: 0.01, "two columns under 10.")
+        // (The characters reach the parent's printed text through a kern on
+        // the indent spaces, as wide as the parent's own marker — `9. ` and
+        // `11. ` differ — and the first-line lead takes it back: TextKit
+        // places the two bullets within 0.03 pt.)
+        XCTAssertEqual(try x("•", line: 13, in: string), nine, accuracy: 0.05, "four columns under 11.")
+        XCTAssertEqual(try x("1", line: 15, in: string), nine, accuracy: 0.01, "a number three columns under 12.")
+        let text = string.string.components(separatedBy: "\n")
+        XCTAssertEqual(Array(text[10...15]), ["10. ten", "    • two under ten", "11. eleven", "    • four under eleven",
+                                              "12. twelve", "    1. three under twelve"])
+    }
+
+    /// What is written under such a bullet, indented to ITS text, is its own
+    /// (`ListNesting`: content columns, unchanged): a paragraph and a code
+    /// block start at the bullet's text, and the numbered list counts on
+    /// past them.
+    func testABlockUnderABulletNestedTwoColumnsUnderANumberIsItsOwn() throws {
+        let blocks = parse("1. a\n  - x\n\n    para under x\n\n    ```\n    code\n    ```\n\n1. b")
+        let list = try converted(blocks)
+        let bulletText = try paragraphStyle(line: 1, in: list).headIndent
+        XCTAssertEqual(bulletText, try x("x", line: 1, in: list), accuracy: 0.01)
+        let para = try XCTUnwrap(blocks.indices.first { (try? converted(blocks, index: $0))?.string
+                                                            .contains("para under x") == true })
+        XCTAssertEqual(try paragraphStyle(line: 0, in: converted(blocks, index: para)).headIndent, bulletText,
+                       accuracy: 0.01)
+        let code = try XCTUnwrap(blocks.firstIndex { if case .codeBlock = $0.content { return true }; return false })
+        XCTAssertEqual(blocks[code].listIndent, bulletText, accuracy: 0.01)
+        let counted = "1. a\n  - x\n\n    para under x\n\n1. b"
+        XCTAssertEqual(try lines(counted, index: parse(counted).count - 1), ["2. b"])
+    }
+
+    /// What ends an item for what it owns ends it for the item lines after
+    /// it too: a paragraph at the margin (`<ul><li>a</li></ul><p>para</p><ul><li>b</li></ul>`)
+    /// and a blank line after an empty item (`<ul><li></li><li><p>b</p></li></ul>`)
+    /// leave `  - b` at the top, not drawn under `a` or the empty item.
+    func testAParagraphOrAnEmptyItemEndsTheNesting() throws {
+        for markdown in ["- a\n\npara\n\n  - b", "-\n\n  - b", "1. a\n  - x\n\npara\n\n  - b"] {
+            XCTAssertEqual(try lines(markdown, index: parse(markdown).count - 1), ["• b"], markdown.debugDescription)
+        }
+    }
+
+    /// `- a⏎ - b⏎  - c` (zero, one and two spaces): three siblings. `b`
+    /// is one column right of `a`, so it is `a`'s sibling and `a` is over;
+    /// `c` is one column right of `b`, the nearest open item, so it is `b`'s
+    /// sibling too — every one-column step reads alike (GitHub agrees:
+    /// `<ul><li>a</li><li>b</li><li>c</li></ul>`). Until 1.17 `c` (two
+    /// columns: level 1) was drawn nested under `b`.
+    func testOneColumnStepsAreSiblings() throws {
+        let string = try converted(parse("- a\n - b\n  - c"))
+        XCTAssertEqual(string.string.components(separatedBy: "\n").filter { !$0.isEmpty }, ["• a", "• b", "• c"])
+        XCTAssertEqual(try x("•", line: 2, in: string), try x("•", line: 0, in: string), accuracy: 0.01)
+    }
+
     // MARK: - Blocks under a nested item
 
     /// A block under a nested item reads that item's column (`listItemColumn`
