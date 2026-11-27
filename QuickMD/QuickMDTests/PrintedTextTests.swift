@@ -832,6 +832,39 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
     }
 
+    /// A `<br>` breaks a cell's line in print as on screen (T5n, B2), and
+    /// the rows it makes taller are measured as they print: in a table
+    /// broken between rows, a cell with two breaks prints every word, once;
+    /// a row made taller than a page by its breaks is cut between them.
+    /// The pages' text holds each word once, in order.
+    func testACellWithTwoBreaksPrintsEveryWord() async throws {
+        var broken: [String] = []
+        let rows = (0..<120).map { index -> String in
+            let three = (0..<3).map { String(format: "bg%04d", index * 3 + $0) }
+            broken += three
+            return "| r\(index) | " + three.joined(separator: "<br>") + " |"
+        }
+        let pdf = try await exported("| A | B |\n|---|---|\n" + rows.joined(separator: "\n"))
+        let printed = try printedPages(in: pdf, words: broken)
+        XCTAssertGreaterThan(Set(printed.values.flatMap { $0 }).count, 1, "over pages")
+        XCTAssertEqual(broken.filter { printed[$0]?.count != 1 }, [], "every word once, between rows")
+        assertTextHoldsEachOnce("rows of breaks", pdf, groups: [broken])
+        // Each break is a line: a cell's three words stand one under another.
+        let tops = try broken.prefix(3).map { word -> CGFloat in
+            let found = try XCTUnwrap(pdf.findString(word, withOptions: []).first, word)
+            let page = try XCTUnwrap(found.pages.first)
+            return found.bounds(for: page).midY
+        }
+        XCTAssertTrue(tops[0] > tops[1] + 5 && tops[1] > tops[2] + 5, "one line per break: \(tops)")
+        let lines = words("hy", 90)
+        let tall = try await exported("| A | B |\n|---|---|\n| before | row |\n| " + lines.joined(separator: "<br>")
+                                      + " | short |\n| after | row |")
+        let cut = try printedPages(in: tall, words: lines)
+        XCTAssertGreaterThan(Set(cut.values.flatMap { $0 }).count, 1, "the row is taller than a page")
+        XCTAssertEqual(lines.filter { cut[$0]?.count != 1 }, [], "every line once, the row cut between them")
+        assertTextHoldsEachOnce("a row of breaks", tall, groups: [lines])
+    }
+
     /// The gaps no line crosses; lines that overlap (side by side cells, a
     /// taller line) leave no gap between them. Without character boxes a
     /// line's ink is the line: a 1 pt gap is cut in its middle, not clean.
