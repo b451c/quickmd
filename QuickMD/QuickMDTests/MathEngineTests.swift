@@ -4568,6 +4568,147 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(checked, 12)
     }
 
+    /// A display formula under a list item INSIDE a quote or an alert is
+    /// drawn in the item's column, as a `$$` under an item at the top level
+    /// is (T7): its line carries the item's text x
+    /// (`MarkdownRenderer.displayMathLine(_:under:)`), the converter keeps
+    /// it, so the formula is laid out from the item's text to the body's
+    /// right edge and centred there — a wide one BREAKS at the item's width
+    /// where the whole body would have held it at 0.7 — and the body is
+    /// measured as laid out. At 560 and 330 pt. A formula no item owns stays
+    /// centred on the body (control). Print indents it by the item's
+    /// characters, the x its later paragraph prints at
+    /// (`PrintedQuoteLine.formula`'s `indent`). Before: centred on the
+    /// quote's whole body, under the bullets.
+    @MainActor
+    func testADisplayFormulaUnderAnItemInAQuoteTakesTheItemsColumn() throws {
+        MathFormula.resetCachesForTesting()
+        defer { MathFormula.resetCachesForTesting() }
+        let theme = Self.lightTheme
+        let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+        let page = MathGround.page(theme), ink = NSColor(theme.textColor)
+        func natural(_ latex: String) -> CGFloat {
+            MathFormula.cachedDisplay(latex, fontSize: BlockLayout.Math.fontSize, textColor: ink, background: page)?
+                .size.width ?? 0
+        }
+        let polynomials = (1...40).flatMap { n in (0...6).map { letters in
+            "p(x) = c_{0} + " + (1...n).map { "c_{\($0)} x^{\($0)}" }.joined(separator: " + ")
+                + (letters > 0 ? " + " + String(repeating: "a", count: letters) : "") } }
+        func body(_ markdown: String) -> (block: MarkdownBlock, content: String, isAlert: Bool)? {
+            guard let block = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown).first else { return nil }
+            switch block.content {
+            case .blockquote(let content, _): return (block, content, false)
+            case .alert(_, let content): return (block, content, true)
+            default: return nil
+            }
+        }
+        /// The body laid out at its view's width, as the quote's and the alert's text views do.
+        func laidOut(_ markdown: String, width: CGFloat) throws
+            -> (shown: NSAttributedString, manager: NSLayoutManager, container: NSTextContainer, bodyWidth: CGFloat,
+                content: String, storage: NSTextStorage) {
+            let quoted = try XCTUnwrap(body(markdown), markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: [quoted.block], theme: theme, fontScale: 1,
+                                                       contentWidth: width, math: .swiftMath)
+            let shown = try XCTUnwrap(measured.converted[quoted.block.id], markdown)
+            let bodyWidth = quoted.isAlert ? BlockLayout.Alert.bodyWidth(contentWidth: width)
+                : BlockLayout.Quote.bodyWidth(contentWidth: width, level: 1)
+            let storage = NSTextStorage(attributedString: shown)
+            let manager = NSLayoutManager()
+            let container = NSTextContainer(size: NSSize(width: bodyWidth, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container)
+            storage.addLayoutManager(manager)
+            manager.ensureLayout(for: container)
+            XCTAssertEqual(ceil(manager.usedRect(for: container).height),
+                           BlockHeightMeasurer.exactHeight(text: shown, width: bodyWidth), "\(markdown): measured")
+            // The storage goes with the layout: a layout manager does not keep it.
+            return (shown, manager, container, bodyWidth, quoted.content, storage)
+        }
+        func box(of range: NSRange, _ layout: (shown: NSAttributedString, manager: NSLayoutManager,
+                                                container: NSTextContainer, bodyWidth: CGFloat, content: String,
+                                                storage: NSTextStorage)) -> CGRect {
+            layout.manager.boundingRect(forGlyphRange: layout.manager.glyphRange(forCharacterRange: range,
+                                                                               actualCharacterRange: nil),
+                                        in: layout.container)
+        }
+        var checked = 0
+        for width: CGFloat in [560, 330] {
+            for prefix in ["", "[!NOTE]\n> "] {
+                // The item's text x and its column, from a short formula.
+                let probe = try laidOut("> \(prefix)- item\n>\n>   under\n>\n>   $$x$$\n", width: width)
+                let itemX = box(of: (probe.shown.string as NSString).range(of: "item"), probe).minX
+                XCTAssertGreaterThan(itemX, 8, "\(width): the item's text is indented")
+                let itemColumn = floor(probe.bodyWidth - itemX)
+                guard let wide = polynomials.first(where: {
+                    let scaled = natural($0) * BlockLayout.Math.minimumDisplayScale
+                    return scaled > itemColumn + 2 && scaled < floor(probe.bodyWidth) - 2
+                }) else { return XCTFail("\(width): no formula between the item's column and the body") }
+                for (latex, owned) in [("x^2 + y^2 = z^2", true), (wide, true), ("x^2 + y^2 = z^2", false)] {
+                    let markdown = owned ? "> \(prefix)- item\n>\n>   under\n>\n>   $$\(latex)$$\n"
+                        : "> \(prefix)- item\n>\n> $$\(latex)$$\n"
+                    let label = "\(Int(width)) \(prefix.isEmpty ? "quote" : "alert") \(latex.prefix(8)) owned \(owned)"
+                    let layout = try laidOut(markdown, width: width)
+                    let at = (layout.shown.string as NSString).range(of: "\u{FFFC}")
+                    let attachment = try XCTUnwrap(layout.shown.attribute(.attachment, at: at.location,
+                                                                          effectiveRange: nil) as? DisplayMathAttachment)
+                    let style = layout.shown.attribute(.paragraphStyle, at: at.location, effectiveRange: nil)
+                        as? NSParagraphStyle
+                    let formula = box(of: at, layout)
+                    let line = try XCTUnwrap(DisplayMathAttachment.lineWidth(textContainer: layout.container,
+                                                                             characterIndex: at.location))
+                    if owned {
+                        XCTAssertEqual(style?.headIndent ?? 0, itemX, accuracy: 0.75, "\(label): the item's text x")
+                        XCTAssertEqual(style?.firstLineHeadIndent ?? 0, style?.headIndent ?? -1, label)
+                        XCTAssertEqual(line, floor(layout.bodyWidth - (style?.headIndent ?? 0)), "\(label): the column")
+                        XCTAssertEqual((formula.minX + formula.maxX) / 2, (itemX + layout.bodyWidth) / 2,
+                                       accuracy: 1.5, "\(label): centred in the item's column")
+                    } else {
+                        XCTAssertEqual(style?.headIndent ?? 0, 0, "\(label): no item, no indent")
+                        XCTAssertEqual(line, floor(layout.bodyWidth), label)
+                        XCTAssertEqual((formula.minX + formula.maxX) / 2, layout.bodyWidth / 2, accuracy: 1.5,
+                                       "\(label): centred on the body")
+                    }
+                    let block = try XCTUnwrap(MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize,
+                                                                       textColor: ink, background: page,
+                                                                       columnWidth: attachment.formulaWidth(onLine: line)))
+                    XCTAssertEqual(formula.width, block.box.width, accuracy: 0.01, "\(label): the box at its column")
+                    if latex == wide {
+                        let whole = try XCTUnwrap(MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize,
+                                                                           textColor: ink, background: page,
+                                                                           columnWidth: floor(layout.bodyWidth)))
+                        XCTAssertGreaterThan(block.layout.lineCount, 1, "\(label): broken at the item's width")
+                        XCTAssertEqual(whole.layout.lineCount, 1, "\(label): the whole body would hold it")
+                    }
+                    // Print: indented by the item's characters, the x its paragraph prints at.
+                    let printed = renderer.printedQuotedBody(layout.content)
+                    var indent: CGFloat = -1
+                    var paragraphLead: CGFloat?
+                    for line in printed {
+                        switch line {
+                        case .formula(_, _, let value): indent = value
+                        case .text(let text) where String(text.characters).hasSuffix("under"):
+                            // What prints before the paragraph's text: the item's indent characters.
+                            let plain = String(text.characters)
+                            let count = plain.distance(from: plain.startIndex, to: plain.range(of: "under")!.lowerBound)
+                            let leadText = AttributedString(text[text.startIndex..<text.characters.index(
+                                text.startIndex, offsetBy: count)])
+                            paragraphLead = (try? NSAttributedString(leadText, including: \.appKit))?.size().width
+                        default: break
+                        }
+                    }
+                    if owned {
+                        XCTAssertGreaterThan(indent, 0, "\(label): printed under the item")
+                        XCTAssertEqual(indent, paragraphLead ?? -1, accuracy: 0.01, "\(label): at its paragraph's x")
+                    } else {
+                        XCTAssertEqual(indent, 0, "\(label): printed on the body")
+                    }
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 12)
+    }
+
     /// The pixel farthest from `ground` of what `draw` paints at `size` on
     /// it: a glyph's core, in the ink it was drawn in.
     private static func strongestInk(size: CGSize, on ground: NSColor, _ draw: () -> Void) -> NSColor {

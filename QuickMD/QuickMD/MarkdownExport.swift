@@ -766,9 +766,11 @@ struct PrintableBlockquoteView: View {
                     PrintableMath.text(from: text, palette: options.palette, maxWidth: maxWidth)
                         .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                         .foregroundColor(options.palette.quoteText)
-                case .formula(let latex, let followsDisplay):
-                    PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth,
+                case .formula(let latex, let followsDisplay, let indent):
+                    // Under a list item: in the item's printed column (v1.17).
+                    PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
                                            followsDisplay: followsDisplay)
+                        .padding(.leading, indent)
                 }
             }
         }
@@ -817,11 +819,14 @@ struct PrintableAlertView: View {
                                        ground: ground)
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(options.palette.alertText)
-                case .formula(let latex, let followsDisplay):
+                case .formula(let latex, let followsDisplay, let indent):
+                    // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette,
-                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
+                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)
+                                               - indent,
                                            followsDisplay: followsDisplay,
                                            ground: ground)
+                        .padding(.leading, indent)
                 }
             }
         }

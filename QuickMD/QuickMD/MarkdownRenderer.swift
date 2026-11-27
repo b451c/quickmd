@@ -1124,6 +1124,19 @@ struct MarkdownRenderer: Sendable {
     /// `closesFence`, as the parser's `QuoteTip` reads the quote's fences),
     /// a code span, `-x`. Every other line is the quote text it always was.
     func renderedQuotedBodyLines(_ content: String) -> [(line: QuotedBodyLine, text: AttributedString)] {
+        quotedBodyRows(content).map { ($0.line, $0.text) }
+    }
+
+    /// `renderedQuotedBodyLines` with, for a display formula under a list
+    /// item, that item's column (v1.17): the formula is drawn in the item's
+    /// column, as a `$$` block under an item at the top level is (T7) — its
+    /// line carries the item's text x as its paragraph's indents
+    /// (`displayMathLine(_:under:)`), which the converter keeps, so it is
+    /// fitted to and centred in that column; print indents it by the item's
+    /// characters (`printedQuotedBody`). Until then it was centred on the
+    /// quote's whole body.
+    private func quotedBodyRows(_ content: String)
+        -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
         let body = Self.quotedBodyLinesIndexed(content)
         let hasItem = body.lines.contains { entry in
             if case .text(let text) = entry.line { return Self.isListItem(text) }
@@ -1133,11 +1146,12 @@ struct MarkdownRenderer: Sendable {
         return body.lines.enumerated().map { row, entry in
             switch entry.line {
             case .blank:
-                return (entry.line, AttributedString(" "))
+                return (entry.line, AttributedString(" "), nil)
             case .text(let text):
-                return (entry.line, lists?.render(row: row, text, renderer: self) ?? renderInline(text))
+                return (entry.line, lists?.render(row: row, text, renderer: self) ?? renderInline(text), nil)
             case .displayMath(let latex):
-                return (entry.line, displayMathLine(latex))
+                guard let column = lists?.column(ofRow: row) else { return (entry.line, displayMathLine(latex), nil) }
+                return (entry.line, displayMathLine(latex, under: column), column)
             }
         }
     }
@@ -1150,8 +1164,10 @@ struct MarkdownRenderer: Sendable {
         /// marker, box and hang (`renderedQuotedBodyLines`).
         case text(AttributedString)
         /// A display formula; `followsDisplay`: right after another one (two
-        /// in a row are one padding apart, as on screen).
-        case formula(latex: String, followsDisplay: Bool)
+        /// in a row are one padding apart, as on screen); `indent`: under a
+        /// list item, where print draws the item's text (its characters'
+        /// width: print ignores the paragraph style), 0 elsewhere.
+        case formula(latex: String, followsDisplay: Bool, indent: CGFloat)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -1163,7 +1179,7 @@ struct MarkdownRenderer: Sendable {
     /// 1.17) would print "- [ ]" and the typed numbers again unnoticed
     /// (`QuoteListTests` pins this).
     func printedQuotedBody(_ content: String) -> [PrintedQuoteLine] {
-        let rendered = renderedQuotedBodyLines(content)
+        let rendered = quotedBodyRows(content)
         let lines = rendered.map(\.line)
         return rendered.enumerated().map { index, line in
             switch line.line {
@@ -1172,7 +1188,9 @@ struct MarkdownRenderer: Sendable {
             case .text:
                 return .text(line.text)
             case .displayMath(let latex):
-                return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index))
+                // An item's later paragraph prints at its characters (`underItem`).
+                let indent = line.column.map { width(of: Self.indentSpaces($0.level + 1)) } ?? 0
+                return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index), indent: indent)
             }
         }
     }
@@ -1227,7 +1245,8 @@ struct MarkdownRenderer: Sendable {
                 case .displayMath:
                     lines.append(MarkdownBlockParser.blockStandIn)
                     lineOwners.append(owners[entry.first])
-                    roles.append(.text)
+                    // Under the item that owns it: drawn in its column.
+                    roles.append(owners[entry.first].map(Role.owned) ?? .text)
                 case .text(let text):
                     if inFence[entry.first] || opensFence[entry.first] {
                         lines.append(MarkdownBlockParser.blockStandIn)
@@ -1266,6 +1285,13 @@ struct MarkdownRenderer: Sendable {
             case .text:
                 return renderer.renderInline(text)
             }
+        }
+
+        /// The column of the item that owns shown line `row` (a display
+        /// formula's), nil when no item owns it.
+        func column(ofRow row: Int) -> ListItemColumn? {
+            guard case .owned(let owner) = roles[row] else { return nil }
+            return layout.column(ofItem: owner)
         }
     }
 
@@ -1387,6 +1413,23 @@ struct MarkdownRenderer: Sendable {
         source.setDualFont(size: scaled(14), fonts: theme.fonts)
         source.setDualForeground(theme.textColor)
         source[DisplayMathAttribute.self] = latex
+        return source
+    }
+
+    /// `displayMathLine` under a list item in a quote or an alert: the
+    /// item's text x as the line's head and first-line indent, no
+    /// characters added (the converter replaces the line by the formula and
+    /// keeps its style; copy and search read the source as before). Set
+    /// through AppKit's dictionary, never the typed `ParagraphStyleAttribute`
+    /// key (NSParagraphStyle is not Sendable: a warning per use).
+    func displayMathLine(_ latex: String, under column: ListItemColumn) -> AttributedString {
+        var source = displayMathLine(latex)
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = column.textIndent
+        style.headIndent = column.textIndent
+        if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+            source.mergeAttributes(container, mergePolicy: .keepNew)
+        }
         return source
     }
 
