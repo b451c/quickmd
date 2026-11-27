@@ -212,6 +212,10 @@ struct VirtualBlockList: NSViewRepresentable {
     /// link colour, what the mark is tinted with.
     var landingMark: FootnoteLandingMarkPresenter?
     var landingMarkColor: NSColor = .linkColor
+    /// A footnote jump has landed, the reader at that place: the history
+    /// keeps it, so the same link clicked again from there is no new jump
+    /// (`NavigationHistory.footnoteJumpLanded`).
+    var onFootnoteLanded: (FootnoteAim, NavigationPlace) -> Void = { _, _ in }
 
     typealias Metrics = BlockLayout.Document
 
@@ -337,6 +341,7 @@ struct VirtualBlockList: NSViewRepresentable {
         column?.innerWidth = { [weak coordinator] in coordinator?.columnInnerWidth() ?? 0 }
         coordinator.landingMark = landingMark
         landingMark?.linkColor = landingMarkColor
+        coordinator.onFootnoteLanded = onFootnoteLanded
         readingPosition?.selectionProvider = { [weak coordinator] in
             guard let coordinator,
                   let hint = coordinator.selection.sourceEditHint(
@@ -461,6 +466,7 @@ struct VirtualBlockList: NSViewRepresentable {
         private var landingMarks = FootnoteLandingMarkState()
         /// What draws it (the document view's, `VirtualBlockList.landingMark`).
         var landingMark: FootnoteLandingMarkPresenter?
+        var onFootnoteLanded: (FootnoteAim, NavigationPlace) -> Void = { _, _ in }
         /// Scroller drags and trackpad scrolls (`PendingMatchAim.readerScrolled`).
         private var liveScrollObserver: NSObjectProtocol?
         #if DEBUG
@@ -986,9 +992,11 @@ struct VirtualBlockList: NSViewRepresentable {
         /// A jump has landed — no glide running, nothing left to aim at: a
         /// footnote jump's mark goes on now, on what the text view of its
         /// block shows (`FootnoteLandingMark.range`), so its time starts
-        /// where the reader looks.
+        /// where the reader looks; and where it left the reader goes to the
+        /// history (`onFootnoteLanded`).
         private func jumpSettled() {
             guard matchAim.blockId == nil, !isJumping, let target = landingMarks.landed() else { return }
+            if let place = currentPlace() { onFootnoteLanded(target.aim, place) }
             guard let tableView, let landingMark,
                   let textView = selection.displayedTextView(for: target.blockId, in: tableView),
                   let storage = textView.textStorage,

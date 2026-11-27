@@ -523,6 +523,53 @@ final class FootnoteLinksTests: XCTestCase {
         XCTAssertEqual(history.jumps.count, 2, "cut after Back, as any jump")
     }
 
+    /// The same footnote link clicked again where its jump left the reader
+    /// moves nothing, so it records nothing: three clicks are one jump, and
+    /// one Back returns. Where it left them is where the reader is when the
+    /// jump LANDS (a short list at the end cannot come to the top, so that
+    /// is often a block above the list; a ↩ centres the paragraph, so the
+    /// block at the top is not the reference's). Once the reader has moved
+    /// on, or for another note, a click is a jump again.
+    func testTheSameFootnoteLinkAgainWhereItLeftTheReaderIsNoNewJump() throws {
+        let blocks = parse()
+        let listRow = blocks.count - 1
+        let reading = NavigationPlace(block: blocks[1], row: 1, offset: 6)
+        let list = NavigationPlace(block: blocks[listRow], row: listRow)
+        let clamped = NavigationPlace(block: blocks[listRow - 2], row: listRow - 2, offset: 40)
+        var history = NavigationHistory()
+        XCTAssertTrue(history.record(from: reading, to: list, aim: .note(2)))
+        history.footnoteJumpLanded(.note(2), at: clamped)
+        XCTAssertFalse(history.record(from: clamped, to: list, aim: .note(2)), "the same ¹ again")
+        let nudged = NavigationPlace(block: blocks[listRow - 2], row: listRow - 2, offset: 45)
+        XCTAssertFalse(history.record(from: nudged, to: list, aim: .note(2)), "within a line of it")
+        XCTAssertEqual(history.jumps.count, 1)
+        XCTAssertEqual(history.go(.back, in: blocks), .init(row: 1, offset: 6), "one Back returns")
+        XCTAssertEqual(try XCTUnwrap(history.go(.forward, in: blocks)).aim, .note(2))
+
+        // Another note from there is a jump; so is the same note once the
+        // reader has moved on.
+        XCTAssertTrue(history.record(from: clamped, to: list, aim: .note(3)))
+        let onNote3 = NavigationPlace(block: blocks[listRow], row: listRow, offset: 60)
+        history.footnoteJumpLanded(.note(3), at: onNote3)
+        let movedOn = NavigationPlace(block: blocks[listRow], row: listRow, offset: 300)
+        XCTAssertTrue(history.record(from: movedOn, to: list, aim: .note(3)), "it moves the reader back")
+        XCTAssertEqual(history.jumps.count, 3)
+
+        // A ↩: the same again from where it centred the paragraph.
+        let paragraph = NavigationPlace(block: blocks[1], row: 1)
+        XCTAssertTrue(history.record(from: onNote3, to: paragraph, aim: .reference(2)))
+        let centred = NavigationPlace(block: blocks[0], row: 0, offset: 12)
+        history.footnoteJumpLanded(.reference(2), at: centred)
+        XCTAssertFalse(history.record(from: centred, to: paragraph, aim: .reference(2)))
+        XCTAssertEqual(history.jumps.count, 4)
+
+        // A landing of another aim marks nothing: the jump behind the
+        // cursor is still a jump to repeat.
+        XCTAssertTrue(history.record(from: centred, to: list, aim: .note(5)))
+        history.footnoteJumpLanded(.note(6), at: clamped)
+        XCTAssertTrue(history.record(from: clamped, to: list, aim: .note(5)))
+    }
+
     /// A reference inside a folded section, a note's ↩ to it: the landing
     /// names the parse's block, and the one choke point that reveals
     /// (`requestScroll` → `DocumentContainers.reveal`) unfolds the section,

@@ -311,6 +311,19 @@ struct NavigationHistory: Equatable {
         /// A footnote link's line inside `to`'s block (the footnote list is
         /// one block): Forward aims at it again, as the jump did.
         var aim: FootnoteAim? = nil
+        /// Where a footnote jump left the reader once it landed
+        /// (`footnoteJumpLanded`): the same link clicked again from there
+        /// would move nothing.
+        var landed: NavigationPlace? = nil
+    }
+
+    /// A footnote jump to `aim` has landed and the reader is at `place`
+    /// (`VirtualBlockList`, when the jump settles): kept on the jump behind
+    /// the cursor when it is that jump, so a second click on the same link
+    /// from there records nothing (`record`).
+    mutating func footnoteJumpLanded(_ aim: FootnoteAim, at place: NavigationPlace) {
+        guard cursor > 0, jumps[cursor - 1].aim == aim else { return }
+        jumps[cursor - 1].landed = place
     }
 
     /// Where Back or Forward lands: the parse's row and the offset below
@@ -358,15 +371,23 @@ struct NavigationHistory: Equatable {
     /// does a click on a heading while the content top is in the wider
     /// space above it (more than about a line above its top): the jump
     /// moves the reader by that much, and Back puts them back — kept, on
-    /// purpose, as the one rule. A footnote link (`aim`) always counts:
-    /// its target is a line inside the block, known only once the block is
-    /// laid out — from note 2 to note 9 of the one footnote list is a jump.
+    /// purpose, as the one rule. A footnote link (`aim`) counts by where
+    /// it lands, not by its block: its target is a line inside the block,
+    /// known only once the block is laid out — from note 2 to note 9 of the
+    /// one footnote list is a jump. The same link clicked again where its
+    /// jump left the reader (the jump behind the cursor has that aim and
+    /// landed within `stillWithin` of the origin) moves nothing: nothing
+    /// recorded, so three clicks are one jump and one Back returns.
     @discardableResult
     mutating func record(from origin: NavigationPlace, to target: NavigationPlace,
                          stillWithin: CGFloat = NavigationHistory.oneLine(fontScale: 1),
                          aim: FootnoteAim? = nil) -> Bool {
-        guard aim != nil
-                || !(origin.isSameBlock(as: target) && abs(origin.offset - target.offset) <= stillWithin) else {
+        if let aim {
+            if cursor > 0, jumps[cursor - 1].aim == aim, let landed = jumps[cursor - 1].landed,
+               origin.isSameBlock(as: landed), abs(origin.offset - landed.offset) <= stillWithin {
+                return false
+            }
+        } else if origin.isSameBlock(as: target), abs(origin.offset - target.offset) <= stillWithin {
             return false
         }
         jumps.removeSubrange(cursor...)
