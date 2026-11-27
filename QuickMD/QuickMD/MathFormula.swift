@@ -1143,12 +1143,14 @@ enum MathLineBreaking {
     ///   that piece fits its column — one type size for the formula, never
     ///   the whole of it on one shrunk line (`E=\left(a_1+…\right)^2+b_1+…`
     ///   at 400 pt was one line at 7.9 pt, at 500 pt two lines at 14). No
-    ///   threshold of any kind (team lead, round 10, D's own reason): the
+    ///   threshold on the column (team lead, round 10, D's own reason): the
     ///   type is min(0.7, column / widest line), continuous and never
     ///   decreasing in the width, and the lines do not change while it
-    ///   scales. The accepted cost: what stands before the widest piece may
-    ///   be left alone on the first line (`A` above `= \begin{pmatrix}…`,
-    ///   `E` above `= \left(…\right)^2`).
+    ///   scales.
+    /// - A break must save at least the `indent` it costs: what stands
+    ///   before the widest piece, or comes after it, stays on its line when
+    ///   breaking it off would save less (`narrowestLine`) — a property of
+    ///   the formula, never of the column, so it cannot flip with the width.
     /// - `widths[k]`: piece k typeset alone — a later piece as a continuation
     ///   line, with the space before its operator, `leads[k]`, which a line
     ///   starting with it does not draw; `joins[k]`: what piece k − 1 adds
@@ -1174,8 +1176,8 @@ enum MathLineBreaking {
             partitionStepsForTesting += 1
             #endif
         }
-        // A piece no line can hold widens the lines to it.
-        let wrapWidth = max(wrapWidth, widestPiece(widths: widths, leads: leads, joins: joins, indent: indent))
+        // A piece no line can hold widens the lines to it (with what may not be broken off it).
+        let wrapWidth = max(wrapWidth, narrowestLine(widths: widths, leads: leads, joins: joins, indent: indent))
         /// The fewest lines no wider than `bound`, each filled; nil: a piece is wider.
         func filled(_ bound: CGFloat) -> [ClosedRange<Int>]? {
             var lines: [ClosedRange<Int>] = []
@@ -1304,13 +1306,32 @@ enum MathLineBreaking {
         }
     }
 
-    /// The widest piece (pieces as in `lines`) on a line of its own,
-    /// indented after the first: no line of a broken formula is narrower,
-    /// and a piece wider than the wrap width widens the lines to it (B2).
-    static func widestPiece(widths: [CGFloat], leads: [CGFloat], joins: [CGFloat], indent: CGFloat) -> CGFloat {
-        guard leads.count == widths.count, joins.count == widths.count else { return 0 }
+    /// The narrowest the widest line of a broken formula may be (pieces as in
+    /// `lines`): its widest piece on a line of its own (indented after the
+    /// first), with what stands before it on the first line, and what comes
+    /// after it to the end, whenever breaking that off would save less than
+    /// a continuation line's `indent` — ONE rule for both ends: a break must
+    /// save at least the indent it costs (team lead, round 10). A piece
+    /// wider than the wrap width widens the lines to this (B2).
+    /// - `A = \begin{pmatrix}…`: `A` would save nothing (`A =` is about the
+    ///   indent), so the line is the whole formula: it stays one line (B2
+    ///   alone put `A` by itself above `= matrix` for no larger type).
+    /// - `E = \left(…\right)^2 + b_1 + …`: `E` stays with the parenthesis.
+    /// - `\begin{pmatrix}…\end{pmatrix} = A`: `= A` saves about 2 em and
+    ///   takes a line of its own.
+    /// A property of the formula's pieces, never of the column: the lines
+    /// cannot flip as the window is resized.
+    static func narrowestLine(widths: [CGFloat], leads: [CGFloat], joins: [CGFloat], indent: CGFloat) -> CGFloat {
+        guard !widths.isEmpty, leads.count == widths.count, joins.count == widths.count else { return 0 }
         let extent = lineExtent(widths: widths, leads: leads, joins: joins, indent: indent)
-        return widths.indices.map { extent($0, $0) }.max() ?? 0
+        let last = widths.count - 1
+        let widest = widths.indices.max { extent($0, $0) < extent($1, $1) } ?? 0
+        let alone = extent(widest, widest)
+        // What stands before it: kept when breaking it off saves less than the indent.
+        let first = widest > 0 && extent(0, widest) - alone < indent ? 0 : widest
+        // What comes after it, on the line as it stands: the same rule.
+        let end = widest < last && extent(first, last) - extent(first, widest) < indent ? last : widest
+        return max(alone, extent(first, end))
     }
 
     /// The width of a line of pieces `first…last` (as in `lines`): Σ widths
@@ -1743,9 +1764,9 @@ enum MathFormula {
     ///   A piece wider than a line widens the lines to it, and
     ///   `displayFrame` shrinks the whole broken formula until it fits
     ///   (round 10, B2);
-    /// - else (no break point: `aligned`, `cases`, a wide fraction, a matrix
-    ///   on its own) the one line, which `displayFrame` shrinks below the
-    ///   floor to the column.
+    /// - else (no break point — `aligned`, `cases`, a wide fraction —, or no
+    ///   break that saves the indent it costs: a matrix after `A =`) the one
+    ///   line, which `displayFrame` shrinks below the floor to the column.
     /// So nothing is ever wider than the column. Broken layouts are kept per
     /// wrap width (`brokenCacheLimit`), the measured pieces per formula
     /// (`breakCacheLimit`): a resize typesets only when the column crosses a

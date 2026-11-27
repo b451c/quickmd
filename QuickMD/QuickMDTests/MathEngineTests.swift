@@ -2146,16 +2146,20 @@ final class MathEngineTests: XCTestCase {
         ranks[14] = .binary
         XCTAssertEqual(lines(twenty, ranks, wrap: 90), [0...13, 14...19], "70 wide, 40 % past the narrowest")
         XCTAssertEqual(lines(twenty, [Rank](repeating: .insideParentheses, count: 20), wrap: 90), [0...9, 10...19])
-        // A piece wider than a line widens the lines to it (B2), with no
-        // threshold: what stands before it may be left alone on the first
-        // line (`A` above `= matrix`: 20 + 40 is wider than the indented 55;
-        // accepted, round 10).
+        // A piece wider than a line widens the lines to it (B2, no
+        // threshold), and a break must save at least the indent it costs:
+        // what stands before the widest piece, or comes after it, stays on
+        // its line when breaking it off would save less (round 10).
         XCTAssertEqual(lines([10, 40, 10], wrap: 35), [0...0, 1...1, 2...2])
         XCTAssertEqual(lines([40, 10, 10, 10], wrap: 35, indent: 5), [0...0, 1...3])
-        XCTAssertEqual(lines([20, 40], wrap: 35, indent: 15), [0...0, 1...1])
-        XCTAssertEqual(lines([22, 50, 10, 10, 10], wrap: 30, indent: 20), [0...0, 1...1, 2...4])
-        XCTAssertEqual(MathLineBreaking.widestPiece(widths: [22, 50, 10, 10, 10], leads: [0, 0, 0, 0, 0],
-                                                    joins: [0, 0, 0, 0, 0], indent: 20), 70)
+        XCTAssertNil(lines([20, 40], wrap: 35, indent: 15), "the head saves 60 − 55 < 15: one line")
+        XCTAssertEqual(lines([22, 50, 10, 10, 10], wrap: 30, indent: 20), [0...1, 2...4], "the head stays: 72 − 70")
+        XCTAssertNil(lines([50, 5], wrap: 30, indent: 20), "the tail saves 5 < 20: one line")
+        XCTAssertEqual(lines([50, 30], wrap: 30, indent: 20), [0...0, 1...1], "the tail saves 30: its own line")
+        XCTAssertEqual(MathLineBreaking.narrowestLine(widths: [22, 50, 10, 10, 10], leads: [0, 0, 0, 0, 0],
+                                                      joins: [0, 0, 0, 0, 0], indent: 20), 72)
+        XCTAssertEqual(MathLineBreaking.narrowestLine(widths: [22, 50, 5], leads: [0, 0, 0], joins: [0, 0, 0],
+                                                      indent: 20), 77, "head and tail both stay")
         // No breaking: a single piece, or all of it on one line (10 + 40 is
         // narrower than the indented 55).
         XCTAssertNil(lines([10], wrap: 35))
@@ -2354,24 +2358,14 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// What cannot break shrinks below the floor to the column, keeping its
-    /// own layout: `aligned`, a wide fraction, a run of `\text`, a formula
-    /// without a break point. Nothing is ever wider than the column. A
-    /// matrix after `A =` DOES break (B2, no threshold, round 10): `A` alone,
-    /// then `= matrix`, the whole drawn so the matrix's line fits — the
-    /// accepted cost of a rule that never flips with the width.
+    /// own layout: a matrix after `A =` (breaking `A` off would save less
+    /// than the continuation indent), `aligned`, a wide fraction, a run of
+    /// `\text`, a formula without a break point. Nothing is ever wider than
+    /// the column.
     @MainActor
     func testAFormulaThatCannotBreakShrinksToTheColumn() {
         let fontSize = BlockLayout.Math.fontSize
-        for column: CGFloat in [610, 285, 120] {
-            let label = "the matrix in \(column)"
-            guard let block = MathFormula.displayBlock(Self.wideBoard[2], fontSize: fontSize, textColor: .black,
-                                                       background: .white, columnWidth: column) else { XCTFail(label); continue }
-            XCTAssertEqual(block.layout.lineCount, 2, "\(label): A, then = matrix")
-            XCTAssertEqual(BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width, isBroken: true,
-                                                         columnWidth: column), column / block.layout.size.width, label)
-            XCTAssertEqual(block.box.width, column, "\(label): shrunk to the column")
-        }
-        let unbreakable = Array(Self.wideBoard.suffix(2)) + [
+        let unbreakable = Array(Self.wideBoard.suffix(3)) + [
             #"\text{"# + String(repeating: "a long sentence of words ", count: 8) + "}",
             String(repeating: "x y z ", count: 60),
         ]
@@ -3128,9 +3122,9 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(brokenColumns, 1000, "the range exercises broken layouts")
         XCTAssertGreaterThan(widened, 50, "the range exercises pieces wider than the column at 0.7")
-        // The accepted cost (round 10): `E` alone above `= \left(…\right)^2`.
+        // `E` stays with `= \left(…\right)^2` (round 10: it stood alone).
         XCTAssertEqual(MathFormula.displayLayout(wideParenthesis, fontSize: 20, textColor: .black, background: .white,
-                                                 columnWidth: 400)?.lineCount, 3, "E, = (…)², the b's")
+                                                 columnWidth: 400)?.lineCount, 2, "E = (…)², then the b's")
         // Control: the broken formula scaled to fill its column, as rounds 6–9 drew it.
         var drops = 0
         for latex in Self.wideBoard.prefix(2) {
@@ -3168,7 +3162,7 @@ final class MathEngineTests: XCTestCase {
                 let fontSize = BlockLayout.Math.fontSize * zoom
                 guard let pieces = MathFormula.breakAnalysis(latex, fontSize: fontSize) else { XCTFail(latex); continue }
                 // The widest piece on a line of its own, as drawn.
-                let widestPiece = MathLineBreaking.widestPiece(
+                let widestPiece = MathLineBreaking.narrowestLine(
                     widths: pieces.widths, leads: pieces.leads, joins: pieces.joins,
                     indent: BlockLayout.Math.continuationIndent * fontSize) + pieces.leftOverhang + pieces.rightOverhang
                 for column in stride(from: CGFloat(60) * zoom, through: 900, by: 1) {
@@ -3307,7 +3301,7 @@ final class MathEngineTests: XCTestCase {
                         let fontSize = BlockLayout.Math.fontSize * fontScale
                         let pieces = MathFormula.breakAnalysis(latex, fontSize: fontSize)
                         let widestPiece = pieces.map {
-                            MathLineBreaking.widestPiece(widths: $0.widths, leads: $0.leads, joins: $0.joins,
+                            MathLineBreaking.narrowestLine(widths: $0.widths, leads: $0.leads, joins: $0.joins,
                                                          indent: BlockLayout.Math.continuationIndent * fontSize)
                                 + $0.leftOverhang + $0.rightOverhang
                         } ?? .infinity
@@ -3574,6 +3568,78 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(broken, 30, "broken formulas under items")
         XCTAssertGreaterThan(unbroken, 10, "unbroken formulas under items")
         XCTAssertGreaterThan(differs, 10, "the item's column changes the layout: the pin is width-dependent")
+    }
+
+    /// Round 10 (team lead: the proposal built): a break must save at least
+    /// the continuation indent it costs (1 em). What stands before the
+    /// widest piece stays on its first line, and what comes after it to the
+    /// end stays on its line, when breaking it off would save less — ONE
+    /// rule for both ends, a property of the formula's pieces, never of the
+    /// column, so the lines cannot flip while the window is resized.
+    /// `A = \begin{pmatrix}…`: `A` saves nothing (`A =` is about the indent),
+    /// so the formula stays one line at every column (B2 alone put `A` by
+    /// itself above `= matrix` for no larger type); `E = \left(…\right)^2 + …`
+    /// keeps `E` with the parenthesis; the tails `matrix = A` and
+    /// `\left(…\right)^2 = E` save about 2 em and take a line of their own.
+    /// Every column 150–900 pt at 100, 200 and 300 %; while one piece is
+    /// wider than a line (B2) the lines are the same at every column. The
+    /// board-3 sizes of e9d88b0 are unchanged (to 0.05 pt). Control: B2
+    /// without the rule (e9d88b0).
+    @MainActor
+    func testABreakMustSaveTheIndentItCosts() {
+        let row = { (i: Int) in (1...16).map { "a_{\(i),\($0)} x_{\($0)}" }.joined(separator: " & ") }
+        let matrix = #"\begin{pmatrix} "# + (1...3).map(row).joined(separator: #" \\ "#) + #" \end{pmatrix}"#
+        let parenthesis = "\\left(" + (1...14).map { "a_{\($0)}" }.joined(separator: " + ") + "\\right)^2"
+        let wideParenthesis = "E = " + parenthesis + " + " + (1...8).map { "b_{\($0)}" }.joined(separator: " + ")
+        let math19Matrix = #"A = \begin{pmatrix} "# + (1...14).map { "a_{1,\($0)}" }.joined(separator: " & ") + #" \\ "#
+            + (1...14).map { "b_{1,\($0)}" }.joined(separator: " & ") + #" \end{pmatrix}"#
+        // (formula, lines whenever it breaks: 0 = never breaks)
+        let cases: [(String, Int)] = [("A = " + matrix, 0), (math19Matrix, 0), (wideParenthesis, 2),
+                                      (matrix + " = A", 2), (parenthesis + " = E", 2)]
+        for (latex, lines) in cases {
+            for zoom: CGFloat in [1, 2, 3] {
+                let fontSize = BlockLayout.Math.fontSize * zoom
+                var widened = Set<Int>()
+                for column in stride(from: CGFloat(150), through: 900, by: 1) {
+                    let label = "\(latex.prefix(20))… ×\(Int(zoom)) at \(Int(column))"
+                    guard let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black,
+                                                                 background: .white, columnWidth: column)
+                    else { XCTFail(label); continue }
+                    if lines == 0 {
+                        XCTAssertEqual(layout.lineCount, 1, "\(label): one line at every column")
+                        continue
+                    }
+                    if layout.lineCount > 1 {
+                        XCTAssertEqual(layout.lineCount, lines, label)
+                        if layout.size.width * BlockLayout.Math.minimumDisplayScale > column { widened.insert(layout.lineCount) }
+                    }
+                }
+                XCTAssertLessThanOrEqual(widened.count, 1, "\(latex.prefix(20))… ×\(Int(zoom)): the same lines while widened")
+            }
+        }
+        // The tails do break at a narrow column (the rule keeps only what saves less than the indent).
+        for latex in [matrix + " = A", parenthesis + " = E"] {
+            XCTAssertEqual(MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
+                                                     columnWidth: 330)?.lineCount, 2, String(latex.suffix(4)) + ": its own line")
+        }
+        // Board 3's sizes (e9d88b0, B2 without the rule), unchanged.
+        let sum = (1...26).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{26} a_i"#
+        let besideMatrix = sum + #" + \begin{pmatrix} "# + (1...24).map { "m_{\($0)}" }.joined(separator: " & ")
+            + #" \end{pmatrix}"#
+        let longText = #"\(\text{Check convergence on }[0,+\infty)\text{: for }x^{p}\text{ with }p>-1\text{, }\int_{0}^{1} x^{p} dx\text{ converges, but }\int_{1}^{+\infty} x^{p} dx\text{ diverges. Here, }p=\frac{1}{16}>-1\text{, so the integral from 1 to }+\infty\text{ diverges.}\)"#
+        let sizes: [(String, CGFloat, CGFloat, CGFloat)] = [
+            (wideParenthesis, 1, 400, 11.7), (wideParenthesis, 2, 500, 14.7), (besideMatrix, 1, 767, 12.6),
+            (besideMatrix, 1, 768, 12.6), (longText, 1, 250, 9.1), (longText, 1, 330, 12.0), (longText, 1, 415, 14.0),
+            (Self.wideBoard[1], 3, 180, 40.0),
+        ]
+        for (latex, zoom, column, type) in sizes {
+            let fontSize = BlockLayout.Math.fontSize * zoom
+            guard let block = MathFormula.displayBlock(latex, fontSize: fontSize, textColor: .black, background: .white,
+                                                       columnWidth: column) else { XCTFail(latex); continue }
+            let scale = BlockLayout.Math.displayScale(formulaWidth: block.layout.size.width,
+                                                      isBroken: block.layout.lineCount > 1, columnWidth: column)
+            XCTAssertEqual(fontSize * scale, type, accuracy: 0.05, "\(latex.prefix(16)) ×\(Int(zoom)) at \(Int(column))")
+        }
     }
 }
 
