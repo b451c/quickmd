@@ -860,9 +860,9 @@ struct MarkdownRenderer: Sendable {
         /// task's box (`"☐ "`, `"☑ "`) in place of its bullet. An ordered
         /// marker shows its own number here (`orderedMarkers` counts).
         var glyphs: [String]
-        /// The innermost item's text: after its marker and one space or
-        /// tab (a task's: after the box and its white space), trailing white
-        /// space dropped. Empty for an empty item.
+        /// The innermost item's text: from `ListMarker.textStart` (a task's:
+        /// after the box and its white space), trailing white space dropped.
+        /// Empty for an empty item.
         let text: String
         /// A task item (the innermost marker): whether it is checked.
         let task: Bool?
@@ -894,8 +894,9 @@ struct MarkdownRenderer: Sendable {
     /// `line[start..<end]` (an item's drawn text) with the tabs in its
     /// leading white space turned into the spaces they stand for (tab stops
     /// every 4 columns, counted from the line's start, CommonMark): a raw tab
-    /// would jump to the text view's own tab stop (`-⇥⇥x`, `- ⇥x`). Spaces
-    /// stay as they were (`-   x` draws its spaces, as it always did).
+    /// would jump to the text view's own tab stop (`-⇥⇥x`). Only text
+    /// indented five or more columns after its marker starts with white
+    /// space here (`ListMarker.textStart`), and keeps it.
     private static func expandingLeadingTabs(_ line: String, from start: String.Index,
                                              to end: String.Index) -> String {
         let bytes = line.utf8
