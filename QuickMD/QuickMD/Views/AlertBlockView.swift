@@ -45,6 +45,10 @@ struct AlertBlockView: View {
     }
 
     private var accent: Color { kind.accentColor(isDark: theme.isDark) }
+    /// The title row's: the accent, readable on the tint (`AlertKind.titleColor`).
+    private var titleColor: Color {
+        Color(nsColor: kind.titleColor(isDark: theme.isDark, on: MathGround.alert(kind, theme: theme)))
+    }
 
     /// Paddings, spacing and label font sizes — see `BlockLayout.Alert`
     /// (shared with `BlockHeightMeasurer`).
@@ -62,7 +66,7 @@ struct AlertBlockView: View {
                 Text(kind.title)
                     .font(theme.fonts.swiftUI(size: Metrics.titleFontSize * fontScale, weight: .semibold))
             }
-            .foregroundColor(accent)
+            .foregroundColor(titleColor)
             .frame(height: Metrics.titleRowHeight(theme: theme, fontScale: fontScale))
 
             if !content.isEmpty {

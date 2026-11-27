@@ -254,6 +254,11 @@ struct PrintPalette {
 
     /// GitHub's alert accent on the palette's side (`AlertKind.accentColor`).
     func alertAccent(_ kind: AlertKind) -> Color { kind.accentColor(isDark: isDark) }
+    /// An alert's title row: the accent, readable on its tint over the page
+    /// (`AlertKind.titleColor`, as `AlertBlockView` draws it).
+    func alertTitle(_ kind: AlertKind) -> Color {
+        Color(nsColor: kind.titleColor(isDark: isDark, on: formulaAlert(kind)))
+    }
 
     // What formulas are printed on (`MathGround`: the colour rule judges an
     // author's colours against it, and it is part of every picture's key):

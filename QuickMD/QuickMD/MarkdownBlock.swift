@@ -43,6 +43,16 @@ enum AlertKind: String, Sendable, CaseIterable {
         case .caution: return Color(hex: isDark ? "F85149" : "CF222E")
         }
     }
+
+    /// The title row's colour (icon and word), drawn on `tint` — the alert's
+    /// tint over its page (`MathGround.alert`, `PrintPalette.formulaAlert`):
+    /// the accent where it reads there at 4.5 : 1, else the accent with only
+    /// its lightness moved that far (`ReadableRoles.floored`). GitHub's
+    /// accents are made for GitHub's pages (Nord's note read at 3.72 : 1,
+    /// its caution at 3.52). The bar and the tint stay the accent.
+    func titleColor(isDark: Bool, on tint: NSColor) -> NSColor {
+        ReadableRoles.floored(NSColor(accentColor(isDark: isDark)), on: [tint])
+    }
 }
 
 // MARK: - Image Width (HTML `<img width>`)

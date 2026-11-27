@@ -232,6 +232,47 @@ final class ReadableRolesTests: XCTestCase {
         XCTAssertEqual(ReadableRoles.grounds(of: .checkbox, in: theme), [page])
     }
 
+    // MARK: Alert titles
+
+    /// An alert's title reads on its tint in every built-in look; where
+    /// GitHub's accent already does it is the accent, else the accent's hue
+    /// moved only as far as 4.5 : 1. The window and print ask the same
+    /// function (`AlertKind.titleColor`; print through its palette).
+    func testAnAlertTitleReadsOnItsTint() {
+        var moved = 0
+        for theme in builtInThemes() {
+            onItsSide(theme) {
+                for kind in AlertKind.allCases {
+                    let tint = MathGround.alert(kind, theme: theme)
+                    let accent = NSColor(kind.accentColor(isDark: theme.isDark))
+                    let title = kind.titleColor(isDark: theme.isDark, on: tint)
+                    let ratio = contrast(title, tint)
+                    XCTAssertGreaterThanOrEqual(ratio, MathColorRule.minimumContrast, "\(label(theme)) \(kind)")
+                    if contrast(accent, tint) >= MathColorRule.minimumContrast {
+                        XCTAssertTrue(same(title, accent), "\(label(theme)) \(kind): the accent as it is")
+                    } else {
+                        moved += 1
+                        XCTAssertEqual(MathColorRule.OKLCH(title).hue, MathColorRule.OKLCH(accent).hue, accuracy: 0.05)
+                        XCTAssertEqual(ratio, MathColorRule.minimumContrast, accuracy: 0.02)
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(moved, 0, "some built-in pages need it (Nord's note)")
+        for theme in builtInThemes() {
+            let palette = ExportOptions.documentTheme(theme).palette
+            for kind in AlertKind.allCases {
+                XCTAssertGreaterThanOrEqual(contrast(palette.nsColor(palette.alertTitle(kind)), palette.formulaAlert(kind)),
+                                            MathColorRule.minimumContrast, "printed \(label(theme)) \(kind)")
+            }
+        }
+        let standard = ExportOptions.standard().palette
+        for kind in AlertKind.allCases {
+            XCTAssertGreaterThanOrEqual(contrast(standard.nsColor(standard.alertTitle(kind)), standard.formulaAlert(kind)),
+                                        MathColorRule.minimumContrast, "printed, standard look: \(kind)")
+        }
+    }
+
     /// `readable` moves only the roles that do not read; the grounds, the
     /// border, the quote colour, the name and the fonts are the theme's.
     func testReadableMovesOnlyTheRolesThatDoNotRead() {
