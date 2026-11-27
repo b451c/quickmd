@@ -1699,10 +1699,11 @@ struct MarkdownRenderer: Sendable {
     /// as the heading. The item's marker stands where an item line's marker
     /// does, in the heading's size and weight (its indent spaces keep the
     /// body size: they place the marker, as on any item line); then the
-    /// title as the heading draws it (`renderHeader`). The title starts at
-    /// the item's text x — under the other items' text — or, when the
-    /// heading-sized marker reaches past that, right after the marker and
-    /// its space; wrapped title lines stand under its first. Laid out with
+    /// title as the heading draws it (`renderHeader`), right after the
+    /// marker and its space — never left of the item's text x (the other
+    /// items' text; a bold marker at a heading size reaches past it in the
+    /// bundled faces, so that is a guard); wrapped title lines stand under
+    /// its first. Laid out with
     /// its list (`MarkdownBlockParser.renderPendingRows`: `marker`,
     /// `parent`, `layout` and `listLevel` as for the item line `line`).
     func renderHeadingItem(_ line: String, level: Int, title: String, marker: OrderedMarker?,

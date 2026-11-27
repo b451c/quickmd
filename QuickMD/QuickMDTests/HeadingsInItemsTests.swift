@@ -209,9 +209,9 @@ final class HeadingsInItemsTests: XCTestCase {
 
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: theme) }
 
-    /// The title stands at the item's text when the heading-sized marker
-    /// leaves room, else just past the marker; wrapped title lines stand
-    /// under its first. The marker stays where the item's marker stands.
+    /// The marker stays where the item's marker stands; the title follows
+    /// the heading-sized marker and its space, never left of the other
+    /// items' text.
     func testTheHeadingRowsMarkerStandsAtTheItemsMarker() throws {
         let blocks = parse("- a\n- ### h\n- c")
         let plain = try converted(blocks, 0)
@@ -220,6 +220,13 @@ final class HeadingsInItemsTests: XCTestCase {
         let rowStyle = try XCTUnwrap(row.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
         XCTAssertEqual(rowStyle.firstLineHeadIndent, plainStyle.firstLineHeadIndent, accuracy: 0.01)
         XCTAssertGreaterThanOrEqual(rowStyle.headIndent, plainStyle.headIndent - 0.01)
+        // The title right after the heading-sized marker and its space (the
+        // bundled faces' bold marker is never narrower than the list's hang).
+        let numbered = parse("1. # Title\n2. next")
+        let first = try converted(numbered, 0)
+        let firstStyle = try XCTUnwrap(first.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        let marker = ("1. " as NSString).size(withAttributes: [.font: renderer.headerAppKitFont(level: 1)]).width
+        XCTAssertEqual(firstStyle.headIndent, firstStyle.firstLineHeadIndent + marker, accuracy: 0.01)
     }
 
     /// `<ul><li><h1>h</h1>text</li></ul>` and `<ul><li><h1>h</h1></li></ul><p>text</p>`:
