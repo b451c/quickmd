@@ -1141,8 +1141,7 @@ struct MarkdownBlockParser: Sendable {
                     // Quote and alert bodies are rendered later without the
                     // definitions, so references are resolved here, once per
                     // body (`ReferenceLinks`, soft-break groups as one line).
-                    let content = groupLines.joined(separator: "\n")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let content = Self.quoteBody(groupLines[...])
                     let footnoteIds = footnoteDefinitions.map(\.id)
                     if !content.isEmpty, let groupSourceLine {
                         // GFM alert: level-1 quote whose first line is exactly
@@ -1158,8 +1157,7 @@ struct MarkdownBlockParser: Sendable {
                         // the body starts after the marker, no empty row.
                         let markerAt = groupLines.firstIndex { !MarkdownRenderer.isBlankLine($0) } ?? 0
                         let alertKind = groupLevel == 1 ? AlertKind(markerLine: groupLines[markerAt]) : nil
-                        let rawBody = groupLines[(markerAt + 1)...].joined(separator: "\n")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let rawBody = Self.quoteBody(groupLines[(markerAt + 1)...])
                         // Not after text that ended the run (`textOutside`):
                         // a quote after it is a quote of its own.
                         let nestedQuoteFollows = textOutside == nil && i < lines.count
@@ -1575,6 +1573,32 @@ struct MarkdownBlockParser: Sendable {
         guard !afterMarkers.isEmpty else { return "" }
         let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
         return trailing.isEmpty ? String(afterMarkers) : String(afterMarkers) + String(trailing.reversed())
+    }
+
+    /// A quote's or an alert's body from its lines (`quoteLineText` each, as
+    /// the quote branch takes them): without the blank lines before its first
+    /// text and the white space after its last, and never an item line's
+    /// indent. Inside the body indentation decides what an item line is
+    /// (`ListNesting`, `renderedQuotedBodyLines`), the first one's as every
+    /// other's: until 1.17 the body was trimmed as one string, which took the
+    /// FIRST line's indent away (harmless while a quote's list lines were
+    /// text), so `>   1. a⏎>   1. b⏎>   1. c` drew 1, then a nested 1 and 2
+    /// (GitHub: 1 2 3). A first line that is no item line — paragraph text,
+    /// whose leading white space is no text (CommonMark), a heading, a fence
+    /// — loses its leading white space as it did, so a quote without a list
+    /// line is the body it always was, byte for byte. Blank and white space
+    /// mean what they meant for that trim (`whitespacesAndNewlines`).
+    static func quoteBody(_ lines: ArraySlice<String>) -> String {
+        let blank = CharacterSet.whitespacesAndNewlines
+        guard let first = lines.firstIndex(where: { line in
+            !line.unicodeScalars.allSatisfy { blank.contains($0) }
+        }) else { return "" }
+        let body = lines[first...].joined(separator: "\n").unicodeScalars
+        // There is text: a scalar that is not white space.
+        let start = MarkdownRenderer.isListItem(lines[first])
+            ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
+        let end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
+        return String(body[start...end])
     }
 
     /// The column an HTML comment starting on `line` counts its indentation

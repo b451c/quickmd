@@ -123,6 +123,68 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(signature(quote), signature(try shown(list)[0]))
     }
 
+    /// A body keeps its FIRST line's indent, as every other line's: inside it
+    /// indentation decides nesting. Until the fix the body was trimmed as one
+    /// string, which took that one indent away (harmless while a quote's list
+    /// lines were text), so `>   1. a⏎>   1. b⏎>   1. c` drew 1, then a
+    /// nested 1 and 2. GitHub: `<blockquote><ol><li>a</li><li>b</li><li>c</li></ol></blockquote>`,
+    /// `<blockquote><ul><li>a</li><li>b</li></ul></blockquote>` for the bullets,
+    /// the tab, the blank first line, and the note's
+    /// `<div class="markdown-alert markdown-alert-note">…<ol><li>a</li><li>b</li></ol></div>`.
+    func testAListWhoseFirstItemIsIndentedDrawsAsOutside() throws {
+        for (quote, outside) in [(">   1. a\n>   1. b\n>   1. c", "  1. a\n  1. b\n  1. c"),
+                                 (">   - a\n>   - b", "  - a\n  - b"),
+                                 (">\t- a\n>\t- b", "\t- a\n\t- b"),
+                                 (">\n>   - a\n>   - b", "  - a\n  - b"),
+                                 ("> [!NOTE]\n>   1. a\n>   1. b", "  1. a\n  1. b")] {
+            XCTAssertEqual(signature(try quoteBody(quote)), signature(try shown(outside)[0]), quote.debugDescription)
+        }
+        XCTAssertEqual(lines(try quoteBody(">   1. a\n>   1. b\n>   1. c")), ["1. a", "2. b", "3. c"])
+        // A first line of paragraph text loses its indent as before (it is
+        // no text, CommonMark; GitHub `<blockquote><p>text more</p></blockquote>`):
+        // the body of a quote without a list line is the one it always was.
+        for markdown in [">   text\n> more", ">\n>   text\n> more", "> [!NOTE]\n>   text\n> more", ">\ttext\n> more"] {
+            XCTAssertEqual(lines(try quoteBody(markdown)), ["text more"], markdown.debugDescription)
+            guard let block = parse(markdown).first else { return XCTFail(markdown) }
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content):
+                XCTAssertEqual(content, "text\nmore", markdown.debugDescription)
+            default:
+                XCTFail(markdown.debugDescription)
+            }
+        }
+    }
+
+    /// Differential: generated lists whose first line is indented 0 to 3
+    /// spaces or a tab, every later line anywhere from the margin to past
+    /// the first item's text, bullets, numbers and tasks — each drawn inside
+    /// a quote exactly as the same lines outside one (`signature`).
+    func testGeneratedListsDrawInAQuoteAsOutside() throws {
+        var seed: UInt64 = 0x5DEECE66D
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let markers = ["- ", "1. ", "10. ", "2) ", "- [ ] ", "* "]
+        let firstIndents = ["", " ", "  ", "   ", "\t"]
+        var compared = 0
+        for firstIndent in firstIndents {
+            for _ in 0..<40 {
+                var list = [firstIndent + markers[next(markers.count)] + "a"]
+                for line in 1..<(2 + next(4)) {
+                    let indent = String(repeating: " ", count: next(7))
+                    list.append(indent + markers[next(markers.count)] + "l\(line)")
+                }
+                let outside = list.joined(separator: "\n")
+                let quote = list.map { "> " + $0 }.joined(separator: "\n")
+                let outsideSignature = try shown(outside).flatMap(signature)
+                XCTAssertEqual(signature(try quoteBody(quote)), outsideSignature, outside.debugDescription)
+                compared += 1
+            }
+        }
+        XCTAssertEqual(compared, 200)
+    }
+
     /// The depth rule of the document's lists holds in a quote (one
     /// `ListLayout`, levels from `ListNesting.itemDepth`, a nested item
     /// under its parent's text): a list under `1.` / `10.` indented short of
