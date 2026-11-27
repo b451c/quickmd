@@ -1069,6 +1069,8 @@ struct MarkdownRenderer: Sendable {
                 result.append(AttributedString(" "))
             case .text(let text):
                 result.append(renderInline(text))
+            case .emptyLines(let count):
+                result.append(emptyLines(count))
             case .displayMath(let latex):
                 // One line whatever the source's line breaks: the converter
                 // replaces the whole run, and every other consumer reads lines.
@@ -1098,6 +1100,10 @@ struct MarkdownRenderer: Sendable {
         case blank
         /// Inline Markdown, soft breaks already joined (`joinSoftBreaks`).
         case text(String)
+        /// A paragraph of nothing but `count` `<br>` tags standing alone
+        /// between blank lines: `count` empty lines (`emptyLines`), as at
+        /// the top level (B8, `MarkdownBlockParser.standingLineBreaks`).
+        case emptyLines(Int)
         /// A display formula: its LaTeX, line breaks as written.
         case displayMath(latex: String)
     }
@@ -1123,7 +1129,7 @@ struct MarkdownRenderer: Sendable {
     static func quotedBodyLines(_ content: String) -> [QuotedBodyLine] {
         let raw = content.components(separatedBy: "\n")
         guard content.contains("$$") else {
-            return joinSoftBreaks(raw).map { isBlankLine($0) ? .blank : .text($0) }
+            return standingLineBreaks(joinSoftBreaks(raw).map { isBlankLine($0) ? .blank : .text($0) })
         }
         var result: [QuotedBodyLine] = []
         var paragraph: [String] = []
@@ -1145,6 +1151,22 @@ struct MarkdownRenderer: Sendable {
             }
         }
         flush()
+        return standingLineBreaks(result)
+    }
+
+    /// `lines` with every paragraph of nothing but `<br>` tags
+    /// (`HTMLBlockSyntax.lineBreakCount`; consecutive tag lines are one
+    /// joined line by now) that has a blank line or the body's edge on both
+    /// sides as `.emptyLines`: one empty line per tag (B8's rule, inside a
+    /// quote or an alert).
+    private static func standingLineBreaks(_ lines: [QuotedBodyLine]) -> [QuotedBodyLine] {
+        var result = lines
+        for (index, line) in lines.enumerated() {
+            guard case .text(let text) = line, let count = HTMLBlockSyntax.lineBreakCount(text[...]),
+                  index == 0 || lines[index - 1] == .blank,
+                  index == lines.count - 1 || lines[index + 1] == .blank else { continue }
+            result[index] = .emptyLines(count)
+        }
         return result
     }
 

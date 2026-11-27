@@ -695,6 +695,11 @@ struct PrintableBlockquoteView: View {
                                                                                      listIndent: listIndent))
                             .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                             .foregroundColor(Color(white: 0.3))
+                    case .emptyLines(let count):
+                        PrintableMath.text(from: renderer.emptyLines(count),
+                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
+                                                                                     listIndent: listIndent))
+                            .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                     case .displayMath(let latex):
                         PrintableQuotedFormula(latex: latex,
                                                maxWidth: PrintableQuotedFormula.bodyWidth(level: level,
@@ -745,6 +750,10 @@ struct PrintableAlertView: View {
                                        maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent))
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(Color(white: 0.2))
+                case .emptyLines(let count):
+                    PrintableMath.text(from: renderer.emptyLines(count),
+                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent))
+                        .font(renderer.theme.fonts.swiftUI(size: 12))
                 case .displayMath(let latex):
                     PrintableQuotedFormula(latex: latex,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),

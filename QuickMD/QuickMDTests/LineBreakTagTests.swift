@@ -521,6 +521,32 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(numbers, ["1", "2"])
     }
 
+    /// Inside a quote or an alert the same rule (review nit c): a run of
+    /// `<br>` alone between two of its paragraphs is a paragraph of one empty
+    /// line per tag, as tall as a paragraph of that many lines (it was an
+    /// empty line 3 pt short of one). A `<br>` line inside a paragraph stays
+    /// its line break.
+    func testInAQuoteABreakLineStandingAloneIsALineOfSpace() {
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>\n\ntwo"),
+                       [.text("one"), .blank, .emptyLines(1), .blank, .text("two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br><br>\n<br/>\n\ntwo"),
+                       [.text("one"), .blank, .emptyLines(3), .blank, .text("two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n\ntwo"), [.emptyLines(1), .blank, .text("two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n<br>\ntwo"), [.text("one <br> two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>text\n\ntwo"),
+                       [.text("one"), .blank, .text("<br>text"), .blank, .text("two")])
+        for (spaced, twin) in [("> one\n>\n> <br>\n>\n> two", "> one\n>\n> x\n>\n> two"),
+                               ("> [!NOTE]\n> one\n>\n> <br><br>\n>\n> two", "> [!NOTE]\n> one\n>\n> x<br>y\n>\n> two")] {
+            for width in [CGFloat(200), 600] {
+                XCTAssertEqual(BlockHeightMeasurer.measure(blocks: parse(spaced), theme: theme, fontScale: 1,
+                                                           contentWidth: width, math: nil).table.heights,
+                               BlockHeightMeasurer.measure(blocks: parse(twin), theme: theme, fontScale: 1,
+                                                           contentWidth: width, math: nil).table.heights,
+                               "\(spaced) @\(Int(width))")
+            }
+        }
+    }
+
     // MARK: - Linear
 
     /// The tag scan stops at the next `<` at the latest: a line of N
