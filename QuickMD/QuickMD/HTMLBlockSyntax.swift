@@ -317,9 +317,10 @@ enum HTMLBlockSyntax {
 
     /// A summary's content as Markdown inline text: the inline elements
     /// Markdown can say are said its way (`<b>`/`<strong>` `**`, `<i>`/`<em>`
-    /// `*`, `<code>` a code span), a `<br>` is a space, any other tag is
-    /// dropped and its text kept. Line breaks are spaces; runs of
-    /// whitespace are one.
+    /// `*`, `<code>` a code span), a `<br>` is written back as `<br>`,
+    /// which the inline pass draws as a line break (as GitHub; inside
+    /// `<code>` a space), any other tag is dropped and its text kept. Line
+    /// breaks are spaces; runs of whitespace are one.
     ///
     /// An element is written around its TRIMMED content, its outer white
     /// space outside the markers (`<b> x </b>` is ` **x** `: `** x **` is
@@ -368,6 +369,8 @@ enum HTMLBlockSyntax {
                     } else if let at = open.lastIndex(where: { $0.name == tag.name }), at > 0 {
                         while open.count > at { closeInnermost() }
                     }
+                case "br" where !inCode:   // `</br>` too (`lineBreakEnd`)
+                    open[open.count - 1].text += " <br> "
                 default:
                     open[open.count - 1].text += " "
                 }
@@ -824,6 +827,135 @@ enum HTMLBlockSyntax {
     /// before it would close there (`CommentBlockReader.endsBefore`).
     static func holdsCommentCloser(_ line: String) -> Bool {
         commentCloserEnd(in: line[...], from: line.startIndex) != nil
+    }
+
+    /// The index after an inline line break tag at the start of `text`, nil
+    /// for anything else (T5n). A break is CommonMark's open tag named `br`,
+    /// any case: `<br>`, `<br/>`, `<br />`, `<BR>`, with attributes
+    /// (`<br class="x">`, `<br clear=all>`), white space before the `>`.
+    /// Text, as on GitHub: `< br>`, `<br/ >`, `<br =x>`, `<brx>`, an
+    /// unclosed tag. A closing `</br>` (`</BR>`, `</br >`) is a break too:
+    /// browsers read it as `<br>` and GitHub draws one; a closing tag takes
+    /// no attributes and no `/`, so `</br x>` and `</br/>` stay text.
+    ///
+    /// A tag holding a byte another inline scanner has already read on the
+    /// line — `[` `]` `(` `)` a backtick, `$`, `\`, `<` — is text as well
+    /// (GitHub would take `<br title="[x]">`): the pair table, the code-span
+    /// table and the formulas were cut on the line with those characters, and
+    /// an atom must not hide one of them (constraint 23).
+    ///
+    /// Linear: no tag reaches past the next `<`, so the scans a line of
+    /// unfinished tags starts never overlap. `reach` counts the bytes looked at.
+    static func lineBreakEnd(_ text: Substring, reach: inout Int) -> Substring.Index? {
+        let bytes = text.utf8
+        var i = bytes.startIndex
+        func peek() -> UInt8? {
+            guard i < bytes.endIndex else { return nil }
+            reach += 1
+            return bytes[i]
+        }
+        func advance() { i = bytes.index(after: i) }
+        func isSpace(_ byte: UInt8) -> Bool { byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") }
+        func isLetter(_ byte: UInt8) -> Bool { (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte | 0x20) }
+        func isNameByte(_ byte: UInt8) -> Bool {
+            isLetter(byte) || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                || byte == UInt8(ascii: "_") || byte == UInt8(ascii: ".") || byte == UInt8(ascii: ":")
+                || byte == UInt8(ascii: "-")
+        }
+        func isRefused(_ byte: UInt8) -> Bool {
+            switch byte {
+            case UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: "("), UInt8(ascii: ")"),
+                 UInt8(ascii: "`"), UInt8(ascii: "$"), UInt8(ascii: "\\"), UInt8(ascii: "<"),
+                 UInt8(ascii: "\n"), UInt8(ascii: "\r"):
+                return true
+            default:
+                return false
+            }
+        }
+        guard peek() == UInt8(ascii: "<") else { return nil }
+        advance()
+        let isClosing = peek() == UInt8(ascii: "/")
+        if isClosing { advance() }
+        guard let b = peek(), b | 0x20 == UInt8(ascii: "b") else { return nil }
+        advance()
+        guard let r = peek(), r | 0x20 == UInt8(ascii: "r") else { return nil }
+        advance()
+        if isClosing {
+            while let byte = peek(), isSpace(byte) { advance() }
+            guard peek() == UInt8(ascii: ">") else { return nil }
+            advance()
+            return i
+        }
+        while true {
+            var spaced = false
+            while let byte = peek(), isSpace(byte) {
+                spaced = true
+                advance()
+            }
+            guard let byte = peek() else { return nil }
+            if byte == UInt8(ascii: ">") {
+                advance()
+                return i
+            }
+            if byte == UInt8(ascii: "/") {
+                advance()
+                guard peek() == UInt8(ascii: ">") else { return nil }
+                advance()
+                return i
+            }
+            // An attribute, after white space: a name, then perhaps `=` and a value.
+            guard spaced, isLetter(byte) || byte == UInt8(ascii: "_") || byte == UInt8(ascii: ":") else {
+                return nil
+            }
+            while let byte = peek(), isNameByte(byte) { advance() }
+            let afterName = i
+            while let byte = peek(), isSpace(byte) { advance() }
+            guard peek() == UInt8(ascii: "=") else {
+                i = afterName
+                continue
+            }
+            advance()
+            while let byte = peek(), isSpace(byte) { advance() }
+            guard let first = peek(), !isRefused(first) else { return nil }
+            if first == UInt8(ascii: "\"") || first == UInt8(ascii: "'") {
+                advance()
+                while let byte = peek(), byte != first {
+                    guard !isRefused(byte) else { return nil }
+                    advance()
+                }
+                guard peek() == first else { return nil }
+                advance()
+            } else {
+                var length = 0
+                while let byte = peek(), !isSpace(byte), byte != UInt8(ascii: "\""), byte != UInt8(ascii: "'"),
+                      byte != UInt8(ascii: "="), byte != UInt8(ascii: ">") {
+                    guard !isRefused(byte) else { return nil }
+                    length += 1
+                    advance()
+                }
+                guard length > 0 else { return nil }
+            }
+        }
+    }
+
+    /// How many `<br>` tags (`lineBreakEnd`'s) `line` holds when it holds
+    /// nothing else but spaces and tabs; nil otherwise (no tag, or anything
+    /// else on the line). Linear, as `lineBreakEnd` is.
+    static func lineBreakCount(_ line: Substring) -> Int? {
+        var count = 0
+        var rest = line
+        while true {
+            rest = rest.drop(while: { $0 == " " || $0 == "\t" })
+            guard !rest.isEmpty else { return count > 0 ? count : nil }
+            guard let end = lineBreakEnd(rest) else { return nil }
+            count += 1
+            rest = rest[end...]
+        }
+    }
+
+    static func lineBreakEnd(_ text: Substring) -> Substring.Index? {
+        var reach = 0
+        return lineBreakEnd(text, reach: &reach)
     }
 
     /// Whether `text` starts with `<!--` (bytes).

@@ -358,7 +358,8 @@ struct PrintableTableView: View, TableAlignmentProvider {
                     ForEach(0..<columnCount, id: \.self) { index in
                         PrintableMath.text(from: TableTextBuilder.printableCell(
                             index < headers.count ? headers[index] : "", isHeader: true, renderer: renderer),
-                                           palette: palette, maxWidth: printedCellWidth)
+                                           palette: palette, maxWidth: printedCellWidth,
+                                           ground: palette.formulaTableHeader)
                             .foregroundColor(palette.text)
                             .multilineTextAlignment(textAlignmentFor(index))
                             .frame(maxWidth: .infinity, alignment: alignmentFor(index))
@@ -634,7 +635,7 @@ struct MarkdownPrintableBlockView: View {
                     .foregroundColor(palette.text)
 
             case .mathBlock(let latex):
-                PrintableMathBlockView(latex: latex, palette: palette)
+                PrintableMathBlockView(latex: latex, palette: palette, column: PrintableMath.columnWidth - listIndent)
 
             case .mermaidDiagram(let source):
                 if let image = mermaidImages[source] {
@@ -785,6 +786,8 @@ struct PrintableAlertView: View {
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
     private var accent: Color { options.palette.alertAccent(kind) }
+    /// What its formulas are printed on: the tint over the page.
+    private var ground: NSColor { options.palette.formulaAlert(kind) }
 
     var body: some View {
         let renderer = renderer
@@ -806,20 +809,22 @@ struct PrintableAlertView: View {
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
                     PrintableMath.text(from: renderer.renderInline(text), palette: options.palette,
-                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent))
+                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
+                                       ground: ground)
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(options.palette.alertText)
                 case .displayMath(let latex):
                     PrintableQuotedFormula(latex: latex, palette: options.palette,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
-                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index))
+                                           followsDisplay: MarkdownRenderer.isDisplayMath(lines, before: index),
+                                           ground: ground)
                 }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(accent.opacity(0.06))
+        .background(accent.opacity(BlockLayout.Alert.tintOpacity))
         .overlay(alignment: .leading) {
             Rectangle().fill(accent).frame(width: 3)
         }
@@ -1095,21 +1100,14 @@ class PDFExportManager {
 
                 let renderer = ImageRenderer(content: blockView)
                 renderer.render { size, renderInContext in
-                    pdfContext.saveGState()
-
-                    // Calculate drawing position and clip bounds in PDF coordinates
-                    let pdfY = pageHeight - margin - placed.yOffset - segment.sliceHeight
-                    let clipRect = CGRect(x: margin, y: pdfY, width: contentWidth, height: segment.sliceHeight)
-                    pdfContext.clip(to: clipRect)
-
-                    // Translate the context so the SwiftUI view draws upright (ImageRenderer handles vertical flip internally)
-                    let translationY = pageHeight - margin - placed.yOffset - size.height + segment.sliceOffset
-                    pdfContext.translateBy(x: margin, y: translationY)
-
-                    // Draw the view vector commands directly into the PDF context
-                    renderInContext(pdfContext)
-
-                    pdfContext.restoreGState()
+                    // The view's vector commands straight into the PDF page.
+                    PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
+                                            contentWidth: contentWidth, yOffset: placed.yOffset,
+                                            viewHeight: size.height, sliceOffset: segment.sliceOffset,
+                                            sliceHeight: segment.sliceHeight,
+                                            inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(segment.block)) {
+                        renderInContext($0)
+                    }
                 }
             }
 
@@ -1380,29 +1378,34 @@ struct ExportTarget {
 
 /// `ImageRenderer` (vector PDF, print) draws any `NSViewRepresentable` as a
 /// yellow "unsupported" placeholder, so the printable views must never host
-/// `MTMathUILabel`; and SwiftUI `Text` drops `NSTextAttachment`, so inline math
+/// an AppKit view; and SwiftUI `Text` drops `NSTextAttachment`, so inline math
 /// cannot ride the attachment the on-screen `NSTextView` uses either. Both go
-/// through `MathImage` → SwiftUI `Image` instead: display math as a centred
-/// image block, inline math as `Text(Image)` runs interpolated into the
-/// paragraph, sitting on the text baseline.
+/// through `MathFormula.render` (the screen's entry, with its colour rule) →
+/// SwiftUI `Image` instead: display math as a centred image block, inline
+/// math as `Text(Image)` runs interpolated into the paragraph, sitting on the
+/// text baseline. Print is black on white paper (`background`), so an
+/// author's white prints black (`MathColorRule`).
 enum PrintableMath {
-    /// `color`: the palette's formula ink (`PrintPalette.mathText`).
-    static func displayImage(_ latex: String, color: NSColor) -> NSImage? {
-        var mathImage = MathImage(latex: latex, fontSize: BlockLayout.Math.fontSize, textColor: color)
-        let (error, image, _) = mathImage.asImage()
-        return error == nil ? image : nil
+    /// A display formula's image on one line (a formula inside a quote or
+    /// an alert; a `$$` block takes its layout in the printed column,
+    /// `PrintableMathBlockView`). `textColor`: the palette's formula ink
+    /// (`PrintPalette.mathText`); `background`: what it is printed on
+    /// (`PrintPalette.formulaPage` and the kinds' grounds).
+    static func displayImage(_ latex: String, textColor: NSColor, background: NSColor) -> NSImage? {
+        MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
+                                  background: background, columnWidth: 0)
+            .map { MathFormula.rendered($0).image }
     }
 
     /// `color`: a formula that is link text prints in the link's colour
     /// (v1.16, as on screen); the palette's formula ink otherwise.
-    static func inlineImage(_ latex: String, fontSize: CGFloat = 14,
-                            color: NSColor) -> (image: NSImage, descent: CGFloat)? {
-        var mathImage = MathImage(latex: latex, fontSize: fontSize, textColor: color,
-                                  labelMode: .text, textAlignment: .left)
-        let (error, image, info) = mathImage.asImage()
-        // Nothing drawn: the italic literal, as on screen (`MathInk`).
-        guard error == nil, let image, MathInk.drawsSomething(latex, image: image) else { return nil }
-        return (image, info?.descent ?? 0)
+    static func inlineImage(_ latex: String, fontSize: CGFloat = 14, color: NSColor,
+                            background: NSColor) -> (image: NSImage, descent: CGFloat)? {
+        guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color, background: background,
+                                                labelMode: .text, textAlignment: .left),
+              // Nothing drawn: the italic literal, as on screen (`MathInk`).
+              MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
+        return (rendered.image, rendered.descent)
     }
 
     /// The paragraph as SwiftUI `Text`, with every `$…$` segment replaced by its
@@ -1428,9 +1431,15 @@ enum PrintableMath {
     /// `maxWidth`: the printed width of the text the formulas sit in (a
     /// table cell's, a quote body's; the column by default). `palette`: the
     /// export's (`ExportOptions.palette`) — formula ink, and the side a
-    /// link's colour resolves on.
-    static func text(from attributed: AttributedString, palette: PrintPalette, fontSize: CGFloat = 14,
-                     maxWidth: CGFloat = columnWidth) -> Text {
+    /// link's colour resolves on. `ground`: what the formulas are printed on
+    /// (`MathGround`: an author's colour too faint on it gets a readable
+    /// shade); nil = the page (`PrintPalette.formulaPage`).
+    static func text(from source: AttributedString, palette: PrintPalette, fontSize: CGFloat = 14,
+                     maxWidth: CGFloat = columnWidth, ground: NSColor? = nil) -> Text {
+        let ground = ground ?? palette.formulaPage
+        // A `<br>` line in an item or a definition starts where a hard
+        // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
+        let attributed = MarkdownRenderer.printedLines(source)
         guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
 
         var result = Text("")
@@ -1456,7 +1465,8 @@ enum PrintableMath {
                     index = end
                 }
                 if let rendered = inlineImage(latex, fontSize: fontSize,
-                                              color: linkColor.map { palette.nsColor($0) } ?? palette.mathText),
+                                              color: linkColor.map { palette.nsColor($0) } ?? palette.mathText,
+                                              background: ground),
                    let image = fitted(rendered.image, maxWidth: maxWidth) {
                     // Sit the image on the baseline: its own descent goes below.
                     let descent = rendered.descent * image.size.height / rendered.image.size.height
@@ -1487,6 +1497,9 @@ struct PrintableQuotedFormula: View {
     /// Right after another display formula: one padding between them, as
     /// on screen (the body's `VStack` spacing of 4 is taken back).
     var followsDisplay = false
+    /// What it is printed on: an alert's tint; nil = the page
+    /// (`PrintPalette.formulaPage`).
+    var ground: NSColor? = nil
 
     /// A quote's (or alert's, level 0) body width in print: the column less
     /// the box's 2 × 12 padding — or, for a quote drawn as in the window
@@ -1498,7 +1511,8 @@ struct PrintableQuotedFormula: View {
     }
 
     var body: some View {
-        if let typeset = PrintableMath.displayImage(latex, color: palette.mathText),
+        if let typeset = PrintableMath.displayImage(latex, textColor: palette.mathText,
+                                                    background: ground ?? palette.formulaPage),
            let image = PrintableMath.fitted(typeset, maxWidth: maxWidth) {
             // Never wider than the body: scaled down to fit, never below 50 %
             // — then the source, as on screen (`FittingMathAttachment`).
@@ -1519,17 +1533,30 @@ struct PrintableQuotedFormula: View {
 }
 
 /// Display math for print / PDF (see `PrintableMath`). Falls back to the
-/// LaTeX source in monospace when SwiftMath cannot typeset it.
+/// LaTeX source in monospace when SwiftMath cannot typeset it. Laid out and
+/// placed by the screen's rule against the printed column
+/// (`MathFormula.displayBlock`): scaled down to fit on one line, to 0.7 at
+/// most; past that broken into lines drawn at 0.7, or shrunk to the column
+/// when it cannot break; centred — never wider than the column, so never
+/// drawn into the page margin and never cut.
 struct PrintableMathBlockView: View {
     let latex: String
-    /// As `PrintableQuotedFormula.palette`.
+    /// As `PrintableQuotedFormula.palette`: the formula's ink, on the page.
     let palette: PrintPalette
+    /// The printed column: the page's, or under a list item the item's
+    /// (`PrintableBlockView` pads the block by the item's indent).
+    var column: CGFloat = PrintableMath.columnWidth
 
     var body: some View {
         Group {
-            if let image = PrintableMath.displayImage(latex, color: palette.mathText) {
+            if let block = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize,
+                                                    textColor: palette.mathText, background: palette.formulaPage,
+                                                    columnWidth: column) {
+                let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .resizable()
+                    .frame(width: box.width, height: image.size.height * box.width / max(image.size.width, 1))
+                    .frame(width: column, height: box.height)
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))

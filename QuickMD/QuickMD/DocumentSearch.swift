@@ -31,14 +31,31 @@ struct ParsedDocument: Sendable {
 /// row (a whole table) drifts and the last one can be clipped. Only then is
 /// the original searched with `.caseInsensitive`; ordinary text keeps the
 /// lowercased search exactly as before.
+///
+/// A line break inside a block (`MarkdownRenderer.lineBreak`, U+2028: a
+/// `<br>`, a properties cell's item list) counts as a SPACE for matching: the
+/// reader sees "findme" end one line and "acrossbreak" start the next, and
+/// "findme acrossbreak" must find it (B7; until 1.17 it found nothing). The
+/// break and the space are one UTF-16 unit each, so the ranges still index
+/// the original and the highlight covers both lines. Only a query WITH a
+/// space can match across a break, so only then is the text scanned for one,
+/// and only a text that has one is copied (`lineBreaksAsSpaces`) — every
+/// other search costs what it did. A new paragraph ("\n": a hard break, list
+/// items, table cells) is not a break of this kind and stays no space.
 func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     guard !term.isEmpty else { return [] }
     let original = string as NSString
-    let lowerHaystack = string.lowercased() as NSString
+    let lowered = string.lowercased()
+    let lowerHaystack = lowered as NSString
     let lengthPreserved = lowerHaystack.length == original.length
-    let haystack = lengthPreserved ? lowerHaystack : original
-    let needle = (lengthPreserved ? term.lowercased() : term) as NSString
+    var haystack = lengthPreserved ? lowerHaystack : original
+    var needle = (lengthPreserved ? term.lowercased() : term) as NSString
     let options: NSString.CompareOptions = lengthPreserved ? [] : .caseInsensitive
+    let lineBreak = MarkdownRenderer.lineBreak
+    if term.utf8.contains(UInt8(ascii: " ")), let spaced = lineBreaksAsSpaces(lengthPreserved ? lowered : string) {
+        haystack = spaced as NSString
+        needle = needle.replacingOccurrences(of: lineBreak, with: " ") as NSString
+    }
     guard needle.length > 0, haystack.length >= needle.length else { return [] }
 
     var ranges: [NSRange] = []
@@ -51,6 +68,43 @@ func searchMatchRanges(in string: String, term: String) -> [NSRange] {
         location = found.location + max(found.length, 1)
     }
     return ranges
+}
+
+/// `text` with every line break (U+2028) as a space, or nil when it has
+/// none. A native string (the lowercased copy always is) is read and written
+/// in its own UTF-8 bytes: `memmem` finds each break (E2 80 A8), the bytes
+/// between are copied whole. Asking the bridged `NSString` walks a native
+/// string through UTF-16: on a 10 MB document a spaced query cost +60 %
+/// that way without a single break, up to +90 % with one in every item
+/// (this way: +4 % and +13 %). A bridged `NSString` (the original, when
+/// lowercasing changes the length) is asked directly.
+private func lineBreaksAsSpaces(_ text: String) -> String? {
+    let pattern: [UInt8] = [0xE2, 0x80, 0xA8]
+    let native = text.utf8.withContiguousStorageIfAvailable { bytes -> String? in
+        guard let base = bytes.baseAddress, memmem(base, bytes.count, pattern, pattern.count) != nil else { return nil }
+        return String(unsafeUninitializedCapacity: bytes.count) { buffer in
+            guard let out = buffer.baseAddress else { return 0 }
+            var read = 0
+            var written = 0
+            while read < bytes.count {
+                let rest = UnsafeRawPointer(base + read)
+                let hit = memmem(rest, bytes.count - read, pattern, pattern.count)
+                let segment = hit.map { rest.distance(to: UnsafeRawPointer($0)) } ?? bytes.count - read
+                memcpy(out + written, rest, segment)
+                written += segment
+                read += segment
+                guard hit != nil else { break }
+                out[written] = UInt8(ascii: " ")
+                written += 1
+                read += pattern.count
+            }
+            return written
+        }
+    }
+    if let native { return native }
+    let bridged = text as NSString
+    guard bridged.range(of: MarkdownRenderer.lineBreak).location != NSNotFound else { return nil }
+    return bridged.replacingOccurrences(of: MarkdownRenderer.lineBreak, with: " ")
 }
 
 /// Search highlighting for NSTextView-hosted blocks (code + text + headings +

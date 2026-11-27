@@ -555,7 +555,7 @@ final class ExportOptionsTests: XCTestCase {
     /// What may stay, each for a reason. An entry that no longer matches
     /// anything fails too, so the list cannot grow stale.
     private static let allowed: [(file: String, text: String, reason: String)] = [
-        ("MarkdownExport.swift", ".background(accent.opacity(0.06))",
+        ("MarkdownExport.swift", ".background(accent.opacity(BlockLayout.Alert.tintOpacity))",
          "the alert's tint of its own accent, as AlertBlockView draws it on screen: a palette role (alertAccent) "
          + "at the screen's opacity"),
     ]
@@ -670,6 +670,70 @@ final class ExportOptionsTests: XCTestCase {
         let prepared = Self.code(preparation.lines)
         XCTAssertEqual(count(#"let options = ExportOptions\.forPrint\(\)"#, in: prepared), 1)
         XCTAssertEqual(count(#"forExport\(|documentTheme\("#, in: prepared), 0, "Print never takes a theme")
+    }
+
+    /// A formula is printed for what it is drawn on (release's math, merged
+    /// into the themed export): in a themed export the window's own ink and
+    /// grounds — the theme's text on its page, its header band, its alert
+    /// tints (`MathGround`), so a formula in a Dracula PDF is the picture the
+    /// Dracula window draws (ink and ground are its cache key) and the colour
+    /// rule judges an author's colours on the dark ground; the standard look
+    /// keeps black on white paper, header band and tints over white
+    /// (release's print, byte for byte).
+    func testFormulasArePrintedForTheirGround() {
+        func rgb(_ color: NSColor) -> [Int] {
+            let c = color.usingColorSpace(.sRGB) ?? color
+            return [c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent].map { Int(($0 * 1000).rounded()) }
+        }
+        for (name, scheme) in [(ThemeName.nord, ColorScheme.dark), (ThemeName.dracula, .dark),
+                               (ThemeName.solarizedLight, .light), (ThemeName.github, .light), (ThemeName.auto, .dark)] {
+            let theme = MarkdownTheme.theme(named: name, colorScheme: scheme)
+            let palette = ExportOptions.documentTheme(theme).palette
+            let label = "\(name) \(scheme)"
+            let side = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+            var window: (ink: NSColor, page: NSColor, header: NSColor, alerts: [NSColor]) =
+                (.clear, .clear, .clear, [])
+            (side ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+                window = (NSColor(theme.textColor).usingColorSpace(.sRGB) ?? .clear,
+                          MathGround.page(theme).usingColorSpace(.sRGB) ?? .clear,
+                          MathGround.tableHeader(theme).usingColorSpace(.sRGB) ?? .clear,
+                          AlertKind.allCases.map { MathGround.alert($0, theme: theme).usingColorSpace(.sRGB) ?? .clear })
+            }
+            XCTAssertEqual(rgb(palette.mathText), rgb(window.ink), "\(label): the window's formula ink")
+            XCTAssertEqual(rgb(palette.formulaPage), rgb(window.page), "\(label): on the page")
+            XCTAssertEqual(rgb(palette.formulaTableHeader), rgb(window.header), "\(label): on the header band")
+            XCTAssertEqual(AlertKind.allCases.map { rgb(palette.formulaAlert($0)) }, window.alerts.map(rgb),
+                           "\(label): on each alert's tint")
+        }
+        let standard = ExportOptions.standard(fonts: .system)
+        let paper = NSColor.white
+        XCTAssertEqual(rgb(standard.palette.mathText), rgb(.black))
+        XCTAssertEqual(rgb(standard.palette.formulaPage), rgb(paper), "white paper")
+        XCTAssertEqual(rgb(standard.palette.formulaTableHeader),
+                       rgb(MathGround.tableHeader(standard.theme, page: paper)), "release's header ground")
+        XCTAssertEqual(AlertKind.allCases.map { rgb(standard.palette.formulaAlert($0)) },
+                       AlertKind.allCases.map { rgb(MathGround.alert($0, theme: standard.theme, page: paper)) },
+                       "release's alert grounds")
+    }
+
+    /// The print path hands every formula its palette's ink and ground: the
+    /// header band's and an alert's where they are drawn on, the page
+    /// elsewhere — never white paper written in place.
+    func testThePrintedFormulasTakeTheirGroundFromThePalette() throws {
+        let sources = try Self.printPathSources()
+        let code = Self.code(try XCTUnwrap(sources.first { $0.file == "MarkdownExport.swift" }).lines)
+        func count(_ pattern: String) -> Int {
+            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
+                in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
+        }
+        XCTAssertEqual(count(#"ground: palette\.formulaTableHeader\)"#), 1, "header cells")
+        XCTAssertEqual(count(#"private var ground: NSColor \{ options\.palette\.formulaAlert\(kind\) \}"#), 1)
+        XCTAssertEqual(count(#"(?<!back)ground: ground\)"#), 2, "an alert's lines and display formulas")
+        XCTAssertEqual(count(#"let ground = ground \?\? palette\.formulaPage"#), 1, "text: the page by default")
+        XCTAssertEqual(count(#"background: ground \?\? palette\.formulaPage\)"#), 1, "a quoted display formula")
+        XCTAssertEqual(count(#"textColor: palette\.mathText, background: palette\.formulaPage,"#), 1, "a $$ block")
+        XCTAssertEqual(count(#"\?\? palette\.mathText,\s*background: ground\)"#), 1, "inline: ink and ground")
+        XCTAssertEqual(count(#"MathGround\.(tableHeader|alert|page)\("#), 0, "no ground of the window's page in print")
     }
 
     /// `lines` as one string, comments left out (as `colourWrites` reads them).
