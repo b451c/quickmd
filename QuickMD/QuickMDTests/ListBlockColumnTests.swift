@@ -424,8 +424,8 @@ final class ListBlockColumnTests: XCTestCase {
     /// measured in the item's column; on paper too (`printedListIndent`).
     /// Until 1.17 it sat at the margin under the bullet (the term printed at
     /// x 0.5). At the margin it is where it was. (Under an item whose text
-    /// starts four or more columns in, `10.` or a nested bullet, the `:` line
-    /// is not read as a definition at all — a parser limit of its own.)
+    /// starts four or more columns in see
+    /// `testADefinitionListIsReadInsideEveryItem`.)
     func testADefinitionListUnderAnItemStartsAtItsText() throws {
         let laterItems = (2...10).map { "\($0). x" }.joined(separator: "\n")
         for markdown in ["- item\n\n  Term\n  : \(wrappingWords)",
@@ -469,6 +469,69 @@ final class ListBlockColumnTests: XCTestCase {
         XCTAssertEqual(kinds(both), ["text", "text"])
         XCTAssertEqual(both[1].listIndent, itemX, accuracy: 0.01)
         XCTAssertEqual(try paragraphs(both[1]).map(\.text).filter { !$0.isEmpty }, ["A", "    a", "B", "    b"])
+    }
+
+    /// The `: ` of a definition may stand up to three columns past the
+    /// content column of the item it is in (`ListNesting`), as at the margin
+    /// it may stand up to three columns in. Until 1.17 the three columns
+    /// were counted from the margin, so under `10.`, `100.` or a nested
+    /// bullet — whose text starts four or more columns in — the definition
+    /// was the item's paragraph text, `: def` and all.
+    func testADefinitionListIsReadInsideEveryItem() throws {
+        let laterItems = (11...12).map { "\($0). x" }.joined(separator: "\n")
+        let cases = [
+            "10. item\n\n    Term\n    : def\n\n\(laterItems)",
+            "100. item\n\n     Term\n     : def",
+            "- a\n  - nested\n\n    Term\n    : def",
+            "- a\n  - b\n    - c\n\n      Term\n      : def",
+            "1. - inner\n\n     Term\n     : def",              // the inner item of a line
+            "10. item\n\n    Term\n      : def",                // two columns past the item's text
+            "- a\n\t- nested\n\n\t  Term\n\t  : def",           // a tab, as the nesting counts it (column 4)
+        ]
+        for markdown in cases {
+            let blocks = parse(markdown)
+            guard let list = blocks.firstIndex(where: { (try? paragraphs($0).first?.text) == "Term" }) else {
+                XCTFail("no definition list: \(markdown.debugDescription)"); continue
+            }
+            XCTAssertEqual(try paragraphs(blocks[list]).map(\.text).filter { !$0.isEmpty }, ["Term", "    def"],
+                           markdown.debugDescription)
+            // At the text of the item it is in: the last item line above it.
+            let itemX = try XCTUnwrap(paragraphs(blocks[list - 1]).last?.style?.headIndent)
+            XCTAssertEqual(blocks[list].listIndent, itemX, accuracy: 0.01, markdown.debugDescription)
+        }
+        // Further definitions and groups of the item's list stay in it.
+        let long = parse("10. item\n\n    A\n    : one\n    : two\n\n    B\n    : three")
+        XCTAssertEqual(try paragraphs(long[1]).map(\.text).filter { !$0.isEmpty },
+                       ["A", "    one", "    two", "B", "    three"])
+        // The list counts on past it: <ol start="10">…<li>11.</li>
+        let counted = parse("10. item\n\n    Term\n    : def\n\n11. next")
+        XCTAssertEqual(try paragraphs(try XCTUnwrap(counted.last)).first?.text, "11. next")
+        // What is not a definition stays text: four columns past the item's
+        // text (its continuation), a `: ` with no term above, and a `: `
+        // line is no term of the one below it.
+        for markdown in ["10. item\n\n    Term\n        : def", "10. item\n\n    : x", "10. item\n\n    : x\n    : y",
+                         "Term\n    : def"] {
+            XCTAssertFalse(try parse(markdown).contains { try paragraphs($0).contains { $0.text.hasPrefix("    x")
+                || $0.text.hasPrefix("    def") || $0.text.hasPrefix("    y") } },
+                           markdown.debugDescription)
+        }
+        // One or two dashes under it leave the item's list as at the margin.
+        let dashed = parse("10. item\n\n    Term\n    : def\n    --")
+        XCTAssertFalse(dashed.contains { if case .heading = $0.content { return true }; return false })
+    }
+
+    /// Definition lists inside thousands of items — under wide numbers and
+    /// under nested bullets — are read in one pass (`CostScaling`): the
+    /// item's column is asked of the nesting only for a `: ` line four or
+    /// more columns in, and each list is scanned once.
+    func testDefinitionListsInsideItemsAreReadInLinearTime() {
+        let parser = MarkdownBlockParser(theme: theme)
+        let items = CostScaling.compare(small: 150, limit: 24) { n in
+            let markdown = (1...n).map { "\($0 + 9). item\n\n    Term\n    : def\n\n    - nested\n\n      T\n      : d" }
+                .joined(separator: "\n\n")
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(items.ratio, 24, "\(items) (quadratic would be ~64×)")
     }
 
     // MARK: - Rules

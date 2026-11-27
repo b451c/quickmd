@@ -913,8 +913,10 @@ struct MarkdownBlockParser: Sendable {
                let underline = SetextUnderline(lines[i + 1]),
                let paragraph = nesting.setextParagraph(endingWith: line, sourceLine: sourceLine),
                underline.underlines(ownerColumn: paragraph.ownerColumn),
-               !(underline.level == 2 && underline.length < 3 && Self.definitionText(of: line) != nil
-                 && trailingTermRun(in: textBuffer, references: referenceDefinitions) != nil) {
+               !(underline.level == 2 && underline.length < 3
+                 && Self.definitionText(of: line, itemColumn: { nesting.contentColumn(owning: line) }) != nil
+                 && trailingTermRun(in: textBuffer, references: referenceDefinitions,
+                                    itemColumn: nesting.contentColumn(owning: line)) != nil) {
                 let start = Self.setextParagraphStart(in: textBuffer, startingAt: paragraph.start,
                                                       endingWith: sourceLine)
                 let title = Self.setextTitle(textBuffer[start...].map(\.line) + [line])
@@ -1209,9 +1211,12 @@ struct MarkdownBlockParser: Sendable {
             // and by the time we reach the definition the term is buffered
             // anyway. Placed last, so every other block start above wins — and
             // a term is only ever a line that is not itself a block start
-            // (`isTermCandidate`).
-            if let firstDefinition = Self.definitionText(of: line),
-               let run = trailingTermRun(in: textBuffer, references: referenceDefinitions) {
+            // (`isTermCandidate`). Inside a list item the `: ` counts from
+            // the item's content column (`ListNesting`), at any depth and
+            // under any marker width, and so do the list's later lines.
+            if let firstDefinition = Self.definitionText(of: line, itemColumn: { nesting.contentColumn(owning: line) }),
+               let run = trailingTermRun(in: textBuffer, references: referenceDefinitions,
+                                         itemColumn: nesting.contentColumn(owning: line)) {
                 // Whatever sat above the terms is a paragraph of its own — the
                 // term line is NOT part of it (PHP Markdown Extra reads
                 // "para line\n: def" as term + definition).
@@ -1507,22 +1512,32 @@ struct MarkdownBlockParser: Sendable {
     // renders them as ordinary text.
 
     /// The text of a `: definition` line, or nil when the line is not one: up to
-    /// three leading spaces, a colon, then a space or tab, then the text.
+    /// three columns of white space past `itemColumn`, a colon, then a space or
+    /// tab, then the text.
     ///
     /// The space is what makes it a marker, so `:smile:` (shortcode) and
     /// `Note: text` (colon not first) are deliberately NOT definitions — and a
-    /// line indented four or more spaces is a definition's continuation, not a
-    /// new definition.
-    private static func definitionText(of line: String) -> String? {
+    /// line indented four or more columns past that is a definition's
+    /// continuation, not a new definition.
+    ///
+    /// `itemColumn`: the content column of the list item the line is in
+    /// (`ListNesting.contentColumn(owning:)`; 0 outside every list) — the
+    /// columns count from there, as every block's inside an item do (1.17:
+    /// from the margin, so under `10.`, `100.` or a nested bullet, whose
+    /// text starts four or more columns in, no definition was ever read).
+    /// Asked only for a line with the colon four or more columns in: up to
+    /// three the line is a definition in any item.
+    private static func definitionText(of line: String, itemColumn: () -> Int = { 0 }) -> String? {
         var scanner = line[...]
-        var indent = 0
-        while indent < 3, scanner.first == " " {
+        var column = 0
+        while let first = scanner.first, first == " " || first == "\t" {
+            column += first == "\t" ? 4 - column % 4 : 1
             scanner = scanner.dropFirst()
-            indent += 1
         }
         guard scanner.first == ":" else { return nil }
         scanner = scanner.dropFirst()
         guard scanner.first == " " || scanner.first == "\t" else { return nil }
+        guard column <= 3 || column - itemColumn() <= 3 else { return nil }
         // Padding after the marker (`:   text`) is dropped, but TRAILING
         // whitespace is kept: two trailing spaces are a hard break, and the
         // renderer's soft-break pass has to still see them.
@@ -1713,10 +1728,11 @@ struct MarkdownBlockParser: Sendable {
     /// continuation is exactly "a line that could have been a term", which is
     /// why one predicate serves both. `references` are the document's link
     /// definitions: a shortcut-reference image line (`![logo]`) is an image
-    /// block, so it must not be a term either.
-    private func isTermCandidate(_ line: String, references: [String: String]) -> Bool {
+    /// block, so it must not be a term either. `itemColumn`: the content
+    /// column of the item the definition list is in (`definitionText`).
+    private func isTermCandidate(_ line: String, references: [String: String], itemColumn: Int = 0) -> Bool {
         let trimmed = Self.markerLine(line)
-        guard !Self.isBlank(line), Self.definitionText(of: line) == nil else { return false }
+        guard !Self.isBlank(line), Self.definitionText(of: line, itemColumn: { itemColumn }) == nil else { return false }
 
         // Fences, quotes, display math
         if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { return false }
@@ -1753,8 +1769,10 @@ struct MarkdownBlockParser: Sendable {
     /// definition list never swallow a tag the block loop shows as a picture.
     /// (Buffered lines need no context: a line only lands in the text buffer
     /// after `htmlImageLine` already said no.)
-    private func isTermCandidate(in lines: [String], at index: Int, references: [String: String]) -> Bool {
-        isTermCandidate(lines[index], references: references) && htmlImageLine(lines, at: index) == nil
+    private func isTermCandidate(in lines: [String], at index: Int, references: [String: String],
+                                 itemColumn: Int = 0) -> Bool {
+        isTermCandidate(lines[index], references: references, itemColumn: itemColumn)
+            && htmlImageLine(lines, at: index) == nil
     }
 
     // MARK: - HTML image lines (T-C)
@@ -1815,16 +1833,19 @@ struct MarkdownBlockParser: Sendable {
     /// `:` line is just paragraph text). Several terms sharing one definition is
     /// PHP Markdown Extra behaviour, so the run is taken greedily — a prose line
     /// directly above a term, with no blank line between them, becomes a term
-    /// too, exactly as it does there.
-    private func trailingTermRun(in buffer: [(line: String, originalIndex: Int)],
-                                 references: [String: String]) -> (terms: [String], bufferStart: Int)? {
+    /// too, exactly as it does there. `itemColumn`: the content column of the
+    /// item the definition line is in (`definitionText`).
+    private func trailingTermRun(in buffer: [(line: String, originalIndex: Int)], references: [String: String],
+                                 itemColumn: Int = 0) -> (terms: [String], bufferStart: Int)? {
         var end = buffer.count
         // At most ONE blank line may sit between the terms and the definition;
         // two means the term is too far away to be one.
         if end > 0, Self.isBlank(buffer[end - 1].line) { end -= 1 }
 
         var start = end
-        while start > 0, isTermCandidate(buffer[start - 1].line, references: references) { start -= 1 }
+        while start > 0, isTermCandidate(buffer[start - 1].line, references: references, itemColumn: itemColumn) {
+            start -= 1
+        }
         guard start < end else { return nil }
 
         return (buffer[start..<end].map { $0.line.trimmingCharacters(in: .whitespaces) }, start)
@@ -1840,21 +1861,22 @@ struct MarkdownBlockParser: Sendable {
     }
 
     private func scanTermHead(_ lines: [String], from start: Int,
-                              references: [String: String]) -> DefinitionHead? {
+                              references: [String: String], itemColumn: Int = 0) -> DefinitionHead? {
         var terms: [String] = []
         var index = start
         // Wrapper-only lines are skipped as the block loop skips them (it
         // never buffers them, so `trailingTermRun` never sees one either).
         while index < lines.count {
             if Self.wrapperOnlyLine(lines[index]) != nil { index += 1; continue }
-            guard isTermCandidate(in: lines, at: index, references: references) else { break }
+            guard isTermCandidate(in: lines, at: index, references: references, itemColumn: itemColumn) else { break }
             terms.append(lines[index].trimmingCharacters(in: .whitespaces))
             index += 1
         }
         guard !terms.isEmpty, index < lines.count else { return nil }
         if Self.isBlank(lines[index]) { index += 1 }   // one blank line is allowed
         while index < lines.count, Self.wrapperOnlyLine(lines[index]) != nil { index += 1 }
-        guard index < lines.count, let text = Self.definitionText(of: lines[index]) else { return nil }
+        guard index < lines.count,
+              let text = Self.definitionText(of: lines[index], itemColumn: { itemColumn }) else { return nil }
         return DefinitionHead(terms: terms, firstDefinition: text, next: index + 1)
     }
 
@@ -1865,7 +1887,8 @@ struct MarkdownBlockParser: Sendable {
     /// (0: none). After a blank line a further definition or group must be
     /// indented to it to stay in the list — one at the margin is not the
     /// item's (`ListNesting`) and starts a list of its own, so the item's
-    /// list, drawn at the item's text, never takes it along.
+    /// list, drawn at the item's text, never takes it along. Every `: ` of
+    /// the list counts from it (`definitionText`).
     private func scanDefinitionList(_ lines: [String], terms firstTerms: [String],
                                     firstDefinition: String, from start: Int,
                                     references: [String: String], itemColumn: Int = 0)
@@ -1892,7 +1915,7 @@ struct MarkdownBlockParser: Sendable {
             let line = lines[index]
 
             // A further definition of the same terms (tight list)
-            if let text = Self.definitionText(of: line) {
+            if let text = Self.definitionText(of: line, itemColumn: { itemColumn }) {
                 closeDefinition()
                 current = [text]
                 index += 1
@@ -1909,13 +1932,14 @@ struct MarkdownBlockParser: Sendable {
                    Self.indentColumns(lines[index + 1]) < itemColumn {
                     break
                 }
-                if index + 1 < lines.count, let text = Self.definitionText(of: lines[index + 1]) {
+                if index + 1 < lines.count,
+                   let text = Self.definitionText(of: lines[index + 1], itemColumn: { itemColumn }) {
                     closeDefinition()
                     current = [text]
                     index += 2
                     continue
                 }
-                if let head = scanTermHead(lines, from: index + 1, references: references) {
+                if let head = scanTermHead(lines, from: index + 1, references: references, itemColumn: itemColumn) {
                     closeGroup()
                     terms = head.terms
                     current = [head.firstDefinition]
@@ -1935,7 +1959,7 @@ struct MarkdownBlockParser: Sendable {
 
             // Lazy continuation — but a new block start (fence, heading, table,
             // quote, list, image, math) ends the list instead.
-            guard isTermCandidate(in: lines, at: index, references: references) else { break }
+            guard isTermCandidate(in: lines, at: index, references: references, itemColumn: itemColumn) else { break }
             current.append(line)
             index += 1
         }

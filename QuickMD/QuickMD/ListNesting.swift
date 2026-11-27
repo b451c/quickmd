@@ -280,7 +280,9 @@ struct ListNesting {
     /// belong to (`item(reachedBy:)`), 0 outside every item: what an HTML
     /// comment's indentation counts from (`HTMLBlockSyntax.commentStart`),
     /// asked by the block loop and the definitions pre-pass alike, each of
-    /// its own nesting. Asks only: nothing is opened or closed.
+    /// its own nesting, and what a definition's `: ` counts from
+    /// (`MarkdownBlockParser.definitionText`). Asks only: nothing is opened
+    /// or closed.
     func contentColumn(owning line: String) -> Int {
         guard !items.isEmpty else { return 0 }
         return item(reachedBy: MarkdownBlockParser.indentColumns(line))?.contentColumn ?? 0
