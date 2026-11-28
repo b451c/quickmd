@@ -582,9 +582,9 @@ struct MarkdownPrintableBlockView: View {
     private var palette: PrintPalette { options.palette }
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
-    /// A block its list item owns starts at the item's printed text
-    /// (`printedListIndent`): the block is padded by it and its widths —
-    /// formula fit, picture cap — come from the narrower column.
+    /// A block its list item owns starts at the item's text, as in the
+    /// window (`printedListIndent`): the block is padded by it and its
+    /// widths — formula fit, picture cap — come from the narrower column.
     private var listIndent: CGFloat { MarkdownRenderer.printedListIndent(block.listIndent) }
 
     var body: some View {
@@ -606,8 +606,12 @@ struct MarkdownPrintableBlockView: View {
                     PrintableTextWithFormulas(attributed: attributedString, palette: palette,
                                               column: PrintableMath.columnWidth - listIndent)
                 } else {
-                    PrintableMath.text(from: attributedString, palette: palette)
-                        .foregroundColor(palette.text)
+                    // A list hangs as in the window (`PrintedText`); prose
+                    // is its one `Text`, as before.
+                    PrintedTextBlock(attributed: attributedString, column: PrintableMath.columnWidth - listIndent) {
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+                    }
+                    .foregroundColor(palette.text)
                 }
 
             case .table(let headers, let rows, let alignments, let style):
@@ -657,8 +661,8 @@ struct MarkdownPrintableBlockView: View {
                 PrintableSVGView(source: source, options: options)
             }
         }
-        // Print draws item text through SwiftUI `Text`, without the
-        // on-screen gutter: the block lines up with that text there.
+        // A block an item owns starts at the item's text, where the window
+        // draws it and where print draws it too (`printedListIndent`).
         .padding(.leading, listIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.blockBackground)
@@ -753,19 +757,27 @@ struct PrintableBlockquoteView: View {
     /// Same soft-break pre-pass as the on-screen BlockquoteView, so a quote
     /// written one sentence per line prints as one paragraph. Display
     /// formulas (v1.15) and list lines (1.17) are the screen's:
-    /// `printedQuotedBody` decides every drawn line, in the options' theme.
-    /// `maxWidth`: the body's printed width.
+    /// `printedQuotedBody` decides every drawn line, in the options' theme;
+    /// consecutive lines (a list, the lines a hard break separates) are
+    /// stacked as one run, one line height apart (`PrintedText.quoteRuns`),
+    /// a list line hanging as in the window (`PrintedTextBlock`), each
+    /// formula in an item fitted to the item's text. `maxWidth`: the body's
+    /// printed width.
     private func quoteBody(maxWidth: CGFloat) -> some View {
         let renderer = renderer
+        let palette = options.palette
         return VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
+            ForEach(Array(PrintedText.quoteRuns(renderer.printedQuotedBody(content)).enumerated()),
+                    id: \.offset) { _, line in
                 switch line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
-                    PrintableMath.text(from: text, palette: options.palette, maxWidth: maxWidth)
-                        .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
-                        .foregroundColor(options.palette.quoteText)
+                    PrintedTextBlock(attributed: text, column: maxWidth) {
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+                    }
+                    .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
+                    .foregroundColor(palette.quoteText)
                 case .formula(let latex, let followsDisplay, let indent):
                     // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
@@ -797,6 +809,7 @@ struct PrintableAlertView: View {
 
     var body: some View {
         let renderer = renderer
+        let palette = options.palette
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: kind.symbolName)
@@ -808,17 +821,20 @@ struct PrintableAlertView: View {
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
             // (display formulas and, 1.17, list lines too: every drawn line
-            // is `printedQuotedBody`'s).
-            ForEach(Array(renderer.printedQuotedBody(content).enumerated()), id: \.offset) { _, line in
+            // is `printedQuotedBody`'s; consecutive lines one run, a list
+            // hanging, as in a quote: `PrintedText.quoteRuns`).
+            ForEach(Array(PrintedText.quoteRuns(renderer.printedQuotedBody(content)).enumerated()),
+                    id: \.offset) { _, line in
                 switch line {
                 case .blank:
                     Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
                 case .text(let text):
-                    PrintableMath.text(from: text, palette: options.palette,
-                                       maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
-                                       ground: ground)
-                        .font(renderer.theme.fonts.swiftUI(size: 12))
-                        .foregroundColor(options.palette.alertText)
+                    PrintedTextBlock(attributed: text,
+                                     column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)) {
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1, ground: ground)
+                    }
+                    .font(renderer.theme.fonts.swiftUI(size: 12))
+                    .foregroundColor(palette.alertText)
                 case .formula(let latex, let followsDisplay, let indent):
                     // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette,
@@ -1593,11 +1609,13 @@ struct PrintableMathBlockView: View {
 }
 
 /// A printed text block with display formula lines — the footnote list
-/// (v1.17, T5c): its runs of text lines as `PrintableMath.text`, each display
-/// formula on a line of its own, centred, by the `$$` block's rule at the
-/// printed column (`PrintableMathBlockView`), at the size the screen gives
-/// it (`BlockTextConverter.printedPieces`). `Text` cannot hold a centred
-/// line, so the block is a stack; a block without one prints as before.
+/// (v1.17, T5c): its runs of text lines hanging as in the window
+/// (`PrintedTextBlock`), each display formula on a line of its own, centred
+/// by the `$$` block's rule (`PrintableMathBlockView`) in its line's column
+/// — a note's hanging column, as the window fits and centres it — at the
+/// size the screen gives it (`PrintedFormulaTextBlock`,
+/// `PrintedText.formulaPieces`). `Text` cannot hold a centred line, so the
+/// block is a stack; a block without one prints as before.
 struct PrintableTextWithFormulas: View {
     let attributed: AttributedString
     /// The export's colours (`ExportOptions.palette`): the text's, the
@@ -1606,18 +1624,14 @@ struct PrintableTextWithFormulas: View {
     var column: CGFloat = PrintableMath.columnWidth
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(BlockTextConverter.printedPieces(of: attributed).enumerated()), id: \.offset) { _, piece in
-                switch piece {
-                case .text(let text):
-                    PrintableMath.text(from: text, palette: palette)
-                        .foregroundColor(palette.text)
-                case .formula(let latex, let fontSize, let followsDisplay, let ink):
-                    PrintableMathBlockView(latex: latex, palette: palette, column: column, fontSize: fontSize,
-                                           ink: ink, topPadding: followsDisplay ? 0 : BlockLayout.Math.verticalPadding)
-                }
-            }
+        PrintedFormulaTextBlock(attributed: attributed, column: column) {
+            PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+        } formula: { formula, width in
+            PrintableMathBlockView(latex: formula.latex, palette: palette, column: width, fontSize: formula.fontSize,
+                                   ink: formula.ink,
+                                   topPadding: formula.followsDisplay ? 0 : BlockLayout.Math.verticalPadding)
         }
+        .foregroundColor(palette.text)
     }
 }
 
