@@ -306,7 +306,7 @@ enum PrintedText {
         }
         let storage = NSTextStorage(attributedString: appKit)
         let manager = NSLayoutManager()
-        manager.delegate = TaskBoxLine.rule
+        manager.delegate = TaskBoxLine.rule(for: appKit)
         let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         manager.addTextContainer(container)

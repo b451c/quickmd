@@ -41,16 +41,68 @@ extension NSAttributedString.Key {
 /// keep the plain pitch.
 ///
 /// ONE rule for every TextKit stack that lays out document text: a text view
-/// (`configureForSelfSizing`), a text view's measuring stack
-/// (`addMeasuringStack`) and the measurer (`BlockHeightMeasurer.laidOut`)
-/// make it their layout manager's delegate, so the measured row is the drawn
-/// one (constraint 1). A line without a tag costs two attribute lookups;
-/// a box line's change is cached per runs of metrics (`LineRuns`).
-final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable {
+/// (its storage's delegate, `configureForSelfSizing`), a text view's measuring stack
+/// (`addMeasuringStack`), the measurer (`BlockHeightMeasurer.laidOut`) and
+/// print's line breaks (`PrintedText.windowLines`) make it their layout
+/// manager's delegate, so the measured row is the drawn one (constraint 1) —
+/// but only for a string that holds a box (`rule(for:)`): on any other the
+/// rule changes no line, and a delegate costs TextKit a callback per line
+/// fragment (cost bisect 2026-11-28: 3 % of a list's measure). A box line's
+/// change is cached per runs of metrics (`LineRuns`).
+final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate, @unchecked Sendable {
 
     /// The one instance every stack uses (a layout manager holds its
     /// delegate weakly).
     static let rule = TaskBoxLine()
+
+    /// The delegate a stack laying out `string` takes: `rule` when the string
+    /// holds a tagged box, none otherwise (the rule would change no line).
+    static func rule(for string: NSAttributedString) -> TaskBoxLine? {
+        holdsBox(string) ? rule : nil
+    }
+
+    /// Whether `string` holds a tagged task box (`TaskBoxAttribute`).
+    static func holdsBox(_ string: NSAttributedString) -> Bool {
+        var found = false
+        string.enumerateAttribute(.taskBox, in: NSRange(location: 0, length: string.length),
+                                  options: .longestEffectiveRangeNotRequired) { value, _, stop in
+            if value != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    /// Every stack on `storage` (a text view's display and measuring stacks)
+    /// with the delegate its current string needs.
+    static func applyRule(to storage: NSTextStorage) {
+        let needed = rule(for: storage)
+        for layoutManager in storage.layoutManagers where layoutManager.delegate !== needed {
+            layoutManager.delegate = needed
+        }
+    }
+
+    /// A document text view's storage got a new string (`configureForSelfSizing`
+    /// makes this its delegate): its stacks take the rule the string needs,
+    /// before TextKit lays it out.
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        Self.applyRule(to: textStorage)
+    }
+
+    #if DEBUG
+    private static let callbackCountLock = NSLock()
+    private static var callbacks = 0
+
+    /// Tests: line fragments the rule was asked about so far, process-wide
+    /// (a work counter; a stack without a box asks none).
+    static var callbacksForTesting: Int {
+        callbackCountLock.lock()
+        defer { callbackCountLock.unlock() }
+        return callbacks
+    }
+    #endif
 
     /// What a box adds to its line: to the height, and to the baseline's
     /// distance from the line's top.
@@ -67,6 +119,11 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable 
                        baselineOffset: UnsafeMutablePointer<CGFloat>,
                        in textContainer: NSTextContainer,
                        forGlyphRange glyphRange: NSRange) -> Bool {
+        #if DEBUG
+        Self.callbackCountLock.lock()
+        Self.callbacks += 1
+        Self.callbackCountLock.unlock()
+        #endif
         guard let storage = layoutManager.textStorage else { return false }
         let line = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         guard let box = Self.box(in: storage, line: line) else { return false }

@@ -2273,10 +2273,14 @@ extension NSTextView {
         usesFindBar = false
         // Touch the TextKit 1 layout manager up front (macOS 12+ text views
         // start in TextKit 2 and switch on first access) so display and
-        // measurement share one text storage from the start, and give it the
-        // document's line rule (a task box never raises its line), as the
-        // measurer's stack has (`BlockHeightMeasurer.laidOut`).
-        layoutManager?.delegate = TaskBoxLine.rule
+        // measurement share one text storage from the start. The document's
+        // line rule (a task box never raises its line) follows the string:
+        // the storage tells `TaskBoxLine` of every new string, and it gives
+        // each stack on the storage the rule that string needs, before it is
+        // laid out — as the measurer's stack gets it (`BlockHeightMeasurer.laidOut`).
+        _ = layoutManager
+        textStorage?.delegate = TaskBoxLine.rule
+        if let textStorage { TaskBoxLine.applyRule(to: textStorage) }
     }
 
     /// A second TextKit 1 stack on this view's own text storage, to measure
@@ -2291,7 +2295,7 @@ extension NSTextView {
         container.widthTracksTextView = false
         container.heightTracksTextView = false
         let layoutManager = NSLayoutManager()
-        layoutManager.delegate = TaskBoxLine.rule
+        layoutManager.delegate = textStorage.flatMap { TaskBoxLine.rule(for: $0) }
         layoutManager.addTextContainer(container)
         textStorage?.addLayoutManager(layoutManager)
         return (layoutManager, container)
@@ -2798,8 +2802,8 @@ enum BlockHeightMeasurer {
         -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: ns)
         let layoutManager = NSLayoutManager()
-        // The text views' line rule (`configureForSelfSizing`).
-        layoutManager.delegate = TaskBoxLine.rule
+        // The text views' line rule, for a string that holds a box (`TaskBoxLine.rule(for:)`).
+        layoutManager.delegate = TaskBoxLine.rule(for: ns)
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
