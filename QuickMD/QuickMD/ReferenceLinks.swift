@@ -113,7 +113,8 @@ enum ReferenceLinks {
     /// (`MarkdownRenderer.displayFormulaLines`, `quotedBodyLines`) — is kept
     /// as written: a formula cites nothing and links nothing, in a quote as
     /// at the top level (v1.17, T5c; until then `x[^b]` in one became the
-    /// number marker inside the LaTeX).
+    /// number marker inside the LaTeX). So are a fenced block's lines (1.17:
+    /// code, `QuotedBodyLine.code`).
     ///
     /// Footnote references (`[^note]`) become `[^<marker>N]`
     /// (`MarkdownRenderer.numberedFootnoteMarker` + the number): Markdown has
@@ -129,10 +130,15 @@ enum ReferenceLinks {
         }
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines, quoteBody: true)
         let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
+        // A fenced block's lines are code (`QuotedBodyLine.code`, 1.17): no
+        // reference in them is resolved, as in a code block. Each of its
+        // groups starts at its opening line or inside it (the join starts a
+        // group at an opening line and after a closing one).
+        let fences = MarkdownBlockParser.quoteBodyFences(lines)
         var out: [String] = []
         for (index, group) in groups.enumerated() {
             let end = index + 1 < groups.count ? groups[index + 1].first : lines.count
-            if formulaLines.contains(group.first) {
+            if formulaLines.contains(group.first) || fences.opens[group.first] || fences.inside[group.first] {
                 out.append(contentsOf: lines[group.first..<end])
                 continue
             }

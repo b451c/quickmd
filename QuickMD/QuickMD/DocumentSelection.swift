@@ -586,6 +586,7 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdInlineMathSource, range: full)
         result.removeAttribute(.qmdDisplayMathSource, range: full)
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
+        result.removeAttribute(.quotedCode, range: full)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
         // A `<br>` draws U+2028 (`MarkdownRenderer.lineBreak`): plain text
@@ -755,10 +756,17 @@ enum DocumentCopyBuilder {
 
     /// Three or more consecutive line breaks become two: a renderer chunk
     /// separates paragraphs with an extra blank line that is spacing, not text.
+    /// Not inside a quote's fenced block (`QuotedCodeAttribute`, 1.17): its
+    /// blank lines are content, as in a code block (`SelectionPiece.code`).
     private static func collapseBlankLineRuns(_ text: NSMutableAttributedString) {
         guard let blankLineRun else { return }
         let matches = blankLineRun.matches(in: text.string, range: NSRange(location: 0, length: text.length))
         for match in matches.reversed() {
+            var inCode = false
+            text.enumerateAttribute(.quotedCode, in: match.range) { value, _, stop in
+                if value != nil { inCode = true; stop.pointee = true }
+            }
+            if inCode { continue }
             text.replaceCharacters(in: NSRange(location: match.range.location + 2,
                                                length: match.range.length - 2), with: "")
         }

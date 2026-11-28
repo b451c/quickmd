@@ -1475,6 +1475,12 @@ struct MarkdownBlockParser: Sendable {
                     case .displayMath(let latex):
                         content.append(AttributedString("\n"))
                         content.append(activeRenderer.displayMathLine(latex))
+                    case .code(let lines, let language):
+                        // Not produced for a note (`shownLines` reads its
+                        // text without the quote's code blocks); drawn as
+                        // a quote draws one if it ever is.
+                        if lineIndex > 0 { content.append(AttributedString("\n")) }
+                        content.append(activeRenderer.quotedCode(lines, language: language))
                     case .blank:
                         break
                     }

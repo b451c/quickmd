@@ -40,6 +40,9 @@ extension NSAttributedString.Key {
 /// step: `FontTests`). The lines a task's text wraps onto hold no box and
 /// keep the plain pitch.
 ///
+/// The same delegate adds a quoted code box's vertical padding to the box's
+/// first and last line fragments (`QuotedCodeBox.padding`, 1.17).
+///
 /// ONE rule for every TextKit stack that lays out document text: a text view
 /// (`configureForSelfSizing`), a text view's measuring stack
 /// (`addMeasuringStack`) and the measurer (`BlockHeightMeasurer.laidOut`)
@@ -69,14 +72,31 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, @unchecked Sendable 
                        forGlyphRange glyphRange: NSRange) -> Bool {
         guard let storage = layoutManager.textStorage else { return false }
         let line = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-        guard let box = Self.box(in: storage, line: line) else { return false }
-        let change = change(in: storage, line: line, box: box, lineFragment: lineFragmentRect.pointee,
-                            container: textContainer)
-        guard change.height > 0 else { return false }
-        lineFragmentRect.pointee.size.height -= change.height
-        lineFragmentUsedRect.pointee.size.height -= change.height
-        baselineOffset.pointee -= change.baseline
-        return true
+        var changed = false
+        if let box = Self.box(in: storage, line: line) {
+            let change = change(in: storage, line: line, box: box, lineFragment: lineFragmentRect.pointee,
+                                container: textContainer)
+            if change.height > 0 {
+                lineFragmentRect.pointee.size.height -= change.height
+                lineFragmentUsedRect.pointee.size.height -= change.height
+                baselineOffset.pointee -= change.baseline
+                changed = true
+            }
+        }
+        // The same rule lays out a quoted code box's vertical padding
+        // (`QuotedCodeBox`, 1.17) on the box's first and last line
+        // fragments: the line grows by it, in its used rect too (what a
+        // text's height is measured by), the glyphs moving down by the top
+        // padding. Paragraph spacing cannot do it: TextKit drops it before a
+        // text's first paragraph and leaves it out of the used rect after
+        // its last, where a box may stand.
+        if let padding = QuotedCodeBox.padding(in: storage, line: line) {
+            lineFragmentRect.pointee.size.height += padding.top + padding.bottom
+            lineFragmentUsedRect.pointee.size.height += padding.top + padding.bottom
+            baselineOffset.pointee += padding.top
+            changed = true
+        }
+        return changed
     }
 
     /// The tagged box among `line`'s characters, or nil. An item line holds

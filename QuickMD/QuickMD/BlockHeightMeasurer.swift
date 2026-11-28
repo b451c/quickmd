@@ -384,6 +384,28 @@ enum BlockLayout {
         }
     }
 
+    // MARK: Code inside a quote or an alert (1.17)
+
+    /// A fenced block inside a quote's or an alert's body
+    /// (`MarkdownRenderer.QuotedBodyLine.code`): its lines in the quote's
+    /// one text view, on a box (`QuotedCodeBox`). Every number of its look
+    /// is here, for the owner's board (question 27): the window, the
+    /// measurer and print read them, at 1.0 zoom (scaled where used).
+    enum QuotedCode {
+        /// From the box's edges to its text, left and right (paragraph
+        /// indents, so it is layout).
+        static let horizontalPadding: CGFloat = 12
+        /// From the box's top to its first line and from its last line to
+        /// its bottom (`TaskBoxLine`'s line rule adds it to those two line
+        /// fragments: layout, at the text's start and end too).
+        static let verticalPadding: CGFloat = 8
+        static let cornerRadius: CGFloat = Code.cornerRadius
+        /// Between the box and a line of the body above or below it, in a
+        /// quote and an alert alike (paragraph spacing; TextKit drops it at
+        /// the text's start and end, where the quote's own padding is).
+        static let air: CGFloat = 6
+    }
+
     // MARK: GFM alerts
 
     enum Alert {
@@ -2207,20 +2229,36 @@ enum BlockTextConverter {
     static func highlightedCode(_ code: String, language: String,
                                 theme: MarkdownTheme, fontScale: CGFloat) -> NSAttributedString {
         let plain = plainCode(code, theme: theme, fontScale: fontScale)
-        guard colorsCodeTokens(language: language) else { return plain }
+        let tokens = codeTokens(code, language: language, theme: theme)
+        guard !tokens.isEmpty else { return plain }
         let result = NSMutableAttributedString(attributedString: plain)
+        for token in tokens {
+            result.addAttribute(.foregroundColor, value: NSColor(token.color), range: token.range)
+        }
+        return result
+    }
+
+    /// The token colours `highlightedCode` paints on `code` — the ONE
+    /// highlighter, also for a fenced block in a quote
+    /// (`MarkdownRenderer.quotedCode`, both attribute scopes): every coloured
+    /// range (UTF-16, none overlapping) with its theme colour, in no
+    /// particular order. None for a plain-text language
+    /// (`colorsCodeTokens`).
+    static func codeTokens(_ code: String, language: String,
+                           theme: MarkdownTheme) -> [(range: NSRange, color: Color)] {
+        guard colorsCodeTokens(language: language) else { return [] }
         let fullRange = NSRange(location: 0, length: (code as NSString).length)
+        var tokens: [(range: NSRange, color: Color)] = []
 
         // IndexSet keeps overlap checks O(log n) per match; the previous
         // array-of-ranges scan was quadratic on match-heavy blocks.
         var colored = IndexSet()
 
         func apply(regex: NSRegularExpression, color: Color) {
-            let nsColor = NSColor(color)
             for match in regex.matches(in: code, range: fullRange) {
                 guard let range = Range(match.range), !range.isEmpty else { continue }
                 guard !colored.intersects(integersIn: range) else { continue }
-                result.addAttribute(.foregroundColor, value: nsColor, range: match.range)
+                tokens.append((match.range, color))
                 colored.insert(integersIn: range)
             }
         }
@@ -2231,7 +2269,7 @@ enum BlockTextConverter {
         apply(regex: CodeHighlightRegex.number, color: theme.numberColor)
         apply(regex: CodeHighlightRegex.keyword, color: theme.keywordColor)
         apply(regex: CodeHighlightRegex.type, color: theme.typeColor)
-        return result
+        return tokens
     }
 }
 

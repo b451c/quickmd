@@ -163,8 +163,9 @@ final class QuoteHardBreakTests: XCTestCase {
         }
         XCTAssertEqual(bodies("> a\\ \n> b"), ["a\\ b"])
         XCTAssertEqual(bodies("> a\\ \n> > b"), ["a\\", "b"])
-        // A fence's lines as in 1.16 (a quote's fence is text there).
-        XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["``` a\n```"])
+        // A fence's lines are read trimmed, as in 1.16: since 1.17 the
+        // quote's code block shows the line as stored (no break, no space).
+        XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["a\\"])
     }
 
     /// Setext headings are not drawn in a quote (nor ATX ones: `> # Title`
@@ -211,8 +212,9 @@ final class QuoteHardBreakTests: XCTestCase {
     /// otherwise the one read trimmed, as before the fix: never on a
     /// heading line, a rule line, the last line of a paragraph or the body,
     /// a line before an item that starts its own line anyway, nor on a
-    /// fence's lines, which read as they did (in a quote a fence is text:
-    /// `> ```swift␣␣⏎> let a = 1␣␣⏎> ```` is one code span, "swift let a = 1 ").
+    /// fence's lines, which are read trimmed as they were (since 1.17 the
+    /// quote's code block: `> ```swift␣␣⏎> let a = 1␣␣⏎> ```` draws the line
+    /// "let a = 1"; until then one code span, "swift let a = 1 ").
     /// So no shown line ends in white space it did not end in before (a
     /// blank line is drawn as one space).
     func testTrailingWhiteSpaceStaysOnlyWhereItBreaksALine() throws {
@@ -226,7 +228,7 @@ final class QuoteHardBreakTests: XCTestCase {
             ("> text  \n>\n> more", "text\n\nmore", "text\n \nmore"),
             ("> text  \n> - item", "text\n- item", "text\n• item"),
             ("> a  \n> b", "a  \nb", "a\nb"),
-            ("> ```swift  \n> let a = 1  \n> ```", "```swift\nlet a = 1\n```", "swift let a = 1 "),
+            ("> ```swift  \n> let a = 1  \n> ```", "```swift\nlet a = 1\n```", "let a = 1"),
         ]
         for (markdown, stored, shown) in cases {
             XCTAssertEqual(try content(markdown), stored, markdown.debugDescription)

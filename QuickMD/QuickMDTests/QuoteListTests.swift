@@ -343,6 +343,9 @@ final class QuoteListTests: XCTestCase {
                 source.setDualForeground(theme.textColor)
                 source[DisplayMathAttribute.self] = latex
                 result.append(source)
+            case .code(let lines, let language):
+                // A fenced block (1.17): its lines, as the renderer draws them.
+                result.append(renderer.quotedCode(lines, language: language))
             }
             if index < shownLines.count - 1 { result.append(AttributedString("\n")) }
         }
@@ -561,13 +564,13 @@ final class QuoteListTests: XCTestCase {
     /// interrupts a paragraph, and a line short of the item's text column is
     /// no lazy continuation of it): `> - a⏎> ```⏎> code⏎> ```` was drawn
     /// "• a code", the fence and its code glued into the item. The quote now
-    /// draws that fence as it draws one after a blank line (a quote shows a
-    /// fenced block as its code span: it has no code block of its own). So
-    /// do an ordered item, an alert's item and a paragraph line. A fence at
-    /// the item's text column is the item's own: drawn at the item's text,
-    /// as the item's later paragraph is. The window's string and print's
-    /// lines are the same lines; a body with `$$` (joined paragraph by
-    /// paragraph) reads its fences over the whole body.
+    /// draws that fence as it draws one after a blank line: the quote's
+    /// code block (its box at the body's margin, 1.17). So do an ordered
+    /// item, an alert's item and a paragraph line. A fence at the item's
+    /// text column is the item's own: its box at the item's text, as the
+    /// item's later paragraph is. The window's string and print's lines are
+    /// the same lines; a body with `$$` (joined paragraph by paragraph)
+    /// reads its fences over the whole body.
     func testAFenceAfterAQuotesListLineEndsTheItem() throws {
         let cases: [(String, [String])] = [
             ("> - nnn a\n> ```\n> code\n> ```", ["• nnn a", "code"]),
@@ -581,11 +584,11 @@ final class QuoteListTests: XCTestCase {
         for (markdown, expected) in cases {
             let body = try quoteBody(markdown)
             XCTAssertEqual(lines(body), expected, markdown.debugDescription)
-            // The code line is the quote's own, at its margin.
+            // The code block is the quote's own: its box at the margin.
             let text = body.string as NSString
             let code = text.range(of: "code")
-            let style = body.attribute(.paragraphStyle, at: code.location, effectiveRange: nil) as? NSParagraphStyle
-            XCTAssertEqual(style?.headIndent ?? 0, 0, "\(markdown.debugDescription): at the quote's margin")
+            let box = body.attribute(.quotedCode, at: code.location, effectiveRange: nil) as? QuotedCodeBox
+            XCTAssertEqual(box?.leading ?? -1, 0, accuracy: 0.01, "\(markdown.debugDescription): at the quote's margin")
             // Print draws the same lines.
             let content = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
                 switch block.content {
@@ -607,17 +610,15 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(lines(try quoteBody(dollars)),
                        lines(try quoteBody(dollars.replacingOccurrences(of: "$$", with: "x")))
                            .map { $0.replacingOccurrences(of: "x", with: "$$") })
-        // The item's own fence (at its text column): drawn at the item's text.
+        // The item's own fence (at its text column): its box at the item's text.
         let own = try quoteBody("> - nnn a\n>   ```\n>   code\n>   ```")
-        // (Its characters carry the item's indent, as an item's later
-        // paragraph's do, for copy and search; its x is the style's.)
-        XCTAssertEqual(lines(own), ["• nnn a", "    code"])
+        XCTAssertEqual(lines(own), ["• nnn a", "code"])
         let text = own.string as NSString
         let item = own.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
-        let code = own.attribute(.paragraphStyle, at: text.range(of: "code").location, effectiveRange: nil)
-            as? NSParagraphStyle
+        let box = own.attribute(.quotedCode, at: text.range(of: "code").location, effectiveRange: nil)
+            as? QuotedCodeBox
         XCTAssertGreaterThan(item?.headIndent ?? 0, 0, "the item hangs")
-        XCTAssertEqual(code?.headIndent ?? -1, item?.headIndent ?? -2, accuracy: 0.01, "the item's code at its text")
+        XCTAssertEqual(box?.leading ?? -1, item?.headIndent ?? -2, accuracy: 0.01, "the item's code at its text")
     }
 
     /// A quote's fenced block is over at its closing line (CommonMark): the
@@ -698,5 +699,248 @@ final class QuoteListTests: XCTestCase {
             XCTAssertEqual(after.string, "[x] and y", markdown.debugDescription)
             XCTAssertEqual(links(after), ["y"], markdown.debugDescription)
         }
+    }
+
+    // MARK: - A fenced block in a quote (1.17)
+
+    /// A quote's or an alert's fenced block is its lines (`QuotedBodyLine
+    /// .code`): until 1.17 they were joined into the quote's text — one code
+    /// span, or bare backticks where a line broke the span — and a `# x` or
+    /// `- x` in it stood on a line of its own. GitHub draws
+    /// `<blockquote><p>Run:</p><pre><code class="language-swift">…</code></pre><p>after</p></blockquote>`.
+    private static let quotedFence = """
+        > Run:
+        > ```swift
+        > let a = 1   // **not bold** [x] [^1] $y$ <br> ~~s~~ https://example.com
+        >     indented
+        > - x
+        > # x
+        > | a | b |
+        >
+        > $$z$$
+        > ```
+        > after
+
+        [x]: https://example.com/x
+        [^1]: The note.
+        """
+    private static let quotedFenceLines = ["Run:", "let a = 1   // **not bold** [x] [^1] $y$ <br> ~~s~~ https://example.com",
+                                           "    indented", "- x", "# x", "| a | b |", "", "$$z$$", "after"]
+
+    /// The characters of `body` that carry a quoted code box, and the rest.
+    private func codeRanges(_ body: NSAttributedString) -> [NSRange] {
+        var ranges: [NSRange] = []
+        body.enumerateAttribute(.quotedCode, in: NSRange(location: 0, length: body.length)) { value, range, _ in
+            if value != nil { ranges.append(range) }
+        }
+        return ranges
+    }
+
+    /// Every line of the block is a line, as written: its leading spaces,
+    /// its blank line; nothing in it is Markdown — no emphasis, link,
+    /// reference, footnote, formula, break, strike, autolink, item, heading
+    /// or table — and nothing breaks out of it; the code font at the code
+    /// size; the lines around it are the quote's text. A footnote cited only
+    /// in the code is cited by nothing (not listed).
+    func testAQuotesFenceShowsItsLinesAndNothingBreaksOut() throws {
+        let body = try quoteBody(Self.quotedFence)
+        XCTAssertEqual(lines(body), Self.quotedFenceLines)
+        let text = body.string as NSString
+        let code = try XCTUnwrap(codeRanges(body).first)
+        XCTAssertEqual(codeRanges(body).count, 1, "one box")
+        XCTAssertEqual(text.substring(with: code),
+                       Self.quotedFenceLines[1...7].joined(separator: "\n"), "the box holds exactly the code")
+        for index in code.location..<NSMaxRange(code) where text.character(at: index) != 0x0A {
+            let font = try XCTUnwrap(body.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+            XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.monoSpace), "monospaced at \(index)")
+            XCTAssertFalse(font.fontDescriptor.symbolicTraits.contains(.bold), "no bold at \(index)")
+            XCTAssertEqual(font.pointSize, BlockLayout.Code.codeFontSize, accuracy: 0.01)
+            XCTAssertNil(body.attribute(.link, at: index, effectiveRange: nil), "no link at \(index)")
+            XCTAssertNil(body.attribute(.attachment, at: index, effectiveRange: nil), "no formula at \(index)")
+            XCTAssertNil(body.attribute(.strikethroughStyle, at: index, effectiveRange: nil), "no strike at \(index)")
+            XCTAssertNil(body.attribute(.qmdFootnoteNumber, at: index, effectiveRange: nil), "no reference at \(index)")
+        }
+        for word in ["Run:", "after"] {
+            let at = text.range(of: word).location
+            XCTAssertNil(body.attribute(.quotedCode, at: at, effectiveRange: nil), word)
+            let font = body.attribute(.font, at: at, effectiveRange: nil) as? NSFont
+            XCTAssertFalse(font?.fontDescriptor.symbolicTraits.contains(.monoSpace) ?? true, word)
+        }
+        let blocks = parse(Self.quotedFence)
+        XCTAssertFalse(try shown(Self.quotedFence).contains { $0.string.contains("The note.") },
+                       "a note cited only in code is not listed")
+        XCTAssertEqual(blocks.count, 1, "the quote, nothing else drawn")
+        // An alert's block the same.
+        let alert = try quoteBody("> [!TIP]\n" + Self.quotedFence.split(separator: "\n").prefix(11).joined(separator: "\n"))
+        XCTAssertEqual(lines(alert), Self.quotedFenceLines)
+        XCTAssertEqual(codeRanges(alert).count, 1)
+    }
+
+    /// A blank line inside the fence is a line of code; an unclosed fence
+    /// runs to the body's end (CommonMark); a tilde fence is one too; the
+    /// fence's indent comes off its lines (an item's text column under an
+    /// item of the body: the item's block); `$$` and Mermaid fences show
+    /// their source as code — a `$$` paragraph inside a fence is no formula.
+    func testAQuotesFenceKeepsItsBlankLinesAndRunsToTheBodysEnd() throws {
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\nb"), [.code(lines: ["a", "", "b"], language: "")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n~~~ sh\na\n\n\n  b\n~~~"),
+                       [.text("text"), .code(lines: ["a", "", "", "  b"], language: "sh")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("  ```\n    a\n  b\n  ```"), [.code(lines: ["  a", "b"], language: "")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\n$$x^2$$\n\nb\n```"),
+                       [.code(lines: ["a", "", "$$x^2$$", "", "b"], language: "")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```mermaid\ngraph TD\nA-->B\n```"),
+                       [.code(lines: ["graph TD", "A-->B"], language: "mermaid")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\n```\nafter"), [.code(lines: [], language: ""), .text("after")])
+        // As drawn: every line of the unclosed block in its box.
+        let body = try quoteBody("> ```\n> a\n>\n> b")
+        XCTAssertEqual(lines(body), ["a", "", "b"])
+        XCTAssertEqual(codeRanges(body).map(\.length), [(body.string as NSString).length])
+        // A footnote's text keeps its own reading (no code lines).
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n```", codeBlocks: false), [.text("``` a ```")])
+    }
+
+    /// The code block's token colours, as a code block outside a quote gets
+    /// them (`BlockTextConverter.codeTokens`); a plain-text language none.
+    func testAQuotesFenceHasTheCodeBlocksTokenColours() throws {
+        func colour(_ markdown: String, at word: String) throws -> NSColor? {
+            let body = try quoteBody(markdown)
+            let at = (body.string as NSString).range(of: word).location
+            return (body.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor)?.usingColorSpace(.sRGB)
+        }
+        let role = { (color: Color) in NSColor(color).usingColorSpace(.sRGB) }
+        XCTAssertEqual(try colour("> ```swift\n> let a = \"s\"\n> ```", at: "let"), role(theme.keywordColor))
+        XCTAssertEqual(try colour("> ```swift\n> let a = \"s\"\n> ```", at: "\"s\""), role(theme.stringColor))
+        XCTAssertEqual(try colour("> ```swift\n> let a = \"s\"\n> ```", at: "a ="), role(theme.textColor))
+        XCTAssertEqual(try colour("> ```text\n> let a = \"s\"\n> ```", at: "let"), role(theme.textColor))
+    }
+
+    /// The box stands at the body's margin, its text a padding in; a block
+    /// a list item of the body owns (its fence at the item's text column)
+    /// stands at the item's text.
+    func testAQuotesFenceUnderAnItemStandsAtTheItemsText() throws {
+        let padding = BlockLayout.QuotedCode.horizontalPadding
+        func style(_ body: NSAttributedString, at word: String) -> NSParagraphStyle? {
+            body.attribute(.paragraphStyle, at: (body.string as NSString).range(of: word).location,
+                           effectiveRange: nil) as? NSParagraphStyle
+        }
+        func box(_ body: NSAttributedString, at word: String) -> QuotedCodeBox? {
+            body.attribute(.quotedCode, at: (body.string as NSString).range(of: word).location,
+                           effectiveRange: nil) as? QuotedCodeBox
+        }
+        let margin = try quoteBody("> nnn\n> ```\n> code\n> ```")
+        XCTAssertEqual(lines(margin), ["nnn", "code"])
+        XCTAssertEqual(box(margin, at: "code")?.leading ?? -1, 0, accuracy: 0.01)
+        XCTAssertEqual(style(margin, at: "code")?.headIndent ?? -1, padding, accuracy: 0.01)
+        XCTAssertEqual(style(margin, at: "code")?.firstLineHeadIndent ?? -1, padding, accuracy: 0.01)
+        XCTAssertEqual(style(margin, at: "code")?.tailIndent ?? 1, -padding, accuracy: 0.01)
+
+        let owned = try quoteBody("> - nnn a\n>   ```\n>   code\n>     more\n>   ```")
+        XCTAssertEqual(lines(owned), ["• nnn a", "code", "  more"])
+        let item = try XCTUnwrap(style(owned, at: "nnn"))
+        XCTAssertGreaterThan(item.headIndent, 0, "the item hangs")
+        XCTAssertEqual(box(owned, at: "code")?.leading ?? -1, item.headIndent, accuracy: 0.01)
+        XCTAssertEqual(style(owned, at: "more")?.headIndent ?? -1, item.headIndent + padding, accuracy: 0.01)
+    }
+
+    // MARK: Measured as laid out
+
+    /// A text view's height for `ns` at `width`: the block views' own setup
+    /// (`configureForSelfSizing`), laid out in its display container — an
+    /// independent stack, as `BlockHeightMeasurerTests` measures.
+    private func liveTextHeight(_ ns: NSAttributedString, width: CGFloat) throws -> CGFloat {
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        textView.configureForSelfSizing()
+        textView.textStorage?.setAttributedString(ns)
+        let layoutManager = try XCTUnwrap(textView.layoutManager)
+        let container = try XCTUnwrap(textView.textContainer)
+        layoutManager.ensureLayout(for: container)
+        return ceil(layoutManager.usedRect(for: container).height)
+    }
+
+    /// The measurer lays out a quote with fenced blocks as its text view
+    /// does — at zoom 0.5, 1 and 3, narrow and wide, a block opening and one
+    /// closing the body (where TextKit drops paragraph spacing), a line that
+    /// wraps — and the box's vertical padding is in that height: a one-line
+    /// block is its line plus twice the padding.
+    func testAQuotesFenceIsMeasuredAsItIsLaidOut() throws {
+        let markdown = """
+            > ```
+            > a first line long enough to wrap in the narrow column, and then some more words
+            >     second
+            > ```
+            > text between
+            > ```sh
+            > last
+            > ```
+            """
+        for scale in [0.5, 1, 3] as [CGFloat] {
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: scale).parse(markdown)
+            for width in [200, 600] as [CGFloat] {
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
+                                                           contentWidth: width, math: Self.stubMath)
+                let block = try XCTUnwrap(blocks.first)
+                guard case .blockquote(_, let level) = block.content else { return XCTFail("a quote") }
+                let ns = try XCTUnwrap(measured.converted[block.id])
+                let bodyWidth = BlockLayout.Quote.bodyWidth(contentWidth: width, level: level)
+                XCTAssertEqual(measured.table.heights[0] - 2 * BlockLayout.Quote.verticalPadding,
+                               try liveTextHeight(ns, width: bodyWidth), accuracy: 0.5, "×\(scale) @\(width)")
+            }
+            // One line in a box: the line and both paddings.
+            let one = MarkdownBlockParser(theme: theme, fontScale: scale).parse("> ```\n> a\n> ```")
+            let oneBlock = try XCTUnwrap(one.first)
+            let measured = BlockHeightMeasurer.measure(blocks: one, theme: theme, fontScale: scale,
+                                                       contentWidth: 600, math: Self.stubMath)
+            let line = NSAttributedString(string: "a", attributes: [
+                .font: theme.fonts.appKit(size: BlockLayout.Code.codeFontSize * scale, monospaced: true)])
+            let bodyWidth = BlockLayout.Quote.bodyWidth(contentWidth: 600, level: 1)
+            XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: try XCTUnwrap(measured.converted[oneBlock.id]),
+                                                           width: bodyWidth),
+                           BlockHeightMeasurer.exactHeight(text: line, width: bodyWidth)
+                           + 2 * BlockLayout.QuotedCode.verticalPadding * scale, accuracy: 0.5, "×\(scale)")
+        }
+        // An alert's body the same.
+        let alert = parse("> [!NOTE]\n> ```\n> a\n> ```\n> text")
+        let measured = BlockHeightMeasurer.measure(blocks: alert, theme: theme, fontScale: 1, contentWidth: 400,
+                                                   math: Self.stubMath)
+        let ns = try XCTUnwrap(measured.converted[try XCTUnwrap(alert.first).id])
+        XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: ns, width: BlockLayout.Alert.bodyWidth(contentWidth: 400)),
+                       try liveTextHeight(ns, width: BlockLayout.Alert.bodyWidth(contentWidth: 400)), accuracy: 0.5)
+    }
+
+    // MARK: Print, search, copy
+
+    /// Print draws the window's lines (`printedQuotedBody`).
+    func testPrintDrawsAQuotesFenceAsTheWindowDoes() throws {
+        let content = try XCTUnwrap(parse(Self.quotedFence).compactMap { block -> String? in
+            if case .blockquote(let content, _) = block.content { return content }
+            return nil
+        }.first)
+        let printed = MarkdownRenderer(theme: theme).printedQuotedBody(content).flatMap { line -> [String] in
+            if case .text(let text) = line { return String(text.characters).components(separatedBy: "\n") }
+            return [" "]
+        }
+        XCTAssertEqual(printed, Self.quotedFenceLines)
+    }
+
+    /// Search finds a word of a code line, as it finds the quote's text.
+    func testSearchFindsAQuotesCodeLine() {
+        let blocks = parse(Self.quotedFence)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "indented", theme: theme).matchBlockIds.count, 1)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "**not bold**", theme: theme)
+            .matchBlockIds.count, 1, "the characters as written")
+    }
+
+    /// A copy keeps the block's lines, their leading spaces and its blank
+    /// lines (two in a row too), in plain text; RTF keeps the code font.
+    func testACopyKeepsAQuotesCodeLinesAndSpaces() throws {
+        let body = try quoteBody("> Before:\n> ```\n> a\n>\n>\n>     b\n> ```\n> after")
+        let output = DocumentCopyBuilder.build([.text(body)])
+        XCTAssertEqual(output.plain, "Before:\na\n\n\n    b\nafter")
+        let rtf = try XCTUnwrap(output.rtf.rtf(from: NSRange(location: 0, length: output.rtf.length),
+                                               documentAttributes: [:]))
+        let back = try XCTUnwrap(NSAttributedString(rtf: rtf, documentAttributes: nil))
+        let at = (back.string as NSString).range(of: "b").location
+        let font = back.attribute(.font, at: at, effectiveRange: nil) as? NSFont
+        XCTAssertTrue(font?.fontDescriptor.symbolicTraits.contains(.monoSpace) ?? false, "RTF keeps the code font")
     }
 }
