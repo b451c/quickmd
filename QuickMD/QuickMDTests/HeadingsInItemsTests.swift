@@ -402,4 +402,24 @@ final class HeadingsInItemsTests: XCTestCase {
         let sections = SectionBounds.sections(of: blocks)
         XCTAssertEqual(sections.count, 2, "\(sections)")
     }
+
+    /// rev-t5a 3: an owned heading is a LEAF of the outline under the
+    /// section that holds its list, never a parent: Contents lists `Step`
+    /// one level under `Top` (indented and sized as that level) and `Next`
+    /// under `Top` as well, not under `Step`. Deeper than that it keeps its
+    /// own level, as every heading in Contents does; with no section above
+    /// it stands at the top. The depth setting filters by where an entry
+    /// stands.
+    func testAnOwnedHeadingIsALeafUnderTheSectionThatHoldsItsList() {
+        let entries = ToCEntry.entries(of: parse("# Top\n1. # Step\n## Next"))
+        XCTAssertEqual(entries.map(\.title), ["Top", "Step", "Next"])
+        XCTAssertEqual(entries.map(\.outlineLevel), [1, 2, 2])
+        XCTAssertEqual(ToCEntry.entries(of: parse("# Top\n\n- a\n\n  #### d\n\n## Next")).map(\.outlineLevel),
+                       [1, 4, 2])
+        XCTAssertEqual(ToCEntry.entries(of: parse("###### Deep\n- # Step")).map(\.outlineLevel), [6, 6])
+        XCTAssertEqual(ToCEntry.entries(of: parse("- # Step\n\n## Next")).map(\.outlineLevel), [1, 2])
+        let deep = ToCEntry.entries(of: parse("# Top\n## Sub\n1. # Step"))
+        XCTAssertEqual(deep.map(\.outlineLevel), [1, 2, 3])
+        XCTAssertEqual(ToCDepth.visible(deep, maxLevel: 2).map(\.title), ["Top", "Sub"])
+    }
 }
