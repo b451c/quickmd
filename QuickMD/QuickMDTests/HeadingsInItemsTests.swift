@@ -287,6 +287,59 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(quoted).last, "    see [x]")
     }
 
+    /// The code blocks of a document, with their language.
+    private func code(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.compactMap { block in
+            guard case .codeBlock(let code, let language) = block.content else { return nil }
+            return language + ":" + code
+        }
+    }
+
+    /// rev-t5a 2: a fence ON an item's marker line opens the code block the
+    /// item holds (`<ol><li><pre>…# clone the repo…</pre></li><li>next</li></ol>`):
+    /// drawn as `1.⏎   ```bash` is — the marker alone on its row, the code at
+    /// the item's text, the list counting on. Nothing inside is read as a
+    /// block: a shell comment is no heading, `---` no rule nor underline, a
+    /// definition no definition (in the pre-pass either). An item that may
+    /// not interrupt the paragraph above (`para⏎2. ```js`) is that
+    /// paragraph's text, and three backticks closed on the line are a code
+    /// span (`<li><code>getLength()</code> x</li>`). Until 1.17 the fence was
+    /// item text and its closing line opened a code block that ran to the
+    /// end of the document.
+    func testAFenceOnTheMarkerLineIsTheItemsCodeBlock() throws {
+        let markdown = "1. ```bash\n   # clone the repo\n   git clone x\n   ```\n2. next"
+        let blocks = parse(markdown)
+        XCTAssertEqual(headings(markdown), [])
+        XCTAssertEqual(ToCEntry.entries(of: blocks).count, 0)
+        XCTAssertEqual(code(blocks), ["bash:# clone the repo\ngit clone x"])
+        let alone = parse("1.\n   ```bash\n   # clone the repo\n   git clone x\n   ```\n2. next")
+        XCTAssertEqual(shown(blocks), shown(alone))
+        XCTAssertEqual(blocks.map(\.listIndent), alone.map(\.listIndent))
+        XCTAssertGreaterThan(blocks.dropFirst().first?.listIndent ?? 0, 0, "\(blocks.map(\.content))")
+
+        let yaml = parse("- ```yaml\n  ---\n  a: 1\n  ```\n- next")
+        XCTAssertEqual(code(yaml), ["yaml:---\na: 1"])
+        XCTAssertEqual(shown(yaml).last, "• next")
+        XCTAssertEqual(code(parse("- a\n- ```js\n  x\n  ```\n- c")), ["js:x"])
+        XCTAssertEqual(code(parse("para\n- ```js\n  x\n  ```")), ["js:x"])
+        // The run is cut as for an item with text: a tight list keeps the
+        // marker on the row of the text above it (`- a⏎  - b` does), the
+        // paragraph above a list stays a row of its own.
+        XCTAssertEqual(shown(parse("- a\n- ```js\n  x\n  ```\n- c")), shown(parse("- a\n-\n  ```js\n  x\n  ```\n- c")))
+        XCTAssertEqual(shown(parse("- a\n  - ```js\n    x\n    ```")).first, "• a\n    • ")
+        XCTAssertEqual(shown(parse("para\n- ```js\n  x\n  ```")).first, "para")
+
+        let definition = parse("- ```\n  [x]: https://e.com\n  ```\n\nsee [x]")
+        XCTAssertEqual(code(definition), [":[x]: https://e.com"])
+        XCTAssertEqual(shown(definition).last, "see [x]")
+        let note = parse("- ```\n  x[^a]\n  ```\n\n[^a]: unused")
+        XCTAssertFalse(shown(note).contains { $0?.contains("unused") == true }, "\(shown(note))")
+
+        XCTAssertEqual(code(parse("para\n2. ```js\nx")), [])
+        XCTAssertEqual(code(parse("- ```getLength()``` x")), [])
+        XCTAssertEqual(shown(parse("- ```getLength()``` x")), ["• getLength() x"])
+    }
+
     /// `<h2></h2>`, `<ul><li><h2></h2></li></ul>`, `<h1></h1>`: hashes
     /// alone on the line are an empty heading (rev-t5a, finding a); a
     /// hashtag (`#hashtag`, no space) and seven hashes stay text.

@@ -410,6 +410,15 @@ struct MarkdownBlockParser: Sendable {
                     // The nesting knows whether the line is an empty item or
                     // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
                     if definitionNesting.awaitsItemContent { placement.emptyItemOpened() }
+                    // An item whose first content is a fence (`1. ```bash`):
+                    // its code from the next line on, as the block loop reads
+                    // the fence it puts where this line stood.
+                    if definitionNesting.itemDepth != nil, let fenced = Self.markerFence(line),
+                       let opening = Self.fenceOpening(Self.markerLine(fenced.fence)) {
+                        verbatim.open(opening)
+                        definitionNesting.block(startingAt: fenced.fence)
+                        placement.verbatim()
+                    }
                 }
             }
         }
@@ -614,6 +623,41 @@ struct MarkdownBlockParser: Sendable {
                 at = last
             }
         }
+        // A fenced block whose opening fence is `fenceLine`, at `start`: its
+        // lines up to the closing fence (same character, at least as long,
+        // nothing else), each with up to the fence's indentation removed
+        // (CommonMark: a fence under a list item is not drawn shifted
+        // right) — a code block, a Mermaid diagram or an SVG picture. Read
+        // for a fence line (the fence branch) and for the fence an item's
+        // marker line opens (`markerFence`). Returns the line after it.
+        func takeFencedBlock(_ opening: Fence, fenceLine: String, at start: Int) -> Int {
+            let fenceIndent = Self.indentColumns(fenceLine)
+            let language = String(Self.markerLine(fenceLine).dropFirst(opening.length))
+                .trimmingCharacters(in: .whitespaces)
+            var codeLines: [String] = []
+            var next = start + 1
+            while next < lines.count {
+                if Self.closesFence(Self.markerLine(lines[next]), opening) {
+                    next += 1
+                    break
+                }
+                codeLines.append(Self.removingIndentation(lines[next], upTo: fenceIndent))
+                next += 1
+            }
+            let codeContent = codeLines.joined(separator: "\n")
+            // `sourceLine`: the OPENING fence's line.
+            let sourceLine = lineMap[start]
+            if language.lowercased() == "mermaid" {
+                blocks.append(.mermaidDiagram(index: blockIndex, source: codeContent, sourceLine: sourceLine))
+            } else if language.lowercased() == "svg" {
+                blocks.append(.svgImage(index: blockIndex, source: codeContent, sourceLine: sourceLine))
+            } else {
+                blocks.append(.codeBlock(index: blockIndex, code: codeContent, language: language,
+                                         sourceLine: sourceLine))
+            }
+            blockIndex += 1
+            return next
+        }
 
         while i < lines.count {
             // The item that owns the block(s) this turn appends, and where in
@@ -710,38 +754,7 @@ struct MarkdownBlockParser: Sendable {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 // A fence indented under a list item is that item's.
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
-                let fenceLength = opening.length
-                // CommonMark: a fence indented N columns drops up to N columns
-                // of indentation from each of its lines (a fence under a list
-                // item is not drawn shifted right).
-                let fenceIndent = Self.indentColumns(line)
-
-                // Extract language after fence
-                let language = String(trimmedLine.dropFirst(fenceLength)).trimmingCharacters(in: .whitespaces)
-                var codeLines: [String] = []
-                i += 1
-
-                // Closing fence must be same char, same or greater length, nothing else
-                while i < lines.count {
-                    if Self.closesFence(Self.markerLine(lines[i]), opening) {
-                        i += 1
-                        break
-                    }
-                    codeLines.append(Self.removingIndentation(lines[i], upTo: fenceIndent))
-                    i += 1
-                }
-
-                let codeContent = codeLines.joined(separator: "\n")
-                // `sourceLine` was captured at the OPENING fence, before `i` walked
-                // to the closing one.
-                if language.lowercased() == "mermaid" {
-                    blocks.append(.mermaidDiagram(index: blockIndex, source: codeContent, sourceLine: sourceLine))
-                } else if language.lowercased() == "svg" {
-                    blocks.append(.svgImage(index: blockIndex, source: codeContent, sourceLine: sourceLine))
-                } else {
-                    blocks.append(.codeBlock(index: blockIndex, code: codeContent, language: language, sourceLine: sourceLine))
-                }
-                blockIndex += 1
+                i = takeFencedBlock(opening, fenceLine: line, at: i)
                 continue
             }
 
@@ -1379,6 +1392,24 @@ struct MarkdownBlockParser: Sendable {
                     i += 1
                     continue
                 }
+                if let fenced = Self.markerFence(line),
+                   let opening = Self.fenceOpening(Self.markerLine(fenced.fence)) {
+                    // An item whose first content is a fence (`1. ```bash`;
+                    // rev-t5a 2): its row is the marker alone, then the
+                    // fence is read where the line stood, at the item's
+                    // content column — the code block the item holds, as
+                    // `1.⏎   ```bash` is drawn. The run is joined and cut
+                    // with the WHOLE line — an item with text, which may
+                    // interrupt the paragraph above, where an empty marker
+                    // could not — and only then drawn as its marker
+                    // (`markerOnly`).
+                    textBuffer.append((line: line, originalIndex: sourceLine))
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows,
+                                    markerOnly: sourceLine)
+                    turnOwner = (nesting.block(startingAt: fenced.fence), blocks.count)
+                    i = takeFencedBlock(opening, fenceLine: fenced.fence, at: i)
+                    continue
+                }
             } else if let owner = nesting.items.last?.owner, MarkdownRenderer.isThematicBreak(line) {
                 // A rule drawn by the text row: not an item paragraph (it
                 // draws itself), but inside the item its indent reaches.
@@ -1594,6 +1625,28 @@ struct MarkdownBlockParser: Sendable {
         let text = String(line[innermost.textStart...])
         guard startsNoBlock(text), !markerLine(text).hasPrefix(">") else { return false }
         return InlineSyntaxScanner.standaloneImages(in: text[...], references: [:]) == nil
+    }
+
+    /// An item line whose FIRST content opens a fence (`1. ```bash`,
+    /// `- ~~~`; rev-t5a 2): the item holds that code block, as GitHub draws
+    /// it. Read as the item with no text (`marker`: the line up to its text)
+    /// followed by the fence at the item's content column (`fence`), the
+    /// shape `1.⏎   ```bash` already has — the block loop draws the marker
+    /// row and then reads `fence` where the line stood, the definitions
+    /// pre-pass opens the same fence (`VerbatimRegions.open`), so nothing
+    /// inside is read as a block in either. Nil for an empty item, for text
+    /// that is no fence (three backticks closed on the line are a code span:
+    /// `- ```x``` y`), and for five or more spaces after the marker (indented
+    /// code). Asked only of a line the nesting has just read as an item.
+    static func markerFence(_ line: String) -> (marker: String, fence: String)? {
+        guard line.utf8.contains(UInt8(ascii: "`")) || line.utf8.contains(UInt8(ascii: "~")),
+              let innermost = MarkdownRenderer.itemMarkers(line).last, !innermost.isEmpty else { return nil }
+        let text = line[innermost.textStart...]
+        guard let first = text.first, first == "`" || first == "~", fenceOpening(String(text)) != nil else {
+            return nil
+        }
+        return (String(line[..<innermost.textStart]),
+                String(repeating: " ", count: innermost.contentColumn) + text)
     }
 
     /// An ATX heading's optional closing sequence (CommonMark): a run of `#`
@@ -2359,11 +2412,22 @@ struct MarkdownBlockParser: Sendable {
     /// rendered at the end of the parse (`renderPendingRows`), so a list split
     /// into several rows (a loose list, one past the line cap, one whose items
     /// hold a code block or a picture) keeps one text edge.
-    private func flushTextBuffer(_ buffer: inout [(line: String, originalIndex: Int)], to blocks: inout [MarkdownBlock], index: inout Int, pending: inout [PendingTextRow]) {
+    ///
+    /// `markerOnly`: the source line of the run's last line, an item whose
+    /// fence takes its text (`markerFence`): joined and cut as the item it
+    /// is, drawn as its marker alone.
+    private func flushTextBuffer(_ buffer: inout [(line: String, originalIndex: Int)], to blocks: inout [MarkdownBlock],
+                                 index: inout Int, pending: inout [PendingTextRow], markerOnly: Int? = nil) {
         guard !buffer.isEmpty else { return }
         defer { buffer = [] }
 
         let joined = MarkdownRenderer.joinSoftBreaksIndexed(buffer.map(\.line))
+        // The item line drawn as its marker alone, after the cut is decided.
+        var shownMarker: (position: Int, marker: String)?
+        if let markerOnly, let last = joined.last, buffer[last.first].originalIndex == markerOnly,
+           let fenced = Self.markerFence(last.line) {
+            shownMarker = (joined.count - 1, fenced.marker)
+        }
 
         var row: [String] = []
         // The original line each of the row's lines starts on (`ListOwners`).
@@ -2392,7 +2456,7 @@ struct MarkdownBlockParser: Sendable {
         }
         func append(_ position: Int) {
             if row.isEmpty { rowSourceLine = buffer[joined[position].first].originalIndex }
-            row.append(joined[position].line)
+            row.append(shownMarker?.position == position ? shownMarker!.marker : joined[position].line)
             rowSources.append(buffer[joined[position].first].originalIndex)
         }
 
@@ -2833,6 +2897,14 @@ struct MarkdownBlockParser: Sendable {
         /// `column` — as `HTMLBlockSyntax.openCommentBlock` reads it.
         mutating func openComment(column: Int) {
             comment = HTMLBlockSyntax.CommentBlockReader(openIn: column)
+        }
+
+        /// An item line's text opened `fence` (`1. ```bash`,
+        /// `MarkdownBlockParser.markerFence`): its lines from the next one
+        /// on are code, up to its closing line — as the block loop reads the
+        /// fence it puts where that line stood.
+        mutating func open(_ fence: Fence) {
+            self.fence = fence
         }
 
         /// Whether the line `index` (`line`, `marker` its `markerLine`)
