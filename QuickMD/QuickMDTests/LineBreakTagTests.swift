@@ -870,6 +870,62 @@ final class HardBreakPlacesTests: XCTestCase {
         }
     }
 
+    /// Copy writes the line after a hard break under its item's text, with
+    /// the characters print starts it with (`markBreaks`) — what copy wrote
+    /// before T5p, when the break was a new paragraph starting with them: in
+    /// an item, nested items (each level its own indent), an ordered and a
+    /// task item, an item's later paragraph, items in quotes, definitions.
+    /// A plain paragraph, a quote's and an alert's own text have none: their
+    /// line starts the line, as it did. A `<br>` in an item is the same atom
+    /// (T5p) and copies the same way; an empty line stays empty. RTF keeps
+    /// the break inside its paragraph, whose style places the line: no
+    /// characters after it.
+    func testAHardBrokenLineCopiesUnderItsText() throws {
+        let renderer = MarkdownRenderer(theme: theme)
+        func copied(_ markdown: String) throws -> DocumentCopyOutput {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            func text(_ block: MarkdownBlock) -> NSAttributedString? {
+                switch block.content {
+                case .text(let attributed):
+                    return BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false,
+                                                                     theme: theme, fontScale: 1, math: .none)
+                case .blockquote(let content, _), .alert(_, let content):
+                    return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
+                                                         math: .none)
+                default:
+                    return nil
+                }
+            }
+            let all = try XCTUnwrap(DocumentSelection.selectAll(rowCount: blocks.count) { text(blocks[$0])?.length ?? 1 })
+            return DocumentCopyBuilder.build(parts: SelectionRows.parts(of: all, blocks: blocks, text: text,
+                                                                        table: { _ in nil }))
+        }
+        let cases = [("- a  \n  b", "• a\n    b"),
+                     ("- a\\\n  b", "• a\n    b"),
+                     ("- a  \n  **b**", "• a\n    b"),
+                     ("- a  \n  b  \n  c\n- d", "• a\n    b\n    c\n• d"),
+                     ("- x\n  - a  \n    b", "• x\n    • a\n        b"),
+                     ("- x\n  - y\n    - a  \n      b  \n      c",
+                      "• x\n    • y\n        • a\n            b\n            c"),
+                     ("1. a  \n   b", "1. a\n    b"),
+                     ("- [ ] a  \n  b", "☐ a\n    b"),
+                     ("- x\n\n  a  \n  b", "• x\n\n    a\n    b"),
+                     ("> - a  \n>   b", "• a\n    b"),
+                     ("> > - a  \n> >   b", "• a\n    b"),
+                     ("Term\n: a  \n  b", "Term\n    a\n    b"),
+                     ("Term\n: a  \n  b\n: c\\\n  d", "Term\n    a\n    b\n    c\n    d"),
+                     ("a  \nb", "a\nb"),
+                     ("> a  \n> b", "a\nb"),
+                     ("> [!NOTE]\n> a  \n> b", "a\nb"),
+                     ("- a<br>b", "• a\n    b"),
+                     ("- a<br><br>b", "• a\n\n    b")]
+        for (markdown, expected) in cases {
+            let output = try copied(markdown)
+            XCTAssertEqual(output.plain, expected, markdown.debugDescription)
+            XCTAssertFalse(output.rtf.string.contains(MarkdownRenderer.lineBreak + " "), "RTF: \(markdown.debugDescription)")
+        }
+    }
+
     /// A line after a hard break is the paragraph's TEXT, also where a cut
     /// starts a row with it, alone or with more lines: `␣␣␣␣# x`,
     /// `␣␣␣␣## y` and `␣␣␣␣---` after a break are no heading and no rule
