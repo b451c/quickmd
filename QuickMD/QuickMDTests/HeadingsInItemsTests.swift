@@ -287,6 +287,25 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(quoted).last, "    see [x]")
     }
 
+    /// `<h2></h2>`, `<ul><li><h2></h2></li></ul>`, `<h1></h1>`: hashes
+    /// alone on the line are an empty heading (rev-t5a, finding a); a
+    /// hashtag (`#hashtag`, no space) and seven hashes stay text.
+    func testHashesAloneAreAnEmptyHeading() throws {
+        XCTAssertEqual(headings("##"), [Heading(level: 2, title: "", owned: false)])
+        XCTAssertEqual(headings("#"), [Heading(level: 1, title: "", owned: false)])
+        XCTAssertEqual(headings("  ### "), [Heading(level: 3, title: "", owned: false)])
+        XCTAssertEqual(headings("## ##"), [Heading(level: 2, title: "", owned: false)])
+        XCTAssertEqual(headings("para\n##"), [Heading(level: 2, title: "", owned: false)])
+        let item = parse("- ##\n- b")
+        guard case .heading(2, "", _) = item[0].content else { return XCTFail("\(item.map(\.content))") }
+        XCTAssertEqual(try converted(item, 0).string, "• ")
+        XCTAssertEqual(try converted(item, 1).string, "• b")
+        XCTAssertEqual(headings("#hashtag"), [])
+        XCTAssertEqual(headings("- #hashtag"), [])
+        XCTAssertEqual(headings("#######"), [])
+        XCTAssertEqual(shown(parse("#hashtag")), ["#hashtag"])
+    }
+
     /// `<ul><li><h1>h</h1>see <a href="https://e.com">x</a></li></ul>`:
     /// after a heading row a definition may start (no paragraph is open),
     /// for the definitions pre-pass as for the block loop.

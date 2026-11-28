@@ -1515,6 +1515,8 @@ struct MarkdownBlockParser: Sendable {
         }
     }
 
+    // MARK: - Heading Helpers
+
     /// An ATX heading line (`# h` … `###### h`): its level and its title
     /// (closing sequence dropped) — the ONE reader every "is this a heading"
     /// question asks: the block loop, the definitions pre-pass, the list
@@ -1524,7 +1526,11 @@ struct MarkdownBlockParser: Sendable {
     /// line (`ListNesting.contentColumn(owning:)`), 0 outside every list —
     /// so `  ## h` is a heading and so is `- a⏎⏎  ## h` (both were text
     /// until 1.17); four columns past it the line is code or more of a
-    /// paragraph. A byte scan first: most lines start with no `#`.
+    /// paragraph. One to six `#`s, then a space, a tab or the end of the
+    /// line: `##` alone is an empty heading (GitHub `<h2></h2>`; rev-t5a),
+    /// `#hashtag` and seven `#`s are text. A byte scan, no regular
+    /// expression: most lines start with no `#`, and every line is asked
+    /// this several times (block loop, pre-pass, nesting, lazy lines).
     static func atxHeading(_ line: String, contentColumn: Int = 0) -> (level: Int, title: String)? {
         let bytes = line.utf8
         var start = bytes.startIndex
@@ -1542,12 +1548,16 @@ struct MarkdownBlockParser: Sendable {
         }
         guard start < bytes.endIndex, bytes[start] == UInt8(ascii: "#"),
               columns >= contentColumn, columns - contentColumn <= 3 else { return nil }
-        let rest = String(line[start...])
-        guard let match = headerRegex.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest)),
-              let hashRange = Range(match.range(at: 1), in: rest),
-              let contentRange = Range(match.range(at: 2), in: rest) else { return nil }
-        let level = min(max(rest[hashRange].count, 1), 6)
-        return (level, withoutClosingSequence(String(rest[contentRange]).trimmingCharacters(in: .whitespaces)))
+        var hashEnd = start
+        var level = 0
+        while hashEnd < bytes.endIndex, bytes[hashEnd] == UInt8(ascii: "#") {
+            level += 1
+            bytes.formIndex(after: &hashEnd)
+        }
+        guard level <= 6 else { return nil }
+        guard hashEnd < bytes.endIndex else { return (level, "") }
+        guard bytes[hashEnd] == UInt8(ascii: " ") || bytes[hashEnd] == UInt8(ascii: "\t") else { return nil }
+        return (level, withoutClosingSequence(line[hashEnd...].trimmingCharacters(in: .whitespaces)))
     }
 
     /// An item line whose FIRST content is an ATX heading (`- ## h`,
