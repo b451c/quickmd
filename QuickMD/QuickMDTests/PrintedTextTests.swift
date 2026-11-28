@@ -1138,6 +1138,9 @@ final class PrintCutTests: XCTestCase {
         let pdf = try await exported(markdown)
         let rowPages = Set(try printedPages(in: pdf, words: words("rg", 900)).values.flatMap { $0 })
         XCTAssertGreaterThan(rowPages.count, 2, "the row runs over pages")
+        // V4 for rows: it starts on the page of the rows before it — that page
+        // held the header and one short row before.
+        XCTAssertEqual(rowPages.min(), 0, "the tall row starts below the row before it")
         let headers = try printedPages(in: pdf, words: ["Hcolq", "Hbodq"])
         for header in ["Hcolq", "Hbodq"] {
             XCTAssertTrue(rowPages.isSubset(of: Set(headers[header] ?? [])),
@@ -1350,11 +1353,20 @@ final class PrintCutTests: XCTestCase {
             PrintRhythm.LineCut(end: $0, start: $0, isClean: true)
         }
         let tableSlices = PrintRhythm.paginate([table], pageHeight: 700)
-        XCTAssertEqual(tableSlices[0].height, 200, "the row cut, not a line in the next row")
-        XCTAssertEqual(tableSlices[1].offset, 199, "after a row cut: its rule again")
+        // The row after the last row cut that fits is taller than a page:
+        // it starts on this page, at its last line cut that fits (V4 for
+        // rows), not at the row cut with 500 pt empty under it.
+        XCTAssertEqual(tableSlices[0].height, 693, "into the tall row, at a gap between its lines")
+        XCTAssertEqual(tableSlices[1].offset, 693, "resumes there, no overlap")
         let inRow = tableSlices[1].offset + tableSlices[1].height
         XCTAssertTrue(table.lineCuts.contains { $0.end == inRow }, "inside the tall row: a gap between its lines")
         XCTAssertEqual(tableSlices[2].offset, inRow, "resumes there, no overlap")
+        // A row that fits a page is never cut: rows of 100 and 300 without
+        // line cuts end at their row cuts.
+        var short = PrintRhythm.Block(height: 900, spacingAbove: 0, keepsWithNext: false,
+                                      cuts: [100, 400, 600], cutOverlap: 1, repeatedHead: 30)
+        short.lineCuts = []
+        XCTAssertEqual(PrintRhythm.paginate([short], pageHeight: 700).first?.height, 600, "the row cut")
 
         let plain = PrintRhythm.Block(height: 1500, spacingAbove: 0, keepsWithNext: false)
         XCTAssertEqual(PrintRhythm.paginate([plain], pageHeight: 700).first?.height, 700, "no gaps: the room's end")

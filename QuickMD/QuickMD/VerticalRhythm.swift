@@ -903,7 +903,9 @@ enum PrintRhythm {
     ///   the current page, below what is there, when its first slice can
     ///   end at a clean line cut at least `minimumStartHere` down; else it
     ///   starts the next page, as before. Blocks that fit on a page keep
-    ///   the rules above.
+    ///   the rules above. So does a table's row taller than a page (V4 for
+    ///   rows, `tallRowStart`): it starts below the rows before it, its
+    ///   table's header too when it is the first row.
     static func paginate(_ blocks: [Block], pageHeight: CGFloat) -> [Slice] {
         var slices: [Slice] = []
         slices.reserveCapacity(blocks.count)
@@ -924,7 +926,14 @@ enum PrintRhythm {
         /// Nil when less than `minimumFirstSlice` fits.
         func firstSlice(of block: Block, room: CGFloat) -> (end: CGFloat, next: CGFloat)? {
             if !block.cuts.isEmpty {
-                guard let cut = block.cuts.last(where: { $0 <= room }), cut >= minimumFirstSlice else { return nil }
+                let cut = block.cuts.last(where: { $0 <= room })
+                // The row after it (the first row when none fits) is taller
+                // than a page: it starts here when enough of it fits.
+                let firstRow = block.repeatedHead > 0 ? block.repeatedHead + block.cutOverlap : 0
+                if let line = tallRowStart(of: block, after: cut ?? firstRow, upTo: room) {
+                    return line
+                }
+                guard let cut, cut >= minimumFirstSlice else { return nil }
                 return (cut, cut - block.cutOverlap)
             }
             if block.lineCuts.isEmpty { return room >= minimumFirstSlice ? (room, room) : nil }
@@ -952,10 +961,25 @@ enum PrintRhythm {
         func slice(of block: Block, from offset: CGFloat, room: CGFloat) -> (end: CGFloat, next: CGFloat) {
             guard block.height - offset > room else { return (block.height, block.height) }
             if let cut = block.cuts.last(where: { $0 > offset + block.cutOverlap && $0 <= offset + room }) {
+                if let line = tallRowStart(of: block, after: cut, upTo: offset + room) { return line }
                 return (cut, cut - block.cutOverlap)
             }
             if let line = lineCut(of: block, from: offset, room: room) { return (line.end, line.start) }
             return (offset + room, offset + room)
+        }
+        /// V4 for rows: when the row of a table that starts at `top` (a row
+        /// cut, or the first row's top) is taller than a page — it has line
+        /// cuts: it will be cut anyway — the slice runs into it and ends at
+        /// its last CLEAN line cut up to `end`, when that holds at least
+        /// `minimumStartHere` of the row; nil otherwise (the slice ends at
+        /// the row cut, as for any row). No page then holds only a table's
+        /// header and a short row above a tall one.
+        func tallRowStart(of block: Block, after top: CGFloat, upTo end: CGFloat) -> (end: CGFloat, next: CGFloat)? {
+            let bottom = block.cuts.first(where: { $0 > top + 0.001 }) ?? block.height
+            guard let line = block.lineCuts.last(where: {
+                $0.isClean && $0.end > top && $0.end < bottom && $0.end <= end
+            }), line.end - top >= minimumStartHere else { return nil }
+            return (line.end, line.start)
         }
         /// The line cut a slice from `offset` in `room` ends at: the last one
         /// that fits, clean or not — the same gap V3 chose. Its `start` is

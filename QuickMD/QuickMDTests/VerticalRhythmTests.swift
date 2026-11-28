@@ -2788,6 +2788,58 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(placedWithHeads(full).prefix(3), ["0@0:0", "1@1:0", "2@1:15"])
     }
 
+    /// V4 for rows: a row taller than a page starts in the room left below
+    /// the rows before it, when a clean line cut at least
+    /// `minimumStartHere` into it fits — no page holds only the header and a
+    /// short row above an empty foot. Less of it, or no clean cut: the slice
+    /// ends at the row cut, as before. A tall first row starts with its
+    /// header below what the page holds. Never a page more.
+    func testARowTallerThanAPageStartsInTheRoomLeft() {
+        // Header 30, rows 20, 20, 300, 20 (cuts 52, 73, 374); the tall row
+        // 73..<373 has clean line cuts every 17 pt.
+        func table(clean: Bool = true, rows: [CGFloat] = [20, 20, 300, 20], spacing: CGFloat = 0) -> PrintRhythm.Block {
+            let height = 30 + 1 + rows.reduce(0, +) + CGFloat(rows.count - 1)
+            var block = tableBlock(height: height, spacingAbove: spacing, rows: rows)
+            let top = block.cuts.last { $0 < 100 } ?? 31
+            block.lineCuts = stride(from: top + 17, to: top + rows.max()! - 1, by: 17).map {
+                PrintRhythm.LineCut(end: $0, start: $0, isClean: clean)
+            }
+            return block
+        }
+        let here = PrintRhythm.paginate([table()], pageHeight: 200)
+        // Page 0: header, rows 1 and 2, and 119 of the tall row (the last
+        // clean cut up to 200): not the header and two rows over 127 empty.
+        XCTAssertEqual(here.first?.height, 192)
+        XCTAssertEqual(placedWithHeads(here).prefix(2), ["0@0:0", "0@1:0+192^30"])
+        // Less than 72 of the row fits (room 140: 67): the row cut, as before.
+        let short = PrintRhythm.paginate([table()], pageHeight: 140)
+        XCTAssertEqual(short.first?.height, 73)
+        // No clean cut in the row: the row cut.
+        XCTAssertEqual(PrintRhythm.paginate([table(clean: false)], pageHeight: 200).first?.height, 73)
+        // A tall first row: header and row start below a paragraph (room
+        // 170 of 200), where before the table moved to the next page.
+        let first = PrintRhythm.paginate([PrintRhythm.Block(height: 30, spacingAbove: 0, keepsWithNext: false),
+                                          table(rows: [300, 20, 20], spacing: 0)], pageHeight: 200)
+        XCTAssertEqual(placedWithHeads(first).prefix(2), ["0@0:0", "1@0:30"])
+        XCTAssertGreaterThanOrEqual(first[1].height - 31, 72)
+        // The page count never grows, swept over rooms and row heights (line
+        // cuts only in a row taller than a page's room, as the generator
+        // reads them; before: the same cuts, none clean — the row cut first).
+        for page in stride(from: CGFloat(150), through: 400, by: 13) {
+            for tall in stride(from: CGFloat(160), through: 900, by: 37) {
+                let rows: [CGFloat] = [20, 20, tall, 20, 20]
+                var now = table(rows: rows), before = table(clean: false, rows: rows)
+                if tall <= page - 31 {
+                    now.lineCuts = []
+                    before.lineCuts = []
+                }
+                let pages = Set(PrintRhythm.paginate([now], pageHeight: page).map(\.page)).count
+                let old = Set(PrintRhythm.paginate([before], pageHeight: page).map(\.page)).count
+                XCTAssertLessThanOrEqual(pages, old, "page \(page), row \(tall)")
+            }
+        }
+    }
+
     func testAHeaderTakingHalfThePageIsNotRepeated() {
         // A 60 header on a 100 page: repeating it would leave rows 40 at most.
         let block = tableBlock(height: 174, header: 60, rows: [20, 20, 50, 20])
