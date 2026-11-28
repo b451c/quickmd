@@ -1572,9 +1572,14 @@ final class DisplayMathAttachment: NSTextAttachment {
     /// starts the ↩, `FootnoteLinks.backLinkText`, does not keep it with an
     /// attachment).
     let reserved: CGFloat
-    /// What follows the formula on its line, as wide as it is laid out (0:
-    /// nothing): the room left of the formula that centres it (`placement`),
-    /// which the fit leaves on both sides (`reserved`).
+    /// The room left of the formula that centres it (`placement`): what
+    /// follows the formula on its line, as wide as it is laid out, in WHOLE
+    /// points, rounded down (0: nothing). Whole, so the rule does not hang on
+    /// a fraction of a point and the formula's strokes keep the pixel phase
+    /// they have without the room; rounded down, so the formula's centre sits
+    /// less than half a point left of the column's (rev-t7 on 2639466). The
+    /// fit leaves the follower's exact width on both sides (`reserved`), so
+    /// the room, the formula and the follower always fit the line.
     let lead: CGFloat
 
     init(_ formula: MathRendering.DisplayInText, capHeight: CGFloat, reserved: CGFloat = 0, lead: CGFloat = 0) {
@@ -1659,12 +1664,16 @@ final class DisplayMathAttachment: NSTextAttachment {
     }
 
     /// The formula laid out for its line, drawn into the laid-out box (right
-    /// of its room, `placement`).
+    /// of its room, `placement`). Outside a layout (no line to read) the
+    /// bounds are taken as `attachmentBounds` gives them, the room included,
+    /// as the main path draws: the formula right of `lead`, laid out at the
+    /// width left (rev-t7 on 2639466: the room was drawn over).
     override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?,
                         characterIndex charIndex: Int) -> NSImage? {
         guard imageBounds.width > 0, imageBounds.height > 0 else { return nil }
+        let room = imageBounds.width > lead ? lead : 0
         let place = Self.lineWidth(textContainer: textContainer, characterIndex: charIndex)
-            .map { placement(onLine: $0) } ?? (width: imageBounds.width, box: imageBounds, pad: 0)
+            .map { placement(onLine: $0) } ?? (width: imageBounds.width - room, box: imageBounds, pad: room)
         let draw = formula.draw
         return NSImage(size: imageBounds.size, flipped: false) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
@@ -2186,15 +2195,15 @@ enum BlockTextConverter {
             guard let formula = inText(latex, theme, formulaSize, ink, ground) else {
                 return styled(displayFallback(latex, theme: theme, fontScale: fontScale, ink: ink))
             }
-            // What follows it, as wide as it is laid out: the room left of it
-            // that centres it (`DisplayMathAttachment.placement`). The fit
-            // leaves that room on both sides (`roomReserve`) — on every
-            // formula of the footnote list the list's room for a note's ↩
-            // (`room`), the ↩ there or not.
-            let lead = trailing.map { $0.size().width } ?? 0
-            let reserved = roomReserve(room ?? lead)
+            // What follows it, as wide as it is laid out: the fit leaves that
+            // on both sides (`roomReserve`) — on every formula of the footnote
+            // list the list's room for a note's ↩ (`room`), the ↩ there or
+            // not — and the room left of it that centres it is that width in
+            // whole points, rounded down (`DisplayMathAttachment.lead`).
+            let follower = trailing.map { $0.size().width } ?? 0
+            let reserved = roomReserve(room ?? follower)
             return embedded(DisplayMathAttachment(formula, capHeight: textFont.capHeight, reserved: reserved,
-                                                  lead: lead))
+                                                  lead: floor(follower)))
         }
         // Fallback limits (accepted, as for a `$$` block that becomes a
         // ```latex block): the LaTeX keeps its own line breaks, so one body

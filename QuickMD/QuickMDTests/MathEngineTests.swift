@@ -4350,7 +4350,7 @@ final class MathEngineTests: XCTestCase {
                 let attachment = try XCTUnwrap(shown.attribute(.attachment, at: index, effectiveRange: nil)
                     as? DisplayMathAttachment)
                 let arrow = shown.attributedSubstring(from: back).size().width
-                XCTAssertEqual(attachment.lead, arrow, accuracy: 0.001, label)
+                XCTAssertEqual(attachment.lead, floor(arrow), "\(label): the room, whole points rounded down")
                 XCTAssertEqual(attachment.reserved, ceil(2 * arrow), "\(label): its room on both sides")
                 XCTAssertGreaterThan(arrow, 6 * fontScale, "\(label): the ↩ takes room")
 
@@ -4878,6 +4878,58 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(checked, 49)
     }
 
+    /// A note's last formula drawn OUTSIDE a layout (no text container: no
+    /// line to read) is drawn as in its line: its bounds are taken as
+    /// `attachmentBounds` gives them, the room left of it included, so the
+    /// formula is drawn right of the room at the width left (rev-t7 on
+    /// 2639466: the fallback drew it across the room, half a ↩ left). The
+    /// picture without a container is the picture in the layout, natural and
+    /// scaled, at 100 and 200 %; a formula with no room (a quote's) draws as
+    /// before.
+    @MainActor
+    func testALastFormulaDrawnOutsideItsLayoutKeepsItsRoom() throws {
+        MathFormula.resetCachesForTesting()
+        defer { MathFormula.resetCachesForTesting() }
+        let theme = MarkdownTheme.cached(for: .light)
+        let binom = #"(a+b)^n = \sum_{k=0}^{n} \binom{n}{k} a^{n-k} b^k = a^n + n a^{n-1} b + \cdots + b^n"#
+        var checked = 0
+        for fontScale: CGFloat in [1, 2] {
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: fontScale)
+                .parse("T[^1].\n\n[^1]: Last:\n\n    $$\(binom)$$\n\n> Quote:\n>\n> $$\(binom)$$\n")
+            for width in [900 * fontScale, 400 * fontScale] {
+                let label = "\(Int(width)) ×\(fontScale)"
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: fontScale,
+                                                           contentWidth: width, math: .swiftMath)
+                for block in blocks {
+                    guard let shown = measured.converted[block.id] else { continue }
+                    let view = NSTextView(frame: NSRect(x: 0, y: 0, width: BlockLayout.clampedWidth(width), height: 10))
+                    view.configureForSelfSizing()
+                    view.textStorage?.setAttributedString(shown)
+                    view.layoutManager?.ensureLayout(for: view.textContainer!)
+                    shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+                        guard let display = value as? DisplayMathAttachment else { return }
+                        let manager = view.layoutManager!
+                        let size = manager.attachmentSize(forGlyphAt: manager.glyphIndexForCharacter(at: range.location))
+                        let rect = CGRect(origin: .zero, size: size)
+                        let inLayout = pixels({ _ in
+                            display.image(forBounds: rect, textContainer: view.textContainer,
+                                          characterIndex: range.location)?.draw(in: rect)
+                        }, size: size)
+                        let outside = pixels({ _ in
+                            display.image(forBounds: rect, textContainer: nil, characterIndex: 0)?.draw(in: rect)
+                        }, size: size)
+                        let kind = block.isFootnoteList ? "note" : "quote"
+                        XCTAssertGreaterThan(inked(inLayout, below: 200), 200, "\(label) \(kind): drawn")
+                        XCTAssertEqual(differing(inLayout, outside), 0, "\(label) \(kind): the same picture outside")
+                        XCTAssertEqual(display.lead > 0, block.isFootnoteList, "\(label) \(kind): room only in the note")
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 8)
+    }
+
     /// The footnote list `shown` laid out at `width` as its view lays it out:
     /// measured == laid out; every display formula centred on the hanging
     /// column within 0.5 pt (its box less the room left of it,
@@ -4935,7 +4987,11 @@ final class MathEngineTests: XCTestCase {
                 rects.append(rect)
             }
             XCTAssertEqual(rects.count, 1, "\(label) \(latex): one selection rectangle")
+            // The room left of it: the ↩'s width in whole points, rounded down
+            // (`DisplayMathAttachment.lead`), so its centre is at most half a point off.
+            let arrowWidth = shown.attributedSubstring(from: NSRange(location: after, length: end - after)).size().width
             XCTAssertGreaterThan(place.pad, 0, "\(label) \(latex): the room left of it")
+            XCTAssertEqual(place.pad, floor(arrowWidth), "\(label) \(latex): the room in whole points")
             XCTAssertEqual(formula.midX, column, accuracy: 0.5, "\(label) \(latex): centred")
         }
         return found
@@ -5146,17 +5202,9 @@ final class MathEngineTests: XCTestCase {
                     .glyphIndexForCharacter(at: range.location))
                 let ink: NSColor
                 if let display = value as? DisplayMathAttachment {
-                    // Its room left of it (a note's last formula, `placement`)
-                    // is drawn past whole pixels, so its strokes land on whole
-                    // pixels again: the ink is read as it was before the room.
-                    let pad = DisplayMathAttachment.lineWidth(textContainer: view.textContainer,
-                                                              characterIndex: range.location)
-                        .map { display.placement(onLine: $0).pad } ?? 0
-                    let shift = pad - floor(pad)
                     ink = Self.strongestInk(size: size, on: page) {
                         display.image(forBounds: CGRect(origin: .zero, size: size), textContainer: view.textContainer,
-                                      characterIndex: range.location)?
-                            .draw(in: CGRect(x: -shift, y: 0, width: size.width, height: size.height))
+                                      characterIndex: range.location)?.draw(in: CGRect(origin: .zero, size: size))
                     }
                     inks.append("display")
                 } else if let image = (value as? NSTextAttachment)?.image {
