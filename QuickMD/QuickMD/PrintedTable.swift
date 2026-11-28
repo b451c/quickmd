@@ -383,6 +383,10 @@ enum PrintedLayout {
     /// `view`'s height at `width` as print lays it out (`ImageRenderer`'s
     /// layout, nothing drawn).
     @MainActor static func height(of view: some View, width: CGFloat) -> CGFloat {
+        #if DEBUG
+        heights.record()
+        if let zero = zeroHeightForTesting, heights.count == zero { return 0 }
+        #endif
         var height: CGFloat = 0
         ImageRenderer(content: view.frame(width: width).fixedSize(horizontal: false, vertical: true))
             .render { size, _ in height = size.height }
@@ -422,6 +426,12 @@ enum PrintedLayout {
     /// (1-based) that is to fail — process-wide, set and restored by a test.
     static let measured = Count()
     static var failingForTesting: Int?
+    /// Unit tests only: how many heights were taken (`height(of:)`: a
+    /// table's bands), and the one (1-based) that is to come out 0 — a band
+    /// the renderer gave no layout for. Process-wide, set and restored by a
+    /// test.
+    static let heights = Count()
+    static var zeroHeightForTesting: Int?
 
     final class Count: @unchecked Sendable {
         private let lock = NSLock()

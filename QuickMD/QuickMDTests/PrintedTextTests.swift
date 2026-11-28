@@ -546,6 +546,43 @@ final class PrintMeasureTests: XCTestCase {
                         showError("Failed to render document for printing")
             """), "Print reports it")
     }
+
+    /// (5) A table band the renderer gives no layout for (height 0) fails
+    /// the export too (R4 of the rev-t8 review: the check could be dropped
+    /// unseen): a table measured short by a band would print its rows over
+    /// the block after it. Every band of a table, at the margin and under an
+    /// item, and a front-matter table's rows.
+    func testATableBandWithoutAHeightFailsTheExport() async throws {
+        let markdown = """
+            ---
+            title: Front matter
+            ---
+
+            | A | B |
+            |---|---|
+            | 1 | 2 |
+            | 3 | 4 |
+
+            - item
+
+                | C | D |
+                |---|---|
+                | 5 | 6 |
+            """
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        PrintedLayout.heights.reset()
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+        let bands = PrintedLayout.heights.count
+        XCTAssertEqual(bands, 1 + 3 + 2, "a band per front-matter row, per header and per row")
+        defer { PrintedLayout.zeroHeightForTesting = nil }
+        for band in 1...bands {
+            PrintedLayout.heights.reset()
+            PrintedLayout.zeroHeightForTesting = band
+            XCTAssertNil(PDFExportManager.generateMultiPagePDF(document), "band \(band) without a height: no PDF")
+        }
+        PrintedLayout.zeroHeightForTesting = nil
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document), "the same document exports")
+    }
 }
 
 /// A block taller than a page is cut between two lines of text, never
@@ -830,6 +867,36 @@ final class PrintCutTests: XCTestCase {
         XCTAssertGreaterThan(Set(printed.values.flatMap { $0 }).count, 1)
         XCTAssertEqual(all.filter { printed[$0] == nil }, [], "lost")
         XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
+    }
+
+    /// A row taller than a page continues under its table's header on every
+    /// page it runs onto (R4 of the rev-t8 review: drawing that header could
+    /// be dropped unseen): each page of the row starts with the header band,
+    /// printed and in the page's text once.
+    func testATallRowContinuesUnderItsHeaderOnEveryPage() async throws {
+        let markdown = "| Hcolq | Hbodq |\n|---|---|\n| before | row |\n| " + words("rg", 900).joined(separator: " ")
+            + " | " + words("sy", 300).joined(separator: " ") + " |\n| after | row |"
+        let pdf = try await exported(markdown)
+        let rowPages = Set(try printedPages(in: pdf, words: words("rg", 900)).values.flatMap { $0 })
+        XCTAssertGreaterThan(rowPages.count, 2, "the row runs over pages")
+        let headers = try printedPages(in: pdf, words: ["Hcolq", "Hbodq"])
+        for header in ["Hcolq", "Hbodq"] {
+            XCTAssertTrue(rowPages.isSubset(of: Set(headers[header] ?? [])),
+                          "\(header) printed on every page of the row: \(headers[header] ?? []) vs \(rowPages.sorted())")
+        }
+        for page in rowPages.sorted() {
+            let text = pdf.page(at: page)?.string ?? ""
+            XCTAssertEqual(text.components(separatedBy: "Hcolq").count - 1, 1, "page \(page + 1): the header once")
+            // At the page's top: above the row's first word there.
+            let header = try XCTUnwrap(pdf.page(at: page)?.selection(for: (text as NSString).range(of: "Hcolq")))
+            let first = try XCTUnwrap(words("rg", 900).lazy.compactMap { word -> PDFSelection? in
+                let range = (text as NSString).range(of: word)
+                return range.location == NSNotFound ? nil : pdf.page(at: page)?.selection(for: range)
+            }.first)
+            let pdfPage = try XCTUnwrap(pdf.page(at: page))
+            XCTAssertGreaterThan(header.bounds(for: pdfPage).minY, first.bounds(for: pdfPage).maxY,
+                                 "page \(page + 1): the header above the row")
+        }
     }
 
     /// A `<br>` breaks a cell's line in print as on screen (T5n, B2), and
