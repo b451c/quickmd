@@ -669,7 +669,7 @@ final class PrintCutTests: XCTestCase {
     /// what Preview's search finds, what a copy of the whole document
     /// holds) has each word of every group exactly once, each group in its
     /// order — never the line at a cut on two pages.
-    private func assertTextHoldsEachOnce(_ label: String, _ pdf: PDFDocument, groups: [[String]],
+    private func assertTextHoldsEachOnce(_ label: String, _ pdf: PDFDocument, groups: [[String]], ordered: Bool = true,
                                          file: StaticString = #filePath, line: UInt = #line) {
         let wanted = Set(groups.joined())
         let text = (0..<pdf.pageCount).flatMap { index in
@@ -682,17 +682,18 @@ final class PrintCutTests: XCTestCase {
             XCTAssertEqual(wrong.count, 0, "\(label): not once in the pages' text: "
                            + "\(wrong.prefix(4).map { "\($0) ×\(counts[$0] ?? 0)" })", file: file, line: line)
             let members = Set(group)
-            XCTAssertTrue(wrong.count > 0 || text.filter(members.contains) == group,
+            XCTAssertTrue(!ordered || wrong.count > 0 || text.filter(members.contains) == group,
                           "\(label): the pages' text out of order", file: file, line: line)
         }
     }
 
     private func assertEveryWordPrintedOnce(_ label: String, _ markdown: String, _ tags: [String],
-                                            count: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
+                                            count: Int, options: ExportOptions = .standard(), ordered: Bool = true,
+                                            file: StaticString = #filePath, line: UInt = #line) async throws {
         let all = tags.flatMap { words($0, count) }
-        let pdf = try await exported(markdown)
+        let pdf = try await exported(markdown, options: options)
         let printed = try printedPages(in: pdf, words: all)
-        assertTextHoldsEachOnce(label, pdf, groups: tags.map { words($0, count) }, file: file, line: line)
+        assertTextHoldsEachOnce(label, pdf, groups: tags.map { words($0, count) }, ordered: ordered, file: file, line: line)
         let pages = Set(printed.values.flatMap { $0 })
         XCTAssertGreaterThan(pages.count, 1, "\(label): taller than a page", file: file, line: line)
         let missing = all.filter { printed[$0] == nil }
@@ -721,6 +722,139 @@ final class PrintCutTests: XCTestCase {
         try await assertEveryWordPrintedOnce("details body", "<details>\n<summary>More</summary>\n\n"
                                                 + words("bg", 900).joined(separator: " ") + "\n\n</details>",
                                             ["bg"], count: 900)
+    }
+
+    /// Every body font a reader can choose in Settings, every code font, and
+    /// lines that hold an Arabic, Thai or Devanagari word (R1 of the rev-t8
+    /// review): cut between lines at every page break. In these PDFKit's
+    /// line boxes touch or overlap while the glyphs are 2-5 pt apart, and
+    /// cut where those boxes left a gap there was none: the page ended
+    /// through a line, 22-29 words in the text of two pages per document.
+    func testEveryFontIsCutBetweenLines() async throws {
+        for body in [nil, "Helvetica Neue", "Times New Roman", "Charter", "Avenir Next", "Baskerville", "Gill Sans"] {
+            try await assertEveryWordPrintedOnce("body \(body ?? "default")", words("lp", 1000).joined(separator: " "),
+                                                ["lp"], count: 1000,
+                                                options: .standard(fonts: DocumentFonts(body: body)))
+        }
+        for code in ["Courier New", "Andale Mono"] {
+            try await assertEveryWordPrintedOnce("code \(code)", "```\n" + words("cy", 120).map { "\($0) let x = 1" }
+                                                    .joined(separator: "\n") + "\n```", ["cy"], count: 120,
+                                                options: .standard(fonts: DocumentFonts(code: code)))
+        }
+        for (script, word) in [("Arabic", "مرحبا"), ("Thai", "สวัสดี"), ("Devanagari", "नमस्ते")] {
+            // A script word in every line or so. (PDFKit reads a line with
+            // Arabic in visual order: the Latin words' order is not checked.)
+            let text = words("lp", 1000).enumerated().map { $0.offset % 6 == 5 ? "\($0.element) \(word)" : $0.element }
+            try await assertEveryWordPrintedOnce(script, text.joined(separator: " "), ["lp"], count: 1000,
+                                                ordered: script != "Arabic")
+        }
+    }
+
+    /// A font whose lines' ink touches (Hoefler Text: SwiftUI gives it a line
+    /// of exactly its type, a descender meets the next line's ascender) has
+    /// no gap to cut in: the cut goes through the hairline where the inks
+    /// meet, never through the middle of a line, so every word is still
+    /// printed on one page (the two lines at the cut are in both pages'
+    /// text: the recorded limit).
+    func testAFontWhoseLinesTouchIsCutWhereTheirInkMeets() async throws {
+        let tokens = words("lp", 1000)
+        let pdf = try await exported(tokens.joined(separator: " "),
+                                     options: .standard(fonts: DocumentFonts(body: "Hoefler Text")))
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        let printed = try printedPages(in: pdf, words: tokens)
+        XCTAssertEqual(tokens.filter { printed[$0]?.count != 1 }, [], "every word printed on one page")
+    }
+
+    /// A picture in a line — an emoji (CoreText draws it as a picture, 18 pt
+    /// tall in a 17 pt line), a formula in a footnote — is never lost at a
+    /// cut (R2 of the rev-t8 review: ink outside PDFKit's glyph boxes went
+    /// unseen; an emoji crossed a clean cut or lost a point in its strip):
+    /// no picture reaches into a cut's strip, none crosses a clean cut, and
+    /// every word is printed on one page and in one page's text.
+    func testAPictureInALineIsNeverLostAtACut() async throws {
+        let emoji = words("lp", 1000).enumerated().map { $0.offset % 6 == 5 ? "\($0.element) 😀" : $0.element }
+        let code = "```\n" + words("cy", 120).map { "// ✅ 🚀 \($0)" }.joined(separator: "\n") + "\n```"
+        let notes = "Text" + (1...110).map { "[^\($0)]" }.joined() + ".\n\n"
+            + (1...110).map { "[^\($0)]: " + String(format: "fp%04d", $0 - 1) + " a half ½ and $\\tfrac{1}{2}$ more" }
+            .joined(separator: "\n")
+        // In a quote and an alert the text (and its pictures) sits in a form
+        // of its own.
+        for (label, markdown, tag, count) in [("emoji", emoji.joined(separator: " "), "lp", 1000),
+                                              ("quote", "> " + emoji.joined(separator: " "), "lp", 1000),
+                                              ("alert", "> [!TIP]\n> " + emoji.joined(separator: " "), "lp", 1000),
+                                              ("code", code, "cy", 120), ("footnotes", notes, "fp", 110)] {
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            let block = try XCTUnwrap(document.blocks.max { a, b in
+                (PrintedLayout.size(of: document.options.printedBlock(
+                    MarkdownPrintableBlockView(block: a, options: document.options), width: PDFExportManager.contentWidth))?
+                    .height ?? 0) < (PrintedLayout.size(of: document.options.printedBlock(
+                    MarkdownPrintableBlockView(block: b, options: document.options), width: PDFExportManager.contentWidth))?
+                    .height ?? 0)
+            })
+            let view = document.options.printedBlock(MarkdownPrintableBlockView(block: block, options: document.options),
+                                                     width: PDFExportManager.contentWidth)
+            var cuts: [PrintRhythm.LineCut] = []
+            var pictures: [(top: CGFloat, bottom: CGFloat)] = []
+            ImageRenderer(content: view).render { size, draw in
+                cuts = PrintedLineCuts.cuts(drawing: draw, size: size)
+                let data = NSMutableData()
+                var box = CGRect(origin: .zero, size: size)
+                guard let consumer = CGDataConsumer(data: data),
+                      let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return }
+                context.beginPDFPage(nil)
+                draw(context)
+                context.endPDFPage()
+                context.closePDF()
+                pictures = PrintedPictures.rects(in: data as Data).map { (size.height - $0.maxY, size.height - $0.minY) }
+            }
+            XCTAssertGreaterThan(pictures.count, 10, "\(label): pictures in its lines")
+            XCTAssertGreaterThan(cuts.count, 10, "\(label): cuts")
+            for cut in cuts {
+                for picture in pictures {
+                    if cut.start > cut.end {
+                        XCTAssertFalse(picture.top < cut.start && picture.bottom > cut.end,
+                                       "\(label): a picture \(picture) in the strip \(cut)")
+                    }
+                    if cut.isClean {
+                        XCTAssertTrue(picture.bottom <= cut.end || picture.top >= cut.start,
+                                      "\(label): a picture \(picture) across a clean cut \(cut)")
+                    }
+                }
+            }
+            try await assertEveryWordPrintedOnce(label, markdown, [tag], count: count)
+        }
+    }
+
+    /// The pictures of a page are found wherever they are drawn: inside a
+    /// form XObject too (SwiftUI draws a clipped group into one), whose
+    /// pictures are named in the form's OWN resources — read with the
+    /// stream's dictionary instead, they went unseen.
+    func testThePicturesOfAPageAreFoundInsideAFormToo() throws {
+        func scanned(_ view: some View) throws -> [CGRect] {
+            var rects: [CGRect] = []
+            ImageRenderer(content: view).render { size, draw in
+                let data = NSMutableData()
+                var box = CGRect(origin: .zero, size: size)
+                guard let consumer = CGDataConsumer(data: data),
+                      let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return }
+                context.beginPDFPage(nil)
+                draw(context)
+                context.endPDFPage()
+                context.closePDF()
+                rects = PrintedPictures.rects(in: data as Data)
+            }
+            return rects
+        }
+        let line = Text("a face 😀 and a rocket 🚀").font(.system(size: 14)).padding(12)
+        let bare = try scanned(line)
+        let boxed = try scanned(line.background(Color.gray.opacity(0.2)).clipShape(RoundedRectangle(cornerRadius: 6)))
+        XCTAssertEqual(bare.count, 2, "two emoji, two pictures")
+        XCTAssertEqual(boxed.count, 2, "inside the clipped group too")
+        for (a, b) in zip(bare, boxed) {
+            XCTAssertEqual(a.minX, b.minX, accuracy: 0.01)
+            XCTAssertEqual(a.minY, b.minY, accuracy: 0.01)
+            XCTAssertEqual(a.height, b.height, accuracy: 0.01)
+        }
     }
 
     /// A listing longer than a page (the common case): every line number
@@ -932,18 +1066,40 @@ final class PrintCutTests: XCTestCase {
         assertTextHoldsEachOnce("a row of breaks", tall, groups: [lines])
     }
 
-    /// The gaps no line crosses; lines that overlap (side by side cells, a
-    /// taller line) leave no gap between them. Without character boxes a
-    /// line's ink is the line: a 1 pt gap is cut in its middle, not clean.
-    func testCutsAreTheGapsNoLineCrosses() {
-        // PDF space, a block 100 tall: lines at 0-17, 18-35 (from the top),
-        // a side-by-side line 30-50, then 60-80.
-        let lines = [CGRect(x: 0, y: 83, width: 50, height: 17), CGRect(x: 0, y: 65, width: 50, height: 17),
-                     CGRect(x: 60, y: 50, width: 50, height: 20), CGRect(x: 0, y: 20, width: 50, height: 20)]
-        XCTAssertEqual(PrintedLineCuts.cuts(lines: lines, glyphs: [], height: 100),
+    /// The gaps no ink crosses: glyphs side by side (a table row's cells, a
+    /// taller line beside a line) are one run of ink, no gap between them; a
+    /// picture is ink as a glyph is (an emoji, a formula's image: CoreText
+    /// draws an emoji as a picture, never as a glyph PDFKit can box): a
+    /// picture across a gap between lines of text leaves only the text's
+    /// cut there, not clean. No ink at all: no cut.
+    func testCutsAreTheGapsNoInkCrosses() {
+        // PDF space, a block 100 tall; from the top: glyphs at 3-15, 20-32,
+        // one beside them at 30-48, then 58-78.
+        func box(_ top: CGFloat, _ bottom: CGFloat, x: CGFloat = 0) -> CGRect {
+            CGRect(x: x, y: 100 - bottom, width: 10, height: bottom - top)
+        }
+        let glyphs = [box(3, 15), box(20, 32), box(30, 48, x: 60), box(58, 78)]
+        XCTAssertEqual(PrintedLineCuts.cuts(glyphs: glyphs, pictures: [], height: 100),
+                       [PrintRhythm.LineCut(end: 17.5, start: 17.5, isClean: true),
+                        PrintRhythm.LineCut(end: 53, start: 53, isClean: true)])
+        // A picture across the first gap (an emoji taller than its line):
+        // the text's gap is still a cut, in its middle, not clean.
+        XCTAssertEqual(PrintedLineCuts.cuts(glyphs: glyphs, pictures: [box(13, 22, x: 200)], height: 100),
                        [PrintRhythm.LineCut(end: 17.5, start: 17.5, isClean: false),
-                        PrintRhythm.LineCut(end: 55, start: 55, isClean: true)])
-        XCTAssertEqual(PrintedLineCuts.cuts(lines: [], glyphs: [], height: 100), [])
+                        PrintRhythm.LineCut(end: 53, start: 53, isClean: true)])
+        // A picture in part of the gap: the cut in the part it leaves free.
+        let part = PrintedLineCuts.cuts(glyphs: glyphs, pictures: [box(14, 16.5, x: 200)], height: 100)
+        XCTAssertEqual(part.count, 2)
+        XCTAssertEqual(part.first?.isClean, true)
+        XCTAssertGreaterThanOrEqual(part.first?.end ?? 0, 16.5, "below the picture")
+        XCTAssertLessThanOrEqual(part.first?.start ?? 99, 20, "above the next line")
+        // A picture below the third run: the cut moves below it.
+        let below = PrintedLineCuts.cuts(glyphs: glyphs, pictures: [box(46, 51, x: 200)], height: 100)
+        XCTAssertEqual(below.count, 2)
+        XCTAssertGreaterThanOrEqual(below.last?.end ?? 0, 51, "the picture whole above the cut")
+        XCTAssertEqual(PrintedLineCuts.cuts(glyphs: [], pictures: [], height: 100), [])
+        XCTAssertEqual(PrintedLineCuts.cuts(glyphs: [CGRect(x: 0, y: 50, width: 0, height: 10), box(3, 15)],
+                                            pictures: [], height: 100), [], "an empty box is no ink")
     }
 
     /// The cut's edges keep every line out of the text of the page that
@@ -987,32 +1143,47 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
-    /// Body text's lines nearly touch (14 pt: 0.5 pt between their boxes)
-    /// while their glyphs leave about 4 pt: the page above ends at least
-    /// `textReach` above the lower line's glyphs, the page below starts at
-    /// least `textReach` below the upper line's, neither edge in a glyph.
-    /// Glyphs closer than that (an accented capital under a descender): the
-    /// gap's middle, not clean.
+    /// Body text's lines nearly touch (14 pt: 0.5 pt between their boxes,
+    /// and in most other fonts the boxes overlap) while their glyphs leave
+    /// about 4 pt: the page above ends at least `textReach` above the lower
+    /// line's glyphs, the page below starts at least `textReach` below the
+    /// upper line's, neither edge in a glyph. Glyphs closer than that (an
+    /// accented capital under a descender): the gap's middle, not clean. The
+    /// reach is the line's, from its tallest glyph.
     func testACutKeepsEachLineInTheTextOfItsOwnPage() throws {
-        // From the top of a block 100 tall: lines 0-16.5 and 17-33.5, their
-        // glyphs 3.4-16 and 20.4-33.
+        // From the top of a block 100 tall: glyphs 3.4-16 and 20.4-33.
         func box(_ top: CGFloat, _ bottom: CGFloat) -> CGRect {
             CGRect(x: 0, y: 100 - bottom, width: 50, height: bottom - top)
         }
-        let lines = [box(0, 16.5), box(17, 33.5)], reach = PrintedLineCuts.textReach(lineHeight: 16.5)
-        let cut = try XCTUnwrap(PrintedLineCuts.cuts(lines: lines, glyphs: [box(3.4, 16), box(20.4, 33)],
+        let reach = PrintedLineCuts.textReach(lineHeight: PrintedLineCuts.lineHeightPerTallestGlyph * 12.6)
+        XCTAssertGreaterThanOrEqual(reach, PrintedLineCuts.textReach(lineHeight: 16.5),
+                                    "at least the reach of the line's box (14 pt body text: 16.5)")
+        let cut = try XCTUnwrap(PrintedLineCuts.cuts(glyphs: [box(3.4, 16), box(20.4, 33)], pictures: [],
                                                      height: 100).first)
         XCTAssertTrue(cut.isClean)
         XCTAssertGreaterThanOrEqual(cut.end, 16, "the upper line's glyphs whole above the cut")
         XCTAssertLessThanOrEqual(cut.end, 20.4 - reach, "the lower line out of the upper page's text")
         XCTAssertGreaterThanOrEqual(cut.start, 16 + reach, "the upper line out of the lower page's text")
         XCTAssertLessThanOrEqual(cut.start, 20.4, "the lower line's glyphs whole below the cut")
-        XCTAssertEqual(cut.end, 16.75, accuracy: 0.001, "the page above ends between the lines' boxes")
-        XCTAssertEqual(PrintedLineCuts.cuts(lines: lines, glyphs: [box(3.4, 16), box(17.1, 33)], height: 100),
-                       [PrintRhythm.LineCut(end: 16.75, start: 16.75, isClean: false)])
-        // A box whose middle lies in no line is no line's ink.
-        XCTAssertEqual(PrintedLineCuts.cuts(lines: lines, glyphs: [box(3.4, 16), box(20.4, 33), box(16.6, 16.9)],
-                                            height: 100).first, cut)
+        let close = PrintedLineCuts.cuts(glyphs: [box(3.4, 16), box(17.1, 33)], pictures: [], height: 100)
+        XCTAssertEqual(close.count, 1)
+        XCTAssertEqual(close.first?.isClean, false)
+        XCTAssertEqual(close.first?.end ?? 0, 16.55, accuracy: 0.001, "the gap's middle")
+        XCTAssertEqual(close.first?.start ?? 0, 16.55, accuracy: 0.001)
+        // A narrow gap ([2.4, 4.4] apart: under twice the reach): a strip
+        // between the edges, each `reach` from the other side's ink.
+        let narrow = try XCTUnwrap(PrintedLineCuts.cuts(glyphs: [box(3.4, 16), box(18.9, 31.5)], pictures: [],
+                                                        height: 100).first)
+        XCTAssertTrue(narrow.isClean)
+        XCTAssertEqual(narrow.end, 18.9 - reach, accuracy: 0.001)
+        XCTAssertEqual(narrow.start, 16 + reach, accuracy: 0.001)
+        // Two lines of x-height letters only (a shorter tallest glyph: 7 pt,
+        // a reach of 1.48) 1.6 pt apart keep the reach of the block's typical
+        // line (1.71): not clean.
+        let short = PrintedLineCuts.cuts(glyphs: [box(3.4, 16), box(20.4, 33), box(37.4, 50), box(55, 62),
+                                                  box(63.6, 70.6)], pictures: [], height: 100)
+        XCTAssertEqual(short.last?.isClean, false)
+        XCTAssertEqual(short.last?.end ?? 0, 62.8, accuracy: 0.001)
     }
 
     /// Pagination: a block of text ends each slice at the last gap that

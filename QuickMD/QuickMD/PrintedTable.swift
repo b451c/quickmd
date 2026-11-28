@@ -240,10 +240,17 @@ extension PrintedGrid: PrintedBands {
 /// Where a block taller than a page may be cut (V3 of the rev-t8 review): a
 /// cut never goes through a line of text, so no word is printed on two
 /// pages, and no line is in the text of two pages (a search hit or a copy
-/// on a page that does not show it). The lines are every line of text the
-/// block draws — side by side ones too (a table row's cells): PDFKit's
-/// lines of the block drawn alone into a one-page PDF, their ink PDFKit's
-/// character boxes. A cut is allowed only in a gap no line crosses.
+/// on a page that does not show it). Read from the block drawn alone into a
+/// one-page PDF: its INK — every glyph's box (PDFKit's character boxes: the
+/// glyph's own ink, a fraction of a point larger) and every picture it
+/// paints (an emoji is a picture, not a glyph; so is a formula's image) —
+/// side by side ink too (a table row's cells). A cut is allowed only in a
+/// gap no ink crosses. Never PDFKit's line boxes (R1 of the rev-t8 review):
+/// in most fonts they touch or overlap while the ink is 2-5 pt apart
+/// (Helvetica Neue, Times New Roman, Charter, Avenir Next, Baskerville,
+/// Gill Sans, Courier New, Andale Mono, a line with an Arabic, Thai or
+/// Devanagari word), and for some PDFKit makes one box of a whole
+/// paragraph: no gap, no cut, the page ended through a line.
 enum PrintedLineCuts {
     /// How near a page's clip may come to the glyphs of a line the page
     /// does not draw before PDFKit reads that line into the page's text
@@ -256,6 +263,12 @@ enum PrintedLineCuts {
     /// the type in the system font): those figures plus 0.1 pt or more at
     /// every size measured, either ink (1.61 pt for 14 pt body text).
     static func textReach(lineHeight: CGFloat) -> CGFloat { 1.2 + lineHeight / 40 }
+
+    /// A line's box (`textReach`'s measure) from its tallest glyph: the box
+    /// is about 1.18 times the type, an ascender, a digit or a capital about
+    /// 0.73 times — so never less than the box when the line holds one of
+    /// those, and a bracket or an accented capital (taller) errs larger.
+    static let lineHeightPerTallestGlyph: CGFloat = 1.62
 
     /// Draws a block (`draw`, its render closure) alone into a one-page PDF
     /// of `size` and reads where it may be cut, from its top.
@@ -271,59 +284,78 @@ enum PrintedLineCuts {
         draw(context)
         context.endPDFPage()
         context.closePDF()
-        guard let page = PDFDocument(data: data as Data)?.page(at: 0),
-              let all = page.selection(for: box) else { return [] }
-        let lines = all.selectionsByLine().map { $0.bounds(for: page) }.filter { !$0.isEmpty }
+        guard let page = PDFDocument(data: data as Data)?.page(at: 0) else { return [] }
         // Only the boxes: past a line break `characterBounds(at:)` does not
         // index `page.string` (T3k), and no character is looked up here.
         let glyphs = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }
-        return cuts(lines: lines, glyphs: glyphs, height: size.height)
+        return cuts(glyphs: glyphs, pictures: PrintedPictures.rects(in: data as Data), height: size.height)
     }
 
-    /// The gaps between `lines` (PDF space: y up, in a block `height` tall)
-    /// that no line crosses — between the lines' joined vertical extents —
-    /// as cuts from the block's top. A line's ink is the union of the
-    /// `glyphs` (character boxes) whose middle lies in it, the line itself
-    /// when none does. The slice above ends in the gap's middle, moved up
-    /// to `textReach` above the lower line's ink when nearer; the slice
-    /// below starts there, moved down to `textReach` below the upper line's
+    /// The gaps no ink crosses (PDF space: y up, in a block `height` tall):
+    /// the `glyphs` (character boxes) and `pictures` joined into runs of ink
+    /// top to bottom — side by side ink in one run — and a cut between every
+    /// two runs, from the block's top. The slice above ends in the gap's
+    /// middle, moved up to `textReach` above the lower ink when nearer; the
+    /// slice below starts there, moved down to `textReach` below the upper
     /// ink; neither edge enters an ink. So the inks need to be `textReach`
-    /// apart, not twice that: 14 pt body text's are about 4 pt. Closer
-    /// (an accented capital under a descender: 0.6 pt): the gap's middle,
-    /// not clean.
-    static func cuts(lines: [CGRect], glyphs: [CGRect], height: CGFloat) -> [PrintRhythm.LineCut] {
-        let extents = lines.map { (top: height - $0.maxY, bottom: height - $0.minY) }.sorted { $0.top < $1.top }
-        var joined: [(top: CGFloat, bottom: CGFloat)] = []
-        for extent in extents {
-            if let last = joined.last, extent.top < last.bottom {
-                joined[joined.count - 1].bottom = max(last.bottom, extent.bottom)
-            } else {
-                joined.append(extent)
-            }
-        }
-        var ink: [(top: CGFloat, bottom: CGFloat)?] = Array(repeating: nil, count: joined.count)
-        for glyph in glyphs where glyph.width > 0 && glyph.height > 0 {
-            let top = height - glyph.maxY, bottom = height - glyph.minY, middle = (top + bottom) / 2
-            // The last extent starting at or above the middle.
-            var low = 0, high = joined.count
-            while low < high {
-                let probe = (low + high) / 2
-                if joined[probe].top <= middle { low = probe + 1 } else { high = probe }
-            }
-            guard low > 0, middle <= joined[low - 1].bottom else { continue }
-            ink[low - 1] = ink[low - 1].map { (min($0.top, top), max($0.bottom, bottom)) } ?? (top, bottom)
-        }
-        return joined.indices.dropLast().compactMap { index in
-            let upper = joined[index], lower = joined[index + 1]
-            guard lower.top > upper.bottom else { return nil }
+    /// apart, not twice that: 14 pt body text's are about 4 pt. Closer (an
+    /// accented capital under a descender: 0.6 pt): the gap's middle, not
+    /// clean. The reach is the taller line's, from the tallest glyph of
+    /// either run, never less than from the block's typical run's (a line
+    /// of x-height letters only).
+    ///
+    /// A gap between lines of TEXT that a picture crosses — CoreText draws
+    /// an emoji 18 pt tall in a 17 pt line of 14 pt type, so an emoji in
+    /// every line leaves no gap at all — is still where the block may be
+    /// cut: in its middle, not clean. The picture is split there, nothing
+    /// of it lost in a strip; the text stays whole and, the gap's half
+    /// being wider than the reach, in its own page's text.
+    static func cuts(glyphs: [CGRect], pictures: [CGRect], height: CGFloat) -> [PrintRhythm.LineCut] {
+        let text = glyphs.filter { $0.width > 0 && $0.height > 0 }
+            .map { InkRun(top: height - $0.maxY, bottom: height - $0.minY, tallest: $0.height) }
+        let images = pictures.filter { $0.width > 0 && $0.height > 0 }
+            .map { InkRun(top: height - $0.maxY, bottom: height - $0.minY, tallest: 0) }
+        let runs = InkRun.joined(text + images)
+        let tallest = runs.map(\.tallest).filter { $0 > 0 }.sorted()
+        let typical = tallest.isEmpty ? 0 : tallest[tallest.count / 2]
+        var cuts = zip(runs, runs.dropFirst()).map { upper, lower in
             let middle = (upper.bottom + lower.top) / 2
-            let above = ink[index]?.bottom ?? upper.bottom, below = ink[index + 1]?.top ?? lower.top
-            let reach = textReach(lineHeight: max(upper.bottom - upper.top, lower.bottom - lower.top))
-            guard below - above >= reach else {
+            let reach = textReach(lineHeight: lineHeightPerTallestGlyph * max(upper.tallest, lower.tallest, typical))
+            guard lower.top - upper.bottom >= reach else {
                 return PrintRhythm.LineCut(end: middle, start: middle, isClean: false)
             }
-            return PrintRhythm.LineCut(end: max(above, min(middle, below - reach)),
-                                       start: min(below, max(middle, above + reach)), isClean: true)
+            return PrintRhythm.LineCut(end: max(upper.bottom, min(middle, lower.top - reach)),
+                                       start: min(lower.top, max(middle, upper.bottom + reach)), isClean: true)
+        }
+        guard !images.isEmpty else { return cuts }
+        let lines = InkRun.joined(text)
+        for (upper, lower) in zip(lines, lines.dropFirst())
+        where !cuts.contains(where: { $0.end > upper.bottom && $0.end < lower.top }) {
+            let middle = (upper.bottom + lower.top) / 2
+            cuts.append(PrintRhythm.LineCut(end: middle, start: middle, isClean: false))
+        }
+        return cuts.sorted { $0.end < $1.end }
+    }
+
+    /// A run of ink from the block's top: `top` ..< `bottom`, the tallest
+    /// glyph in it (0: pictures only).
+    private struct InkRun {
+        var top: CGFloat
+        var bottom: CGFloat
+        var tallest: CGFloat
+
+        /// `marks` joined where they overlap or touch, top to bottom.
+        static func joined(_ marks: [InkRun]) -> [InkRun] {
+            var runs: [InkRun] = []
+            for mark in marks.sorted(by: { $0.top < $1.top }) {
+                if let last = runs.last, mark.top <= last.bottom {
+                    runs[runs.count - 1].bottom = max(last.bottom, mark.bottom)
+                    runs[runs.count - 1].tallest = max(last.tallest, mark.tallest)
+                } else {
+                    runs.append(mark)
+                }
+            }
+            return runs
         }
     }
 
@@ -332,6 +364,87 @@ enum PrintedLineCuts {
     /// per block taller than a page, one per table row taller than one).
     static let scratches = PrintedLayout.Count()
     #endif
+}
+
+/// The pictures a one-page PDF paints, as rectangles on the page (PDF
+/// space): every image XObject, under the transform it is drawn with,
+/// inside forms too — a form names its pictures in its OWN resources (a
+/// quote's or an alert's text sits in one). An emoji and a formula's image
+/// are pictures here, never glyphs: `PrintedLineCuts` counts them as ink.
+enum PrintedPictures {
+    private final class Scan {
+        var transforms: [CGAffineTransform] = [.identity]
+        var rects: [CGRect] = []
+        let table: CGPDFOperatorTableRef
+        var transform: CGAffineTransform { transforms.last ?? .identity }
+        init(table: CGPDFOperatorTableRef) { self.table = table }
+    }
+
+    static func rects(in data: Data) -> [CGRect] {
+        guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider),
+              let page = document.page(at: 1), let table = CGPDFOperatorTableCreate() else { return [] }
+        defer { CGPDFOperatorTableRelease(table) }
+        let scan = Scan(table: table)
+        CGPDFOperatorTableSetCallback(table, "q") { _, info in
+            guard let info else { return }
+            let scan = Unmanaged<Scan>.fromOpaque(info).takeUnretainedValue()
+            scan.transforms.append(scan.transform)
+        }
+        CGPDFOperatorTableSetCallback(table, "Q") { _, info in
+            guard let info else { return }
+            let scan = Unmanaged<Scan>.fromOpaque(info).takeUnretainedValue()
+            if scan.transforms.count > 1 { scan.transforms.removeLast() }
+        }
+        CGPDFOperatorTableSetCallback(table, "cm") { scanner, info in
+            guard let info else { return }
+            let scan = Unmanaged<Scan>.fromOpaque(info).takeUnretainedValue()
+            var values = [CGPDFReal](repeating: 0, count: 6)
+            for index in (0..<6).reversed() { CGPDFScannerPopNumber(scanner, &values[index]) }
+            let matrix = CGAffineTransform(a: values[0], b: values[1], c: values[2], d: values[3],
+                                           tx: values[4], ty: values[5])
+            scan.transforms[scan.transforms.count - 1] = matrix.concatenating(scan.transform)
+        }
+        CGPDFOperatorTableSetCallback(table, "Do") { scanner, info in
+            guard let info else { return }
+            let scan = Unmanaged<Scan>.fromOpaque(info).takeUnretainedValue()
+            var name: UnsafePointer<CChar>?
+            var stream: CGPDFStreamRef?
+            var subtype: UnsafePointer<CChar>?
+            let parent = CGPDFScannerGetContentStream(scanner)
+            guard CGPDFScannerPopName(scanner, &name), let name,
+                  let object = CGPDFContentStreamGetResource(parent, "XObject", name),
+                  CGPDFObjectGetValue(object, .stream, &stream), let stream,
+                  let dictionary = CGPDFStreamGetDictionary(stream),
+                  CGPDFDictionaryGetName(dictionary, "Subtype", &subtype), let subtype else { return }
+            if String(cString: subtype) == "Image" {
+                scan.rects.append(CGRect(x: 0, y: 0, width: 1, height: 1).applying(scan.transform))
+                return
+            }
+            var array: CGPDFArrayRef?
+            var form = CGAffineTransform.identity
+            if CGPDFDictionaryGetArray(dictionary, "Matrix", &array), let array {
+                var values = [CGPDFReal](repeating: 0, count: 6)
+                for index in 0..<6 { CGPDFArrayGetNumber(array, index, &values[index]) }
+                form = CGAffineTransform(a: values[0], b: values[1], c: values[2], d: values[3],
+                                         tx: values[4], ty: values[5])
+            }
+            scan.transforms.append(form.concatenating(scan.transform))
+            var resources: CGPDFDictionaryRef?
+            CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
+            let child = CGPDFContentStreamCreateWithStream(stream, resources ?? dictionary, parent)
+            let inner = CGPDFScannerCreate(child, scan.table, info)
+            CGPDFScannerScan(inner)
+            CGPDFScannerRelease(inner)
+            CGPDFContentStreamRelease(child)
+            scan.transforms.removeLast()
+        }
+        let content = CGPDFContentStreamCreateWithPage(page)
+        let scanner = CGPDFScannerCreate(content, table, Unmanaged.passUnretained(scan).toOpaque())
+        CGPDFScannerScan(scanner)
+        CGPDFScannerRelease(scanner)
+        CGPDFContentStreamRelease(content)
+        return scan.rects
+    }
 }
 
 #if DEBUG
