@@ -1733,8 +1733,10 @@ enum BlockTextConverter {
                                        ground: NSColor? = nil,
                                        math: MathRendering) -> NSAttributedString {
         guard hasInlineMath else {
-            return (try? NSAttributedString(attributed, including: \.documentText))
-                ?? NSAttributedString(string: String(attributed.characters))
+            guard let converted = try? NSAttributedString(attributed, including: \.documentText) else {
+                return NSAttributedString(string: String(attributed.characters))
+            }
+            return paintingQuotedCode(converted, theme: theme)
         }
         if containsDisplayMath(attributed) {
             return makeMathString(from: attributed, mathFontSize: mathFontSize, theme: theme, fontScale: fontScale,
@@ -2229,47 +2231,107 @@ enum BlockTextConverter {
     static func highlightedCode(_ code: String, language: String,
                                 theme: MarkdownTheme, fontScale: CGFloat) -> NSAttributedString {
         let plain = plainCode(code, theme: theme, fontScale: fontScale)
-        let tokens = codeTokens(code, language: language, theme: theme)
-        guard !tokens.isEmpty else { return plain }
+        guard colorsCodeTokens(language: language) else { return plain }
         let result = NSMutableAttributedString(attributedString: plain)
-        for token in tokens {
-            result.addAttribute(.foregroundColor, value: NSColor(token.color), range: token.range)
-        }
+        guard paintCodeTokens(of: code, at: 0, language: language, in: result, theme: theme) else { return plain }
         return result
     }
 
-    /// The token colours `highlightedCode` paints on `code` — the ONE
-    /// highlighter, also for a fenced block in a quote
-    /// (`MarkdownRenderer.quotedCode`, both attribute scopes): every coloured
-    /// range (UTF-16, none overlapping) with its theme colour, in no
-    /// particular order. None for a plain-text language
-    /// (`colorsCodeTokens`).
-    static func codeTokens(_ code: String, language: String,
-                           theme: MarkdownTheme) -> [(range: NSRange, color: Color)] {
+    /// What a token of the generic highlighter is; its colour is the theme's.
+    enum CodeTokenRole {
+        case string, comment, number, keyword, type
+
+        func color(in theme: MarkdownTheme) -> Color {
+            switch self {
+            case .string: return theme.stringColor
+            case .comment: return theme.commentColor
+            case .number: return theme.numberColor
+            case .keyword: return theme.keywordColor
+            case .type: return theme.typeColor
+            }
+        }
+    }
+
+    /// The tokens of the ONE highlighter in `code` — a code block's
+    /// (`highlightedCode`) and a fenced block's in a quote or an alert
+    /// (`paintingQuotedCode`): every coloured range (UTF-16, none
+    /// overlapping) with its role, in no particular order. None for a
+    /// plain-text language (`colorsCodeTokens`).
+    static func codeTokens(_ code: String, language: String) -> [(range: NSRange, role: CodeTokenRole)] {
         guard colorsCodeTokens(language: language) else { return [] }
         let fullRange = NSRange(location: 0, length: (code as NSString).length)
-        var tokens: [(range: NSRange, color: Color)] = []
+        var tokens: [(range: NSRange, role: CodeTokenRole)] = []
 
         // IndexSet keeps overlap checks O(log n) per match; the previous
         // array-of-ranges scan was quadratic on match-heavy blocks.
         var colored = IndexSet()
 
-        func apply(regex: NSRegularExpression, color: Color) {
+        func apply(regex: NSRegularExpression, role: CodeTokenRole) {
             for match in regex.matches(in: code, range: fullRange) {
                 guard let range = Range(match.range), !range.isEmpty else { continue }
                 guard !colored.intersects(integersIn: range) else { continue }
-                tokens.append((match.range, color))
+                tokens.append((match.range, role))
                 colored.insert(integersIn: range)
             }
         }
 
         // Same priority as v1.4: strings > comments > others
-        apply(regex: CodeHighlightRegex.string, color: theme.stringColor)
-        apply(regex: CodeHighlightRegex.comment, color: theme.commentColor)
-        apply(regex: CodeHighlightRegex.number, color: theme.numberColor)
-        apply(regex: CodeHighlightRegex.keyword, color: theme.keywordColor)
-        apply(regex: CodeHighlightRegex.type, color: theme.typeColor)
+        apply(regex: CodeHighlightRegex.string, role: .string)
+        apply(regex: CodeHighlightRegex.comment, role: .comment)
+        apply(regex: CodeHighlightRegex.number, role: .number)
+        apply(regex: CodeHighlightRegex.keyword, role: .keyword)
+        apply(regex: CodeHighlightRegex.type, role: .type)
         return tokens
+    }
+
+    /// Paints `code`'s token colours on `string`, the code standing at
+    /// `location`. Each role's colour is converted to AppKit once per call,
+    /// never once per token (SwiftUI's `Color` → `NSColor` is not cheap).
+    /// Whether anything was painted.
+    @discardableResult
+    static func paintCodeTokens(of code: String, at location: Int, language: String,
+                                in string: NSMutableAttributedString, theme: MarkdownTheme) -> Bool {
+        let tokens = codeTokens(code, language: language)
+        guard !tokens.isEmpty else { return false }
+        var colors: [CodeTokenRole: NSColor] = [:]
+        for token in tokens {
+            let color = colors[token.role] ?? NSColor(token.role.color(in: theme))
+            colors[token.role] = color
+            string.addAttribute(.foregroundColor, value: color,
+                                range: NSRange(location: location + token.range.location, length: token.range.length))
+        }
+        return true
+    }
+
+    /// `ns` with the token colours of every fenced block of a quote's or an
+    /// alert's body (`QuotedCodeBox`, 1.17) painted on it — the code block's
+    /// highlighter on the box's own lines, the language the box carries.
+    /// Painted HERE, on the converted string, and not by the renderer: token
+    /// runs built in an `AttributedString` (both scopes) more than doubled a
+    /// quote-heavy document's parse. Colours only, so the measured height,
+    /// search and copy are the renderer's string's; print draws no token
+    /// colours. Called by `makeNSAttributedString`'s conversion without
+    /// formulas, the one a box's lines always take: a body is converted line
+    /// by line (`makeMathString`) and a code line holds no formula, so the
+    /// view's string and the measurer's are painted alike.
+    static func paintingQuotedCode(_ ns: NSAttributedString, theme: MarkdownTheme) -> NSAttributedString {
+        guard ns.length > 0 else { return ns }
+        var boxes: [(range: NSRange, box: QuotedCodeBox)] = []
+        ns.enumerateAttribute(.quotedCode, in: NSRange(location: 0, length: ns.length)) { value, range, _ in
+            if let box = value as? QuotedCodeBox { boxes.append((range, box)) }
+        }
+        guard !boxes.isEmpty else { return ns }
+        let result = NSMutableAttributedString(attributedString: ns)
+        let characters = ns.string as NSString
+        for (range, box) in boxes {
+            // The box's lines as the renderer joined them: a line break the
+            // body put after its last line is not one of them.
+            var lines = range
+            if lines.length > 0, characters.character(at: NSMaxRange(lines) - 1) == 0x0A { lines.length -= 1 }
+            paintCodeTokens(of: characters.substring(with: lines), at: lines.location, language: box.language,
+                            in: result, theme: theme)
+        }
+        return result
     }
 }
 

@@ -70,12 +70,16 @@ final class QuotedCodeBox: NSObject, @unchecked Sendable {
     let leading: CGFloat
     let verticalPadding: CGFloat
     let cornerRadius: CGFloat
+    /// The fence's info string: the converter paints the code block's token
+    /// colours by it (`BlockTextConverter.paintingQuotedCode`).
+    let language: String
 
-    init(fill: NSColor, leading: CGFloat, verticalPadding: CGFloat, cornerRadius: CGFloat) {
+    init(fill: NSColor, leading: CGFloat, verticalPadding: CGFloat, cornerRadius: CGFloat, language: String) {
         self.fill = fill
         self.leading = leading
         self.verticalPadding = verticalPadding
         self.cornerRadius = cornerRadius
+        self.language = language
     }
 
     /// What the line fragment of `line` (characters of `storage`) adds for a

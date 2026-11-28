@@ -1516,9 +1516,12 @@ struct MarkdownRenderer: Sendable {
     /// A fenced block in a quote's or an alert's body (`QuotedBodyLine.code`,
     /// 1.17): its lines as written, one paragraph each — leading spaces and
     /// every line kept, no inline pass —, in the code font at the code size
-    /// (`BlockLayout.Code.codeFontSize`), the theme's text colour with the
-    /// code block's token colours (`BlockTextConverter.codeTokens`; colours
-    /// only, so its height and search are a plain block's). The lines stand
+    /// (`BlockLayout.Code.codeFontSize`), the theme's text colour. The code
+    /// block's token colours are painted by the converter on the converted
+    /// string (`BlockTextConverter.paintingQuotedCode`, by the language the
+    /// box carries; colours only, so its height and search are a plain
+    /// block's), not here: token runs built in an `AttributedString` were
+    /// the dearest part of a quote-heavy document. The lines stand
     /// on a box (`QuotedCodeBox`, drawn by the text view's layout manager)
     /// from the body's margin — or `column`'s text x, for a block a list
     /// item of the body owns — to the body's right edge. Its padding is
@@ -1535,48 +1538,41 @@ struct MarkdownRenderer: Sendable {
         typealias Metrics = BlockLayout.QuotedCode
         var shown = lines.isEmpty ? [" "] : lines
         if shown[shown.count - 1].isEmpty { shown[shown.count - 1] = " " }
-        let code = shown.joined(separator: "\n")
-        let ns = code as NSString
-        // In order, one pass: the plain runs in the text colour, the tokens
-        // in theme colours (they never overlap).
-        var result = AttributedString()
-        var location = 0
-        func append(_ range: NSRange, _ color: Color) {
-            guard range.length > 0 else { return }
-            var piece = AttributedString(ns.substring(with: range))
-            piece.setDualForeground(color)
-            result.append(piece)
-        }
-        for token in BlockTextConverter.codeTokens(code, language: language, theme: theme)
-            .sorted(by: { $0.range.location < $1.range.location }) {
-            append(NSRange(location: location, length: token.range.location - location), theme.textColor)
-            append(token.range, token.color)
-            location = NSMaxRange(token.range)
-        }
-        append(NSRange(location: location, length: ns.length - location), theme.textColor)
+        var result = AttributedString(shown.joined(separator: "\n"))
+        result.setDualForeground(theme.textColor)
         result.setDualFont(size: scaled(BlockLayout.Code.codeFontSize), monospaced: true, fonts: theme.fonts)
 
         let leading = column?.textIndent ?? 0
         let padding = scaled(Metrics.horizontalPadding)
         let air = scaled(Metrics.air)
-        var lineStart = result.startIndex
-        for (index, line) in shown.enumerated() {
-            let isLast = index == shown.count - 1
-            let lineEnd = result.characters.index(lineStart, offsetBy: line.count + (isLast ? 0 : 1))
+        func setStyle(_ range: Range<AttributedString.Index>, before: CGFloat, after: CGFloat) {
             let style = NSMutableParagraphStyle()
             style.firstLineHeadIndent = leading + padding
             style.headIndent = leading + padding
             style.tailIndent = -padding
-            style.paragraphSpacingBefore = index == 0 ? air : 0
-            style.paragraphSpacing = isLast ? air : 0
+            style.paragraphSpacingBefore = before
+            style.paragraphSpacing = after
             if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
-                result[lineStart..<lineEnd].mergeAttributes(container, mergePolicy: .keepNew)
+                result[range].mergeAttributes(container, mergePolicy: .keepNew)
             }
-            lineStart = lineEnd
+        }
+        // The lines in between share one style; the first takes the air
+        // above, the last the air below (one line: both) — at most three
+        // runs, whatever the block's length.
+        let characters = result.characters
+        let firstEnd = characters.index(result.startIndex, offsetBy: shown[0].count)
+        let lastStart = characters.index(result.endIndex, offsetBy: -shown[shown.count - 1].count)
+        if shown.count == 1 {
+            setStyle(result.startIndex..<result.endIndex, before: air, after: air)
+        } else {
+            let afterFirst = characters.index(after: firstEnd)
+            setStyle(result.startIndex..<afterFirst, before: air, after: 0)
+            if afterFirst < lastStart { setStyle(afterFirst..<lastStart, before: 0, after: 0) }
+            setStyle(lastStart..<result.endIndex, before: 0, after: air)
         }
         result[QuotedCodeAttribute.self] = QuotedCodeBox(fill: NSColor(theme.codeBackgroundColor), leading: leading,
                                                          verticalPadding: scaled(Metrics.verticalPadding),
-                                                         cornerRadius: Metrics.cornerRadius)
+                                                         cornerRadius: Metrics.cornerRadius, language: language)
         return result
     }
 
@@ -1641,7 +1637,8 @@ struct MarkdownRenderer: Sendable {
     static func quotedBodyLinesIndexed(_ content: String, codeBlocks: Bool = true)
         -> (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]) {
         let raw = content.components(separatedBy: "\n")
-        guard codeBlocks, content.contains("```") || content.contains("~~~") else {
+        guard codeBlocks, containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
+                || containsRun(of: UInt8(ascii: "~"), count: 3, in: content) else {
             return (raw, textLines(raw[...]))
         }
         let fences = MarkdownBlockParser.quoteBodyFences(raw)
@@ -1666,6 +1663,23 @@ struct MarkdownRenderer: Sendable {
         return (raw, result)
     }
 
+    /// Whether `text` holds `count` `byte`s in a row (```` ``` ````, `~~~`,
+    /// `$$`) — a byte scan: Foundation's `contains` pays a bridge on every
+    /// call, and a quote's body is read for these on every line of every
+    /// quote (it cost a quote-heavy document 3 % of its parse).
+    static func containsRun(of byte: UInt8, count: Int, in text: some StringProtocol) -> Bool {
+        var run = 0
+        for unit in text.utf8 {
+            guard unit == byte else {
+                run = 0
+                continue
+            }
+            run += 1
+            if run == count { return true }
+        }
+        return false
+    }
+
     /// The shown lines of `lines` (body lines, indices as in the body):
     /// joined, a paragraph made only of `$$…$$` formulas as its formulas.
     private static func textLines(_ lines: ArraySlice<String>) -> [(line: QuotedBodyLine, first: Int)] {
@@ -1674,7 +1688,7 @@ struct MarkdownRenderer: Sendable {
         func shown(_ joined: [(line: String, first: Int)], from offset: Int) -> [(line: QuotedBodyLine, first: Int)] {
             joined.map { (isBlankLine($0.line) ? .blank : .text($0.line), start + offset + $0.first) }
         }
-        guard raw.contains(where: { $0.contains("$$") }) else {
+        guard raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) else {
             return shown(joinSoftBreaksIndexed(raw, quoteBody: true), from: 0)
         }
         var result: [(line: QuotedBodyLine, first: Int)] = []

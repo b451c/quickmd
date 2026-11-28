@@ -819,6 +819,57 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(try colour("> ```text\n> let a = \"s\"\n> ```", at: "let"), role(theme.textColor))
     }
 
+    /// The colours are painted on the converted string
+    /// (`BlockTextConverter.paintingQuotedCode`) on every path a body takes
+    /// — without formulas, with an inline formula, with a display formula,
+    /// in an alert — and each block by its own language (two blocks one
+    /// after the other are two boxes).
+    func testAQuotesFenceIsPaintedOnEveryConversionPath() throws {
+        func colour(_ markdown: String, at word: String) throws -> NSColor? {
+            let body = try quoteBody(markdown)
+            let at = (body.string as NSString).range(of: word).location
+            XCTAssertNotEqual(at, NSNotFound, word)
+            return (body.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor)?.usingColorSpace(.sRGB)
+        }
+        let keyword = NSColor(theme.keywordColor).usingColorSpace(.sRGB)
+        let text = NSColor(theme.textColor).usingColorSpace(.sRGB)
+        let fence = "> ```swift\n> let code = 1\n> ```"
+        XCTAssertEqual(try colour("> plain\n>\n" + fence, at: "let"), keyword)
+        XCTAssertEqual(try colour("> with $x^2$ inline\n>\n" + fence, at: "let"), keyword)
+        XCTAssertEqual(try colour("> $$x^2$$\n>\n" + fence, at: "let"), keyword)
+        XCTAssertEqual(try colour("> [!NOTE]\n> a note\n>\n" + fence, at: "let"), keyword)
+        let two = "> ```swift\n> let first = 1\n> ```\n> ```text\n> let second = 2\n> ```"
+        XCTAssertEqual(try colour(two, at: "let first"), keyword)
+        XCTAssertEqual(try colour(two, at: "let second"), text)
+    }
+
+    /// Cost (work, not the clock): the renderer's string for a fenced block
+    /// carries no token runs — at most three runs (the first line's style,
+    /// the lines between, the last line's), whatever its length; the
+    /// colours come from the converter. Token runs built in an
+    /// `AttributedString` more than doubled a quote-heavy document's parse.
+    func testTheRendererBuildsAQuotesFenceInAtMostThreeRuns() {
+        let renderer = MarkdownRenderer(theme: theme)
+        let lines = (1...40).map { "let value\($0) = \"s\" + 1 // \($0)" }
+        let block = renderer.quotedCode(lines, language: "swift")
+        XCTAssertLessThanOrEqual(block.runs.count, 3)
+        XCTAssertEqual(renderer.quotedCode(["let a = 1"], language: "swift").runs.count, 1)
+        XCTAssertEqual(renderer.quotedCode(["let a = 1", "let b = 2"], language: "swift").runs.count, 2)
+    }
+
+    /// The quote path's checks for ```` ``` ````, `~~~` and `$$` read bytes
+    /// (`containsRun`): a run of exactly that many, anywhere, longer runs too.
+    func testTheBodysFenceAndFormulaChecksReadRuns() {
+        let backtick = UInt8(ascii: "`"), dollar = UInt8(ascii: "$")
+        XCTAssertTrue(MarkdownRenderer.containsRun(of: backtick, count: 3, in: "a ```swift"))
+        XCTAssertTrue(MarkdownRenderer.containsRun(of: backtick, count: 3, in: "````"))
+        XCTAssertFalse(MarkdownRenderer.containsRun(of: backtick, count: 3, in: "`` ` ``"))
+        XCTAssertTrue(MarkdownRenderer.containsRun(of: dollar, count: 2, in: "é $$x$$"))
+        XCTAssertFalse(MarkdownRenderer.containsRun(of: dollar, count: 2, in: "$5 and $10"))
+        XCTAssertFalse(MarkdownRenderer.containsRun(of: dollar, count: 2, in: ""))
+        XCTAssertTrue(MarkdownRenderer.containsRun(of: dollar, count: 2, in: "x$$"[...]))
+    }
+
     /// The box stands at the body's margin, its text a padding in; a block
     /// a list item of the body owns (its fence at the item's text column)
     /// stands at the item's text.
