@@ -620,6 +620,62 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(code?.headIndent ?? -1, item?.headIndent ?? -2, accuracy: 0.01, "the item's code at its text")
     }
 
+    /// A quote's fenced block is over at its closing line (CommonMark): the
+    /// line after it starts afresh, as the quote's `QuoteTip` (the block
+    /// loop, the definitions pre-pass) reads it, instead of going on with
+    /// the code's line — `> ```⏎> code⏎> ```⏎> more` drew "code more" (1.16
+    /// too). GitHub: `<blockquote><pre><code>code</code></pre><p>more</p></blockquote>`;
+    /// after an item's fence the item's paragraph (`<li><p>nnn a</p><pre>…</pre><p>more</p></li>`);
+    /// `2. b` after the quote's fence is a new list, numbered 2.
+    func testTheLineAfterAQuotesFenceStartsAfresh() throws {
+        let cases: [(String, [String])] = [
+            ("> ```\n> code\n> ```\n> more", ["code", "more"]),
+            ("> - nnn a\n> ```\n> code\n> ```\n> more", ["• nnn a", "code", "more"]),
+            ("> nnn text\n> ```\n> code\n> ```\n> more", ["nnn text", "code", "more"]),
+            ("> [!NOTE]\n> ```\n> code\n> ```\n> more", ["code", "more"]),
+            ("> 1. nnn a\n> ```\n> code\n> ```\n> 2. nnn b", ["1. nnn a", "code", "2. nnn b"]),
+        ]
+        let renderer = MarkdownRenderer(theme: theme)
+        for (markdown, expected) in cases {
+            let body = try quoteBody(markdown)
+            XCTAssertEqual(lines(body), expected, markdown.debugDescription)
+            let text = body.string as NSString
+            if let after = expected.last, after == "more" {
+                let style = body.attribute(.paragraphStyle, at: text.range(of: "more").location, effectiveRange: nil)
+                    as? NSParagraphStyle
+                XCTAssertEqual(style?.headIndent ?? 0, 0, "\(markdown.debugDescription): at the quote's margin")
+            }
+            let content = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                switch block.content {
+                case .blockquote(let content, _), .alert(_, let content): return content
+                default: return nil
+                }
+            }.first)
+            let printed = renderer.printedQuotedBody(content).map { line -> String in
+                if case .text(let text) = line { return String(text.characters) }
+                return " "
+            }
+            XCTAssertEqual(printed, expected, "\(markdown.debugDescription): print")
+        }
+        // After the item's own fence: the item's paragraph, drawn as the
+        // item's later paragraph after a blank line is (same characters,
+        // same first and wrapped x).
+        let own = try quoteBody("> - nnn a\n>   ```\n>   code\n>   ```\n>   more")
+        let reference = try quoteBody("> - nnn a\n>\n>   more")
+        XCTAssertEqual(lines(own).count, 3, lines(own).debugDescription)
+        XCTAssertEqual(lines(own).last, lines(reference).last)
+        func style(_ string: NSAttributedString) -> NSParagraphStyle? {
+            let at = (string.string as NSString).range(of: "more").location
+            return string.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle
+        }
+        let item = own.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertGreaterThan(item?.headIndent ?? 0, 0, "the item hangs")
+        XCTAssertEqual(style(own)?.headIndent ?? -1, item?.headIndent ?? -2, accuracy: 0.01, "at the item's text")
+        XCTAssertEqual(style(own)?.headIndent ?? -1, style(reference)?.headIndent ?? -2, accuracy: 0.01)
+        XCTAssertEqual(style(own)?.firstLineHeadIndent ?? -1, style(reference)?.firstLineHeadIndent ?? -2,
+                       accuracy: 0.01, "its first line as the item's later paragraph's")
+    }
+
     /// The definition pre-pass reads that fence as the block loop now draws
     /// it (`QuoteTip`, the quote branch's reader of a body's fences): a
     /// `[x]: /u` inside it is the fence's text, defining nothing, and one

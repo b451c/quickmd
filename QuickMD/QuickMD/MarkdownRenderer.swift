@@ -484,13 +484,14 @@ struct MarkdownRenderer: Sendable {
     ///
     /// A paragraph line loses the white space it starts with
     /// (`paragraphLine`); `quoteBody`: the lines are a quote's or an alert's
-    /// body, which draws no indented code. `bodyFenceOpens`: which of
-    /// `lines` open a fenced block, read over the WHOLE body
-    /// (`quoteBodyFences`) — given when `lines` is a part of it, where a
-    /// fence's closing line could look like an opening one; read from
-    /// `lines` when nil.
+    /// body, which draws no indented code. `bodyFences`: which of `lines`
+    /// open a fenced block and after which one is over
+    /// (`quoteBodyFenceEdges`), read over the WHOLE body — given when
+    /// `lines` is a part of it, where a fence's closing line could look
+    /// like an opening one; read from `lines` when nil.
     static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false,
-                                      bodyFenceOpens: [Bool]? = nil) -> [(line: String, first: Int)] {
+                                      bodyFences: (opens: [Bool], closes: [Bool])? = nil)
+        -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
         // Inside a paragraph that is not a list item's, until a blank or
@@ -508,14 +509,25 @@ struct MarkdownRenderer: Sendable {
         // The items of these lines, each line read as it is joined here.
         var nesting = ListNesting()
         // A quote's or an alert's body: the lines that open a fenced block
-        // (`quoteBodyFences`, the ONE reader of a body's fences).
-        let fenceOpens = quoteBody ? bodyFenceOpens ?? MarkdownBlockParser.quoteBodyFences(lines).opens : []
+        // and those it is over after (`quoteBodyFences`, the ONE reader of
+        // a body's fences).
+        let fences = quoteBody ? bodyFences ?? quoteBodyFenceEdges(lines) : (opens: [], closes: [])
 
         for (index, line) in lines.enumerated() {
+            if quoteBody, index > 0, fences.closes[index - 1] {
+                // The fenced block is over at its closing line (CommonMark):
+                // this line goes on with nothing — a paragraph, an item
+                // (`2. b` too) or a block starts here, as the quote's
+                // `QuoteTip` reads it (the block loop, the definitions
+                // pre-pass), never more of the code's line.
+                openParagraph = false
+                inParagraph = false
+                inPlainParagraph = false
+            }
             let kind = classify(line)
             let markers = kind == .listItem ? itemMarkers(line) : []
             let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
-            if quoteBody, fenceOpens[index] {
+            if quoteBody, fences.opens[index] {
                 // A fence opening is no paragraph continuation (CommonMark:
                 // it interrupts a paragraph, and short of an item's text
                 // column it ends the item, as the document's block loop
@@ -1541,15 +1553,16 @@ struct MarkdownRenderer: Sendable {
         var paragraphStart = 0
         // The body's fences, read over all of it: a fence its blank lines cut
         // into several paragraphs here is still one (its closing line opens
-        // nothing), as without `$$`.
-        let fenceOpens = MarkdownBlockParser.quoteBodyFences(raw).opens
+        // nothing, a line in it ends nothing), as without `$$`.
+        let fences = quoteBodyFenceEdges(raw)
         func flush() {
             guard !paragraph.isEmpty else { return }
             if let formulas = displayFormulas(paragraph) {
                 result.append(contentsOf: formulas.map { (.displayMath(latex: $0), paragraphStart) })
             } else {
-                let opens = Array(fenceOpens[paragraphStart..<paragraphStart + paragraph.count])
-                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph, quoteBody: true, bodyFenceOpens: opens),
+                let lines = paragraphStart..<paragraphStart + paragraph.count
+                let edges = (opens: Array(fences.opens[lines]), closes: Array(fences.closes[lines]))
+                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph, quoteBody: true, bodyFences: edges),
                                                 from: paragraphStart))
             }
             paragraph = []
@@ -1565,6 +1578,18 @@ struct MarkdownRenderer: Sendable {
         }
         flush()
         return (raw, result)
+    }
+
+    /// The fenced blocks of a quote's or an alert's body (its lines, the
+    /// markers taken off), as `quoteBodyFences` reads them: `opens[i]`, line
+    /// `i` opens one; `closes[i]`, one is over after line `i` — its closing
+    /// line (or the body's last line, inside an unclosed one).
+    static func quoteBodyFenceEdges(_ lines: [String]) -> (opens: [Bool], closes: [Bool]) {
+        let fences = MarkdownBlockParser.quoteBodyFences(lines)
+        let closes = fences.inside.indices.map { index in
+            fences.inside[index] && (index + 1 == lines.count || !fences.inside[index + 1])
+        }
+        return (fences.opens, closes)
     }
 
     /// The indices of `raw` (a quote or alert body's lines) that
