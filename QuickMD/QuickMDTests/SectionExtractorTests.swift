@@ -335,7 +335,8 @@ final class SectionExtractorTests: XCTestCase {
         XCTAssertEqual(shown, ["Link text", "Coll", "Short", "Link text", "Note\u{00B9} here",
                                "Bold and [c][r]", "A & B"])
         XCTAssertEqual(rendered.map { heading in heading.runs.compactMap { $0.link?.absoluteString } }, [
-            ["https://e.x/r"], ["https://e.x/c"], ["https://e.x/s"], ["https://e.x/r"], [],
+            ["https://e.x/r"], ["https://e.x/c"], ["https://e.x/s"], ["https://e.x/r"],
+            [FootnoteLinks.noteURL(1).absoluteString],   // the reference links to its note (v1.17)
             ["https://e.x/r"], ["https://e.x/r"],
         ])
 

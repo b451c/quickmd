@@ -189,10 +189,26 @@ final class ListMarkerTests: XCTestCase {
         }
     }
 
-    /// `text` (what the pre-1.17 readers drew after the marker of `line`)
-    /// with the tabs in its leading white space as the spaces they stand for
-    /// (columns counted from the line's start): the one change made to the
-    /// drawn text since (`testATabAfterAMarkerIsDrawnAsSpaces`).
+    /// `text` (what the pre-1.17 readers drew after the marker of `line`) as
+    /// 1.17 draws it, the two changes made since: one to four columns of
+    /// white space after the marker are the marker's ONE space, so the text
+    /// starts at its first character (the content starts at the old reader's
+    /// content column); five or more are the content's own indentation, its
+    /// tabs drawn as the spaces they stand for
+    /// (`testOneToFourColumnsAfterAMarkerDrawAsOneSpace`).
+    private static func drawnSince117(_ text: String, in line: String) -> String {
+        let white = text.prefix(while: { $0 == " " || $0 == "\t" })
+        guard !white.isEmpty, white.count < text.count else { return leadingTabsExpanded(text, in: line) }
+        var column = 0
+        for character in line.prefix(line.count - text.count + white.count) {
+            column += character == "\t" ? 4 - column % 4 : 1
+        }
+        return column == Pre117.contentColumn(ofItem: line) ? String(text.dropFirst(white.count))
+                                                             : leadingTabsExpanded(text, in: line)
+    }
+
+    /// `text` with the tabs in its leading white space as the spaces they
+    /// stand for (columns counted from the line's start).
     private static func leadingTabsExpanded(_ text: String, in line: String) -> String {
         let white = text.prefix(while: { $0 == " " || $0 == "\t" })
         guard white.contains("\t") else { return text }
@@ -249,7 +265,7 @@ final class ListMarkerTests: XCTestCase {
             checked += 1
             let drawn = MarkdownRenderer.drawnItem(line, markers: [marker])
             let old = Pre117.drawn(line)
-            XCTAssertEqual(drawn.text, old.map { Self.leadingTabsExpanded($0.text, in: line) }, s.debugDescription)
+            XCTAssertEqual(drawn.text, old.map { Self.drawnSince117($0.text, in: line) }, s.debugDescription)
             XCTAssertEqual(drawn.task, old?.task, s.debugDescription)
             if case .ordered(let number, let delimiter) = marker.kind {
                 XCTAssertEqual(number, Pre117.number(line)?.0, s.debugDescription)
@@ -388,13 +404,14 @@ final class ListMarkerTests: XCTestCase {
         // A line without `>` after a quote's empty item is not the quote's:
         // <blockquote><ul><li></li></ul></blockquote><p>b</p>
         XCTAssertEqual(try rows("> -\nb"), ["blockquote", "b"])
-        // Inside the quote (whose lines QuickMD draws literally) the empty
-        // item is a line of its own, not "- b":
+        // Inside the quote the empty item is a line of its own, not "• b"
+        // (a list line in a quote is drawn as outside since 1.17):
         // <blockquote><ul><li></li></ul><p>b</p></blockquote>
         guard case .blockquote(let quote, _) = try XCTUnwrap(parse("> - \n> b").first).content else {
             return XCTFail("quote")
         }
-        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters), "-\nb")
+        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters), "• \nb",
+                       "the empty item's bullet as outside a quote (\"• \")")
         // Against the document, an empty item ends a quote and a footnote:
         // <blockquote><p>a</p></blockquote><ol><li></li></ol>
         XCTAssertEqual(try rows("> a\n1."), ["blockquote", "1."])
@@ -404,7 +421,7 @@ final class ListMarkerTests: XCTestCase {
         // <ol><li></li></ol><p>x<sup>1</sup></p>… the note is "a"
         let footnote = try rows("[^1]: a\n1.\n\nx[^1]")
         XCTAssertEqual(footnote.first, "1.")
-        XCTAssertTrue(footnote.last?.hasSuffix("1. a") == true, "\(footnote)")
+        XCTAssertTrue(footnote.last?.hasSuffix("1. a" + FootnoteLinks.backLinkText) == true, "\(footnote)")   // v1.17
     }
 
     /// An empty item cannot interrupt a paragraph: under plain text it is
@@ -468,18 +485,19 @@ final class ListMarkerTests: XCTestCase {
         // A bullet always could: <ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul>
         XCTAssertEqual(try rows("- a\n\n  b\n- c"), ["• a", "b", "• c"])
         // Inside a quote, whose body is drawn as its lines, the same lines
-        // (the quote's joining reads the items of its own body):
+        // (the quote's joining reads the items of its own body; a
+        // paragraph's leading spaces are no text since 1.17, `paragraphStart`):
         // <blockquote><ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul></blockquote>
-        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> - c\nlazy"), ["- a", "", "  b", "- c lazy"])
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> - c\nlazy"), ["- a", "", "b", "- c lazy"])
         // <blockquote><ol><li><p>a</p><p>b</p></li><li><p>x</p></li></ol></blockquote>
-        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n> 2. x"), ["1. a", "", "   b", "2. x"])
+        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n> 2. x"), ["1. a", "", "b", "2. x"])
         // <blockquote><ul>…</ul><ol start="2"><li>x</li></ol></blockquote>
-        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 2. x"), ["- a", "", "  b", "2. x"])
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 2. x"), ["- a", "", "b", "2. x"])
         // An empty item too (round 2 fixed it only outside quotes):
         // <blockquote><ul>…</ul><ol><li></li></ol></blockquote>
-        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 1."), ["- a", "", "  b", "1."])
+        XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 1."), ["- a", "", "b", "1."])
         // <blockquote><ol><li><p>a</p><p>b<br>2. x</p></li></ol></blockquote>
-        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n>    2. x"), ["1. a", "", "   b 2. x"])
+        XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n>    2. x"), ["1. a", "", "b 2. x"])
         // <blockquote><p>para<br>2. x</p></blockquote>
         XCTAssertEqual(try quoteLines("> para\n> 2. x"), ["para 2. x"])
         // Inside the item's column it is the paragraph's text:
@@ -510,13 +528,57 @@ final class ListMarkerTests: XCTestCase {
         }
     }
 
-    /// The white space after a marker is drawn as spaces: a tab stands for
-    /// the columns up to its tab stop (GitHub: `-⇥⇥x` is an item whose
-    /// content is the indented code "  x"; QuickMD draws the text with its
-    /// indent, as `-      x` always was). A raw tab jumped to the text
-    /// view's own tab stop.
-    func testATabAfterAMarkerIsDrawnAsSpaces() throws {
-        for (markdown, drawn) in [("-\t\tx", "•     x"), ("- \tx", "•   x"), ("1.\t\tx", "1.     x")] {
+    /// One to four columns of white space after a marker are the marker's
+    /// ONE space: the text is drawn right after it, as when one space was
+    /// written (GitHub: `-   a` is `<li>a</li>`; until 1.17 QuickMD drew
+    /// the extra spaces, the text up to three spaces right of its list's).
+    /// Bullets, ordered markers, tasks (before and after the box) and tabs
+    /// alike, in a quote too. What belongs to the item is unchanged (the
+    /// content column counts those columns): a later paragraph at it is the
+    /// item's and now stands under the first line's text. Five or more
+    /// columns are the content's own indentation (indented code, D44; GitHub
+    /// `-⇥⇥x` is an item holding the code "  x"): drawn as before, a tab as
+    /// the spaces it stands for, never a raw tab.
+    func testOneToFourColumnsAfterAMarkerDrawAsOneSpace() throws {
+        let cases: [(written: [String], as: String)] = [
+            (["-  a", "-   a", "-    a", "*   a", "+  a", "-\ta", "- \ta", "-  \ta"], "- a"),
+            (["1.  a", "1.   a", "1.\ta", "1. \ta"], "1. a"),
+            (["1)    a", "1)\ta"], "1) a"),
+            (["10.  a", "10.\ta"], "10. a"),
+            (["-   [ ] task", "- [ ]   task", "-\t[ ]\ttask"], "- [ ] task"),
+            (["-  [x] done", "- [x]    done"], "- [x] done"),
+            (["  -   nested", "  -\tnested"], "  - nested"),
+        ]
+        /// A quote's body as drawn.
+        func quoted(_ markdown: String) throws -> String {
+            guard case .blockquote(let quote, _) = try XCTUnwrap(parse(markdown).first).content else {
+                XCTFail("a quote: \(markdown.debugDescription)")
+                return ""
+            }
+            return String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters)
+        }
+        for (written, oneSpace) in cases {
+            for markdown in written {
+                XCTAssertEqual(try rows("Intro\n\n" + markdown), try rows("Intro\n\n" + oneSpace), markdown.debugDescription)
+                XCTAssertEqual(try firstTextX(markdown), try firstTextX(oneSpace), markdown.debugDescription)
+                XCTAssertEqual(try quoted("> " + markdown), try quoted("> " + oneSpace), markdown.debugDescription)
+            }
+        }
+        // The content column is unchanged: `b` at it is the item's paragraph
+        // (`<li><p>a</p><p>b</p></li>`) and stands under `a`; short of it, it
+        // is not (`<ul><li>a</li></ul><p>b</p>`).
+        XCTAssertEqual(ListMarker.read("-   a")?.contentColumn, 4)
+        let owned = parse("-   a\n\n    b"), outside = parse("-   a\n\n  b")
+        XCTAssertEqual(try rows("-   a\n\n    b"), ["• a", "b"])
+        XCTAssertEqual(try rows("-   a\n\n  b"), ["• a", "b"])
+        XCTAssertNotNil(try paragraphs(owned[1]).first?.style, "the item's paragraph")
+        XCTAssertNil(try paragraphs(outside[1]).first?.style, "not the item's")
+        let measured = BlockHeightMeasurer.measure(blocks: owned, theme: theme, fontScale: 1, contentWidth: 640, math: nil)
+        XCTAssertEqual(try xOf("a", paragraph: 0, in: XCTUnwrap(measured.converted[owned[0].id])),
+                       try xOf("b", paragraph: 0, in: XCTUnwrap(measured.converted[owned[1].id])), accuracy: 0.5,
+                       "the item's later paragraph stands under its text")
+        // Five or more columns: as before.
+        for (markdown, drawn) in [("-\t\tx", "•     x"), ("1.\t\tx", "1.     x"), ("-     x", "•     x")] {
             let text = try rows(markdown).joined()
             XCTAssertFalse(text.contains("\t"), markdown.debugDescription)
             XCTAssertEqual(text, drawn, markdown.debugDescription)
