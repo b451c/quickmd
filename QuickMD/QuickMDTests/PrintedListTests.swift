@@ -80,6 +80,9 @@ import AppKit
 ///   without its hang → `testANotesDisplayFormulaPrintsInItsHangingColumn`.
 /// - print's measure converted AppKit-only (a task box's tag dropped, as on
 ///   32e5edd) → `testATaskLineIsMeasuredAsTallAsItPrints`.
+/// - every scalar of the right-to-left blocks taken as strong (as on
+///   32e5edd), and a combining mark taken as a left-to-right letter →
+///   `testOnlyAStrongLetterDecidesThatAParagraphRunsRightToLeft`.
 final class PrintedListTests: XCTestCase {
 
     /// `PDFExportManager.contentWidth`: US Letter less two 40 pt margins.
@@ -1111,6 +1114,41 @@ final class PrintedListTests: XCTestCase {
         }
         XCTAssertEqual(rightToLeft, 6, "six right-to-left paragraphs: three items, an ordered item, two notes")
         XCTAssertGreaterThanOrEqual(leftToRight, 4, "the left-to-right items and notes still hang")
+    }
+
+    /// Only a strong right-to-left LETTER (or a right-to-left / Arabic letter
+    /// mark) decides that a paragraph runs right to left; a byte order mark
+    /// (U+FEFF, bidi BN) and a combining mark — a Hebrew point, an Arabic
+    /// haraka (NSM) — are skipped, as the bidi rules skip them, and the next
+    /// strong character decides (rev-t2 on 32e5edd: an item starting with
+    /// one of them, then Latin, took the right-to-left path). A combining
+    /// mark is no left-to-right letter either: a point before Hebrew letters
+    /// still runs right to left. Through the pieces too: such a Latin item
+    /// hangs.
+    func testOnlyAStrongLetterDecidesThatAParagraphRunsRightToLeft() throws {
+        let style = NSParagraphStyle()
+        func runsRightToLeft(_ text: String) -> Bool {
+            let string = AttributedString(text)
+            return PrintedText.runsRightToLeft(string[string.startIndex..<string.endIndex], style: style)
+        }
+        let cases: [(String, Bool)] = [
+            ("\u{FEFF}nnn", false), ("\u{05B0}nnn", false), ("\u{064E}nnn", false), ("\u{0591}nnn", false),
+            ("• \u{FEFF}nnn", false), ("\u{05B0}שלום", true), ("\u{064E}عربي", true), ("\u{FEFF}עברית", true),
+            // Controls: letters, marks of direction, digits.
+            ("שלום nnn", true), ("nnn שלום", false), ("عربي nnn", true), ("\u{200F}nnn", true),
+            ("\u{061C}nnn", true), ("\u{200E}שלום", false), ("١٢٣ nnn", false), ("١٢٣ عربي", true), ("1. ", false),
+        ]
+        for (text, expected) in cases {
+            XCTAssertEqual(runsRightToLeft(text), expected, text.unicodeScalars.map { String($0.value, radix: 16) }
+                .joined(separator: " "))
+        }
+        for start in ["\u{FEFF}", "\u{05B0}"] {
+            let block = try XCTUnwrap(Self.parse("- \(start)nnn \(Self.words)").first)
+            guard case .text(let attributed) = block.content else { return XCTFail("a text block") }
+            let pieces = try XCTUnwrap(PrintedText.pieces(of: attributed))
+            XCTAssertTrue(pieces.contains { if case .hanging = $0 { return true } else { return false } }, start)
+            XCTAssertFalse(pieces.contains { if case .rightToLeft = $0 { return true } else { return false } }, start)
+        }
     }
 
     // MARK: - Footnotes on paper

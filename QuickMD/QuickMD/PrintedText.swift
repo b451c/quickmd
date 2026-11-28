@@ -335,8 +335,10 @@ enum PrintedText {
     /// direction follows: a Hebrew, Arabic, Syriac, Thaana, N'Ko… letter or
     /// a right-to-left mark before any left-to-right letter. Digits,
     /// punctuation, spaces and markers are not strong (a note's "1. ", an
-    /// item's "• ", a task's box), so the text after them decides. (P2's
-    /// skipping of isolate runs is not modelled: no renderer output has one.)
+    /// item's "• ", a task's box), nor a byte order mark or a combining mark
+    /// (a Hebrew point, an Arabic haraka: bidi BN, NSM), so what follows them
+    /// decides. (P2's skipping of isolate runs is not modelled: no renderer
+    /// output has one.)
     static func runsRightToLeft(_ paragraph: AttributedSubstring, style: NSParagraphStyle) -> Bool {
         switch style.baseWritingDirection {
         case .rightToLeft: return true
@@ -345,20 +347,40 @@ enum PrintedText {
         }
         for scalar in paragraph.unicodeScalars {
             if isStrongRightToLeft(scalar) { return true }
-            if scalar.value == 0x200E || scalar.properties.isAlphabetic { return false }   // LRM, a letter
+            if scalar.value == 0x200E || isLeftToRightLetter(scalar) { return false }   // LRM, a letter
         }
         return false
     }
 
-    /// A strong right-to-left character (bidi class R or AL): the letters
-    /// of the right-to-left blocks — their digits excluded (weak: AN, EN) —
-    /// and the right-to-left and Arabic letter marks.
+    /// A strong right-to-left character (bidi class R or AL): a LETTER of
+    /// the right-to-left blocks, and the right-to-left and Arabic letter
+    /// marks. Nothing else in those blocks decides (rev-t2 on 32e5edd): not
+    /// their combining marks (NSM: a Hebrew point, an Arabic haraka), digits
+    /// (AN, EN), signs and punctuation, nor U+FEFF (BN), at the end of the
+    /// presentation forms.
     private static func isStrongRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        case 0x0660...0x0669, 0x06F0...0x06F9: return false                  // Arabic-Indic digits
-        case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF,
-             0x10800...0x10FFF, 0x1E800...0x1EFFF: return true                // Hebrew … Arabic, presentation forms
         case 0x200F, 0x061C: return true                                      // RLM, ALM
+        case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF,
+             0x10800...0x10FFF, 0x1E800...0x1EFFF: return isLetter(scalar)    // Hebrew … Arabic, presentation forms
+        default: return false
+        }
+    }
+
+    /// A left-to-right letter, as far as `runsRightToLeft` asks (a scalar
+    /// `isStrongRightToLeft` did not take): alphabetic, but no combining
+    /// mark — Hebrew points and Arabic harakat are alphabetic in Unicode yet
+    /// take their direction from the letter they sit on.
+    private static func isLeftToRightLetter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .enclosingMark: return false
+        default: return scalar.properties.isAlphabetic
+        }
+    }
+
+    private static func isLetter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter: return true
         default: return false
         }
     }
