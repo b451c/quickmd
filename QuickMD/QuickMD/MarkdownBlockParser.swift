@@ -1496,7 +1496,8 @@ struct MarkdownBlockParser: Sendable {
                     note.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
                 }
                 note.append(AttributedString("\n"))
-                FootnoteHang.apply(to: &note, prefixWidth: prefixWidths[index], hang: hang)
+                FootnoteHang.apply(to: &note, prefixLength: prefixes[index].characters.count,
+                                   prefixWidth: prefixWidths[index], hang: hang)
                 footnoteText.append(note)
             }
 

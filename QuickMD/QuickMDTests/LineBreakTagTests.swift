@@ -871,7 +871,7 @@ final class HardBreakPlacesTests: XCTestCase {
     }
 
     /// Copy writes the line after a hard break under its item's text, with
-    /// the characters print starts it with (`markBreaks`) — what copy wrote
+    /// the characters `markBreaks` marks the break with — what copy wrote
     /// before T5p, when the break was a new paragraph starting with them: in
     /// an item, nested items (each level its own indent), an ordered and a
     /// task item, an item's later paragraph, items in quotes, definitions.

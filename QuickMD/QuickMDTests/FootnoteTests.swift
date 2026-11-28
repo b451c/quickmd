@@ -434,6 +434,32 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(notes(parse("R[^a]\n\n  [^a]: note\n\n    four\n\n      six\n")), ["1. note", "four", "six"])
     }
 
+    /// A definition at the margin after a list whose sub-list starts left of
+    /// its parent's text (`  - x` under `1. a`) closes every item: it is a
+    /// top-level definition and goes on at 4 columns (`four`), as on GitHub
+    /// and before the one list tree (T5j, 1.17).
+    func testADefinitionAtTheMarginAfterAShortSubListGoesOnAtFour() {
+        let blocks = parse("Ref[^n].\n\n1. a\n  - x\n\n[^n]: note\n\n    four\n")
+        XCTAssertEqual(notes(blocks), ["1. note", "four"])
+        XCTAssertFalse(bodyTexts(blocks).joined(separator: "|").contains("four"), bodyTexts(blocks).description)
+    }
+
+    /// RECORDED LIMIT (1.17, T5j review finding 2): `  - x` two columns
+    /// under `1.` (short of its text) is drawn nested under it, so `1.`
+    /// stays open (`ListNesting`, one tree) and `   [^n]: note` at its
+    /// text is a definition IN item 1: it goes on at 3 + 4 columns, and
+    /// `    four` (one column past the item's text) is item 1's paragraph.
+    /// GitHub and QuickMD before 1.17 had ended the numbered list at
+    /// `  - x` (CommonMark), read the definition at the top level and kept
+    /// `four` in the note. Restoring that needs a second view of which
+    /// items CommonMark closed, the second tree T5j removed. No word is
+    /// lost: `four` is drawn in the item.
+    func testRecordedLimitADefinitionAtTheTextOfAParentKeptOpenGoesOnFromThatText() {
+        let blocks = parse("Ref[^n].\n\n1. a\n  - x\n\n   [^n]: note\n\n    four\n")
+        XCTAssertEqual(notes(blocks), ["1. note"])
+        XCTAssertTrue(bodyTexts(blocks).joined(separator: "|").contains("four"), bodyTexts(blocks).description)
+    }
+
     /// R3: references are read as the renderer reads a paragraph, soft
     /// breaks joined — a code span over a line break hides `[^a]` (GitHub
     /// `<code>code [^a]</code> and{b=1}`, only B listed). Strikethrough and

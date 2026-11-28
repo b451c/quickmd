@@ -1412,11 +1412,14 @@ extension RendererTests {
                 return line
             }
         }
-        /// The task box's layout tag (`TaskBoxAttribute`, T5h) splits a run
-        /// without changing its look; `FontTests` pins it.
+        /// The task box's layout tag (`TaskBoxAttribute`, T5h) and print's
+        /// mark on a hanging paragraph's prefix (`HangingPrefixAttribute`,
+        /// T3a) split a run without changing its look; `FontTests` and
+        /// `PrintedListTests` pin them.
         func withoutTaskBoxTag(_ attributed: AttributedString) -> AttributedString {
             var result = attributed
             result[result.startIndex..<result.endIndex][TaskBoxAttribute.self] = nil
+            result[result.startIndex..<result.endIndex][HangingPrefixAttribute.self] = nil
             return result
         }
         var lines: [String] = []

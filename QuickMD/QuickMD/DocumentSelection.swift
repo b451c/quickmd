@@ -604,12 +604,12 @@ enum DocumentCopyBuilder {
     }
 
     /// `text` as plain text: every break (U+2028) a new line, and after a
-    /// break in an item or a definition the characters its line starts with
-    /// in print (`CopiedLineLeadAttribute`, `MarkdownRenderer.markBreaks`):
-    /// plain text has no hanging indent, so `- a␣␣⏎  b` pastes as
-    /// "• a⏎    b", the second line under the item's text, as print shows it
-    /// and as copy wrote it before T5p (a hard break was then a new
-    /// paragraph that started with those characters). A line the break
+    /// break in an item or a definition the characters `markBreaks` marks
+    /// it with (`CopiedLineLeadAttribute`: the item's text column in
+    /// spaces): plain text has no hanging indent, so `- a␣␣⏎  b` pastes as
+    /// "• a⏎    b", the second line under the item's text, where the window
+    /// and print draw it and as copy wrote it before T5p (a hard break was
+    /// then a new paragraph that started with those characters). A line the break
     /// leaves empty (another break, the end) gets none: an empty line is
     /// copied empty (`emptyWhitespaceLines`). One pass over the breaks.
     private static func plainText(of text: NSAttributedString) -> String {

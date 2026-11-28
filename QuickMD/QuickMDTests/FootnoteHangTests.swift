@@ -135,8 +135,8 @@ final class FootnoteHangTests: XCTestCase {
     }
 
     /// The style's own numbers say where the number and the text go — what
-    /// print reads when it hangs a paragraph (fix/print-lists' rule: the
-    /// marked prefix at `firstLineHeadIndent`, the text at `headIndent`):
+    /// print reads when it hangs a paragraph (`PrintedText`: the marked
+    /// prefix at `firstLineHeadIndent`, the text at `headIndent`):
     /// for every note, `firstLineHeadIndent` + its "N. " = `headIndent` =
     /// the hang on its first paragraph, and both = the hang on every later
     /// line. Read from the list's string at two zooms, never recomputed.
@@ -164,6 +164,46 @@ final class FootnoteHangTests: XCTestCase {
                 paragraphs += 1
             }
             XCTAssertEqual(paragraphs, notes.count + 4, "ten notes; later lines: two list lines, a code line, a paragraph")
+        }
+    }
+
+    /// On paper the notes hang as in the window: every note's first
+    /// paragraph prints as a hanging paragraph — its "N. " (the marked
+    /// prefix, `HangingPrefixAttribute`) in the number column at
+    /// `firstLineHeadIndent`, its text at the hang — read by `PrintedText`
+    /// from the list's own style, never recomputed; every later line of a
+    /// note (equal indents, no mark) prints at the hang by print's own rule;
+    /// the rule prints as before, in the whole column. On the list print
+    /// draws (`PrintPreparation.printable`: no back links). By ink:
+    /// `PrintedListTests.testPrintedFootnotesHangAsInTheWindow`.
+    func testOnPaperEveryNoteHangs() throws {
+        let blocks = PrintPreparation.printable(MarkdownBlockParser(theme: theme, fontScale: 1).parse(Self.document))
+        guard let block = blocks.last, block.isFootnoteList, case .text(let list) = block.content else {
+            return XCTFail("no footnote list")
+        }
+        let notes = prefixes(try NSAttributedString(list, including: \.documentText))
+        XCTAssertEqual(notes.map(\.number), Array(1...10))
+        let hang = try XCTUnwrap(notes.map(\.width).max())
+        let pieces = try XCTUnwrap(PrintedText.pieces(of: list), "the list prints hanging")
+        var numbered: [PrintedText.Hanging] = [], later: [PrintedText.Hanging] = []
+        for case .hanging(let hanging) in pieces {
+            if hanging.prefix.characters.isEmpty { later.append(hanging) } else { numbered.append(hanging) }
+        }
+        XCTAssertEqual(numbered.map { String($0.prefix.characters) }, notes.map { "\($0.number). " })
+        for (hanging, note) in zip(numbered, notes) {
+            XCTAssertEqual(hanging.textIndent, hang, accuracy: 0.01, "note \(note.number)")
+            XCTAssertEqual(hanging.firstLineIndent, hang - note.width, accuracy: 0.01, "note \(note.number)")
+            XCTAssertEqual(hanging.prefixWidth, note.width, accuracy: 0.01, "note \(note.number)")
+        }
+        XCTAssertEqual(later.count, 4, "two list lines, a code line, a paragraph")
+        for hanging in later {
+            XCTAssertEqual(hanging.firstLineIndent, hang, accuracy: 0.01, String(hanging.text.characters.prefix(24)))
+            XCTAssertEqual(hanging.textIndent, hang, accuracy: 0.01, String(hanging.text.characters.prefix(24)))
+        }
+        if case .lines(let first)? = pieces.first {
+            XCTAssertTrue(String(first.characters).hasPrefix("\u{2500}"), "the rule prints as before")
+        } else {
+            XCTFail("the rule prints as before")
         }
     }
 
