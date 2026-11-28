@@ -121,9 +121,13 @@ enum PrintedText {
     /// AppKit string with the paragraph style kept on exactly the
     /// paragraphs print lays out by it — hung, or right to left line by line
     /// as TextKit breaks them — and stripped from the others, as `Text`
-    /// ignores it there.
+    /// ignores it there. Converted as the window's text is (`\.documentText`):
+    /// a task box keeps its tag, so the measurer's `TaskBoxLine` keeps the
+    /// box's fallback font out of its line, as print's `Text` does — an
+    /// AppKit-only copy drops the tag, and a line with "☐" measured 3 pt
+    /// taller than it printed (rev-t2 on 32e5edd).
     static func measured(_ attributed: AttributedString) -> NSAttributedString {
-        let appKit = (try? NSAttributedString(attributed, including: \.appKit))
+        let appKit = (try? NSAttributedString(attributed, including: \.documentText))
             ?? NSAttributedString(string: String(attributed.characters))
         let ns = NSMutableAttributedString(attributedString: appKit)
         for (paragraph, layout) in layouts(of: attributed, appKit: appKit) {
@@ -296,7 +300,8 @@ enum PrintedText {
     /// first character's attributes: a line `Text` lays out alone runs right
     /// to left as its paragraph does, even when its first word is Latin.
     static func windowLines(of paragraph: AttributedString, width: CGFloat) -> [(text: AttributedString, x: CGFloat)] {
-        guard width > 0, let appKit = try? NSAttributedString(paragraph, including: \.appKit) else {
+        // The window's conversion: `TaskBoxLine` finds a task's box by its tag.
+        guard width > 0, let appKit = try? NSAttributedString(paragraph, including: \.documentText) else {
             return [(paragraph, 0)]
         }
         let storage = NSTextStorage(attributedString: appKit)

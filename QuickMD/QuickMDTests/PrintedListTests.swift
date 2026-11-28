@@ -78,6 +78,8 @@ import AppKit
 /// - a note's display formula fitted and centred on the whole column (as
 ///   release printed it), and the text of a list with formulas drawn
 ///   without its hang → `testANotesDisplayFormulaPrintsInItsHangingColumn`.
+/// - print's measure converted AppKit-only (a task box's tag dropped, as on
+///   32e5edd) → `testATaskLineIsMeasuredAsTallAsItPrints`.
 final class PrintedListTests: XCTestCase {
 
     /// `PDFExportManager.contentWidth`: US Letter less two 40 pt margins.
@@ -615,6 +617,30 @@ final class PrintedListTests: XCTestCase {
                 return try XCTUnwrap(renderer.nsImage).size.height
             }
             XCTAssertEqual(height, CGFloat(lines) * line, accuracy: 0.26, "\(markdown.prefix(12)): \(lines) lines")
+        }
+    }
+
+    /// The rhythm measures a task line as tall as print draws it. Print's
+    /// `Text` never lets the box's fallback font into the line; the measure
+    /// must not either (`TaskBoxLine` needs the box's tag, which an AppKit-only
+    /// copy drops): a one-line task measured 3 pt taller than it printed,
+    /// left to right and right to left alike (rev-t2 on 32e5edd). Checked
+    /// and unchecked, one line and wrapped, and a plain item as the control.
+    @MainActor
+    func testATaskLineIsMeasuredAsTallAsItPrints() throws {
+        let arabic = "هذه ملاحظة طويلة باللغة العربية تلتف على عدة أسطر في عمود ضيق لترى أين يبدأ السطر الثاني منها"
+        let cases = ["- [ ] nnn", "- [x] nnn", "- [ ] nnn \(Self.words)", "- [ ] عربي",
+                     "- [ ] \(arabic) \(arabic)", "- [ ] nnn\n- [x] nnn\n  - [ ] nnn", "- nnn"]
+        for markdown in cases {
+            let block = try XCTUnwrap(Self.parse(markdown).first)
+            guard case .text(let attributed) = block.content else { return XCTFail(markdown) }
+            let printed = try autoreleasepool {
+                let renderer = ImageRenderer(content: Self.printed(block))
+                renderer.scale = Self.scale
+                return try XCTUnwrap(renderer.nsImage).size.height
+            }
+            let measured = BlockHeightMeasurer.textInk(text: PrintedText.measured(attributed), width: Self.column).height
+            XCTAssertEqual(measured, printed, accuracy: 0.26, markdown.debugDescription)
         }
     }
 
