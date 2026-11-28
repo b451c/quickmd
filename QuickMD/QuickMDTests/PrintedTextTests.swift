@@ -1165,6 +1165,33 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
     }
 
+    /// E of the rev-t8 review: a row taller than a page prints its cells
+    /// from the top, so their lines share the gaps between them and the row
+    /// is cut between lines of every cell — whatever their line counts
+    /// (centred, two cells whose counts differ by an odd number sat half a
+    /// line apart, shared no gap, and three of four pages ended through the
+    /// lines of both), and with one cell in another font (a code span).
+    /// Every word printed once and in the pages' text once.
+    func testATallRowsCellsShareTheirGapsWhateverTheirLineCounts() async throws {
+        let mixed = "`" + words("xb", 520).joined(separator: " ") + "`"
+        for (label, other, count) in [("600/600", words("xb", 600).joined(separator: " "), 600),
+                                      ("600/575", words("xb", 575).joined(separator: " "), 575),
+                                      ("600/560", words("xb", 560).joined(separator: " "), 560),
+                                      ("600/597", words("xb", 597).joined(separator: " "), 597),
+                                      ("600/code span", mixed, 520)] {
+            let markdown = "| A | B |\n|---|---|\n| " + words("xa", 600).joined(separator: " ") + " | " + other + " |"
+            let groups = [words("xa", 600), words("xb", count)]
+            let pdf = try await exported(markdown)
+            let printed = try printedPages(in: pdf, words: groups.flatMap { $0 })
+            assertTextHoldsEachOnce(label, pdf, groups: groups)
+            XCTAssertGreaterThan(Set(printed.values.flatMap { $0 }).count, 2, "\(label): over pages")
+            let all = groups.flatMap { $0 }
+            XCTAssertEqual(all.filter { printed[$0] == nil }, [], "\(label): lost")
+            XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }.prefix(4), [],
+                           "\(label): printed on two pages")
+        }
+    }
+
     /// A row taller than a page continues under its table's header on every
     /// page it runs onto (R4 of the rev-t8 review: drawing that header could
     /// be dropped unseen): each page of the row starts with the header band,
@@ -1349,6 +1376,26 @@ final class PrintCutTests: XCTestCase {
                                                   box(63.6, 70.6)], pictures: [], height: 100)
         XCTAssertEqual(short.last?.isClean, false)
         XCTAssertEqual(short.last?.end ?? 0, 62.8, accuracy: 0.001)
+    }
+
+    /// E of the rev-t8 review: a table whose rows are cut between their
+    /// lines (`prefersCleanLineCuts`) ends a page at the last CLEAN line cut
+    /// that fits — two cells in different fonts share a clean gap only now
+    /// and then, and a narrow gap between them puts a line in the text of
+    /// both pages; with no clean one, the last gap; a block of text keeps
+    /// the last gap, clean or not.
+    func testATablesRowEndsAPageAtACleanCutWhenOneFits() {
+        let cuts = [PrintRhythm.LineCut(end: 300, start: 302, isClean: true),
+                    PrintRhythm.LineCut(end: 560, start: 560, isClean: false),
+                    PrintRhythm.LineCut(end: 990, start: 990, isClean: false)]
+        var row = PrintRhythm.Block(height: 1500, spacingAbove: 0, keepsWithNext: false)
+        row.lineCuts = cuts
+        XCTAssertEqual(PrintRhythm.paginate([row], pageHeight: 700).map(\.height).first, 560, "text: the last gap")
+        row.prefersCleanLineCuts = true
+        let slices = PrintRhythm.paginate([row], pageHeight: 700)
+        XCTAssertEqual(slices.first?.height, 300, "a table's row: the clean cut")
+        XCTAssertEqual(slices.dropFirst().first?.offset, 302)
+        XCTAssertEqual(slices.dropFirst().first?.height, 990 - 302, "no clean one fits: the last gap")
     }
 
     /// Pagination: a block of text ends each slice at the last gap that

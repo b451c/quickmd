@@ -128,11 +128,15 @@ struct PrintedGrid<Cell: View>: View {
     /// Rounded at the table's real top and bottom only.
     var roundsTop = true
     var roundsBottom = true
+    /// Rows whose cells start at the row's top (`TableSlice.topAlignedRows`:
+    /// rows taller than a page); every other row centres its cells.
+    var topAlignedRows: Set<Int> = []
     @ViewBuilder let cell: (_ row: Int?, _ column: Int) -> Cell
 
     init(columnCount: Int, rows: Range<Int>, showsHeader: Bool, width: CGFloat, border: Color,
          headerBackground: Color, background: Color, alignment: @escaping (Int) -> Alignment,
          leadingRule: Bool = false, trailingRule: Bool = false, roundsTop: Bool = true, roundsBottom: Bool = true,
+         topAlignedRows: Set<Int> = [],
          @ViewBuilder cell: @escaping (_ row: Int?, _ column: Int) -> Cell) {
         self.columnCount = columnCount
         self.rows = rows
@@ -146,6 +150,7 @@ struct PrintedGrid<Cell: View>: View {
         self.trailingRule = trailingRule
         self.roundsTop = roundsTop
         self.roundsBottom = roundsBottom
+        self.topAlignedRows = topAlignedRows
         self.cell = cell
     }
 
@@ -203,11 +208,14 @@ struct PrintedGrid<Cell: View>: View {
     }
 
     /// One band (the header, or a row): its cells and the dividers between.
+    /// A row taller than a page (`topAlignedRows`) starts its cells at its
+    /// top: their lines then have one pitch from one top, and share gaps.
     private func band(row: Int?) -> some View {
         #if DEBUG
         PrintedGridWork.bands.record(row)
         #endif
-        return HStack(spacing: 0) {
+        let cellsFrom: VerticalAlignment = row.map { topAlignedRows.contains($0) } == true ? .top : .center
+        return HStack(alignment: cellsFrom, spacing: 0) {
             ForEach(0..<columnCount, id: \.self) { column in
                 cell(row, column)
                     .frame(width: Self.cellTextWidth(width: width, columns: columnCount), alignment: alignment(column))

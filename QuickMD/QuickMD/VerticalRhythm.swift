@@ -607,6 +607,12 @@ enum PrintRhythm {
         /// block of text, a table row taller than the room); the slice after
         /// one starts at its `start`, no overlap.
         var lineCuts: [LineCut] = []
+        /// A table whose rows are cut between their lines: a page ends at
+        /// the last CLEAN line cut that fits, when one does, not at the last
+        /// gap — two cells in different fonts share a clean gap only now and
+        /// then (E of the rev-t8 review: between those, the narrow gaps they
+        /// share put a line in the text of both pages).
+        var prefersCleanLineCuts = false
     }
 
     /// A place between two lines of text where a block taller than a page
@@ -678,7 +684,8 @@ enum PrintRhythm {
     /// (F of the rev-t8 review): taller than a page that continues the
     /// table holds under its repeated `head` — with the rule above the row
     /// (the overlap) and the one under it. Only these are cut between their
-    /// lines; every other row fits a page and is never cut.
+    /// lines and print their cells from the top (E); every other row fits
+    /// a page and is never cut.
     static func rowsTallerThanAPage(rows: [CGFloat], head: CGFloat, rule: CGFloat,
                                     pageHeight: CGFloat) -> Set<Int> {
         let room = pageHeight - repeatedHead(head, pageHeight: pageHeight) - 2 * rule
@@ -714,6 +721,19 @@ enum PrintRhythm {
         /// Rounded corners: only at the table's real top and bottom.
         let roundsTop: Bool
         let roundsBottom: Bool
+        /// Rows taller than a page (`rowsTallerThanAPage`): their cells start
+        /// at the row's top, not centred (E of the rev-t8 review: centred
+        /// cells whose line counts differ by an odd number sit half a line
+        /// apart, share no gap between lines, and the page ended through the
+        /// lines of both).
+        var topAlignedRows: Set<Int> = []
+
+        /// The same slice, `rows` starting their cells at their tops.
+        func topAligning(_ rows: Set<Int>) -> TableSlice {
+            var slice = self
+            slice.topAlignedRows = rows
+            return slice
+        }
     }
 
     /// The rows slice (`offset`, `height`, `head`) of a table whose bands
@@ -1001,9 +1021,15 @@ enum PrintRhythm {
         /// The line cut a slice from `offset` in `room` ends at: the last one
         /// that fits, clean or not — the same gap V3 chose. Its `start` is
         /// at or below its `end`, so the next slice's room reaches at least
-        /// as far down as before: never a page more.
+        /// as far down as before: never a page more. A table's rows
+        /// (`prefersCleanLineCuts`) take the last CLEAN one that fits when
+        /// there is one: a page may end higher, never through a line's text.
         func lineCut(of block: Block, from offset: CGFloat, room: CGFloat) -> LineCut? {
-            block.lineCuts.last { $0.end > offset && $0.end <= offset + room }
+            let fits = { (cut: LineCut) in cut.end > offset && cut.end <= offset + room }
+            if block.prefersCleanLineCuts, let clean = block.lineCuts.last(where: { $0.isClean && fits($0) }) {
+                return clean
+            }
+            return block.lineCuts.last(where: fits)
         }
         func newPage() {
             page += 1

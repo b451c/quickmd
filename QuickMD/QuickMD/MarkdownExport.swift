@@ -389,7 +389,8 @@ struct PrintableTableView: View, TableAlignmentProvider {
                     background: palette.tableBackground,
                     alignment: { alignmentFor($0) }, leadingRule: slice?.leadingRule ?? false,
                     trailingRule: slice?.trailingRule ?? false, roundsTop: slice?.roundsTop ?? true,
-                    roundsBottom: slice?.roundsBottom ?? true) { row, column in
+                    roundsBottom: slice?.roundsBottom ?? true,
+                    topAlignedRows: slice?.topAlignedRows ?? []) { row, column in
             cellText(row: row, column: column)
         }
     }
@@ -1141,7 +1142,7 @@ class PDFExportManager {
         // A table taller than a page breaks between rows, its header band
         // repeated on each page it continues on (`PrintRhythm.tableBreaks`);
         // its bands are kept to draw each page's rows only.
-        var tableBands: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat])] = [:]
+        var tableBands: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat], tall: Set<Int>)] = [:]
         let slices = PrintRhythm.paginate(
             measuredBlocks.enumerated().map { index, measured in
                 let isHeading: Bool
@@ -1156,13 +1157,15 @@ class PDFExportManager {
                     block.cuts = breaks.cuts
                     block.cutOverlap = breaks.cutOverlap
                     block.repeatedHead = breaks.repeatedHead
-                    // Rows taller than a page (F): cut between their lines.
+                    // Rows taller than a page (F): cut between their lines,
+                    // their cells from the top (E).
                     let tall = PrintRhythm.rowsTallerThanAPage(rows: bands.rows, head: breaks.repeatedHead,
                                                                rule: PrintedTableBox.rule, pageHeight: contentHeight)
                     block.lineCuts = autoreleasepool {
                         rowLineCuts(of: measured.block, options: options, bands: bands, tall: tall)
                     }
-                    tableBands[measured.block.id] = bands
+                    block.prefersCleanLineCuts = true
+                    tableBands[measured.block.id] = (bands.header, bands.rows, tall)
                 }
                 return block
             },
@@ -1226,7 +1229,8 @@ class PDFExportManager {
                     if let bands = tableBands[segment.block.id],
                        let tableSlice = PrintRhythm.tableSlice(offset: segment.sliceOffset, height: segment.sliceHeight,
                                                                head: segment.head, header: bands.header,
-                                                               rows: bands.rows, rule: PrintedTableBox.rule),
+                                                               rows: bands.rows, rule: PrintedTableBox.rule)?
+                        .topAligning(bands.tall),
                        MarkdownPrintableBlockView.printedTable(segment.block, options: options,
                                                                slice: tableSlice)?.slicesByRows == true {
                         let sliceView = options.printedBlock(MarkdownPrintableBlockView(
@@ -1253,6 +1257,7 @@ class PDFExportManager {
                                                            rule: PrintedTableBox.rule),
                        MarkdownPrintableBlockView.printedTable(segment.block, options: options,
                                                                slice: rowSlice.rows)?.slicesByRows == true {
+                        let rows = rowSlice.rows.topAligning(bands.tall)
                         // A closure, not a local function: it keeps the main
                         // actor (`contentWidth`) inside the pool's closure.
                         let view = { (slice: PrintRhythm.TableSlice) in
@@ -1271,7 +1276,7 @@ class PDFExportManager {
                                 pdfContext.restoreGState()
                             }
                         }
-                        ImageRenderer(content: view(rowSlice.rows)).render { size, renderInContext in
+                        ImageRenderer(content: view(rows)).render { size, renderInContext in
                             drawnCount += 1
                             PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
                                                     contentWidth: contentWidth, yOffset: placed.yOffset + segment.head,
@@ -1327,8 +1332,9 @@ class PDFExportManager {
     /// Where a table may be cut inside its `tall` rows (V3, taller than a
     /// page: `PrintRhythm.rowsTallerThanAPage`): the gaps between lines that
     /// every cell of the row has (`PrintedLineCuts` of the row drawn alone,
-    /// or of a key-value table drawn whole), as offsets from the table's
-    /// top. Other rows are never cut.
+    /// its cells from the top as print draws it, or of a key-value table
+    /// drawn whole), as offsets from the table's top. Other rows are never
+    /// cut.
     private static func rowLineCuts(of block: MarkdownBlock, options: ExportOptions,
                                     bands: (header: CGFloat?, rows: [CGFloat]),
                                     tall: Set<Int>) -> [PrintRhythm.LineCut] {
@@ -1340,7 +1346,8 @@ class PDFExportManager {
             defer { top += height + rule }
             guard tall.contains(index) else { continue }
             let alone = PrintRhythm.TableSlice(rows: index..<(index + 1), showsHeader: false, leadingRule: false,
-                                               trailingRule: false, roundsTop: false, roundsBottom: false)
+                                               trailingRule: false, roundsTop: false, roundsBottom: false,
+                                               topAlignedRows: [index])
             if MarkdownPrintableBlockView.printedTable(block, options: options, slice: alone)?.slicesByRows == true {
                 let row = options.printedBlock(MarkdownPrintableBlockView(block: block, options: options,
                                                                           tableSlice: alone), width: contentWidth)

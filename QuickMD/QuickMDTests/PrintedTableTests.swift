@@ -117,6 +117,31 @@ final class PrintedTableTests: XCTestCase {
         }
     }
 
+    /// E of the rev-t8 review: a row taller than a page (`topAlignedRows`)
+    /// starts its cells at its top — a short cell stands on the first line
+    /// of a long one, so the lines of both run from one top and share their
+    /// gaps; every other row keeps its cells centred.
+    func testATallRowStartsItsCellsAtItsTop() throws {
+        let long = self.long
+        func row(topAligned: Set<Int>) -> some View {
+            PrintedGrid(columnCount: 2, rows: 0..<1, showsHeader: false, width: 532, border: Color(white: 0.85),
+                        headerBackground: Color(white: 0.9), background: .white, alignment: { _ in .leading },
+                        topAlignedRows: topAligned) { _, column in
+                Text(column == 0 ? "Firstq " + long + " " + long : "Shortq")
+                    .font(.system(size: 14)).foregroundColor(.black)
+            }
+            .frame(width: 532).fixedSize(horizontal: false, vertical: true)
+        }
+        func midY(_ word: String, _ page: Printed) throws -> CGFloat {
+            let hit = try XCTUnwrap(page.document.findString(word, withOptions: []).first, word)
+            return hit.bounds(for: page.page).midY
+        }
+        let top = try printed(row(topAligned: [0]))
+        XCTAssertEqual(try midY("Shortq", top), try midY("Firstq", top), accuracy: 1, "on the long cell's first line")
+        let centred = try printed(row(topAligned: [3]))
+        XCTAssertGreaterThan(try midY("Firstq", centred) - midY("Shortq", centred), 10, "another row's: centred")
+    }
+
     // MARK: - Every line drawn
 
     func testEveryWrappedLineOfACellIsDrawn() throws {
