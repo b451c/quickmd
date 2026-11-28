@@ -857,6 +857,42 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
+    /// A block taller than a page starts where the reader is (V4): a heading
+    /// and a line of intro, then a 200-line listing — page 1 was the heading
+    /// and one line, the listing started on page 2. It starts on page 1 now,
+    /// every line printed once, and the PDF's outline follows: a heading
+    /// right above a tall block and one after it each jump to the page that
+    /// draws it.
+    func testATallBlockStartsInTheRoomLeftOnItsPage() async throws {
+        let lines = words("cy", 200)
+        let markdown = "# Listing\n\nOne line of intro.\n\n```\n" + lines.map { "\($0) let x = 1" }.joined(separator: "\n")
+            + "\n```\n\n## After\n\nThe end.\n\n## Section\n\n" + words("lp", 1200).joined(separator: " ") + "\n"
+        var options = ExportOptions.standard()
+        options.outline = true
+        let pdf = try await exported(markdown, options: options)
+        let printed = try printedPages(in: pdf, words: lines + ["lp0000"])
+        XCTAssertEqual(printed["cy0000"], [0], "the listing starts on the heading's page")
+        XCTAssertEqual(lines.filter { printed[$0]?.count != 1 }, [], "every line printed once")
+        assertTextHoldsEachOnce("listing", pdf, groups: [lines])
+        let root = try XCTUnwrap(pdf.outlineRoot)
+        var destinations: [String: Int] = [:]
+        func walk(_ item: PDFOutline) {
+            for index in 0..<item.numberOfChildren {
+                guard let child = item.child(at: index) else { continue }
+                if let label = child.label, let page = child.destination?.page { destinations[label] = pdf.index(for: page) }
+                walk(child)
+            }
+        }
+        walk(root)
+        XCTAssertEqual(destinations["Listing"], 0)
+        for heading in ["After", "Section"] {
+            let drawn = try XCTUnwrap(pdf.findString(heading, withOptions: []).first?.pages.first, heading)
+            XCTAssertEqual(destinations[heading], pdf.index(for: drawn), "\(heading): its page in the outline")
+        }
+        let section = try XCTUnwrap(destinations["Section"])
+        XCTAssertEqual(printed["lp0000"], [section], "the paragraph under a heading starts on the heading's page")
+    }
+
     /// A listing longer than a page (the common case): every line number
     /// printed exactly once and in order, page by page, wrapped long lines
     /// among them — no line cut in two, none lost, none on two pages.

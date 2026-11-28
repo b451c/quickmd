@@ -796,6 +796,12 @@ enum PrintRhythm {
     /// it: two lines of body text.
     static let minimumFirstSlice: CGFloat = 40
 
+    /// The least of a block of text taller than a page that starts in the
+    /// room left below other blocks (V4): four lines of body text (17 pt
+    /// each at 14 pt type). It is cut anyway, so it starts where the reader
+    /// is; less than this at the foot of a page would be a stub.
+    static let minimumStartHere: CGFloat = 72
+
     /// How far the ink of bare text printed whole may reach above and below
     /// its frame (`segmentClip`): what real fonts need — SwiftUI gives
     /// Hiragino Sans a line its Å rises 6 pt above, its g and y fall 2.75 pt
@@ -887,6 +893,11 @@ enum PrintRhythm {
     ///   slice starts on the current page, below what is there, when it can
     ///   end at a cut point at least `minimumFirstSlice` down; else it starts
     ///   the next page (a heading run before it moves with it, as above).
+    /// - A block of text taller than a page (V4) starts in the room left on
+    ///   the current page, below what is there, when its first slice can
+    ///   end at a clean line cut at least `minimumStartHere` down; else it
+    ///   starts the next page, as before. Blocks that fit on a page keep
+    ///   the rules above.
     static func paginate(_ blocks: [Block], pageHeight: CGFloat) -> [Slice] {
         var slices: [Slice] = []
         slices.reserveCapacity(blocks.count)
@@ -912,6 +923,18 @@ enum PrintRhythm {
             }
             if block.lineCuts.isEmpty { return room >= minimumFirstSlice ? (room, room) : nil }
             guard let line = lineCut(of: block, from: 0, room: room), line.end >= minimumFirstSlice else { return nil }
+            return (line.end, line.start)
+        }
+        /// Where the first slice of a block of text taller than a page ends in
+        /// the `room` left below other blocks (V4), and where the next slice
+        /// starts: its last CLEAN line cut that fits, at least
+        /// `minimumStartHere` down. Nil for a block without line cuts (no
+        /// place to end but the room's end, through a line) or with cut
+        /// points (a table: `firstSlice`).
+        func startHere(_ block: Block, room: CGFloat) -> (end: CGFloat, next: CGFloat)? {
+            guard block.cuts.isEmpty,
+                  let line = block.lineCuts.last(where: { $0.isClean && $0.end <= room }),
+                  line.end >= minimumStartHere else { return nil }
             return (line.end, line.start)
         }
         /// Where the slice of `block` from `offset` in `room` ends, and where
@@ -996,8 +1019,15 @@ enum PrintRhythm {
                 moveToNewPage(run)
             }
             let top = pageIsEmpty ? 0 : bottom + block.spacingAbove
-            let startsHere = !run.isEmpty || (!block.cuts.isEmpty && !pageIsEmpty)
-            if startsHere, let first = firstSlice(of: block, room: pageHeight - top) {
+            let first: (end: CGFloat, next: CGFloat)?
+            if !run.isEmpty || (!block.cuts.isEmpty && !pageIsEmpty) {
+                first = firstSlice(of: block, room: pageHeight - top)
+            } else if !pageIsEmpty {
+                first = startHere(block, room: pageHeight - top)
+            } else {
+                first = nil
+            }
+            if let first {
                 put(index, height: first.end, at: top)
                 offset = first.next
             }

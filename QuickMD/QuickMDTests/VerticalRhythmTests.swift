@@ -2610,6 +2610,61 @@ final class VerticalRhythmTests: XCTestCase {
     }
 
 
+    /// A block of text taller than a page starts in the room left below
+    /// what its page holds (V4): its first slice ends at the last CLEAN line
+    /// cut in that room when at least `minimumStartHere` fits — it is cut
+    /// anyway, so it starts where the reader is (a heading and one line of
+    /// intro left the rest of page 1 empty, the listing starting on page 2).
+    /// Less room, no clean cut there, or no line cuts at all: the next page,
+    /// as before. Never a page more than starting the next page.
+    func testATallBlockOfTextStartsInTheRoomLeft() {
+        func text(_ height: CGFloat, spacing: CGFloat = 20, clean: Bool = true) -> PrintRhythm.Block {
+            var block = PrintRhythm.Block(height: height, spacingAbove: spacing, keepsWithNext: false)
+            block.lineCuts = stride(from: CGFloat(17), to: height, by: 17).map {
+                PrintRhythm.LineCut(end: $0, start: $0 + (clean ? 1 : 0), isClean: clean)
+            }
+            return block
+        }
+        let intro = PrintRhythm.Block(height: 300, spacingAbove: 0, keepsWithNext: false)
+        let here = PrintRhythm.paginate([intro, text(1500)], pageHeight: 700)
+        // Room 380 below the intro and its 20: the last clean cut in it is 374.
+        XCTAssertEqual(placed(here).prefix(2), ["0@0:0", "1@0:320"])
+        XCTAssertEqual(here[1].height, 374)
+        XCTAssertEqual(here[2].offset, 375, "the next slice from the cut's start")
+        XCTAssertEqual(here.filter { $0.block == 1 }.map(\.page), [0, 1, 2], "three pages, not four")
+        // Under 72 pt of room (a 610 block leaves 70): the next page.
+        let late = PrintRhythm.paginate([PrintRhythm.Block(height: 610, spacingAbove: 0, keepsWithNext: false),
+                                         text(1500)], pageHeight: 700)
+        XCTAssertEqual(placed(late).prefix(2), ["0@0:0", "1@1:0"])
+        // Room 85: the last clean cut in it, 85, is past 72: it starts there.
+        let five = PrintRhythm.paginate([PrintRhythm.Block(height: 598, spacingAbove: 0, keepsWithNext: false),
+                                         text(1500, spacing: 17)], pageHeight: 700)
+        XCTAssertEqual(placed(five).prefix(2), ["0@0:0", "1@0:615"])
+        XCTAssertEqual(five[1].height, 85)
+        // Room 80: the last clean cut in it is 68, under 72: the next page.
+        let four = PrintRhythm.paginate([PrintRhythm.Block(height: 603, spacingAbove: 0, keepsWithNext: false),
+                                         text(1500, spacing: 17)], pageHeight: 700)
+        XCTAssertEqual(placed(four).prefix(2), ["0@0:0", "1@1:0"])
+        // Only cuts that are not clean (a font whose lines touch): the next page.
+        let touching = PrintRhythm.paginate([intro, text(1500, clean: false)], pageHeight: 700)
+        XCTAssertEqual(placed(touching).prefix(2), ["0@0:0", "1@1:0"])
+        // No line cuts at all (no place to end but the room's end, through a
+        // line): the next page.
+        let bare = PrintRhythm.paginate([intro, PrintRhythm.Block(height: 1500, spacingAbove: 20, keepsWithNext: false)],
+                                        pageHeight: 700)
+        XCTAssertEqual(placed(bare).prefix(2), ["0@0:0", "1@1:0"])
+        // The page count never grows: every slice after the first as before.
+        for height in stride(from: CGFloat(720), through: 3000, by: 97) {
+            for introHeight in stride(from: CGFloat(20), through: 680, by: 33) {
+                let blocks = [PrintRhythm.Block(height: introHeight, spacingAbove: 0, keepsWithNext: false),
+                              text(height)]
+                let pages = Set(PrintRhythm.paginate(blocks, pageHeight: 700).map(\.page)).count
+                let separate = 1 + Set(PrintRhythm.paginate([text(height)], pageHeight: 700).map(\.page)).count
+                XCTAssertLessThanOrEqual(pages, separate, "\(introHeight) + \(height)")
+            }
+        }
+    }
+
     // MARK: - A table taller than a page breaks between rows (v1.17, T3h)
     //
     // Before 1.17 a table taller than a page was cut at a fixed y like any
