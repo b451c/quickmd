@@ -45,6 +45,15 @@ final class SourceTintTests: XCTestCase {
         assertTinted("Intro\n\n## Title ##\nBody under it\n", [("## Title ##", .heading)])
     }
 
+    /// An ATX heading one to three columns in (1.17) or an item's heading
+    /// row is ATX by the parser's rule (`atxHeading`, rev-t5a 4): its line
+    /// only — never down to a `---` in the hidden comment below, as an
+    /// underline would be.
+    func testAnIndentedATXHeadingTintsItsLineOnly() {
+        assertTinted("  ## Title\n<!--\n---\n-->\n", [("  ## Title", .heading)])
+        assertTinted("- ## Title\n<!--\n---\n-->\n", [("- ## Title", .heading)])
+    }
+
     func testSetextHeadingsTintTheUnderlineToo() {
         assertTinted("Title\n=====\nBody\n\nSub\n---\n\nMore\n",
                      [("Title\n=====", .heading), ("Sub\n---", .heading)])

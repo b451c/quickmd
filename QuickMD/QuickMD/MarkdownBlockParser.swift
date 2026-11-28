@@ -12,8 +12,8 @@ struct MarkdownBlockParser: Sendable {
     // Cached renderer instance - created once per parser, not per flushTextBuffer call
     private let renderer: MarkdownRenderer
 
-    // Static precompiled regex (avoid recompilation per parse call)
-    static let headerRegex = try! NSRegularExpression(pattern: MarkdownTheme.headerPattern)
+    // Static precompiled regex (avoid recompilation per parse call). An ATX
+    // heading has none: `atxHeading` reads it, for every reader.
     private static let refLinkDefRegex = try! NSRegularExpression(pattern: MarkdownTheme.referenceLinkDefinitionPattern)
     private static let footnoteDefRegex = try! NSRegularExpression(pattern: MarkdownTheme.footnoteDefinitionPattern)
 

@@ -147,9 +147,13 @@ enum SourceTint {
             let start = lineStarts[index]
             return text.substring(with: NSRange(location: start, length: max(0, contentEnd(index) - start)))
         }
+        // An ATX heading by the parser's rule, wherever the parser read it:
+        // one to three columns in (`  ## h`), at an item's text, or as an
+        // item's heading row (`- ## h`) — the line the parser says starts a
+        // heading, so its own indentation counts as the column.
         let opening = line(first)
-        guard MarkdownBlockParser.headerRegex.firstMatch(in: opening, range: NSRange(opening.startIndex...,
-                                                                                    in: opening)) == nil,
+        guard MarkdownBlockParser.atxHeading(opening, contentColumn: MarkdownBlockParser.indentColumns(opening)) == nil,
+              MarkdownBlockParser.itemHeading(opening) == nil,
               first < limit else { return nil }
         let underline = first + titleLines
         if underline <= limit, MarkdownBlockParser.SetextUnderline(line(underline)) != nil {

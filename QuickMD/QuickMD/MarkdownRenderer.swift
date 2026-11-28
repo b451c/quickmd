@@ -178,9 +178,6 @@ struct MarkdownRenderer: Sendable {
         entitiesLiteral ? text : HTMLEntities.decode(text)
     }
 
-    // Static precompiled regex for parsing (avoid recompilation per line)
-    private static let headerRegex = try! NSRegularExpression(pattern: MarkdownTheme.headerPattern)
-
     init(theme: MarkdownTheme, fontScale: CGFloat = 1.0, referenceDefinitions: [String: String] = [:], footnoteDefinitions: [(id: String, content: String)] = []) {
         self.theme = theme
         self.fontScale = fontScale
@@ -729,21 +726,17 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// Must mirror the dispatch in `renderLine`, or a structural line could
-    /// get glued into the paragraph before it. No regular expression unless
-    /// the line starts with `#` (it is asked about every line).
+    /// get glued into the paragraph before it. An ATX heading by the
+    /// parser's one rule (`MarkdownBlockParser.atxHeading`: up to three
+    /// columns in, `##` alone too; a byte scan, it is asked about every line),
+    /// so the joining the footnote numbering reads ends a paragraph where the
+    /// block loop does (`` `x⏎  ## h [^a]` ``: the reference counts).
     private static func classify(_ line: String) -> LineKind {
         if isBlankLine(line) { return .structural }
-        if isATXHeading(line) { return .structural }
+        if MarkdownBlockParser.atxHeading(line) != nil { return .structural }
         if isThematicBreak(line) { return .structural }
         if ListMarker.read(line) != nil { return .listItem }
         return .paragraph
-    }
-
-    /// `headerRegex` on `line`, asked only when the line starts with `#`
-    /// (the pattern has no leading white space).
-    private static func isATXHeading(_ line: String) -> Bool {
-        guard line.utf8.first == UInt8(ascii: "#") else { return false }
-        return headerRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
     }
 
     /// The item marker `line` starts with (`ListMarker.read`), nil for a
@@ -793,14 +786,10 @@ struct MarkdownRenderer: Sendable {
     /// indentation).
     private func renderLine(_ line: String, marker: OrderedMarker? = nil, parent: ListItemColumn? = nil,
                             layout: ItemLineLayout? = nil, level: Int? = nil) -> AttributedString {
-        // Header - extract hash count from regex group, not space position
-        if line.utf8.first == UInt8(ascii: "#"),
-           let match = Self.headerRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-           let hashRange = Range(match.range(at: 1), in: line),
-           let contentRange = Range(match.range(at: 2), in: line) {
-            let level = line[hashRange].count  // Count actual # characters
-            let content = String(line[contentRange]).trimmingCharacters(in: .whitespaces)
-            return renderHeader(content, level: min(max(level, 1), 6))
+        // A heading by the parser's one rule (`atxHeading`), as `classify`
+        // reads it: closing hashes dropped, up to three columns in.
+        if let heading = MarkdownBlockParser.atxHeading(line) {
+            return renderHeader(heading.title, level: heading.level)
         }
 
         // Horizontal rule — before any list reading (`- - -`).
