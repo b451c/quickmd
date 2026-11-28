@@ -943,4 +943,98 @@ final class QuoteListTests: XCTestCase {
         let font = back.attribute(.font, at: at, effectiveRange: nil) as? NSFont
         XCTAssertTrue(font?.fontDescriptor.symbolicTraits.contains(.monoSpace) ?? false, "RTF keeps the code font")
     }
+
+    // MARK: The box, drawn
+
+    /// The document's text views paint a quote's code boxes under the
+    /// selection (`SelfSizingTextView.drawBackground(in:)`, outside the test
+    /// target): this stand-in has the same override.
+    private final class QuotedCodeDrawingTextView: NSTextView {
+        override func drawBackground(in rect: NSRect) {
+            super.drawBackground(in: rect)
+            let layoutManager = layoutManager as? DocumentSelectionLayoutManager
+            layoutManager?.drawQuotedCodeBoxes(in: rect, of: self)
+            layoutManager?.drawSelection(in: rect, of: self)
+        }
+    }
+
+    /// `body` in a document-configured text view `width` wide, as tall as
+    /// the measurer says its text is.
+    private func drawingView(_ body: NSAttributedString, width: CGFloat) -> QuotedCodeDrawingTextView {
+        let view = QuotedCodeDrawingTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        view.appearance = NSAppearance(named: .aqua)
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        view.textStorage?.setAttributedString(body)
+        view.frame = NSRect(x: 0, y: 0, width: width, height: BlockHeightMeasurer.exactHeight(text: body, width: width))
+        view.layoutManager?.ensureLayout(for: view.textContainer!)
+        return view
+    }
+
+    private func pixel(_ rep: NSBitmapImageRep, _ point: NSPoint) -> NSColor? {
+        let scale = CGFloat(rep.pixelsWide) / rep.size.width
+        return rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))?.usingColorSpace(.sRGB)
+    }
+
+    private func near(_ a: NSColor?, _ b: NSColor?, within tolerance: CGFloat = 0.04) -> Bool {
+        guard let a, let b else { return false }
+        return abs(a.redComponent - b.redComponent) <= tolerance && abs(a.greenComponent - b.greenComponent) <= tolerance
+            && abs(a.blueComponent - b.blueComponent) <= tolerance && abs(a.alphaComponent - b.alphaComponent) <= tolerance
+    }
+
+    /// The box is drawn where its padding was laid out: from the body's
+    /// margin (or the owning item's text) to the right edge, from its first
+    /// line's top padding to its last line's bottom padding, inside the
+    /// height the measurer gives the text — also where it opens and closes
+    /// the body — in the theme's code background, its corners rounded, and
+    /// the selection on top of it.
+    func testAQuotesCodeBoxIsDrawnWhereItsPaddingIsLaidOut() throws {
+        let padding = BlockLayout.QuotedCode.verticalPadding
+        for markdown in ["> Run:\n> ```\n> code line\n> ```\n> after", "> ```\n> code line\n> ```"] {
+            let body = try quoteBody(markdown)
+            let view = drawingView(body, width: 400)
+            let layoutManager = try XCTUnwrap(view.layoutManager as? DocumentSelectionLayoutManager)
+            let boxes = layoutManager.quotedCodeBoxRects(origin: view.textContainerOrigin)
+            XCTAssertEqual(boxes.count, 1, markdown.debugDescription)
+            let rect = try XCTUnwrap(boxes.first?.rect)
+            XCTAssertEqual(rect.minX, view.textContainerOrigin.x, accuracy: 0.01, "from the body's margin")
+            XCTAssertEqual(rect.maxX, view.textContainerOrigin.x + view.textContainer!.size.width, accuracy: 0.01,
+                           "to the right edge")
+            XCTAssertGreaterThanOrEqual(rect.minY, 0, "inside the measured height")
+            XCTAssertLessThanOrEqual(rect.maxY, view.bounds.height + 0.01, "inside the measured height")
+            // Its padding above and below the code's glyphs.
+            let text = body.string as NSString
+            let glyph = layoutManager.glyphIndexForCharacter(at: text.range(of: "code line").location)
+            let line = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+            let font = try XCTUnwrap(body.attribute(.font, at: text.range(of: "code").location,
+                                                    effectiveRange: nil) as? NSFont)
+            let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+            XCTAssertEqual(rect.height, line.height, accuracy: 0.01, "the line fragment with its padding")
+            XCTAssertEqual(rect.height, lineHeight + 2 * padding, accuracy: 1, "one line and both paddings")
+
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let fill = NSColor(theme.codeBackgroundColor).usingColorSpace(.sRGB)
+            XCTAssertTrue(near(pixel(rep, NSPoint(x: rect.maxX - 6, y: rect.midY)), fill), "the box's fill")
+            XCTAssertTrue(near(pixel(rep, NSPoint(x: rect.maxX - 6, y: rect.minY + 1)), fill), "its top padding")
+            XCTAssertFalse(near(pixel(rep, NSPoint(x: rect.minX + 0.5, y: rect.minY + 0.5)), fill), "a rounded corner")
+            if rect.minY > 3 {
+                XCTAssertFalse(near(pixel(rep, NSPoint(x: rect.maxX - 6, y: rect.minY - 2)), fill), "nothing above it")
+            }
+            // The selection is drawn over the box.
+            layoutManager.selectionCoveredRange = text.range(of: "code line")
+            let selected = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: selected)
+            let ink = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: view.textContainer!)
+            let inside = NSPoint(x: view.textContainerOrigin.x + ink.maxX + 1, y: view.textContainerOrigin.y + line.midY)
+            XCTAssertFalse(near(pixel(selected, inside), fill), "the selection covers the box")
+        }
+        // Under an item of the body: from the item's text.
+        let owned = try quoteBody("> - nnn a\n>   ```\n>   code\n>   ```")
+        let view = drawingView(owned, width: 400)
+        let layoutManager = try XCTUnwrap(view.layoutManager as? DocumentSelectionLayoutManager)
+        let item = try XCTUnwrap(owned.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(layoutManager.quotedCodeBoxRects(origin: view.textContainerOrigin).first?.rect.minX ?? -1,
+                       view.textContainerOrigin.x + item.headIndent, accuracy: 0.01)
+    }
 }

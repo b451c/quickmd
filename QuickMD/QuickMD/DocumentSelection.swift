@@ -224,8 +224,8 @@ enum SelectionAutoscroll {
 /// Search highlights are TEMPORARY attributes and are filled normally, so
 /// they still draw on top of the selection.
 ///
-/// The fill order, bottom to top: the selection (the view's
-/// `drawBackground(in:)`), a chip (selection clipped out), a search match
+/// The fill order, bottom to top: a quote's code box and the selection
+/// (the view's `drawBackground(in:)`), a chip (selection clipped out), a search match
 /// (over the selection), the footnote landing mark (`drawGlyphs`, before
 /// the glyphs), the glyphs, the link underlines of formulas. A chip, a
 /// match and the mark are filled line by line around their own glyphs by
@@ -268,6 +268,42 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
         }
         return rects
+    }
+
+    /// Paints the boxes of a quote's fenced blocks (`QuotedCodeBox`, 1.17)
+    /// that meet `dirtyRect`, under the selection, the search highlights and
+    /// the text. Call from `drawBackground(in:)` BEFORE `drawSelection`.
+    /// Drawing only: the box's room is already in the layout (its padding,
+    /// `QuotedCodeBox`), so the view still lays out as the measurer does.
+    func drawQuotedCodeBoxes(in dirtyRect: NSRect, of textView: NSTextView) {
+        for (rect, box) in quotedCodeBoxRects(origin: textView.textContainerOrigin) where rect.intersects(dirtyRect) {
+            box.fill.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: box.cornerRadius, yRadius: box.cornerRadius).fill()
+        }
+    }
+
+    /// Every quoted code box of the text, in the coordinates `origin` puts
+    /// the container at: from the box's leading x (`QuotedCodeBox.leading`:
+    /// the body's margin, or the text of the item that owns the block) to
+    /// the line fragments' right edge, and from its first line's used rect
+    /// to its last's — the vertical padding the line rule added to them
+    /// included (`TaskBoxLine`), the air around it (paragraph spacing) not.
+    func quotedCodeBoxRects(origin: NSPoint) -> [(rect: NSRect, box: QuotedCodeBox)] {
+        guard let storage = textStorage, storage.length > 0 else { return [] }
+        var boxes: [(rect: NSRect, box: QuotedCodeBox)] = []
+        storage.enumerateAttribute(.quotedCode, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let box = value as? QuotedCodeBox else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            var bounds = NSRect.null
+            enumerateLineFragments(forGlyphRange: glyphs) { rect, used, _, _, _ in
+                bounds = bounds.union(NSRect(x: rect.minX + box.leading, y: used.minY,
+                                             width: max(0, rect.width - box.leading), height: used.height))
+            }
+            guard !bounds.isNull else { return }
+            boxes.append((bounds.offsetBy(dx: origin.x, dy: origin.y), box))
+        }
+        return boxes
     }
 
     /// Paints the selection under the text. Call from `drawBackground(in:)`.
