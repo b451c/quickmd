@@ -525,3 +525,29 @@ struct PrintedFormulaTextBlock<Formula: View>: View {
         }
     }
 }
+
+/// A quote's or an alert's fenced block on paper (1.17,
+/// `MarkdownRenderer.PrintedQuoteLine.code`): its lines in one `Text` —
+/// their newlines and leading spaces kept, the code font the window's —
+/// in the palette's code ink (print draws no token colours, as a printed
+/// code block does not), on a rounded box of the palette's code background
+/// from `indent` to the column's end, padded as in the window
+/// (`BlockLayout.QuotedCode`). The box is a BACKGROUND shape, never a clip
+/// around the text: a SwiftUI clip around text can print that text in
+/// another colour in the PDF (the 1.17 near-white quote).
+struct PrintedQuotedCodeBlock: View {
+    let text: AttributedString
+    let indent: CGFloat
+    let fill: Color
+    let ink: Color
+
+    var body: some View {
+        Text(text)
+            .foregroundColor(ink)
+            .padding(.horizontal, BlockLayout.QuotedCode.horizontalPadding)
+            .padding(.vertical, BlockLayout.QuotedCode.verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: BlockLayout.QuotedCode.cornerRadius).fill(fill))
+            .padding(.leading, indent)
+    }
+}

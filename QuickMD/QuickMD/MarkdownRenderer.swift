@@ -1235,6 +1235,14 @@ struct MarkdownRenderer: Sendable {
         /// list item, where print draws the item's text (its characters'
         /// width: print ignores the paragraph style), 0 elsewhere.
         case formula(latex: String, followsDisplay: Bool, indent: CGFloat)
+        /// A fenced block (1.17): its lines as the window shows them (the
+        /// code font, newlines between them), without colours — print's
+        /// code takes the palette's code ink, as a printed code block does
+        /// (`PrintedQuotedCodeBlock`); `indent`: where its box starts, the
+        /// window's (`QuotedCodeBox.leading`: the owning item's text x, 0 at
+        /// the body's margin; print draws an item's text at that x,
+        /// `PrintedText`).
+        case code(AttributedString, indent: CGFloat)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -1259,7 +1267,12 @@ struct MarkdownRenderer: Sendable {
                 let indent = line.column.map { width(of: Self.indentSpaces($0.level + 1)) } ?? 0
                 return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index), indent: indent)
             case .code:
-                return .text(line.text)
+                // No colour in either scope: SwiftUI `Text` draws an AppKit
+                // colour too, where no SwiftUI one is set.
+                var text = line.text
+                text.foregroundColor = nil
+                text[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self] = nil
+                return .code(text, indent: line.column?.textIndent ?? 0)
             }
         }
     }

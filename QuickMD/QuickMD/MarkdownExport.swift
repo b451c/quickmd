@@ -783,6 +783,10 @@ struct PrintableBlockquoteView: View {
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
                                            followsDisplay: followsDisplay)
                         .padding(.leading, indent)
+                case .code(let text, let indent):
+                    // A fenced block (1.17): its lines on the palette's code box.
+                    PrintedQuotedCodeBlock(text: text, indent: indent, fill: palette.codeBackground,
+                                           ink: palette.codeText)
                 }
             }
         }
@@ -843,6 +847,10 @@ struct PrintableAlertView: View {
                                            followsDisplay: followsDisplay,
                                            ground: ground)
                         .padding(.leading, indent)
+                case .code(let text, let indent):
+                    // A fenced block (1.17): its lines on the palette's code box.
+                    PrintedQuotedCodeBlock(text: text, indent: indent, fill: palette.codeBackground,
+                                           ink: palette.codeText)
                 }
             }
         }
