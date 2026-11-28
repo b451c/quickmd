@@ -1205,6 +1205,42 @@ class PDFExportManager {
                     }
                     continue
                 }
+                // A slice that starts or ends inside a row taller than a page
+                // (cut between its lines): a table of the rows it touches,
+                // under the header band drawn alone when it repeats — never
+                // the whole table, clipped (R3 of the rev-t8 review).
+                if let bands = tableBands[segment.block.id],
+                   let rowSlice = PrintRhythm.rowSlice(offset: segment.sliceOffset, height: segment.sliceHeight,
+                                                       head: segment.head, header: bands.header, rows: bands.rows,
+                                                       rule: PrintedTableBox.rule),
+                   MarkdownPrintableBlockView.printedTable(segment.block, options: options,
+                                                           slice: rowSlice.rows)?.slicesByRows == true {
+                    func view(_ slice: PrintRhythm.TableSlice) -> some View {
+                        options.printedBlock(MarkdownPrintableBlockView(
+                            block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL,
+                            options: options, tableSlice: slice), width: contentWidth)
+                    }
+                    if let header = rowSlice.header {
+                        ImageRenderer(content: view(header)).render { size, renderInContext in
+                            pdfContext.saveGState()
+                            let headY = pageHeight - margin - placed.yOffset - segment.head
+                            pdfContext.clip(to: CGRect(x: margin, y: headY, width: contentWidth, height: segment.head))
+                            pdfContext.translateBy(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
+                            renderInContext(pdfContext)
+                            pdfContext.restoreGState()
+                        }
+                    }
+                    ImageRenderer(content: view(rowSlice.rows)).render { size, renderInContext in
+                        drawnCount += 1
+                        PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
+                                                contentWidth: contentWidth, yOffset: placed.yOffset + segment.head,
+                                                viewHeight: size.height, sliceOffset: rowSlice.offset,
+                                                sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false) {
+                            renderInContext($0)
+                        }
+                    }
+                    continue
+                }
                 let blockView = options.printedBlock(MarkdownPrintableBlockView(
                     block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
                                                      width: contentWidth)
@@ -1212,20 +1248,12 @@ class PDFExportManager {
                 let renderer = ImageRenderer(content: blockView)
                 renderer.render { size, renderInContext in
                     drawnCount += 1
-                    // A continued table: its header band first, at the slice's top.
-                    if segment.head > 0 {
-                        pdfContext.saveGState()
-                        let headY = pageHeight - margin - placed.yOffset - segment.head
-                        pdfContext.clip(to: CGRect(x: margin, y: headY, width: contentWidth, height: segment.head))
-                        pdfContext.translateBy(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
-                        renderInContext(pdfContext)
-                        pdfContext.restoreGState()
-                    }
-                    // The view's vector commands straight into the PDF page,
-                    // below the header band: a slice keeps its slice's clip
-                    // (the cut is the page break, between lines since V3), a
-                    // table or a box its frame; only bare text printed whole
-                    // may reach `textInkAllowance` past its frame.
+                    // The view's vector commands straight into the PDF page: a
+                    // slice keeps its slice's clip (the cut is the page break,
+                    // between lines since V3), a table or a box its frame; only
+                    // bare text printed whole may reach `textInkAllowance` past
+                    // its frame. (A continued table's header band is drawn by
+                    // the two table paths above: no slice with one gets here.)
                     PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
                                             contentWidth: contentWidth, yOffset: placed.yOffset + segment.head,
                                             viewHeight: size.height, sliceOffset: segment.sliceOffset,

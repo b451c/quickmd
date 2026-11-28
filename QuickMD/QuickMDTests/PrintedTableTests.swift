@@ -249,6 +249,117 @@ final class PrintedTableTests: XCTestCase {
         XCTAssertEqual(ratio, 2, accuracy: 0.05, "linear: twice the rows, twice the work (\(totals))")
     }
 
+    /// A slice that starts or ends inside a row taller than a page (R3 of the
+    /// rev-t8 review) is a table of the rows it touches: drawn where the
+    /// pagination puts it, it paints exactly what the whole table drawn and
+    /// clipped to the slice painted (the page loop's way before), and the
+    /// header band it repeats is the header alone, square at its top.
+    func testASliceInsideATallRowIsATableOfTheRowsItTouches() throws {
+        let tall = (0..<260).map { "w\($0)" }.joined(separator: " ")
+        func table(_ slice: PrintRhythm.TableSlice?) -> PrintedGrid<Text> {
+            PrintedGrid(columnCount: 2, rows: slice?.rows ?? 0..<40, showsHeader: slice?.showsHeader ?? true,
+                        width: 532, border: .gray, headerBackground: Color(white: 0.9), background: .white,
+                        alignment: { _ in .leading }, leadingRule: slice?.leadingRule ?? false,
+                        trailingRule: slice?.trailingRule ?? false, roundsTop: slice?.roundsTop ?? true,
+                        roundsBottom: slice?.roundsBottom ?? true) { row, column in
+                Text(row.map { $0 == 12 && column == 1 ? tall : "row \($0) cell \(column)" } ?? "Header \(column)")
+                    .font(.system(size: 14))
+            }
+        }
+        let whole = table(nil)
+        // As the page loop lays a block out (`printedBlock`).
+        func laidOut(_ view: some View) -> some View { view.frame(width: 532).fixedSize(horizontal: false, vertical: true) }
+        let bands = whole.bandHeights()
+        let rule = PrintedTableBox.rule
+        let total = PrintedLayout.height(of: whole, width: 532)
+        let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: bands.header, rows: bands.rows, rule: rule,
+                                                           total: total))
+        var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false, cuts: breaks.cuts,
+                                      cutOverlap: breaks.cutOverlap, repeatedHead: breaks.repeatedHead)
+        // Cuts inside the tall row every 50 pt (where its lines are does not
+        // matter here: both ways are clipped to the same slice).
+        let rowTop = try XCTUnwrap(bands.header) + rule + bands.rows[0..<12].reduce(0, +) + 12 * rule
+        XCTAssertGreaterThan(bands.rows[12], 300, "row 12 is tall")
+        block.lineCuts = stride(from: rowTop + 50, to: rowTop + bands.rows[12], by: 50).map {
+            PrintRhythm.LineCut(end: $0, start: $0, isClean: true)
+        }
+        let slices = PrintRhythm.paginate([block], pageHeight: 300)
+        var inRow = 0
+        for (index, slice) in slices.enumerated() {
+            guard PrintRhythm.tableSlice(offset: slice.offset, height: slice.height, head: slice.head,
+                                         header: bands.header, rows: bands.rows, rule: rule) == nil else { continue }
+            inRow += 1
+            let rows = try XCTUnwrap(PrintRhythm.rowSlice(offset: slice.offset, height: slice.height, head: slice.head,
+                                                          header: bands.header, rows: bands.rows, rule: rule),
+                                     "slice \(index)")
+            XCTAssertTrue(rows.rows.rows.contains(12), "slice \(index): it holds the tall row")
+            XCTAssertLessThan(rows.rows.rows.count, 12, "slice \(index): never the whole table")
+            XCTAssertEqual(rows.header != nil, slice.head > 0, "slice \(index): the header band when it repeats")
+            // A header not repeated (taller than half a page): none drawn.
+            let bare = PrintRhythm.rowSlice(offset: slice.offset, height: slice.height, head: 0,
+                                            header: bands.header, rows: bands.rows, rule: rule)
+            XCTAssertNil(bare?.header, "slice \(index): no head, no header band")
+            XCTAssertEqual(bare?.rows, rows.rows, "slice \(index): the same rows")
+            // The slice as the whole table drew it, and as its rows' table draws it.
+            let before = try sliceBitmap(height: slice.height) { context, height in
+                ImageRenderer(content: laidOut(whole)).render { size, draw in
+                    context.translateBy(x: 0, y: height - size.height + slice.offset)
+                    draw(context)
+                }
+            }
+            let after = try sliceBitmap(height: slice.height) { context, height in
+                ImageRenderer(content: laidOut(table(rows.rows))).render { size, draw in
+                    context.translateBy(x: 0, y: height - size.height + rows.offset)
+                    draw(context)
+                }
+            }
+            let differing = zip(before, after).filter { abs(Int($0) - Int($1)) > 8 }.count
+            XCTAssertLessThan(Double(differing) / Double(before.count), 0.001, "slice \(index): the same picture")
+            if let header = rows.header {
+                XCTAssertEqual(header.rows.count, 0, "the header alone")
+                XCTAssertTrue(header.showsHeader && !header.roundsTop, "square at a continued page's top")
+                XCTAssertEqual(PrintedLayout.height(of: table(header), width: 532), slice.head + rule, accuracy: 0.01)
+            }
+        }
+        XCTAssertGreaterThan(inRow, 2, "the tall row runs over pages")
+    }
+
+    /// `draw` into a 532 x `height` pt bitmap at 4x (white, y up).
+    private func sliceBitmap(height: CGFloat, _ draw: (CGContext, CGFloat) -> Void) throws -> [UInt8] {
+        let width = 532 * 4, rows = Int((height * 4).rounded(.up))
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: rows, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4,
+                                              space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: rows))
+        context.scaleBy(x: 4, y: 4)
+        context.clip(to: CGRect(x: 0, y: 0, width: 532, height: height))
+        draw(context, height)
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        return Array(UnsafeBufferPointer(start: bytes, count: width * rows * 4))
+    }
+
+    /// Through the page generator (R3 of the rev-t8 review): a long table
+    /// with one row taller than a page never lays the whole table out, and
+    /// the bands it builds stay a few per row (each page of the tall row drew
+    /// the whole table, clipped: 3 000 rows, 3.3 -> 8.3 s, +270 MB).
+    func testATallRowInALongTableBuildsItsOwnRowsOnly() async throws {
+        var rows = (1...300).map { "| \($0) | k\($0) |" }
+        rows.insert("| tall | " + (0..<900).map { String(format: "tw%04d", $0) }.joined(separator: " ") + " |", at: 150)
+        let document = await PDFExportManager.prepare(documentText: "| # | Key |\n|--:|---|\n" + rows.joined(separator: "\n"),
+                                                      options: .standard())
+        _ = PrintedGridWork.bands.take()
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let work = PrintedGridWork.bands.take()
+        let pages = try XCTUnwrap(PDFDocument(data: data)).pageCount
+        XCTAssertGreaterThan(pages, 12)
+        XCTAssertEqual(work.rows, Set(0..<301), "every row built")
+        XCTAssertLessThanOrEqual(work.grids.map(\.count).max() ?? 0, 60, "no grid of more than a page's rows")
+        XCTAssertTrue(work.grids.contains { $0.contains(150) }, "the tall row drawn")
+        XCTAssertLessThanOrEqual(work.builds, 6 * (301 + 1 + pages), "\(work.builds) bands built, \(pages) pages")
+    }
+
     /// A slice is rounded only at the table's real ends, exactly as a whole
     /// table there; a cut edge keeps only its row's rule (the translucent
     /// box line is not laid over it); a continued top under the repeated

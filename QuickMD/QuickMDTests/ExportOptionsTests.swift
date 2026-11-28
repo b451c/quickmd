@@ -633,14 +633,15 @@ final class ExportOptionsTests: XCTestCase {
         }
         // Both passes: every printable block through `printedBlock` — the
         // measuring pass, the drawing pass, a page of a long table's rows,
+        // a slice inside a tall row (R3: its rows only, its header band),
         // and for a table row taller than a page its line cuts (the row
         // drawn alone, or a key-value table drawn whole).
-        XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 5,
-                       "measuring, drawing, a page of rows, a tall row's line cuts (two ways)")
-        XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\("#, in: code), 5,
+        XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 6,
+                       "measuring, drawing, a page of rows, a slice in a tall row, a tall row's line cuts (two ways)")
+        XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\("#, in: code), 6,
                        "each renders its block through printedBlock (width, height, colour scheme)")
         XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\([^;]*?\),\s*width: contentWidth\)"#,
-                             in: code), 5, "all at the page's content width: measured as drawn")
+                             in: code), 6, "all at the page's content width: measured as drawn")
         XCTAssertEqual(count(#"\.environment\(\\\.colorScheme"#, in: code), 0,
                        "the colour scheme only through printedBlock")
         // Every page begun in its colour.

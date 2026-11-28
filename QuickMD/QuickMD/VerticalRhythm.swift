@@ -738,6 +738,60 @@ enum PrintRhythm {
                           roundsTop: startsTable, roundsBottom: closesTable)
     }
 
+    /// A slice of a printed table that starts or ends inside a row — a row
+    /// taller than a page, cut between its lines, where `tableSlice` is nil
+    /// — drawn as a table of only the rows it touches (R3 of the rev-t8
+    /// review: drawn as the whole table, clipped, a 3 000-row table with one
+    /// tall row was laid out four times per page of that row).
+    struct RowSlice: Equatable {
+        /// The rows the slice touches; the table's header band only when the
+        /// slice starts the table.
+        let rows: TableSlice
+        /// Where the slice starts in the view of `rows`, from its top.
+        let offset: CGFloat
+        /// The header band drawn again above the slice (`Slice.head`): a
+        /// table of the header alone, square at its top as a continued
+        /// page's; nil when the slice repeats none.
+        let header: TableSlice?
+    }
+
+    /// The `RowSlice` of the slice (`offset`, `height`, `head`) of a table
+    /// whose bands are `header`, `rows` and `rule` (`tableBreaks`' input).
+    /// The view of its rows holds the slice: the rule above its first row
+    /// when it does not start the table (a slice after a row cut starts on
+    /// that rule), the rule under its last when that is not the table's
+    /// last. Nil for a slice that starts inside the header band or reaches
+    /// past the table.
+    static func rowSlice(offset: CGFloat, height: CGFloat, head: CGFloat,
+                         header: CGFloat?, rows: [CGFloat], rule: CGFloat) -> RowSlice? {
+        guard !rows.isEmpty else { return nil }
+        let tolerance: CGFloat = 0.001
+        let headerBand = header.map { $0 + rule } ?? 0
+        var tops: [CGFloat] = []
+        var y = headerBand
+        for row in rows {
+            tops.append(y)
+            y += row + rule
+        }
+        let total = y - rule
+        let end = offset + height
+        let startsTable = offset <= tolerance
+        guard startsTable || offset >= headerBand - rule - tolerance, end <= total + tolerance,
+              let first = rows.indices.first(where: { tops[$0] + rows[$0] > offset + tolerance }),
+              let last = rows.indices.last(where: { tops[$0] < end - tolerance }), last >= first else { return nil }
+        let showsHeader = startsTable && header != nil
+        let leadingRule = !startsTable && first > 0
+        let top = showsHeader ? headerBand : (leadingRule ? rule : 0)
+        let repeated = head > 0 && !startsTable
+        return RowSlice(
+            rows: TableSlice(rows: first..<(last + 1), showsHeader: showsHeader, leadingRule: leadingRule,
+                             trailingRule: last < rows.count - 1, roundsTop: startsTable,
+                             roundsBottom: abs(end - total) <= tolerance),
+            offset: offset - tops[first] + top,
+            header: repeated ? TableSlice(rows: first..<first, showsHeader: true, leadingRule: false,
+                                          trailingRule: false, roundsTop: false, roundsBottom: false) : nil)
+    }
+
     /// The least of a sliced block that has to fit below a heading kept with
     /// it: two lines of body text.
     static let minimumFirstSlice: CGFloat = 40
