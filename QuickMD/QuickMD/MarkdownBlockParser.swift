@@ -980,11 +980,13 @@ struct MarkdownBlockParser: Sendable {
             // text (`1. a⏎   ---`, `- a⏎  =`; 1.17, T5b): the paragraph is the
             // item's heading row (`headingItems`), the item goes on, its
             // list counts on. At the margin the underline is no item's
-            // (`- a⏎---`: a rule after the list).
+            // (`- a⏎---`: a rule after the list). Only of PARAGRAPH text
+            // (`itemTextIsParagraph`): `- <!-- c -->⏎  ---` is no heading.
             if i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|") && !trimmed.hasPrefix(">"),
                let underline = SetextUnderline(lines[i + 1]),
                let item = nesting.itemSetextParagraph(endingWith: line, sourceLine: sourceLine),
-               underline.underlines(ownerColumn: item.contentColumn) {
+               underline.underlines(ownerColumn: item.contentColumn),
+               Self.itemTextIsParagraph(textBuffer.last { $0.originalIndex == item.itemLine }?.line ?? line) {
                 let itemAt = textBuffer.lastIndex { $0.originalIndex == item.itemLine }
                 let itemLine = itemAt.map { textBuffer[$0].line } ?? line
                 let itemText = MarkdownRenderer.itemMarkers(itemLine).last?.textStart ?? itemLine.startIndex
@@ -1513,8 +1515,6 @@ struct MarkdownBlockParser: Sendable {
         }
     }
 
-    // MARK: - Heading Helpers
-
     /// An ATX heading line (`# h` … `###### h`): its level and its title
     /// (closing sequence dropped) — the ONE reader every "is this a heading"
     /// question asks: the block loop, the definitions pre-pass, the list
@@ -1562,6 +1562,28 @@ struct MarkdownBlockParser: Sendable {
         guard line.utf8.contains(UInt8(ascii: "#")), let innermost = MarkdownRenderer.itemMarkers(line).last,
               !innermost.isEmpty, MarkdownRenderer.taskTextStart(line) == nil else { return nil }
         return atxHeading(String(line[innermost.textStart...]))
+    }
+
+    /// Whether an item line's text (its innermost marker taken off) may
+    /// begin the PARAGRAPH a Setext underline at the item's text makes the
+    /// item's heading row (`1. a⏎   ---`; rev-t5a 1): no block starts on it
+    /// (`startsNoBlock`: a fence, `$$`, a heading, a rule, a list item, an
+    /// HTML block such as a comment, a footnote definition), it is no quote
+    /// and no line of pictures only — the lines the top level reads in their
+    /// own branches before an underline is asked. `- <!-- c -->⏎  ---` is a
+    /// comment and a rule, `- > q⏎  ===` a quote whose lazy text the
+    /// underline is. An EMPTY item says yes: its first text is the next
+    /// line, which reaches the underline only as paragraph text. Asked alike
+    /// by the block loop and the definitions pre-pass
+    /// (`DefinitionPlacement.kept`), so a definition after such an underline
+    /// is read the same in both; pictures are judged without the reference
+    /// definitions, which the pre-pass does not know yet.
+    static func itemTextIsParagraph(_ line: String) -> Bool {
+        guard let innermost = MarkdownRenderer.itemMarkers(line).last else { return false }
+        if innermost.isEmpty { return true }
+        let text = String(line[innermost.textStart...])
+        guard startsNoBlock(text), !markerLine(text).hasPrefix(">") else { return false }
+        return InlineSyntaxScanner.standaloneImages(in: text[...], references: [:]) == nil
     }
 
     /// An ATX heading's optional closing sequence (CommonMark): a run of `#`
@@ -3067,11 +3089,13 @@ struct MarkdownBlockParser: Sendable {
     /// outside fenced code.)
     struct DefinitionPlacement {
         private(set) var paragraphOpen = false
-        /// The open paragraph is a list item's own (an item line opened or
-        /// interrupted it): a Setext underline under it is lazy text, never
-        /// a heading, as the block loop reads it (`setextParagraphStart`;
-        /// GitHub: `- a⏎--⏎[x]: url` keeps the definition as the item's text).
-        private var itemParagraph = false
+        /// The open paragraph began on an item line whose text is no
+        /// paragraph (`MarkdownBlockParser.itemTextIsParagraph`: a comment, a
+        /// quote, pictures only): a Setext underline under it is that
+        /// paragraph's text, never the item's heading row, as the block loop
+        /// reads it (rev-t5a 1) — so a definition after it stays text
+        /// (`- > q⏎  ===⏎  [x]: url`, GitHub).
+        private var itemTextIsBlock = false
         /// The quote group being read, grouped as the block loop groups it:
         /// what its lines end in (`QuoteTip`) and its `>` count. A line with
         /// more markers opens a nested quote, a new group; one with fewer
@@ -3268,12 +3292,14 @@ struct MarkdownBlockParser: Sendable {
             if MarkdownBlockParser.atxHeading(line, contentColumn: contentColumn) != nil
                 || MarkdownRenderer.isThematicBreak(line)
                 // An item's own (first) paragraph too: its underline at the
-                // item's text makes it the item's heading row (T5b).
-                || (paragraphOpen && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
+                // item's text makes it the item's heading row (T5b) — unless
+                // the item line's text is a block (`itemTextIsBlock`).
+                || (paragraphOpen && !itemTextIsBlock
+                    && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
                 paragraphOpen = false
                 return nil
             }
-            if !paragraphOpen { itemParagraph = false }
+            if !paragraphOpen { itemTextIsBlock = false }
             // An item opens its own paragraph where it may interrupt the open
             // one, or where it is outside the open paragraph's item
             // (`ListNesting.itemLeavesParagraph`: `1. a⏎⏎   b⏎2. x`).
@@ -3283,10 +3309,10 @@ struct MarkdownBlockParser: Sendable {
                 // Its first content a heading (`- ## h`): no paragraph.
                 if MarkdownBlockParser.itemHeading(line) != nil {
                     paragraphOpen = false
-                    itemParagraph = false
+                    itemTextIsBlock = false
                     return nil
                 }
-                itemParagraph = true
+                itemTextIsBlock = !MarkdownBlockParser.itemTextIsParagraph(line)
             }
             paragraphOpen = true
             return nil

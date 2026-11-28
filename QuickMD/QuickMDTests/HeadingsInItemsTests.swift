@@ -261,6 +261,32 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(headings("- a\n---"), [])
     }
 
+    /// rev-t5a 1: an underline makes a heading row only of an item's
+    /// PARAGRAPH text — never of an item line whose text is a block, as the
+    /// top level reads such a line in its own branch before an underline is
+    /// asked. `<ul><li><hr>b</li></ul>` (a comment, then a rule, then `b`),
+    /// `<ul><li><blockquote><p>q ===</p></blockquote></li></ul>` (the
+    /// underline is the quote's lazy text); a line of pictures only is the
+    /// picture, as `![a](x.png)⏎===` at the top level. Drawn as 1.16 drew
+    /// them, never a heading nor a Contents entry.
+    func testAnUnderlineUnderAnItemsBlockMakesNoHeadingRow() throws {
+        for markdown in ["- <!-- note -->\n  ---\n  b", "- > q\n  ===", "- ![a](x.png)\n  ===",
+                         "1. <!-- c -->\n   ===\n2. next"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(headings(markdown), [], markdown)
+            XCTAssertEqual(ToCEntry.entries(of: blocks).count, 0, markdown)
+        }
+        let comment = parse("- <!-- note -->\n  ---\n  b")
+        XCTAssertEqual(shown(comment).compactMap { $0 }.last, "    b")
+        XCTAssertTrue(shown(comment).contains { $0?.contains("──") == true }, "\(shown(comment))")
+        XCTAssertEqual(shown(parse("- > q\n  ===")), ["• > q ==="])
+        // The definitions pre-pass agrees: under the quote's text the
+        // underline is text, so a definition after it is text too (GitHub:
+        // `<p>q<br>===<br>[x]: https://e.com</p>`), and `[x]` stays unresolved.
+        let quoted = parse("- > q\n  ===\n  [x]: https://e.com\n\n  see [x]")
+        XCTAssertEqual(shown(quoted).last, "    see [x]")
+    }
+
     /// `<ul><li><h1>h</h1>see <a href="https://e.com">x</a></li></ul>`:
     /// after a heading row a definition may start (no paragraph is open),
     /// for the definitions pre-pass as for the block loop.
