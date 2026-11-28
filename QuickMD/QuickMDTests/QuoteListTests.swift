@@ -366,7 +366,8 @@ final class QuoteListTests: XCTestCase {
                 switch line {
                 case .blank: return "<blank>"
                 case .text(let text): return String(text.characters)
-                case .formula(let latex, let followsDisplay): return "<$$\(latex)$$ \(followsDisplay)>"
+                case .formula(let latex, let followsDisplay, let indent):
+                    return "<$$\(latex)$$ \(followsDisplay)\(indent > 0 ? " under an item" : "")>"
                 }
             }
         }
