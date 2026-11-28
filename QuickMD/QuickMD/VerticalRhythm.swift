@@ -484,10 +484,12 @@ struct ScrollGlide: Equatable {
 extension BlockLayout.Quote {
     /// A quote's own indent in PRINT, for the quote drawn as in the window
     /// (a themed export): under a list item the bar starts at the item's
-    /// text, at the margin `leadingInset` — the window's rule. Not
-    /// `leadingInset(listInset:)` of the PRINTED indent: print leaves the
-    /// 16 pt gutter out (`printedListIndent`), so a level-1 item's 11 pt
-    /// left a 5 pt step (the bar at 56, the item's text and its code at 51).
+    /// text, at the margin `leadingInset` — the window's rule. Since print
+    /// moves an owned block in by the window's inset (`printedListIndent`,
+    /// 1.17: the 16 pt gutter included, as print now draws the item's text
+    /// where the window does) this answers what `leadingInset(listInset:)`
+    /// does; before, print left the gutter out and the window's rule on the
+    /// printed indent left a 5 pt step (an item's 11 pt).
     static func printedLeadingInset(printedListIndent: CGFloat) -> CGFloat {
         printedListIndent > 0 ? 0 : leadingInset
     }
@@ -503,7 +505,9 @@ enum PrintRhythm {
     /// `width`, at 1.0 zoom.
     ///
     /// Text and headings print through SwiftUI `Text`, which ignores paragraph
-    /// styles, so their ink is measured without them. Every box (code, quote,
+    /// styles, so their ink is measured without them — except a text block's
+    /// hanging paragraphs (list items, definitions), which print hang as in
+    /// the window: they keep theirs (`PrintedText.measured`). Every box (code, quote,
     /// alert, table, image, diagram) prints its background or its picture from
     /// its frame's edge; a display formula has its vertical padding.
     /// Front matter (either form) is the parser's call: `isFrontMatter`.
@@ -527,7 +531,8 @@ enum PrintRhythm {
         switch block.content {
         case .text(let attributed):
             role = .text
-            edges = .text(BlockHeightMeasurer.textInk(text: printed(attributed), width: width))
+            // A list keeps its hang: print draws it hanging (`PrintedText`).
+            edges = .text(BlockHeightMeasurer.textInk(text: PrintedText.measured(attributed), width: width))
         case .heading(let level, let title, _):
             role = .heading(level: level)
             edges = .text(BlockHeightMeasurer.textInk(text: printed(renderer.renderHeader(title, level: level)),
@@ -553,16 +558,17 @@ enum PrintRhythm {
     }
 
     /// A quote drawn as in the window, read by its text: padding, then the
-    /// ink of its first printed line above and of its last below
-    /// (`PrintableBlockquoteView` prints each body line as its own `Text`,
-    /// `width` wide); a formula or a blank line at either end is its box.
+    /// ink of its first printed line above and of its last below — the
+    /// lines print DRAWS (`printedQuotedBody`: a list line with its marker,
+    /// measured with its hang kept, `PrintedText.measured`), `width` wide; a
+    /// formula or a blank line at either end is its box.
     private static func windowQuoteEdges(_ content: String, level: Int, renderer: MarkdownRenderer,
                                          width: CGFloat) -> BlockLayout.Spacing.Edges {
         let pad = BlockLayout.Quote.verticalPadding
-        let lines = MarkdownRenderer.quotedBodyLines(content)
-        func ink(_ line: MarkdownRenderer.QuotedBodyLine?) -> BlockLayout.Spacing.TextInk? {
+        let lines = renderer.printedQuotedBody(content)
+        func ink(_ line: MarkdownRenderer.PrintedQuoteLine?) -> BlockLayout.Spacing.TextInk? {
             guard case .text(let text)? = line else { return nil }
-            return BlockHeightMeasurer.textInk(text: printed(renderer.renderInline(text)), width: width)
+            return BlockHeightMeasurer.textInk(text: PrintedText.measured(text), width: width)
         }
         let first = ink(lines.first), last = ink(lines.last)
         return BlockLayout.Spacing.Edges(
