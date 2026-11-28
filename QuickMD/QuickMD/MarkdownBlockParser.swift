@@ -989,14 +989,19 @@ struct MarkdownBlockParser: Sendable {
             // a definition with terms above (`Term⏎: def⏎-`) one or two dashes
             // leave the definition list as it was in 1.16.
             let trimmed = trimmedLine
+            // The underline under this line, if any: read ONCE for both
+            // branches below — every line of a document is asked, and the
+            // test scans the whole line (rev-t5a 5: asked twice, plain text
+            // parsed 4.7 % slower).
+            let nextUnderline = i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|")
+                && !trimmed.hasPrefix(">") ? SetextUnderline(lines[i + 1]) : nil
             // A list item's FIRST paragraph over an underline at the item's
             // text (`1. a⏎   ---`, `- a⏎  =`; 1.17, T5b): the paragraph is the
             // item's heading row (`headingItems`), the item goes on, its
             // list counts on. At the margin the underline is no item's
             // (`- a⏎---`: a rule after the list). Only of PARAGRAPH text
             // (`itemTextIsParagraph`): `- <!-- c -->⏎  ---` is no heading.
-            if i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|") && !trimmed.hasPrefix(">"),
-               let underline = SetextUnderline(lines[i + 1]),
+            if let underline = nextUnderline,
                let item = nesting.itemSetextParagraph(endingWith: line, sourceLine: sourceLine),
                underline.underlines(ownerColumn: item.contentColumn),
                Self.itemTextIsParagraph(textBuffer.last { $0.originalIndex == item.itemLine }?.line ?? line) {
@@ -1025,8 +1030,7 @@ struct MarkdownBlockParser: Sendable {
                 i += 2
                 continue
             }
-            if i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|") && !trimmed.hasPrefix(">"),
-               let underline = SetextUnderline(lines[i + 1]),
+            if let underline = nextUnderline,
                let paragraph = nesting.setextParagraph(endingWith: line, sourceLine: sourceLine),
                underline.underlines(ownerColumn: paragraph.ownerColumn),
                !(underline.level == 2 && underline.length < 3
