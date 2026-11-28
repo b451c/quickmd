@@ -1096,6 +1096,51 @@ final class QuoteListTests: XCTestCase {
                        view.textContainerOrigin.x + item.headIndent, accuracy: 0.01)
     }
 
+    /// Merge guard (fix/measure-cost): a code box's padding rides on the ONE
+    /// line rule (`TaskBoxLine`, the layout manager's delegate) and its tag
+    /// on the custom conversion scope (`\.documentText`). When either is
+    /// given only to strings that need it, a body with a code box needs
+    /// both: its tag through every conversion, its padding on the
+    /// measurer's stack, the text view's own (the document's selection
+    /// layout manager) and the view's measuring stack — a one-line box is
+    /// its line plus both paddings on each, in a quote and an alert.
+    func testACodeBoxKeepsItsTagAndItsPaddingOnEveryStack() throws {
+        let width: CGFloat = 400
+        let line = NSAttributedString(string: "a", attributes: [
+            .font: theme.fonts.appKit(size: BlockLayout.Code.codeFontSize, monospaced: true)])
+        let expected = BlockHeightMeasurer.exactHeight(text: line, width: width)
+            + 2 * BlockLayout.QuotedCode.verticalPadding
+        let quote = "> ```\n> a\n> ```"
+        let block = try XCTUnwrap(parse(quote).first)
+        guard case .blockquote(let content, _) = block.content else { return XCTFail("a quote") }
+        let rendered = MarkdownRenderer(theme: theme).renderQuotedBody(content)
+        let strings: [(name: String, string: NSAttributedString)] = [
+            ("makeNSAttributedString", BlockTextConverter.makeNSAttributedString(
+                from: rendered, hasInlineMath: false, theme: theme, fontScale: 1, math: Self.stubMath)),
+            ("makeMathString", BlockTextConverter.makeMathString(from: rendered, theme: theme, fontScale: 1,
+                                                                 math: Self.stubMath)),
+            ("the measurer's quote", try quoteBody(quote)),
+            ("the measurer's alert", try quoteBody("> [!NOTE]\n" + quote)),
+        ]
+        for (name, string) in strings {
+            XCTAssertTrue(string.attribute(.quotedCode, at: 0, effectiveRange: nil) is QuotedCodeBox,
+                          "\(name): the conversion dropped the box's tag (QuotedCodeAttribute needs the custom scope)")
+            let rule = "the box needs the line rule (TaskBoxLine) on this stack"
+            XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: string, width: width), expected, accuracy: 0.5,
+                           "\(name), the measurer's stack: \(rule)")
+            let view = drawingView(string, width: width)
+            let own = try XCTUnwrap(view.layoutManager)
+            own.ensureLayout(for: try XCTUnwrap(view.textContainer))
+            XCTAssertEqual(ceil(own.usedRect(for: view.textContainer!).height), expected, accuracy: 0.5,
+                           "\(name), the text view's own stack: \(rule)")
+            let measuring = view.addMeasuringStack()
+            measuring.container.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+            measuring.layoutManager.ensureLayout(for: measuring.container)
+            XCTAssertEqual(ceil(measuring.layoutManager.usedRect(for: measuring.container).height), expected,
+                           accuracy: 0.5, "\(name), the view's measuring stack: \(rule)")
+        }
+    }
+
     // MARK: The box on paper
 
     /// On paper a fenced block is one `.code` line: the window's lines in
