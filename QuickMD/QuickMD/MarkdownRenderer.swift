@@ -1683,46 +1683,80 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
-    /// An item whose first content is a heading (`1. # Title`, `- ## h`,
-    /// `1. a⏎   ---`; 1.17, T5b, decision O10): ONE line of its list drawn
-    /// as the heading. The item's marker stands where an item line's marker
-    /// does, in the heading's size and weight (its indent spaces keep the
-    /// body size: they place the marker, as on any item line); then the
-    /// title as the heading draws it (`renderHeader`), right after the
-    /// marker and its space — never left of the item's text x (the other
-    /// items' text; a bold marker at a heading size reaches past it in the
-    /// bundled faces, so that is a guard); wrapped title lines stand under
-    /// its first. Laid out with
+    /// What an item's heading row draws besides its title (1.17, T5b): the
+    /// item's marker as its list lays it out, every x measured once, by the
+    /// parser (`itemHeadingRow`). Kept on the block
+    /// (`MarkdownBlock.itemHeading`) as these values, never as the drawn
+    /// string: the row is drawn when a view asks (`renderHeading`), as every
+    /// heading is — kept drawn, a document of heading rows parsed 17 %
+    /// slower and held 90 % more memory; measured at each draw, every
+    /// re-measure (a window resize) paid the marker's width again (rev-t5a 5).
+    struct ItemHeadingRow: Equatable, Sendable {
+        /// The marker glyphs as the list draws them, the spaces placing them
+        /// first (`ItemLineLayout.glyphs`, joined).
+        let glyphs: String
+        /// The first line's lead (`ItemLineLayout.starts[0]`) and the kern
+        /// on the last space before the marker (`leadKern`).
+        let lead: CGFloat
+        let leadKern: CGFloat
+        /// Where the title starts: right after the heading-sized marker and
+        /// its space, never left of the list's text x
+        /// (`ItemLineLayout.textXs`, last) — the kern on the marker's last
+        /// character (`markerKern`) moves it there.
+        let textX: CGFloat
+        let markerKern: CGFloat
+    }
+
+    /// The row an item whose first content is a heading of `level` draws
+    /// (`1. # Title`, `- ## h`, `1. a⏎   ---`; decision O10), laid out with
     /// its list (`MarkdownBlockParser.renderPendingRows`: `marker`,
-    /// `parent`, `layout` and `listLevel` as for the item line `line`).
-    func renderHeadingItem(_ line: String, level: Int, title: String, marker: OrderedMarker?,
-                           parent: ListItemColumn?, layout: ItemLineLayout?, listLevel: Int?) -> AttributedString {
+    /// `parent`, `layout` and `listLevel` as for the item line `line`). Nil
+    /// for a line without markers.
+    func itemHeadingRow(_ line: String, level: Int, marker: OrderedMarker?, parent: ListItemColumn?,
+                        layout: ItemLineLayout?, listLevel: Int?) -> ItemHeadingRow? {
         let markers = Self.itemMarkers(line)
-        guard !markers.isEmpty else { return renderHeader(title, level: level) }
+        guard !markers.isEmpty else { return nil }
         let layout = layout ?? itemLineLayout(line, markers: markers, ordered: marker,
                                               drawn: Self.drawnItem(line, markers: markers, level: listLevel),
                                               parent: parent, level: listLevel)
         let joined = layout.glyphs.joined()
         let spaces = String(joined.prefix(while: { $0 == " " }))
-        let glyphs = String(joined.dropFirst(spaces.count))
+        let glyphs = joined.dropFirst(spaces.count)
+        let natural = layout.starts[0] + width(of: spaces) + layout.leadKern
+            + (String(glyphs) as NSString).size(withAttributes: [.font: headerAppKitFont(level: level)]).width
+        let textX = max(layout.textXs[layout.textXs.count - 1], natural)
+        return ItemHeadingRow(glyphs: joined, lead: layout.starts[0], leadKern: layout.leadKern, textX: textX,
+                              markerKern: textX - natural > 0.01 ? textX - natural : 0)
+    }
+
+    /// A heading as drawn: a plain one (`renderHeader`), or an item's
+    /// heading row (`row`) — ONE line of its list drawn as the heading. The
+    /// item's marker stands where an item line's marker does, in the
+    /// heading's size and weight (its indent spaces keep the body size: they
+    /// place the marker, as on any item line); then the title as the heading
+    /// draws it, right after the marker and its space — never left of the
+    /// item's text x (the other items' text; a bold marker at a heading size
+    /// reaches past it in the bundled faces, so that is a guard); wrapped
+    /// title lines stand under its first. Every view of a heading asks this:
+    /// its row, the measurer, print, search and copy.
+    func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
+        guard let row else { return renderHeader(title, level: level) }
+        let spaces = String(row.glyphs.prefix(while: { $0 == " " }))
+        let glyphs = String(row.glyphs.dropFirst(spaces.count))
         var attr = AttributedString(spaces)
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
-        if layout.leadKern > 0.01, let last = attr.characters.indices.last {
-            attr.setDualKern(layout.leadKern, in: last..<attr.endIndex)
+        if row.leadKern > 0.01, let last = attr.characters.indices.last {
+            attr.setDualKern(row.leadKern, in: last..<attr.endIndex)
         }
-        let size = headerFontSize(level: level)
         var marks = AttributedString(glyphs)
-        marks.setDualFont(size: size, bold: true, fonts: theme.fonts)
+        marks.setDualFont(size: headerFontSize(level: level), bold: true, fonts: theme.fonts)
         marks.setDualForeground(theme.textColor)
-        let natural = layout.starts[0] + width(of: spaces) + layout.leadKern
-            + (glyphs as NSString).size(withAttributes: [.font: headerAppKitFont(level: level)]).width
-        let textX = max(layout.textXs[layout.textXs.count - 1], natural)
-        if textX - natural > 0.01, let last = marks.characters.indices.last {
-            marks.setDualKern(textX - natural, in: last..<marks.endIndex)
+        if row.markerKern > 0, let last = marks.characters.indices.last {
+            marks.setDualKern(row.markerKern, in: last..<marks.endIndex)
         }
         attr.append(marks)
         attr.append(renderHeader(title, level: level))
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: textX)
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX)
         return attr
     }
 

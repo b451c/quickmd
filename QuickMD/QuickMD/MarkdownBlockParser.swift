@@ -3525,7 +3525,7 @@ struct MarkdownBlockParser: Sendable {
         /// position: the item line's original line. Each stands in the
         /// walk as its item line, so it is counted, nested and laid out as
         /// one, and its row is drawn from that layout
-        /// (`MarkdownRenderer.renderHeadingItem`).
+        /// (`MarkdownRenderer.itemHeadingRow`).
         var headingItems: [Int: Int] = [:]
     }
 
@@ -3642,12 +3642,13 @@ struct MarkdownBlockParser: Sendable {
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }
         for (position, row) in headingRows {
-            guard case .heading(let level, let title, _) = blocks[position].content else { continue }
-            blocks[position] = blocks[position].withItemHeading(
-                renderer.renderHeadingItem(lines[row], level: level, title: title, marker: markers[row],
-                                           parent: layout.hasParents ? layout.parentColumn(atRow: row) : nil,
-                                           layout: layout.hasLayouts ? layout.laidOut(atRow: row) : nil,
-                                           listLevel: lineLevels[row]))
+            guard case .heading(let level, _, _) = blocks[position].content else { continue }
+            if let heading = renderer.itemHeadingRow(lines[row], level: level, marker: markers[row],
+                                                     parent: layout.hasParents ? layout.parentColumn(atRow: row) : nil,
+                                                     layout: layout.hasLayouts ? layout.laidOut(atRow: row) : nil,
+                                                     listLevel: lineLevels[row]) {
+                blocks[position] = blocks[position].withItemHeading(heading)
+            }
         }
         for (position, owner) in owners.everyBlock
         where Self.startsAtItemText(blocks[position], isDefinitionList: owners.definitionLists.contains(position)) {

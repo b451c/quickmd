@@ -630,7 +630,7 @@ struct MarkdownPrintableBlockView: View {
             case .heading(let level, let title, _):
                 // Formulas typeset at the heading's size, as on screen (v1.15).
                 let renderer = renderer
-                PrintableMath.text(from: block.itemHeading ?? renderer.renderHeader(title, level: level),
+                PrintableMath.text(from: renderer.renderHeading(title, level: level, row: block.itemHeading),
                                    palette: palette, fontSize: renderer.headerFontSize(level: level))
                     .foregroundColor(palette.text)
 

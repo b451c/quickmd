@@ -201,20 +201,19 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// (`HeadingFolds`): the last section of a document ends before it.
     let isFootnoteList: Bool
     /// A `.heading` that is a list item's FIRST content (`- ## h`,
-    /// `1. # Title`, `1. a⏎   ---`; 1.17, T5b): the item's row as it is
-    /// drawn — the item's marker where an item line's marker stands, in the
-    /// heading's size and weight, then the title
-    /// (`MarkdownRenderer.renderHeadingItem`, laid out with its list by
-    /// `MarkdownBlockParser.renderPendingRows`). Every view of the heading —
-    /// its row, the measurer, print, search and copy — draws this string
-    /// instead of the bare title; Contents and the heading's id read the
-    /// title alone. nil for every other block.
-    let itemHeading: AttributedString?
+    /// `1. # Title`, `1. a⏎   ---`; 1.17, T5b): the item's marker as its
+    /// list lays it out (`MarkdownRenderer.ItemHeadingRow`, by
+    /// `MarkdownBlockParser.renderPendingRows`) — four values, not the drawn
+    /// row: every view of the heading (its row, the measurer, print, search
+    /// and copy) draws it when asked (`MarkdownRenderer.renderHeading`), as
+    /// it draws every heading. Contents and the heading's id read the title
+    /// alone. nil for every other block.
+    let itemHeading: MarkdownRenderer.ItemHeadingRow?
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
          isFrontMatter: Bool = false, substitutesFormula: Bool = false, listIndent: CGFloat = 0,
          container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false,
-         itemHeading: AttributedString? = nil) {
+         itemHeading: MarkdownRenderer.ItemHeadingRow? = nil) {
         self.id = id
         self.content = content
         self.sourceLine = sourceLine
@@ -236,9 +235,9 @@ struct MarkdownBlock: Identifiable, Sendable {
                       itemHeading: itemHeading)
     }
 
-    /// This block as a list item's heading row, drawn as `row`
-    /// (`itemHeading`).
-    func withItemHeading(_ row: AttributedString) -> MarkdownBlock {
+    /// This block as a list item's heading row, its marker laid out as
+    /// `row` (`itemHeading`).
+    func withItemHeading(_ row: MarkdownRenderer.ItemHeadingRow) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,

@@ -2173,7 +2173,7 @@ struct MarkdownView: View {
             // document no longer converts every heading again.
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
-            return BlockTextConverter.headingTitle(block.itemHeading ?? renderer.renderHeader(title, level: level),
+            return BlockTextConverter.headingTitle(renderer.renderHeading(title, level: level, row: block.itemHeading),
                                                    level: level, renderer: renderer, math: .swiftMath)
         case .table:
             return selectableTable(for: block, installedVersion: installedVersion)?.string

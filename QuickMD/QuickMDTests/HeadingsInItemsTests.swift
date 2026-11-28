@@ -368,10 +368,18 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0.contains("https://") }, "\(texts)")
     }
 
-    /// Print draws the row's characters: marker and title.
+    /// Print draws the row's characters: marker and title — drawn when asked
+    /// (`renderHeading`, the one call every view of a heading makes), from
+    /// what the block keeps of the row (rev-t5a 5: never the drawn string).
     func testPrintDrawsTheHeadingRowsMarker() throws {
         let blocks = MarkdownBlockParser(colorScheme: .light).parse("1. # Title\n2. next")
-        XCTAssertEqual(blocks.first?.itemHeading.map { String($0.characters) }, "1. Title")
+        guard case .heading(let level, let title, _) = blocks[0].content else {
+            return XCTFail("\(blocks.map(\.content))")
+        }
+        XCTAssertNotNil(blocks[0].itemHeading)
+        let printed = MarkdownRenderer(theme: MarkdownTheme.cached(for: .light))
+            .renderHeading(title, level: level, row: blocks[0].itemHeading)
+        XCTAssertEqual(String(printed.characters), "1. Title")
     }
 
     // MARK: - Outline
