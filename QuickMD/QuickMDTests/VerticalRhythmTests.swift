@@ -2821,6 +2821,41 @@ final class VerticalRhythmTests: XCTestCase {
         }
     }
 
+    /// G of the rev-t8 review: a slice that starts inside a row (between
+    /// two of its lines) is drawn under the header, the rule under it and
+    /// the row's air (`rowContinuationHead`), its room that much shorter; a
+    /// slice that starts at a row cut under the header alone, as before. The
+    /// header drawn above a continued row carries that air.
+    func testAPageThatContinuesARowHasTheRuleAndTheAirUnderItsHeader() throws {
+        let header: CGFloat = 30, rule: CGFloat = 1, rows: [CGFloat] = [20, 1500] + Array(repeating: 20, count: 60)
+        let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+        let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+        var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+        block.cuts = breaks.cuts
+        block.cutOverlap = breaks.cutOverlap
+        block.repeatedHead = breaks.repeatedHead
+        let tallTop = header + rule + 20 + rule
+        block.lineCuts = stride(from: tallTop + 21, to: tallTop + 1500, by: 17).map {
+            PrintRhythm.LineCut(end: $0, start: $0 + 1.5, isClean: true)
+        }
+        block.rowContinuationHead = rule + 4
+        let slices = PrintRhythm.paginate([block], pageHeight: 700)
+        let continued = slices.dropFirst()
+        XCTAssertGreaterThan(continued.count, 2)
+        var inside = 0, atRowCut = 0
+        for slice in continued {
+            let startsAtRowCut = breaks.cuts.contains { abs($0 - rule - slice.offset) <= 0.001 }
+            XCTAssertEqual(slice.head, startsAtRowCut ? header : header + rule + 4, "slice at \(slice.offset)")
+            XCTAssertLessThanOrEqual(slice.head + slice.height, 700, "its room")
+            let drawn = try XCTUnwrap(PrintRhythm.rowSlice(offset: slice.offset, height: slice.height, head: slice.head,
+                                                           header: header, rows: rows, rule: rule))
+            XCTAssertEqual(drawn.header?.air, startsAtRowCut ? 0 : 4, "slice at \(slice.offset)")
+            if startsAtRowCut { atRowCut += 1 } else { inside += 1 }
+        }
+        XCTAssertGreaterThan(inside, 0)
+        XCTAssertGreaterThan(atRowCut, 0, "the row after the tall one starts at its row cut")
+    }
+
     /// V4 for rows: a row taller than a page starts in the room left below
     /// the rows before it, when a clean line cut at least
     /// `minimumStartHere` into it fits — no page holds only the header and a

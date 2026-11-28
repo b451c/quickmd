@@ -1192,6 +1192,56 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
+    /// G of the rev-t8 review: a page that continues a row between its
+    /// lines draws the rule under the repeated header band and keeps the
+    /// row's air (`PrintedGrid.rowVerticalPadding`) between that rule and
+    /// the first line's ink, as a page that continues a table at a row cut
+    /// does — before, no rule, the line 1.6 pt under the band. Read in
+    /// the empty column (the short cell printed on the first page), the
+    /// rule is the line darker than the grounds on both sides of it.
+    func testAContinuedRowKeepsTheRuleAndTheAirUnderItsHeader() async throws {
+        let pdf = try await exported("| Hcolq | Hbodq |\n|---|---|\n| " + words("rg", 900).joined(separator: " ")
+                                     + " | short |")
+        XCTAssertGreaterThan(pdf.pageCount, 2)
+        let scale = 4, width = 612 * scale, height = 792 * scale
+        for index in 1..<(pdf.pageCount) {
+            let page = try XCTUnwrap(pdf.page(at: index))
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                                  bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                                  bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            page.draw(with: .mediaBox, to: context)
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            func gray(_ x: Int, _ y: Int) -> Int { Int(bytes[y * width + x]) }
+            let text = page.string ?? ""
+            let header = try XCTUnwrap(page.selection(for: (text as NSString).range(of: "Hcolq"))).bounds(for: page)
+            // Rows of pixels from the header word's foot down: the band's
+            // ground, then the rule, then the row's ground, then ink.
+            let margin = Int(PDFExportManager.margin), column = Int(PDFExportManager.contentWidth)
+            let emptyColumn = (margin + column * 3 / 4) * scale, textColumn = (margin + 10) * scale
+            let start = (792 - Int(header.minY) + 2) * scale
+            let band = gray(emptyColumn, start)
+            guard let rule = (start..<(start + 40 * scale)).first(where: { gray(emptyColumn, $0) < band - 4 }) else {
+                XCTFail("page \(index + 1): no rule under the header band")
+                continue
+            }
+            let ruleEnd = try XCTUnwrap((rule..<(rule + 8 * scale)).first { gray(emptyColumn, $0) > gray(emptyColumn, rule) + 4 })
+            XCTAssertLessThanOrEqual(ruleEnd - rule, 2 * scale, "page \(index + 1): a rule, not a band")
+            let ink = try XCTUnwrap((ruleEnd..<(ruleEnd + 40 * scale)).first { y in
+                (textColumn..<(textColumn + 120 * scale)).contains { gray($0, y) < 128 }
+            }, "page \(index + 1): the row's first line")
+            XCTAssertGreaterThanOrEqual(CGFloat(ink - ruleEnd) / CGFloat(scale),
+                                        PrintedGrid<Text>.rowVerticalPadding - 0.5,
+                                        "page \(index + 1): the row's air above its first line")
+            // The air is the row's: the table's side line runs through it.
+            let side = margin * scale + 1
+            XCTAssertEqual((ruleEnd..<ink).filter { gray(side, $0) > 250 }, [],
+                           "page \(index + 1): the table's side line through the air")
+        }
+    }
+
     /// A row taller than a page continues under its table's header on every
     /// page it runs onto (R4 of the rev-t8 review: drawing that header could
     /// be dropped unseen): each page of the row starts with the header band,

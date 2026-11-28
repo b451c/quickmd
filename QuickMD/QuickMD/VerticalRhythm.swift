@@ -607,6 +607,12 @@ enum PrintRhythm {
         /// block of text, a table row taller than the room); the slice after
         /// one starts at its `start`, no overlap.
         var lineCuts: [LineCut] = []
+        /// Added to `repeatedHead` above a slice that starts inside a row
+        /// (between two of its lines, not at a `cuts` point): the rule under
+        /// the repeated header and the air a row keeps above its first line
+        /// (G of the rev-t8 review: the line sat 1.6 pt under the band, with
+        /// no rule). Set for a table only.
+        var rowContinuationHead: CGFloat = 0
         /// A table whose rows are cut between their lines: a page ends at
         /// the last CLEAN line cut that fits, when one does, not at the last
         /// gap — two cells in different fonts share a clean gap only now and
@@ -727,6 +733,9 @@ enum PrintRhythm {
         /// apart, share no gap between lines, and the page ended through the
         /// lines of both).
         var topAlignedRows: Set<Int> = []
+        /// An empty band this tall under the header's rule: the air above
+        /// the first line of a row continued between its lines (G).
+        var air: CGFloat = 0
 
         /// The same slice, `rows` starting their cells at their tops.
         func topAligning(_ rows: Set<Int>) -> TableSlice {
@@ -832,7 +841,8 @@ enum PrintRhythm {
                              roundsBottom: abs(end - total) <= tolerance),
             offset: offset - tops[first] + top,
             header: repeated ? TableSlice(rows: first..<first, showsHeader: true, leadingRule: false,
-                                          trailingRule: false, roundsTop: false, roundsBottom: false) : nil)
+                                          trailingRule: false, roundsTop: false, roundsBottom: false,
+                                          air: max(0, head - (header ?? 0) - rule)) : nil)
     }
 
     /// The least of a sliced block that has to fit below a heading kept with
@@ -1108,7 +1118,11 @@ enum PrintRhythm {
             let head = repeatedHead(block.repeatedHead, pageHeight: pageHeight)
             while offset < block.height {
                 if !pageIsEmpty { newPage() }
-                let repeated = offset > 0 ? head : 0
+                // A slice that starts inside a row (between two of its lines)
+                // has the rule and the row's air under the header too (G).
+                let insideRow = block.rowContinuationHead > 0
+                    && !block.cuts.contains { abs($0 - block.cutOverlap - offset) <= 0.001 }
+                let repeated = offset > 0 ? head + (head > 0 && insideRow ? block.rowContinuationHead : 0) : 0
                 let end = slice(of: block, from: offset, room: pageHeight - repeated)
                 put(index, offset: offset, height: end.end - offset, head: repeated, at: 0)
                 offset = end.next

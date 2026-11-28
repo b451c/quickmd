@@ -131,12 +131,14 @@ struct PrintedGrid<Cell: View>: View {
     /// Rows whose cells start at the row's top (`TableSlice.topAlignedRows`:
     /// rows taller than a page); every other row centres its cells.
     var topAlignedRows: Set<Int> = []
+    /// An empty band this tall under the header's rule (`TableSlice.air`).
+    var airBelowHeader: CGFloat = 0
     @ViewBuilder let cell: (_ row: Int?, _ column: Int) -> Cell
 
     init(columnCount: Int, rows: Range<Int>, showsHeader: Bool, width: CGFloat, border: Color,
          headerBackground: Color, background: Color, alignment: @escaping (Int) -> Alignment,
          leadingRule: Bool = false, trailingRule: Bool = false, roundsTop: Bool = true, roundsBottom: Bool = true,
-         topAlignedRows: Set<Int> = [],
+         topAlignedRows: Set<Int> = [], airBelowHeader: CGFloat = 0,
          @ViewBuilder cell: @escaping (_ row: Int?, _ column: Int) -> Cell) {
         self.columnCount = columnCount
         self.rows = rows
@@ -151,11 +153,14 @@ struct PrintedGrid<Cell: View>: View {
         self.roundsTop = roundsTop
         self.roundsBottom = roundsBottom
         self.topAlignedRows = topAlignedRows
+        self.airBelowHeader = airBelowHeader
         self.cell = cell
     }
 
     /// A cell's horizontal padding (each side).
     static var horizontalPadding: CGFloat { 8 }
+    /// A row cell's padding above and below its text (a header cell's: 6).
+    static var rowVerticalPadding: CGFloat { 4 }
 
     /// A cell's text width: an equal share of `width` less the 1 pt
     /// dividers, less the padding. The text is given exactly this — never a
@@ -178,6 +183,7 @@ struct PrintedGrid<Cell: View>: View {
                 band(row: nil)
                     .background(headerBand)
                 Rectangle().fill(border).frame(height: PrintedTableBox.rule)
+                if airBelowHeader > 0 { air }
             } else if leadingRule {
                 Rectangle().fill(border).frame(height: PrintedTableBox.rule)
             }
@@ -207,6 +213,21 @@ struct PrintedGrid<Cell: View>: View {
         }
     }
 
+    /// The empty band under the header's rule: the row's ground and the
+    /// dividers between its columns, no text.
+    private var air: some View {
+        HStack(spacing: 0) {
+            ForEach(0..<columnCount, id: \.self) { column in
+                Color.clear
+                    .frame(width: Self.cellTextWidth(width: width, columns: columnCount) + 2 * Self.horizontalPadding)
+                if column < columnCount - 1 {
+                    Rectangle().fill(border).frame(width: PrintedTableBox.rule)
+                }
+            }
+        }
+        .frame(height: airBelowHeader)
+    }
+
     /// One band (the header, or a row): its cells and the dividers between.
     /// A row taller than a page (`topAlignedRows`) starts its cells at its
     /// top: their lines then have one pitch from one top, and share gaps.
@@ -220,7 +241,7 @@ struct PrintedGrid<Cell: View>: View {
                 cell(row, column)
                     .frame(width: Self.cellTextWidth(width: width, columns: columnCount), alignment: alignment(column))
                     .padding(.horizontal, Self.horizontalPadding)
-                    .padding(.vertical, row == nil ? 6 : 4)
+                    .padding(.vertical, row == nil ? 6 : Self.rowVerticalPadding)
                 if column < columnCount - 1 {
                     Rectangle().fill(border).frame(width: PrintedTableBox.rule)
                 }

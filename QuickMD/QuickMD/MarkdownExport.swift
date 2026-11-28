@@ -390,7 +390,7 @@ struct PrintableTableView: View, TableAlignmentProvider {
                     alignment: { alignmentFor($0) }, leadingRule: slice?.leadingRule ?? false,
                     trailingRule: slice?.trailingRule ?? false, roundsTop: slice?.roundsTop ?? true,
                     roundsBottom: slice?.roundsBottom ?? true,
-                    topAlignedRows: slice?.topAlignedRows ?? []) { row, column in
+                    topAlignedRows: slice?.topAlignedRows ?? [], airBelowHeader: slice?.air ?? 0) { row, column in
             cellText(row: row, column: column)
         }
     }
@@ -1165,6 +1165,9 @@ class PDFExportManager {
                         rowLineCuts(of: measured.block, options: options, bands: bands, tall: tall)
                     }
                     block.prefersCleanLineCuts = true
+                    // A page that continues a row between its lines: the
+                    // rule under the header and the row's air above the line.
+                    block.rowContinuationHead = PrintedTableBox.rule + PrintedGrid<Text>.rowVerticalPadding
                     tableBands[measured.block.id] = (bands.header, bands.rows, tall)
                 }
                 return block
