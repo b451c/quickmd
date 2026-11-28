@@ -3317,8 +3317,13 @@ struct MarkdownBlockParser: Sendable {
         /// (`===`, `-`: no rule, so the definitions nesting read it as more
         /// of the paragraph). The pre-pass ends its nesting's paragraph there
         /// too (`ListNesting.headingEndsParagraph`, rev-t5a c): an indented
-        /// line under the heading is code in both passes.
+        /// line under the heading is code in both passes. Not under a line
+        /// that holds a `|` or starts with `>`, where the block loop reads no
+        /// underline (`nextUnderline`): its paragraph goes on there.
         private(set) var underlineEndedParagraph = false
+        /// The line `kept` read before this one (or the quote line a
+        /// definition was taken from): the line an underline would be under.
+        private var lineAbove = ""
         /// The quote group being read, grouped as the block loop groups it:
         /// what its lines end in (`QuoteTip`) and its `>` count. A line with
         /// more markers opens a nested quote, a new group; one with fewer
@@ -3412,6 +3417,7 @@ struct MarkdownBlockParser: Sendable {
         /// paragraph goes on with it; any other definition ends what came
         /// before.
         mutating func definitionTaken(_ marker: String) -> Bool {
+            lineAbove = marker
             if marker.hasPrefix(">") {
                 let (level, content) = Self.quoteMarkers(of: marker)
                 var tip = quote ?? QuoteTip()
@@ -3428,6 +3434,15 @@ struct MarkdownBlockParser: Sendable {
             if let tip = quote, tip.endsInParagraph, tip.onlyDefinitions { return false }
             definition()
             return false
+        }
+
+        /// The block loop reads no Setext underline under `line`: it holds a
+        /// `|` or its `markerLine` starts with `>` (`nextUnderline`). A byte
+        /// scan, asked only under an underline.
+        static func refusesUnderline(_ line: String) -> Bool {
+            let bytes = line.utf8
+            if bytes.contains(UInt8(ascii: "|")) { return true }
+            return bytes.first { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") } == UInt8(ascii: ">")
         }
 
         /// How a quote line goes on from the group being read — the block
@@ -3481,6 +3496,8 @@ struct MarkdownBlockParser: Sendable {
                            contentColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             quoteLine = nil
             underlineEndedParagraph = false
+            let above = lineAbove
+            lineAbove = line
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.markerLine(line)
                 let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
@@ -3543,6 +3560,7 @@ struct MarkdownBlockParser: Sendable {
                     && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
                 underlineEndedParagraph = paragraphOpen && !MarkdownRenderer.isThematicBreak(line)
                     && MarkdownBlockParser.atxHeading(line, contentColumn: contentColumn) == nil
+                    && !Self.refusesUnderline(above)
                 paragraphOpen = false
                 return nil
             }

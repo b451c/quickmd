@@ -392,6 +392,18 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
+    /// Under a line that holds a `|` the block loop reads no underline
+    /// (`nextUnderline`): the `===` and the indented line after it are more
+    /// of the paragraph, which cites the note — so the pre-pass's paragraph
+    /// goes on there too and the note is listed, as in 1.16.
+    func testNoUnderlineEndsThePrePassParagraphUnderAPipeLine() {
+        for markdown in ["a | b\n===\n    x[^a]\n\n[^a]: note", "- a | b\n  ===\n      x[^a]\n\n[^a]: note"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(code(blocks), [], markdown)
+            XCTAssertTrue(blocks.contains(where: \.isFootnoteList), markdown)
+        }
+    }
+
     /// Print draws the row's characters: marker and title — drawn when asked
     /// (`renderHeading`, the one call every view of a heading makes), from
     /// what the block keeps of the row (rev-t5a 5: never the drawn string).
