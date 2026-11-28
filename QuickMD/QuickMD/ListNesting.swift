@@ -292,9 +292,11 @@ struct ListNesting {
         if MarkdownRenderer.isBlankLine(line) {
             blank()
             return nil
-        } else if MarkdownRenderer.isThematicBreak(line, containerColumn: contentColumn(owning: line)) {
-            // A rule in the item its indent reaches (`- a⏎    ***`), which
-            // `startsNoBlock`, read against the margin, takes for text.
+        } else if MarkdownRenderer.isThematicBreak(line, containerColumn: contentColumn(owning: line))
+                    || MarkdownBlockParser.fenceOpening(line, containerColumn: contentColumn(owning: line)) != nil {
+            // A rule or a fence in the item its indent reaches (`- a⏎    ***`,
+            // `1. a⏎    ````), which `startsNoBlock`, read against the margin,
+            // takes for text.
             return block(startingAt: line)
         } else if MarkdownRenderer.isListItem(line)
                     || (MarkdownBlockParser.startsNoBlock(line) && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
