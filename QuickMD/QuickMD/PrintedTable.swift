@@ -546,6 +546,45 @@ enum PrintedLayout {
     static let heights = Count()
     static var zeroHeightForTesting: Int?
 
+    /// Unit tests only: the page generator's autorelease pools (t9's bisect:
+    /// nothing drained the pool between renders, so every render's CoreText
+    /// objects lived until the export ended). Each render of a block or a
+    /// segment starts here, inside its own pool, and leaves one token in it
+    /// — as a render leaves its lines and runs; `pool.mostAlive` is the most
+    /// tokens of earlier renders still alive when one starts: 0 when every
+    /// render's pool is drained before the next.
+    static let pool = PoolCount()
+
+    static func renderStarts() {
+        pool.started()
+        _ = Unmanaged.passRetained(PoolToken()).autorelease()
+    }
+
+    final class PoolToken: NSObject {
+        deinit { PrintedLayout.pool.ended() }
+    }
+
+    final class PoolCount: @unchecked Sendable {
+        private let lock = NSLock()
+        private var alive = 0
+        private var baseline = 0
+        private var most = 0
+        private var count = 0
+        /// The most tokens alive at a render's start since `reset`, and the
+        /// renders started since then.
+        var mostAlive: Int { lock.lock(); defer { lock.unlock() }; return most }
+        var renders: Int { lock.lock(); defer { lock.unlock() }; return count }
+        func started() {
+            lock.lock()
+            most = max(most, alive - baseline)
+            alive += 1
+            count += 1
+            lock.unlock()
+        }
+        func ended() { lock.lock(); alive -= 1; lock.unlock() }
+        func reset() { lock.lock(); baseline = alive; most = 0; count = 0; lock.unlock() }
+    }
+
     final class Count: @unchecked Sendable {
         private let lock = NSLock()
         private var value = 0

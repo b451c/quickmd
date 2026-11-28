@@ -613,6 +613,29 @@ final class PrintMeasureTests: XCTestCase {
             """), "Print reports it")
     }
 
+    /// (6) Every render of the page generator drains its autorelease pool
+    /// before the next (t9's bisect, a release blocker: nothing drained it
+    /// between renders, so every render's CoreText objects lived until the
+    /// export ended — memory grew as pages x lines; a 5 000-line quote passed
+    /// 2 GB). Each render leaves a token in its pool (`PrintedLayout.pool`):
+    /// none of an earlier render is alive when the next starts, in the
+    /// measuring pass and the drawing pass, however many blocks and pages —
+    /// no clock, no byte limit.
+    func testEveryRenderDrainsItsAutoreleasePool() async throws {
+        for count in [10, 40] {
+            let markdown = (0..<count).map { "Paragraph \($0) with a few words in it." }.joined(separator: "\n\n")
+                + "\n\n" + (0..<300).map { "> quoted line \($0) of a long quote" }.joined(separator: "\n")
+                + "\n\n| A | B |\n|---|---|\n" + (0..<120).map { "| \($0) | b |" }.joined(separator: "\n") + "\n"
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedLayout.pool.reset()
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            XCTAssertGreaterThan(PrintedLayout.pool.renders, 2 * document.blocks.count - 2,
+                                 "\(count): every block measured and drawn through the pools")
+            XCTAssertGreaterThan(pdf.pageCount, 3)
+            XCTAssertEqual(PrintedLayout.pool.mostAlive, 0, "\(count) paragraphs: an earlier render's objects alive")
+        }
+    }
+
     /// (5) A table band the renderer gives no layout for (height 0) fails
     /// the export too (R4 of the rev-t8 review: the check could be dropped
     /// unseen): a table measured short by a band would print its rows over
