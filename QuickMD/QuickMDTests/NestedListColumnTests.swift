@@ -424,6 +424,85 @@ final class NestedListColumnTests: XCTestCase {
         XCTAssertEqual(try x("1", line: 1, in: string), try x("aaa", line: 0, in: string), accuracy: 0.01)
     }
 
+    // MARK: - One tree (T5j)
+
+    /// The block whose drawn string contains `needle`, and the paragraph
+    /// (line) of it that does.
+    private func find(_ needle: String, in blocks: [MarkdownBlock]) throws -> (block: Int, line: Int) {
+        for index in blocks.indices {
+            guard let string = try? converted(blocks, index: index) else { continue }
+            let lines = string.string.components(separatedBy: "\n")
+            if let line = lines.firstIndex(where: { $0.contains(needle) }) { return (index, line) }
+        }
+        XCTFail("\(needle) is drawn nowhere")
+        return (0, 0)
+    }
+
+    /// ONE tree for whom an item line is drawn under and who owns what
+    /// follows (`ListNesting.items`, T5j). `  - x` two columns under `1.`
+    /// (short of its text) has always been drawn nested under it, so `1.`
+    /// is still open for what follows at ITS text: a paragraph, a rule, a
+    /// code block there are `1.`'s — at its text — and `1. b` after them is
+    /// the run's second item. Until 1.17 the ownership tree (CommonMark's
+    /// content columns) had closed `1.` at `  - x`: they fell to the margin
+    /// and `1. b` started a list of its own. GitHub ends the list at
+    /// `  - x` (CommonMark), which QuickMD's drawing never did.
+    func testWhatFollowsANestedItemAtTheParentsTextIsTheParents() throws {
+        for (block, needle) in [("   para", "para"), ("   ---", "────"), ("   ```\n   code\n   ```", "")] {
+            let markdown = "1. a\n  - x\n\n\(block)\n\n1. b"
+            let blocks = parse(markdown)
+            let list = try converted(blocks)
+            let parentText = try paragraphStyle(line: 0, in: list).headIndent
+            XCTAssertEqual(parentText, try x("a", line: 0, in: list), accuracy: 0.01)
+            if needle.isEmpty {
+                let code = try XCTUnwrap(blocks.firstIndex { if case .codeBlock = $0.content { return true }; return false })
+                XCTAssertEqual(blocks[code].listIndent, parentText, accuracy: 0.01, markdown.debugDescription)
+            } else {
+                let at = try find(needle, in: blocks)
+                XCTAssertEqual(try paragraphStyle(line: at.line, in: converted(blocks, index: at.block)).headIndent,
+                               parentText, accuracy: 0.01, markdown.debugDescription)
+            }
+            XCTAssertEqual(try lines(markdown, index: blocks.count - 1).last, "2. b", markdown.debugDescription)
+        }
+    }
+
+    /// The same under `10.` (a nested item three columns in, short of its
+    /// text at four) and under a bullet with a wide gap (`-   a`: text at
+    /// four; `   - b` three columns in): the code block stands at the
+    /// parent's text, the paragraph too.
+    func testUnderAWideParentTheBlockIsTheParentsToo() throws {
+        let ten = "9. nine\n10. a\n   - x\n\n    ```\n    code\n    ```\n11. b"
+        let blocks = parse(ten)
+        let list = try converted(blocks)
+        let code = try XCTUnwrap(blocks.firstIndex { if case .codeBlock = $0.content { return true }; return false })
+        XCTAssertEqual(blocks[code].listIndent, try paragraphStyle(line: 1, in: list).headIndent, accuracy: 0.01)
+        XCTAssertEqual(try lines(ten, index: blocks.count - 1).last, "11. b")
+
+        let wide = parse("-   a\n   - b\n\n    para")
+        let bullet = try converted(wide)
+        let at = try find("para", in: wide)
+        XCTAssertEqual(try paragraphStyle(line: at.line, in: converted(wide, index: at.block)).headIndent,
+                       try paragraphStyle(line: 0, in: bullet).headIndent, accuracy: 0.01)
+    }
+
+    /// A reference definition there is the item's too, read alike by the
+    /// definitions pre-pass and the block loop (both a `ListNesting`): it
+    /// is taken out and its link works; no line of it is drawn.
+    func testADefinitionUnderTheParentIsTakenOutAndWorks() throws {
+        let markdown = "1. a\n  - x\n\n   [x]: https://example.com/x\n\n   see [x]\n\n1. b"
+        let blocks = parse(markdown)
+        let all = try blocks.indices.map { try converted(blocks, index: $0) }
+        XCTAssertFalse(all.contains { $0.string.contains("https://") || $0.string.contains("[x]") },
+                       all.map(\.string).description)
+        let at = try find("see x", in: blocks)
+        let string = all[at.block]
+        let link = (string.string as NSString).range(of: "see x").location + 4
+        XCTAssertNotNil(string.attribute(.link, at: link, effectiveRange: nil))
+        XCTAssertEqual(try paragraphStyle(line: at.line, in: string).headIndent,
+                       try paragraphStyle(line: 0, in: all[0]).headIndent, accuracy: 0.01)
+        XCTAssertEqual(try lines(markdown, index: blocks.count - 1).last, "2. b")
+    }
+
     // MARK: - Cost
 
     /// The parents are placed in one walk down the document (a parent's line
