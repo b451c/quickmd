@@ -193,6 +193,9 @@ struct MarkdownView: View {
     @State private var readingPlaceURL: URL?
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
+    /// A footnote landing's brief mark (v1.17 T2d): drawn by the list,
+    /// cancelled with the document's services (`stopDocumentServices`).
+    @State private var landingMark = FootnoteLandingMarkPresenter()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
     /// buffer, saving and the close guard's answers. One per window, lives with
     /// the tab. Publishes only rare events (enter / leave, dirty, banner) — the
@@ -429,7 +432,12 @@ struct MarkdownView: View {
                         documentRow: { blockId, row in
                             containers.documentRow(ofReportedBlock: blockId, listRow: row)
                         },
-                        column: documentColumn
+                        column: documentColumn,
+                        landingMark: landingMark,
+                        onFootnoteLanded: { aim, movedBy in
+                            history.footnoteJumpLanded(aim, movedBy: movedBy,
+                                                       stillWithin: NavigationHistory.oneLine(fontScale: CGFloat(renderedFontScale)))
+                        }
                     )
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .center) {
@@ -1320,6 +1328,9 @@ struct MarkdownView: View {
         fileWatcher?.stop()
         fileWatcher = nil
         previewScheduler.cancel()
+        // A footnote landing's fade (T2d): nothing scheduled outlives the
+        // window or a tab selected away.
+        landingMark.cancel()
         SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
         releaseEditSession()
         exportContext.unbind()
@@ -1669,10 +1680,10 @@ struct MarkdownView: View {
     /// scrolls, and side by side the preview shows unsaved text). A
     /// ⌘-click, a click and the keyboard reach here alike: every one of them
     /// is the same Contents action or the same link handler.
-    private func recordJump(to targetId: String) {
+    private func recordJump(to targetId: String, aim: FootnoteAim? = nil) {
         guard !editSession.isActive else { return }
         history.recordJump(toBlock: targetId, in: cachedBlocks, from: readingPosition,
-                           fontScale: CGFloat(renderedFontScale))
+                           fontScale: CGFloat(renderedFontScale), aim: aim)
     }
 
     /// What the Go menu may do in this tab now: off while Source Edit is
@@ -1703,7 +1714,9 @@ struct MarkdownView: View {
             NSSound.beep()
             return
         }
-        requestScroll(to: cachedBlocks[landing.row].id, anchor: .init(landing.target), animated: true)
+        // Forward to a footnote link's target aims at its line again.
+        let anchor = landing.aim.map(VirtualBlockList.Anchor.footnote) ?? .init(landing.target)
+        requestScroll(to: cachedBlocks[landing.row].id, anchor: anchor, animated: true)
     }
 
     /// The fragment of an `other.md#section` link that opened (or brought
@@ -2566,8 +2579,20 @@ struct MarkdownView: View {
     /// (`HeadingAnchors.target`: `#` and an unclaimed `#top` are the top); an
     /// id no heading has beeps. `isJump`: a link the reader clicked here (Go ▸
     /// Back returns from it), not a cross-document open.
+    ///
+    /// A footnote link first (v1.17 T2d; `#fn:N` / `#fnref:N`, ids no
+    /// heading can have): a reference lands on its note's line in the
+    /// footnote list, a note's ↩ on the first reference to it — a jump like
+    /// any in-document link. Side by side it moves the preview only, as
+    /// `#top` does (the editor has no line for a note).
     private func followAnchor(_ fragment: String, animated: Bool = true, isJump: Bool) {
         let renderer = MarkdownRenderer(theme: theme, fontScale: CGFloat(renderedFontScale))
+        if let footnote = FootnoteLinks.landing(forFragment: fragment, in: cachedBlocks, renderer: renderer) {
+            let targetId = cachedBlocks[footnote.row].id
+            if isJump { recordJump(to: targetId, aim: footnote.aim) }
+            requestScroll(to: targetId, anchor: .footnote(footnote.aim), animated: animated)
+            return
+        }
         let headings = HeadingAnchors.headings(of: cachedBlocks, renderer: renderer)
         switch HeadingAnchors.target(forFragment: fragment, in: headings) {
         case .heading(let id):

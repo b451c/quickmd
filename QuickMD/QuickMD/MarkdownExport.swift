@@ -601,6 +601,10 @@ struct MarkdownPrintableBlockView: View {
                         captionFont: PrintedContainerSummary.captionFont(
                             of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)),
                         color: palette.text)
+                } else if BlockTextConverter.containsDisplayMath(attributedString) {
+                    // The footnote list with display formulas (v1.17, T5c).
+                    PrintableTextWithFormulas(attributed: attributedString, palette: palette,
+                                              column: PrintableMath.columnWidth - listIndent)
                 } else {
                     PrintableMath.text(from: attributedString, palette: palette)
                         .foregroundColor(palette.text)
@@ -762,9 +766,11 @@ struct PrintableBlockquoteView: View {
                     PrintableMath.text(from: text, palette: options.palette, maxWidth: maxWidth)
                         .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                         .foregroundColor(options.palette.quoteText)
-                case .formula(let latex, let followsDisplay):
-                    PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth,
+                case .formula(let latex, let followsDisplay, let indent):
+                    // Under a list item: in the item's printed column (v1.17).
+                    PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
                                            followsDisplay: followsDisplay)
+                        .padding(.leading, indent)
                 }
             }
         }
@@ -813,11 +819,14 @@ struct PrintableAlertView: View {
                                        ground: ground)
                         .font(renderer.theme.fonts.swiftUI(size: 12))
                         .foregroundColor(options.palette.alertText)
-                case .formula(let latex, let followsDisplay):
+                case .formula(let latex, let followsDisplay, let indent):
+                    // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette,
-                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
+                                           maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)
+                                               - indent,
                                            followsDisplay: followsDisplay,
                                            ground: ground)
+                        .padding(.leading, indent)
                 }
             }
         }
@@ -940,7 +949,8 @@ class PDFExportManager {
                 // the theme the window shows now (the command's if it closed).
                 let choices = accessory?.choices ?? choicesAtCommand
                 choices.panelEnded(saving: url != nil)
-                let options = choices.options(windowTheme: target.context?.theme() ?? themeAtCommand)
+                let options = choices.options(windowTheme: target.context?.theme() ?? themeAtCommand,
+                                              title: url.map(ExportOptions.title(forSavedFile:)))
                 let pages = await early.pages(afterPanelSaving: text, options: options)
                 toast?.end()
                 guard let url, let document = pages else { return }
@@ -988,7 +998,12 @@ class PDFExportManager {
     /// The look is the document's own (`PrintableDocument.options`, the one
     /// its blocks were parsed with): every block view takes its theme and
     /// palette, renders under its colour scheme, and the page fill — the
-    /// whole media box, margins included — is the palette's page.
+    /// whole media box, margins included — is the palette's page. With
+    /// `options.pageNumbers` each page gets its number in the bottom margin
+    /// (`PageNumbers`); with `options.outline` the PDF gets the headings as
+    /// its outline (`PDFOutlinePlan`, `PDFOutlineWriter`), and
+    /// `options.title` as its title. Neither moves a block: both read the
+    /// pagination, neither feeds it.
     static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
         // The 2000 px image tier serves this export's two render passes only.
         defer { ImageLoader.clearPrintCache() }
@@ -1049,6 +1064,14 @@ class PDFExportManager {
                                          keepsWithNext: isHeading)
             },
             pageHeight: contentHeight)
+        // The outline, from where the pagination put the headings: through the
+        // MEASURED blocks (a block whose measure failed is not printed, so
+        // slice indices are not the parse's).
+        let outline = options.outline
+            ? PDFOutlinePlan.plan(headings: PDFOutlinePlan.headings(of: blocks, renderer: printRenderer),
+                                  measuredIDs: measuredBlocks.map(\.block.id), slices: slices)
+            : []
+
         var pages: [[PlacedSegment]] = [[]]
         for slice in slices {
             while pages.count <= slice.page { pages.append([]) }
@@ -1063,13 +1086,15 @@ class PDFExportManager {
         var mediaBox = CGRect(x: 0, y: 0, width: pageWidth, height: pageHeight)
 
         guard let consumer = CGDataConsumer(data: pdfData),
-              let pdfContext = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+              let pdfContext = CGContext(consumer: consumer, mediaBox: &mediaBox,
+                                         PDFOutlineWriter.auxiliaryInfo(title: options.title)) else {
             logger.error("Failed to create PDF context")
             return nil
         }
 
         // Render each page to the PDF context
-        for pageSegments in pages {
+        let numbersPages = options.pageNumbers && PageNumbers.shows(pageCount: pages.count)
+        for (pageIndex, pageSegments) in pages.enumerated() {
             // Begun in the page colour over the whole media box, margins
             // included: a dark page must have no white frame (white in the
             // standard look).
@@ -1095,9 +1120,16 @@ class PDFExportManager {
                 }
             }
 
+            // After the blocks, outside their clips, in the bottom margin.
+            if numbersPages {
+                PageNumbers.draw(page: pageIndex, in: pdfContext, options: options, pageWidth: pageWidth,
+                                 bottomMargin: margin)
+            }
+
             pdfContext.endPDFPage()
         }
 
+        PDFOutlineWriter.write(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin)
         pdfContext.closePDF()
         return pdfData as Data
     }
@@ -1363,17 +1395,6 @@ struct ExportTarget {
 /// text baseline. Print is black on white paper (`background`), so an
 /// author's white prints black (`MathColorRule`).
 enum PrintableMath {
-    /// A display formula's image on one line (a formula inside a quote or
-    /// an alert; a `$$` block takes its layout in the printed column,
-    /// `PrintableMathBlockView`). `textColor`: the palette's formula ink
-    /// (`PrintPalette.mathText`); `background`: what it is printed on
-    /// (`PrintPalette.formulaPage` and the kinds' grounds).
-    static func displayImage(_ latex: String, textColor: NSColor, background: NSColor) -> NSImage? {
-        MathFormula.displayLayout(latex, fontSize: BlockLayout.Math.fontSize, textColor: textColor,
-                                  background: background, columnWidth: 0)
-            .map { MathFormula.rendered($0).image }
-    }
-
     /// `color`: a formula that is link text prints in the link's colour
     /// (v1.16, as on screen); the palette's formula ink otherwise.
     static func inlineImage(_ latex: String, fontSize: CGFloat = 14, color: NSColor,
@@ -1408,15 +1429,19 @@ enum PrintableMath {
     /// `maxWidth`: the printed width of the text the formulas sit in (a
     /// table cell's, a quote body's; the column by default). `palette`: the
     /// export's (`ExportOptions.palette`) — formula ink, and the side a
-    /// link's colour resolves on. `ground`: what the formulas are printed on
-    /// (`MathGround`: an author's colour too faint on it gets a readable
-    /// shade); nil = the page (`PrintPalette.formulaPage`).
-    static func text(from source: AttributedString, palette: PrintPalette, fontSize: CGFloat = 14,
+    /// link's colour resolves on. `fontSize`: the formulas' size; nil = the
+    /// size of the text each stands in, as on screen
+    /// (`BlockTextConverter.inlineFormulaSize`: 14, a note's 12). `ground`:
+    /// what the formulas are printed on (`MathGround`: an author's colour
+    /// too faint on it gets a readable shade); nil = the page
+    /// (`PrintPalette.formulaPage`).
+    static func text(from source: AttributedString, palette: PrintPalette, fontSize: CGFloat? = nil,
                      maxWidth: CGFloat = columnWidth, ground: NSColor? = nil) -> Text {
         let ground = ground ?? palette.formulaPage
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
-        let attributed = MarkdownRenderer.printedLines(source)
+        // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
+        let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
         guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
 
         var result = Text("")
@@ -1434,15 +1459,25 @@ enum PrintableMath {
                 // screen (v1.16). The underline stays the screen's: SwiftUI
                 // `Text` draws none under an image.
                 var linkColor: Color?
+                var textSize: CGFloat?
+                // A note's formula: the note's ink (`FormulaTextInkAttribute`),
+                // as on screen; a link's colour still comes first.
+                var textInk: Color?
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
-                    if let run = attributed[index..<end].runs.first, run.link != nil {
-                        linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                    if let run = attributed[index..<end].runs.first {
+                        if run.link != nil {
+                            linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                        }
+                        textSize = run[FormulaTextSizeAttribute.self]
+                        textInk = BlockTextConverter.printedInk(of: run)
                     }
                     index = end
                 }
+                let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
                 if let rendered = inlineImage(latex, fontSize: fontSize,
-                                              color: linkColor.map { palette.nsColor($0) } ?? palette.mathText,
+                                              color: (linkColor ?? textInk).map { palette.nsColor($0) }
+                                                  ?? palette.mathText,
                                               background: ground),
                    let image = fitted(rendered.image, maxWidth: maxWidth) {
                     // Sit the image on the baseline: its own descent goes below.
@@ -1452,6 +1487,8 @@ enum PrintableMath {
                     // The source, link-coloured and underlined like the
                     // screen's fallback (`inlineFallback(link:)`).
                     result = result + Text(latex).italic().foregroundColor(linkColor).underline()
+                } else if let textInk {
+                    result = result + Text(latex).italic().foregroundColor(textInk)
                 } else {
                     result = result + Text(latex).italic()
                 }
@@ -1461,10 +1498,13 @@ enum PrintableMath {
     }
 }
 
-/// A display formula inside a printed quote or alert body (v1.15): centred
-/// like `PrintableMathBlockView`, with the same `Math.verticalPadding` the
-/// screen gives it as paragraph spacing; the LaTeX in monospace when it does
-/// not typeset.
+/// A display formula inside a printed quote or alert body (v1.15): the
+/// `$$` block's rule at the body's printed width (`PrintableMathBlockView`;
+/// v1.17: broken into lines when it does not fit at 0.7, as on screen —
+/// `DisplayMathAttachment` — where 1.15/1.16 shrank it to 50 % and then
+/// printed its source), centred, with the `Math.verticalPadding` the screen
+/// gives it as paragraph spacing; the LaTeX in monospace when nothing would
+/// be drawn (the screen's test, `MathRendering.displayInText`).
 struct PrintableQuotedFormula: View {
     let latex: String
     /// The export's colours: formula ink, the source's text colour.
@@ -1488,16 +1528,10 @@ struct PrintableQuotedFormula: View {
     }
 
     var body: some View {
-        if let typeset = PrintableMath.displayImage(latex, textColor: palette.mathText,
-                                                    background: ground ?? palette.formulaPage),
-           let image = PrintableMath.fitted(typeset, maxWidth: maxWidth) {
-            // Never wider than the body: scaled down to fit, never below 50 %
-            // — then the source, as on screen (`FittingMathAttachment`).
-            Image(nsImage: image)
-                .frame(maxWidth: .infinity, alignment: .center)
-                // The screen's paragraph spacing around it (`Math.verticalPadding`).
-                .padding(.top, followsDisplay ? -4 : BlockLayout.Math.verticalPadding)
-                .padding(.bottom, BlockLayout.Math.verticalPadding)
+        if palette.drawsDisplayFormula(latex, ground: ground) {
+            // The screen's paragraph spacing around it (`Math.verticalPadding`).
+            PrintableMathBlockView(latex: latex, palette: palette, column: maxWidth, ground: ground,
+                                   topPadding: followsDisplay ? -4 : BlockLayout.Math.verticalPadding)
         } else {
             // The source, at most `FittingMathAttachment.maximumSourceLines`
             // lines, as on screen.
@@ -1523,12 +1557,24 @@ struct PrintableMathBlockView: View {
     /// The printed column: the page's, or under a list item the item's
     /// (`PrintableBlockView` pads the block by the item's indent).
     var column: CGFloat = PrintableMath.columnWidth
+    /// The `$$` block's size; a footnote's display formula is smaller, as
+    /// on screen (`BlockTextConverter.displayFormulaSize`, v1.17 T5c).
+    var fontSize: CGFloat = BlockLayout.Math.fontSize
+    /// What it is printed on: an alert's tint (its colours are judged
+    /// against it, `MathColorRule`); nil = the page (`PrintPalette.formulaPage`).
+    var ground: NSColor? = nil
+    /// The ink of the text it stands in (a note's, `FormulaTextInkAttribute`:
+    /// the note's colour, as on screen); nil = the palette's formula ink.
+    var ink: Color? = nil
+    /// Right after another display formula in a footnote or a quote: one
+    /// padding between them, as on screen (the caller's stack spacing taken
+    /// into account).
+    var topPadding: CGFloat = BlockLayout.Math.verticalPadding
 
     var body: some View {
         Group {
-            if let block = MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize,
-                                                    textColor: palette.mathText, background: palette.formulaPage,
-                                                    columnWidth: column) {
+            if let block = palette.displayFormula(latex, fontSize: fontSize, ink: ink.map { palette.nsColor($0) },
+                                                  ground: ground, column: column) {
                 let image = MathFormula.rendered(block.layout).image, box = block.box
                 Image(nsImage: image)
                     .resizable()
@@ -1537,11 +1583,41 @@ struct PrintableMathBlockView: View {
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))
-                    .foregroundColor(palette.text)
+                    .foregroundColor(ink ?? palette.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.vertical, BlockLayout.Math.verticalPadding)
+        .padding(.top, topPadding)
+        .padding(.bottom, BlockLayout.Math.verticalPadding)
+    }
+}
+
+/// A printed text block with display formula lines — the footnote list
+/// (v1.17, T5c): its runs of text lines as `PrintableMath.text`, each display
+/// formula on a line of its own, centred, by the `$$` block's rule at the
+/// printed column (`PrintableMathBlockView`), at the size the screen gives
+/// it (`BlockTextConverter.printedPieces`). `Text` cannot hold a centred
+/// line, so the block is a stack; a block without one prints as before.
+struct PrintableTextWithFormulas: View {
+    let attributed: AttributedString
+    /// The export's colours (`ExportOptions.palette`): the text's, the
+    /// formulas' ink and page.
+    let palette: PrintPalette
+    var column: CGFloat = PrintableMath.columnWidth
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(BlockTextConverter.printedPieces(of: attributed).enumerated()), id: \.offset) { _, piece in
+                switch piece {
+                case .text(let text):
+                    PrintableMath.text(from: text, palette: palette)
+                        .foregroundColor(palette.text)
+                case .formula(let latex, let fontSize, let followsDisplay, let ink):
+                    PrintableMathBlockView(latex: latex, palette: palette, column: column, fontSize: fontSize,
+                                           ink: ink, topPadding: followsDisplay ? 0 : BlockLayout.Math.verticalPadding)
+                }
+            }
+        }
     }
 }
 

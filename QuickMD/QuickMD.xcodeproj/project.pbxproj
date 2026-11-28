@@ -62,6 +62,7 @@
 		A1B2C3D401000D61 /* NestedListColumnTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D61 /* NestedListColumnTests.swift */; };
 		A1B2C3D401000D62 /* QuoteListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D62 /* QuoteListTests.swift */; };
 		A1B2C3D401000D63 /* QuoteHardBreakTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D63 /* QuoteHardBreakTests.swift */; };
+		A1B2C3D401000D64 /* ParagraphLeadingSpaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D64 /* ParagraphLeadingSpaceTests.swift */; };
 		A1B2C3D401000D65 /* HeadingsInItemsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D65 /* HeadingsInItemsTests.swift */; };
 		A1B2C3D401000D80 /* ListMarkerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D80 /* ListMarkerTests.swift */; };
 		A1B2C3D401000D88 /* ColumnFloorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D88 /* ColumnFloorTests.swift */; };
@@ -171,6 +172,15 @@
 		A1B2C3D401000D28 /* ReadingPlaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D28 /* ReadingPlaces.swift */; };
 		A1B2C3D401000D2A /* ReadingPlaces.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D28 /* ReadingPlaces.swift */; };
 		A1B2C3D401000D29 /* ReadingPlacesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D29 /* ReadingPlacesTests.swift */; };
+		A1B2C3D401000D2B /* FootnoteLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D2B /* FootnoteLinks.swift */; };
+		A1B2C3D401000D2C /* FootnoteLinks.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D2B /* FootnoteLinks.swift */; };
+		A1B2C3D401000D25 /* FootnoteHang.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D25 /* FootnoteHang.swift */; };
+		A1B2C3D401000D26 /* FootnoteHang.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D25 /* FootnoteHang.swift */; };
+		A1B2C3D401000D27 /* FootnoteHangTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D27 /* FootnoteHangTests.swift */; };
+		A1B2C3D401000D23 /* ReaderScroller.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D23 /* ReaderScroller.swift */; };
+		A1B2C3D401000D24 /* ReaderScroller.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D23 /* ReaderScroller.swift */; };
+		A1B2C3D401000D2D /* FootnoteLinksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D2D /* FootnoteLinksTests.swift */; };
+		A1B2C3D401000D2E /* FootnoteLandingMarkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D2E /* FootnoteLandingMarkTests.swift */; };
 		A1B2C3D401000B00 /* HTMLBlockParsingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000B00 /* HTMLBlockParsingTests.swift */; };
 		A1B2C3D40100004D /* FileWatchManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000049 /* FileWatchManager.swift */; };
 		A1B2C3D40100004E /* ExternalEditorManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000004A /* ExternalEditorManager.swift */; };
@@ -212,6 +222,9 @@
 		A1B2C3D401000D48 /* ExportOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D48 /* ExportOptions.swift */; };
 		A1B2C3D401000D49 /* ExportOptions.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D48 /* ExportOptions.swift */; };
 		A1B2C3D401000D4A /* ExportOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D4A /* ExportOptionsTests.swift */; };
+		A1B2C3D401000D4B /* PrintPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D4B /* PrintPages.swift */; };
+		A1B2C3D401000D4C /* PrintPages.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D4B /* PrintPages.swift */; };
+		A1B2C3D401000D4D /* PrintPagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D4D /* PrintPagesTests.swift */; };
 		A1B2C3D401000D54 /* ExportPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D54 /* ExportPanel.swift */; };
 		A1B2C3D401000D55 /* ExportPanel.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D54 /* ExportPanel.swift */; };
 		A1B2C3D401000D56 /* ExportPanelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D56 /* ExportPanelTests.swift */; };
@@ -362,6 +375,8 @@
 		A1B2C3D400000D44 /* OffscreenMermaidRender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OffscreenMermaidRender.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D48 /* ExportOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportOptions.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D4A /* ExportOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportOptionsTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D4B /* PrintPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintPages.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D4D /* PrintPagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintPagesTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D54 /* ExportPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanel.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D56 /* ExportPanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanelTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentDocumentsStoreTests.swift; sourceTree = "<group>"; };
@@ -450,6 +465,7 @@
 		A1B2C3D400000D61 /* NestedListColumnTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NestedListColumnTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D62 /* QuoteListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuoteListTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D63 /* QuoteHardBreakTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuoteHardBreakTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D64 /* ParagraphLeadingSpaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParagraphLeadingSpaceTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D65 /* HeadingsInItemsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeadingsInItemsTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D80 /* ListMarkerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListMarkerTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D88 /* ColumnFloorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColumnFloorTests.swift; sourceTree = "<group>"; };
@@ -533,6 +549,12 @@
 		A1B2C3D400000D22 /* NavigationPlacesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPlacesTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D28 /* ReadingPlaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingPlaces.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D29 /* ReadingPlacesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingPlacesTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D2B /* FootnoteLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteLinks.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D25 /* FootnoteHang.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteHang.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D27 /* FootnoteHangTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteHangTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D23 /* ReaderScroller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderScroller.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D2D /* FootnoteLinksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteLinksTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D2E /* FootnoteLandingMarkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootnoteLandingMarkTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000B00 /* HTMLBlockParsingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLBlockParsingTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000049 /* FileWatchManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileWatchManager.swift; sourceTree = "<group>"; };
 		A1B2C3D40000004A /* ExternalEditorManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalEditorManager.swift; sourceTree = "<group>"; };
@@ -596,6 +618,7 @@
 				A1B2C3D400000D42 /* PrintPreparationTests.swift */,
 				A1B2C3D400000D43 /* MermaidTemplateTests.swift */,
 				A1B2C3D400000D4A /* ExportOptionsTests.swift */,
+				A1B2C3D400000D4D /* PrintPagesTests.swift */,
 				A1B2C3D400000D56 /* ExportPanelTests.swift */,
 				A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */,
 				A1B2C3D400000DA5 /* RecentNoteGateTests.swift */,
@@ -611,6 +634,7 @@
 				A1B2C3D400000D61 /* NestedListColumnTests.swift */,
 				A1B2C3D400000D62 /* QuoteListTests.swift */,
 				A1B2C3D400000D63 /* QuoteHardBreakTests.swift */,
+				A1B2C3D400000D64 /* ParagraphLeadingSpaceTests.swift */,
 				A1B2C3D400000D65 /* HeadingsInItemsTests.swift */,
 				A1B2C3D400000D80 /* ListMarkerTests.swift */,
 				A1B2C3D400000D88 /* ColumnFloorTests.swift */,
@@ -624,6 +648,9 @@
 				A1B2C3D400000D03 /* FoldAllTests.swift */,
 				A1B2C3D400000D22 /* NavigationPlacesTests.swift */,
 				A1B2C3D400000D29 /* ReadingPlacesTests.swift */,
+				A1B2C3D400000D2D /* FootnoteLinksTests.swift */,
+				A1B2C3D400000D2E /* FootnoteLandingMarkTests.swift */,
+				A1B2C3D400000D27 /* FootnoteHangTests.swift */,
 				A1B2C3D400000B00 /* HTMLBlockParsingTests.swift */,
 				A1B2C3D4000000F0 /* HeadingLayoutTests.swift */,
 				A1B2C3D4000001B2 /* TableTextTests.swift */,
@@ -679,11 +706,15 @@
 				A1B2C3D400000D40 /* PrintPreparation.swift */,
 				A1B2C3D400000D44 /* OffscreenMermaidRender.swift */,
 				A1B2C3D400000D48 /* ExportOptions.swift */,
+				A1B2C3D400000D4B /* PrintPages.swift */,
 				A1B2C3D400000D54 /* ExportPanel.swift */,
 				A1B2C3D4000004E0 /* SideBySide.swift */,
 				A1B2C3D400000420 /* ListNesting.swift */,
 				A1B2C3D400000301 /* ReferenceLinks.swift */,
 				A1B2C3D4000004A2 /* Footnotes.swift */,
+				A1B2C3D400000D2B /* FootnoteLinks.swift */,
+				A1B2C3D400000D23 /* ReaderScroller.swift */,
+				A1B2C3D400000D25 /* FootnoteHang.swift */,
 				A1B2C3D400000303 /* CrossDocumentAnchors.swift */,
 				A1B2C3D400000305 /* SettingsTab.swift */,
 				A1B2C3D400000309 /* HTMLEntityTable.swift */,
@@ -1039,11 +1070,15 @@
 				A1B2C3D401000D40 /* PrintPreparation.swift in Sources */,
 				A1B2C3D401000D44 /* OffscreenMermaidRender.swift in Sources */,
 				A1B2C3D401000D48 /* ExportOptions.swift in Sources */,
+				A1B2C3D401000D4B /* PrintPages.swift in Sources */,
 				A1B2C3D401000D54 /* ExportPanel.swift in Sources */,
 				A1B2C3D4010004E0 /* SideBySide.swift in Sources */,
 				A1B2C3D401000420 /* ListNesting.swift in Sources */,
 				A1B2C3D401000301 /* ReferenceLinks.swift in Sources */,
 				A1B2C3D4010004A3 /* Footnotes.swift in Sources */,
+				A1B2C3D401000D2B /* FootnoteLinks.swift in Sources */,
+				A1B2C3D401000D23 /* ReaderScroller.swift in Sources */,
+				A1B2C3D401000D25 /* FootnoteHang.swift in Sources */,
 				A1B2C3D401000303 /* CrossDocumentAnchors.swift in Sources */,
 				A1B2C3D401000305 /* SettingsTab.swift in Sources */,
 				A1B2C3D401000309 /* HTMLEntityTable.swift in Sources */,
@@ -1143,6 +1178,7 @@
 				A1B2C3D401000D42 /* PrintPreparationTests.swift in Sources */,
 				A1B2C3D401000D43 /* MermaidTemplateTests.swift in Sources */,
 				A1B2C3D401000D4A /* ExportOptionsTests.swift in Sources */,
+				A1B2C3D401000D4D /* PrintPagesTests.swift in Sources */,
 				A1B2C3D401000D56 /* ExportPanelTests.swift in Sources */,
 				A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */,
 				A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */,
@@ -1158,6 +1194,7 @@
 				A1B2C3D401000D61 /* NestedListColumnTests.swift in Sources */,
 				A1B2C3D401000D62 /* QuoteListTests.swift in Sources */,
 				A1B2C3D401000D63 /* QuoteHardBreakTests.swift in Sources */,
+				A1B2C3D401000D64 /* ParagraphLeadingSpaceTests.swift in Sources */,
 				A1B2C3D401000D65 /* HeadingsInItemsTests.swift in Sources */,
 				A1B2C3D401000D80 /* ListMarkerTests.swift in Sources */,
 				A1B2C3D401000D88 /* ColumnFloorTests.swift in Sources */,
@@ -1178,6 +1215,8 @@
 				A1B2C3D401000D03 /* FoldAllTests.swift in Sources */,
 				A1B2C3D401000D22 /* NavigationPlacesTests.swift in Sources */,
 				A1B2C3D401000D29 /* ReadingPlacesTests.swift in Sources */,
+				A1B2C3D401000D2D /* FootnoteLinksTests.swift in Sources */,
+				A1B2C3D401000D2E /* FootnoteLandingMarkTests.swift in Sources */,
 				A1B2C3D401000B00 /* HTMLBlockParsingTests.swift in Sources */,
 				A1B2C3D4010000C1 /* DocumentSelection.swift in Sources (Tests) */,
 				A1B2C3D4010001C1 /* SelectionRows.swift in Sources (Tests) */,
@@ -1191,6 +1230,7 @@
 				A1B2C3D401000D41 /* PrintPreparation.swift in Sources (Tests) */,
 				A1B2C3D401000D45 /* OffscreenMermaidRender.swift in Sources (Tests) */,
 				A1B2C3D401000D49 /* ExportOptions.swift in Sources (Tests) */,
+				A1B2C3D401000D4C /* PrintPages.swift in Sources (Tests) */,
 				A1B2C3D401000D55 /* ExportPanel.swift in Sources (Tests) */,
 				A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */,
 				A1B2C3D401000DA4 /* RecentNoteGate.swift in Sources (Tests) */,
@@ -1203,6 +1243,10 @@
 				A1B2C3D401000421 /* ListNesting.swift in Sources (Tests) */,
 				A1B2C3D401000302 /* ReferenceLinks.swift in Sources (Tests) */,
 				A1B2C3D4010004A4 /* Footnotes.swift in Sources (Tests) */,
+				A1B2C3D401000D2C /* FootnoteLinks.swift in Sources (Tests) */,
+				A1B2C3D401000D24 /* ReaderScroller.swift in Sources (Tests) */,
+				A1B2C3D401000D26 /* FootnoteHang.swift in Sources (Tests) */,
+				A1B2C3D401000D27 /* FootnoteHangTests.swift in Sources */,
 				A1B2C3D401000304 /* CrossDocumentAnchors.swift in Sources (Tests) */,
 				A1B2C3D401000306 /* SettingsTab.swift in Sources (Tests) */,
 				A1B2C3D40100030A /* HTMLEntityTable.swift in Sources (Tests) */,

@@ -107,6 +107,16 @@ private func lineBreaksAsSpaces(_ text: String) -> String? {
     return bridged.replacingOccurrences(of: MarkdownRenderer.lineBreak, with: " ")
 }
 
+/// What the find bar fills a match with — the same in every theme, custom
+/// ones too (no theme sets it). One definition: the footnote landing mark
+/// borrows the focused match's colour (`FootnoteLandingMark.color`).
+enum SearchHighlight {
+    /// The focused match.
+    static let focused = NSColor.systemOrange
+    /// Every other match.
+    static let other = NSColor.systemYellow.withAlphaComponent(0.55)
+}
+
 /// Search highlighting for NSTextView-hosted blocks (code + text + headings +
 /// blockquotes + tables). Applied via the layout manager's temporary
 /// attributes — no rebuild of the text storage. Main-thread by convention
@@ -128,8 +138,8 @@ func applyNSSearchHighlight(in textView: NSTextView, term: String, focusedOccurr
     // Unconditionally: a reused view may have shown a properties table before.
     layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: fullRange)
 
-    let yellow = NSColor.systemYellow.withAlphaComponent(0.55)
-    let orange = NSColor.systemOrange
+    let yellow = SearchHighlight.other
+    let orange = SearchHighlight.focused
 
     for (occurrenceIndex, found) in searchMatchRanges(in: storage.string, term: term).enumerated() {
         let safeRange = NSIntersectionRange(found, fullRange)

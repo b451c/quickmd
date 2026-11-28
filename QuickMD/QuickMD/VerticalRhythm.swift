@@ -341,21 +341,38 @@ enum RowGeometry {
 /// edge — takes the aim away: they have taken over, and a glide to the match
 /// when the jump lands would yank the view from where they scrolled to. A
 /// new table drops it too.
+///
+/// A footnote link's jump (v1.17 T2d) is aimed the same way, at its line
+/// (`footnote`) instead of the search match: the footnote list is one block.
 struct PendingMatchAim: Equatable {
     /// The block the jump went to; nil when nothing is pending.
     private(set) var blockId: String?
+    /// What to aim at in it when that is a footnote link's line; nil for a
+    /// search match.
+    private(set) var footnote: FootnoteAim?
 
     /// A search jump was sent to `blockId`; `needsMatch`: its match is not
     /// known yet (`RowGeometry.searchTarget`).
     mutating func jumped(to blockId: String, needsMatch: Bool) {
         self.blockId = needsMatch ? blockId : nil
+        footnote = nil
+    }
+
+    /// A footnote link's jump was sent to `blockId`, whose view could not
+    /// say where the line is yet (`FootnoteAim.contentTop`).
+    mutating func jumped(to blockId: String, aimingAt footnote: FootnoteAim) {
+        self.blockId = blockId
+        self.footnote = footnote
     }
 
     /// The reader moved the document themselves.
-    mutating func readerScrolled() { blockId = nil }
+    mutating func readerScrolled() { drop() }
 
     /// Taken, given up, or a new table.
-    mutating func drop() { blockId = nil }
+    mutating func drop() {
+        blockId = nil
+        footnote = nil
+    }
 
     /// Whether a scroll-wheel event is the reader's scroll: it moves the
     /// document (a vertical delta), or a gesture or its momentum begins or

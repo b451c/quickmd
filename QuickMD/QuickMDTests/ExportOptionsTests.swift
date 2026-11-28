@@ -209,8 +209,8 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertTrue(on.isDark)
         XCTAssertEqual(on.colorScheme, .dark)
         XCTAssertEqual(on.palette.page, dracula.backgroundColor)
-        XCTAssertFalse(on.pageNumbers)
-        XCTAssertFalse(on.outline)
+        XCTAssertFalse(on.pageNumbers, "page numbers only when asked (PrintPagesTests)")
+        XCTAssertTrue(on.outline, "Export as PDF always writes the outline (PrintPagesTests)")
 
         let unknown = ExportOptions.forExport(usesCurrentTheme: true, windowTheme: nil)
         XCTAssertFalse(unknown.isDark, "no window theme to take: the standard look")
@@ -405,14 +405,17 @@ final class ExportOptionsTests: XCTestCase {
             + "- [x] done\n\n[^1]: A note.\n"
         let options = ExportOptions.documentTheme(dracula)
         let prepared = await PrintPreparation.prepare(documentText: text, options: options) { _ in DiagramPictures.Collected() }
-        XCTAssertEqual(dump(prepared.blocks), dump(MarkdownBlockParser(theme: dracula, fontScale: 1).parse(text)))
+        // As paper shows it: the footnote list without its back links (T2d).
+        XCTAssertEqual(dump(prepared.blocks),
+                       dump(PrintPreparation.printable(MarkdownBlockParser(theme: dracula, fontScale: 1).parse(text))))
         XCTAssertNotEqual(dump(prepared.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
                           "the dump sees the theme")
         XCTAssertEqual(prepared.options.theme.name, ThemeName.dracula)
         XCTAssertTrue(prepared.options.isDark)
 
         let standard = await PrintPreparation.prepare(documentText: text, options: .standard()) { _ in DiagramPictures.Collected() }
-        XCTAssertEqual(dump(standard.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
+        XCTAssertEqual(dump(standard.blocks),
+                       dump(PrintPreparation.printable(MarkdownBlockParser(colorScheme: .light).parse(text))),
                        "Print and the default export: the light parse, as before")
         XCTAssertFalse(standard.options.isDark)
     }
@@ -652,6 +655,21 @@ final class ExportOptionsTests: XCTestCase {
                        "Export as PDF's look comes from its panel's choices (ExportPanelTests)")
         XCTAssertEqual(count(#"ExportOptions\.(standard|documentTheme|forPrint)\("#, in: code), 0,
                        "the export file builds no look of its own")
+        // The outline, the page numbers and the title (T3c review, C1): each
+        // read from the options, where the options say.
+        XCTAssertEqual(count(#"let outline = options\.outline\s*\?\s*PDFOutlinePlan\.plan\("#, in: code), 1,
+                       "the outline planned when the options ask for it")
+        XCTAssertEqual(count(#"PDFOutlineWriter\.write\(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin\)"#,
+                             in: code), 1, "and written into the PDF")
+        XCTAssertEqual(count(#"let numbersPages = options\.pageNumbers && PageNumbers\.shows\(pageCount: pages\.count\)"#,
+                             in: code), 1, "numbers only when asked, never on a one-page document")
+        XCTAssertEqual(count(#"if numbersPages \{"#, in: code), 1)
+        XCTAssertEqual(count(#"PDFOutlineWriter\.auxiliaryInfo\(title: options\.title\)"#, in: code), 1,
+                       "the PDF's title is the options' title")
+        XCTAssertEqual(count(#"title: url\.map\(ExportOptions\.title\(forSavedFile:\)\)\)"#, in: code), 1,
+                       "the options' title is the saved file's name (C2)")
+        XCTAssertEqual(count(#"title: suggestedName|title: url\.path|title: documentURL"#, in: code), 0,
+                       "never the source's name, never a path")
         let prepared = Self.code(preparation.lines)
         XCTAssertEqual(count(#"let options = ExportOptions\.forPrint\(\)"#, in: prepared), 1)
         XCTAssertEqual(count(#"forExport\(|documentTheme\("#, in: prepared), 0, "Print never takes a theme")
@@ -713,10 +731,17 @@ final class ExportOptionsTests: XCTestCase {
         }
         XCTAssertEqual(count(#"ground: palette\.formulaTableHeader\)"#), 1, "header cells")
         XCTAssertEqual(count(#"private var ground: NSColor \{ options\.palette\.formulaAlert\(kind\) \}"#), 1)
-        XCTAssertEqual(count(#"(?<!back)ground: ground\)"#), 2, "an alert's lines and display formulas")
+        XCTAssertEqual(count(#"(?<!back)ground: ground\)"#), 3,
+                       "an alert's lines and display formulas, and the quoted formula's test (`drawsDisplayFormula`)")
         XCTAssertEqual(count(#"let ground = ground \?\? palette\.formulaPage"#), 1, "text: the page by default")
-        XCTAssertEqual(count(#"background: ground \?\? palette\.formulaPage\)"#), 1, "a quoted display formula")
-        XCTAssertEqual(count(#"textColor: palette\.mathText, background: palette\.formulaPage,"#), 1, "a $$ block")
+        // Every display formula — a `$$` block, a quote's, an alert's, a
+        // note's (v1.17, T5c) — through the palette's one call
+        // (`PrintPalette.displayFormula`: its ink or a note's text ink
+        // resolved on the palette's side, the ground or the page).
+        XCTAssertEqual(count(#"palette\.displayFormula\(latex, fontSize: fontSize, ink: ink\.map \{ palette\.nsColor\(\$0\) \},\s*ground: ground, column: column\)"#),
+                       1, "the printed display formula")
+        XCTAssertEqual(count(#"palette\.drawsDisplayFormula\(latex, ground: ground\)"#), 1, "a quoted display formula")
+        XCTAssertEqual(count(#"MathFormula\.displayBlock\("#), 0, "no display formula printed past the palette")
         XCTAssertEqual(count(#"\?\? palette\.mathText,\s*background: ground\)"#), 1, "inline: ink and ground")
         XCTAssertEqual(count(#"MathGround\.(tableHeader|alert|page)\("#), 0, "no ground of the window's page in print")
     }
