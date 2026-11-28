@@ -484,8 +484,13 @@ struct MarkdownRenderer: Sendable {
     ///
     /// A paragraph line loses the white space it starts with
     /// (`paragraphLine`); `quoteBody`: the lines are a quote's or an alert's
-    /// body, which draws no indented code.
-    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false) -> [(line: String, first: Int)] {
+    /// body, which draws no indented code. `bodyFenceOpens`: which of
+    /// `lines` open a fenced block, read over the WHOLE body
+    /// (`quoteBodyFences`) — given when `lines` is a part of it, where a
+    /// fence's closing line could look like an opening one; read from
+    /// `lines` when nil.
+    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false,
+                                      bodyFenceOpens: [Bool]? = nil) -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
         // Inside a paragraph that is not a list item's, until a blank or
@@ -502,11 +507,31 @@ struct MarkdownRenderer: Sendable {
         var emptyItemColumn: Int?
         // The items of these lines, each line read as it is joined here.
         var nesting = ListNesting()
+        // A quote's or an alert's body: the lines that open a fenced block
+        // (`quoteBodyFences`, the ONE reader of a body's fences).
+        let fenceOpens = quoteBody ? bodyFenceOpens ?? MarkdownBlockParser.quoteBodyFences(lines).opens : []
 
         for (index, line) in lines.enumerated() {
             let kind = classify(line)
             let markers = kind == .listItem ? itemMarkers(line) : []
             let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
+            if quoteBody, fenceOpens[index] {
+                // A fence opening is no paragraph continuation (CommonMark:
+                // it interrupts a paragraph, and short of an item's text
+                // column it ends the item, as the document's block loop
+                // reads `- a⏎```⏎code⏎```` too): it starts its own line —
+                // the quote's fenced block, drawn as its code span with the
+                // lines it takes — and ends the items it does not reach.
+                nesting.block(startingAt: line)
+                emptyItemColumn = nil
+                var text = line
+                while text.last == " " || text.last == "\t" { text.removeLast() }
+                joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
+                inPlainParagraph = true
+                inParagraph = true
+                openParagraph = !endsWithHardBreak(line)
+                continue
+            }
             if kind != .structural {
                 _ = nesting.text(line, sourceLine: index, isRule: false, markers: markers)
             } else if isBlankLine(line) {
@@ -1275,7 +1300,9 @@ struct MarkdownRenderer: Sendable {
                     if inFence[entry.first] || opensFence[entry.first] {
                         lines.append(MarkdownBlockParser.blockStandIn)
                         lineOwners.append(owners[entry.first])
-                        roles.append(.text)
+                        // A fenced block an item owns (at its text column) is
+                        // drawn at the item's text, as its later paragraph.
+                        roles.append(opensFence[entry.first] ? owners[entry.first].map(Role.owned) ?? .text : .text)
                     } else if MarkdownRenderer.isListItem(text) {
                         lines.append(text)
                         lineOwners.append(nil)
@@ -1512,12 +1539,18 @@ struct MarkdownRenderer: Sendable {
         var result: [(line: QuotedBodyLine, first: Int)] = []
         var paragraph: [String] = []
         var paragraphStart = 0
+        // The body's fences, read over all of it: a fence its blank lines cut
+        // into several paragraphs here is still one (its closing line opens
+        // nothing), as without `$$`.
+        let fenceOpens = MarkdownBlockParser.quoteBodyFences(raw).opens
         func flush() {
             guard !paragraph.isEmpty else { return }
             if let formulas = displayFormulas(paragraph) {
                 result.append(contentsOf: formulas.map { (.displayMath(latex: $0), paragraphStart) })
             } else {
-                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph, quoteBody: true), from: paragraphStart))
+                let opens = Array(fenceOpens[paragraphStart..<paragraphStart + paragraph.count])
+                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph, quoteBody: true, bodyFenceOpens: opens),
+                                                from: paragraphStart))
             }
             paragraph = []
         }

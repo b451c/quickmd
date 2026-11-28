@@ -552,4 +552,95 @@ final class QuoteListTests: XCTestCase {
         }
         XCTAssertLessThanOrEqual(result.ratio, 24, "\(result) (quadratic would be ~64×)")
     }
+
+    // MARK: - A fence after a list line
+
+    /// A fence right after a list line in a quote or an alert ends the
+    /// item's paragraph and the list, as the document's own block loop does
+    /// (`- a⏎```⏎code⏎```` is a list and a code block; CommonMark: a fence
+    /// interrupts a paragraph, and a line short of the item's text column is
+    /// no lazy continuation of it): `> - a⏎> ```⏎> code⏎> ```` was drawn
+    /// "• a code", the fence and its code glued into the item. The quote now
+    /// draws that fence as it draws one after a blank line (a quote shows a
+    /// fenced block as its code span: it has no code block of its own). So
+    /// do an ordered item, an alert's item and a paragraph line. A fence at
+    /// the item's text column is the item's own: drawn at the item's text,
+    /// as the item's later paragraph is. The window's string and print's
+    /// lines are the same lines; a body with `$$` (joined paragraph by
+    /// paragraph) reads its fences over the whole body.
+    func testAFenceAfterAQuotesListLineEndsTheItem() throws {
+        let cases: [(String, [String])] = [
+            ("> - nnn a\n> ```\n> code\n> ```", ["• nnn a", "code"]),
+            ("> 1. nnn a\n> ```\n> code\n> ```", ["1. nnn a", "code"]),
+            ("> [!NOTE]\n> - nnn a\n> ```\n> code\n> ```", ["• nnn a", "code"]),
+            ("> nnn text\n> ```\n> code\n> ```", ["nnn text", "code"]),
+            // As before: after a blank line.
+            ("> - nnn a\n>\n> ```\n> code\n> ```", ["• nnn a", " ", "code"]),
+        ]
+        let renderer = MarkdownRenderer(theme: theme)
+        for (markdown, expected) in cases {
+            let body = try quoteBody(markdown)
+            XCTAssertEqual(lines(body), expected, markdown.debugDescription)
+            // The code line is the quote's own, at its margin.
+            let text = body.string as NSString
+            let code = text.range(of: "code")
+            let style = body.attribute(.paragraphStyle, at: code.location, effectiveRange: nil) as? NSParagraphStyle
+            XCTAssertEqual(style?.headIndent ?? 0, 0, "\(markdown.debugDescription): at the quote's margin")
+            // Print draws the same lines.
+            let content = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                switch block.content {
+                case .blockquote(let content, _), .alert(_, let content): return content
+                default: return nil
+                }
+            }.first)
+            let printed = renderer.printedQuotedBody(content).map { line -> String in
+                if case .text(let text) = line { return String(text.characters) }
+                return " "
+            }
+            XCTAssertEqual(printed, expected, "\(markdown.debugDescription): print")
+        }
+        // A body with `$$` is joined paragraph by paragraph: its fence is
+        // still read over the whole body, so a closing line after a blank
+        // line in the fence opens nothing — the lines break where they do
+        // without `$$`.
+        let dollars = "> - nnn a\n> ```sh\n> echo $$\n>\n> kill $$\n> ```"
+        XCTAssertEqual(lines(try quoteBody(dollars)),
+                       lines(try quoteBody(dollars.replacingOccurrences(of: "$$", with: "x")))
+                           .map { $0.replacingOccurrences(of: "x", with: "$$") })
+        // The item's own fence (at its text column): drawn at the item's text.
+        let own = try quoteBody("> - nnn a\n>   ```\n>   code\n>   ```")
+        // (Its characters carry the item's indent, as an item's later
+        // paragraph's do, for copy and search; its x is the style's.)
+        XCTAssertEqual(lines(own), ["• nnn a", "    code"])
+        let text = own.string as NSString
+        let item = own.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let code = own.attribute(.paragraphStyle, at: text.range(of: "code").location, effectiveRange: nil)
+            as? NSParagraphStyle
+        XCTAssertGreaterThan(item?.headIndent ?? 0, 0, "the item hangs")
+        XCTAssertEqual(code?.headIndent ?? -1, item?.headIndent ?? -2, accuracy: 0.01, "the item's code at its text")
+    }
+
+    /// The definition pre-pass reads that fence as the block loop now draws
+    /// it (`QuoteTip`, the quote branch's reader of a body's fences): a
+    /// `[x]: /u` inside it is the fence's text, defining nothing, and one
+    /// right after its closing line starts a paragraph, so it is a
+    /// definition — in a quote and in an alert. GitHub:
+    /// `<blockquote><ul><li>nnn a</li></ul><pre><code>[x]: /u</code></pre></blockquote>`
+    /// then `<p>[x] and <a href="/v">y</a></p>`.
+    func testADefinitionInAFenceAfterAQuotesItemIsTheFencesText() throws {
+        func links(_ string: NSAttributedString) -> [String] {
+            var result: [String] = []
+            string.enumerateAttribute(.link, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+                if value != nil { result.append((string.string as NSString).substring(with: range)) }
+            }
+            return result
+        }
+        for head in ["", "> [!NOTE]\n"] {
+            let markdown = head + "> - nnn a\n> ```\n> [x]: /u\n> ```\n> [y]: /v\n\n[x] and [y]"
+            XCTAssertEqual(lines(try quoteBody(markdown)), ["• nnn a", "[x]: /u"], markdown.debugDescription)
+            let after = try XCTUnwrap(try shown(markdown).last)
+            XCTAssertEqual(after.string, "[x] and y", markdown.debugDescription)
+            XCTAssertEqual(links(after), ["y"], markdown.debugDescription)
+        }
+    }
 }
