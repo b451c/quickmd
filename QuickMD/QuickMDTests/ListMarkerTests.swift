@@ -738,6 +738,60 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertTrue(try lastBlockDefinesX("c\n   ***\n[x]: http://e.com\n\n[x]"))
     }
 
+    /// A fence (``` or ~~~) indented four or more columns past the column
+    /// its container's content starts at opens no code block (CommonMark: a
+    /// fence is indented three columns at most): under paragraph text it is
+    /// the paragraph's text — `c⏎␣␣␣␣```⏎d` is one paragraph (GitHub
+    /// `<p>c\n```\nd</p>`), and two such lines are a code span over the
+    /// text between, as on GitHub — and without paragraph text it is
+    /// indented code showing its backticks (D44). The container is the
+    /// margin, an item's content column, a quote's or an alert's body (an
+    /// item of the body: its text), a footnote's content, and lazily after
+    /// a quote's text the margin. Up to three columns past it the fence
+    /// opens a code block, as before. Until 1.17 any indent opened one:
+    /// `c⏎␣␣␣␣```⏎d` drew "c" and a code block holding "d".
+    func testAFenceFourColumnsPastItsContainerOpensNoCode() throws {
+        /// A quote's body as drawn.
+        func quoted(_ markdown: String) throws -> String {
+            let quotes = parse(markdown).compactMap { block -> String? in
+                if case .blockquote(let quote, _) = block.content { return quote }
+                if case .alert(_, let alert) = block.content { return alert }
+                return nil
+            }
+            XCTAssertEqual(quotes.count, 1, markdown.debugDescription)
+            return String(MarkdownRenderer(theme: theme).renderQuotedBody(try XCTUnwrap(quotes.first)).characters)
+        }
+        // At the margin.
+        XCTAssertEqual(try rows("c\n    ```\nd"), ["c ``` d"])
+        XCTAssertEqual(try rows("c\n    ~~~\nd"), ["c ~~~ d"])
+        XCTAssertEqual(try rows("c\n\t```swift\nd"), ["c ```swift d"])
+        XCTAssertEqual(try rows("Text\n    ```\n    code\n    ```"), ["Text code"])
+        XCTAssertEqual(try rows("c\n    ```\n# Title"), ["c ```", "H1:Title"])
+        XCTAssertEqual(try rows("c\n   ```\nx\n   ```"), ["c", "C:x"], "three columns: a fence")
+        XCTAssertEqual(try rows("    ```\n    x\n    ```"), ["C:```\nx\n```"], "no paragraph: indented code")
+        XCTAssertEqual(try rows("c\n\n    ```"), ["c", "C:```"])
+        // In an item: from its content column.
+        XCTAssertEqual(try rows("- a\n      ```\n  b"), ["• a ``` b"])
+        XCTAssertEqual(try rows("- a\n\n  b\n      ```\n  c"), ["• a", "b ``` c"])
+        XCTAssertEqual(try rows("1. a\n\n    ```\n    x\n    ```"), ["1. a", "C>:x"], "one column past it: a fence")
+        // In a quote: from its body, an item of it from its text; a lazy
+        // line from the margin.
+        XCTAssertEqual(try quoted("> c\n>     ```\n> d"), "c ``` d")
+        XCTAssertEqual(try quoted("> [!NOTE]\n> c\n>     ~~~\n> d"), "c ~~~ d")
+        XCTAssertEqual(try quoted("> c\n    ```"), "c ```")
+        XCTAssertEqual(try quoted("> c\n>     ```\n>\n>\n> d"), "c ```\n \nd", "no fence keeps the blank lines")
+        XCTAssertEqual(try quoted("> 1. a\n>\n>     ```\n>     x\n>     ```"), "1. a\n \n    x",
+                       "a fence one column past the quoted item's text: as before")
+        // In a footnote: from the note's content.
+        let note = try XCTUnwrap(textOf(try XCTUnwrap(parse("Text[^1]\n\n[^1]: note\n        ```\n        more").last)))
+        XCTAssertTrue(String(note.characters).contains("1. note ``` more"), String(note.characters))
+        // The definitions pre-pass reads it so too: no code block runs on to
+        // hide a definition below it (`<p>c<br>```</p>`, then `[x]` defined).
+        XCTAssertTrue(try lastBlockDefinesX("c\n    ```\n\n[x]: http://e.com\n\n[x]"))
+        XCTAssertTrue(try lastBlockDefinesX("> c\n>     ```\n>\n> [x]: http://e.com\n\n[x]"))
+        XCTAssertFalse(try lastBlockDefinesX("c\n   ```\n\n[x]: http://e.com\n\n[x]"), "three columns: code to the end")
+    }
+
     /// An underline indented four or more columns past the paragraph's
     /// content is its text (`<p>foo<br>--</p>`; round 2: 1.17 made it a
     /// heading, as 1.16 did with `===`), three or more dashes too
