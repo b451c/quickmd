@@ -444,6 +444,9 @@ struct MarkdownBlockParser: Sendable {
                         footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
                     }
                     definitionNesting.read(line, sourceLine: originalIndex)
+                    // A Setext underline ended the paragraph (a heading in the
+                    // block loop): the nesting's paragraph ends with it.
+                    if placement.underlineEndedParagraph { definitionNesting.headingEndsParagraph() }
                     // The nesting knows whether the line is an empty item or
                     // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
                     if definitionNesting.awaitsItemContent { placement.emptyItemOpened() }
@@ -3309,6 +3312,13 @@ struct MarkdownBlockParser: Sendable {
         /// reads it (rev-t5a 1) — so a definition after it stays text
         /// (`- > q⏎  ===⏎  [x]: url`, GitHub).
         private var itemTextIsBlock = false
+        /// The line just kept is a Setext underline that ended the open
+        /// paragraph — a heading, or an item's heading row, in the block loop
+        /// (`===`, `-`: no rule, so the definitions nesting read it as more
+        /// of the paragraph). The pre-pass ends its nesting's paragraph there
+        /// too (`ListNesting.headingEndsParagraph`, rev-t5a c): an indented
+        /// line under the heading is code in both passes.
+        private(set) var underlineEndedParagraph = false
         /// The quote group being read, grouped as the block loop groups it:
         /// what its lines end in (`QuoteTip`) and its `>` count. A line with
         /// more markers opens a nested quote, a new group; one with fewer
@@ -3470,6 +3480,7 @@ struct MarkdownBlockParser: Sendable {
         mutating func kept(_ line: String, ownerColumn: Int = 0,
                            contentColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             quoteLine = nil
+            underlineEndedParagraph = false
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.markerLine(line)
                 let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
@@ -3530,6 +3541,8 @@ struct MarkdownBlockParser: Sendable {
                 // the item line's text is a block (`itemTextIsBlock`).
                 || (paragraphOpen && !itemTextIsBlock
                     && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
+                underlineEndedParagraph = paragraphOpen && !MarkdownRenderer.isThematicBreak(line)
+                    && MarkdownBlockParser.atxHeading(line, contentColumn: contentColumn) == nil
                 paragraphOpen = false
                 return nil
             }

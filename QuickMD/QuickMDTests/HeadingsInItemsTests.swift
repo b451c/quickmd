@@ -368,6 +368,30 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0.contains("https://") }, "\(texts)")
     }
 
+    /// rev-t5a (c): the definitions pre-pass ends a paragraph at its Setext
+    /// underline where the block loop does — an item's heading row, a
+    /// heading in an item's later paragraph, a top-level heading — so an
+    /// indented line under the heading is code in both passes:
+    /// `<h1>Title</h1><pre><code>x[^a]</code></pre>` (the note is cited
+    /// nowhere, so it is not listed), `<pre><code>[x]: https://e.com</code></pre>`
+    /// then `<p>see [x]</p>` (no definition). Until 1.17 the pre-pass read
+    /// the underline as more of the paragraph and the code line as its
+    /// text: it listed the note and took the definition out of the code.
+    func testThePrePassEndsAParagraphAtItsUnderlineAsTheBlockLoopDoes() {
+        for markdown in ["1. Title\n   ===\n       x[^a]\n\n[^a]: note", "Title\n===\n    x[^a]\n\n[^a]: note",
+                         "- a\n\n  Title\n  ---\n      x[^a]\n\n[^a]: note"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(code(blocks), [":x[^a]"], markdown)
+            XCTAssertFalse(blocks.contains(where: \.isFootnoteList), markdown)
+        }
+        for markdown in ["1. Title\n   ===\n       [x]: https://e.com\n\nsee [x]",
+                         "Title\n---\n    [x]: https://e.com\n\nsee [x]"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(code(blocks), [":[x]: https://e.com"], markdown)
+            XCTAssertEqual(shown(blocks).last, "see [x]", markdown)
+        }
+    }
+
     /// Print draws the row's characters: marker and title — drawn when asked
     /// (`renderHeading`, the one call every view of a heading makes), from
     /// what the block keeps of the row (rev-t5a 5: never the drawn string).
