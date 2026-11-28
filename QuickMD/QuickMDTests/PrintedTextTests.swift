@@ -982,6 +982,43 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(printed["lp0000"], [section], "the paragraph under a heading starts on the heading's page")
     }
 
+    /// A long footnotes block (the lead's export run, pl1.md note 11: release
+    /// cut a line of it through the middle at the page break, its top half on
+    /// one page, its bottom half on the next): short notes, long ones, a note
+    /// with a second paragraph and a list, hanging as in the window — the
+    /// page break falls between two of its lines wherever it lands, in a
+    /// short note, a long one or a note's list: every word printed on one
+    /// page and in one page's text, in order.
+    func testAFootnotesBlockIsCutBetweenLinesWhereverThePageBreakFalls() async throws {
+        // Note i's words are tagged "f" + a letter; every fourth note is long,
+        // every fourth has a second paragraph and a list, the rest are short.
+        let letters = Array("abcdefghijklmnop")
+        var groups: [[String]] = []
+        var notes: [String] = []
+        for (index, letter) in letters.enumerated() {
+            let kind = index % 4
+            let tagged = words("f\(letter)", kind == 1 || kind == 2 ? 60 : 6)
+            groups.append(tagged)
+            if kind == 2 {
+                notes.append("[^\(index + 1)]: " + tagged[0..<4].joined(separator: " ") + "\n\n    "
+                             + tagged[4..<30].joined(separator: " ") + "\n\n    - " + tagged[30...].joined(separator: " "))
+            } else {
+                notes.append("[^\(index + 1)]: " + tagged.joined(separator: " "))
+            }
+        }
+        let references = "Text" + (1...letters.count).map { "[^\($0)]" }.joined() + "."
+        let all = Array(groups.joined())
+        for lead in [0, 9, 17, 26] {
+            let before = (0..<(30 + lead)).map { "Paragraph \($0) before the notes, one line." }
+            let markdown = (before + [references] + notes).joined(separator: "\n\n") + "\n"
+            let pdf = try await exported(markdown)
+            assertTextHoldsEachOnce("notes after \(lead) more paragraphs", pdf, groups: groups)
+            let printed = try printedPages(in: pdf, words: all)
+            XCTAssertEqual(all.filter { printed[$0]?.count != 1 }, [], "notes after \(lead): every word on one page")
+            XCTAssertGreaterThan(Set(printed.values.flatMap { $0 }).count, 1, "notes after \(lead): over pages")
+        }
+    }
+
     /// A listing longer than a page (the common case): every line number
     /// printed exactly once and in order, page by page, wrapped long lines
     /// among them — no line cut in two, none lost, none on two pages.
