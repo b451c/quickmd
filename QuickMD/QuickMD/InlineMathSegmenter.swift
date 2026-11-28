@@ -37,6 +37,21 @@ enum FormulaTextInkAttribute: AttributedStringKey {
     static let name = "qmdFormulaTextInk"
 }
 
+/// The room every display formula of the footnote list leaves for a note's
+/// ↩ — its width, as laid out at the note's size — whether the ↩ follows
+/// that formula or not (v1.17, T5c; the lead's ruling E2 of 2026-11-27):
+/// fitted to its line less this room on both sides
+/// (`BlockTextConverter.roomReserve`), the same formula is laid out the same
+/// anywhere in the list, a note's last one beside its ↩ included, and every
+/// formula of the list sits on the hanging column's centre. Tagged on the
+/// list's display lines where the list is built (`MarkdownBlockParser`,
+/// footnotes); read by the converter. Absent everywhere else: a formula in a quote, an alert or an
+/// item takes its whole line, as before. Not part of the AppKit scope.
+enum FormulaRoomAttribute: AttributedStringKey {
+    typealias Value = CGFloat
+    static let name = "qmdFormulaRoom"
+}
+
 /// Marks an inline formula in the renderer's output (v1.15): the run's
 /// characters are the formula's SOURCE — its delimiters (`$` or `$$`, a
 /// `&#36;` delimiter written as `$`) around the LaTeX exactly as the author
