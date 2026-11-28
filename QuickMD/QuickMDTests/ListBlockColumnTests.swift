@@ -403,15 +403,16 @@ final class ListBlockColumnTests: XCTestCase {
         }
     }
 
-    /// Print moves every owned block in by the item's PRINTED text x — the
-    /// marker characters alone, print has no gutter
-    /// (`MarkdownRenderer.printedListIndent`) — the same number for each kind.
+    /// Print moves every owned block in by the item's text x as the window
+    /// does (`MarkdownRenderer.printedListIndent`: the window's inset,
+    /// gutter included — print draws the item's text there since 1.17,
+    /// T3a; until then it left the gutter out, rewritten on purpose) — the
+    /// same number for each kind.
     func testEveryPrintedBlockUnderAnItemLinesUpWithThePrintedText() throws {
         let blocks = MarkdownBlockParser(colorScheme: .light).parse("1. Step\n\n   > quote\n\n   | a |\n   |---|\n   | 1 |")
-        let prefix = ("1. " as NSString).size(withAttributes: [
-            .font: MarkdownTheme.exportTheme(for: .light).fonts.appKit(size: 14)]).width
+        let itemX = try XCTUnwrap(paragraphs(blocks[0]).last?.style?.headIndent)
         for block in blocks.dropFirst() {
-            XCTAssertEqual(MarkdownRenderer.printedListIndent(block.listIndent), prefix, accuracy: 0.01, block.id)
+            XCTAssertEqual(MarkdownRenderer.printedListIndent(block.listIndent), itemX, accuracy: 0.01, block.id)
         }
     }
 
@@ -447,11 +448,11 @@ final class ListBlockColumnTests: XCTestCase {
                                "\(markdown.prefix(8)) at \(width)")
             }
         }
-        // Print's parse: the term lines up with the item's printed text.
+        // Print's parse: the term lines up with the item's text, where
+        // print draws it as the window does (T3a).
         let printed = MarkdownBlockParser(colorScheme: .light).parse("1. Step\n\n   Term\n   : def")
-        let prefix = ("1. " as NSString).size(withAttributes: [
-            .font: MarkdownTheme.exportTheme(for: .light).fonts.appKit(size: 14)]).width
-        XCTAssertEqual(MarkdownRenderer.printedListIndent(printed[1].listIndent), prefix, accuracy: 0.01)
+        let printedItemX = try XCTUnwrap(paragraphs(printed[0]).last?.style?.headIndent)
+        XCTAssertEqual(MarkdownRenderer.printedListIndent(printed[1].listIndent), printedItemX, accuracy: 0.01)
         XCTAssertEqual(parse("Term\n: def")[0].listIndent, 0)
         XCTAssertEqual(parse("- item\n\nTerm\n: def").last?.listIndent, 0, "not the item's: at the margin")
         // A group at the margin after the item's group is not the item's: a

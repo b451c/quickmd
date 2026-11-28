@@ -246,6 +246,9 @@
 		A1B2C3D401000DF0 /* BundledDocuments.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF0 /* BundledDocuments.swift */; };
 		A1B2C3D401000DF1 /* BundledDocuments.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF0 /* BundledDocuments.swift */; };
 		A1B2C3D401000DF2 /* AcknowledgementsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF2 /* AcknowledgementsTests.swift */; };
+		A1B2C3D401000DF6 /* PrintedText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF6 /* PrintedText.swift */; };
+		A1B2C3D401000DF7 /* PrintedText.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF6 /* PrintedText.swift */; };
+		A1B2C3D401000DF8 /* PrintedListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF8 /* PrintedListTests.swift */; };
 		A1B2C3D401000DF3 /* Acknowledgements.md in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF3 /* Acknowledgements.md */; };
 		A1B2C3D401000DF4 /* mermaid-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF4 /* mermaid-LICENSE.txt */; };
 		A1B2C3D401000DF5 /* mermaid-THIRD-PARTY-NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF5 /* mermaid-THIRD-PARTY-NOTICES.txt */; };
@@ -396,6 +399,8 @@
 		A1B2C3D400000DA8 /* StableHashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHashTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DF0 /* BundledDocuments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BundledDocuments.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DF2 /* AcknowledgementsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AcknowledgementsTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400000DF6 /* PrintedText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintedText.swift; sourceTree = "<group>"; };
+		A1B2C3D400000DF8 /* PrintedListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintedListTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DF3 /* Acknowledgements.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = Acknowledgements.md; sourceTree = "<group>"; };
 		A1B2C3D400000DF4 /* mermaid-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "mermaid-LICENSE.txt"; sourceTree = "<group>"; };
 		A1B2C3D400000DF5 /* mermaid-THIRD-PARTY-NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "mermaid-THIRD-PARTY-NOTICES.txt"; sourceTree = "<group>"; };
@@ -635,6 +640,7 @@
 				A1B2C3D400000DA5 /* RecentNoteGateTests.swift */,
 				A1B2C3D400000DA8 /* StableHashTests.swift */,
 				A1B2C3D400000DF2 /* AcknowledgementsTests.swift */,
+				A1B2C3D400000DF8 /* PrintedListTests.swift */,
 				A1B2C3D400000DAB /* ListMaterializationTests.swift */,
 				A1B2C3D400000DAE /* DocumentLifetimeTests.swift */,
 				A1B2C3D400000F92 /* CopiedCodeTests.swift */,
@@ -773,6 +779,7 @@
 				A1B2C3D400000DA3 /* RecentNoteGate.swift */,
 				A1B2C3D400000DA6 /* StableHash.swift */,
 				A1B2C3D400000DF0 /* BundledDocuments.swift */,
+				A1B2C3D400000DF6 /* PrintedText.swift */,
 				A1B2C3D400000DA9 /* ListMaterialization.swift */,
 				A1B2C3D400000DAC /* DocumentLifetime.swift */,
 				A1B2C3D400000F90 /* CopiedCode.swift */,
@@ -1025,6 +1032,7 @@
 				A1B2C3D401000DA3 /* RecentNoteGate.swift in Sources */,
 				A1B2C3D401000DA6 /* StableHash.swift in Sources */,
 				A1B2C3D401000DF0 /* BundledDocuments.swift in Sources */,
+				A1B2C3D401000DF6 /* PrintedText.swift in Sources */,
 				A1B2C3D401000DA9 /* ListMaterialization.swift in Sources */,
 				A1B2C3D401000DAC /* DocumentLifetime.swift in Sources */,
 				A1B2C3D401000F90 /* CopiedCode.swift in Sources */,
@@ -1202,6 +1210,7 @@
 				A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */,
 				A1B2C3D401000DA8 /* StableHashTests.swift in Sources */,
 				A1B2C3D401000DF2 /* AcknowledgementsTests.swift in Sources */,
+				A1B2C3D401000DF8 /* PrintedListTests.swift in Sources */,
 				A1B2C3D401000DAB /* ListMaterializationTests.swift in Sources */,
 				A1B2C3D401000DAE /* DocumentLifetimeTests.swift in Sources */,
 				A1B2C3D401000F92 /* CopiedCodeTests.swift in Sources */,
@@ -1254,6 +1263,7 @@
 				A1B2C3D401000DA4 /* RecentNoteGate.swift in Sources (Tests) */,
 				A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */,
 				A1B2C3D401000DF1 /* BundledDocuments.swift in Sources (Tests) */,
+				A1B2C3D401000DF7 /* PrintedText.swift in Sources (Tests) */,
 				A1B2C3D401000DAA /* ListMaterialization.swift in Sources (Tests) */,
 				A1B2C3D401000DAD /* DocumentLifetime.swift in Sources (Tests) */,
 				A1B2C3D401000F91 /* CopiedCode.swift in Sources (Tests) */,
