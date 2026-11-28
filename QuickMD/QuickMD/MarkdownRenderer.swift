@@ -2869,10 +2869,16 @@ struct MarkdownRenderer: Sendable {
     /// line at the text column and the mark draws nothing; print, whose
     /// `Text` has no hanging indent, writes the characters after the break
     /// (`printedLines`), so the line starts at the text in print too (B1).
+    /// Copy writes the same characters after the new line it writes for the
+    /// break (`CopiedLineLeadAttribute`, `DocumentCopyBuilder`): the line
+    /// after a hard break pastes under the item's text, as it did when a
+    /// hard break was a new paragraph that started with them (before T5p).
     private static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
+        let copied = String(lead.characters)
         var index = content.startIndex
         while let found = content[index...].range(of: lineBreak) {
             content[found][PrintedLineLeadAttribute.self] = lead
+            content[found][CopiedLineLeadAttribute.self] = copied
             index = found.upperBound
         }
     }
@@ -3202,4 +3208,19 @@ extension NSAttributedString.Key {
 enum PrintedLineLeadAttribute: AttributedStringKey {
     typealias Value = AttributedString
     static let name = "qmdPrintedLineLead"
+}
+
+/// The same break's lead as plain characters, for copy: plain text writes
+/// them after the new line it writes for the break
+/// (`DocumentCopyBuilder.plainText`), so a copied item's line after a hard
+/// break starts under the item's text. A text view receives it through
+/// `AttributeScopes.DocumentTextAttributes`; it draws nothing.
+enum CopiedLineLeadAttribute: AttributedStringKey {
+    typealias Value = String
+    static let name = "qmdCopiedLineLead"
+}
+
+extension NSAttributedString.Key {
+    /// `CopiedLineLeadAttribute` in an installed string.
+    static let copiedLineLead = NSAttributedString.Key(CopiedLineLeadAttribute.name)
 }

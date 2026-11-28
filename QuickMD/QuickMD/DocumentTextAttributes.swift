@@ -21,6 +21,9 @@ extension AttributeScopes {
         let taskBox: TaskBoxAttribute
         /// A line of space (`MarkdownRenderer.emptyLines`): copied empty.
         let emptyLine: EmptyLineAttribute
+        /// What plain copy writes after a break in an item or a definition
+        /// (`MarkdownRenderer.markBreaks`): the line's way to its text.
+        let copiedLineLead: CopiedLineLeadAttribute
         /// A footnote reference's note number (`tryParseFootnoteRef`; kept
         /// inside an outer link's text, `FootnoteLinks`). RTF and plain
         /// copies leave it out.

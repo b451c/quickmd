@@ -534,7 +534,9 @@ enum SelectionPiece {
 /// `<br>` break (U+2028, `MarkdownRenderer.lineBreak`) as a new line: plain
 /// text has no line inside a paragraph, and every app reads "\n" as one;
 /// RTF keeps U+2028, the break inside its paragraph as drawn (T5n). Every
-/// other character is the same in both.
+/// other character is the same in both, except the characters plain text
+/// writes after a break in an item or a definition (`plainText`): the way
+/// to the item's text that RTF's paragraph style gives the line.
 struct DocumentCopyOutput {
     /// What `.string` carries.
     let plain: String
@@ -595,9 +597,42 @@ enum DocumentCopyBuilder {
         // A `<br>` draws U+2028 (`MarkdownRenderer.lineBreak`): plain text
         // gets a new line, which every app reads as one; RTF keeps the break
         // inside its paragraph, as drawn.
-        return DocumentCopyOutput(plain: result.string.replacingOccurrences(of: MarkdownRenderer.lineBreak,
-                                                                            with: "\n"),
-                                  rtf: result)
+        let plain = plainText(of: result)
+        // The stand-ins are gone: `full` is longer than the text now.
+        result.removeAttribute(.copiedLineLead, range: NSRange(location: 0, length: result.length))
+        return DocumentCopyOutput(plain: plain, rtf: result)
+    }
+
+    /// `text` as plain text: every break (U+2028) a new line, and after a
+    /// break in an item or a definition the characters its line starts with
+    /// in print (`CopiedLineLeadAttribute`, `MarkdownRenderer.markBreaks`):
+    /// plain text has no hanging indent, so `- a␣␣⏎  b` pastes as
+    /// "• a⏎    b", the second line under the item's text, as print shows it
+    /// and as copy wrote it before T5p (a hard break was then a new
+    /// paragraph that started with those characters). A line the break
+    /// leaves empty (another break, the end) gets none: an empty line is
+    /// copied empty (`emptyWhitespaceLines`). One pass over the breaks.
+    private static func plainText(of text: NSAttributedString) -> String {
+        let string = text.string as NSString
+        let breakUnit = (MarkdownRenderer.lineBreak as NSString).character(at: 0)
+        var plain = ""
+        var copied = 0
+        var search = NSRange(location: 0, length: string.length)
+        while true {
+            let found = string.range(of: MarkdownRenderer.lineBreak, options: .literal, range: search)
+            guard found.location != NSNotFound else { break }
+            plain += string.substring(with: NSRange(location: copied, length: found.location - copied))
+            plain += "\n"
+            let next = NSMaxRange(found)
+            if next < string.length, string.character(at: next) != breakUnit, string.character(at: next) != 0x0A,
+               let lead = text.attribute(.copiedLineLead, at: found.location, effectiveRange: nil) as? String {
+                plain += lead
+            }
+            copied = next
+            search = NSRange(location: copied, length: string.length - copied)
+        }
+        plain += string.substring(from: copied)
+        return plain
     }
 
     private static func attributed(for piece: SelectionPiece) -> NSAttributedString {
