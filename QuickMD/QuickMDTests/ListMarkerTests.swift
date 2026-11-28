@@ -782,6 +782,10 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quoted("> c\n>     ```\n>\n>\n> d"), "c ```\n \nd", "no fence keeps the blank lines")
         XCTAssertEqual(try quoted("> 1. a\n>\n>     ```\n>     x\n>     ```"), "1. a\n \n    x",
                        "a fence one column past the quoted item's text: as before")
+        // …its code stays code: a list line in it is no item, its blank
+        // lines are not one (the body's fence, read from the item's text).
+        XCTAssertTrue(try quoted("> 1. a\n>\n>     ```\n>     - b\n>     ```").contains("- b"))
+        XCTAssertTrue(try quoted("> 1. a\n>\n>     ```\n>     x\n>\n>\n>     y\n>     ```").contains("\n \n \n"))
         // In a footnote: from the note's content.
         let note = try XCTUnwrap(textOf(try XCTUnwrap(parse("Text[^1]\n\n[^1]: note\n        ```\n        more").last)))
         XCTAssertTrue(String(note.characters).contains("1. note ``` more"), String(note.characters))
