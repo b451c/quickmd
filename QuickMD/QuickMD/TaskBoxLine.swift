@@ -45,7 +45,8 @@ extension NSAttributedString.Key {
 /// (`addMeasuringStack`), the measurer (`BlockHeightMeasurer.laidOut`) and
 /// print's line breaks (`PrintedText.windowLines`) make it their layout
 /// manager's delegate, so the measured row is the drawn one (constraint 1) —
-/// but only for a string that holds a box (`rule(for:)`): on any other the
+/// but only for a string that holds one of its marks (`needsRule`; today a
+/// task box): on any other the
 /// rule changes no line, and a delegate costs TextKit a callback per line
 /// fragment (cost bisect 2026-11-28: 3 % of a list's measure). A box line's
 /// change is cached per runs of metrics (`LineRuns`).
@@ -56,22 +57,33 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     static let rule = TaskBoxLine()
 
     /// The delegate a stack laying out `string` takes: `rule` when the string
-    /// holds a tagged box, none otherwise (the rule would change no line).
+    /// needs it (`needsRule`), none otherwise (the rule would change no line).
     static func rule(for string: NSAttributedString) -> TaskBoxLine? {
-        holdsBox(string) ? rule : nil
+        needsRule(string) ? rule : nil
     }
 
-    /// Whether `string` holds a tagged task box (`TaskBoxAttribute`).
-    static func holdsBox(_ string: NSAttributedString) -> Bool {
-        var found = false
-        string.enumerateAttribute(.taskBox, in: NSRange(location: 0, length: string.length),
-                                  options: .longestEffectiveRangeNotRequired) { value, _, stop in
-            if value != nil {
-                found = true
-                stop.pointee = true
+    /// The marks whose lines this rule changes, one key per mark: a string
+    /// that holds none of them lays out without the rule. A mark the rule
+    /// learns to handle adds its key here, and nowhere else.
+    static let marks: [NSAttributedString.Key] = [
+        .taskBox,   // a task item's box (`TaskBoxAttribute`)
+    ]
+
+    /// THE test of whether a stack laying out `string` needs the line rule:
+    /// the string holds one of `marks`. Every stack asks it (`rule(for:)`,
+    /// `applyRule(to:)`).
+    static func needsRule(_ string: NSAttributedString) -> Bool {
+        let whole = NSRange(location: 0, length: string.length)
+        return marks.contains { key in
+            var found = false
+            string.enumerateAttribute(key, in: whole, options: .longestEffectiveRangeNotRequired) { value, _, stop in
+                if value != nil {
+                    found = true
+                    stop.pointee = true
+                }
             }
+            return found
         }
-        return found
     }
 
     /// Every stack on `storage` (a text view's display and measuring stacks)

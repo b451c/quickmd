@@ -1192,8 +1192,8 @@ final class TaskBoxRuleCostTests: XCTestCase {
         }
         let task = try converted("- [ ] one\n- [x] two\n- three")
         let plain = try converted("- one\n- two\n- three")
-        XCTAssertTrue(TaskBoxLine.holdsBox(task))
-        XCTAssertFalse(TaskBoxLine.holdsBox(plain))
+        XCTAssertTrue(TaskBoxLine.needsRule(task))
+        XCTAssertFalse(TaskBoxLine.needsRule(plain))
 
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 10))
         view.configureForSelfSizing()

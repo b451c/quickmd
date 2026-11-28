@@ -2802,7 +2802,7 @@ enum BlockHeightMeasurer {
         -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: ns)
         let layoutManager = NSLayoutManager()
-        // The text views' line rule, for a string that holds a box (`TaskBoxLine.rule(for:)`).
+        // The text views' line rule, for a string that needs it (`TaskBoxLine.needsRule`).
         layoutManager.delegate = TaskBoxLine.rule(for: ns)
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
