@@ -16,7 +16,9 @@ import AppKit
 // from the characters and never re-computed (constraints 21, 30) — and the
 // other paragraphs between them as they printed before, one `Text` per run.
 // A paragraph with no marked prefix whose every line starts at one x
-// (`firstLineHeadIndent` == `headIndent` > 0) prints at that x.
+// (`firstLineHeadIndent` == `headIndent` > 0) prints at that x. A paragraph
+// with an indent style that runs right to left (Arabic, Hebrew) is never
+// split: it prints line by line as the window breaks it (`windowLines`).
 // A block with no hanging paragraph prints its single `Text` exactly as
 // before. A printed quote's or alert's consecutive text lines are one such
 // block (`quoteRuns`): its list lines hang the same way.
@@ -68,13 +70,28 @@ enum PrintedText {
         /// before (their newlines inside).
         case lines(AttributedString)
         case hanging(Hanging)
+        /// A paragraph that runs right to left and has an indent style (an
+        /// Arabic or Hebrew item or note): drawn line by line as the window
+        /// lays it out (`windowLines`) — never the left-to-right split.
+        case rightToLeft(AttributedString)
     }
 
-    /// The pieces `attributed` prints as; nil when no paragraph hangs: the
-    /// block prints its one `Text`, as it always did.
+    /// How print lays out one paragraph (`layouts`).
+    private enum Layout {
+        /// No style print reads: in the block's one `Text`, as before.
+        case plain
+        case hanging(Hanging)
+        case rightToLeft
+    }
+
+    /// The pieces `attributed` prints as; nil when no paragraph hangs or
+    /// runs right to left with an indent: the block prints its one `Text`,
+    /// as it always did.
     static func pieces(of attributed: AttributedString) -> [Piece]? {
-        let paragraphs = Self.paragraphs(of: attributed)
-        guard paragraphs.contains(where: { hanging(attributed[$0]) != nil }) else { return nil }
+        let layouts = layouts(of: attributed)
+        guard layouts.contains(where: { if case .plain = $0.layout { return false } else { return true } }) else {
+            return nil
+        }
         var pieces: [Piece] = []
         var run: Range<AttributedString.Index>?
         func endRun() {
@@ -82,11 +99,17 @@ enum PrintedText {
             run = nil
             pieces.append(.lines(lines(attributed, range)))
         }
-        for paragraph in paragraphs {
-            if let hanging = hanging(attributed[paragraph]) {
+        for (paragraph, layout) in layouts {
+            switch layout {
+            case .hanging(let hanging):
                 endRun()
                 pieces.append(.hanging(hanging))
-            } else {
+            case .rightToLeft:
+                endRun()
+                var text = AttributedString(attributed[paragraph])
+                text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
+                pieces.append(.rightToLeft(text))
+            case .plain:
                 run = run.map { $0.lowerBound..<paragraph.upperBound } ?? paragraph
             }
         }
@@ -96,19 +119,39 @@ enum PrintedText {
 
     /// `attributed` as the rhythm measures it (`PrintRhythm.row`): the
     /// AppKit string with the paragraph style kept on exactly the
-    /// paragraphs print hangs — laid out by TextKit, those wrap as print
-    /// draws them — and stripped from the others, as `Text` ignores it there.
+    /// paragraphs print lays out by it — hung, or right to left line by line
+    /// as TextKit breaks them — and stripped from the others, as `Text`
+    /// ignores it there.
     static func measured(_ attributed: AttributedString) -> NSAttributedString {
-        let ns = NSMutableAttributedString(attributedString:
-            (try? NSAttributedString(attributed, including: \.appKit))
-                ?? NSAttributedString(string: String(attributed.characters)))
-        for paragraph in paragraphs(of: attributed) where hanging(attributed[paragraph]) == nil {
+        let appKit = (try? NSAttributedString(attributed, including: \.appKit))
+            ?? NSAttributedString(string: String(attributed.characters))
+        let ns = NSMutableAttributedString(attributedString: appKit)
+        for (paragraph, layout) in layouts(of: attributed, appKit: appKit) {
+            guard case .plain = layout else { continue }
             let range = NSRange(paragraph, in: attributed)
             // Its newline too: TextKit reads a paragraph's style there as well.
             let end = min(ns.length, NSMaxRange(range) + 1)
             ns.removeAttribute(.paragraphStyle, range: NSRange(location: range.location, length: end - range.location))
         }
         return ns
+    }
+
+    /// Every paragraph of `attributed` and how print lays it out — the ONE
+    /// predicate of the drawing (`pieces`) and the measurer (`measured`).
+    /// The styles are read from ONE AppKit copy of the string (`appKit`, or
+    /// made here), at each paragraph's first character: a conversion per
+    /// paragraph (f5f794e) cost a 500-note list about a third more
+    /// instructions in print, and made the count swing from run to run.
+    private static func layouts(of attributed: AttributedString, appKit: NSAttributedString? = nil)
+        -> [(range: Range<AttributedString.Index>, layout: Layout)] {
+        let appKit = appKit ?? (try? NSAttributedString(attributed, including: \.appKit))
+        return paragraphs(of: attributed).map { paragraph in
+            guard !paragraph.isEmpty, let appKit else { return (paragraph, .plain) }
+            let location = NSRange(paragraph, in: attributed).location
+            let style = location < appKit.length
+                ? appKit.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle : nil
+            return (paragraph, layout(attributed[paragraph], style: style))
+        }
     }
 
     /// The drawn lines of a printed quote's or alert's body
@@ -206,29 +249,32 @@ enum PrintedText {
         return result
     }
 
-    /// `paragraph` as print indents it; nil when it does not: the ONE
-    /// predicate of the drawing (`pieces`) and the measurer (`measured`).
-    /// Two shapes the renderer gives a paragraph style:
+    /// How print lays out `paragraph`, whose paragraph style is `style`
+    /// (`layouts` reads it). Two shapes the renderer gives a style hang:
     /// - a prefix marked at its start (an item's markers, a definition's or
     ///   a later paragraph's indent characters, a footnote's number) and a
     ///   `headIndent` > 0: the prefix in its column, the text at `headIndent`;
     /// - NO marked prefix and one x for every line (`firstLineHeadIndent` ==
     ///   `headIndent` > 0: a later paragraph written without indent
     ///   characters): the whole paragraph at that x, an empty prefix.
-    /// Anything else prints as it always did, flush in its block.
+    /// Anything else is `.plain`: it prints as it always did. A paragraph
+    /// with an indent style that runs RIGHT TO LEFT (`runsRightToLeft`) is
+    /// never split: the [prefix column][text] split lays it out from the left
+    /// edge, while the window puts an Arabic note's "1." at the line's right
+    /// end (rev-t2 on f5f794e) and takes its indents off the line's right
+    /// side; it prints line by line as the window lays it out (`windowLines`).
     /// Either shape keeps the style's line break mode: a clipped paragraph
     /// (a rule) is one line on paper as in the window (`Hanging.wraps`).
-    private static func hanging(_ paragraph: AttributedSubstring) -> Hanging? {
-        guard let first = paragraph.runs.first,
-              let style = paragraphStyle(of: paragraph[first.range]),
-              style.headIndent > 0 else { return nil }
+    private static func layout(_ paragraph: AttributedSubstring, style: NSParagraphStyle?) -> Layout {
+        guard let first = paragraph.runs.first, let style, style.headIndent > 0 else { return .plain }
+        if runsRightToLeft(paragraph, style: style) { return .rightToLeft }
         let wraps = style.lineBreakMode != .byClipping
         guard first[HangingPrefixAttribute.self] == true else {
-            guard abs(style.firstLineHeadIndent - style.headIndent) < 0.01 else { return nil }
+            guard abs(style.firstLineHeadIndent - style.headIndent) < 0.01 else { return .plain }
             var text = AttributedString(paragraph)
             text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
-            return Hanging(firstLineIndent: style.headIndent, textIndent: style.headIndent,
-                           prefix: AttributedString(), text: text, wraps: wraps)
+            return .hanging(Hanging(firstLineIndent: style.headIndent, textIndent: style.headIndent,
+                                    prefix: AttributedString(), text: text, wraps: wraps))
         }
         var prefixEnd = paragraph.startIndex
         for run in paragraph.runs {
@@ -237,9 +283,79 @@ enum PrintedText {
         }
         var text = AttributedString(paragraph[prefixEnd..<paragraph.endIndex])
         text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
-        return Hanging(firstLineIndent: style.firstLineHeadIndent, textIndent: style.headIndent,
-                       prefix: AttributedString(paragraph[paragraph.startIndex..<prefixEnd]), text: text,
-                       wraps: wraps)
+        return .hanging(Hanging(firstLineIndent: style.firstLineHeadIndent, textIndent: style.headIndent,
+                                prefix: AttributedString(paragraph[paragraph.startIndex..<prefixEnd]), text: text,
+                                wraps: wraps))
+    }
+
+    /// `paragraph` (a `.rightToLeft` piece: a right-to-left paragraph with its
+    /// style) as the window lays it out `width` wide — the measurer's TextKit
+    /// stack (`lineFragmentPadding` 0, `TaskBoxLine.rule`) — one string per
+    /// line, its line breaks and separators left out, and the x the window
+    /// starts it at. Each string starts with a right-to-left mark in its
+    /// first character's attributes: a line `Text` lays out alone runs right
+    /// to left as its paragraph does, even when its first word is Latin.
+    static func windowLines(of paragraph: AttributedString, width: CGFloat) -> [(text: AttributedString, x: CGFloat)] {
+        guard width > 0, let appKit = try? NSAttributedString(paragraph, including: \.appKit) else {
+            return [(paragraph, 0)]
+        }
+        let storage = NSTextStorage(attributedString: appKit)
+        let manager = NSLayoutManager()
+        manager.delegate = TaskBoxLine.rule
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        let string = storage.string as NSString
+        var lines: [(text: AttributedString, x: CGFloat)] = []
+        manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { _, used, _, glyphs, _ in
+            var characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            while characters.length > 0,
+                  ["\n", "\u{2028}"].contains(string.substring(with: NSRange(location: NSMaxRange(characters) - 1,
+                                                                             length: 1))) {
+                characters.length -= 1
+            }
+            guard characters.length > 0, let range = Range(characters, in: paragraph) else { return }
+            let line = AttributedString(paragraph[range])
+            var mark = AttributedString("\u{200F}")
+            if let run = line.runs.first { mark.setAttributes(run.attributes) }
+            lines.append((mark + line, used.minX))
+        }
+        return withExtendedLifetime(storage) { lines.isEmpty ? [(paragraph, 0)] : lines }
+    }
+
+    /// Whether `paragraph` runs right to left in the window: its style's
+    /// base writing direction or, natural (the renderer's), its FIRST STRONG
+    /// character — the Unicode bidi rules P2/P3 that TextKit's natural
+    /// direction follows: a Hebrew, Arabic, Syriac, Thaana, N'Ko… letter or
+    /// a right-to-left mark before any left-to-right letter. Digits,
+    /// punctuation, spaces and markers are not strong (a note's "1. ", an
+    /// item's "• ", a task's box), so the text after them decides. (P2's
+    /// skipping of isolate runs is not modelled: no renderer output has one.)
+    static func runsRightToLeft(_ paragraph: AttributedSubstring, style: NSParagraphStyle) -> Bool {
+        switch style.baseWritingDirection {
+        case .rightToLeft: return true
+        case .leftToRight: return false
+        default: break
+        }
+        for scalar in paragraph.unicodeScalars {
+            if isStrongRightToLeft(scalar) { return true }
+            if scalar.value == 0x200E || scalar.properties.isAlphabetic { return false }   // LRM, a letter
+        }
+        return false
+    }
+
+    /// A strong right-to-left character (bidi class R or AL): the letters
+    /// of the right-to-left blocks — their digits excluded (weak: AN, EN) —
+    /// and the right-to-left and Arabic letter marks.
+    private static func isStrongRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0660...0x0669, 0x06F0...0x06F9: return false                  // Arabic-Indic digits
+        case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF,
+             0x10800...0x10FFF, 0x1E800...0x1EFFF: return true                // Hebrew … Arabic, presentation forms
+        case 0x200F, 0x061C: return true                                      // RLM, ALM
+        default: return false
+        }
     }
 
     /// The paragraph style `run` carries, read through AppKit's dictionary
@@ -313,6 +429,18 @@ struct PrintedTextBlock: View {
                 hungText(hanging)
             }
             .padding(.leading, hanging.firstLineIndent)
+        case .rightToLeft(let paragraph):
+            // Line by line as the window breaks it: one `Text` could not
+            // give its first line the window's width (the first line's
+            // indent is not the others'), nor take the indents off the right.
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(PrintedText.windowLines(of: paragraph, width: column).enumerated()),
+                        id: \.offset) { _, line in
+                    text(line.text, max(0, column - line.x))
+                        .fixedSize()
+                        .padding(.leading, line.x)
+                }
+            }
         }
     }
 

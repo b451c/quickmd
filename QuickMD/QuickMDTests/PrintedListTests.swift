@@ -669,6 +669,8 @@ final class PrintedListTests: XCTestCase {
                 case .lines(let lines):
                     XCTAssertTrue(lines.runs[HangingPrefixAttribute.self].allSatisfy { $0.0 == nil },
                                   String(lines.characters.prefix(12)))
+                case .rightToLeft(let paragraph):
+                    XCTFail("no right-to-left paragraph here: \(paragraph.characters.prefix(12))")
                 }
             }
         }
@@ -723,6 +725,8 @@ final class PrintedListTests: XCTestCase {
                 XCTAssertFalse(widths.isEmpty, "drawn: \(paragraph.text.characters.prefix(12))")
                 XCTAssertTrue(widths.allSatisfy { abs($0 - (Self.column - paragraph.textIndent)) < 0.001 },
                               "the column less its indent: \(widths)")
+            case .rightToLeft(let paragraph):
+                XCTFail("no right-to-left paragraph here: \(paragraph.characters.prefix(12))")
             }
         }
         XCTAssertEqual(lines, 2, "the prose before and after")
@@ -987,6 +991,100 @@ final class PrintedListTests: XCTestCase {
             XCTAssertTrue(Self.close(line.text, body), "\(what): the text in its role, \(line.text ?? [])")
             XCTAssertFalse(Self.close(line.marker, standardInk, within: 0.2), "\(what): never the default ink")
         }
+    }
+
+    // MARK: - Right to left
+
+    /// Arabic and Hebrew words (strong right-to-left characters), enough to
+    /// wrap an item on the page.
+    static let arabic = Array(repeating: "هذه ملاحظة طويلة", count: 14).joined(separator: " ")
+    static let hebrew = Array(repeating: "זוהי הערה ארוכה", count: 14).joined(separator: " ")
+
+    /// A paragraph that runs RIGHT TO LEFT — an Arabic or Hebrew list item
+    /// or footnote: its first strong character decides, as the window's
+    /// natural writing direction does — prints as the window draws it:
+    /// never the left-to-right hang ([marker column][text] from the left
+    /// edge) that a left-to-right paragraph gets (rev-t2 on f5f794e: the
+    /// note's "1." printed at the left and its text at the hang, while the
+    /// window puts "1." at the line's right end). The window takes its
+    /// indents off the line's RIGHT side, so its first line is wider than
+    /// the others: printed line by line as the window breaks it, every line
+    /// starts and ends where the window's does (one flat `Text`, as print
+    /// drew it before 1.17, wraps in the whole column: 13 lines for the
+    /// window's 15 here). The rhythm measures it with its style; the
+    /// left-to-right items and notes around it still hang. Bullets, a task,
+    /// an ordered item, a nested item, Hebrew, and notes on the list print
+    /// draws.
+    @MainActor
+    func testARightToLeftItemOrNotePrintsAsTheWindowDrawsIt() throws {
+        let documents = [
+            "- nnn \(Self.words)\n- \(Self.arabic)\n- [ ] \(Self.arabic)\n  - \(Self.hebrew)\n- nnn after",
+            "1. nnn\n2. \(Self.arabic)\n3. nnn",
+            "Nnn[^1][^2][^3].\n\n[^1]: \(Self.arabic)\n[^2]: nnn \(Self.words)\n[^3]: \(Self.hebrew)\n"]
+        var rightToLeft = 0, leftToRight = 0
+        for markdown in documents {
+            for block in PrintPreparation.printable(Self.parse(markdown)) {
+                guard case .text(let attributed) = block.content else { continue }
+                let before = rightToLeft
+                let label = String(markdown.prefix(12))
+                // The pieces: a right-to-left paragraph is never hung; it is
+                // drawn line by line as the window breaks it.
+                var drawnByLines = 0
+                for piece in PrintedText.pieces(of: attributed) ?? [] {
+                    switch piece {
+                    case .hanging(let hanging):
+                        let text = String(hanging.text.characters)
+                        XCTAssertFalse(text.contains("هذه") || text.contains("זוהי"),
+                                       "\(label): hung right to left: \(text.prefix(20))")
+                        if text.hasPrefix("nnn") { leftToRight += 1 }
+                    case .rightToLeft(let paragraph):
+                        drawnByLines += 1
+                        // Each line `Text` runs right to left as its paragraph
+                        // does, whatever its first word: a right-to-left mark.
+                        let lines = PrintedText.windowLines(of: paragraph, width: Self.column)
+                        XCTAssertGreaterThan(lines.count, 1, "\(label): the paragraph wraps")
+                        XCTAssertTrue(lines.allSatisfy { $0.text.characters.first == "\u{200F}" }, label)
+                    case .lines(let lines):
+                        let text = String(lines.characters)
+                        XCTAssertFalse(text.contains("هذه") || text.contains("זוהי"),
+                                       "\(label): an indented right-to-left paragraph in a plain run")
+                    }
+                }
+                // The rhythm: its style kept — TextKit breaks it as print draws it.
+                let measured = PrintedText.measured(attributed)
+                let string = measured.string as NSString
+                for word in ["هذه", "זוהי"] where string.range(of: word).location != NSNotFound {
+                    var location = 0
+                    while true {
+                        let found = string.range(of: word, range: NSRange(location: location,
+                                                                          length: string.length - location))
+                        guard found.location != NSNotFound else { break }
+                        let paragraph = string.paragraphRange(for: found)
+                        XCTAssertNotNil(measured.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil),
+                                        "\(label): measured with its style, as the window breaks it")
+                        rightToLeft += 1
+                        location = NSMaxRange(paragraph)
+                        guard location < string.length else { break }
+                    }
+                }
+                XCTAssertEqual(drawnByLines, rightToLeft - before, "\(label): every right-to-left paragraph by lines")
+                // The ink of the lists and the notes (the citing paragraph
+                // is plain prose): every line starts and ends where the
+                // window's does.
+                guard PrintedText.pieces(of: attributed) != nil else { continue }
+                let paper = try Self.printedInk(block)
+                let window = try Self.screenInk(block)
+                XCTAssertEqual(paper.count, window.count, "\(label) \(block.id): as many lines as the window")
+                for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+                    XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
+                                   "\(label) \(block.id) line \(index): where it starts")
+                    XCTAssertEqual(printed.last?.upperBound ?? -1, drawn.last?.upperBound ?? -2, accuracy: 0.5,
+                                   "\(label) \(block.id) line \(index): where it ends")
+                }
+            }
+        }
+        XCTAssertEqual(rightToLeft, 6, "six right-to-left paragraphs: three items, an ordered item, two notes")
+        XCTAssertGreaterThanOrEqual(leftToRight, 4, "the left-to-right items and notes still hang")
     }
 
     // MARK: - Footnotes on paper
