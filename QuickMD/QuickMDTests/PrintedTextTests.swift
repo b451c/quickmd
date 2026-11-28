@@ -54,9 +54,9 @@ final class PrintedTextTests: XCTestCase {
     }
 
     /// `markdown` exported as Export as PDF does it, every word's ink.
-    private func exportedWords(_ markdown: String, file: StaticString = #filePath, line: UInt = #line) async throws
-        -> [Word] {
-        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+    private func exportedWords(_ markdown: String, options: ExportOptions = .standard(),
+                               file: StaticString = #filePath, line: UInt = #line) async throws -> [Word] {
+        let document = await PDFExportManager.prepare(documentText: markdown, options: options)
         let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document), file: file, line: line)
         return try words(in: data, file: file, line: line)
     }
@@ -202,11 +202,12 @@ final class PrintedTextTests: XCTestCase {
     /// indent (inside the printed column, as an item indents it): every
     /// word tagged `tag` in the ink `reference`.
     private func assertEveryIndent(_ markdown: String, tag: String, count: Int, reference: [Int]? = nil,
+                                   indents: [CGFloat] = PrintedTextTests.indents, options: ExportOptions = .standard(),
                                    file: StaticString = #filePath, line: UInt = #line) async throws {
-        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        let document = await PDFExportManager.prepare(documentText: markdown, options: options)
         let block = try XCTUnwrap(document.blocks.first, file: file, line: line)
-        for indent in Self.indents {
-            let view = MarkdownPrintableBlockView(block: block, options: .standard())
+        for indent in indents {
+            let view = MarkdownPrintableBlockView(block: block, options: options)
                 .padding(.leading, indent)
                 .frame(width: PDFExportManager.contentWidth)
                 .fixedSize(horizontal: false, vertical: true)
@@ -335,6 +336,71 @@ final class PrintedTextTests: XCTestCase {
         for (letter, block) in kinds {
             let tag = "\(letter)X"
             try await assertEveryIndent(block(words(tag, n)) + "\n", tag: tag, count: letter == "I" ? 2 * n : n)
+        }
+    }
+
+    // MARK: - The lead's clip check (v1.16.0 lost these in its default PDF)
+
+    /// The blocks of the lead's clip check — v1.16.0 printed a table's wrapped
+    /// cell BLANK in the default look (the clip layer around wrapped text,
+    /// as for quotes) and the scan of every clipped print view found the
+    /// grid table, the front-matter table, the quote box, the alerts and the
+    /// code block at risk — each drawn at every offset from 0 to 60 pt, in
+    /// the standard look and Auto light: every word printed, in the ink of
+    /// its block's first word (its text's fill colour kept in the vector
+    /// PDF). And the fixture itself exported in both looks.
+    func testTheClipCheckBlocksKeepTheirTextAtEveryOffset() async throws {
+        let n = 24
+        let looks: [(String, ExportOptions)] = [
+            ("standard", .standard()),
+            ("Auto light", .documentTheme(MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light))),
+        ]
+        let blocks: [(String, String)] = [
+            ("T", "| Name | Description |\n|---|---|\n| alpha | \(words("T", n)) |\n| beta | short |"),
+            ("F", "---\ntitle: \(words("F", n))\nauthor: Somebody\n---\n\nText."),
+            ("Q", "> \(words("Q", n))"),
+            ("A", "> [!NOTE]\n> \(words("A", n))"),
+            ("C", "```swift\nlet value = compute(1) // \(words("C", n))\n```"),
+        ]
+        let offsets = (0...60).map { CGFloat($0) }
+        for (look, options) in looks {
+            for (tag, markdown) in blocks {
+                try await assertEveryIndent(markdown + "\n", tag: tag, count: n, indents: offsets, options: options)
+            }
+            let fixture = """
+                ---
+                title: \(words("FM", 20))
+                author: \(words("FA", 16))
+                ---
+
+                # Clip check
+
+                | Name | Description |
+                |---|---|
+                | alpha | \(words("TA", 22)) |
+                | beta | \(words("TB", 20)) |
+
+                > [!NOTE]
+                > \(words("AN", 24))
+
+                ```swift
+                let value = compute(1) // \(words("CS", 3))
+                ```
+
+                1. A step:
+
+                   | Key | Value |
+                   |---|---|
+                   | one | \(words("TI", 20)) |
+
+                   > [!WARNING]
+                   > \(words("AW", 22))
+                """
+            let all = try await exportedWords(fixture, options: options)
+            for (tag, count) in [("FM", 20), ("FA", 16), ("TA", 22), ("TB", 20), ("AN", 24), ("CS", 3), ("TI", 20),
+                                 ("AW", 22)] {
+                assertOneInk(all, tag: tag, count: count)
+            }
         }
     }
 
