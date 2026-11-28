@@ -1156,9 +1156,11 @@ class PDFExportManager {
                     block.cuts = breaks.cuts
                     block.cutOverlap = breaks.cutOverlap
                     block.repeatedHead = breaks.repeatedHead
+                    // Rows taller than a page (F): cut between their lines.
+                    let tall = PrintRhythm.rowsTallerThanAPage(rows: bands.rows, head: breaks.repeatedHead,
+                                                               rule: PrintedTableBox.rule, pageHeight: contentHeight)
                     block.lineCuts = autoreleasepool {
-                        rowLineCuts(of: measured.block, options: options, bands: bands,
-                                    room: contentHeight - breaks.repeatedHead - PrintedTableBox.rule)
+                        rowLineCuts(of: measured.block, options: options, bands: bands, tall: tall)
                     }
                     tableBands[measured.block.id] = bands
                 }
@@ -1322,20 +1324,21 @@ class PDFExportManager {
         return pdfData as Data
     }
 
-    /// Where a table may be cut inside a row taller than `room` (V3): the
-    /// gaps between lines that every cell of the row has (`PrintedLineCuts`
-    /// of the row drawn alone, or of a key-value table drawn whole), as
-    /// offsets from the table's top. Other rows are never cut.
+    /// Where a table may be cut inside its `tall` rows (V3, taller than a
+    /// page: `PrintRhythm.rowsTallerThanAPage`): the gaps between lines that
+    /// every cell of the row has (`PrintedLineCuts` of the row drawn alone,
+    /// or of a key-value table drawn whole), as offsets from the table's
+    /// top. Other rows are never cut.
     private static func rowLineCuts(of block: MarkdownBlock, options: ExportOptions,
                                     bands: (header: CGFloat?, rows: [CGFloat]),
-                                    room: CGFloat) -> [PrintRhythm.LineCut] {
+                                    tall: Set<Int>) -> [PrintRhythm.LineCut] {
         let rule = PrintedTableBox.rule
         var cuts: [PrintRhythm.LineCut] = []
         var whole: [PrintRhythm.LineCut]?
         var top = bands.header.map { $0 + rule } ?? 0
         for (index, height) in bands.rows.enumerated() {
             defer { top += height + rule }
-            guard height > room else { continue }
+            guard tall.contains(index) else { continue }
             let alone = PrintRhythm.TableSlice(rows: index..<(index + 1), showsHeader: false, leadingRule: false,
                                                trailingRule: false, roundsTop: false, roundsBottom: false)
             if MarkdownPrintableBlockView.printedTable(block, options: options, slice: alone)?.slicesByRows == true {

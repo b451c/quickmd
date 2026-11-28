@@ -2788,6 +2788,39 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(placedWithHeads(full).prefix(3), ["0@0:0", "1@1:0", "2@1:15"])
     }
 
+    /// F of the rev-t8 review: a row is taller than a page exactly when a
+    /// page that continues its table cannot hold it under the repeated
+    /// header with the rule above it and the one under it — the room
+    /// `paginate` gives it: a row of that height prints whole on one page
+    /// with its closing rule; half a point more and it is cut between its
+    /// lines (before, a row up to a rule taller got no line cuts and its
+    /// page ended at the room's end, through the rule under it).
+    func testARowIsTallerThanAPageWhenAContinuedPageCannotHoldIt() throws {
+        let page: CGFloat = 712, header: CGFloat = 30, rule: CGFloat = 1
+        let room = page - header - 2 * rule
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [100, room, room + 0.5, page], head: header, rule: rule,
+                                                       pageHeight: page), [2, 3])
+        // A head that would take half the page is not repeated: more room.
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [page - 2 * rule, page - 1], head: page / 2, rule: rule,
+                                                       pageHeight: page), [1])
+        for (rowHeight, fits) in [(room, true), (room + 0.5, false)] {
+            let rows: [CGFloat] = [300, 300, rowHeight, 100]
+            let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+            let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+            var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+            block.cuts = breaks.cuts
+            block.cutOverlap = breaks.cutOverlap
+            block.repeatedHead = breaks.repeatedHead
+            let rowTop = header + rule + 300 + rule + 300 + rule
+            let whole = PrintRhythm.paginate([block], pageHeight: page).contains {
+                $0.offset <= rowTop - rule + 0.001 && $0.offset + $0.height >= rowTop + rowHeight + rule - 0.001
+            }
+            XCTAssertEqual(whole, fits, "a row \(rowHeight) tall: whole on a page, its rules too")
+            XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: rows, head: header, rule: rule, pageHeight: page)
+                .contains(2), !fits, "a row \(rowHeight) tall: taller than a page")
+        }
+    }
+
     /// V4 for rows: a row taller than a page starts in the room left below
     /// the rows before it, when a clean line cut at least
     /// `minimumStartHere` into it fits — no page holds only the header and a

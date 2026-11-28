@@ -668,6 +668,23 @@ enum PrintRhythm {
         return (cuts, rule, header ?? 0)
     }
 
+    /// The head a table repeats above each slice after its first: its
+    /// header band, unless that would take half the page (then none).
+    static func repeatedHead(_ head: CGFloat, pageHeight: CGFloat) -> CGFloat {
+        head < pageHeight / 2 ? head : 0
+    }
+
+    /// The rows of a table broken between rows that are taller than a page
+    /// (F of the rev-t8 review): taller than a page that continues the
+    /// table holds under its repeated `head` — with the rule above the row
+    /// (the overlap) and the one under it. Only these are cut between their
+    /// lines; every other row fits a page and is never cut.
+    static func rowsTallerThanAPage(rows: [CGFloat], head: CGFloat, rule: CGFloat,
+                                    pageHeight: CGFloat) -> Set<Int> {
+        let room = pageHeight - repeatedHead(head, pageHeight: pageHeight) - 2 * rule
+        return Set(rows.indices.filter { rows[$0] > room })
+    }
+
     /// A printed table's height from its bands (`PrintedBands.bandHeights`:
     /// the header, nil without one, then each row; `rule`: the line between
     /// two bands) — the grid's own stack, so the page generator measures a
@@ -1062,7 +1079,7 @@ enum PrintRhythm {
                 offset = first.next
             }
             // A head that would take half the page is not repeated.
-            let head = block.repeatedHead < pageHeight / 2 ? block.repeatedHead : 0
+            let head = repeatedHead(block.repeatedHead, pageHeight: pageHeight)
             while offset < block.height {
                 if !pageIsEmpty { newPage() }
                 let repeated = offset > 0 ? head : 0
