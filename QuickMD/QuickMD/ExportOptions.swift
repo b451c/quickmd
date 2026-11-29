@@ -434,19 +434,19 @@ enum PrintedCode {
         return text
     }
 
-    /// Every code block's printed ink, keyed by block id — once per export,
-    /// before any block is measured, so a tall block cut over many pages is
-    /// coloured once, never per slice, and the renderer that measures it is
-    /// the one that draws every slice. Only `.codeBlock` blocks with tokens
-    /// get an entry.
-    static func colours(for blocks: [MarkdownBlock], options: ExportOptions) -> [String: AttributedString] {
-        var result: [String: AttributedString] = [:]
-        for block in blocks {
-            guard case .codeBlock(let code, let language) = block.content,
-                  let text = text(code, language: language, theme: options.theme) else { continue }
-            result[block.id] = text
-        }
-        return result
+    /// `block`'s printed ink, or nil when it prints as before (not a code
+    /// block, or no token to colour). The page generator makes it once per
+    /// block, just before it measures the block, and hands it to that
+    /// block's view alone: the renderer that measures the block draws every
+    /// slice of it and holds the ink as long as it lives (J drops it with
+    /// the block's last page). Built up front for every block and kept to
+    /// the end, the strings of a long document's code stood beside the
+    /// page-bounded renderers: 7.8 MB per 3 000-line Swift block, about
+    /// 36x its source (review rev-pc).
+    static func ink(for block: MarkdownBlock, options: ExportOptions) -> PrintedCodeInk? {
+        guard case .codeBlock(let code, let language) = block.content,
+              let text = text(code, language: language, theme: options.theme) else { return nil }
+        return PrintedCodeInk(text)
     }
 
     /// The code text of a printed code box (`PrintableCodeBlockView`): the
@@ -458,4 +458,41 @@ enum PrintedCode {
             .font(options.theme.fonts.swiftUI(size: 11, monospaced: true))
             .foregroundColor(options.palette.codeText)
     }
+}
+
+/// One code block's printed ink (`PrintedCode.ink`): a class, so the block's
+/// view and its renderer share the one coloured string and it goes when the
+/// renderer goes.
+final class PrintedCodeInk {
+    let text: AttributedString
+
+    init(_ text: AttributedString) {
+        self.text = text
+        #if DEBUG
+        PrintedCodeInk.made.record()
+        PrintedCodeInk.alive.up()
+        #endif
+    }
+
+    #if DEBUG
+    deinit { PrintedCodeInk.alive.down() }
+
+    /// Unit tests only: the inks made (one per coloured code block per
+    /// export) and the most alive at once, as `PrintedLayout.keptRenderers`
+    /// counts the renderers.
+    static let made = PrintedLayout.Count()
+    static let alive = Alive()
+
+    final class Alive: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        private var highest = 0
+        /// Alive now, and the most alive at once since `reset`.
+        var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        var most: Int { lock.lock(); defer { lock.unlock() }; return highest }
+        func up() { lock.lock(); value += 1; highest = max(highest, value); lock.unlock() }
+        func down() { lock.lock(); value -= 1; lock.unlock() }
+        func reset() { lock.lock(); highest = value; lock.unlock() }
+    }
+    #endif
 }

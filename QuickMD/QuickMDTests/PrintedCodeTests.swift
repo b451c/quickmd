@@ -363,15 +363,16 @@ final class PrintedCodeTests: XCTestCase {
 
     // MARK: Once per block, in the one-pass export
 
-    /// The export colours each code block ONCE, before any block is
-    /// measured: `colours(for:options:)` keys the coloured strings by block,
-    /// only for code blocks with tokens, and the renderer that measures a
-    /// block draws it (`PrintedLayout.measureKeepingRenderer`, the one-pass
-    /// generator). The export file is read: it calls it once, hands it to the
-    /// measuring call, and no printable view highlights by itself; a
-    /// diagram's fallback code prints as before (the window never shows it
-    /// as a coloured code block).
-    func testEachCodeBlockIsColouredOncePerExport() throws {
+    /// The export colours each code block ONCE, just before it is measured:
+    /// `PrintedCode.ink(for:options:)` makes the block's ink only for a code
+    /// block with tokens, the measuring call hands it to that block's view
+    /// alone, and the renderer that measures the block draws it
+    /// (`PrintedLayout.measureKeepingRenderer`, the one-pass generator). An
+    /// export counts its inks (one per coloured code block); the export file
+    /// is read: no printable view highlights by itself, and a diagram's
+    /// fallback code prints as before (the window never shows it as a
+    /// coloured code block).
+    func testEachCodeBlockIsColouredOncePerExport() async throws {
         let markdown = """
             # Tides
 
@@ -393,27 +394,71 @@ final class PrintedCodeTests: XCTestCase {
             """
         let options = ExportOptions.standard()
         let blocks = MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(markdown)
-        let colours = PrintedCode.colours(for: blocks, options: options)
-        let swift = try XCTUnwrap(blocks.first { if case .codeBlock(_, "swift") = $0.content { return true }; return false })
-        XCTAssertEqual(Array(colours.keys), [swift.id], "only the coloured code block")
-        XCTAssertEqual(colours[swift.id], PrintedCode.text("let high = 6.2", language: "swift", theme: options.theme))
+        let inked = blocks.filter { PrintedCode.ink(for: $0, options: options) != nil }
+        XCTAssertEqual(inked.count, 1, "only the coloured code block")
+        guard case .codeBlock(_, "swift") = inked.first?.content else { return XCTFail("the swift block") }
+        XCTAssertEqual(PrintedCode.ink(for: inked[0], options: options)?.text,
+                       PrintedCode.text("let high = 6.2", language: "swift", theme: options.theme))
+
+        let prepared = await PDFExportManager.prepare(documentText: markdown + "\n\n" + markdown, options: options)
+        PrintedCodeInk.made.reset()
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(prepared))
+        XCTAssertEqual(PrintedCodeInk.made.count, 2, "one ink per coloured code block, never per slice")
 
         let export = try Self.exportSource()
         func count(_ pattern: String) -> Int {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: export, range: NSRange(export.startIndex..., in: export)) ?? -1
         }
-        XCTAssertEqual(count(#"let codeColours = PrintedCode\.colours\(for: blocks, options: options\)"#), 1,
-                       "once per export, from the blocks the export draws")
-        XCTAssertEqual(count(#"MarkdownPrintableBlockView\([^;]*?codeColours: codeColours\)[^;]*?measureKeepingRenderer"#), 1,
-                       "the measuring call gets them; its renderer draws the block")
-        XCTAssertEqual(count(#"PrintableCodeBlockView\(code: code, language: language, options: options,\s*colours: codeColours\[block\.id\]\)"#), 1,
-                       "a code block takes its precomputed colours")
+        XCTAssertEqual(count(#"PrintedCode\.ink\(for: block, options: options\)"#), 1, "one place makes an ink")
+        XCTAssertEqual(count(#"MarkdownPrintableBlockView\([^;]*?codeInk: PrintedCode\.ink\(for: block, options: options\)\)[^;]*?measureKeepingRenderer"#), 1,
+                       "made for the measuring call; its renderer draws the block")
+        XCTAssertEqual(count(#"PrintableCodeBlockView\(code: code, language: language, options: options, ink: codeInk\)"#), 1,
+                       "a code block takes its own ink")
         XCTAssertEqual(count(#"PrintableCodeBlockView\(code: source, language: "(mermaid|svg)", options: options\)"#), 2,
                        "a diagram's fallback prints as before")
         XCTAssertEqual(count(#"PrintedCode\.codeText\("#), 1, "the code box draws the printed code text")
         XCTAssertEqual(count(#"PrintedCode\.text\(|highlightedCode\(|codeTokens\("#), 0,
                        "no view highlights while it is drawn (once per block, never per slice)")
+    }
+
+    /// The export holds the inks of a page's blocks, not the document's
+    /// (review rev-pc: every block's coloured string was built before page 1
+    /// and kept to the end, 7.8 MB per 3 000-line Swift block): with 40
+    /// coloured code blocks over many pages, the most inks alive at once is
+    /// never more than the renderers the generator holds
+    /// (`PrintedLayout.keptRenderers`, a page's blocks) and a fraction of the
+    /// 40, and every ink is gone when the export returns.
+    func testTheExportHoldsAPagesInksNotTheDocuments() async throws {
+        let block = (0..<12).map { "let tide\($0) = \"Port \($0)\" // \($0) metres" }.joined(separator: "\n")
+        let markdown = (0..<40).map { "Listing \($0):\n\n```swift\n\(block)\n```\n" }.joined(separator: "\n")
+        let prepared = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        let aliveBefore = PrintedCodeInk.alive.count
+        PrintedCodeInk.made.reset()
+        PrintedCodeInk.alive.reset()
+        PrintedLayout.keptRenderers.reset()
+        let pages = try autoreleasepool { () throws -> Int in
+            let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(prepared))
+            return try XCTUnwrap(PDFDocument(data: data)).pageCount
+        }
+        let mostInks = PrintedCodeInk.alive.most - aliveBefore
+        XCTAssertGreaterThan(pages, 8, "the listings run over many pages")
+        XCTAssertEqual(PrintedCodeInk.made.count, 40)
+        XCTAssertLessThanOrEqual(mostInks, PrintedLayout.keptRenderers.most, "no more inks than kept renderers")
+        XCTAssertLessThanOrEqual(mostInks * 4, 40, "a page's inks, not the document's: \(mostInks)")
+        XCTAssertEqual(PrintedCodeInk.alive.count, aliveBefore, "every ink goes with its renderer")
+    }
+
+    /// The printed ink's walk stays linear in the tokens: one index walks
+    /// forward over the string (8x the tokens costs about 8x; CostScaling,
+    /// no clock).
+    func testThePrintedInkWalkIsLinear() {
+        let theme = MarkdownTheme.cached(for: .light)
+        let cost = CostScaling.compare(small: 500, limit: 24) { lines in
+            let code = (0..<lines).map { "let a\($0) = \"s\" + 42 // \($0) Tide" }.joined(separator: "\n")
+            return { _ = PrintedCode.text(code, language: "swift", theme: theme) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
     }
 
     /// Every line of a PDF: its page, its box and its text (PDFKit).
