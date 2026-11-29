@@ -171,23 +171,17 @@ struct MarkdownBlockParser: Sendable {
         // picture tag's spread over lines, a run of `<br>` lines: the loop's
         // nesting hears nothing of them, nor does this pass's.
         var nestingQuietUntil = 0
-        // A definition list's lines end, at the latest, at the first of
-        // them this pass takes out (`firstTakenLine`): that line, by the
-        // source line of the list's first `: ` line. The block loop, whose
-        // lines lack it, ends the list there too (`definitionListLimit`), so
-        // both passes read the list over the same lines (rev-hi round three).
-        var definitionListLimits: [Int: Int] = [:]
-        // That line, when nothing but blank lines stands between it and the
-        // list's end: it is taken out as it was found among the list's lines
-        // — no indented code starts on it (`T⏎: d⏎␣␣␣␣[^1]: n` keeps its
-        // footnote, as in 1.16) — so the look-ahead's answer holds. After a
-        // term line the list does not take, it is read like any other.
-        var listTakesLine: Int?
-        #if DEBUG
-        // The lines of the definition list read last, after its first `: `
-        // line: this pass never takes one of them out (`firstTakenLine`).
-        var definitionListLines = 0..<0
-        #endif
+        // rev-hi round four: a definition list is read over the lines the
+        // block loop will get — a definition this pass takes out is not
+        // there, the blank it puts for a footnote's end is — and so runs
+        // across them as the loop's does (`DefinitionListReader`). What is
+        // taken out among a list's lines, and among the lines read past its
+        // end to find it, is decided as at 5ae457c, by the reader: every
+        // line read as text by its own nesting, whatever list it is in —
+        // so the answer never depends on where the list ends — and this
+        // pass follows the reader's answers for the lines it read
+        // (`DefinitionListReader.takes`), heard or not.
+        var listReader: DefinitionListReader?
         // The last line the block loop keeps as paragraph text (its text
         // buffer's last line that is not blank), and the blank lines read
         // since: a `: ` line under a term there starts a definition list
@@ -261,18 +255,25 @@ struct MarkdownBlockParser: Sendable {
                 lineMap.append(blank)
                 placement.kept("")
                 footnoteNumbering.keep("")
-                definitionNesting.blank()
+                // A blank among the lines of a block that started above
+                // (a definition list's, `nestingQuietUntil`) is that block's:
+                // the block loop's nesting hears nothing of it (rev-hi round
+                // four: the pre-pass's heard it, and an indented item line
+                // after the list was code for it, an item for the loop).
+                if blank >= nestingQuietUntil { definitionNesting.blank() }
                 blanksBelowText += 1
             }
             blanksAfterFootnote.removeAll()
         }
         // A footnote definition starts: the FIRST definition of an id wins
         // (GitHub drops a later one from the list too).
-        func startFootnote(id: String, firstLine: String, at index: Int) {
+        // `column`: the content column a definition list's reader decided
+        // (`DefinitionListReader.takes`).
+        func startFootnote(id: String, firstLine: String, at index: Int, column decided: Int? = nil) {
             closeFootnote(ending: allLines[index])
             let isNew = footnoteIds.insert(id).inserted
             definitionNesting.block(startingAt: allLines[index])
-            let column = definitionNesting.items.last?.contentColumn ?? 0
+            let column = decided ?? definitionNesting.items.last?.contentColumn ?? 0
             openFootnote = (id: isNew ? id : nil, line: index,
                             body: FootnoteDefinitionBody(firstLine: firstLine, containerColumn: column))
         }
@@ -330,43 +331,6 @@ struct MarkdownBlockParser: Sendable {
                   underline.underlines(ownerColumn: paragraph.ownerColumn) else { return false }
             return !(underline.level == 2 && underline.length < 3
                      && Self.definitionText(of: line, itemColumn: { column }) != nil && termAbove())
-        }
-        // The first of the source lines `range` — a definition list's,
-        // after its first `: ` line, before the loop below reaches them —
-        // that this pass takes out as one of the list's lines: a footnote
-        // definition, or a link definition where one may stand. The loop
-        // keeps a list's lines and tells no nesting of them, so `placement`
-        // goes on as `kept` takes each one (a copy here), and the questions
-        // are the ones the loop asks of them, in its order
-        // (`footnoteDefinition`, `linkDefinitionText`, `linkDefinitionLines`,
-        // `linkDefinition`): exact for the lines that stay the list's. The
-        // line found ends the list (`definitionListLimits`); from there on
-        // the nesting hears every line, so that line itself may be read as
-        // something else (indented code after a term line the list does
-        // not take, `listTakesLine`) — the block loop reads it the same way,
-        // as the pre-pass decides. Nil when it takes none out.
-        func firstTakenLine(in range: Range<Int>) -> Int? {
-            var simulated = placement
-            let ownerColumn = definitionNesting.openParagraphColumn
-            for index in range {
-                let line = allLines[index]
-                let trimmed = Self.quoteMarkerLine(line)
-                // Both kinds start with `[`; a quote line's definition stays
-                // as its marker (`definitionTaken`).
-                if trimmed.utf8.first == UInt8(ascii: "[") {
-                    if Self.footnoteDefinition(in: trimmed) != nil { return index }
-                    if let text = simulated.linkDefinitionText(trimmed),
-                       let definition = simulated.inQuote ? (text: text, extraLines: 0)
-                        : Self.linkDefinitionLines(text, next: {
-                            index + $0 < allLines.count ? allLines[index + $0] : nil
-                        }),
-                       Self.linkDefinition(in: definition.text) != nil {
-                        return index
-                    }
-                }
-                simulated.kept(line, ownerColumn: ownerColumn, containerColumn: definitionNesting.contentColumn(owning: line))
-            }
-            return nil
         }
         // A line the block loop reads at the start of a turn, past every
         // definition, verbatim and indented code block, reported to this
@@ -470,26 +434,32 @@ struct MarkdownBlockParser: Sendable {
                 return
             }
             if let definition = Self.definitionText(of: line, itemColumn: { column }), termAbove() {
+                // A list past the lines the last reader read gets a reader
+                // of its own, from this pass's state here — its nesting has
+                // read the `: ` line as text, as at 5ae457c; one among them
+                // (heard: the list the loop reads there ended before it)
+                // reads on with that reader.
+                if listReader.map({ index >= $0.next }) ?? true {
+                    var textNesting = definitionNesting
+                    textNesting.read(line, sourceLine: index)
+                    listReader = DefinitionListReader(
+                        from: index + 1, allLines: allLines, nextMath: allNextMath,
+                        closerFollows: { commentCloserFollows($0) }, nesting: textNesting, placement: placement,
+                        verbatim: verbatim, commentOpensAt: commentOpensAt,
+                        containerLinesNotedUntil: containerLinesNotedUntil, last: lines.last)
+                }
                 definitionNesting.block(startingAt: line)
                 let itemColumn = definitionNesting.items.last?.contentColumn ?? 0
-                func listEnd(limit: Int? = nil) -> Int {
-                    scanDefinitionList(allLines, terms: [], firstDefinition: definition, from: index + 1,
-                                       references: referenceDefinitions, itemColumn: itemColumn, limit: limit).end
+                if let reader = listReader {
+                    // The list over the lines the block loop will get after
+                    // this one; its end, as a source line, ends the lines the
+                    // nesting hears nothing of.
+                    let view = DefinitionListLines(reader: reader, first: reader.firstLine(after: index),
+                                                   bound: 2 * allLines.count + 2)
+                    let end = scanDefinitionList(view, terms: [], firstDefinition: definition, from: 0,
+                                                 references: referenceDefinitions, itemColumn: itemColumn).end
+                    nestingQuietUntil = reader.source(of: view.first + end)
                 }
-                // The list ends where this pass takes a line out from among
-                // its lines at the latest, and the block loop, whose lines
-                // lack that one, reads it to the same line
-                // (`definitionListLimits`).
-                var end = listEnd()
-                if let taken = firstTakenLine(in: (index + 1)..<end) {
-                    definitionListLimits[index] = taken
-                    end = listEnd(limit: taken)
-                    if allLines[end..<taken].allSatisfy({ MarkdownRenderer.isBlankLine($0) }) { listTakesLine = taken }
-                }
-                nestingQuietUntil = end
-                #if DEBUG
-                definitionListLines = (index + 1)..<end
-                #endif
                 textAbove = nil
                 return
             }
@@ -621,21 +591,27 @@ struct MarkdownBlockParser: Sendable {
             // `<br>` lines, `nestingQuietUntil`).
             let nestingHearsLine = !inQuoteRun && originalIndex >= nestingQuietUntil
             if !nestingHearsLine { textAbove = nil }
+            // Among the lines a definition list's reader read, it decided
+            // what is taken out (`DefinitionListReader.takes`): a definition
+            // it took is taken whatever the line reads as here — no indented
+            // code or comment holds it — and no other line is. A quote's
+            // line keeps its own reading (its definitions stay as markers).
+            let inListRegion = listReader.map { originalIndex < $0.next } ?? false && !trimmed.hasPrefix(">")
+            let regionTake = inListRegion ? listReader?.takes[originalIndex] : nil
             // Indented code, under a list item or at the top level, read as
             // the block loop reads it (`ListNesting.readIndentedCode`): its lines
             // are code, a definition in them too. Not inside a fence or `$$`
             // block.
             if !verbatim.isOpen {
-                if let columns = indentedCodeColumns,
-                   !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
+                if let columns = indentedCodeColumns, regionTake != nil
+                    || !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
                     indentedCodeColumns = nil
                 }
                 // A line of a quote run (a lazy line of its paragraph too, as
                 // the quote branch takes it, `DefinitionPlacement
                 // .continuesQuoteLazily`) or of a block above: no indented
-                // code starts there (`nestingHearsLine`), nor on the
-                // definition that ends a definition list (`listTakesLine`).
-                if indentedCodeColumns == nil, nestingHearsLine, originalIndex != listTakesLine {
+                // code starts there (`nestingHearsLine`).
+                if indentedCodeColumns == nil, nestingHearsLine, regionTake == nil {
                     if let code = definitionNesting.readIndentedCode(line) {
                         definitionNesting.block(startingAt: line)
                         indentedCodeColumns = code.columns
@@ -663,7 +639,7 @@ struct MarkdownBlockParser: Sendable {
             // A line of a quote run or of a block above (`nestingHearsLine`)
             // is that block's text, as the block loop draws it: it opens no
             // comment there, nor a fence the item it would reach holds.
-            if nestingHearsLine, verbatim.contains(trimmed, line: line, at: originalIndex,
+            if nestingHearsLine, regionTake == nil, verbatim.contains(trimmed, line: line, at: originalIndex,
                                  itemColumn: Self.commentColumn(of: line, marker: trimmed,
                                                                 in: definitionNesting),
                                  fenceColumn: { definitionNesting.contentColumn(owning: line) },
@@ -705,19 +681,17 @@ struct MarkdownBlockParser: Sendable {
             #endif
             // Footnote definitions must be checked BEFORE reference links
             // because [^id]: text also matches the reference link pattern [id]: url
-            if let footnote = Self.footnoteDefinition(in: trimmed) {
-                #if DEBUG
-                assert(!definitionListLines.contains(originalIndex), "taken out among a definition list's lines")
-                #endif
+            if !inListRegion || (regionTake ?? -1) >= 0, let footnote = Self.footnoteDefinition(in: trimmed) {
                 // Ids are normalised labels (`ReferenceLabel`): `[^Note]` finds
                 // `[^note]:`. Its text goes on in the lines that follow
                 // (`FootnoteDefinitionBody`), so the trailing white space the
                 // marker line dropped comes back: two spaces are a hard break.
                 let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
                 startFootnote(id: ReferenceLabel.normalized(footnote.id),
-                              firstLine: String(footnote.content) + String(trailing), at: originalIndex)
+                              firstLine: String(footnote.content) + String(trailing), at: originalIndex,
+                              column: regionTake)
                 placement.definition()
-            } else if let text = placement.footnoteDefinitionText(trimmed),
+            } else if !inListRegion, let text = placement.footnoteDefinitionText(trimmed),
                       let match = Self.footnoteDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                       let idRange = Range(match.range(at: 1), in: text),
                       let contentRange = Range(match.range(at: 2), in: text) {
@@ -736,7 +710,8 @@ struct MarkdownBlockParser: Sendable {
                 lines.append(line)
                 lineMap.append(originalIndex)
                 definitionLines.insert(lines.count - 1)
-            } else if let text = placement.linkDefinitionText(trimmed),
+            } else if !inListRegion || regionTake == -1,
+                      let text = inListRegion ? trimmed : placement.linkDefinitionText(trimmed),
                       // A quote's definition is one line, as before.
                       let definition = placement.inQuote || trimmed.hasPrefix(">") ? (text: text, extraLines: 0)
                         : Self.linkDefinitionLines(text, next: {
@@ -754,9 +729,6 @@ struct MarkdownBlockParser: Sendable {
                     lineMap.append(originalIndex)
                     definitionLines.insert(lines.count - 1)
                 } else {
-                    #if DEBUG
-                    assert(!definitionListLines.contains(originalIndex), "taken out among a definition list's lines")
-                    #endif
                     // At the margin it ends a list; the line after it goes on
                     // with its paragraph (`ListNesting.definition`).
                     definitionNesting.definition(startingAt: line, sourceLine: originalIndex)
@@ -1036,7 +1008,7 @@ struct MarkdownBlockParser: Sendable {
             // line stands for a footnote's end. ONE decision, read here: one
             // lookup per fence, one comparison per line. The two nestings
             // agree on every line (`NestingTrace`, a definition among a
-            // definition list's lines too since rev-hi round three), so the
+            // definition list's lines too since rev-hi round four), so the
             // pre-pass read the fence in the same item. The rules below only
             // for a fence the pre-pass did not see.
             #if DEBUG
@@ -1121,38 +1093,6 @@ struct MarkdownBlockParser: Sendable {
             } else {
                 nesting.block(startingAt: allLines[removed])
             }
-        }
-
-        // A definition list starting on line `i` (its first `: ` line) ends,
-        // at the latest, where the pre-pass ended it (`definitionListLimits`:
-        // the first of its lines that pass took out, as it read them) and at
-        // the first place after `i` where the pre-pass took a line out (a
-        // gap in `lineMap`) or put a blank line in place of a footnote's
-        // (`footnoteBlanks`) — its look-ahead never reads the lines past
-        // one, which the pre-pass read with that line among them. Both read
-        // the list over the same lines that way, and their nestings hear
-        // the same lines after it (rev-hi round three). Each position's
-        // next such place is found once per parse, on the first list that
-        // asks, and only in a document where a line was taken out.
-        let linesTakenOut = !footnoteBlanks.isEmpty
-            || lineMap.last.map { $0 - lineMap[0] + 1 != lineMap.count } ?? false
-        var takenOutFrom: [Int]?
-        func definitionListLimit(after i: Int) -> Int? {
-            // Up to the pre-pass's end its lines are the source lines, one
-            // for one (none was taken out before it).
-            let prePassEnd = definitionListLimits[lineMap[i]].map { i + $0 - lineMap[i] }
-            guard linesTakenOut else { return prePassEnd }
-            if takenOutFrom == nil {
-                var table = [Int](repeating: lines.count, count: lines.count + 1)
-                var k = lines.count - 1
-                while k > 0 {
-                    table[k] = lineMap[k] != lineMap[k - 1] + 1 || footnoteBlanks.contains(lineMap[k]) ? k : table[k + 1]
-                    k -= 1
-                }
-                takenOutFrom = table
-            }
-            let taken = takenOutFrom?[i + 1] ?? lines.count
-            return min(taken, prePassEnd ?? taken)
         }
 
         while i < lines.count {
@@ -1906,8 +1846,7 @@ struct MarkdownBlockParser: Sendable {
                                               firstDefinition: firstDefinition, from: i + 1,
                                               references: referenceDefinitions,
                                               itemColumn: turnOwner?.owner == nil ? 0
-                                                : nesting.items.last?.contentColumn ?? 0,
-                                              limit: definitionListLimit(after: i))
+                                                : nesting.items.last?.contentColumn ?? 0)
                 // A text row to the block list; under an item it is moved to
                 // the item's text like the other blocks it owns.
                 definitionLists.insert(blocks.count)
@@ -3009,6 +2948,12 @@ struct MarkdownBlockParser: Sendable {
     /// thread as the others: one per fence, however long the fence (rev-hi,
     /// round two: a search per code line cost a long fence 8-11 %).
     static let fenceRecordReads = ScanCounter(key: "QuickMD.ScanCounter.fenceRecords")
+    /// Lines a definition list's scans read (`scanDefinitionList`,
+    /// `scanTermHead`, both passes) and the definitions pre-pass reads as a
+    /// list's lines (`DefinitionListReader`): linear in the document (rev-hi round
+    /// four: a glossary with a note per entry re-read the rest of the run
+    /// once per entry).
+    static let definitionListReads = ScanCounter(key: "QuickMD.ScanCounter.definitionLists")
 
     final class ScanCounter: Sendable {
         private let key: String
@@ -3104,12 +3049,12 @@ struct MarkdownBlockParser: Sendable {
     /// image — the same `htmlImageLine` test, so the forward scans of a
     /// definition list never swallow a tag the block loop shows as a picture.
     /// (Buffered lines need no context: a line only lands in the text buffer
-    /// after `htmlImageLine` already said no.) `bound`: no line from it on
-    /// is read (`scanDefinitionList`'s `limit`).
-    private func isTermCandidate(in lines: [String], at index: Int, references: [String: String],
-                                 itemColumn: Int = 0, bound: Int? = nil) -> Bool {
+    /// after `htmlImageLine` already said no.)
+    private func isTermCandidate<Lines: RandomAccessCollection>(in lines: Lines, at index: Int,
+                                                                references: [String: String], itemColumn: Int = 0)
+        -> Bool where Lines.Element == String, Lines.Index == Int {
         isTermCandidate(lines[index], references: references, itemColumn: itemColumn)
-            && htmlImageLine(lines, at: index, bound: bound) == nil
+            && htmlImageLine(lines, at: index) == nil
     }
 
     // MARK: - HTML image lines (T-C)
@@ -3159,10 +3104,9 @@ struct MarkdownBlockParser: Sendable {
     /// are joined until the tag closes — at most `htmlImageContinuationLimit`
     /// of them, and never across a blank line; if it does not close, nil, and
     /// every one of those lines is ordinary text again.
-    /// `bound`: no line from it on is read (a definition list's lines end
-    /// there, `scanDefinitionList`'s `limit`).
-    private func htmlImageLine(_ lines: [String], at index: Int, bound: Int? = nil)
-        -> (images: [HTMLImageSyntax.Tag], lineBreakOnly: Bool, endsWithBreak: Bool, end: Int)? {
+    private func htmlImageLine<Lines: RandomAccessCollection>(_ lines: Lines, at index: Int)
+        -> (images: [HTMLImageSyntax.Tag], lineBreakOnly: Bool, endsWithBreak: Bool, end: Int)?
+        where Lines.Element == String, Lines.Index == Int {
         switch HTMLImageSyntax.scan(lines[index][...]) {
         case nil:
             return nil
@@ -3171,7 +3115,7 @@ struct MarkdownBlockParser: Sendable {
         case .unterminatedImage?:
             var joined = lines[index]
             var end = index + 1
-            let limit = min(bound ?? lines.count, end + Self.htmlImageContinuationLimit)
+            let limit = min(lines.endIndex, end + Self.htmlImageContinuationLimit)
             while end < limit {
                 let next = lines[end]
                 if Self.isBlank(next) { return nil }
@@ -3226,16 +3170,20 @@ struct MarkdownBlockParser: Sendable {
         let next: Int
     }
 
-    private func scanTermHead(_ lines: [String], from start: Int, references: [String: String],
-                              itemColumn: Int = 0, limit end: Int) -> DefinitionHead? {
+    private func scanTermHead<Lines: RandomAccessCollection>(_ lines: Lines, from start: Int,
+                                                             references: [String: String], itemColumn: Int = 0)
+        -> DefinitionHead? where Lines.Element == String, Lines.Index == Int {
+        let end = lines.endIndex
         var terms: [String] = []
         var index = start
         // Wrapper-only lines are skipped as the block loop skips them (it
         // never buffers them, so `trailingTermRun` never sees one either).
         while index < end {
             if Self.wrapperOnlyLine(lines[index]) != nil { index += 1; continue }
-            guard isTermCandidate(in: lines, at: index, references: references, itemColumn: itemColumn,
-                                  bound: end) else { break }
+            #if DEBUG
+            Self.definitionListReads.add()
+            #endif
+            guard isTermCandidate(in: lines, at: index, references: references, itemColumn: itemColumn) else { break }
             terms.append(lines[index].trimmingCharacters(in: .whitespaces))
             index += 1
         }
@@ -3256,23 +3204,15 @@ struct MarkdownBlockParser: Sendable {
     /// item's (`ListNesting`) and starts a list of its own, so the item's
     /// list, drawn at the item's text, never takes it along. Every `: ` of
     /// the list counts from it (`definitionText`).
-    /// `limit`: no line from it on is read, so the list ends there at the
-    /// latest — where the definitions pre-pass takes a line out from among
-    /// its lines (a footnote or link definition). Both passes read a list
-    /// over the same lines that way (rev-hi round three): the pre-pass
-    /// over the source lines before the first one it takes out
-    /// (`firstTakenLine`), the block loop over its lines up to that one
-    /// and before the first place one was taken out
-    /// (`definitionListLimit`). Without it the pre-pass read on over the
-    /// definition and the loop over the lines without it: two lists, two
-    /// nestings, and the pre-pass's decisions below (indented code,
-    /// comments, fences, footnote numbers) followed the one the loop does
-    /// not draw.
-    private func scanDefinitionList(_ lines: [String], terms firstTerms: [String],
-                                    firstDefinition: String, from start: Int,
-                                    references: [String: String], itemColumn: Int = 0, limit: Int? = nil)
-        -> (groups: [MarkdownRenderer.DefinitionGroup], end: Int) {
-        let end = limit ?? lines.count
+    /// `lines`: the block loop's lines; for the definitions pre-pass the
+    /// lines the loop will get (`DefinitionListLines`: a line that pass
+    /// takes out is not there, a footnote's blank is), so both read a list
+    /// over the same lines (rev-hi round four).
+    private func scanDefinitionList<Lines: RandomAccessCollection>(
+        _ lines: Lines, terms firstTerms: [String], firstDefinition: String, from start: Int,
+        references: [String: String], itemColumn: Int = 0
+    ) -> (groups: [MarkdownRenderer.DefinitionGroup], end: Int) where Lines.Element == String, Lines.Index == Int {
+        let end = lines.endIndex
         var groups: [MarkdownRenderer.DefinitionGroup] = []
         var terms = firstTerms
         var definitions: [String] = []
@@ -3292,6 +3232,9 @@ struct MarkdownBlockParser: Sendable {
         }
 
         while index < end {
+            #if DEBUG
+            Self.definitionListReads.add()
+            #endif
             let line = lines[index]
 
             // A further definition of the same terms (tight list)
@@ -3319,8 +3262,7 @@ struct MarkdownBlockParser: Sendable {
                     index += 2
                     continue
                 }
-                if let head = scanTermHead(lines, from: index + 1, references: references, itemColumn: itemColumn,
-                                           limit: end) {
+                if let head = scanTermHead(lines, from: index + 1, references: references, itemColumn: itemColumn) {
                     closeGroup()
                     terms = head.terms
                     current = [head.firstDefinition]
@@ -3340,8 +3282,7 @@ struct MarkdownBlockParser: Sendable {
 
             // Lazy continuation — but a new block start (fence, heading, table,
             // quote, list, image, math) ends the list instead.
-            guard isTermCandidate(in: lines, at: index, references: references, itemColumn: itemColumn,
-                                  bound: end) else { break }
+            guard isTermCandidate(in: lines, at: index, references: references, itemColumn: itemColumn) else { break }
             current.append(line)
             index += 1
         }
@@ -3824,8 +3765,8 @@ struct MarkdownBlockParser: Sendable {
     /// definition's text (`linkDefinitionLines`) defines; nil when it
     /// defines none — a label of white space only defines nothing
     /// (CommonMark): the line is text. The one test of the pre-pass, which
-    /// takes such a line out (`defineLink`), and of its look-ahead over a
-    /// definition list's lines (`firstTakenLine`).
+    /// takes such a line out (`defineLink`), and of its reading of a
+    /// definition list's lines (`DefinitionListReader`).
     static func linkDefinition(in text: String) -> (label: String, destination: Substring)? {
         guard let match = refLinkDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let idRange = Range(match.range(at: 1), in: text),
@@ -3837,7 +3778,7 @@ struct MarkdownBlockParser: Sendable {
     /// The id (as written) and first line of a footnote definition's
     /// marker line (`quoteMarkerLine`); nil for any other line. The one
     /// test of the pre-pass, which takes such a line out, and of its
-    /// look-ahead over a definition list's lines (`firstTakenLine`).
+    /// reading of a definition list's lines (`DefinitionListReader`).
     static func footnoteDefinition(in trimmed: String) -> (id: Substring, content: Substring)? {
         guard let match = footnoteDefRegex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
               let idRange = Range(match.range(at: 1), in: trimmed),
@@ -3935,6 +3876,266 @@ struct MarkdownBlockParser: Sendable {
         guard marker.hasPrefix("$$") else { return false }
         if case .text = mathOpening(marker, nextMathLine: 0, nextMathMarker: "$$") { return false }
         return true
+    }
+
+    /// rev-hi round four: the definitions pre-pass's reading of the lines
+    /// after a definition list's first `: ` line, as the block loop will
+    /// get them — read lazily, only as far as the list's scan asks
+    /// (`DefinitionListLines`). Which of them are taken out is decided as
+    /// at 5ae457c: every line read as text by the reader's own nesting
+    /// (`ListNesting.read`), with indented code, comments and the other
+    /// verbatim blocks, so the answer for a line never depends on whether
+    /// a list goes on over it — the circle round three cut at the first
+    /// definition is not there. A footnote definition is taken out (its
+    /// text read on, the blank lines after it given back, the blank put
+    /// for it as the pre-pass's `closeFootnote` puts it), a link definition
+    /// where one may stand (with the lines it takes); every other line is
+    /// the loop's. The pre-pass follows `takes` for every line the reader
+    /// read (before `next`), so its lines and the loop's are the same.
+    final class DefinitionListReader {
+        private let allLines: [String]
+        private let nextMath: [Int?]
+        private let closerFollows: (Int) -> Bool
+        private var nesting: ListNesting
+        private var placement: DefinitionPlacement
+        private var verbatim: VerbatimRegions
+        private var codeColumns: Int?
+        private var commentOpensAt: (line: Int, column: Int)?
+        private var containerLinesNotedUntil: Int
+        private var footnote: FootnoteDefinitionBody?
+        private var footnoteLine = 0
+        private var blanks: [Int] = []
+        private var linkEnd = 0
+        private var last: String?
+        /// The next source line to read: every line before it is decided.
+        private(set) var next: Int
+        /// The lines the block loop will get, and their source lines.
+        private var lines: [String] = []
+        private var sources: [Int] = []
+        /// The source lines of the definitions taken out: the content
+        /// column of the item a footnote's text counts from; -1 for a link
+        /// definition.
+        private(set) var takes: [Int: Int] = [:]
+
+        init(from start: Int, allLines: [String], nextMath: [Int?], closerFollows: @escaping (Int) -> Bool,
+             nesting: ListNesting, placement: DefinitionPlacement, verbatim: VerbatimRegions,
+             commentOpensAt: (line: Int, column: Int)?, containerLinesNotedUntil: Int, last: String?) {
+            self.allLines = allLines
+            self.nextMath = nextMath
+            self.closerFollows = closerFollows
+            self.nesting = nesting
+            self.placement = placement
+            self.verbatim = verbatim
+            self.commentOpensAt = commentOpensAt
+            self.containerLinesNotedUntil = containerLinesNotedUntil
+            self.last = last
+            self.next = start
+        }
+
+        /// Line `position` of what the loop will get; past the document's
+        /// end a fence line, which ends every list as the end does
+        /// (`scanDefinitionList` reads no further).
+        func line(_ position: Int) -> String {
+            while lines.count <= position, readNext() {}
+            return position < lines.count ? lines[position] : "```"
+        }
+
+        /// The source line of line `position`; the document's line count
+        /// past its end.
+        func source(of position: Int) -> Int {
+            while lines.count <= position, readNext() {}
+            return position < lines.count ? sources[position] : allLines.count
+        }
+
+        /// The position of the first line read whose source line comes
+        /// after `index` (the lines read so far are in source order).
+        func firstLine(after index: Int) -> Int {
+            var low = 0, high = sources.count
+            while low < high {
+                let mid = (low + high) / 2
+                if sources[mid] <= index { low = mid + 1 } else { high = mid }
+            }
+            return low
+        }
+
+        private func keep(_ text: String, at index: Int) {
+            lines.append(text)
+            sources.append(index)
+            last = text
+        }
+
+        private func closeFootnote(ending: String?) {
+            if blanks.isEmpty, let ending, let previous = last, !MarkdownRenderer.isBlankLine(previous),
+               MarkdownBlockParser.wouldContinueParagraph(ending) {
+                blanks.append(footnoteLine)
+            }
+            for blank in blanks {
+                keep(blank == footnoteLine ? "" : allLines[blank], at: blank)
+                placement.kept("")
+                nesting.blank()
+            }
+            blanks.removeAll()
+            footnote = nil
+        }
+
+        /// A container line, as the pre-pass's `readContainerLine` reads it.
+        private func readContainerLine(at index: Int, line: String, firstLine: Substring? = nil) -> Bool {
+            guard let html = HTMLBlockSyntax.containerLine(in: allLines, at: index, firstLine: firstLine) else {
+                return false
+            }
+            containerLinesNotedUntil = html.end
+            nesting.containerLine(line, sourceLine: index, endsInText: html.endsInText)
+            if html.opensComment { commentOpensAt = (html.end, nesting.contentColumn(owning: line)) }
+            return true
+        }
+
+        /// Reads source line `next` as the 5ae457c pre-pass read it (or, at
+        /// the end, closes the footnote still open). False when nothing is
+        /// left to read.
+        private func readNext() -> Bool {
+            guard next < allLines.count else {
+                guard footnote != nil else { return false }
+                closeFootnote(ending: nil)
+                return true
+            }
+            let index = next
+            next += 1
+            #if DEBUG
+            MarkdownBlockParser.definitionListReads.add()
+            #endif
+            let line = allLines[index]
+            if index < linkEnd { return true }
+            if var body = footnote {
+                if MarkdownRenderer.isBlankLine(line) {
+                    blanks.append(index)
+                    return true
+                }
+                let step = body.take(line, afterBlank: !blanks.isEmpty,
+                                     isLinkDefinition: { MarkdownBlockParser.linkDefinition(in: $0) != nil })
+                footnote = body
+                if step != .ended {
+                    blanks.removeAll()
+                    return true
+                }
+                closeFootnote(ending: line)
+            }
+            let trimmed = MarkdownBlockParser.quoteMarkerLine(line)
+            if let open = commentOpensAt, open.line == index {
+                verbatim.openComment(column: open.column)
+                commentOpensAt = nil
+            }
+            placement.commentRunsOn = placement.inQuoteComment && closerFollows(index)
+            if placement.continuesQuoteComment {
+                keep(line, at: index)
+                let quoteComment = placement.kept(line)
+                if !placement.inQuote, quoteComment?.shown == nil, let tail = quoteComment?.containerTail {
+                    let kept = String(line.prefix(while: { $0 == " " || $0 == "\t" })) + tail
+                    placement.kept(kept)
+                    if !readContainerLine(at: index, line: kept, firstLine: tail) {
+                        nesting.read(kept, sourceLine: index)
+                    }
+                }
+                return true
+            }
+            let follows = closerFollows
+            verbatim.endComment(before: line, closerFollows: { follows(index) })
+            if !verbatim.isOpen {
+                if let columns = codeColumns,
+                   !(MarkdownRenderer.isBlankLine(line) || MarkdownBlockParser.indentColumns(line) >= columns) {
+                    codeColumns = nil
+                }
+                if codeColumns == nil, !placement.continuesQuoteLazily(line), let code = nesting.readIndentedCode(line) {
+                    nesting.block(startingAt: line)
+                    codeColumns = code.columns
+                }
+                if codeColumns != nil {
+                    keep(line, at: index)
+                    placement.verbatim()
+                    return true
+                }
+            }
+            let opensVerbatim = !verbatim.isOpen
+            let commentColumn = MarkdownBlockParser.commentColumn(of: line, marker: trimmed, in: nesting)
+            let fenceColumn = nesting.contentColumn(owning: line)
+            let source = allLines
+            if verbatim.contains(trimmed, line: line, at: index, itemColumn: commentColumn,
+                                 fenceColumn: { fenceColumn }, nextMath: nextMath,
+                                 markerAt: { MarkdownBlockParser.markerLine(source[$0]) }) {
+                keep(line, at: index)
+                if opensVerbatim { nesting.block(startingAt: line) }
+                if let tail = verbatim.commentLine?.containerTail {
+                    let kept = String(line.prefix(while: { $0 == " " || $0 == "\t" })) + tail
+                    placement.kept(kept)
+                    if !readContainerLine(at: index, line: kept, firstLine: tail) {
+                        nesting.read(kept, sourceLine: index)
+                    }
+                    return true
+                }
+                placement.verbatim()
+                return true
+            }
+            if let definition = MarkdownBlockParser.footnoteDefinition(in: trimmed) {
+                nesting.block(startingAt: line)
+                let column = nesting.items.last?.contentColumn ?? 0
+                let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
+                footnote = FootnoteDefinitionBody(firstLine: String(definition.content) + String(trailing),
+                                                  containerColumn: column)
+                footnoteLine = index
+                takes[index] = column
+                placement.definition()
+                return true
+            }
+            if let text = placement.footnoteDefinitionText(trimmed),
+               MarkdownBlockParser.footnoteDefinition(in: text) != nil {
+                // A quote's footnote: kept as a marker.
+                nesting.block(startingAt: line)
+                _ = placement.definitionTaken(trimmed)
+                keep(line, at: index)
+                return true
+            }
+            if let text = placement.linkDefinitionText(trimmed),
+               let definition = placement.inQuote || trimmed.hasPrefix(">") ? (text: text, extraLines: 0)
+                : MarkdownBlockParser.linkDefinitionLines(text, next: {
+                    index + $0 < source.count ? source[index + $0] : nil
+                }),
+               MarkdownBlockParser.linkDefinition(in: definition.text) != nil {
+                linkEnd = index + 1 + definition.extraLines
+                if placement.definitionTaken(trimmed) {
+                    nesting.block(startingAt: line)
+                    keep(line, at: index)
+                } else {
+                    nesting.definition(startingAt: line, sourceLine: index)
+                    takes[index] = -1
+                }
+                return true
+            }
+            keep(line, at: index)
+            if placement.kept(line, ownerColumn: nesting.openParagraphColumn,
+                              containerColumn: nesting.contentColumn(owning: line)) != nil {
+                nesting.read(line, sourceLine: index)
+            } else if index < containerLinesNotedUntil {
+                // A line of a summary an earlier container line took.
+            } else if !readContainerLine(at: index, line: line) {
+                nesting.read(line, sourceLine: index)
+                if nesting.awaitsItemContent { placement.emptyItemOpened() }
+            }
+            return true
+        }
+    }
+
+    /// The lines the block loop will get after a definition list's first
+    /// `: ` line (`DefinitionListReader`), from `first` on, for
+    /// `scanDefinitionList`. `bound`: past every line the loop can get —
+    /// the reader answers there with a line that ends every list.
+    struct DefinitionListLines: RandomAccessCollection {
+        let reader: DefinitionListReader
+        let first: Int
+        let bound: Int
+        var startIndex: Int { 0 }
+        var endIndex: Int { bound }
+        func index(after i: Int) -> Int { i + 1 }
+        func index(before i: Int) -> Int { i - 1 }
+        subscript(position: Int) -> String { reader.line(first + position) }
     }
 
     /// What the definitions pre-pass records of a fence it reads
