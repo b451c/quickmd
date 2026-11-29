@@ -550,51 +550,31 @@ enum PrintedLinks {
     }
 }
 
-/// The links of one export (`ExportOptions.links`): what the blocks that
-/// draw a link draw, and on which page each jumped-to block starts. A jump
-/// whose block is not printed is no link (a named destination must exist).
+/// The links of one export (`ExportOptions.links`), found before any page
+/// is drawn: what each block that draws a link draws, by its index in the
+/// export's blocks, and the blocks a jump goes to. The one-pass export
+/// draws a page as soon as it is final (`PDFExportManager`), and a named
+/// destination is written while its page is open: so the blocks that get
+/// one are known first — a jump back to a page already drawn finds its
+/// destination there. The links point at the NAME, which CoreGraphics
+/// resolves when the PDF is closed (as the outline is written at the end):
+/// a jump forward to a page not drawn yet works the same way. Every block is
+/// printed (a block whose size cannot be had fails the export), so every
+/// jump has its destination.
 struct PrintedLinkPlan {
-    /// A named destination: written while its page is drawn.
-    struct Destination: Equatable {
-        let name: String
-        /// PDF points from the page's bottom (`PDFOutlineWriter.destinationTop`).
-        let top: CGFloat
-    }
+    /// By the block's index in the export's blocks, only for blocks with a
+    /// link.
+    private(set) var blocks: [Int: PrintedLinks.BlockLinks] = [:]
+    /// The ids (`MarkdownBlock.id`) of the blocks a jump goes to.
+    private(set) var jumpTargets: Set<String> = []
 
-    /// By block id (`MarkdownBlock.id`), only for blocks with a link.
-    private(set) var blocks: [String: PrintedLinks.BlockLinks] = [:]
-    /// Destinations by page index.
-    private(set) var destinations: [Int: [Destination]] = [:]
-
-    /// `blocks`: the printed (measured) blocks, which `slices` index;
-    /// `anchors`: the export's headings.
-    init(blocks: [MarkdownBlock], slices: [PrintRhythm.Slice], renderer: MarkdownRenderer,
-         anchors: PrintedLinks.Anchors, pageHeight: CGFloat, topMargin: CGFloat) {
-        var firstIndex: [String: Int] = [:]
-        for (index, block) in blocks.enumerated() where firstIndex[block.id] == nil { firstIndex[block.id] = index }
-        var top: [Int: (page: Int, y: CGFloat)] = [:]
-        for slice in slices where slice.offset == 0 && top[slice.block] == nil { top[slice.block] = (slice.page, slice.y) }
-        var written: Set<String> = []
-        // A target that can be written: a web address, or a printed block
-        // (its destination written once, on its first slice's page).
-        func kept(_ target: PrintedLinkTarget) -> Bool {
-            guard case .block(let id) = target else { return true }
-            guard let index = firstIndex[id], let place = top[index] else { return false }
-            if written.insert(id).inserted {
-                destinations[place.page, default: []].append(Destination(
-                    name: PrintedLinks.destinationName(id),
-                    top: PDFOutlineWriter.destinationTop(blockTop: place.y, pageHeight: pageHeight,
-                                                         topMargin: topMargin)))
+    init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, anchors: PrintedLinks.Anchors) {
+        for (index, block) in blocks.enumerated() {
+            guard let links = PrintedLinks.links(of: block, renderer: renderer, anchors: anchors) else { continue }
+            self.blocks[index] = links
+            for target in links.units.flatMap({ $0.links.map(\.target) }) + links.pictures.compactMap({ $0 }) {
+                if case .block(let id) = target { jumpTargets.insert(id) }
             }
-            return true
-        }
-        for block in blocks {
-            guard var links = PrintedLinks.links(of: block, renderer: renderer, anchors: anchors) else { continue }
-            for index in links.units.indices {
-                links.units[index].links.removeAll { !kept($0.target) }
-            }
-            links.pictures = links.pictures.map { target in target.flatMap { kept($0) ? $0 : nil } }
-            if links.hasLinks { self.blocks[block.id] = links }
         }
     }
 }

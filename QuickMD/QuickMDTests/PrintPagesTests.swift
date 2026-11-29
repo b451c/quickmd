@@ -174,7 +174,10 @@ final class PrintPagesTests: XCTestCase {
             context.beginPDFPage(nil)
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-            let font: NSFont = index == 0 ? .systemFont(ofSize: 14) : .monospacedSystemFont(ofSize: 13, weight: .regular)
+            // The kept monospaced face: the bare factory, asked again right
+            // after this helper's first call freed its font, can hand back nil.
+            let font: NSFont = index == 0 ? .systemFont(ofSize: 14)
+                : SystemMonospacedFonts.shared.font(size: 13, weight: .regular)
             NSAttributedString(string: text, attributes: [.font: font]).draw(at: NSPoint(x: 40, y: 700))
             NSGraphicsContext.restoreGraphicsState()
             context.endPDFPage()
@@ -309,6 +312,28 @@ final class PrintPagesTests: XCTestCase {
             XCTAssertEqual(rect.midY, 20, accuracy: 0.5, "in the middle of the bottom margin")
             XCTAssertGreaterThanOrEqual(rect.minY, 0)
             XCTAssertFalse(rect.intersects(content), "never in the content area")
+        }
+    }
+
+    /// The number and the ink of the text above it never meet: bare text
+    /// printed whole may reach `PrintRhythm.textInkAllowance` into the
+    /// bottom margin (fix/print-heading-descenders), and the number sits
+    /// below that, at every page count a document reaches (three digits)
+    /// and in every look. A 20 pt line of text last on its page: its frame
+    /// ends at the content area's bottom (yOffset 792 - 2 * 40 - 20).
+    func testThePageNumberSitsBelowTheInkTextMayPrintIntoTheMargin() {
+        let lowestInk = PrintRhythm.segmentClip(pageHeight: 792, margin: 40, contentWidth: 532,
+                                                yOffset: 792 - 2 * 40 - 20, viewHeight: 20,
+                                                sliceOffset: 0, sliceHeight: 20, inkMayLeaveFrame: true).minY
+        XCTAssertEqual(lowestInk, 40 - PrintRhythm.textInkAllowance, accuracy: 0.001, "the clip reaches into the margin")
+        let looks = [ExportOptions.standard()] + ThemeName.allBuiltIn.flatMap { name in
+            [ColorScheme.light, .dark].map { ExportOptions.documentTheme(MarkdownTheme.theme(named: name, colorScheme: $0)) }
+        }
+        for options in looks {
+            let number = PageNumbers.attributed(page: 122, options: options)   // "123"
+            XCTAssertEqual(number.string, "123")
+            let rect = PageNumbers.rect(for: number.size(), pageWidth: 612, bottomMargin: 40)
+            XCTAssertLessThan(rect.maxY, lowestInk, "\(options.theme.name): the number below the text's ink")
         }
     }
 

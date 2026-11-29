@@ -23,8 +23,12 @@ final class FootnoteTests: XCTestCase {
 
     /// The footnote list's entries (the synthetic last block, rule dropped),
     /// or nil when the document lists no footnote.
+    /// Read as copy and print read them: without the back links (v1.17,
+    /// pinned by `FootnoteLinksTests`).
     private func notes(_ blocks: [MarkdownBlock]) -> [String]? {
-        guard let last = blocks.last, let shown = text(last), shown.hasPrefix("─") else { return nil }
+        guard let last = blocks.last, case .text(let list) = last.content,
+              let shown = text(.footnoteList(index: 0, FootnoteLinks.removingBackLinks(list), sourceLine: 0)),
+              shown.hasPrefix("─") else { return nil }
         return Array(shown.components(separatedBy: "\n").dropFirst())
     }
 
@@ -122,20 +126,75 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(notes(blocks), ["1. A", "2. B"])
     }
 
-    /// A definition's text counts where the definition STANDS (GitHub walks
-    /// the document): `P1{b=1}`, then `[^a]: A refers{c=2}` above `P2{a=3}`;
-    /// list B, C, A. And a footnote cited only by an UNREFERENCED definition
-    /// is still listed (`P1{b=1}`, list B, Y — X dropped).
+    /// A listed definition's text counts where the definition STANDS (as
+    /// GitHub walks the document): `P1{b=1}`, then `[^a]: A refers{c=2}`
+    /// above `P2{a=3}`; list B, C, A.
     func testReferencesInsideDefinitionsCountWhereTheDefinitionStands() {
         let blocks = parse("P1[^b]\n\n[^a]: A refers[^c].\n\nP2[^a]\n\n[^b]: B\n[^c]: C\n")
         XCTAssertEqual(bodyTexts(blocks), ["P1\u{00B9}", "P2\u{00B3}"])
         XCTAssertEqual(notes(blocks), ["1. B", "2. C", "3. A refers\u{00B2}."])
 
-        let orphan = parse("P1[^b]\n\n[^x]: X refers[^y].\n[^b]: B\n[^y]: Y\n")
-        XCTAssertEqual(notes(orphan), ["1. B", "2. Y"])
-
         // A footnote that cites itself keeps its number (`self{a=1}`).
         XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: self[^a] ref\n")), ["1. self\u{00B9} ref"])
+    }
+
+    /// A note is listed — and numbered — only when the reader can see a
+    /// reference to it (v1.17 T2d, X6): cited only by a definition nothing
+    /// cites (that definition is never drawn), only by a duplicate
+    /// definition (never shown), or only in a picture's alt text (drawn as
+    /// "[Image: …]" with the brackets as written, or not at all), it is
+    /// not listed. A note cited by a LISTED note still is, at that
+    /// definition's place; a citation that does not count gives no number.
+    /// 1.16 listed such notes (as GitHub does, whose back link there goes
+    /// nowhere): `P1{b=1}` listed B, Y.
+    func testANoteCitedOnlyWhereNothingIsDrawnIsNotListed() {
+        XCTAssertEqual(notes(parse("P1[^b]\n\n[^x]: X refers[^y].\n[^b]: B\n[^y]: Y\n")), ["1. B"])
+        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: A\n[^x]: X[^y]\n[^y]: Y[^z]\n[^z]: Z\n")), ["1. A"], "a chain")
+        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: first\n[^a]: second cites[^d]\n[^d]: D\n")), ["1. first"],
+                       "a duplicate")
+        XCTAssertEqual(notes(parse("Text[^a].\n\n![pic[^p]](x.png)\n\nInline ![pic[^q]](y.png) here.\n\n"
+                                   + "![ref pic[^r]][img]\n\n[img]: z.png\n[^a]: A\n[^p]: P\n[^q]: Q\n[^r]: R\n")),
+                       ["1. A"], "alt text")
+        XCTAssertEqual(notes(parse("P[^b]\n\n[^b]: B cites[^c].\n[^c]: C\n")), ["1. B cites\u{00B2}.", "2. C"],
+                       "a listed note's citation counts")
+        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: A[^b]\n[^b]: B[^c]\n[^c]: C\n")),
+                       ["1. A\u{00B2}", "2. B\u{00B3}", "3. C"], "a chain of listed notes")
+        XCTAssertEqual(notes(parse("[^x]: X[^b]\n\nP[^a] and[^b]\n\n[^a]: A\n[^b]: B\n")), ["1. A", "2. B"],
+                       "an uncounted citation above gives no number")
+        // A link's text is drawn: a reference there counts.
+        XCTAssertEqual(notes(parse("[text[^a]](https://example.com)\n\n[^a]: A\n")), ["1. A"])
+    }
+
+    /// Whatever the parser turns into a picture draws no reference (review
+    /// F1 of T2d): an HTML `<img>` alone on its line, a row of them, a
+    /// `<picture>`, a linked HTML picture, and an image row mixing Markdown
+    /// and HTML — an alt holding `[^p]` cites nothing, so note p is not
+    /// listed and the first DRAWN reference is number 1. Decided by the
+    /// parser's own result for those lines (`.image` / `.imageRow`), never
+    /// by a second pattern. Text around an `<img>` keeps the line a
+    /// paragraph: that stays as the renderer draws it.
+    func testAnHTMLPictureCitesNoFootnote() {
+        let tail = "\n\nBody[^b].\n\n[^p]: P\n[^b]: B\n"
+        let pictures = [
+            "<img src=\"x.png\" alt=\"a [^p]\">",
+            "<img src=\"x.png\" alt=\"a [^p]\"> <img src=\"y.png\" alt=\"b\">",
+            "<picture>\n<source srcset=\"x.webp\">\n<img src=\"x.png\" alt=\"a [^p]\">\n</picture>",
+            "<a href=\"https://example.com\"><img src=\"x.png\" alt=\"a [^p]\"></a>",
+            "![m](m.png)\n<img src=\"x.png\" alt=\"a [^p]\">",
+            "<img src=\"x.png\" alt=\"a [^p]\">\n![m [^p]](m.png)",
+        ]
+        for picture in pictures {
+            let blocks = parse(picture + tail)
+            XCTAssertTrue(blocks.contains { block in
+                switch block.content { case .image, .imageRow: return true; default: return false }
+            }, "a picture: \(picture)")
+            XCTAssertEqual(notes(blocks), ["1. B"], picture)
+            XCTAssertTrue(bodyTexts(blocks).contains("Body\u{00B9}."), "\(bodyTexts(blocks)) \(picture)")
+        }
+        // A Markdown picture and a tag on ONE line is a paragraph: the tag
+        // is drawn as text, its reference too — it counts.
+        let drawn = parse("![m](m.png) <img src=\"x.png\" alt=\"a [^p]\">" + tail)
+        XCTAssertEqual(notes(drawn), ["1. P", "2. B"])
     }
 
     /// GitHub: `` `x[^a]` `` and a fenced `[^a]` are code, `\[^a]` is text —
@@ -200,7 +259,12 @@ final class FootnoteTests: XCTestCase {
         func shape(_ md: String) -> (body: String?, links: [String], notes: [String]?) {
             let blocks = parse(md)
             guard case .text(let attr) = blocks[0].content else { return (nil, [], notes(blocks)) }
-            return (text(blocks[0]), attr.runs.compactMap { $0.link?.absoluteString }, notes(blocks))
+            // The text's links; the reference's own link to its note (v1.17)
+            // is `FootnoteLinksTests`'.
+            let links = attr.runs.compactMap { run in
+                FootnoteLinks.aim(ofLink: run.link) == nil ? run.link?.absoluteString : nil
+            }
+            return (text(blocks[0]), links, notes(blocks))
         }
         let under = shape("Text[^a] and [x].\n\n[^a]: note\n[x]: https://example.com\n")
         XCTAssertEqual(under.body, "Text\u{00B9} and [x].")
@@ -348,6 +412,32 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(notes(parse("R[^a]\n\n  [^a]: note\n\n    four\n\n      six\n")), ["1. note", "four", "six"])
     }
 
+    /// A definition at the margin after a list whose sub-list starts left of
+    /// its parent's text (`  - x` under `1. a`) closes every item: it is a
+    /// top-level definition and goes on at 4 columns (`four`), as on GitHub
+    /// and before the one list tree (T5j, 1.17).
+    func testADefinitionAtTheMarginAfterAShortSubListGoesOnAtFour() {
+        let blocks = parse("Ref[^n].\n\n1. a\n  - x\n\n[^n]: note\n\n    four\n")
+        XCTAssertEqual(notes(blocks), ["1. note", "four"])
+        XCTAssertFalse(bodyTexts(blocks).joined(separator: "|").contains("four"), bodyTexts(blocks).description)
+    }
+
+    /// RECORDED LIMIT (1.17, T5j review finding 2): `  - x` two columns
+    /// under `1.` (short of its text) is drawn nested under it, so `1.`
+    /// stays open (`ListNesting`, one tree) and `   [^n]: note` at its
+    /// text is a definition IN item 1: it goes on at 3 + 4 columns, and
+    /// `    four` (one column past the item's text) is item 1's paragraph.
+    /// GitHub and QuickMD before 1.17 had ended the numbered list at
+    /// `  - x` (CommonMark), read the definition at the top level and kept
+    /// `four` in the note. Restoring that needs a second view of which
+    /// items CommonMark closed, the second tree T5j removed. No word is
+    /// lost: `four` is drawn in the item.
+    func testRecordedLimitADefinitionAtTheTextOfAParentKeptOpenGoesOnFromThatText() {
+        let blocks = parse("Ref[^n].\n\n1. a\n  - x\n\n   [^n]: note\n\n    four\n")
+        XCTAssertEqual(notes(blocks), ["1. note"])
+        XCTAssertTrue(bodyTexts(blocks).joined(separator: "|").contains("four"), bodyTexts(blocks).description)
+    }
+
     /// R3: references are read as the renderer reads a paragraph, soft
     /// breaks joined — a code span over a line break hides `[^a]` (GitHub
     /// `<code>code [^a]</code> and{b=1}`, only B listed). Strikethrough and
@@ -360,12 +450,14 @@ final class FootnoteTests: XCTestCase {
                        ["1. A", "2. B", "3. C"])
     }
 
-    /// R4: the references inside a DUPLICATE definition count where it
-    /// stands, though it is not listed (GitHub `Ref{a=1}`, `X{b=3} Y{c=2}`).
-    func testReferencesInADuplicateDefinitionCount() {
+    /// R4: the references inside a DUPLICATE definition, which is never
+    /// shown, count for nothing (v1.17 T2d; GitHub counts them where the
+    /// duplicate stands, `X{b=3} Y{c=2}`, and 1.16 did): `Ref{a=1}`,
+    /// `X{b=2} Y{c=3}`.
+    func testReferencesInADuplicateDefinitionCountForNothing() {
         let blocks = parse("Ref[^a].\n\n[^a]: A\n[^a]: dup see[^c]\n\nX[^b] Y[^c]\n\n[^b]: B\n[^c]: C\n")
-        XCTAssertEqual(bodyTexts(blocks), ["Ref\u{00B9}.", "X\u{00B3} Y\u{00B2}"])
-        XCTAssertEqual(notes(blocks), ["1. A", "2. C", "3. B"])
+        XCTAssertEqual(bodyTexts(blocks), ["Ref\u{00B9}.", "X\u{00B2} Y\u{00B3}"])
+        XCTAssertEqual(notes(blocks), ["1. A", "2. B", "3. C"])
     }
 
     /// R5: after a link definition at the footnote's start a lazy line is
@@ -510,5 +602,223 @@ final class FootnoteTests: XCTestCase {
         view.layoutManager?.ensureLayout(for: view.textContainer!)
         XCTAssertEqual(ceil(view.layoutManager!.usedRect(for: view.textContainer!).height),
                        BlockHeightMeasurer.exactHeight(text: ns, width: 300))
+    }
+
+    // MARK: - Display formulas in a note (v1.17, T5c)
+
+    /// The list's lines after the rule, as the converter reads them: a
+    /// display formula line as `display: <its LaTeX>` (`DisplayMathAttribute`,
+    /// line breaks as ⏎), a line with an inline formula marked `{inline}`;
+    /// without the notes' ↩ (`FootnoteLinks.removingBackLinks`), which has
+    /// its own tests.
+    private func shownNotes(_ markdown: String) throws -> [String] {
+        guard case .text(let drawn)? = parse(markdown).last?.content else { return [] }
+        let list = FootnoteLinks.removingBackLinks(drawn)
+        var lines: [String] = []
+        let characters = list.characters
+        var start = list.startIndex
+        while start < list.endIndex {
+            let end = characters[start...].firstIndex(of: "\n") ?? list.endIndex
+            let line = list[start..<end]
+            if let latex = line.runs.compactMap({ $0[DisplayMathAttribute.self] }).first {
+                lines.append("display: " + latex.replacingOccurrences(of: "\n", with: "⏎"))
+            } else {
+                let inline = line.runs.contains { $0[InlineFormulaAttribute.self] != nil }
+                lines.append(String(line.characters) + (inline ? " {inline}" : ""))
+            }
+            guard end < list.endIndex else { break }
+            start = characters.index(after: end)
+        }
+        return Array(lines.dropFirst())
+    }
+
+    /// QuickMD's own behaviour (owner's decision O1, 2026-11-26): a
+    /// paragraph of a note made only of `$$…$$` formulas shows each as a
+    /// display formula on a line of its own — the rule a quote follows
+    /// (`quotedBodyLines`, read on the raw lines). GitHub draws none of it
+    /// (`gh api markdown -f mode=gfm`, 2026-11-27: inside a footnote nothing
+    /// is math, `<p>See</p><p>$$<br>x^2<br>$$ ↩</p>`). Before 1.17: an in-text
+    /// `$$a+b$$` paragraph was an inline formula and `$$⏎…⏎$$` raw text
+    /// (`$$ \frac{a+b}{c} = d $$`).
+    func testANotesFormulaParagraphIsADisplayFormula() throws {
+        let cases: [(String, [String])] = [
+            // In the text: an inline formula, as in any paragraph.
+            ("T[^1]\n\n[^1]: text $$x^2$$ more\n", ["1. text $$x^2$$ more {inline}"]),
+            // `$$` lines in an indented paragraph of the note.
+            ("T[^1]\n\n[^1]: See\n\n    $$\n    \\frac{a+b}{c} = d\n    $$\n",
+             ["1. See", "display: \\frac{a+b}{c} = d"]),
+            // Two formulas: two paragraphs, or one paragraph of two.
+            ("T[^1]\n\n[^1]: Two\n\n    $$a+b$$\n\n    $$c+d$$\n", ["1. Two", "display: a+b", "display: c+d"]),
+            ("T[^1]\n\n[^1]: Two\n\n    $$a+b$$\n    $$c+d$$\n", ["1. Two", "display: a+b", "display: c+d"]),
+            // An inline formula beside one.
+            ("T[^1]\n\n[^1]: inline $y^2$ here\n\n    $$x^2$$\n", ["1. inline $y^2$ here {inline}", "display: x^2"]),
+            // A note that is only a formula: its number on a line of its own.
+            ("T[^1]\n\n[^1]: $$x^2 + y^2 = z^2$$\n", ["1. ", "display: x^2 + y^2 = z^2"]),
+            ("T[^1]\n\n[^1]:\n    $$\n    x^2\n    $$\n", ["1. ", "display: x^2"]),
+            // A LaTeX `\\` at a line's end stays LaTeX (raw lines, not joined).
+            ("T[^1]\n\n[^1]: See\n\n    $$\n    a \\\\\n    b\n    $$\n", ["1. See", "display: a \\\\⏎b"]),
+            // `$$` lines sharing a paragraph with text stay text (as in a quote).
+            ("T[^1]\n\n[^1]: Text\n    $$\n    x\n    $$\n", ["1. Text $$ x $$"]),
+            // A code block in a note is code: drawn literally, never a formula.
+            ("T[^1]\n\n[^1]: Code:\n\n    ```\n    $$x$$\n    ```\n", ["1. Code:", "$$x$$"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(try shownNotes(markdown), expected, markdown)
+        }
+    }
+
+    /// A note's formulas carry the note's size, 12 x zoom
+    /// (`FormulaTextSizeAttribute`): an inline one is typeset at it and a
+    /// display one at the `$$` size x 12/14 (v1.17, T5c; before, 14 pt
+    /// formulas stood in 12 pt notes). No other text's formulas carry one,
+    /// so every paragraph, quote and cell converts exactly as before.
+    func testANotesFormulasCarryTheNotesSize() throws {
+        for scale in [1.0, 2.0] as [CGFloat] {
+            let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: scale)
+                .parse("Body $a$ and[^1].\n\n> Quote $b$\n>\n> $$e$$\n\n[^1]: Note $c$ and\n\n    $$d$$\n")
+            var tagged: [String: CGFloat] = [:]
+            for block in blocks {
+                let text: AttributedString
+                switch block.content {
+                case .text(let attributed): text = attributed
+                case .blockquote(let content, _): text = renderer.renderQuotedBody(content)
+                default: continue
+                }
+                for run in text.runs {
+                    if let size = run[FormulaTextSizeAttribute.self] { tagged[String(text[run.range].characters)] = size }
+                }
+            }
+            XCTAssertEqual(tagged.keys.sorted(), ["$$d$$", "$c$"], "\(scale)")
+            XCTAssertEqual(tagged["$c$"] ?? 0, 12 * scale, accuracy: 0.0001)
+            XCTAssertEqual(tagged["$$d$$"] ?? 0, 12 * scale, accuracy: 0.0001)
+        }
+    }
+
+    /// A reference inside a quote's display formula cites nothing (v1.17,
+    /// T5c; QuickMD's rule, as for a `$$` block and an inline formula), so a
+    /// note cited only there is not listed — through every turn of the block
+    /// loop's quote grouping: `$$` lines, one line, a lazy line, a nested
+    /// quote, a quote blank line between text and formula, a level change in
+    /// the middle, an alert. The same `[^b]` in a quote's TEXT is a
+    /// reference. Checked against what is DRAWN: the listed notes are exactly
+    /// the numbers the document's blocks show (`FootnoteNumberAttribute`).
+    /// GitHub reads every one of these `[^b]` as a reference, and the `$$` as
+    /// text (`gh api markdown`, 2026-11-27). Before: b was listed with no
+    /// visible reference, and the LaTeX held its number marker.
+    func testAReferenceInAQuotesFormulaCitesNothing() throws {
+        let renderer = MarkdownRenderer(theme: theme)
+        /// The footnote numbers the body draws, and the notes listed.
+        func drawnAndListed(_ markdown: String) -> (drawn: Set<Int>, listed: [String]) {
+            let blocks = parse(markdown)
+            var drawn = Set<Int>()
+            for block in blocks where !block.isFootnoteList {
+                let texts: [AttributedString]
+                switch block.content {
+                case .text(let attributed): texts = [attributed]
+                case .blockquote(let content, _), .alert(_, let content): texts = [renderer.renderQuotedBody(content)]
+                default: texts = []
+                }
+                for text in texts {
+                    for run in text.runs where run[FootnoteNumberAttribute.self] != nil {
+                        if let number = Int(String(String(text[run.range].characters).compactMap { superscriptDigit($0) })) {
+                            drawn.insert(number)
+                        }
+                    }
+                }
+            }
+            return (drawn, notes(blocks) ?? [])
+        }
+        let cases: [(String, String, [String])] = [
+            ("$$ lines", "T[^a]\n\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
+            ("one line", "T[^a]\n\n> $$x[^b]$$\n", ["1. a"]),
+            ("two formulas", "T[^a]\n\n> $$x$$\n> $$y[^b]$$\n", ["1. a"]),
+            ("a lazy line", "T[^a]\n\n> $$\nx[^b]\n> $$\n", ["1. a"]),
+            ("nested", "T[^a]\n\n> > $$\n> > x[^b]\n> > $$\n", ["1. a"]),
+            ("after text and a quote blank line", "T[^a]\n\n> Text[^c]\n>\n> $$\n> x[^b]\n> $$\n", ["1. a", "2. c"]),
+            ("an alert", "T[^a]\n\n> [!NOTE]\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
+            ("text, not a formula", "T[^a]\n\n> Text x[^b]\n", ["1. a", "2. b"]),
+            ("`$$` beside text is text", "T[^a]\n\n> Text\n> $$\n> x[^b]\n> $$\n", ["1. a", "2. b"]),
+            ("a level change: the deeper line is text", "T[^a]\n\n> $$\n> > x[^b]\n> $$\n", ["1. a", "2. b"]),
+            ("a nested group a link definition opens",
+             "T[^a]\n\n> Text[^c]\n> > [x]: https://example.com\n> > $$\n> > x[^b]\n> > $$\n", ["1. a", "2. c"]),
+            ("after a comment in the quote", "T[^a]\n\n> <!-- note -->\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
+            ("a lazy line after a formula paragraph is its text", "T[^a]\n\n> $$x$$\ny[^b]\n", ["1. a", "2. b"]),
+        ]
+        for (name, body, expected) in cases {
+            let markdown = body + "\n[^a]: a\n[^b]: b\n[^c]: c\n"
+            let (drawn, listed) = drawnAndListed(markdown)
+            XCTAssertEqual(listed, expected, name)
+            XCTAssertEqual(drawn, Set(1...expected.count), "\(name): every listed note is cited where it is seen")
+        }
+    }
+
+    private func superscriptDigit(_ character: Character) -> Character? {
+        let digits: [Character: Character] = ["⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6",
+                                              "⁷": "7", "⁸": "8", "⁹": "9"]
+        return digits[character] ?? (character.isNumber ? character : nil)
+    }
+
+    /// A note's ↩ (v1.17 T2d) ends its LAST line, and when that line is a
+    /// display formula, it follows the formula on the formula's line (T5c,
+    /// answer 4) — never a line of its own, never inside the formula, after
+    /// the last of two formulas. A note whose formula stands before more
+    /// text ends with the text; a note of formulas only keeps its number's
+    /// line. The converter keeps it there (`makeMathString`), the formula
+    /// fitted to leave it room (`testANotesBackLinkStaysOnItsFormulasLine`).
+    func testANotesBackLinkFollowsItsLastLineAFormulaToo() throws {
+        /// The list's lines after the rule: a display formula as `[$$…$$]`,
+        /// a back link as `↩N` (the note it returns from), text as it is.
+        func lines(_ markdown: String) throws -> [String] {
+            guard case .text(let list)? = parse(markdown).last?.content else { return [] }
+            var lines: [String] = [""]
+            var display: String?
+            var back: Int?
+            for run in list.runs {
+                let slice = String(list[run.range].characters)
+                if let latex = run[DisplayMathAttribute.self] {
+                    if display != latex { lines[lines.count - 1] += "[$$\(latex)$$]" }
+                    display = latex
+                    continue
+                }
+                display = nil
+                if case .reference(let number)? = FootnoteLinks.aim(ofLink: run.link) {
+                    XCTAssertTrue(FootnoteLinks.backLinkText.contains(slice), slice)
+                    if back != number { lines[lines.count - 1] += "↩\(number)" }
+                    back = number
+                    continue
+                }
+                back = nil
+                let parts = slice.components(separatedBy: "\n")
+                lines[lines.count - 1] += parts[0]
+                lines += parts.dropFirst()
+            }
+            if lines.last == "" { lines.removeLast() }
+            return Array(lines.dropFirst())
+        }
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: Wide:\n\n    $$\n    x^2\n    $$\n"), ["1. Wide:", "[$$x^2$$]↩1"])
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: See\n\n    $$\n    x\n    $$\n\n    After.\n"),
+                       ["1. See", "[$$x$$]", "After.↩1"])
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: $$x$$\n"), ["1. ", "[$$x$$]↩1"])
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: $$a$$ $$b$$\n"), ["1. ", "[$$a$$]", "[$$b$$]↩1"])
+        XCTAssertEqual(try lines("A[^1] B[^2]\n\n[^1]: One\n\n    $$\n    a\n    $$\n[^2]: $$b$$\n"),
+                       ["1. One", "[$$a$$]↩1", "2. ", "[$$b$$]↩2"])
+        // Control: a note that ends in text keeps its ↩ on that text.
+        XCTAssertEqual(try lines("T[^1]\n\n[^1]: Plain.\n"), ["1. Plain.↩1"])
+    }
+
+    /// A formula cites nothing, wherever it stands — a `$$` block, an inline
+    /// formula and now a note's display formula: `[^b]` inside one is LaTeX,
+    /// so b is not listed (its ↩ would have nothing to return to, and the list
+    /// would show a note no one cites). The same `[^b]` in a note's text is
+    /// a reference. Before 1.17 the `$$` lines were raw text with a drawn ².
+    func testAFormulaInANoteCitesNothing() throws {
+        XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: See\n\n    $$\n    x[^b]\n    $$\n[^b]: b\n"),
+                       ["1. See", "display: x[^b]"])
+        XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: $$x[^b]$$\n[^b]: b\n"), ["1. ", "display: x[^b]"])
+        XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: See x[^b]\n[^b]: b\n"), ["1. See x\u{00B2}", "2. b"])
+        // `displayLines` (what the numbering reads) holds the text lines only.
+        XCTAssertEqual(FootnoteDefinitionBody.displayLines(of: "See\n\n$$\nx[^b]\n$$\n\nAfter[^c]"),
+                       ["See", "After[^c]"])
     }
 }

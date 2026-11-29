@@ -12,6 +12,46 @@ enum DisplayMathAttribute: AttributedStringKey {
     static let name = "qmdDisplayMath"
 }
 
+/// The size of the text a formula stands in, where it is not the body's
+/// (v1.17, T5c): the footnote list's notes are 12 × zoom, and
+/// `MarkdownRenderer.footnoteLook` tags their formulas with it, so an inline
+/// formula there is typeset at 12 × zoom instead of 14 and a display formula
+/// at the `$$` size × 12/14 (`BlockTextConverter.inlineFormulaSize`,
+/// `displayFormulaSize`; screen and print alike). Absent everywhere else:
+/// the body's size. Not part of the AppKit scope.
+enum FormulaTextSizeAttribute: AttributedStringKey {
+    typealias Value = CGFloat
+    static let name = "qmdFormulaTextSize"
+}
+
+/// A formula drawn in the ink of the text it stands in — its run's own
+/// foreground colour — instead of the theme's text colour (v1.17, T5c; the
+/// lead's decision of 2026-11-27): a footnote's formulas take the note's
+/// secondary colour, inline and display, in the window and in print, as a
+/// formula in link text takes the link's (v1.16). Tagged where the note's
+/// size is (`MarkdownRenderer.footnoteLook`); read where the size is read
+/// (`BlockTextConverter.textInk`, `printedInk`). Absent everywhere else:
+/// the text colour, as before. Not part of the AppKit scope.
+enum FormulaTextInkAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "qmdFormulaTextInk"
+}
+
+/// The room every display formula of the footnote list leaves for a note's
+/// ↩ — its width, as laid out at the note's size — whether the ↩ follows
+/// that formula or not (v1.17, T5c; the lead's ruling E2 of 2026-11-27):
+/// fitted to its line less this room on both sides
+/// (`BlockTextConverter.roomReserve`), the same formula is laid out the same
+/// anywhere in the list, a note's last one beside its ↩ included, and every
+/// formula of the list sits on the hanging column's centre. Tagged on the
+/// list's display lines where the list is built (`MarkdownBlockParser`,
+/// footnotes); read by the converter. Absent everywhere else: a formula in a quote, an alert or an
+/// item takes its whole line, as before. Not part of the AppKit scope.
+enum FormulaRoomAttribute: AttributedStringKey {
+    typealias Value = CGFloat
+    static let name = "qmdFormulaRoom"
+}
+
 /// Marks an inline formula in the renderer's output (v1.15): the run's
 /// characters are the formula's SOURCE — its delimiters (`$` or `$$`, a
 /// `&#36;` delimiter written as `$`) around the LaTeX exactly as the author

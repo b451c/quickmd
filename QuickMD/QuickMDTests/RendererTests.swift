@@ -1415,11 +1415,14 @@ extension RendererTests {
                 return line
             }
         }
-        /// The task box's layout tag (`TaskBoxAttribute`, T5h) splits a run
-        /// without changing its look; `FontTests` pins it.
+        /// The task box's layout tag (`TaskBoxAttribute`, T5h), which splits
+        /// a run without changing its look, and print's count of a hanging
+        /// paragraph's prefix (`HangingPrefixLengthAttribute`, T3a), which
+        /// does not; `FontTests` and `PrintedListTests` pin them.
         func withoutTaskBoxTag(_ attributed: AttributedString) -> AttributedString {
             var result = attributed
             result[result.startIndex..<result.endIndex][TaskBoxAttribute.self] = nil
+            result[result.startIndex..<result.endIndex][HangingPrefixLengthAttribute.self] = nil
             return result
         }
         var lines: [String] = []
@@ -1450,6 +1453,10 @@ extension RendererTests {
     /// run with the text around them — same characters, same look. Changed
     /// on purpose in 1.17 (S2): the footnote's `*emphasis*` is italic at the
     /// list's 12 pt — every run of a note was the plain body font before.
+    /// And (T2d): the footnote reference is a link to its note (same font,
+    /// colour, no underline: only `link=#fn:1` is new) and the note ends
+    /// with its back link (a word joiner, a no-break space and ↩ in the link
+    /// colour), after the note's own runs.
     static let ordinaryDocumentDump = #"""
     h1
       "Release notes for QuickMD and " font=32.00 bold fg=text bg=- ui=fc-
@@ -1486,7 +1493,7 @@ extension RendererTests {
       " link, an image " font=14.00 fg=text bg=- ui=fc-
       "[Image: logo]" font=14.00 italic fg=secondary bg=- link=logo.png ui=fc-
       " and a footnote" font=14.00 fg=text bg=- ui=fc-
-      "¹" font=11.00 bold fg=link bg=- fn=1 ui=fc-
+      "¹" font=11.00 bold fg=link bg=- link=#fn:1 fn=1 ui=fc-
       "." font=14.00 fg=text bg=- ui=fc-
     h2
       "Lists" font=26.00 bold fg=text bg=- ui=fc-
@@ -1583,6 +1590,7 @@ extension RendererTests {
       "The footnote with " font=12.00 fg=secondary bg=- ui=fc-
       "emphasis" font=12.00 italic fg=secondary bg=- ui=fc-
       "." font=12.00 fg=secondary bg=- ui=fc-
+      "⁠ ↩" font=12.00 fg=link bg=- link=#fnref:1 ui=fc-
     """#
 
     func testOrdinaryDocumentRendersExactlyAsBefore() {
@@ -1621,7 +1629,8 @@ extension RendererTests {
 
 extension RendererTests {
     /// `decidedDocument` as the branch renders it after the owner accepted
-    /// the board (policy B, CJK-friendly flanking, 2026-11-11).
+    /// the board (policy B, CJK-friendly flanking, 2026-11-11); since v1.17
+    /// with the footnote links (T2d, as in `ordinaryDocumentDump`).
     static let decidedDocumentDump = #"""
     text
       "Nested: " font=14.00 fg=text bg=- ui=fc-
@@ -1666,7 +1675,7 @@ extension RendererTests {
       "make" font=13.00 italic mono fg=text bg=code ui=fcb
       ", a footnote " font=14.00 fg=text bg=- ui=fc-
       "a" font=14.00 bold fg=text bg=- ui=fc-
-      "¹" font=11.00 bold fg=link bg=- fn=1 ui=fc-
+      "¹" font=11.00 bold fg=link bg=- link=#fn:1 fn=1 ui=fc-
       ", " font=14.00 fg=text bg=- ui=fc-
       "see " font=14.00 bold fg=text bg=- ui=fc-
       "docs" font=14.00 bold fg=link bg=- u link=https://x.example ui=fc-
@@ -1707,6 +1716,7 @@ extension RendererTests {
     " font=12.00 fg=secondary bg=- ui=fc-
       "1. " font=12.00 bold fg=secondary bg=- ui=fc-
       "Note." font=12.00 fg=secondary bg=- ui=fc-
+      "⁠ ↩" font=12.00 fg=link bg=- link=#fnref:1 ui=fc-
     """#
 
     func testDecidedInlineRulesRenderAsPinned() {

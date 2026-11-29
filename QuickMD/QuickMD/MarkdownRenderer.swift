@@ -9,8 +9,9 @@ import AppKit
 //    read the SwiftUI-scope attributes;
 //  • NSTextView (TextBlockView, TableTextView) — text/heading/blockquote
 //    blocks and on-screen table cells (since v1.13) convert via
-//    `NSAttributedString(_, including: \.appKit)`, which only carries
-//    AppKit-scope (+ Foundation) attributes.
+//    `NSAttributedString(_, including: \.documentText)`
+//    (`BlockTextConverter`), which only carries AppKit-scope (+ Foundation)
+//    attributes and the footnote marks, which draw nothing.
 // Every style the renderer sets MUST stamp both scopes, or one pipeline
 // silently loses formatting. Use these helpers — never set `.font` /
 // `.foregroundColor` directly in renderer code.
@@ -320,7 +321,11 @@ struct MarkdownRenderer: Sendable {
     /// nesting, `listLevel(depth:)`; nil for any other line) are the levels
     /// the runs are made of; without them (direct callers) a line's level is
     /// read from its indentation (`listLevel(for:)`, `nestedLevel`).
-    func orderedMarkers(_ lines: [String], ownerLevels: [Int?]? = nil, levels: [Int?]? = nil) -> [OrderedMarker?] {
+    ///
+    /// `widths`: the pass's measured widths (`ListLayout`), which its item
+    /// lines' layouts measure the same markers with — each measured once.
+    func orderedMarkers(_ lines: [String], ownerLevels: [Int?]? = nil, levels: [Int?]? = nil,
+                        widths shared: ItemWidths? = nil) -> [OrderedMarker?] {
         // One entry per line, plus one per nested marker after its line's.
         var entries: [WalkEntry] = []
         entries.reserveCapacity(lines.count)
@@ -344,11 +349,11 @@ struct MarkdownRenderer: Sendable {
             nestedLines.append((index, markers, firstEntry))
         }
         var out = [OrderedMarker?](repeating: nil, count: entries.count)
-        var widths: [String: CGFloat] = [:]
+        let widths = shared ?? ItemWidths()
         func measured(_ prefix: String) -> CGFloat {
-            if let w = widths[prefix] { return w }
+            if let w = widths.known[prefix] { return w }
             let w = width(of: prefix)
-            widths[prefix] = w
+            widths.known[prefix] = w
             return w
         }
         for start in entries.indices {
@@ -476,7 +481,11 @@ struct MarkdownRenderer: Sendable {
     /// of it for a quote's or a footnote's body, which holds every line from
     /// its first; a document's text run may start inside an item, and the
     /// parser ends the run before such a line itself.
-    static func joinSoftBreaksIndexed(_ lines: [String]) -> [(line: String, first: Int)] {
+    ///
+    /// A paragraph line loses the white space it starts with
+    /// (`paragraphLine`); `quoteBody`: the lines are a quote's or an alert's
+    /// body, which draws no indented code.
+    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false) -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
         // Inside a paragraph that is not a list item's, until a blank or
@@ -544,8 +553,9 @@ struct MarkdownRenderer: Sendable {
                     if openParagraph {
                         joined[joined.count - 1].line += " " + continuationText(text)
                     } else {
-                        // After a hard break: its own visual line, still text.
-                        joined.append((asParagraphText(text), index))
+                        // After a hard break: its own visual line, still text,
+                        // its leading white space dropped (`paragraphLine`).
+                        joined.append((paragraphLine(text, first: false, quoteBody: quoteBody), index))
                     }
                 } else {
                     joined.append((text, index))
@@ -564,7 +574,8 @@ struct MarkdownRenderer: Sendable {
             } else if openParagraph {
                 joined[joined.count - 1].line += " " + continuationText(text)
             } else {
-                joined.append((text, index))
+                // A paragraph's leading white space is not its text.
+                joined.append((paragraphLine(text, first: !inParagraph, quoteBody: quoteBody), index))
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).
@@ -622,6 +633,22 @@ struct MarkdownRenderer: Sendable {
     /// reason. `MarkdownBlockParser.markerLine` trims with it too.
     static let markerWhitespace = CharacterSet(charactersIn: " \t")
 
+    /// A paragraph line as it is drawn: without the spaces and tabs it was
+    /// written with, which are no text (CommonMark strips them; GitHub draws
+    /// none; until 1.17 a paragraph written 1-3 spaces in stood about 8 pt
+    /// right of its neighbours and a line after a hard break kept them all),
+    /// and text whatever it then starts with (`asParagraphLine`: `␣␣␣␣# x`
+    /// after a definition is no heading). Which line is indented code the
+    /// block parser decided before (D44): what reaches a text row is text.
+    /// A quote's body (`quoteBody`) draws no indented code, so there a
+    /// paragraph's FIRST line indented four columns or more — GitHub's code
+    /// block — stays as it was written. ONE rule for every text row, quote
+    /// body and definition the soft-break join reads (`joinSoftBreaksIndexed`).
+    static func paragraphLine(_ text: String, first: Bool, quoteBody: Bool) -> String {
+        if first && quoteBody && MarkdownBlockParser.indentColumns(text) >= 4 { return text }
+        return asParagraphLine(text)
+    }
+
     /// A continuation line's text: CommonMark strips its leading spaces and
     /// tabs, and nothing else (a no-break space is text).
     private static func continuationText(_ text: String) -> String {
@@ -645,7 +672,8 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// `text` as one line of paragraph TEXT whatever it starts with — for
-    /// text that is HTML content in the source and reaches the text rows
+    /// every paragraph line the soft-break join emits (`paragraphLine`) and
+    /// for text that is HTML content in the source and reaches the text rows
     /// (the rest of a comment block's last line, text beside `<details>`
     /// tags, a `<summary>` outside a container): every reader of a text row
     /// (`flushTextBuffer`, `joinSoftBreaks`, `renderLine`) would otherwise
@@ -682,6 +710,38 @@ struct MarkdownRenderer: Sendable {
         // `isRuleRun(markerLine(line))` without the trimmed copy: the scan
         // takes trailing spaces and tabs as it takes those between.
         isRuleRun(line[afterLeadingWhitespace(line)...])
+    }
+
+    /// `isThematicBreak` where the line's container starts its content at
+    /// `containerColumn` (0 at the margin and in a quote's or an alert's
+    /// body; an item's content column inside an item): a rule is indented
+    /// three columns at most past it (CommonMark). Four or more columns past
+    /// it the line is no rule — under paragraph text it goes on with the
+    /// paragraph (`c⏎␣␣␣␣***⏎d` is "c *** d", GitHub), without one it is
+    /// indented code (`ListNesting.readIndentedCode`). Until 1.17 any indent
+    /// was a rule. Asked where the line is first decided — the block loop,
+    /// `ListNesting.text`, a quote's body (`MarkdownBlockParser.quoteBody`),
+    /// the definitions pre-pass, a footnote's lines, the lazy-line and
+    /// paragraph-end tests — which make such a line text
+    /// (`indentedRuleAsText`), so every later reader may ask `isThematicBreak`.
+    /// `containerColumn` is read only for a line of a rule's shape: most
+    /// lines are none, and finding the item a line reaches is not free.
+    static func isThematicBreak(_ line: String, containerColumn: @autoclosure () -> Int) -> Bool {
+        isThematicBreak(line) && MarkdownBlockParser.indentColumns(line) < containerColumn() + 4
+    }
+
+    /// `line` as paragraph text when it has a rule's shape but is no rule
+    /// in its container (`isThematicBreak(_:containerColumn:)`), nil for any
+    /// other line: its first character backslash-escaped, so every later
+    /// reader of the line (the soft-break join, `renderLine`, the row cut,
+    /// a quote's body) reads text, and the escape draws nothing (`\***` is
+    /// "***"). The indentation stays: indented code and a quote's body read
+    /// it as before.
+    static func indentedRuleAsText(_ line: String, containerColumn: @autoclosure () -> Int) -> String? {
+        guard isThematicBreak(line), MarkdownBlockParser.indentColumns(line) >= containerColumn() + 4 else { return nil }
+        var text = line
+        text.insert("\\", at: afterLeadingWhitespace(line))
+        return text
     }
 
     /// The index after the spaces and tabs `line` starts with.
@@ -832,9 +892,9 @@ struct MarkdownRenderer: Sendable {
         /// task's box (`"☐ "`, `"☑ "`) in place of its bullet. An ordered
         /// marker shows its own number here (`orderedMarkers` counts).
         var glyphs: [String]
-        /// The innermost item's text: after its marker and one space or
-        /// tab (a task's: after the box and its white space), trailing white
-        /// space dropped. Empty for an empty item.
+        /// The innermost item's text: from `ListMarker.textStart` (a task's:
+        /// after the box and its white space), trailing white space dropped.
+        /// Empty for an empty item.
         let text: String
         /// A task item (the innermost marker): whether it is checked.
         let task: Bool?
@@ -866,8 +926,9 @@ struct MarkdownRenderer: Sendable {
     /// `line[start..<end]` (an item's drawn text) with the tabs in its
     /// leading white space turned into the spaces they stand for (tab stops
     /// every 4 columns, counted from the line's start, CommonMark): a raw tab
-    /// would jump to the text view's own tab stop (`-⇥⇥x`, `- ⇥x`). Spaces
-    /// stay as they were (`-   x` draws its spaces, as it always did).
+    /// would jump to the text view's own tab stop (`-⇥⇥x`). Only text
+    /// indented five or more columns after its marker starts with white
+    /// space here (`ListMarker.textStart`), and keeps it.
     private static func expandingLeadingTabs(_ line: String, from start: String.Index,
                                              to end: String.Index) -> String {
         let bytes = line.utf8
@@ -915,6 +976,18 @@ struct MarkdownRenderer: Sendable {
             bytes.formIndex(after: &index)
         }
         return (state != UInt8(ascii: " "), index)
+    }
+
+    /// Where the text of a task item line starts — after the box of its
+    /// last marker, when that is a bullet (`drawnItem`'s rule) — nil for any
+    /// other line. Read on the source line, before inline Markdown, as the
+    /// document draws the box before the inline pass reads the text after
+    /// it: a quote's references, inlined ahead of the renderer
+    /// (`ReferenceLinks.inlined(quoteBody:)`), skip it the same way, so
+    /// `[x]: url` never turns a box into a link.
+    static func taskTextStart(_ line: String) -> String.Index? {
+        guard let last = itemMarkers(line).last, last.kind == .bullet else { return nil }
+        return taskBox(line, after: last)?.text
     }
 
     /// Where the spaces and tabs `line` ends with start (its end when none).
@@ -1008,21 +1081,32 @@ struct MarkdownRenderer: Sendable {
     /// number at 11/14 — as a paragraph's runs keep theirs at 14 pt. Until
     /// 1.17 the whole note was set in the plain body font (since 1.7), so
     /// `*important*`, `**bold**` and code faces were gone. Fonts only:
-    /// characters, links and colours are untouched.
+    /// characters, links and colours are untouched. A formula's run is
+    /// tagged with the note's size (`FormulaTextSizeAttribute`): its formula
+    /// is typeset to match the note (v1.17, T5c), not the body; and drawn in
+    /// the note's ink (`FormulaTextInkAttribute`: the run's own colour, the
+    /// secondary one the list gives the note).
     func footnoteLook(_ text: AttributedString) -> AttributedString {
         let ratio = scaled(12) / scaled(14)
         var result = AttributedString()
         for run in text.runs {
             var piece = AttributedString(text[run.range])
             let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
-            if let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self] {
+            let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self]
+            let size = font.map { $0.pointSize * ratio } ?? scaled(12)
+            if let font {
                 let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
                 let bold = font.fontDescriptor.symbolicTraits.contains(.bold)
                     || (traits?[.weight] as? CGFloat ?? 0) >= NSFont.Weight.semibold.rawValue
-                piece.setDualFont(size: font.pointSize * ratio, bold: bold, italic: DocumentFonts.isItalic(font),
+                piece.setDualFont(size: size, bold: bold, italic: DocumentFonts.isItalic(font),
                                   monospaced: isCode, fonts: theme.fonts)
             } else {
-                piece.setDualFont(size: scaled(12), monospaced: isCode, fonts: theme.fonts)
+                piece.setDualFont(size: size, monospaced: isCode, fonts: theme.fonts)
+            }
+            if run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil {
+                piece[FormulaTextSizeAttribute.self] = size
+                // And the note's ink: the colour its text is given next.
+                piece[FormulaTextInkAttribute.self] = true
             }
             result.append(piece)
         }
@@ -1060,29 +1144,349 @@ struct MarkdownRenderer: Sendable {
     /// one line per formula: its source on one line, tagged with
     /// `DisplayMathAttribute`, which `BlockTextConverter.makeMathString`
     /// typesets as a display formula.
+    ///
+    /// The lines are `renderedQuotedBodyLines`', which print draws one by
+    /// one: a list line is drawn as a list line outside a quote (1.17).
     func renderQuotedBody(_ content: String) -> AttributedString {
         var result = AttributedString()
-        let lines = Self.quotedBodyLines(content)
+        let lines = renderedQuotedBodyLines(content)
         for (index, line) in lines.enumerated() {
-            switch line {
-            case .blank:
-                result.append(AttributedString(" "))
-            case .text(let text):
-                result.append(renderInline(text))
-            case .displayMath(let latex):
-                // One line whatever the source's line breaks: the converter
-                // replaces the whole run, and every other consumer reads lines.
-                var source = AttributedString("$$" + latex.replacingOccurrences(of: "\n", with: " ") + "$$")
-                source.setDualFont(size: scaled(14), fonts: theme.fonts)
-                source.setDualForeground(theme.textColor)
-                source[DisplayMathAttribute.self] = latex
-                result.append(source)
-            }
+            result.append(line.text)
             if index < lines.count - 1 {
                 result.append(AttributedString("\n"))
             }
         }
         return result
+    }
+
+    /// Every shown line of a quote or alert body (`quotedBodyLines`) and how
+    /// it is drawn — screen, measurer and search (`renderQuotedBody`) and
+    /// print (`PrintableBlockquoteView`, `PrintableAlertView`) alike: a blank
+    /// line as one space, a display formula as its tagged source, a line of
+    /// text as inline Markdown — unless the body holds list lines.
+    ///
+    /// A list inside a quote or an alert is drawn as a list outside one
+    /// (1.17; until then its lines showed "- [ ]", "- " and the typed
+    /// numbers): an item line with its marker counted and hung by
+    /// `orderedMarkers`, a bullet or a task box, its text at the item's
+    /// column (`listItemColumn`), an item's later paragraph at that text —
+    /// the same `ListLayout` the document's rows use, fed by the same
+    /// nesting (`ListNesting.read`, one pass over the body's lines). Which
+    /// lines are items is the soft-break join's decision, the document's own
+    /// rule (`joinSoftBreaksIndexed`: only a bullet or `1.` with text
+    /// interrupts a paragraph; `2. x` or an empty `-` after paragraph text
+    /// is more of that text). What only looks like an item stays the text it
+    /// was: a line inside a fenced block of the body (`fenceOpening` /
+    /// `closesFence`, as the parser's `QuoteTip` reads the quote's fences),
+    /// a code span, `-x`. Every other line is the quote text it always was.
+    func renderedQuotedBodyLines(_ content: String) -> [(line: QuotedBodyLine, text: AttributedString)] {
+        quotedBodyRows(content).map { ($0.line, $0.text) }
+    }
+
+    /// `renderedQuotedBodyLines` with, for a display formula under a list
+    /// item, that item's column (v1.17): the formula is drawn in the item's
+    /// column, as a `$$` block under an item at the top level is (T7) — its
+    /// line carries the item's text x as its paragraph's indents
+    /// (`displayMathLine(_:under:)`), which the converter keeps, so it is
+    /// fitted to and centred in that column; print indents it by the item's
+    /// characters (`printedQuotedBody`). Until then it was centred on the
+    /// quote's whole body.
+    private func quotedBodyRows(_ content: String)
+        -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
+        let body = Self.quotedBodyLinesIndexed(content)
+        let hasItem = body.lines.contains { entry in
+            if case .text(let text) = entry.line { return Self.isListItem(text) }
+            return false
+        }
+        let lists = hasItem ? QuotedBodyLists(body, renderer: self) : nil
+        return body.lines.enumerated().map { row, entry in
+            switch entry.line {
+            case .blank:
+                return (entry.line, AttributedString(" "), nil)
+            case .text(let text):
+                return (entry.line, lists?.render(row: row, text, renderer: self) ?? renderInline(text), nil)
+            case .displayMath(let latex):
+                guard let column = lists?.column(ofRow: row) else { return (entry.line, displayMathLine(latex), nil) }
+                return (entry.line, displayMathLine(latex, under: column), column)
+            }
+        }
+    }
+
+    /// One line a printed quote or alert body draws (`printedQuotedBody`).
+    enum PrintedQuoteLine: Equatable {
+        /// A blank source line (a paragraph break).
+        case blank
+        /// A shown line as drawn: inline Markdown, or a list line with its
+        /// marker, box and hang (`renderedQuotedBodyLines`).
+        case text(AttributedString)
+        /// A display formula; `followsDisplay`: right after another one (two
+        /// in a row are one padding apart, as on screen); `indent`: under a
+        /// list item, where print draws the item's text (its characters'
+        /// width: print ignores the paragraph style), 0 elsewhere.
+        case formula(latex: String, followsDisplay: Bool, indent: CGFloat)
+    }
+
+    /// What print and PDF draw for a quote's or an alert's body, line by
+    /// line: the screen's lines (`renderedQuotedBodyLines`). Both print views
+    /// (`PrintableBlockquoteView`, `PrintableAlertView`) iterate this and only
+    /// choose fonts, colours and frames — the drawn text is decided HERE,
+    /// because MarkdownExport.swift is outside the test target by design and
+    /// a view that rendered the source line itself (`renderInline`, as until
+    /// 1.17) would print "- [ ]" and the typed numbers again unnoticed
+    /// (`QuoteListTests` pins this).
+    func printedQuotedBody(_ content: String) -> [PrintedQuoteLine] {
+        let rendered = quotedBodyRows(content)
+        let lines = rendered.map(\.line)
+        return rendered.enumerated().map { index, line in
+            switch line.line {
+            case .blank:
+                return .blank
+            case .text:
+                return .text(line.text)
+            case .displayMath(let latex):
+                // An item's later paragraph prints at its characters (`underItem`).
+                let indent = line.column.map { width(of: Self.indentSpaces($0.level + 1)) } ?? 0
+                return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index), indent: indent)
+            }
+        }
+    }
+
+    /// The list lines of a quote or alert body: which shown line is an item,
+    /// which an item's paragraph, which the quote's own text, and the
+    /// `ListLayout` that places them. Built only for a body with an item
+    /// line; one pass over its lines.
+    private struct QuotedBodyLists {
+        private enum Role { case item, owned(ListNesting.Owner), text }
+        private let roles: [Role]
+        private let layout: ListLayout
+
+        init(_ body: (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]), renderer: MarkdownRenderer) {
+            // The body's fenced blocks: the opening line starts a block, the
+            // lines after it, its closing one included, are its code.
+            let (opensFence, inFence) = MarkdownBlockParser.quoteBodyFences(body.raw)
+            // Who owns each source line, and how deep each item line is drawn
+            // and under which item: the document's nesting, read line by line
+            // as the definitions pre-pass reads a document. (`itemDepth` and
+            // `itemParent` describe the line just read when it is an item
+            // line — the only lines they are looked up for.)
+            var nesting = ListNesting()
+            var owners = [ListNesting.Owner?](repeating: nil, count: body.raw.count)
+            var depths = [Int?](repeating: nil, count: body.raw.count)
+            var parents = [ListNesting.Owner?](repeating: nil, count: body.raw.count)
+            for (index, line) in body.raw.enumerated() where !inFence[index] {
+                if opensFence[index] {
+                    owners[index] = nesting.block(startingAt: line)
+                } else {
+                    owners[index] = nesting.read(line, sourceLine: index)
+                    depths[index] = nesting.itemDepth
+                    parents[index] = nesting.itemParent
+                }
+            }
+            // The shown lines as the ordered walk reads them: an item line,
+            // a paragraph line, a blank; a formula or a fence's line stands
+            // in for a block (it may look like an item: `- x` in the code).
+            var lines: [String] = []
+            var lineOwners: [ListNesting.Owner?] = []
+            var lineLevels: [Int?] = []
+            var itemRows: [Int: Int] = [:]
+            var nestedItemRows: [(row: Int, parent: ListNesting.Owner)] = []
+            var roles: [Role] = []
+            for (row, entry) in body.lines.enumerated() {
+                var level: Int?
+                switch entry.line {
+                case .blank:
+                    lines.append("")
+                    lineOwners.append(nil)
+                    roles.append(.text)
+                case .displayMath:
+                    lines.append(MarkdownBlockParser.blockStandIn)
+                    lineOwners.append(owners[entry.first])
+                    // Under the item that owns it: drawn in its column.
+                    roles.append(owners[entry.first].map(Role.owned) ?? .text)
+                case .text(let text):
+                    if inFence[entry.first] || opensFence[entry.first] {
+                        lines.append(MarkdownBlockParser.blockStandIn)
+                        lineOwners.append(owners[entry.first])
+                        roles.append(.text)
+                    } else if MarkdownRenderer.isListItem(text) {
+                        lines.append(text)
+                        lineOwners.append(nil)
+                        itemRows[entry.first] = row
+                        level = depths[entry.first].map(MarkdownRenderer.listLevel(depth:))
+                        if let parent = parents[entry.first] { nestedItemRows.append((row, parent)) }
+                        roles.append(.item)
+                    } else {
+                        lines.append(text)
+                        lineOwners.append(owners[entry.first])
+                        roles.append(owners[entry.first].map(Role.owned) ?? .text)
+                    }
+                }
+                lineLevels.append(level)
+            }
+            self.roles = roles
+            self.layout = ListLayout(renderer, lines: lines, owners: lineOwners, itemRows: itemRows,
+                                     levels: lineLevels, nestedItemRows: nestedItemRows)
+        }
+
+        /// Shown line `row` (`text`): an item line with its counted marker,
+        /// an item's paragraph at its text, anything else as quote text.
+        func render(row: Int, _ text: String, renderer: MarkdownRenderer) -> AttributedString {
+            switch roles[row] {
+            case .item:
+                return renderer.renderLine(text, marker: layout.markers[row], parent: layout.parentColumn(atRow: row),
+                                           layout: layout.itemLayout(atRow: row), level: layout.level(atRow: row))
+            case .owned(let owner):
+                guard let column = layout.column(ofItem: owner) else { return renderer.renderInline(text) }
+                return renderer.renderItemParagraph(text, column: column)
+            case .text:
+                return renderer.renderInline(text)
+            }
+        }
+
+        /// The column of the item that owns shown line `row` (a display
+        /// formula's), nil when no item owns it.
+        func column(ofRow row: Int) -> ListItemColumn? {
+            guard case .owned(let owner) = roles[row] else { return nil }
+            return layout.column(ofItem: owner)
+        }
+    }
+
+    /// The ordered markers, the nested items' parents, the item lines'
+    /// layouts and the item columns of one run of shown lines — a
+    /// document's text rows with every other block standing in
+    /// (`MarkdownBlockParser.renderPendingRows`), or a quote's or an alert's
+    /// body (`renderedQuotedBodyLines`): THE one place either is worked out
+    /// from who owns which line (`ListNesting.Owner`) and how deep each item
+    /// line is drawn (`ListNesting.itemDepth` / `itemParent`).
+    ///
+    /// What keeps an ordered list going past a line that is not a list item
+    /// is OWNERSHIP, never its indentation alone: a paragraph indented two
+    /// columns under `1.` is not the item's and ends the list on GitHub, so
+    /// it restarts the count here too. The level is the owning marker's: a
+    /// paragraph of the inner item of `1. 1. a` keeps the INNER list
+    /// counting.
+    final class ListLayout {
+        /// What each line draws as its ordered marker (`orderedMarkers`).
+        private(set) var markers: [OrderedMarker?] = []
+        private let renderer: MarkdownRenderer
+        private let lines: [String]
+        private let itemRows: [Int: Int]
+        private let levels: [Int?]
+        /// The widths these layouts measure, once for the whole pass.
+        private let widths = ItemWidths()
+        private var ownedItems: [ListNesting.Owner: (row: Int, level: Int)?] = [:]
+        /// The text column of each item asked for, once per owner — placed
+        /// after the item that owns ITS line, if any (`parentColumns`).
+        private var columns: [ListNesting.Owner: ListItemColumn?] = [:]
+        /// The column of the item that owns the nested item line at a row of
+        /// `lines`: its marker never starts left of that item's text.
+        private var parentColumns: [Int: ListItemColumn] = [:]
+        /// The layout of an item line some column was read from, by row:
+        /// drawn as it is (`render(…layouts:)`), so no line is laid out twice.
+        private var layouts: [Int: ItemLineLayout] = [:]
+
+        /// `owners[i]`: the item that owns line `i` (nil for a line no item
+        /// owns, an item line included: it draws itself); `itemRows`: the
+        /// line of `lines` each item line is, by the line its `Owner` names;
+        /// `levels[i]`: item line `i`'s list level — its depth in the nesting,
+        /// `listLevel(depth:)` — nil for any other line; `nestedItemRows`:
+        /// each nested item line's row and the item that owns it, in order.
+        init(_ renderer: MarkdownRenderer, lines: [String], owners: [ListNesting.Owner?], itemRows: [Int: Int],
+             levels: [Int?], nestedItemRows: [(row: Int, parent: ListNesting.Owner)]) {
+            self.renderer = renderer
+            self.lines = lines
+            self.itemRows = itemRows
+            self.levels = levels
+            let ownerLevels: [Int?] = owners.map { owner in owner.flatMap(ownedItem)?.level }
+            markers = renderer.orderedMarkers(lines, ownerLevels: ownerLevels, levels: levels, widths: widths)
+            // In order, so an item's own parent is placed before it: one walk
+            // down the nesting, no recursion however deep it goes, each item
+            // line laid out once — a nested one here, with its parent and the
+            // pass's widths (it measures its indent as well as its marker).
+            for (row, parent) in nestedItemRows {
+                parentColumns[row] = column(ofItem: parent)
+                if parentColumns[row] != nil { _ = layout(ofRow: row) }
+            }
+        }
+
+        /// THE one reader of an owner: where its item line is in `lines` and
+        /// the list level of its marker — the line's depth plus the marker's
+        /// place on it (a nested marker's own; `itemLevel` without a depth).
+        /// Worked out once per owner — an item line can own thousands of
+        /// paragraphs, and reading its markers is as long as the line
+        /// (`- - - … x`).
+        func ownedItem(_ owner: ListNesting.Owner) -> (row: Int, level: Int)? {
+            if let known = ownedItems[owner] { return known }
+            let item = itemRows[owner.line].map { row in
+                (row: row, level: levels[row].map { level in MarkdownRenderer.listLevel(depth: level + owner.depth) }
+                    ?? MarkdownRenderer.itemLevel(lines[row], depth: owner.depth))
+            }
+            ownedItems[owner] = item
+            return item
+        }
+
+        /// The text column of the item `owner`, once per owner.
+        func column(ofItem owner: ListNesting.Owner) -> ListItemColumn? {
+            if let known = columns[owner] { return known }
+            let column = ownedItem(owner).flatMap { item in
+                layout(ofRow: item.row).map { layout in renderer.listItemColumn(layout, depth: owner.depth) }
+            }
+            columns[owner] = column
+            return column
+        }
+
+        /// Whether any item line is nested under another (`parentColumn`).
+        var hasParents: Bool { !parentColumns.isEmpty }
+        /// Whether any item line is laid out already (`laidOut`).
+        var hasLayouts: Bool { !layouts.isEmpty }
+        /// The column of the item the item line at `row` is nested under.
+        func parentColumn(atRow row: Int) -> ListItemColumn? { parentColumns[row] }
+        /// The item line at `row` as laid out for a column, if it was.
+        func laidOut(atRow row: Int) -> ItemLineLayout? { layouts[row] }
+        /// The item line at `row` laid out — once, with the pass's widths —
+        /// to be drawn as it is (a quote's body draws every item row so).
+        func itemLayout(atRow row: Int) -> ItemLineLayout? { layout(ofRow: row) }
+        /// The list level of the item line at `row` (its depth).
+        func level(atRow row: Int) -> Int? { levels[row] }
+
+        private func layout(ofRow row: Int) -> ItemLineLayout? {
+            if let known = layouts[row] { return known }
+            let layout = renderer.itemLineLayout(itemLine: lines[row], marker: markers[row],
+                                                 parent: parentColumns[row], level: levels[row], widths: widths)
+            layouts[row] = layout
+            return layout
+        }
+    }
+
+    /// A display formula's line in a quote, an alert or the footnote list
+    /// (v1.17): its source on ONE line whatever the source's line breaks
+    /// (`$$` + LaTeX + `$$`: the converter replaces the whole run, and every
+    /// other consumer reads lines), in the body font, tagged
+    /// `DisplayMathAttribute`, which `BlockTextConverter.makeMathString`
+    /// typesets as a display formula.
+    func displayMathLine(_ latex: String) -> AttributedString {
+        var source = AttributedString("$$" + latex.replacingOccurrences(of: "\n", with: " ") + "$$")
+        source.setDualFont(size: scaled(14), fonts: theme.fonts)
+        source.setDualForeground(theme.textColor)
+        source[DisplayMathAttribute.self] = latex
+        return source
+    }
+
+    /// `displayMathLine` under a list item in a quote or an alert: the
+    /// item's text x as the line's head and first-line indent, no
+    /// characters added (the converter replaces the line by the formula and
+    /// keeps its style; copy and search read the source as before). Set
+    /// through AppKit's dictionary, never the typed `ParagraphStyleAttribute`
+    /// key (NSParagraphStyle is not Sendable: a warning per use).
+    func displayMathLine(_ latex: String, under column: ListItemColumn) -> AttributedString {
+        var source = displayMathLine(latex)
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = column.textIndent
+        style.headIndent = column.textIndent
+        if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+            source.mergeAttributes(container, mergePolicy: .keepNew)
+        }
+        return source
     }
 
     /// Whether the line right before `index` is a display formula (two in a
@@ -1121,31 +1525,65 @@ struct MarkdownRenderer: Sendable {
     /// reset its state, so joining paragraph by paragraph equals joining the
     /// whole body).
     static func quotedBodyLines(_ content: String) -> [QuotedBodyLine] {
+        quotedBodyLinesIndexed(content).lines.map(\.line)
+    }
+
+    /// `quotedBodyLines` with the body's source lines (`raw`) and, for each
+    /// shown line, the source line it starts on (`first`; a paragraph's
+    /// formulas all name its first line): how the list lines of a body are
+    /// read (`renderedQuotedBodyLines`).
+    static func quotedBodyLinesIndexed(_ content: String)
+        -> (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]) {
         let raw = content.components(separatedBy: "\n")
-        guard content.contains("$$") else {
-            return joinSoftBreaks(raw).map { isBlankLine($0) ? .blank : .text($0) }
+        func shown(_ joined: [(line: String, first: Int)], from start: Int) -> [(line: QuotedBodyLine, first: Int)] {
+            joined.map { (isBlankLine($0.line) ? .blank : .text($0.line), start + $0.first) }
         }
-        var result: [QuotedBodyLine] = []
+        guard content.contains("$$") else {
+            return (raw, shown(joinSoftBreaksIndexed(raw, quoteBody: true), from: 0))
+        }
+        var result: [(line: QuotedBodyLine, first: Int)] = []
         var paragraph: [String] = []
+        var paragraphStart = 0
         func flush() {
             guard !paragraph.isEmpty else { return }
             if let formulas = displayFormulas(paragraph) {
-                result.append(contentsOf: formulas.map { .displayMath(latex: $0) })
+                result.append(contentsOf: formulas.map { (.displayMath(latex: $0), paragraphStart) })
             } else {
-                result.append(contentsOf: joinSoftBreaks(paragraph).map { isBlankLine($0) ? .blank : .text($0) })
+                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph, quoteBody: true), from: paragraphStart))
             }
             paragraph = []
         }
-        for line in raw {
+        for (index, line) in raw.enumerated() {
             if isBlankLine(line) {
                 flush()
-                result.append(.blank)
+                result.append((.blank, index))
             } else {
+                if paragraph.isEmpty { paragraphStart = index }
                 paragraph.append(line)
             }
         }
         flush()
-        return result
+        return (raw, result)
+    }
+
+    /// The indices of `raw` (a quote or alert body's lines) that
+    /// `quotedBodyLines` shows as display formulas: every line of a
+    /// paragraph made only of `$$…$$` formulas, read by
+    /// `quotedBodyLinesIndexed` itself (each formula names its paragraph's
+    /// first line; the paragraph runs to the next blank line). Empty without
+    /// `$$`.
+    static func displayFormulaLines(_ raw: [String]) -> Set<Int> {
+        guard raw.contains(where: { $0.contains("$$") }) else { return [] }
+        var found = Set<Int>()
+        for entry in quotedBodyLinesIndexed(raw.joined(separator: "\n")).lines {
+            guard case .displayMath = entry.line, !found.contains(entry.first) else { continue }
+            var index = entry.first
+            while index < raw.count, !isBlankLine(raw[index]) {
+                found.insert(index)
+                index += 1
+            }
+        }
+        return found
     }
 
     /// The formulas of a paragraph made only of `$$…$$` formulas (white space
@@ -1172,15 +1610,18 @@ struct MarkdownRenderer: Sendable {
     // A list item is one paragraph: "<indent spaces><marker> <item text>".
     // Two things have to happen for it to read as a list:
     //
-    //  1. Nesting — carried by the leading spaces in the marker prefix. It has
-    //     to live in the CHARACTERS, not in the paragraph style, because the
-    //     print/PDF pipeline renders blocks through SwiftUI `Text`, which
-    //     ignores NSParagraphStyle entirely.
+    //  1. Nesting — carried by the leading spaces in the marker prefix. It
+    //     lives in the CHARACTERS as well as in the paragraph style: copy and
+    //     search read them, and print/PDF draws them (its SwiftUI `Text`
+    //     ignores NSParagraphStyle; the prefix is drawn as written).
     //  2. A hanging indent so a wrapped item's continuation lines line up under
     //     the item text instead of falling back to the marker's own margin
     //     (which made bullets/numbers and body text share one left edge).
-    //     Only the paragraph style can express that, so the NSTextView pipeline
-    //     gets it and `Text` degrades to flush-left wrapping as before.
+    //     Only the paragraph style can express that. The NSTextView pipeline
+    //     gets it; print reads the same two numbers from it and draws the
+    //     prefix (`HangingPrefixLengthAttribute`) in its own column, the text at the
+    //     hang (`PrintedText`, 1.17) — before that a printed list wrapped
+    //     flush-left.
 
     /// Points between the text margin and a list marker, at 1.0 zoom. Separates
     /// the list from surrounding paragraphs at every nesting level.
@@ -1241,9 +1682,11 @@ struct MarkdownRenderer: Sendable {
     /// and print read the same text: `renderItemLine` puts each gap between
     /// markers on a line into a kern on the space before the nested marker,
     /// and a nested line's way past its indent to its parent's text into a
-    /// kern on its last indent space (`leadKern`: what print, which ignores
-    /// the paragraph style, draws too) plus the paragraph style's first-line
-    /// lead (the hangs, screen only). `listItemColumn` takes the text x of
+    /// kern on its last indent space (`leadKern`: the characters alone reach
+    /// it too) plus the paragraph style's first-line lead (the hangs).
+    /// Print reads that style as the window does since 1.17 (`PrintedText`:
+    /// the prefix, kerns and all, drawn from the first-line start): the
+    /// kerns change no x there either. `listItemColumn` takes the text x of
     /// each marker's item from here — one layout for the view, the measurer
     /// and the blocks an item owns.
     struct ItemLineLayout: Equatable {
@@ -1259,8 +1702,8 @@ struct MarkdownRenderer: Sendable {
         /// negative).
         var leadKern: CGFloat = 0
         /// Where the text of each marker's item starts by the characters
-        /// alone (the glyphs and their kerns, no paragraph style: what
-        /// print draws), from the line's start.
+        /// alone (the glyphs and their kerns, no paragraph style: what print
+        /// drew until 1.17), from the line's start.
         var characterTextXs: [CGFloat] = []
     }
 
@@ -1305,7 +1748,7 @@ struct MarkdownRenderer: Sendable {
                 if let parent, !spaces.isEmpty {
                     // The marker after its indent, but never left of the
                     // parent's text — on screen, and by the characters (the
-                    // parent's text as print draws it). The characters' way
+                    // parent's text by its characters alone). The characters' way
                     // past the indent is a kern on the last indent space, the
                     // rest (the hangs, screen only) the first-line lead.
                     // Neither goes negative: a text on screen is never left
@@ -1358,6 +1801,7 @@ struct MarkdownRenderer: Sendable {
         let glyphs = layout.glyphs
         let nested = glyphs.count > 1
         var attr = AttributedString(nested ? glyphs.joined() : glyphs[0])
+        let prefixLength = attr.characters.count
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
         attr.setDualForeground(item.task == true && !nested ? theme.checkboxColor : theme.textColor)
         if layout.leadKern > 0.01 {
@@ -1391,7 +1835,8 @@ struct MarkdownRenderer: Sendable {
         Self.markBreaks(&content, lead: bodyCharacters(Self.indentSpaces(layout.levels[layout.levels.count - 1] + 1)))
         attr.append(content)
         let hangWidth = layout.textXs[layout.textXs.count - 1]
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth)
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth,
+                           prefixLength: prefixLength)
         return attr
     }
 
@@ -1416,7 +1861,8 @@ struct MarkdownRenderer: Sendable {
         let textIndent: CGFloat
         /// The same text's x by the characters alone, from the line's start
         /// (`ItemLineLayout.characterTextXs`): where print, which ignores
-        /// the paragraph style, draws it.
+        /// the paragraph style, drew it until 1.17 (`PrintedText` draws by
+        /// the style since).
         var characterTextX: CGFloat = 0
     }
 
@@ -1472,13 +1918,15 @@ struct MarkdownRenderer: Sendable {
         return d == 0 ? listLevel(for: itemLine[..<markers[0].start]) : nestedLevel(markers[d], in: itemLine)
     }
 
-    /// `MarkdownBlock.listIndent` for print/PDF, which parses at 1.0 and
-    /// draws text through SwiftUI `Text`: that ignores the paragraph style,
-    /// so there is no list gutter and an item's text starts after its
-    /// marker characters alone. A block under the item (every kind with a
-    /// `listIndent`) lines up with that text by leaving the gutter out.
-    static func printedListIndent(_ listIndent: CGFloat) -> CGFloat {
-        max(0, listIndent - listGutter)
+    /// `MarkdownBlock.listIndent` for print/PDF, which parses at 1.0: the
+    /// window's inset (`BlockLayout.ListInset.leading`, at most half the
+    /// column). Print draws an item's text where the window does, gutter and
+    /// hang included (`PrintedText`), so a block the item owns (every kind
+    /// with a `listIndent`) lines up with it as on screen. `contentWidth`:
+    /// the printed column.
+    static func printedListIndent(_ listIndent: CGFloat,
+                                  contentWidth: CGFloat = PrintedText.columnWidth) -> CGFloat {
+        BlockLayout.ListInset.leading(listIndent: listIndent, contentWidth: contentWidth)
     }
 
     /// A paragraph of a list item after its first (CommonMark: indented to
@@ -1516,7 +1964,7 @@ struct MarkdownRenderer: Sendable {
         attr.append(content)
         let lead = width(of: spaces)
         applyHangingIndent(&attr, indent: max(0, column.textIndent - lead), firstLineLead: 0,
-                           hangWidth: column.textIndent - max(0, column.textIndent - lead))
+                           hangWidth: column.textIndent - max(0, column.textIndent - lead), prefixLength: spaces.count)
         return attr
     }
 
@@ -1529,18 +1977,37 @@ struct MarkdownRenderer: Sendable {
     /// marker, a definition's plain-text indent). Shared by list items and
     /// definition-list bodies so there is ONE hanging-indent mechanism.
     private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat, hangingUnder prefix: String) {
-        applyHangingIndent(&attr, indent: indent, firstLineLead: 0, hangWidth: width(of: prefix))
+        applyHangingIndent(&attr, indent: indent, firstLineLead: 0, hangWidth: width(of: prefix),
+                           prefixLength: prefix.count)
     }
 
     /// First line starts at `indent + firstLineLead`, wrapped lines at
     /// `indent + hangWidth`. `firstLineLead` is what right-aligns a narrow
     /// marker under a wider one; it is 0 whenever the item hangs under itself.
+    ///
+    /// The first `prefixLength` characters of `attr` are the ones only the
+    /// first line carries (the markers and their indent, or the indent of a
+    /// later paragraph or a definition): their count is set on the paragraph
+    /// (`HangingPrefixLengthAttribute`), so print — whose SwiftUI `Text`
+    /// ignores the paragraph style — draws them in their own column and every
+    /// line of the rest at `headIndent` (`PrintedText`), reading both numbers
+    /// from this style: never a second hang computed or a marker re-detected.
+    /// The count lies on the whole of `attr`, exactly where its style does
+    /// (`attr` is one paragraph: every caller renders one source line, and a
+    /// hard break is U+2028, never a newline), so it adds no run boundary: a
+    /// mark on the prefix alone split every item into one more run, which
+    /// every conversion and scan of the string pays for (cost bisect
+    /// 2026-11-29: 6 % of a list's measure).
     private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat,
-                                    firstLineLead: CGFloat, hangWidth: CGFloat) {
+                                    firstLineLead: CGFloat, hangWidth: CGFloat, prefixLength: Int) {
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = indent + firstLineLead
         style.headIndent = indent + hangWidth
         attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
+        if prefixLength > 0,
+           attr.characters.index(attr.startIndex, offsetBy: prefixLength, limitedBy: attr.endIndex) != nil {
+            attr[HangingPrefixLengthAttribute.self] = prefixLength
+        }
     }
 
     /// Typeset width of body-font text — the marker prefix, to size the hang.
@@ -2668,27 +3135,26 @@ struct MarkdownRenderer: Sendable {
             return nil // Unknown footnote reference, don't parse
         }
 
-        // Render as superscript number
-        let superscriptDigits: [Character: Character] = [
-            "0": "\u{2070}", "1": "\u{00B9}", "2": "\u{00B2}", "3": "\u{00B3}",
-            "4": "\u{2074}", "5": "\u{2075}", "6": "\u{2076}", "7": "\u{2077}",
-            "8": "\u{2078}", "9": "\u{2079}"
-        ]
-        let superscript = String(String(number).map { superscriptDigits[$0] ?? $0 })
-
-        var attr = AttributedString(superscript)
+        // Render as superscript number, a link to its note (v1.17 T2d): in
+        // the link colour as before, no underline — only the link is new
+        // (`FootnoteLinks`; a click goes through `handleLinkActivation`).
+        var attr = AttributedString(FootnoteLinks.superscript(number))
         attr[FootnoteNumberAttribute.self] = number
         attr.setDualFont(size: scaled(11), bold: true, fonts: theme.fonts)
         attr.setDualForeground(theme.linkColor)
+        attr.link = FootnoteLinks.noteURL(number)
+        // VoiceOver: "Footnote 2", not "superscript two".
+        FootnoteLinks.tellAccessibility(&attr, FootnoteLinks.referenceWords(number))
         return (attr, afterBracket[afterBracket.index(after: closeIndex)...])
     }
 
 }
 
 /// The number a footnote reference draws as superscript digits, for
-/// `headingAnchorText` (GitHub's heading id reads it as plain digits). Not
-/// part of the AppKit scope, so an installed NSAttributedString never
-/// carries it.
+/// `headingAnchorText` (GitHub's heading id reads it as plain digits), and
+/// what tells a reference in a text view's string (v1.17 T2d,
+/// `AttributeScopes.DocumentTextAttributes`): also one inside an outer
+/// link's text, whose link it carries. Draws nothing.
 enum FootnoteNumberAttribute: AttributedStringKey {
     typealias Value = Int
     static let name = "qmdFootnoteNumber"
@@ -2700,4 +3166,18 @@ enum FootnoteNumberAttribute: AttributedStringKey {
 enum PrintedLineLeadAttribute: AttributedStringKey {
     typealias Value = AttributedString
     static let name = "qmdPrintedLineLead"
+}
+
+/// How many characters at the start of a hanging paragraph its FIRST line
+/// alone carries — an item's markers and their indent, the indent of an
+/// item's later paragraph or of a definition, a footnote's "N. " — set where
+/// the hang is (`MarkdownRenderer.applyHangingIndent`, `FootnoteHang.apply`)
+/// on the whole paragraph, the range its paragraph style covers: print draws
+/// those characters in the marker column and the rest of the paragraph at the
+/// hang (`PrintedText`). On the paragraph, never on the prefix alone: a mark
+/// on the prefix added a run to every item (cost bisect 2026-11-29). Outside
+/// the AppKit scope: a text view never sees it.
+enum HangingPrefixLengthAttribute: AttributedStringKey {
+    typealias Value = Int
+    static let name = "qmdHangingPrefixLength"
 }

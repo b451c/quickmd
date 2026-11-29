@@ -114,9 +114,12 @@ final class HTMLBlockParsingTests: XCTestCase {
         return out.joined(separator: " ")
     }
 
-    /// The footnote list's entries ("1. text"), empty without one.
+    /// The footnote list's entries ("1. text"), empty without one — as
+    /// copied, without the back links (v1.17, `FootnoteLinksTests`).
     private func footnoteList(_ blocks: [MarkdownBlock]) -> [String] {
-        guard let last = blocks.last, let text = plainText(last), text.hasPrefix("─") else { return [] }
+        guard let last = blocks.last, case .text(let list) = last.content,
+              case let text = String(FootnoteLinks.removingBackLinks(list).characters),
+              text.hasPrefix("─") else { return [] }
         return text.components(separatedBy: "\n").dropFirst().filter { !$0.isEmpty }
     }
 
@@ -841,8 +844,9 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// (the four-space continuation style) is text here, while GitHub
     /// hides it in the item.
     func testACommentInAListInsideAQuote() {
+        // (The quote's list lines are drawn as list lines since 1.17.)
         let hidden = quotes(parse("> - item\n>\n>   <!-- x\n>\n>   y -->\n> - next"))
-        XCTAssertEqual(hidden, ["> - item | - next"])
+        XCTAssertEqual(hidden, ["> • item | • next"])
         let shown = quotes(parse("> - item\n>\n>     <!-- x\n>\n>     y -->\n> - next"))
         XCTAssertTrue(shown.first?.contains("<!-- x") == true, "\(shown)")
     }

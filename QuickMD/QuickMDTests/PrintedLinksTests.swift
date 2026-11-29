@@ -217,8 +217,8 @@ final class PrintedLinksTests: XCTestCase {
 
     // MARK: - Linked pictures
 
-    /// A folder with a 120 x 60 px picture (three fit a row), for the
-    /// exports' relative paths.
+    /// A folder with a 120 x 60 px picture (three fit a row) and a 60 x
+    /// 1 000 px one (taller than a page), for the exports' relative paths.
     private func pictureFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("PrintedLinksTests-\(UUID().uuidString)", isDirectory: true)
@@ -235,6 +235,17 @@ final class PrintedLinksTests: XCTestCase {
         NSGraphicsContext.restoreGraphicsState()
         try XCTUnwrap(rep.representation(using: .png, properties: [:]))
             .write(to: folder.appendingPathComponent("pic.png"))
+        let tall = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 60, pixelsHigh: 1000,
+                                                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                  isPlanar: false, colorSpaceName: .deviceRGB,
+                                                  bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: tall)
+        NSColor.systemTeal.setFill()
+        NSRect(x: 0, y: 0, width: 60, height: 1000).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        try XCTUnwrap(tall.representation(using: .png, properties: [:]))
+            .write(to: folder.appendingPathComponent("tall.png"))
         return folder
     }
 
@@ -299,9 +310,15 @@ final class PrintedLinksTests: XCTestCase {
     /// A picture cut by a page break is annotated on both pages, over the
     /// part each shows: every part of every picture is a link somewhere
     /// (a line of text, by contrast, is the page's that shows most of it).
+    /// Since V3 a row of pictures taller than a page is cut BETWEEN its
+    /// pictures (pictures are ink) and print caps a picture at 700 pt, under
+    /// a page: in a real export no picture is cut any more, every one is
+    /// covered whole on its page; the rule for a cut one is checked on
+    /// `visible` itself.
     func testAPictureCutByAPageIsAnnotatedOnBothPages() async throws {
         let folder = try pictureFolder()
         let markdown = (1...30).map { "[![p\($0)](pic.png)](https://example.com/p\($0))" }.joined(separator: "  \n")
+            + "\n\n[![p31](tall.png)](https://example.com/p31)\n"
         let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
             DiagramPictures.Collected()
         }
@@ -320,11 +337,22 @@ final class PrintedLinksTests: XCTestCase {
             covered[url, default: 0] += link.rect.height
             pages[url, default: []].insert(link.page)
         }
-        XCTAssertEqual(covered.count, 30, "every picture")
+        XCTAssertEqual(covered.count, 31, "every picture")
         for (url, total) in covered {
             XCTAssertGreaterThanOrEqual(total, (height[url] ?? 0) - 0.5, "\(url): every part of it")
         }
-        XCTAssertTrue(pages.values.contains { $0.count == 2 }, "a picture is cut by a page break (the case tested)")
+        XCTAssertGreaterThan(Set(found.map(\.page)).count, 1, "the pictures run over pages")
+        // A picture 100 pt tall, its top 40 pt on one page and the rest on
+        // the next: a link on both, over what each shows; a line of text the
+        // same way only on the page that shows at least half of it.
+        let rect = CGRect(x: 10, y: 0, width: 50, height: 100)
+        let first = CGRect(x: 0, y: 60, width: 500, height: 200), next = CGRect(x: 0, y: -200, width: 500, height: 260)
+        XCTAssertEqual(PrintedLinks.visible(rect, offset: .zero, clip: first, isPicture: true),
+                       CGRect(x: 10, y: 60, width: 50, height: 40))
+        XCTAssertEqual(PrintedLinks.visible(rect, offset: .zero, clip: next, isPicture: true),
+                       CGRect(x: 10, y: 0, width: 50, height: 60))
+        XCTAssertNil(PrintedLinks.visible(rect, offset: .zero, clip: first))
+        XCTAssertEqual(PrintedLinks.visible(rect, offset: .zero, clip: next), CGRect(x: 10, y: 0, width: 50, height: 60))
     }
 
     /// Placeholders are paired with their pictures by reading order, each

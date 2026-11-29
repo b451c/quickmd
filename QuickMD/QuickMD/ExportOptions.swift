@@ -268,6 +268,27 @@ struct PrintPalette {
     var formulaPage: NSColor { nsColor(page) }
     /// A table's header band over the page.
     var formulaTableHeader: NSColor { MathGround.composite(nsColor(tableHeaderBackground), over: formulaPage) }
+    /// A display formula as print draws it — a `$$` block, a quote's or an
+    /// alert's, a footnote's (`PrintableMathBlockView`): the `$$` block's
+    /// layout in a printed column `column` wide (`MathFormula.displayBlock`),
+    /// typeset at `fontSize` (a note's are smaller,
+    /// `BlockTextConverter.displayFormulaSize`) in the palette's formula ink
+    /// — or `ink`, a note's text ink (`FormulaTextInkAttribute`, resolved by
+    /// `nsColor`) — on `ground` (nil = the page; an alert's tint). The one
+    /// place every printed display formula takes its ink and ground from.
+    func displayFormula(_ latex: String, fontSize: CGFloat = BlockLayout.Math.fontSize, ink: NSColor? = nil,
+                        ground: NSColor? = nil, column: CGFloat) -> (layout: MathFormula.Typeset, box: CGRect)? {
+        MathFormula.displayBlock(latex, fontSize: fontSize, textColor: ink ?? mathText,
+                                 background: ground ?? formulaPage, columnWidth: column)
+    }
+
+    /// Whether a display formula prints as a formula (else its source): the
+    /// screen's test (`MathRendering.displayInText`), in this ink on `ground`.
+    func drawsDisplayFormula(_ latex: String, ground: NSColor? = nil) -> Bool {
+        MathRendering.displayInText(latex, fontSize: BlockLayout.Math.fontSize, textColor: mathText,
+                                    ground: ground ?? formulaPage) != nil
+    }
+
     /// An alert's body: its accent at the alert's tint over the page.
     func formulaAlert(_ kind: AlertKind) -> NSColor {
         let accent = nsColor(alertAccent(kind))

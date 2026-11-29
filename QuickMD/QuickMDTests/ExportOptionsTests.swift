@@ -405,14 +405,17 @@ final class ExportOptionsTests: XCTestCase {
             + "- [x] done\n\n[^1]: A note.\n"
         let options = ExportOptions.documentTheme(dracula)
         let prepared = await PrintPreparation.prepare(documentText: text, options: options) { _ in DiagramPictures.Collected() }
-        XCTAssertEqual(dump(prepared.blocks), dump(MarkdownBlockParser(theme: dracula, fontScale: 1).parse(text)))
+        // As paper shows it: the footnote list without its back links (T2d).
+        XCTAssertEqual(dump(prepared.blocks),
+                       dump(PrintPreparation.printable(MarkdownBlockParser(theme: dracula, fontScale: 1).parse(text))))
         XCTAssertNotEqual(dump(prepared.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
                           "the dump sees the theme")
         XCTAssertEqual(prepared.options.theme.name, ThemeName.dracula)
         XCTAssertTrue(prepared.options.isDark)
 
         let standard = await PrintPreparation.prepare(documentText: text, options: .standard()) { _ in DiagramPictures.Collected() }
-        XCTAssertEqual(dump(standard.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
+        XCTAssertEqual(dump(standard.blocks),
+                       dump(PrintPreparation.printable(MarkdownBlockParser(colorScheme: .light).parse(text))),
                        "Print and the default export: the light parse, as before")
         XCTAssertFalse(standard.options.isDark)
     }
@@ -555,9 +558,9 @@ final class ExportOptionsTests: XCTestCase {
     /// What may stay, each for a reason. An entry that no longer matches
     /// anything fails too, so the list cannot grow stale.
     private static let allowed: [(file: String, text: String, reason: String)] = [
-        ("MarkdownExport.swift", ".background(accent.opacity(BlockLayout.Alert.tintOpacity))",
+        ("MarkdownExport.swift", "Rectangle().fill(accent.opacity(BlockLayout.Alert.tintOpacity))",
          "the alert's tint of its own accent, as AlertBlockView draws it on screen: a palette role (alertAccent) "
-         + "at the screen's opacity"),
+         + "at the screen's opacity (with the bar, clipped inside the ground: K1)"),
     ]
 
     /// The files of the print path: the printable views, the page loop and
@@ -628,12 +631,17 @@ final class ExportOptionsTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: text, range: NSRange(text.startIndex..., in: text)) ?? -1
         }
-        // Both passes: every printable block through `printedBlock`.
-        XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 2, "the measuring and the drawing pass")
-        XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\("#, in: code), 2,
-                       "each pass renders its block through printedBlock (width, height, colour scheme)")
+        // Both passes: every printable block through `printedBlock` — the
+        // measuring pass, the drawing pass, a page of a long table's rows,
+        // a slice inside a tall row (R3: its rows only, its header band),
+        // and for a table row taller than a page its line cuts (the row
+        // drawn alone, or a key-value table drawn whole).
+        XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 6,
+                       "measuring, drawing, a page of rows, a slice in a tall row, a tall row's line cuts (two ways)")
+        XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\("#, in: code), 6,
+                       "each renders its block through printedBlock (width, height, colour scheme)")
         XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\([^;]*?\),\s*width: contentWidth\)"#,
-                             in: code), 2, "both passes at the page's content width: measured as drawn")
+                             in: code), 6, "all at the page's content width: measured as drawn")
         XCTAssertEqual(count(#"\.environment\(\\\.colorScheme"#, in: code), 0,
                        "the colour scheme only through printedBlock")
         // Every page begun in its colour.
@@ -658,9 +666,15 @@ final class ExportOptionsTests: XCTestCase {
                        "the outline planned when the options ask for it")
         XCTAssertEqual(count(#"PDFOutlineWriter\.write\(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin\)"#,
                              in: code), 1, "and written into the PDF")
-        XCTAssertEqual(count(#"let numbersPages = options\.pageNumbers && PageNumbers\.shows\(pageCount: pages\.count\)"#,
+        // A page is drawn as soon as it is final (J): by what the document is
+        // known to have then — two pages at least before the last block's,
+        // the whole count after it.
+        XCTAssertEqual(count(#"if options\.pageNumbers && PageNumbers\.shows\(pageCount: pagesAtLeast\) \{"#,
                              in: code), 1, "numbers only when asked, never on a one-page document")
-        XCTAssertEqual(count(#"if numbersPages \{"#, in: code), 1)
+        XCTAssertEqual(count(#"PageNumbers\.(shows|draw)\("#, in: code), 2, "decided and drawn in one place")
+        XCTAssertEqual(count(#"while drawnPages < paginator\.page \{ drawPage\(pagesAtLeast: paginator\.page \+ 1\) \}"#,
+                             in: code), 1)
+        XCTAssertEqual(count(#"while drawnPages < pageCount \{ drawPage\(pagesAtLeast: pageCount\) \}"#, in: code), 1)
         XCTAssertEqual(count(#"PDFOutlineWriter\.auxiliaryInfo\(title: options\.title\)"#, in: code), 1,
                        "the PDF's title is the options' title")
         XCTAssertEqual(count(#"title: url\.map\(ExportOptions\.title\(forSavedFile:\)\)\)"#, in: code), 1,
@@ -726,12 +740,19 @@ final class ExportOptionsTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
         }
-        XCTAssertEqual(count(#"ground: palette\.formulaTableHeader\)"#), 1, "header cells")
+        XCTAssertEqual(count(#"ground: row == nil \? palette\.formulaTableHeader : nil\)"#), 1, "header cells")
         XCTAssertEqual(count(#"private var ground: NSColor \{ options\.palette\.formulaAlert\(kind\) \}"#), 1)
-        XCTAssertEqual(count(#"(?<!back)ground: ground\)"#), 2, "an alert's lines and display formulas")
+        XCTAssertEqual(count(#"(?<!back)ground: ground\)"#), 3,
+                       "an alert's lines and display formulas, and the quoted formula's test (`drawsDisplayFormula`)")
         XCTAssertEqual(count(#"let ground = ground \?\? palette\.formulaPage"#), 1, "text: the page by default")
-        XCTAssertEqual(count(#"background: ground \?\? palette\.formulaPage\)"#), 1, "a quoted display formula")
-        XCTAssertEqual(count(#"textColor: palette\.mathText, background: palette\.formulaPage,"#), 1, "a $$ block")
+        // Every display formula — a `$$` block, a quote's, an alert's, a
+        // note's (v1.17, T5c) — through the palette's one call
+        // (`PrintPalette.displayFormula`: its ink or a note's text ink
+        // resolved on the palette's side, the ground or the page).
+        XCTAssertEqual(count(#"palette\.displayFormula\(latex, fontSize: fontSize, ink: ink\.map \{ palette\.nsColor\(\$0\) \},\s*ground: ground, column: column\)"#),
+                       1, "the printed display formula")
+        XCTAssertEqual(count(#"palette\.drawsDisplayFormula\(latex, ground: ground\)"#), 1, "a quoted display formula")
+        XCTAssertEqual(count(#"MathFormula\.displayBlock\("#), 0, "no display formula printed past the palette")
         XCTAssertEqual(count(#"\?\? palette\.mathText,\s*background: ground\)"#), 1, "inline: ink and ground")
         XCTAssertEqual(count(#"MathGround\.(tableHeader|alert|page)\("#), 0, "no ground of the window's page in print")
     }

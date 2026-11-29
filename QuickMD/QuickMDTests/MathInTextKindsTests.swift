@@ -110,6 +110,65 @@ final class MathInTextKindsTests: XCTestCase {
                        "Before\n\n$$\n\\frac{a}{b}\n$$\n\n$$\na+b\n$$")
     }
 
+    /// A `$$` line written one to three spaces in is still a display formula
+    /// wherever a paragraph's leading white space is dropped (1.17, T5k:
+    /// `MarkdownRenderer.paragraphLine`): a top-level paragraph, under a list
+    /// item, in a quote and an alert, under an item in a quote (in the
+    /// item's column, `displayMathLine(_:under:)`), and in a note's
+    /// continuation — at the note's own four columns and one to three past
+    /// them. The formula's source is untouched: the block's or the line's
+    /// LaTeX is `x^2 + 1`, and a copy of the row writes it between `$$`.
+    @MainActor
+    func testADisplayFormulaWrittenWithLeadingSpacesStaysOne() {
+        let formula = "$$x^2 + 1$$"
+        /// Every display formula of the document: its LaTeX, the copy of its
+        /// row (nil for a `$$` block, which is its own row) and its line's indent.
+        func formulas(_ markdown: String) -> [(latex: String, copy: String?, indent: CGFloat)] {
+            let blocks = parse(markdown)
+            let measured = measure(blocks, math: engine())
+            var found: [(latex: String, copy: String?, indent: CGFloat)] = []
+            for block in blocks {
+                if case .mathBlock(let latex) = block.content {
+                    found.append((latex, nil, 0))
+                    continue
+                }
+                guard let shown = measured.converted[block.id] else { continue }
+                shown.enumerateAttribute(.qmdDisplayMathSource, in: NSRange(location: 0, length: shown.length)) {
+                    value, range, _ in
+                    guard let latex = value as? String else { return }
+                    let style = shown.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+                        as? NSParagraphStyle
+                    found.append((latex, DocumentCopyBuilder.build([.text(shown)]).plain, style?.headIndent ?? 0))
+                }
+            }
+            return found
+        }
+        var checked = 0
+        for pad in ["", " ", "  ", "   "] {
+            let cases: [(String, String)] = [
+                ("paragraph", "Intro.\n\n\(pad)\(formula)\n\nAfter.\n"),
+                ("under an item", "- item\n\n  \(pad)\(formula)\n"),
+                ("quote", "> Intro.\n>\n> \(pad)\(formula)\n"),
+                ("alert", "> [!NOTE]\n> Intro.\n>\n> \(pad)\(formula)\n"),
+                ("under an item in a quote", "> - item\n>\n>   \(pad)\(formula)\n"),
+                ("note", "T[^1]\n\n[^1]: Intro.\n\n    \(pad)\(formula)\n"),
+            ]
+            for (kind, markdown) in cases {
+                let label = "\(kind), \(pad.count) spaces in"
+                let shown = formulas(markdown)
+                XCTAssertEqual(shown.map(\.latex), ["x^2 + 1"], "\(label): one display formula")
+                if let copy = shown.first?.copy {
+                    XCTAssertTrue(copy.contains("$$\nx^2 + 1\n$$"), "\(label): copied as its source: \(copy)")
+                }
+                if kind == "under an item in a quote" {
+                    XCTAssertGreaterThan(shown.first?.indent ?? 0, 8, "\(label): in the item's column")
+                }
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 24)
+    }
+
     /// GitHub keeps these as text: a `$$` that shares its paragraph with text
     /// (`<p>Before<br>$$E=mc^2$$<br>after</p>` is inline math on GitHub, see
     /// the report — the segmenter never pairs `$$`), prices, an escaped `$`.
@@ -583,6 +642,78 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: shown, width: width)
                         - BlockHeightMeasurer.exactHeight(text: tight, width: width),
                        2 * BlockLayout.Math.verticalPadding, accuracy: 0.5, "the air is laid out, so measured")
+    }
+
+    /// A quote's display formula keeps its source as written: `[^b]` in it
+    /// is LaTeX, never the footnote number marker, and `[a][r]` never a link
+    /// (v1.17, T5c; QuickMD's rule, as for a `$$` block and an inline
+    /// formula: a formula cites nothing. GitHub instead stops reading the
+    /// `$$` as math: `$$<br>x<sup>1</sup><br>$$`). Before, the quote's
+    /// `$$` lines were joined and rewritten, so the drawn LaTeX held the
+    /// marker. The quote's text around it is still inlined.
+    func testAQuotesDisplayFormulaKeepsItsSourceAsWritten() {
+        let blocks = parse("T[^b]\n\n> See [a][r] and[^b]\n>\n> $$\n> x[^b] + [a][r]\n> $$\n\n[r]: https://example.com\n[^b]: note\n")
+        guard blocks.count > 1, case .blockquote(let content, _) = blocks[1].content else {
+            return XCTFail("no quote: \(blocks.map(\.content))")
+        }
+        let lines = MarkdownRenderer.quotedBodyLines(content)
+        XCTAssertEqual(lines.last, .displayMath(latex: "x[^b] + [a][r]"))
+        guard case .text(let text)? = lines.first else { return XCTFail("\(lines)") }
+        XCTAssertTrue(text.contains("[a](<https://example.com>)"), text)
+        XCTAssertFalse(text.contains("[^b]"), text)
+        // The same in one line, and in an alert.
+        let one = parse("T[^b]\n\n> [!NOTE]\n> $$x[^b]$$\n\n[^b]: note\n")
+        guard one.count > 1, case .alert(_, let alert) = one[1].content else { return XCTFail("no alert") }
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(alert), [.displayMath(latex: "x[^b]")])
+    }
+
+    // MARK: - A note's display formula (v1.17, T5c)
+
+    /// The footnote list with a display formula in a note (`$$` paragraphs,
+    /// `FootnoteDefinitionBody.shownLines`) needs the engine: its row waits
+    /// for the main actor like a paragraph's formula, each display formula
+    /// becomes its own centred line with the `$$` block's air, typeset at
+    /// the note's size (20 x 12/14: the notes are 12 pt where the body is
+    /// 14), its inline formula at the note's 12 pt; a copy writes the display
+    /// formula back as a `$$` block and search sees one character for it.
+    /// Before 1.17 both formulas were inline at the body's 14 pt.
+    @MainActor
+    func testANotesDisplayFormulaIsItsOwnLineAtTheNotesSize() {
+        let recorder = Recorder()
+        let blocks = parse("T[^1]\n\n[^1]: Note with $y$ and\n\n    $$\n    \\frac{a}{b}\n    $$\n")
+        guard let list = blocks.last, case .text(let attributed) = list.content else { return XCTFail("no list") }
+        XCTAssertTrue(BlockTextConverter.containsInlineMath(attributed), "the list's row needs the engine")
+        let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
+        XCTAssertTrue(raw.mathPendingRows.contains(blocks.count - 1), "measured on the main actor")
+        let measured = measure(blocks, math: engine(recorder))
+        let shown = measured.converted[list.id] ?? NSAttributedString()
+        // The note's ↩ stays after its formula, on its line (T2d + T5c).
+        XCTAssertEqual(shown.string, "────────────────────────────────\n1. Note with \u{FFFC} and\n\u{FFFC}"
+                       + FootnoteLinks.backLinkText)
+        XCTAssertEqual(recorder.latex, ["y", "\\frac{a}{b}"])
+        // Inline: the note's 12 pt; display: the `$$` size at the note's ratio.
+        XCTAssertEqual(recorder.calls.map { ($0.size * 1000).rounded() / 1000 }, [12, (20 * 12 / 14 * 1000).rounded() / 1000])
+        let at = (shown.string as NSString).range(of: "\u{FFFC}", options: .backwards).location
+        let style = shown.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(style?.alignment, .center)
+        XCTAssertEqual(style?.paragraphSpacingBefore, BlockLayout.Math.verticalPadding)
+        XCTAssertEqual(style?.paragraphSpacing, BlockLayout.Math.verticalPadding)
+        XCTAssertEqual(DocumentCopyBuilder.build([.text(shown)]).plain,
+                       "────────────────────────────────\n1. Note with $y$ and\n$$\n\\frac{a}{b}\n$$")
+        let searched = DocumentSearch.displayedString(of: list, converted: [:],
+                                                      renderer: MarkdownRenderer(theme: theme, fontScale: 1))
+        XCTAssertEqual(searched, shown.string, "search, before the first layout, sees the same characters")
+        // At another zoom the sizes follow it; a quote's are the body's and the `$$` block's, exactly.
+        let zoomed = Recorder()
+        let big = parse("T[^1]\n\n[^1]: $$x$$ and $w$\n\n    $$v$$\n\n> $$z$$\n>\n> and $u$\n", fontScale: 1.5)
+        _ = measure(big, math: engine(zoomed), fontScale: 1.5)
+        XCTAssertEqual(zoomed.latex.sorted(), ["u", "v", "w", "x", "z"])
+        let expected: [String: CGFloat] = ["x": 18, "w": 18, "v": 30 * 12 / 14, "z": 30, "u": 21]
+        for call in zoomed.calls {
+            XCTAssertEqual(call.size, expected[call.latex] ?? 0, accuracy: 0.0001, call.latex)
+        }
+        XCTAssertEqual(zoomed.calls.first { $0.latex == "z" }?.size, 30, "exactly the `$$` size")
+        XCTAssertEqual(zoomed.calls.first { $0.latex == "u" }?.size, 21, "exactly the body's size")
     }
 
     /// Lays `string` out in a TextKit 1 stack `width` wide, as the views do.
