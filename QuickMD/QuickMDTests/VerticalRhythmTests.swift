@@ -2960,6 +2960,76 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertGreaterThan(atRowCut, 0, "the row after the tall one starts at its row cut")
     }
 
+    /// K's bound, a RECORDED LIMIT (rev-t8's leftover, the lead's decision
+    /// 2026-11-29): a table's row cut between its lines ends a page at the
+    /// last CLEAN line cut within `minimumStartHere` of the room's end
+    /// (`prefersCleanLineCuts`), so a row of 19 pages whose clean cuts come
+    /// every 2nd, 4th or 5th line takes 21-22 pages where the last cut that
+    /// fits would take 20 — each page ending up to 72 pt higher. Never
+    /// paginated twice to win them back: a clean cut is worth at most 72 pt
+    /// of a page, a row up to 6 000 pt loses nothing, no real document
+    /// does. Pinned so that it stays a bound (the reviewer's input: header
+    /// 30, rows 20 / tall / 20, a line cut every 17 pt): no page of the row
+    /// ends more than `minimumStartHere` above the last line cut that fits
+    /// its room, and the pages are at most the last cut's count x page /
+    /// (page - `minimumStartHere`), rounded up. Clean cuts every 6th and 8th
+    /// line (102 and 136 pt apart, more than the 72) keep a loosened limit
+    /// from passing; there only the pages that continue the row are K's —
+    /// the row's first page is V4's (`tallRowStart`: it runs into the row
+    /// to its last clean cut, or ends at the row cut), and with clean cuts
+    /// 136 pt apart it ends 102 pt above the last cut (596 against 698),
+    /// where it ended at the row cut (52) before V4.
+    func testACleanCutCostsARowsPageAtMostMinimumStartHere() throws {
+        let pageHeight: CGFloat = 712, header: CGFloat = 30, rule: CGFloat = 1
+        var outcomes: [String] = []
+        for every in [2, 3, 4, 5, 6, 8] {
+            for tall: CGFloat in [3000, 6000, 13000] {
+                let rows: [CGFloat] = [20, tall, 20]
+                let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+                let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+                var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+                block.cuts = breaks.cuts
+                block.cutOverlap = breaks.cutOverlap
+                block.repeatedHead = breaks.repeatedHead
+                block.prefersCleanLineCuts = true
+                block.rowContinuationHead = rule + 4
+                let top = header + rule + 20 + rule
+                block.lineCuts = stride(from: top + 17, to: top + tall - 4, by: 17).enumerated().map {
+                    PrintRhythm.LineCut(end: $0.element, start: $0.element, isClean: ($0.offset + 1) % every == 0)
+                }
+                var lastCut = block
+                lastCut.prefersCleanLineCuts = false
+                let slices = PrintRhythm.paginate([block], pageHeight: pageHeight)
+                let pages = (slices.last?.page ?? 0) + 1
+                let lastCutPages = (PrintRhythm.paginate([lastCut], pageHeight: pageHeight).last?.page ?? 0) + 1
+                let label = "clean every \(every), row \(Int(tall)) pt"
+                XCTAssertLessThanOrEqual(pages, Int((CGFloat(lastCutPages) * pageHeight
+                                                     / (pageHeight - PrintRhythm.minimumStartHere)).rounded(.up)), label)
+                var ends = 0
+                for slice in slices {
+                    let end = slice.offset + slice.height
+                    guard block.lineCuts.contains(where: { abs($0.end - end) <= 0.001 }),
+                          every <= 5 || slice.offset > 0 else { continue }
+                    let room = pageHeight - slice.y - slice.head
+                    let fits = try XCTUnwrap(block.lineCuts.last { $0.end > slice.offset && $0.end <= slice.offset + room })
+                    XCTAssertLessThanOrEqual(fits.end - end, PrintRhythm.minimumStartHere,
+                                             "\(label): the page \(slice.page) ends at \(end), the last cut fits at \(fits.end)")
+                    ends += 1
+                }
+                XCTAssertGreaterThanOrEqual(ends, lastCutPages - 2, "\(label): the row's pages end at its line cuts")
+                outcomes.append("\(every)/\(Int(tall)): \(pages) vs \(lastCutPages)")
+            }
+        }
+        // The limit itself, as recorded: rows up to 6 000 pt lose nothing,
+        // the 19-page row 1-2 pages with clean cuts every 2nd, 4th or 5th line.
+        XCTAssertEqual(outcomes, ["2/3000: 5 vs 5", "2/6000: 10 vs 10", "2/13000: 21 vs 20",
+                                  "3/3000: 5 vs 5", "3/6000: 10 vs 10", "3/13000: 20 vs 20",
+                                  "4/3000: 5 vs 5", "4/6000: 10 vs 10", "4/13000: 22 vs 20",
+                                  "5/3000: 5 vs 5", "5/6000: 10 vs 10", "5/13000: 21 vs 20",
+                                  "6/3000: 5 vs 5", "6/6000: 10 vs 10", "6/13000: 22 vs 20",
+                                  "8/3000: 5 vs 5", "8/6000: 10 vs 10", "8/13000: 21 vs 20"])
+    }
+
     /// V4 for rows: a row taller than a page starts in the room left below
     /// the rows before it, when a clean line cut at least
     /// `minimumStartHere` into it fits — no page holds only the header and a
