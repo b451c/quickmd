@@ -1689,12 +1689,14 @@ struct MarkdownRenderer: Sendable {
     static func quotedBodyLinesIndexed(_ content: String, codeBlocks: Bool = true)
         -> (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]) {
         let raw = content.components(separatedBy: "\n")
+        // Read only if a line asks (`isQuotedRule`).
+        var columns = ParagraphColumns(raw)
         guard codeBlocks, containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
                 || containsRun(of: UInt8(ascii: "~"), count: 3, in: content) else {
-            return (raw, textLines(raw[...]))
+            return (raw, textLines(raw[...], columns: &columns))
         }
         let fences = MarkdownBlockParser.quoteBodyFences(raw)
-        guard fences.opens.contains(true) else { return (raw, textLines(raw[...])) }
+        guard fences.opens.contains(true) else { return (raw, textLines(raw[...], columns: &columns)) }
         var result: [(line: QuotedBodyLine, first: Int)] = []
         // The lines before each block, and after the last, are text.
         var textStart = 0
@@ -1704,14 +1706,14 @@ struct MarkdownRenderer: Sendable {
                 index += 1
                 continue
             }
-            if textStart < index { result += textLines(raw[textStart..<index]) }
+            if textStart < index { result += textLines(raw[textStart..<index], columns: &columns) }
             let opening = index
             index += 1
             while index < raw.count, fences.inside[index] { index += 1 }
             result.append((quotedCodeLine(raw, opening: opening, end: index), opening))
             textStart = index
         }
-        if textStart < raw.count { result += textLines(raw[textStart...]) }
+        if textStart < raw.count { result += textLines(raw[textStart...], columns: &columns) }
         return (raw, result)
     }
 
@@ -1748,14 +1750,18 @@ struct MarkdownRenderer: Sendable {
 
     /// The shown lines of `lines` (body lines, indices as in the body):
     /// joined, a paragraph made only of `$$…$$` formulas as its formulas.
-    private static func textLines(_ lines: ArraySlice<String>) -> [(line: QuotedBodyLine, first: Int)] {
+    /// `columns`: the whole body's, for `isQuotedRule`.
+    private static func textLines(_ lines: ArraySlice<String>,
+                                  columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
         let start = lines.startIndex
         let raw = Array(lines)
         func shown(_ joined: [(line: String, first: Int)], from offset: Int) -> [(line: QuotedBodyLine, first: Int)] {
             joined.indices.map { index in
                 let line = joined[index].line
+                let previous = index > 0 ? (line: joined[index - 1].line, first: start + offset + joined[index - 1].first)
+                    : nil
                 let shown: QuotedBodyLine = isBlankLine(line) ? .blank
-                    : isQuotedRule(line, under: index > 0 ? joined[index - 1].line : nil) ? .rule(source: line)
+                    : isQuotedRule(line, under: previous, columns: &columns) ? .rule(source: line)
                     : .text(line)
                 return (shown, start + offset + joined[index].first)
             }
@@ -1802,19 +1808,71 @@ struct MarkdownRenderer: Sendable {
     /// own test of a structural line — no second reading), unless it is a
     /// Setext underline right under a line of text (`> a⏎> ---`, GitHub's
     /// heading, which a quote does not draw: it stays the text it was).
-    /// Under an item line the underline counts from the item's text
-    /// (`underlines(ownerColumn:)` with the innermost item's content
-    /// column): at that column or deeper it is inside the item (`> - a⏎>
-    /// ␣␣---`, GitHub's heading in the item: text); left of it the item
-    /// ends and the line is a rule (`> - a⏎> ---`: a list, then a rule — a
-    /// Setext underline is never an item's lazy line). `previous`: the
-    /// join's line before it, nil at the start.
-    private static func isQuotedRule(_ line: String, under previous: String?) -> Bool {
+    /// The underline counts from the content column of the item the
+    /// paragraph is in (`underlines(ownerColumn:)`): at that column or up to
+    /// three past it, it is inside the item (`> - a⏎>␣␣␣---`, GitHub's
+    /// heading in the item: text); left of it the item ends and the line is
+    /// a rule (`> - a⏎> ---`, `> - a⏎>⏎>␣␣␣b⏎> ---`: a list, then a rule —
+    /// a Setext underline is never a lazy line). Under an item line that
+    /// column is the innermost item's; under any other paragraph line it is
+    /// the item the paragraph's first line belongs to (`ParagraphColumns`,
+    /// read only here). `previous`: the join's line before it and the body
+    /// line it starts on, nil at the start.
+    private static func isQuotedRule(_ line: String, under previous: (line: String, first: Int)?,
+                                     columns: inout ParagraphColumns) -> Bool {
         guard isThematicBreak(line) else { return false }
-        guard let previous, classify(previous) != .structural else { return true }
-        let ownerColumn = itemMarkers(previous).last?.contentColumn ?? 0
-        return MarkdownBlockParser.SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) != true
+        guard let previous, classify(previous.line) != .structural,
+              let underline = MarkdownBlockParser.SetextUnderline(line) else { return true }
+        let ownerColumn = itemMarkers(previous.line).last?.contentColumn ?? columns.column(atLine: previous.first)
+        return !underline.underlines(ownerColumn: ownerColumn)
     }
+
+    /// The content column of the item each line of a quote's or an alert's
+    /// body belongs to (0 outside every item), asked before the line is
+    /// read (`QuoteBodyItems.contentColumn(owning:)`, the nesting's own
+    /// answer; a fence starts a block, its lines are skipped): what a
+    /// paragraph starting on that line counts a Setext underline from
+    /// (`isQuotedRule`). Read once per body, and only when a dashed line
+    /// right under a paragraph line that is no item line asks — and then
+    /// only a body with an item line: a quote without such a line never
+    /// reads its lines for it.
+    private struct ParagraphColumns {
+        private let body: [String]
+        private var columns: [Int]?
+
+        init(_ body: [String]) {
+            self.body = body
+        }
+
+        mutating func column(atLine line: Int) -> Int {
+            if columns == nil { columns = Self.read(body) }
+            return columns?[line] ?? 0
+        }
+
+        private static func read(_ body: [String]) -> [Int] {
+            var columns = [Int](repeating: 0, count: body.count)
+            guard body.contains(where: MarkdownRenderer.isListItem) else { return columns }
+            #if DEBUG
+            MarkdownRenderer.paragraphColumnBodiesReadForTesting += 1
+            #endif
+            let fences = MarkdownBlockParser.quoteBodyFences(body)
+            var items = MarkdownBlockParser.QuoteBodyItems()
+            for (index, line) in body.enumerated() where !fences.inside[index] {
+                columns[index] = items.contentColumn(owning: line)
+                if fences.opens[index] {
+                    items.block(startingAt: line)
+                } else {
+                    items.read(line)
+                }
+            }
+            return columns
+        }
+    }
+
+    #if DEBUG
+    /// Tests: how many bodies `ParagraphColumns` read line by line.
+    static var paragraphColumnBodiesReadForTesting = 0
+    #endif
 
     /// The fenced block of `raw` opened at `opening`, whose lines run up to
     /// `end` (exclusive; its closing line the last of them when it has one):

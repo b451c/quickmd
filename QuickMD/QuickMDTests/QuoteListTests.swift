@@ -1520,14 +1520,51 @@ final class QuoteListTests: XCTestCase {
                                   ("> 1. a\n> ---", ["1. a", margin]),
                                   ("> 1. a\n>   ---", ["1. a", margin]),
                                   ("> - a\n> b\n> ---", ["• a b", margin]),
-                                  ("> [!NOTE]\n> - a\n> ---\n> after", ["• a", margin, "after"])] {
+                                  ("> [!NOTE]\n> - a\n> ---\n> after", ["• a", margin, "after"]),
+                                  // Under a later paragraph of the item: the
+                                  // item that paragraph is in decides (GitHub
+                                  // `> - a⏎>⏎>   b⏎> ---` →
+                                  // `<ul><li><p>a</p><p>b</p></li></ul><hr>`).
+                                  ("> - a\n>\n>   b\n> ---", ["• a", " ", "    b", margin]),
+                                  ("> - a\n>\n>   b\n> c\n> ---", ["• a", " ", "    b c", margin]),
+                                  ("> 1. a\n>\n>    b\n>  ---", ["1. a", " ", "    b", margin]),
+                                  ("> [!TIP]\n> - a\n>\n>   b\n> ---", ["• a", " ", "    b", margin])] {
             let body = try quoteBody(markdown)
             XCTAssertEqual(lines(body), shown, markdown.debugDescription)
             XCTAssertEqual(ruleStyle(body)?.headIndent ?? -1, 0, "at the body's margin: \(markdown.debugDescription)")
         }
+        // …and at that item's text (or up to three columns past it) the
+        // dashes underline it: the paragraph's text they were.
+        XCTAssertEqual(lines(try quoteBody("> - a\n>\n>   b\n>   ---")), ["• a", " ", "    b", "    ---"])
+        XCTAssertEqual(lines(try quoteBody("> 1. a\n>\n>    b\n>      ---")), ["1. a", " ", "    b", "    ---"])
+        XCTAssertEqual(lines(try quoteBody("> - x\n>\n> a\n> ---")), ["• x", " ", "a", "---"], "a paragraph after the list")
+        // Under a nested item's later paragraph, at the outer item's text:
+        // the outer item's rule.
+        let nested = try quoteBody("> - a\n>   - b\n>\n>     c\n>   ---")
+        XCTAssertEqual(lines(nested).last, "    " + margin)
         for markdown in ["> ---\n> a", "> # Title\n> ---", "> a\n>\n> ---"] {
             XCTAssertTrue(try quoteBody(markdown).string.contains(Self.dashRule), markdown.debugDescription)
         }
+    }
+
+    /// What deciding a later paragraph's underline costs (work, not the
+    /// clock): the item a paragraph is in is read (`ParagraphColumns`) only
+    /// for a dashed line right under a paragraph line that is no item line,
+    /// in a body with an item line, and then once per body — never for a
+    /// quote with lists, rules and text but no such line, nor for `> a⏎>
+    /// ---` in a body without an item.
+    func testAQuoteReadsItsParagraphsItemOnlyForADashedLineUnderText() {
+        let saved = MarkdownRenderer.paragraphColumnBodiesReadForTesting
+        defer { MarkdownRenderer.paragraphColumnBodiesReadForTesting = saved }
+        let renderer = MarkdownRenderer(theme: theme)
+        MarkdownRenderer.paragraphColumnBodiesReadForTesting = 0
+        for body in ["- a\n- b\n\n  more\n\n***\n\ntext\n1. one\n\n---", "a\n---", "- a\n---", "- a\n  ---",
+                     (1...200).map { "- item \($0)\n\n  para \($0)\n\n___" }.joined(separator: "\n\n")] {
+            _ = renderer.renderQuotedBody(body)
+        }
+        XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 0)
+        _ = renderer.renderQuotedBody("- a\n\n  b\n---\n\n- c\n\n  d\n---")
+        XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 1, "once for the body")
     }
 
     /// Which lines are rules is the body's reading's (release 86be69d,
