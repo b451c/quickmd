@@ -608,41 +608,46 @@ enum PrintedLinks {
     /// with a formula not found exactly gets none. `characterBounds(at:)` is
     /// not used: past a line break its indices are not the string's (probe
     /// 2026-11-27, macOS 27.2).
+    ///
+    /// A picture splits its line into two runs of text, and PDFKit may read
+    /// those as two columns: the part before a formula with the next line,
+    /// the part after it at the end (`A formula: · is no link: . ·
+    /// squared, …`; probe 2026-11-29, macOS 27.2). A unit with pictures that
+    /// PDFKit's reading does not hold whole is looked for again in its lines
+    /// by their places (`Reading(linesOf:)`) — the whole text again, never
+    /// pieces of it.
     static func locate(_ units: [Unit], on page: PDFPage, frames: [CGRect] = []) -> Located {
         let read = Reading(string: page.string ?? "")
         var located = Located()
-        func bounds(_ range: Range<Int>) -> CGRect? {
-            let first = read.ranges[range.lowerBound], last = read.ranges[range.upperBound - 1]
-            return page.selection(for: NSRange(location: first.location,
-                                               length: NSMaxRange(last) - first.location))?.bounds(for: page)
-        }
         var claimed = Set<Int>()
-        for (unit, start) in place(units, in: read.text, bounds: bounds) {
+        func write(_ unit: Unit, at start: Int, in read: Reading) {
             let pictures = unit.links.contains { !$0.pictures.isEmpty }
                 ? pictureRects(of: unit, at: start, read: read, page: page, frames: frames, claimed: &claimed)
                 : []
             for link in unit.links {
                 var rects: [CGRect] = []
                 if !link.range.isEmpty {
-                    let first = read.ranges[start + link.range.lowerBound]
-                    let last = read.ranges[start + link.range.upperBound - 1]
-                    guard let selection = page.selection(for: NSRange(location: first.location,
-                                                                       length: NSMaxRange(last) - first.location))
-                    else { continue }
-                    rects = selection.selectionsByLine().map { $0.bounds(for: page) }.filter { !$0.isEmpty }
+                    let pieces = read.pieces(of: (start + link.range.lowerBound)..<(start + link.range.upperBound),
+                                             on: page)
+                    guard !pieces.isEmpty else { continue }
+                    rects = pieces.flatMap { $0.selectionsByLine().map { $0.bounds(for: page) } }.filter { !$0.isEmpty }
                 }
                 if !link.pictures.isEmpty {
                     let frames = link.pictures.compactMap { pictures.indices.contains($0) ? pictures[$0] : nil }
                     guard frames.count == link.pictures.count else { continue }
-                    for frame in frames {
-                        if let line = rects.firstIndex(where: { sharesLine($0, frame) }) {
-                            rects[line] = rects[line].union(frame)
-                        } else {
-                            rects.append(frame)
-                        }
+                    rects += frames
+                }
+                // One rect per line: the pieces PDFKit selects on one line
+                // and the formulas on it together.
+                var lines: [CGRect] = []
+                for rect in rects {
+                    if let line = lines.firstIndex(where: { sharesLine($0, rect) }) {
+                        lines[line] = lines[line].union(rect)
+                    } else {
+                        lines.append(rect)
                     }
                 }
-                if !rects.isEmpty { located.links.append(Placed(target: link.target, rects: rects)) }
+                if !lines.isEmpty { located.links.append(Placed(target: link.target, rects: lines)) }
             }
             // A note's place: the line its "N." starts.
             for mark in unit.marks where start + mark.offset < read.ranges.count {
@@ -651,6 +656,20 @@ enum PrintedLinks {
                     located.spots.append(Spot(name: noteDestination(mark.note), rect: line))
                 }
             }
+        }
+        let placed = place(units, in: read.text, bounds: { read.bounds(of: $0, on: page) })
+        for (unit, start) in placed { write(unit, at: start, in: read) }
+        let missing = units.filter { unit in
+            !unit.pictures.isEmpty && (!unit.links.isEmpty || !unit.marks.isEmpty)
+                && !placed.contains { $0.0 == unit }
+        }
+        guard !missing.isEmpty else { return located }
+        let lines = Reading(linesOf: page, reading: read)
+        // Every unit again, so a longer one takes its text first; only the
+        // missing ones are written.
+        for (unit, start) in place(units, in: lines.text, bounds: { lines.bounds(of: $0, on: page) })
+        where missing.contains(unit) {
+            write(unit, at: start, in: lines)
         }
         return located
     }
@@ -741,21 +760,89 @@ enum PrintedLinks {
 
     /// PDFKit's reading of a page: its characters made comparable, and for
     /// each comparable scalar the UTF-16 range of its character in the page's
-    /// string (what `PDFPage.selection(for: NSRange)` takes).
+    /// string (what `PDFPage.selection(for: NSRange)` takes) and its position
+    /// in the page's own order (`order`: itself, unless read by lines).
     struct Reading {
         var text: [Unicode.Scalar] = []
         var ranges: [NSRange] = []
+        var order: [Int] = []
 
         init(string: String) {
             var offset = 0
             for character in string {
                 let length = character.utf16.count
                 for scalar in PrintedLinks.comparable(character) {
+                    order.append(text.count)
                     text.append(scalar)
                     ranges.append(NSRange(location: offset, length: length))
                 }
                 offset += length
             }
+        }
+
+        /// `page`'s lines (PDFKit's) in the order of their places: top to
+        /// bottom, the pieces of one line (`sharesLine`) left to right — the
+        /// characters `reading` (the page's order) holds, each with its
+        /// place there.
+        init(linesOf page: PDFPage, reading: Reading) {
+            guard let all = page.selection(for: page.bounds(for: .mediaBox)) else { return }
+            let lines = all.selectionsByLine().map { ($0, $0.bounds(for: page)) }.filter { !$0.1.isEmpty }
+            var rows: [[(PDFSelection, CGRect)]] = []
+            for line in lines.sorted(by: { $0.1.maxY > $1.1.maxY }) {
+                if let last = rows.last?.first, PrintedLinks.sharesLine(last.1, line.1) {
+                    rows[rows.count - 1].append(line)
+                } else {
+                    rows.append([line])
+                }
+            }
+            var first: [Int: Int] = [:]   // a character's location -> its first scalar's position in `reading`
+            for (position, range) in reading.ranges.enumerated().reversed() { first[range.location] = position }
+            let string = (page.string ?? "") as NSString
+            for row in rows {
+                for (line, _) in row.sorted(by: { $0.1.minX < $1.1.minX }) {
+                    for index in 0..<line.numberOfTextRanges(on: page) {
+                        let range = line.range(at: index, on: page)
+                        guard range.location != NSNotFound, NSMaxRange(range) <= string.length else { continue }
+                        var offset = range.location
+                        for character in string.substring(with: range) {
+                            let length = character.utf16.count
+                            if let start = first[offset] {
+                                for (step, scalar) in PrintedLinks.comparable(character).enumerated() {
+                                    order.append(start + step)
+                                    text.append(scalar)
+                                    ranges.append(NSRange(location: offset, length: length))
+                                }
+                            }
+                            offset += length
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The selections of `positions`: one per run of them that is one
+        /// run in the page's own order too.
+        func pieces(of positions: Range<Int>, on page: PDFPage) -> [PDFSelection] {
+            guard !positions.isEmpty, positions.upperBound <= ranges.count else { return [] }
+            var pieces: [PDFSelection] = []
+            var start = positions.lowerBound
+            for position in positions {
+                let next = position + 1
+                guard next == positions.upperBound || order[next] != order[position] + 1 else { continue }
+                let first = ranges[start], last = ranges[position]
+                if let piece = page.selection(for: NSRange(location: first.location,
+                                                           length: NSMaxRange(last) - first.location)) {
+                    pieces.append(piece)
+                }
+                start = next
+            }
+            return pieces
+        }
+
+        /// Where `positions` are drawn: their pieces' bounds together.
+        func bounds(of positions: Range<Int>, on page: PDFPage) -> CGRect? {
+            let rects = pieces(of: positions, on: page).map { $0.bounds(for: page) }
+            return rects.isEmpty ? nil : rects.dropFirst().reduce(rects[0]) { $0.union($1) }
         }
     }
 

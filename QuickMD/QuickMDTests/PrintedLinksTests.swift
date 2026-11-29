@@ -792,6 +792,33 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(cell.first.map { covered(by: $0, row) }, [0], "its own cell's formula only")
     }
 
+    /// A picture splits its line into two runs of text and PDFKit may read
+    /// them as two columns — the words before the first formula with the
+    /// next line, the rest of the line after it (probe 2026-11-29): such a
+    /// paragraph is found in its lines by their places, and every link of it
+    /// keeps its annotation, the plain one too, and a link the split cuts in
+    /// two is one rect over its own words. Whether PDFKit splits a given
+    /// paragraph depends on its lines: the test asserts the outcome, and
+    /// that this paragraph is one PDFKit does read out of order.
+    func testAParagraphPDFKitReadsAsColumnsKeepsItsLinks() async throws {
+        let data = try await exportData("""
+            Plain [first](https://example.com/plain) then a link [around $x^2$ the formula](https://example.com/around), \
+            a link that is one formula [$e^{i\\pi}$](https://example.com/euler), and a formula that is no link: $a+b$.
+            """, exportOptions())
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        let read = PrintedLinks.Reading(string: page.string ?? "")
+        let text = String(String.UnicodeScalarView(read.text))
+        XCTAssertFalse(text.contains("aroundtheformula"), "PDFKit reads this paragraph out of order: \(text)")
+        let found = links(in: pdf)
+        let frames = try pictures(data)
+        XCTAssertEqual(found.compactMap { $0.url?.absoluteString },
+                       ["https://example.com/plain", "https://example.com/around", "https://example.com/euler"])
+        XCTAssertEqual(found.map(\.words), ["first", "around the formula", ""])
+        XCTAssertEqual(found.map { covered(by: $0, frames) }, [[], [0], [1]], "each its own formula")
+        XCTAssertEqual(found.map(\.rect.height).filter { $0 > 40 }, [], "one line each")
+    }
+
     /// Pictures are found only when the page draws exactly as many between
     /// the two characters as the unit lists there: two formulas drawn where
     /// one is listed (as a picture `isEmojiPicture` does not know would be)
