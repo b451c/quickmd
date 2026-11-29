@@ -535,7 +535,11 @@ struct PrintedFormulaTextBlock<Formula: View>: View {
 /// from `indent` to the column's end, padded as in the window
 /// (`BlockLayout.QuotedCode`). The box is a BACKGROUND shape, never a clip
 /// around the text: a SwiftUI clip around text can print that text in
-/// another colour in the PDF (the 1.17 near-white quote).
+/// another colour in the PDF (the 1.17 near-white quote). The text keeps
+/// its ideal height (`fixedSize`): in one layout of a quote taller than a
+/// page SwiftUI shortened it by a fraction of a point, and a `Text` a
+/// fraction short drops its last line behind an ellipsis — a code line
+/// lost from the PDF (`PrintCutTests`).
 struct PrintedQuotedCodeBlock: View {
     let text: AttributedString
     let indent: CGFloat
@@ -545,6 +549,7 @@ struct PrintedQuotedCodeBlock: View {
     var body: some View {
         Text(text)
             .foregroundColor(ink)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, BlockLayout.QuotedCode.horizontalPadding)
             .padding(.vertical, BlockLayout.QuotedCode.verticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -1132,6 +1132,85 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
+    /// A quote's code block (1.17) taller than a page is cut between its
+    /// lines as a code block is: every line printed once and in order, the
+    /// pages' text holding each once — the standard look and a dark theme.
+    func testAQuotesCodeBlockTallerThanAPageIsCutBetweenItsLines() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let lines = words("qk", 140)
+        let markdown = "> A quote with a long listing:\n>\n> ```swift\n"
+            + lines.map { "> let \($0) = \"s\" + 1" }.joined(separator: "\n") + "\n> ```\n> After the listing.\n"
+        for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+            let pdf = try await exported(markdown, options: options)
+            XCTAssertGreaterThan(pdf.pageCount, 1, label)
+            assertTextHoldsEachOnce("\(label) quoted code", pdf, groups: [lines])
+            let printed = try printedPages(in: pdf, words: lines)
+            XCTAssertEqual(lines.filter { printed[$0]?.count != 1 }, [], "\(label): every code line printed once")
+            let pages = lines.compactMap { printed[$0]?.first }
+            XCTAssertEqual(pages, pages.sorted(), "\(label): in order")
+            XCTAssertGreaterThan(Set(pages).count, 1, "\(label): over pages")
+        }
+    }
+
+    /// A quote taller than a page with a short code block, moved line by
+    /// line across the page's end: the page ends before the box, between
+    /// two of its lines or after it, every line printed once — and no page
+    /// holds a strip of the box without a line of it (the box's fill read
+    /// in a dark theme, against the page's ground, beside its short lines).
+    func testAShortQuotedCodeBlockAtAPageEndLeavesNoStripOfItsBox() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let box = words("qb", 3)
+        let paragraphs = words("qp", 30)
+        var boxRowsSeen = 0
+        for shift in 0..<12 {
+            var lines = ["> A quote taller than a page, short lines only.", ">"]
+            if shift > 0 { lines += (1..<shift).map { "> Shift \($0).\\" } + ["> Shift \(shift).", ">"] }
+            for (index, word) in paragraphs.enumerated() {
+                lines += ["> Paragraph \(word) is short,\\", "> on two lines.", ">"]
+                if index == 7 { lines += ["> ```sh"] + box.map { "> echo \($0)" } + ["> ```", ">"] }
+            }
+            let markdown = lines.joined(separator: "\n") + "\n> The end.\n"
+            for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+                let at = "\(label), shift \(shift)"
+                let pdf = try await exported(markdown, options: options)
+                XCTAssertGreaterThan(pdf.pageCount, 1, at)
+                assertTextHoldsEachOnce(at, pdf, groups: [box, paragraphs])
+                let printed = try printedPages(in: pdf, words: box)
+                XCTAssertEqual(box.filter { printed[$0]?.count != 1 }, [], "\(at): every code line printed once")
+                guard label == "Nord" else { continue }
+                // Where on each page the box's fill is: a column inside the
+                // box, right of its lines and of every paragraph line.
+                for index in 0..<pdf.pageCount {
+                    let page = try Grey(pdf, page: index)
+                    let ground = Int(page.bytes[8 * page.width + 8])
+                    let column = Int(560 * Grey.scale)
+                    var strips: [(bottom: CGFloat, top: CGFloat)] = []
+                    for row in 0..<page.height
+                    where abs(Int(page.bytes[(page.height - 1 - row) * page.width + column]) - ground) > 4 {
+                        let y = CGFloat(row) / Grey.scale
+                        if let last = strips.last, y - last.top <= 1 {
+                            strips[strips.count - 1].top = y
+                        } else {
+                            strips.append((y, y))
+                        }
+                    }
+                    let lineBounds = box.flatMap { word in
+                        pdf.findString(word, withOptions: []).compactMap { selection -> CGRect? in
+                            guard let found = selection.pages.first, pdf.index(for: found) == index else { return nil }
+                            return selection.bounds(for: found)
+                        }
+                    }
+                    for strip in strips {
+                        boxRowsSeen += 1
+                        XCTAssertTrue(lineBounds.contains { $0.midY >= strip.bottom && $0.midY <= strip.top },
+                                      "\(at), page \(index + 1): a strip of the box (\(strip)) without a line of it")
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(boxRowsSeen, 0, "the box's fill is read")
+    }
+
     /// A page drawn in grey at `scale` pixels per point (US Letter).
     private struct Grey {
         static let scale: CGFloat = 4
