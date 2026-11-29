@@ -613,6 +613,40 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(found.map(\.words).sorted(), ["cell", "plain"])
     }
 
+    // MARK: - What it costs
+
+    /// An export without links pays nothing for them: no block's text is
+    /// read for links (`PrintedLinks.unitsRead`), no scratch page is drawn
+    /// (`scratches`), and the generator lays out and draws exactly as without
+    /// links (J's counters). With links, each block's links are found ONCE —
+    /// a paragraph on three pages too — and a long table's on each of its
+    /// pages.
+    func testAnExportWithoutLinksPaysNothing() async throws {
+        let plain = "# Title\n\nPlain text with no link at all.\n\n> A quote.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+            + "```swift\nlet x = 1\n```\n\n- item one\n- item two\n"
+        var counts: [[Int]] = []
+        for links in [true, false] {
+            PrintedLinks.unitsRead.reset()
+            PrintedLinks.scratches.reset()
+            PrintedText.layoutsWork.reset()
+            PrintedLayout.measured.reset()
+            PrintedLayout.drawingRenderers.reset()
+            _ = try await exportData(plain, exportOptions(links: links))
+            counts.append([PrintedLinks.unitsRead.count, PrintedLinks.scratches.count, PrintedText.layoutsWork.count,
+                           PrintedLayout.measured.count, PrintedLayout.drawingRenderers.count])
+        }
+        XCTAssertEqual(counts[0], counts[1], "links on: the same work as links off")
+        XCTAssertEqual(counts[0][0], 0, "no text read for links")
+        XCTAssertEqual(counts[0][1], 0, "no scratch page")
+        XCTAssertGreaterThan(counts[0][3], 3, "the blocks were measured")
+
+        let long = "[" + (1...1500).map { "w\($0)" }.joined(separator: " ") + "](https://example.com/all)\n\nAfter."
+        PrintedLinks.scratches.reset()
+        let pdf = try await export(long)
+        XCTAssertGreaterThan(pdf.pageCount, 2)
+        XCTAssertEqual(PrintedLinks.scratches.count, 1, "one block with links: found once for all its pages")
+    }
+
     // MARK: - Not covered: no annotation, nothing wrong
 
     /// A formula in link text is drawn as a picture: that link gets no

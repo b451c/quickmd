@@ -207,9 +207,44 @@ enum PrintedLinks {
         }
     }
 
+    /// Whether `source` can hold a link the renderer draws: `[` (a link, a
+    /// reference, a footnote reference), `<` (an autolink), `://` and `www.`
+    /// (a bare URL) or `@` (an e-mail address) — the only ways in
+    /// (`MarkdownRenderer.renderInline`). A block's text without any of
+    /// them is never rendered again to look for links: an export without
+    /// links pays nothing for them.
+    static func mayLink(_ source: String) -> Bool {
+        source.utf8.contains { $0 == UInt8(ascii: "[") || $0 == UInt8(ascii: "<") || $0 == UInt8(ascii: "@") }
+            || source.contains("://") || source.contains("www.")
+    }
+
+    /// Whether `block` can draw a link or a note (`links(of:)` looks no
+    /// further otherwise): a text block's rendered runs say it, a quote's,
+    /// an alert's, a heading's and a table's source (`mayLink`), a picture
+    /// its link.
+    static func mayHaveLinks(_ block: MarkdownBlock) -> Bool {
+        switch block.content {
+        case .text(let attributed):
+            return block.isFootnoteList || attributed.runs.contains { $0.link != nil }
+        case .heading(_, let title, _):
+            return mayLink(title)
+        case .blockquote(let content, _), .alert(_, let content):
+            return mayLink(content)
+        case .table(let headers, let rows, _, _):
+            return headers.contains(where: mayLink) || rows.contains { $0.contains(where: mayLink) }
+        case .image(_, _, _, let link):
+            return link != nil
+        case .imageRow(let images):
+            return images.contains { $0.link != nil }
+        case .codeBlock, .mathBlock, .mermaidDiagram, .svgImage:
+            return false
+        }
+    }
+
     /// `block`'s text units and pictures; nil when it draws no link and no
     /// note.
     static func links(of block: MarkdownBlock, renderer: MarkdownRenderer, anchors: Anchors) -> BlockLinks? {
+        guard mayHaveLinks(block) else { return nil }
         var links = BlockLinks(units: units(of: block, renderer: renderer, anchors: anchors))
         switch block.content {
         case .image(let url, let alt, _, let link):
@@ -235,6 +270,9 @@ enum PrintedLinks {
     /// the view's strings (a test renders every kind and finds each unit);
     /// a unit listed but not drawn, or drawn differently, is simply not found.
     static func units(of block: MarkdownBlock, renderer: MarkdownRenderer, anchors: Anchors) -> [Unit] {
+        #if DEBUG
+        unitsRead.record()
+        #endif
         let strings: [(AttributedString, Unit.Band?)]
         switch block.content {
         case .text(let attributed):
@@ -367,6 +405,9 @@ enum PrintedLinks {
     /// one-page scratch PDF of `size` and finds its links and destinations on
     /// it: rects in the block's own PDF space (origin at its bottom left).
     static func locate(_ links: BlockLinks, size: CGSize, draw: (CGContext) -> Void) -> Located {
+        #if DEBUG
+        scratches.record()
+        #endif
         let data = NSMutableData()
         var box = CGRect(origin: .zero, size: size)
         guard let consumer = CGDataConsumer(data: data),
@@ -725,6 +766,14 @@ enum PrintedLinks {
                                    at: CGPoint(x: 0, y: min(pageHeight, shown.maxY + PDFOutlineWriter.headroom)))
         }
     }
+
+    #if DEBUG
+    /// Unit tests only: the blocks whose text was read for links (`units`)
+    /// and the scratch pages drawn to find them (`locate`) — none for an
+    /// export without links.
+    static let unitsRead = PrintedLayout.Count()
+    static let scratches = PrintedLayout.Count()
+    #endif
 }
 
 /// The links of one export (`ExportOptions.links`), found before any page
