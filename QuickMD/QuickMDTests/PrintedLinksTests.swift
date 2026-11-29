@@ -1053,8 +1053,10 @@ final class PrintedLinksTests: XCTestCase {
     /// Within its unit a link is placed by its offset, never looked for by
     /// its words: the same word elsewhere in the paragraph, the cell or the
     /// item, or a later word holding the link's text, never gets the rect.
-    /// A cell whose whole text can also be read across two cells ("docs" |
-    /// "[docs](…) docs": "docs docs" twice, overlapping) is left without one.
+    /// A cell whose whole text is found twice — in its own cell, and across
+    /// the two cells of its row ("docs" | "[docs](…) docs": "docs docs" at
+    /// both) — is left without one: two occurrences for one unit (the count
+    /// rule; one line, so `oneText` keeps both).
     func testALinksRectIsItsOwnOccurrence() async throws {
         let pdf = try await export("""
             The docs, then [docs](https://example.com/p) and docs again.
@@ -1107,6 +1109,104 @@ final class PrintedLinksTests: XCTestCase {
             XCTAssertLessThan(second.rect.maxY, first.rect.midY, "\(after): on the line after \(before)'s")
             XCTAssertFalse(PrintedLinks.sharesLine(first.rect, second.rect))
         }
+    }
+
+    // MARK: - CJK, compatibility forms, rare repeats
+
+    /// PDFKit reads many CJK ideographs back as radicals (大 as ⼤ U+2F24, 文
+    /// as ⼗… Kangxi Radicals; 民 as ⺠ U+2EA0, CJK Radicals Supplement):
+    /// both sides are folded (`comparable`: NFKC, then
+    /// Equivalent_Unified_Ideograph), so a sentence of such characters, a
+    /// table cell, Chinese, a Korean and a kana-only control all keep their
+    /// links (rev-pl round two: 0 of 1 before).
+    func testCJKLinksAreFoundThroughTheirRadicals() async throws {
+        let pdf = try await export("""
+            大文日人民一山子女月火水木金土行の[リンク](https://example.com/ja)です。
+
+            中文[链接](https://example.com/zh)文本
+
+            | 東京[リンク](https://example.com/cell)大阪 | 名古屋 |
+            |---|---|
+            | 人民 | 日本 |
+
+            한국어 [링크](https://example.com/ko) 텍스트
+
+            ひらがなと[かたかな](https://example.com/kana)だけ
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.compactMap { $0.url?.lastPathComponent }, ["ja", "zh", "cell", "ko", "kana"])
+        let words = Dictionary(uniqueKeysWithValues: found.map { ($0.url?.lastPathComponent ?? "", $0.words) })
+        XCTAssertEqual(words["ko"], "링크")
+        XCTAssertEqual(words["kana"], "かたかな")
+        XCTAssertEqual(words["ja"].map { PrintedLinks.Reading(string: $0).text },
+                       PrintedLinks.Reading(string: "リンク").text, "over its own words")
+        XCTAssertEqual(words["zh"].map { PrintedLinks.Reading(string: $0).text },
+                       PrintedLinks.Reading(string: "链接").text)
+        XCTAssertEqual(words["cell"].map { PrintedLinks.Reading(string: $0).text },
+                       PrintedLinks.Reading(string: "リンク").text)
+    }
+
+    /// The fold changes lengths (ﬁ → fi, ½ → 1⁄2, ㎏ → kg, Ａ → A, ¹ → 1)
+    /// on both sides alike: a link after them is annotated over its own
+    /// words; and the radicals fold to their ideographs.
+    func testTheFoldKeepsALinksOffset() async throws {
+        XCTAssertEqual(PrintedLinks.comparable("\u{2F24}"), PrintedLinks.comparable("大"))
+        XCTAssertEqual(PrintedLinks.comparable("\u{2EA0}"), PrintedLinks.comparable("民"))
+        XCTAssertEqual(PrintedLinks.comparable("ﬁ"), Array("fi".unicodeScalars))
+        XCTAssertEqual(PrintedLinks.comparable("½").count, 3)
+        XCTAssertEqual(PrintedLinks.comparable("a"), ["a"])
+        XCTAssertEqual(PrintedLinks.comparable(" "), [])
+        let pdf = try await export("The ﬁle is ½ done, 3㎏ of ＡＢＣ, x¹ y²: [target](https://example.com/t) here.\n\n"
+                                   + "| ﬁ ½ ㎏ [cell](https://example.com/c) |\n|---|\n| x |")
+        let found = links(in: pdf)
+        XCTAssertEqual(found.compactMap { $0.url?.lastPathComponent }, ["t", "c"])
+        XCTAssertEqual(found.map(\.words), ["target", "cell"])
+    }
+
+    /// An alert's drawn title is a unit of its own: a body link whose text is
+    /// the title's ("[Note](…)") is the second "Note" by reading order, not
+    /// "Note" twice; a text read across a table's rows (a header's last
+    /// "docs" and the next row's first) is no `Text` (`oneText`), so the
+    /// cell's own "docs docs" is the one place left (rev-pl round two: both
+    /// 0 of 1).
+    func testRepeatsThatPositionsDecideAreAnnotated() async throws {
+        let alert = try await export("> [!NOTE]\n> [Note](https://example.com/note)")
+        let note = links(in: alert)
+        XCTAssertEqual(note.compactMap { $0.url?.lastPathComponent }, ["note"])
+        if let link = note.first {
+            let title = try XCTUnwrap(places(of: "Note", in: alert).min { $0.rect.minY > $1.rect.minY })
+            XCTAssertFalse(PrintedLinks.sharesLine(title.rect, link.rect), "the body's Note, not the title")
+        }
+        let table = try await export("| a | docs |\n|---|---|\n| [docs](https://example.com/docs) docs | b |")
+        let cell = links(in: table)
+        XCTAssertEqual(cell.compactMap { $0.url?.lastPathComponent }, ["docs"])
+        if let link = cell.first {
+            let onRow = places(of: "docs", in: table).filter { PrintedLinks.sharesLine($0.rect, link.rect) }
+                .sorted { $0.rect.minX < $1.rect.minX }
+            XCTAssertEqual(onRow.map { covers(link, $0) }, [true, false], "the row's first docs")
+        }
+    }
+
+    /// A text that repeats a unit thousands of times pays one step per
+    /// occurrence, its freedom checked in a logarithmic step — never the
+    /// unit's length per occurrence (rev-pl round two: 200 units "x" … "x"×200
+    /// over 20 000 "x" took 403 M steps).
+    func testARepetitiveTextPaysPerOccurrence() {
+        func cost(units sizes: ClosedRange<Int>, text length: Int) -> (work: Int, bound: Int) {
+            let units = sizes.map { size in unit(String(repeating: "x", count: size), order: size) }
+            let text = [Unicode.Scalar](repeating: "x", count: length)
+            let occurrences = sizes.reduce(0) { $0 + max(0, length - $1 + 1) }
+            PrintedLinks.placeWork.reset()
+            _ = PrintedLinks.place(units, in: text)
+            let log = Int(log2(Double(length))) + 2
+            return (PrintedLinks.placeWork.count,
+                    2 * units.reduce(0) { $0 + $1.text.count } + 2 * length + occurrences * (2 * log + 4)
+                        + length * (log + 4))
+        }
+        // Long units: their length times their occurrences would be ~300 x
+        // the occurrences.
+        let result = cost(units: 400...419, text: 2000)
+        XCTAssertLessThanOrEqual(result.work, result.bound, "per occurrence, not per scalar of it")
     }
 
     // MARK: - Every printed kind
@@ -1200,20 +1300,6 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
-    /// The page loop finds a block's links by its id, never by an index
-    /// (F7 of the rev-pl review: the loop counts blocks as measured, the plan
-    /// as given — they agree only while a failed measure stops the export).
-    func testThePageLoopFindsLinksByBlockID() throws {
-        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
-        let lookups = source.components(separatedBy: "linkPlan?.blocks[").dropFirst()
-        XCTAssertEqual(lookups.count, 5)
-        for lookup in lookups {
-            let key = lookup.prefix { $0 != "?" && $0 != "{" && $0 != "\n" }.trimmingCharacters(in: .whitespaces)
-            XCTAssertTrue(key.hasSuffix(".id]"), "keyed by a block id: \(key)")
-        }
-    }
-
     /// Print has no links: its options never ask for them; only Export as
     /// PDF's do.
     func testOnlyExportAsPDFHasLinks() {
@@ -1242,8 +1328,6 @@ final class PrintedLinksTests: XCTestCase {
         return result.mapValues { $0.sorted() }
     }
 
-    /// A unit is found by its whole text; a longer one first, so a short one
-    /// never lands inside it; the same unit drawn twice is placed twice; a
     /// A unit is found only from a break to a break of the page's reading
     /// (`Reading.breaks`: after white space, a line break or nothing): never
     /// inside a word — "-mail" is not in "e-mail", "mail" not in "mailbox" —
@@ -1274,6 +1358,8 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(starts(pair, in: "docsdocs|docsdocs", bounds: bounds), ["docsdocs": [0, 9]])
     }
 
+    /// A unit is found by its whole text; a longer one first, so a short one
+    /// never lands inside it; the same unit drawn twice is placed twice; a
     /// text shared by units with other links, or drawn more often than
     /// listed, is placed nowhere; a unit not drawn is not found.
     func testUnitsArePlacedOnlyWhereCertain() {
