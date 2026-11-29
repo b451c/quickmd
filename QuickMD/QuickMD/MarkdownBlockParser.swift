@@ -1221,7 +1221,7 @@ struct MarkdownBlockParser: Sendable {
                                   continuesQuoteLazily(lines[i], htmlImageLine: htmlImageLine(lines, at: i) != nil,
                                                        references: referenceDefinitions)
                             else { break }
-                            groupLines.append(lines[i])
+                            groupLines.append(Self.lazyQuoteLine(lines[i]))
                             groupSourceLine = groupSourceLine ?? lineMap[i]
                             tip.takeLazy()
                             i += 1
@@ -1260,7 +1260,7 @@ struct MarkdownBlockParser: Sendable {
                                 tip.takeDefinition()
                             } else {
                                 // Read trimmed above, kept with its hard break.
-                                groupLines.append(Self.quoteLineText(nextScanner, of: lines[i]))
+                                groupLines.append(Self.lazyQuoteLine(Self.quoteLineText(nextScanner, of: lines[i])))
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
                                 tip.takeLazy()
                             }
@@ -1792,6 +1792,19 @@ struct MarkdownBlockParser: Sendable {
             }
         }
         return expanded + line[end...]
+    }
+
+    /// A lazily continued quote line (no markers, or fewer than its
+    /// group's) as the group's body holds it: the open paragraph's text,
+    /// its columns counted from where it stands. A rule's shape there is
+    /// four or more columns in (a rule would have ended the quote,
+    /// `startsNoBlock`), so it is escaped as such a line is anywhere
+    /// (`MarkdownRenderer.indentedRuleAsText`): the body would read it again
+    /// under its item, two columns past that item's text, as a rule (`> -
+    /// a⏎␣␣␣␣***` is "a ***", GitHub). Any other line as it is. The quote
+    /// branch and the definitions pre-pass both keep this.
+    static func lazyQuoteLine(_ line: String) -> String {
+        MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) ?? line
     }
 
     /// A quote line's text after its `>` markers — `afterMarkers`, read on
@@ -3428,6 +3441,7 @@ struct MarkdownBlockParser: Sendable {
                                                                  : content))
                 case .lazy:
                     tip.takeLazy()
+                    text = MarkdownBlockParser.lazyQuoteLine(text)
                 case .newGroup:
                     tip = QuoteTip()
                     comment = tip.take(String(content))
@@ -3443,7 +3457,7 @@ struct MarkdownBlockParser: Sendable {
                 tip.takeLazy()
                 quote = tip
                 paragraphOpen = true
-                quoteLine = (line, quoteLevel, quoteGroup)
+                quoteLine = (MarkdownBlockParser.lazyQuoteLine(line), quoteLevel, quoteGroup)
                 return nil
             }
             quote = nil
