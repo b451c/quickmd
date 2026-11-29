@@ -749,6 +749,38 @@ struct MarkdownRenderer: Sendable {
         isRuleRun(line[afterLeadingWhitespace(line)...])
     }
 
+    /// `isThematicBreak` where the line's container starts its content at
+    /// `containerColumn` (0 at the margin and in a quote's or an alert's
+    /// body; an item's content column inside an item): a rule is indented
+    /// three columns at most past it (CommonMark). Four or more columns past
+    /// it the line is no rule — under paragraph text it goes on with the
+    /// paragraph (`c⏎␣␣␣␣***⏎d` is "c *** d", GitHub), without one it is
+    /// indented code (`ListNesting.readIndentedCode`). Until 1.17 any indent
+    /// was a rule. Asked where the line is first decided — the block loop,
+    /// `ListNesting.text`, a quote's body (`MarkdownBlockParser.quoteBody`),
+    /// the definitions pre-pass, a footnote's lines, the lazy-line and
+    /// paragraph-end tests — which make such a line text
+    /// (`indentedRuleAsText`), so every later reader may ask `isThematicBreak`.
+    /// `containerColumn` is read only for a line of a rule's shape: most
+    /// lines are none, and finding the item a line reaches is not free.
+    static func isThematicBreak(_ line: String, containerColumn: @autoclosure () -> Int) -> Bool {
+        isThematicBreak(line) && MarkdownBlockParser.indentColumns(line) < containerColumn() + 4
+    }
+
+    /// `line` as paragraph text when it has a rule's shape but is no rule
+    /// in its container (`isThematicBreak(_:containerColumn:)`), nil for any
+    /// other line: its first character backslash-escaped, so every later
+    /// reader of the line (the soft-break join, `renderLine`, the row cut,
+    /// a quote's body) reads text, and the escape draws nothing (`\***` is
+    /// "***"). The indentation stays: indented code and a quote's body read
+    /// it as before.
+    static func indentedRuleAsText(_ line: String, containerColumn: @autoclosure () -> Int) -> String? {
+        guard isThematicBreak(line), MarkdownBlockParser.indentColumns(line) >= containerColumn() + 4 else { return nil }
+        var text = line
+        text.insert("\\", at: afterLeadingWhitespace(line))
+        return text
+    }
+
     /// The index after the spaces and tabs `line` starts with.
     private static func afterLeadingWhitespace(_ line: String) -> String.Index {
         let bytes = line.utf8
