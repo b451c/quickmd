@@ -1344,44 +1344,63 @@ final class PrintCutTests: XCTestCase {
                                             pictures: [], height: 100), [], "an empty box is no ink")
     }
 
-    /// The cut's edges keep every line out of the text of the page that
-    /// does not draw it, at the sizes print uses and beyond (PDFKit's reach
-    /// grows with the type): one block, drawn into two pages clipped at its
-    /// first clean cut — the upper page to `end`, the lower from `start` —
-    /// and read back. (At 40 pt the system font's line boxes overlap, at 28
-    /// they are 0.01 pt apart: no gap no line crosses, no cut; print draws
+    /// The cut's edges keep every line `textReach` away from the page that
+    /// does not draw it, at the sizes print uses and beyond, every cut of the
+    /// block: the strip between `end` and `start` holds no ink, the lower
+    /// line's ink starts at least PDFKit's reach below `end`, the upper
+    /// line's ends at least that above `start` — so PDFKit, which reads a
+    /// line into a page's text when the clip comes within its reach of a
+    /// glyph, reads each line into one page. The reach is the one measured
+    /// with PDFKit on macOS 27.2 for light ink (the larger; `textReach`'s
+    /// figures), written here, never computed by the code under test. Read
+    /// from the INK, the block drawn
+    /// whole at 4 px per point, never from PDFKit's text of clipped pages:
+    /// that pinned one OS's PDFKit while CI runs another (H of the rev-t8
+    /// review). (At 40 pt the system font's line boxes overlap; print draws
     /// nothing that large in a block that can be taller than a page.)
     @MainActor
     func testACutKeepsEachLineOutOfTheOtherPagesTextAtEverySize() throws {
-        // Dark ink and light ink (a dark theme's text): PDFKit reaches
-        // further for light ink.
-        for (type, ink) in [9.0, 11, 12, 14, 16, 20, 28].flatMap({ size in
-            [(CGFloat(size), Color.black), (CGFloat(size), Color(red: 0.97, green: 0.97, blue: 0.95))]
-        }) {
-            let tokens = words("lpg", 60)
-            let view = Text(tokens.joined(separator: " ")).font(.system(size: type)).foregroundColor(ink)
+        let scale = 4
+        let measuredReach: [CGFloat: CGFloat] = [9: 1.3, 11: 1.35, 12: 1.4, 14: 1.45, 16: 1.55, 20: 1.6, 28: 1.6]
+        for (type, measured) in measuredReach.sorted(by: { $0.key < $1.key }) {
+            let view = Text(words("lpg", 60).joined(separator: " ")).font(.system(size: type)).foregroundColor(.black)
                 .frame(width: 300).fixedSize(horizontal: false, vertical: true)
-            var pages: [String] = []
+            var cuts: [PrintRhythm.LineCut] = []
+            var inkRows: [Bool] = []
             ImageRenderer(content: view).render { size, draw in
-                guard let cut = PrintedLineCuts.cuts(drawing: draw, size: size).first(where: \.isClean) else { return }
-                for clip in [CGRect(x: 0, y: size.height - cut.end, width: size.width, height: cut.end),
-                             CGRect(x: 0, y: 0, width: size.width, height: size.height - cut.start)] {
-                    let data = NSMutableData()
-                    var box = CGRect(origin: .zero, size: size)
-                    guard let consumer = CGDataConsumer(data: data),
-                          let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return }
-                    context.beginPDFPage(nil)
-                    context.clip(to: clip)
-                    draw(context)
-                    context.endPDFPage()
-                    context.closePDF()
-                    pages.append(PDFDocument(data: data as Data)?.page(at: 0)?.string ?? "")
-                }
+                cuts = PrintedLineCuts.cuts(drawing: draw, size: size)
+                let width = Int(size.width) * scale, height = Int(size.height.rounded(.up)) * scale
+                guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+                context.setFillColor(gray: 1, alpha: 1)
+                context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                // The block's top at the bitmap's top (rows run top down).
+                context.translateBy(x: 0, y: CGFloat(height) - size.height * CGFloat(scale))
+                context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                draw(context)
+                guard let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return }
+                inkRows = (0..<height).map { row in (0..<width).contains { data[row * width + $0] < 250 } }
             }
-            XCTAssertEqual(pages.count, 2, "\(type) pt: a clean cut")
-            let read = pages.map { Set($0.split { !$0.isLetter && !$0.isNumber }.map(String.init)) }
-            XCTAssertEqual(tokens.filter { token in read.filter { $0.contains(token) }.count != 1 }, [],
-                           "\(type) pt: every word in the text of exactly one page")
+            let clean = cuts.filter(\.isClean)
+            XCTAssertGreaterThan(clean.count, 3, "\(type) pt: clean cuts between the lines")
+            XCTAssertFalse(inkRows.isEmpty, "\(type) pt: drawn")
+            // Less a pixel of the raster.
+            let reach = measured - 1 / CGFloat(scale)
+            func row(_ y: CGFloat) -> Int { Int((y * CGFloat(scale)).rounded()) }
+            for cut in clean {
+                let strip = row(cut.end)..<max(row(cut.end), row(cut.start))
+                XCTAssertFalse(strip.contains { inkRows[$0] }, "\(type) pt, cut at \(cut.end): no ink in the strip")
+                guard let below = (row(cut.end)..<inkRows.count).first(where: { inkRows[$0] }),
+                      let above = (0..<row(cut.start)).last(where: { inkRows[$0] }) else {
+                    XCTFail("\(type) pt, cut at \(cut.end): ink on both sides")
+                    continue
+                }
+                XCTAssertGreaterThanOrEqual(CGFloat(below) / CGFloat(scale) - cut.end, reach,
+                                            "\(type) pt, cut at \(cut.end): the lower line out of the upper page")
+                XCTAssertGreaterThanOrEqual(cut.start - CGFloat(above + 1) / CGFloat(scale), reach,
+                                            "\(type) pt, cut at \(cut.end): the upper line out of the lower page")
+            }
         }
     }
 
