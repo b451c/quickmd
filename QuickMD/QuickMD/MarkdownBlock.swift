@@ -63,7 +63,9 @@ enum AlertKind: String, Sendable, CaseIterable {
 /// a tint and kept: the floor (`ReadableRoles.floored`) is paid once per
 /// theme, never per draw. Keyed by the two colours' sRGB components, so a
 /// theme change (another page, another tint) resolves anew; at most five
-/// accents per tint, a handful of tints per theme.
+/// accents per tint, a handful of tints per theme. The views and print use
+/// `shared`; a test counting resolutions makes a cache of its own, which
+/// no earlier draw has filled.
 final class AlertTitleColors: @unchecked Sendable {
     static let shared = AlertTitleColors()
 
@@ -101,7 +103,7 @@ final class AlertTitleColors: @unchecked Sendable {
     }
 
     #if DEBUG
-    /// Tests: titles resolved so far, process-wide (a work counter).
+    /// Tests: titles this cache resolved so far (a work counter).
     var resolutionsForTesting: Int {
         lock.lock()
         defer { lock.unlock() }

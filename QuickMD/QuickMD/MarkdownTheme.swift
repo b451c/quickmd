@@ -136,9 +136,14 @@ struct MarkdownTheme: Sendable, Identifiable {
     // pinned). Where a palette's published colour did not read (audit of
     // 2026-11-27), the palette's own published tone that does (Gruvbox's
     // fg3, GitHub's gray-6), else the same hue with only its lightness moved
-    // (Nord's muted roles, Dracula's comment, the system blue of Auto);
-    // Solarized Dark's body is its own base1. The quote colour draws the
-    // bars only and is left as the palette has it.
+    // (Nord's muted roles, Dracula's comment, the system blue of Auto, the
+    // checked box of Auto light and Solarized Light on the alert tints);
+    // Solarized Dark's body is its own base1. No text role is a system
+    // colour (Auto dark's muted grey was `.gray`, the OS's systemGray:
+    // #98989D on macOS 27 read 4.40 : 1 on the header band, an older
+    // #8E8E93 would read 4.17 on the code box): what reads cannot change
+    // with the OS. The quote colour draws the bars only and is left as the
+    // palette has it.
 
     private static let _autoLight = MarkdownTheme(
         name: ThemeName.auto,
@@ -156,14 +161,14 @@ struct MarkdownTheme: Sendable, Identifiable {
         commentColor: Color(white: 0.4),
         numberColor: Color(hex: "317D31"),
         typeColor: Color(red: 0.1, green: 0.4, blue: 0.6),
-        checkboxColor: Color(hex: "00A73F")
+        checkboxColor: Color(hex: "00A03C")
     )
 
     private static let _autoDark = MarkdownTheme(
         name: ThemeName.auto,
         isDark: true,
         textColor: .white,
-        secondaryTextColor: .gray,
+        secondaryTextColor: Color(hex: "9A9A9F"),
         linkColor: Color(hex: "3A9EFF"),
         blockquoteColor: .gray,
         backgroundColor: Color(white: 0.12),
@@ -172,7 +177,7 @@ struct MarkdownTheme: Sendable, Identifiable {
         borderColor: Color.gray.opacity(0.5),
         keywordColor: Color(hex: "D46ED4"),
         stringColor: Color(red: 0.8, green: 0.6, blue: 0.4),
-        commentColor: .gray,
+        commentColor: Color(hex: "98989D"),
         numberColor: Color(red: 0.6, green: 0.8, blue: 0.6),
         typeColor: Color(red: 0.5, green: 0.8, blue: 0.9),
         checkboxColor: .green
@@ -195,7 +200,7 @@ struct MarkdownTheme: Sendable, Identifiable {
         commentColor: Color(hex: "5E6B6B"),
         numberColor: Color(hex: "C22374"),
         typeColor: Color(hex: "846300"),
-        checkboxColor: Color(hex: "849700")
+        checkboxColor: Color(hex: "7D9000")
     )
 
     // Solarized Dark — dark blue background (#002B36), light text
@@ -358,10 +363,14 @@ struct MarkdownTheme: Sendable, Identifiable {
 /// exactly as far as the ground needs; a colour that reads is drawn as
 /// written.
 ///
-/// The grounds are the ones the views paint (`grounds(of:in:)`); a role
-/// drawn on several takes the move its worst one needs. The quote colour is
-/// not a role here: it draws the quote bars (decorative, left as written)
-/// and Source Edit's tint, which the editor makes readable itself.
+/// The grounds are the ones the views paint (`grounds(of:in:)`), the
+/// role's PRIMARY ground first: the page for the text roles, the code box
+/// for the token colours. The primary ground wins; another ground is
+/// served only by a move that keeps every ground the colour reads on
+/// reading (a light theme's dark code box never drags its body text off
+/// the page). The quote colour is not a role here: it draws the quote bars
+/// (decorative, left as written) and Source Edit's tint, which the editor
+/// makes readable itself.
 enum ReadableRoles {
     /// The roles a reader reads (and the checked box, which shows a state).
     enum Role: CaseIterable {
@@ -373,29 +382,33 @@ enum ReadableRoles {
         role == .checkbox ? 3 : MathColorRule.minimumContrast
     }
 
-    /// What `role` is drawn on in `theme`, the page first:
+    /// What `role` is drawn on in `theme`, its primary ground first:
     /// - text: paragraphs, headings, quotes, table cells (page), code blocks
     ///   and inline code (code background), header cells (band), alert
     ///   bodies (each kind's tint);
-    /// - secondary text: footnotes, done items, captions, keys, rules (page);
-    ///   the code label, image placeholders, the folded hint (code
-    ///   background);
-    /// - link: the page, the header band, the alert tints;
-    /// - the five token colours: the code background (the keyword colour
-    ///   also tints Source Edit's headings, on the page);
-    /// - the checked box: the page.
+    /// - secondary text: footnotes, done items, captions, keys, rules, the
+    ///   fold arrow (page); the code label, image placeholders, the folded
+    ///   hint (code background); an image placeholder in a header cell
+    ///   (band); done items, placeholders and rules inside an alert (tints,
+    ///   1.17: lists in alerts);
+    /// - link: the page, a linked `code` chip (code background), the header
+    ///   band, the alert tints;
+    /// - the five token colours: the code background only (Source Edit's
+    ///   heading tint is the keyword colour on the page, floored by the
+    ///   editor itself, `SourceEditorController.Style.tintColors`);
+    /// - the checked box: the page, the alert tints (task lists in alerts,
+    ///   1.17).
+    /// A quote paints no ground of its own (its lists, code and headings sit
+    /// on the page or the code box); the footnotes list is on the page.
     static func grounds(of role: Role, in theme: MarkdownTheme) -> [NSColor] {
         let page = MathGround.page(theme)
         let code = MathGround.composite(NSColor(theme.codeBackgroundColor), over: page)
         let header = MathGround.tableHeader(theme)
         let alerts = AlertKind.allCases.map { MathGround.alert($0, theme: theme) }
         switch role {
-        case .text: return [page, code, header] + alerts
-        case .secondaryText: return [page, code]
-        case .link: return [page, header] + alerts
-        case .keyword: return [code, page]
-        case .string, .comment, .number, .type: return [code]
-        case .checkbox: return [page]
+        case .text, .secondaryText, .link: return [page, code, header] + alerts
+        case .keyword, .string, .comment, .number, .type: return [code]
+        case .checkbox: return [page] + alerts
         }
     }
 
@@ -413,29 +426,73 @@ enum ReadableRoles {
         }
     }
 
-    /// `color` as it must be drawn to reach `minimum` on every one of
-    /// `grounds`: the very object when it does; else its OKLCH lightness
-    /// moved, ground by ground, only as far as each needs
-    /// (`MathColorRule.adjusted`), never to less contrast on a ground than
-    /// it had there.
+    /// `color` as it must be drawn to reach `minimum` on `grounds`, the
+    /// first of them its PRIMARY ground: the very object when it reads on
+    /// all of them. Else, in order:
+    /// 1. the primary ground wins: a colour that does not read there is
+    ///    moved until it does (`move`), whatever that costs elsewhere;
+    /// 2. each other ground it does not read on, in turn, by a move from the
+    ///    colour as it now is — KEPT only if every ground the colour reads on
+    ///    still reads after it (the primary first), and never to less
+    ///    contrast on the primary when that one cannot read at all. A ground
+    ///    that cannot be served without failing another stays as the colour
+    ///    reads there (a light theme's dark code box: the body text stays as
+    ///    it reads on the page).
+    /// So a colour that reads on its primary ground never ends below the
+    /// floor on a ground it read on as written.
     static func floored(_ color: NSColor, on grounds: [NSColor],
                         minimum: CGFloat = MathColorRule.minimumContrast) -> NSColor {
+        guard let primary = grounds.first else { return color }
+        func ratio(_ drawn: NSColor, _ ground: NSColor) -> CGFloat? { MathColorRule.contrast(drawn, on: ground) }
+        // A colour or ground with no sRGB value (a pattern) is left alone, as it reads.
+        func reads(_ drawn: NSColor, _ ground: NSColor) -> Bool { (ratio(drawn, ground) ?? .infinity) >= minimum }
         var drawn = color
-        for ground in grounds {
-            guard let ratio = MathColorRule.contrast(drawn, on: ground), ratio < minimum,
-                  let srgb = drawn.usingColorSpace(.sRGB), let back = ground.usingColorSpace(.sRGB) else { continue }
-            let groundIsDark = (MathColorRule.contrast(.white, on: back) ?? 0)
-                > (MathColorRule.contrast(.black, on: back) ?? 0)
-            let made = MathColorRule.adjusted(srgb, on: back, lighter: groundIsDark, target: minimum)
-            if (MathColorRule.contrast(made, on: back) ?? 0) > ratio { drawn = made }
+        if let moved = move(drawn, toward: primary, minimum: minimum) { drawn = moved }
+        for ground in grounds.dropFirst() where !reads(drawn, ground) {
+            guard let moved = move(drawn, toward: ground, minimum: minimum) else { continue }
+            let keepsReading = grounds.allSatisfy { !reads(drawn, $0) || reads(moved, $0) }
+            let primaryNoWorse = reads(drawn, primary) || (ratio(moved, primary) ?? 0) >= (ratio(drawn, primary) ?? 0)
+            if keepsReading && primaryNoWorse { drawn = moved }
         }
         return drawn
     }
 
+    /// `color` moved just far enough to read at `minimum` on `ground`; nil
+    /// when it reads there already or no move gives it more contrast there.
+    /// A translucent colour (a theme file may say `#RRGGBBAA`) whose opaque
+    /// self reads there keeps its own sRGB and only gains alpha, exactly as
+    /// far as needed: its COMPOSITED colour reaches the floor, so a muted
+    /// translucent grey never ends brighter than the text it was muted
+    /// against. Any other colour keeps its hue and moves its OKLCH
+    /// lightness (`MathColorRule.adjusted`, which draws it opaque).
+    private static func move(_ color: NSColor, toward ground: NSColor, minimum: CGFloat) -> NSColor? {
+        guard let ratio = MathColorRule.contrast(color, on: ground), ratio < minimum,
+              let srgb = color.usingColorSpace(.sRGB), let back = ground.usingColorSpace(.sRGB) else { return nil }
+        func reaches(_ candidate: NSColor) -> Bool { (MathColorRule.contrast(candidate, on: back) ?? 0) >= minimum }
+        if srgb.alphaComponent < 1, reaches(srgb.withAlphaComponent(1)) {
+            var fails = srgb.alphaComponent, holds: CGFloat = 1
+            for _ in 0..<MathColorRule.lightnessBisections {
+                let middle = (fails + holds) / 2
+                if reaches(srgb.withAlphaComponent(middle)) { holds = middle } else { fails = middle }
+            }
+            return srgb.withAlphaComponent(holds)
+        }
+        let groundIsDark = (MathColorRule.contrast(.white, on: back) ?? 0)
+            > (MathColorRule.contrast(.black, on: back) ?? 0)
+        let made = MathColorRule.adjusted(srgb, on: back, lighter: groundIsDark, target: minimum)
+        return (MathColorRule.contrast(made, on: back) ?? 0) > ratio ? made : nil
+    }
+
     #if DEBUG
-    /// Tests: how many themes `readable` resolved (it runs once per theme
-    /// load, never per block or per draw).
-    static var resolutionsForTesting = 0
+    /// Tests: how many themes `readable` resolved ON THE CALLING THREAD (it
+    /// runs once per theme load, never per block or per draw). Per thread:
+    /// a custom theme may load off the main thread (`CustomThemeStore`'s
+    /// first use from a background `theme(named:)`), and a test reads the
+    /// count of its own loads only.
+    static var resolutionsForTesting: Int {
+        Thread.current.threadDictionary[resolutionsKey] as? Int ?? 0
+    }
+    private static let resolutionsKey = "QuickMD.ReadableRoles.resolutions"
     #endif
 
     /// `theme` with every role that does not read moved until it does
@@ -444,7 +501,7 @@ enum ReadableRoles {
     /// the fonts, the name — as it is.
     static func readable(_ theme: MarkdownTheme) -> MarkdownTheme {
         #if DEBUG
-        resolutionsForTesting += 1
+        Thread.current.threadDictionary[resolutionsKey] = resolutionsForTesting + 1
         #endif
         func resolved(_ role: Role) -> Color {
             let written = color(of: role, in: theme)

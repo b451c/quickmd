@@ -212,23 +212,158 @@ final class ReadableRolesTests: XCTestCase {
         XCTAssertEqual(contrast(drawn, page), 3, accuracy: 0.02)
     }
 
-    /// The grounds are the ones the views paint, the page first: the
-    /// secondary colour also on the code background (the code label), the
-    /// text colour on the header band and every alert tint, the keyword
-    /// colour on the page too (Source Edit's heading tint).
+    /// The grounds are the ones the views paint, the PRIMARY one first (the
+    /// page for the text roles, the code box for the token colours): text,
+    /// the secondary colour and links on the page, the code box (a code
+    /// block, the code label, a linked `code` chip), the header band (a
+    /// header cell, an image placeholder in one) and every alert tint (since
+    /// 1.17 lists in alerts: done items, placeholders); the token colours on
+    /// the code box only (Source Edit floors its own heading tint); the
+    /// checked box on the page and the alert tints (task lists in alerts).
     func testTheGroundsAreThePageTheCodeBoxTheHeaderBandAndTheAlertTints() {
         let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .light)
         let page = MathGround.page(theme)
         let code = MathGround.composite(NSColor(theme.codeBackgroundColor), over: page)
         let alerts = AlertKind.allCases.map { MathGround.alert($0, theme: theme) }
-        XCTAssertEqual(ReadableRoles.grounds(of: .text, in: theme), [page, code, MathGround.tableHeader(theme)] + alerts)
-        XCTAssertEqual(ReadableRoles.grounds(of: .secondaryText, in: theme), [page, code])
-        XCTAssertEqual(ReadableRoles.grounds(of: .link, in: theme), [page, MathGround.tableHeader(theme)] + alerts)
-        XCTAssertEqual(ReadableRoles.grounds(of: .keyword, in: theme), [code, page])
-        for role in [ReadableRoles.Role.string, .comment, .number, .type] {
+        for role in [ReadableRoles.Role.text, .secondaryText, .link] {
+            XCTAssertEqual(ReadableRoles.grounds(of: role, in: theme), [page, code, MathGround.tableHeader(theme)] + alerts,
+                           "\(role)")
+        }
+        for role in [ReadableRoles.Role.keyword, .string, .comment, .number, .type] {
             XCTAssertEqual(ReadableRoles.grounds(of: role, in: theme), [code], "\(role)")
         }
-        XCTAssertEqual(ReadableRoles.grounds(of: .checkbox, in: theme), [page])
+        XCTAssertEqual(ReadableRoles.grounds(of: .checkbox, in: theme), [page] + alerts)
+    }
+
+    /// THE rule over a grid: colours of both sides and mid tones (one of
+    /// them translucent) against a primary ground and two other grounds,
+    /// each dark, mid or light. Whatever the mix, after the floor (1) the
+    /// primary ground reads; (2) a colour that read on its primary ground
+    /// as written still reads on every ground it read on as written —
+    /// a move for one ground never pushes another below the floor; (3) a
+    /// colour that read everywhere comes back as the very object.
+    func testThePrimaryGroundWinsAndNoGroundThatReadIsPushedBelowTheFloor() {
+        let grounds = ["0D1117", "1E1E1E", "3B4252", "777777", "9A9A9A", "EEE8D5", "FFFFFF"]
+            .map { NSColor(Color(hex: $0)) }
+        let colours = ["000000", "24292F", "57606A", "777777", "8B949E", "B58900", "FF7B72", "88C0D0", "D8DEE9",
+                       "FFFFFF", "FFFFFF61", "0969DA"].map { NSColor(Color(hex: $0)) }
+        var cases = 0, moved = 0
+        for minimum in [MathColorRule.minimumContrast, 3] {
+            for colour in colours {
+                for primary in grounds {
+                    for second in grounds {
+                        for third in grounds {
+                            let all = [primary, second, third]
+                            let drawn = ReadableRoles.floored(colour, on: all, minimum: minimum)
+                            cases += 1
+                            let label = "\(colour) on \(all), minimum \(minimum)"
+                            XCTAssertGreaterThanOrEqual(contrast(drawn, primary), minimum, "the primary reads: \(label)")
+                            if contrast(colour, primary) >= minimum {
+                                for ground in all where contrast(colour, ground) >= minimum {
+                                    XCTAssertGreaterThanOrEqual(contrast(drawn, ground), minimum,
+                                                                "a ground that read still reads: \(label)")
+                                }
+                            }
+                            if all.allSatisfy({ contrast(colour, $0) >= minimum }) {
+                                XCTAssertTrue(drawn === colour, "read everywhere: as written, \(label)")
+                            } else if !(drawn === colour) {
+                                moved += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(cases, 2 * 12 * 7 * 7 * 7)
+        XCTAssertGreaterThan(moved, 1000, "the grid exercises the moves")
+    }
+
+    /// The four cases of the review (custom light theme, white page, a DARK
+    /// code box): GitHub's body text and muted grey read on the page and
+    /// cannot read on the black box without failing the page, so they stay
+    /// as written; the keyword colour reads on the code box, its only
+    /// ground, so it stays too (before the fix: #6B7178, #7C8690 at 3.70 on
+    /// the page, #CB4C47 at 3.70 on the box). A mid-grey page with text of
+    /// its own grey: the page wins, the text ends readable there (before:
+    /// #FBFBFB at 4.33).
+    func testAColourThatReadsOnItsPrimaryGroundIsNeverDraggedOffIt() throws {
+        let darkBox = """
+        {"name": "Floor Dark Box", "isDark": false, "textColor": "#24292F", "secondaryTextColor": "#57606A",
+         "linkColor": "#0969DA", "blockquoteColor": "#D0D7DE", "backgroundColor": "#FFFFFF",
+         "codeBackgroundColor": "#1E1E1E", "headerBackgroundColor": "#F6F8FA", "borderColor": "#D0D7DE",
+         "keywordColor": "#FF7B72", "stringColor": "#A5D6FF", "commentColor": "#8B949E", "numberColor": "#79C0FF",
+         "typeColor": "#D2A8FF", "checkboxColor": "#1A7F37"}
+        """
+        let dto = try JSONDecoder().decode(CustomThemeDTO.self, from: Data(darkBox.utf8))
+        let theme = dto.toTheme()
+        let page = MathGround.page(theme)
+        let box = MathGround.composite(NSColor(theme.codeBackgroundColor), over: page)
+        for (role, hex) in [(ReadableRoles.Role.text, dto.textColor), (.secondaryText, dto.secondaryTextColor),
+                            (.keyword, dto.keywordColor)] {
+            XCTAssertEqual(ReadableRoles.color(of: role, in: theme), Color(hex: hex), "\(role): as written")
+        }
+        XCTAssertEqual(contrast(NSColor(theme.textColor), page), 14.65, accuracy: 0.01)
+        XCTAssertLessThan(contrast(NSColor(theme.textColor), box), 1.2, "the box cannot be served without the page")
+        XCTAssertEqual(contrast(NSColor(theme.secondaryTextColor), page), 6.39, accuracy: 0.01)
+        XCTAssertEqual(contrast(NSColor(theme.keywordColor), box), 6.61, accuracy: 0.01)
+
+        let midGrey = """
+        {"name": "Floor Mid Grey", "isDark": false, "textColor": "#777777", "secondaryTextColor": "#777777",
+         "linkColor": "#777777", "blockquoteColor": "#777777", "backgroundColor": "#777777",
+         "codeBackgroundColor": "#1E1E1E", "headerBackgroundColor": "#F6F8FA", "borderColor": "#777777",
+         "keywordColor": "#FF7B72", "stringColor": "#A5D6FF", "commentColor": "#8B949E", "numberColor": "#79C0FF",
+         "typeColor": "#D2A8FF", "checkboxColor": "#777777"}
+        """
+        let grey = try JSONDecoder().decode(CustomThemeDTO.self, from: Data(midGrey.utf8)).toTheme()
+        let greyPage = MathGround.page(grey)
+        for role in [ReadableRoles.Role.text, .secondaryText, .link, .checkbox] {
+            XCTAssertGreaterThanOrEqual(contrast(NSColor(ReadableRoles.color(of: role, in: grey)), greyPage),
+                                        ReadableRoles.minimumContrast(of: role), "\(role): the page wins")
+        }
+    }
+
+    /// A translucent colour (`#RRGGBBAA`) is moved by its COMPOSITED colour:
+    /// it keeps its own sRGB and gains only the alpha it needs, so a muted
+    /// 38 % white on a near-black page reads at the floor instead of
+    /// becoming opaque white (18.73 : 1, brighter than the 87 % body text),
+    /// and the same in black on white. Muted text that started below the
+    /// body text never ends above it, on any ground.
+    func testATranslucentColourGainsOnlyTheAlphaItNeeds() throws {
+        let dark = """
+        {"name": "Floor Translucent Dark", "isDark": true, "textColor": "#FFFFFFDE", "secondaryTextColor": "#FFFFFF61",
+         "linkColor": "#8AB4F8", "blockquoteColor": "#FFFFFF61", "backgroundColor": "#121212",
+         "codeBackgroundColor": "#1E1E1E", "headerBackgroundColor": "#1E1E1E", "borderColor": "#FFFFFF1F",
+         "keywordColor": "#FF7B72", "stringColor": "#A5D6FF", "commentColor": "#8B949E", "numberColor": "#79C0FF",
+         "typeColor": "#D2A8FF", "checkboxColor": "#81C995"}
+        """
+        let light = """
+        {"name": "Floor Translucent Light", "isDark": false, "textColor": "#000000DE", "secondaryTextColor": "#00000061",
+         "linkColor": "#0B57D0", "blockquoteColor": "#00000061", "backgroundColor": "#FFFFFF",
+         "codeBackgroundColor": "#F6F8FA", "headerBackgroundColor": "#F6F8FA", "borderColor": "#0000001F",
+         "keywordColor": "#A40E26", "stringColor": "#0A3069", "commentColor": "#57606A", "numberColor": "#0550AE",
+         "typeColor": "#6639BA", "checkboxColor": "#1A7F37"}
+        """
+        for json in [dark, light] {
+            let dto = try JSONDecoder().decode(CustomThemeDTO.self, from: Data(json.utf8))
+            XCTAssertNil(dto.validationError)
+            let theme = dto.toTheme()
+            let grounds = ReadableRoles.grounds(of: .secondaryText, in: theme)
+            let written = try XCTUnwrap(NSColor(Color(hex: dto.secondaryTextColor)).usingColorSpace(.sRGB))
+            let drawn = try XCTUnwrap(NSColor(theme.secondaryTextColor).usingColorSpace(.sRGB))
+            let body = NSColor(theme.textColor)
+            XCTAssertLessThan(contrast(written, grounds[0]), 4, "precondition: \(dto.name)")
+            XCTAssertEqual(theme.textColor, Color(hex: dto.textColor), "\(dto.name): the body reads, as written")
+            XCTAssertEqual([drawn.redComponent, drawn.greenComponent, drawn.blueComponent],
+                           [written.redComponent, written.greenComponent, written.blueComponent], "\(dto.name): its own sRGB")
+            XCTAssertGreaterThan(drawn.alphaComponent, written.alphaComponent, "\(dto.name): more alpha")
+            XCTAssertLessThan(drawn.alphaComponent, 0.9, "\(dto.name): never opaque for it")
+            XCTAssertEqual(worst(drawn, grounds), MathColorRule.minimumContrast, accuracy: 0.02,
+                           "\(dto.name): just far enough on its worst ground")
+            for (index, ground) in grounds.enumerated() {
+                XCTAssertLessThan(contrast(drawn, ground), contrast(body, ground),
+                                  "\(dto.name): muted text stays below the body on ground \(index)")
+            }
+        }
     }
 
     // MARK: The built-in palettes
@@ -303,29 +438,49 @@ final class ReadableRolesTests: XCTestCase {
     /// An alert title's floor is paid once per accent and tint, never per
     /// draw: a hundred draws of one kind on one tint resolve it once, and
     /// the colour is the same every time (a work counter, never the clock).
-    /// The tint is one no theme paints, so this test's first draw resolves.
+    /// The count is read from a cache of the test's OWN (a fresh
+    /// `AlertTitleColors` per run), so it holds after any earlier draw of
+    /// the tint and under `-test-iterations`.
     func testAnAlertTitleIsResolvedOncePerTintNeverPerDraw() throws {
-        let tint = NSColor(srgbRed: 0.137, green: 0.161, blue: 0.209, alpha: 1)
-        let start = AlertTitleColors.shared.resolutionsForTesting
-        let first = AlertKind.note.titleColor(isDark: true, on: tint)
-        XCTAssertEqual(AlertTitleColors.shared.resolutionsForTesting, start + 1, "the first draw resolves")
+        let titles = AlertTitleColors()
+        let tint = MathGround.alert(.note, theme: MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let first = titles.color(of: NSColor(AlertKind.note.accentColor(isDark: true)), on: tint)
+        XCTAssertEqual(titles.resolutionsForTesting, 1, "the first draw resolves")
         for _ in 0..<100 {
-            XCTAssertTrue(same(AlertKind.note.titleColor(isDark: true, on: tint), first))
+            XCTAssertTrue(titles.color(of: NSColor(AlertKind.note.accentColor(isDark: true)), on: tint) === first,
+                          "the kept colour, never a new one")
         }
-        XCTAssertEqual(AlertTitleColors.shared.resolutionsForTesting, start + 1, "no draw after it resolves again")
-        _ = AlertKind.caution.titleColor(isDark: true, on: tint)
-        XCTAssertEqual(AlertTitleColors.shared.resolutionsForTesting, start + 2, "another accent is another title")
+        XCTAssertEqual(titles.resolutionsForTesting, 1, "no draw after it resolves again")
+        _ = titles.color(of: NSColor(AlertKind.caution.accentColor(isDark: true)), on: tint)
+        XCTAssertEqual(titles.resolutionsForTesting, 2, "another accent is another title")
         XCTAssertGreaterThanOrEqual(contrast(first, tint), MathColorRule.minimumContrast)
     }
     #endif
+
+    /// The views and print ask through the shared cache: whatever drew a
+    /// tint before (any test, any run), every later draw gets the very
+    /// colour object the first one got — nothing resolved again — and it is
+    /// the colour a cache of its own resolves.
+    func testTheViewsAskTheSharedCacheForAnAlertTitle() {
+        let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        for kind in AlertKind.allCases {
+            let tint = MathGround.alert(kind, theme: theme)
+            let first = kind.titleColor(isDark: true, on: tint)
+            for _ in 0..<20 {
+                XCTAssertTrue(kind.titleColor(isDark: true, on: tint) === first, "\(kind): the kept colour")
+            }
+            XCTAssertTrue(same(first, AlertTitleColors().color(of: NSColor(kind.accentColor(isDark: true)), on: tint)),
+                          "\(kind)")
+        }
+    }
 
     // MARK: The standard print
 
     /// The standard look (Print, and Export as PDF by default) reads on its
     /// paper: the code label, placeholder and caption (the palette's
     /// secondary text) on the page and on the code box, every text role of
-    /// its theme on the page or the code box it prints on, the checked box
-    /// at 3 : 1.
+    /// its theme on each ground it prints on (the page, the code box, the
+    /// header band, the alert tints), the checked box at 3 : 1.
     func testTheStandardPrintReadsOnItsPaper() {
         let options = ExportOptions.standard()
         let palette = options.palette, theme = options.theme
@@ -334,9 +489,11 @@ final class ReadableRolesTests: XCTestCase {
             let secondary = palette.nsColor(palette.secondaryText)
             XCTAssertGreaterThanOrEqual(contrast(secondary, page), MathColorRule.minimumContrast, "label on the page")
             XCTAssertGreaterThanOrEqual(contrast(secondary, box), MathColorRule.minimumContrast, "label on the code box")
+            let band = palette.formulaTableHeader, alerts = AlertKind.allCases.map(palette.formulaAlert)
             let grounds: [ReadableRoles.Role: [NSColor]] = [
-                .text: [page, box], .secondaryText: [page, box], .link: [page],
-                .keyword: [box], .string: [box], .comment: [box], .number: [box], .type: [box], .checkbox: [page],
+                .text: [page, box, band] + alerts, .secondaryText: [page, box, band] + alerts,
+                .link: [page, box, band] + alerts, .keyword: [box], .string: [box], .comment: [box], .number: [box],
+                .type: [box], .checkbox: [page] + alerts,
             ]
             for role in ReadableRoles.Role.allCases {
                 let color = palette.nsColor(ReadableRoles.color(of: role, in: theme))
@@ -485,6 +642,34 @@ final class ReadableRolesTests: XCTestCase {
         XCTAssertNil(theme.fonts.code)
     }
 
+    /// The starter palettes we publish in docs/themes/ ("download and
+    /// modify") are drawn exactly as their files say: every role reads on
+    /// each of its grounds as written, so the floor returns each one by
+    /// identity (read from the repository's own files).
+    func testEveryStarterPaletteIsDrawnAsItsFileSays() throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("docs/themes")
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        XCTAssertEqual(files.map(\.lastPathComponent), ["artificer-dark.json", "artificer-paper.json"])
+        for file in files {
+            let dto = try JSONDecoder().decode(CustomThemeDTO.self, from: Data(contentsOf: file))
+            XCTAssertNil(dto.validationError, file.lastPathComponent)
+            let theme = dto.toTheme()
+            onItsSide(theme) { assertReads(theme) }
+            let written: [ReadableRoles.Role: String] = [
+                .text: dto.textColor, .secondaryText: dto.secondaryTextColor, .link: dto.linkColor,
+                .keyword: dto.keywordColor, .string: dto.stringColor, .comment: dto.commentColor,
+                .number: dto.numberColor, .type: dto.typeColor, .checkbox: dto.checkboxColor,
+            ]
+            for role in ReadableRoles.Role.allCases {
+                let hex = try XCTUnwrap(written[role])
+                XCTAssertEqual(ReadableRoles.color(of: role, in: theme), Color(hex: hex),
+                               "\(file.lastPathComponent): \(role) as written")
+            }
+        }
+    }
+
     #if DEBUG
     /// The floor runs once per theme load, never per block, per row or per
     /// draw: parsing, measuring and rendering a document in a loaded custom
@@ -508,6 +693,19 @@ final class ReadableRolesTests: XCTestCase {
         XCTAssertGreaterThan(blocks.count, 200)
         _ = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700, math: nil)
         XCTAssertEqual(ReadableRoles.resolutionsForTesting, start + 1, "nothing more per block")
+        // Counted per thread: a load elsewhere (`CustomThemeStore` from a
+        // background `theme(named:)`) is that thread's, never this test's.
+        final class Count: @unchecked Sendable { var value = -1 }
+        let elsewhere = DispatchSemaphore(value: 0), there = Count()
+        Thread.detachNewThread {
+            let before = ReadableRoles.resolutionsForTesting
+            _ = dto.toTheme()
+            there.value = ReadableRoles.resolutionsForTesting - before
+            elsewhere.signal()
+        }
+        elsewhere.wait()
+        XCTAssertEqual(there.value, 1, "the other thread counts its own load")
+        XCTAssertEqual(ReadableRoles.resolutionsForTesting, start + 1, "and this thread's count is untouched")
     }
     #endif
 

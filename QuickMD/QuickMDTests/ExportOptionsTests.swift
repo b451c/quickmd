@@ -276,8 +276,8 @@ final class ExportOptionsTests: XCTestCase {
         }
     }
 
-    /// The Auto palettes use system colours (`.gray` quotes, Auto dark's
-    /// `.gray` secondary and `.green` box; `.blue` here as the clearest
+    /// The Auto palettes use system colours (`.gray` quotes and borders,
+    /// Auto dark's `.green` box; `.blue` here as the clearest
     /// case): AppKit resolves them under the current appearance unless
     /// told. A themed palette resolves them on ITS side; the standard one
     /// converts as before 1.17.

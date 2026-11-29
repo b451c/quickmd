@@ -117,6 +117,9 @@ enum MathColorRule {
     /// (a mid-tone box); black or white when neither can. Hue kept, chroma
     /// kept unless sRGB cannot hold it at that lightness (then the most it
     /// can, same lightness and hue). Two fixed bisections: deterministic.
+    /// `written`'s alpha is not read and the result is opaque: a formula's
+    /// colours are; a translucent theme colour gains alpha first instead
+    /// (`ReadableRoles.move`).
     static func adjusted(_ written: NSColor, on ground: NSColor, lighter: Bool,
                          target: CGFloat = minimumContrast) -> NSColor {
         let start = OKLCH(written)
