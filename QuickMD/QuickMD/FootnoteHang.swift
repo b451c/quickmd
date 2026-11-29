@@ -14,7 +14,7 @@ import AppKit
 /// the measurer lay out the same string, so measured == drawn. Print / PDF
 /// draw SwiftUI `Text`, which ignores the style; they hang the notes through
 /// `PrintedText`, which reads both numbers from this style and finds the
-/// number by its mark (`HangingPrefixAttribute`, set here on the "N. "), and
+/// number by its count (`HangingPrefixLengthAttribute`, set here for the "N. "), and
 /// measure them with it (`PrintedText.measured`): never a second hang
 /// computed. AppKit scope only, the documented NSParagraphStyle exception to
 /// the dual-scope rule.
@@ -30,8 +30,8 @@ enum FootnoteHang {
     /// paragraphs, its back link and the newline that ends it — at `hang`:
     /// the first paragraph starts `hang - prefixWidth` in (the number
     /// right-aligned), every other line of the note at `hang`. Its first
-    /// `prefixLength` characters (the "N. ") are marked as the first line's
-    /// prefix (`HangingPrefixAttribute`), so print draws them in the number
+    /// `prefixLength` characters (the "N. ") are the first line's prefix, a
+    /// count on the first paragraph (`HangingPrefixLengthAttribute`), so print draws them in the number
     /// column and the note's text at `hang`: `firstLineHeadIndent` +
     /// `prefixWidth` = `headIndent`, print's invariant, holds by
     /// construction. The note's later lines (equal indents, no mark) print
@@ -45,12 +45,14 @@ enum FootnoteHang {
     /// display formula's) keeps everything else and is copied, never changed
     /// in place.
     static func apply(to note: inout AttributedString, prefixLength: Int = 0, prefixWidth: CGFloat, hang: CGFloat) {
-        if prefixLength > 0,
-           let prefixEnd = note.characters.index(note.startIndex, offsetBy: prefixLength, limitedBy: note.endIndex) {
-            note[note.startIndex..<prefixEnd][HangingPrefixAttribute.self] = true
-        }
         let characters = note.characters
         let laterStart = characters.firstIndex(of: "\n").map { characters.index(after: $0) } ?? note.endIndex
+        // The count on the first paragraph, the range its style covers (set
+        // below): it adds no run boundary.
+        if prefixLength > 0,
+           note.characters.index(note.startIndex, offsetBy: prefixLength, limitedBy: note.endIndex) != nil {
+            note[note.startIndex..<laterStart][HangingPrefixLengthAttribute.self] = prefixLength
+        }
         // Every part is read before anything is written: the characters
         // never change, so the ranges stay the note's.
         let appKit = try? NSAttributedString(note, including: \.appKit)
