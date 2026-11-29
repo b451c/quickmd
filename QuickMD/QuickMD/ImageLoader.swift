@@ -235,7 +235,7 @@ enum ImageLoader {
     }
 
     /// Called when a print / PDF generation finishes: the 2000 px tier exists
-    /// to serve the two render passes of ONE export, not to keep up to 256 MB
+    /// to serve the renders of ONE export, not to keep up to 256 MB
     /// of bitmaps resident afterwards.
     static func clearPrintCache() {
         printCache.removeAllObjects()

@@ -84,6 +84,12 @@ enum PrintedText {
         case rightToLeft
     }
 
+    #if DEBUG
+    /// Unit tests only: how many times a block's paragraphs were laid out
+    /// (`layouts`: its styles read from an AppKit copy of the whole block).
+    static let layoutsWork = PrintedLayout.Count()
+    #endif
+
     /// The pieces `attributed` prints as; nil when no paragraph hangs or
     /// runs right to left with an indent: the block prints its one `Text`,
     /// as it always did.
@@ -148,6 +154,9 @@ enum PrintedText {
     /// instructions in print, and made the count swing from run to run.
     private static func layouts(of attributed: AttributedString, appKit: NSAttributedString? = nil)
         -> [(range: Range<AttributedString.Index>, layout: Layout)] {
+        #if DEBUG
+        layoutsWork.record()
+        #endif
         let appKit = appKit ?? (try? NSAttributedString(attributed, including: \.appKit))
         return paragraphs(of: attributed).map { paragraph in
             guard !paragraph.isEmpty, let appKit else { return (paragraph, .plain) }

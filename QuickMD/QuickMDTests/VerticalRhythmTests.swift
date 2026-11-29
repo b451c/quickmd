@@ -2568,6 +2568,81 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(slices.map(\.height), [100, 50, 600, 40, 700, 10])
     }
 
+    /// The page generator paginates block by block (`PrintRhythm.Paginator`,
+    /// J of the 1.17 cost review) and draws every page before the one the
+    /// last block ended on at once: such a page never changes, whatever
+    /// comes after — the heading runs that move (`moveToNewPage`), blocks
+    /// taller than a page cut between lines, tables cut between rows under a
+    /// repeated header, rows taller than a page. For every prefix of a
+    /// thousand mixed blocks (a fixed seed): the slices it made final are
+    /// the whole document's, and the whole document's slices are
+    /// `paginate`'s.
+    func testAPageBeforeTheLastBlocksPageNeverChanges() {
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let pageHeight: CGFloat = 700
+        var blocks: [PrintRhythm.Block] = []
+        for _ in 0..<1000 {
+            switch next(10) {
+            case 0, 1:
+                blocks.append(PrintRhythm.Block(height: CGFloat(20 + next(20)), spacingAbove: CGFloat(10 + next(30)),
+                                                keepsWithNext: true))
+            case 2:
+                // Text taller than a page, cut between its lines (some narrow).
+                let height = CGFloat(800 + next(1400))
+                var block = PrintRhythm.Block(height: height, spacingAbove: CGFloat(next(30)), keepsWithNext: false)
+                block.lineCuts = stride(from: CGFloat(17), to: height, by: 17).map {
+                    PrintRhythm.LineCut(end: $0, start: $0 + (next(4) == 0 ? 0 : 2), isClean: next(4) != 0)
+                }
+                blocks.append(block)
+            case 3:
+                // A table cut between rows, its header repeated; now and then
+                // a row taller than a page, cut between its lines.
+                let rows = (0..<(5 + next(40))).map { _ in CGFloat(next(12) == 0 ? 900 + next(300) : 20 + next(60)) }
+                let head: CGFloat = 30, rule: CGFloat = 1
+                let height = PrintRhythm.tableHeight(header: head, rows: rows, rule: rule)
+                var block = PrintRhythm.Block(height: height, spacingAbove: CGFloat(next(30)), keepsWithNext: false)
+                if let breaks = PrintRhythm.tableBreaks(header: head, rows: rows, rule: rule, total: height) {
+                    block.cuts = breaks.cuts
+                    block.cutOverlap = breaks.cutOverlap
+                    block.repeatedHead = breaks.repeatedHead
+                }
+                var top = head + rule
+                for row in rows {
+                    if row > pageHeight {
+                        block.lineCuts += stride(from: top + 17, to: top + row, by: 17).map {
+                            PrintRhythm.LineCut(end: $0, start: $0 + 1, isClean: next(3) != 0)
+                        }
+                    }
+                    top += row + rule
+                }
+                block.prefersCleanLineCuts = true
+                block.rowContinuationHead = rule + 4
+                blocks.append(block)
+            default:
+                blocks.append(PrintRhythm.Block(height: CGFloat(15 + next(400)), spacingAbove: CGFloat(next(40)),
+                                                keepsWithNext: false))
+            }
+        }
+        let whole = PrintRhythm.paginate(blocks, pageHeight: pageHeight)
+        var paginator = PrintRhythm.Paginator(pageHeight: pageHeight)
+        var checked = 0
+        for block in blocks {
+            paginator.add(block)
+            let final = paginator.slices.filter { $0.page < paginator.page }
+            XCTAssertEqual(final, Array(whole.prefix(final.count)), "after block \(paginator.blocks.count - 1)")
+            XCTAssertTrue(paginator.slices.dropFirst(final.count).allSatisfy { $0.page == paginator.page })
+            checked += final.count
+        }
+        XCTAssertEqual(paginator.slices, whole)
+        XCTAssertGreaterThan(whole.last?.page ?? 0, 300, "hundreds of pages")
+        XCTAssertGreaterThan(whole.filter { $0.head > 0 }.count, 20, "continued tables")
+        XCTAssertGreaterThan(checked, 100_000)
+    }
+
     /// Orbit.md on Letter: `## Configuration` ended page 1 and its table
     /// started page 2.
     func testAHeadingMovesWithTheBlockThatStartsTheNextPage() {
