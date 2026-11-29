@@ -816,4 +816,43 @@ final class HeadingsInItemsTests: XCTestCase {
         }
         XCTAssertGreaterThan(moved, 0, "a row that fitted alone went over with the item after it")
     }
+
+    // MARK: - Hard breaks (release's one drawn break, T5p)
+
+    /// What block `index` draws, line by line (`DrawnLines`: the role of a
+    /// break, never its characters).
+    private func drawn(_ blocks: [MarkdownBlock], _ index: Int) throws -> [String] {
+        DrawnLines.of(try converted(blocks, index)).map(\.text)
+    }
+
+    /// A hard break meets this branch's blocks as GitHub reads it
+    /// (`gh api markdown`, 2026-11-29):
+    /// - at the end of a heading row's title there is no break: two spaces
+    ///   go (`<ol><li><h1>Title</h1></li>…`), a backslash stays as text
+    ///   (`<h1>Title\</h1>`), ATX and Setext alike — one drawn line;
+    /// - an item's text with a break, then `## ` at the item's text: the
+    ///   heading is the item's (`<ul><li>a<h2>b</h2></li></ul>`), never a
+    ///   line of the paragraph — the paragraph ends at its last line;
+    /// - an item's fence right after a line with a break: the code block,
+    ///   the text above it one line (`<li>a<pre><code>x</code></pre></li>`;
+    ///   on the marker line: `<li>a</li><li><pre>x</pre></li>`).
+    func testAHardBreakMeetsAHeadingRowAndAnItemsBlocks() throws {
+        for (markdown, title) in [("1. # Title  \n2. next", "Title"), ("1. # Title\\\n2. next", "Title\\"),
+                                  ("1. Title  \n   ===\n2. next", "Title"), ("1. Title\\\n   ===\n2. next", "Title\\")] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(headings(markdown), [Heading(level: 1, title: title, owned: false)], markdown)
+            XCTAssertEqual(try drawn(blocks, 0), ["1. " + title], markdown)
+        }
+        for markdown in ["- a  \n  ## b", "- a  \n  b  \n  ## c"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(headings(markdown).map(\.owned), [true], markdown)
+            XCTAssertEqual(try drawn(blocks, 0), markdown.contains("c") ? ["• a", "b"] : ["• a"], markdown)
+        }
+        let fence = parse("- a  \n  ```\n  x\n  ```")
+        XCTAssertEqual(code(fence), [":x"])
+        XCTAssertEqual(try drawn(fence, 0), ["• a"])
+        let marker = parse("- a  \n- ```js\n  x\n  ```")
+        XCTAssertEqual(code(marker), ["js:x"])
+        XCTAssertEqual(try drawn(marker, 0), ["• a", "•"])
+    }
 }
