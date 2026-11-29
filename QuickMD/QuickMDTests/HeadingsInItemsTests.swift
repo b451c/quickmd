@@ -368,6 +368,28 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(parse("- ```getLength()``` x")), ["• getLength() x"])
     }
 
+    /// A fence on a marker line that is never closed ends where its item
+    /// ends — the first line, not blank, that the item does not reach
+    /// (GitHub: `<ol start="9"><li><pre><code class="language-text"></code></pre></li><li>next item</li></ol><h2>After</h2>…`)
+    /// — in both passes: the list counts on, the heading after it is a
+    /// heading and a definition after it is taken. It ran to the end of the
+    /// document (found in a real roadmap: `9. ```text / plaintext code blocks …`,
+    /// written as inline code, turned 75 blocks after it into one code block).
+    func testAnUnclosedFenceOnAMarkerLineEndsWithItsItem() throws {
+        let markdown = "9. ```text / plaintext blocks\n   kept\n\n   kept too\n10. next item\n\n## After\n\n"
+            + "[x]: https://e.com\n\nsee [x]"
+        let blocks = parse(markdown)
+        XCTAssertEqual(code(blocks), ["text / plaintext blocks:kept\n\nkept too"])
+        XCTAssertEqual(headings(markdown), [Heading(level: 2, title: "After", owned: false)])
+        let texts = shown(blocks).compactMap { $0 }
+        XCTAssertTrue(texts.contains("10. next item"), "\(texts)")
+        let see = try converted(blocks, blocks.count - 1)
+        XCTAssertEqual(see.string, "see x")
+        XCTAssertNotNil(see.attribute(.link, at: 4, effectiveRange: nil), "the definition after the item is taken")
+        // Nested: the inner item's column ends it.
+        XCTAssertEqual(code(parse("- a\n  - ```js\n    x\n  - b\n- c")), ["js:x"])
+    }
+
     /// `<h2></h2>`, `<ul><li><h2></h2></li></ul>`, `<h1></h1>`: hashes
     /// alone on the line are an empty heading (rev-t5a, finding a); a
     /// hashtag (`#hashtag`, no space) and seven hashes stay text.
