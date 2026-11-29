@@ -543,6 +543,23 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(scans(100), scans(1_000))
     }
 
+    /// rev-hi round two, 2: the block loop reads the record of a fence the
+    /// pre-pass read once (`fences`), whatever the fence's length, and then
+    /// compares one line number per line; a search over the source lines
+    /// per code line cost long fences 8-11 %. Counted by work.
+    func testAFencesRecordIsReadOncePerFence() {
+        func reads(fences: Int, lines: Int) -> Int {
+            let fence = "- a\n  ```\n" + String(repeating: "  x\n", count: lines) + "  ```\n"
+            let before = MarkdownBlockParser.fenceRecordReads.count
+            let blocks = parse(String(repeating: fence, count: fences))
+            XCTAssertEqual(code(blocks).count, fences)
+            return MarkdownBlockParser.fenceRecordReads.count - before
+        }
+        XCTAssertEqual(reads(fences: 1, lines: 10), 1)
+        XCTAssertEqual(reads(fences: 1, lines: 5_000), 1)
+        XCTAssertEqual(reads(fences: 40, lines: 2), 40)
+    }
+
     /// rev-hi 2: where an item's fence ends is literally ONE decision — the
     /// pre-pass records the line before which it ended it, and the block
     /// loop's reader stops there, also where a footnote's end put a blank
