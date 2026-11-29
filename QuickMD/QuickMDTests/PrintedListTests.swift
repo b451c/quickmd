@@ -1233,11 +1233,16 @@ final class PrintedListTests: XCTestCase {
     /// formula as `PrintableMathBlockView` sizes and centres it: the
     /// palette's display formula box in a frame the width it is handed),
     /// against the window's TextKit layout of the same list
-    /// (`makeMathString`, `lineFragmentPadding` 0): every formula as wide
-    /// (1 pt: the window floors its line's width) and centred where the
-    /// window centres it (0.5 pt); the notes' text hangs (handed the column
-    /// less the hang). A formula-only note, a formula between two lines of
-    /// text, a wide one that is scaled, under a "10." hang.
+    /// (`makeMathString`, `lineFragmentPadding` 0): every formula centred
+    /// where the window centres it (0.5 pt) and as wide as the window's (1
+    /// pt: the window floors its line's width) — except one the window's
+    /// room for a note's ↩ scales or breaks: the window fits every formula
+    /// of the list to its line less twice the ↩'s width (the lead's ruling
+    /// E2), paper has no ↩ and keeps the hanging column, so such a formula
+    /// prints as the window's rule draws it in the hanging column, wider
+    /// than in the window. The notes' text hangs (handed the column less the
+    /// hang). A formula-only note, a formula between two lines of text, a
+    /// wide one that is scaled, under a "10." hang.
     @MainActor
     func testANotesDisplayFormulaPrintsInItsHangingColumn() throws {
         let fonts = MathFontsBundle.overrideURL
@@ -1263,13 +1268,18 @@ final class PrintedListTests: XCTestCase {
         manager.addTextContainer(container)
         storage.addLayoutManager(manager)
         manager.ensureLayout(for: container)
-        var window: [(minX: CGFloat, maxX: CGFloat, hang: CGFloat)] = []
+        var window: [(minX: CGFloat, maxX: CGFloat, hang: CGFloat, latex: String, natural: Bool)] = []
+        let formulaSize = BlockTextConverter.displayFormulaSize(textSize: 12, fontScale: 1)
+        let ink = NSColor(theme.secondaryTextColor), page = MathGround.page(theme)
         shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
             guard value is DisplayMathAttachment else { return }
             let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
             let box = manager.boundingRect(forGlyphRange: glyphs, in: container)
             let style = shown.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
-            window.append((box.minX, box.maxX, style?.headIndent ?? 0))
+            let latex = shown.attribute(.qmdDisplayMathSource, at: range.location, effectiveRange: nil) as? String ?? ""
+            let natural = MathFormula.displayBox(latex, fontSize: formulaSize, textColor: ink, background: page,
+                                                 columnWidth: 10_000)?.width ?? 0
+            window.append((box.minX, box.maxX, style?.headIndent ?? 0, latex, abs(box.width - natural) < 0.01))
         }
         XCTAssertEqual(window.count, 3, "three display formulas")
         // Paper: drawn as `PrintableTextWithFormulas` draws it, each formula
@@ -1299,9 +1309,21 @@ final class PrintedListTests: XCTestCase {
                            "formula \(index): centred where the window centres it")
             XCTAssertEqual((drawn.minX + drawn.maxX) / 2, (drawn.hang + column) / 2, accuracy: 0.5,
                            "formula \(index): the window's centre is the hanging column's")
-            XCTAssertEqual(printed.maxX - printed.minX, drawn.maxX - drawn.minX, accuracy: 1,
-                           "formula \(index): as wide as the window's")
+            if drawn.natural {
+                XCTAssertEqual(printed.maxX - printed.minX, drawn.maxX - drawn.minX, accuracy: 1,
+                               "formula \(index): as wide as the window's")
+            } else {
+                // Fitted to the hanging column, without the window's room for the ↩.
+                let inColumn = try XCTUnwrap(MathFormula.displayBox(drawn.latex, fontSize: formulaSize, textColor: ink,
+                                                                    background: page,
+                                                                    columnWidth: floor(column - drawn.hang)))
+                XCTAssertEqual(printed.maxX - printed.minX, inColumn.width, accuracy: 1,
+                               "formula \(index): as the window's rule draws it in the hanging column")
+                XCTAssertGreaterThan(printed.maxX - printed.minX, drawn.maxX - drawn.minX + 10,
+                                     "formula \(index): wider than in the window, by its room for the ↩")
+            }
         }
+        XCTAssertEqual(window.map(\.natural), [true, true, false], "the wide one is scaled in the window")
         let hang = try XCTUnwrap(window.first?.hang)
         XCTAssertGreaterThanOrEqual(handed.count, 3, "every formula built (SwiftUI may build a piece twice)")
         for width in handed {
