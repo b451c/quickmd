@@ -310,9 +310,11 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// A quote without a list line is the string it always was: every line
-    /// inline Markdown (the pre-1.17 rule, written out here as the oracle).
+    /// inline Markdown (the pre-1.17 rule, written out here as the oracle)
+    /// — but a fenced block and a rule line, which 1.17 draws as code and
+    /// as a rule (`testARuleInAQuoteIsDrawnAsARule`).
     func testAQuoteWithoutAListLineIsUnchanged() throws {
-        for markdown in ["> plain text\n> on two lines\n>\n> # not a heading\n>\n> ---",
+        for markdown in ["> plain text\n> on two lines\n>\n> # not a heading\n>\n> --- x",
                          "> **bold** and `code`  \n> after a hard break", "> [!WARNING]\n> careful\n>\n> really",
                          "> ```\n> code\n> ```", "> 1984\\. A year", "> $$x^2$$"] {
             XCTAssertEqual(signature(try quoteBody(markdown)), signature(literal(markdown)), markdown.debugDescription)
@@ -346,6 +348,9 @@ final class QuoteListTests: XCTestCase {
             case .code(let lines, let language):
                 // A fenced block (1.17): its lines, as the renderer draws them.
                 result.append(renderer.quotedCode(lines, language: language))
+            case .rule(let source):
+                // As 1.16 drew it: its characters.
+                result.append(renderer.renderInline(source))
             }
             if index < shownLines.count - 1 { result.append(AttributedString("\n")) }
         }
@@ -1340,5 +1345,253 @@ final class QuoteListTests: XCTestCase {
         let pattern = #"case \.code\(let code, let indent\):\s*PrintedQuotedCodeBlock\(code: code, indent: indent, options: options\)"#
         let count = (try NSRegularExpression(pattern: pattern)).numberOfMatches(in: export, range: NSRange(export.startIndex..., in: export))
         XCTAssertEqual(count, 2, "a quote's body and an alert's")
+    }
+
+    // MARK: - Rules (1.17)
+
+    /// The dash rule a document draws for a thematic break.
+    private static let dashRule = String(repeating: "─", count: 32)
+
+    /// The one quote or alert of `markdown` in `theme` at `scale`, as the
+    /// measurer converts it at `width`: the string its view shows, its
+    /// block and its row height.
+    private func measuredQuote(_ markdown: String, theme: MarkdownTheme, scale: CGFloat = 1,
+                               width: CGFloat = 700) throws -> (string: NSAttributedString, block: MarkdownBlock, height: CGFloat) {
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: scale).parse(markdown)
+        let index = try XCTUnwrap(blocks.firstIndex {
+            if case .blockquote = $0.content { return true }
+            if case .alert = $0.content { return true }
+            return false
+        }, markdown.debugDescription)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale, contentWidth: width,
+                                                   math: Self.stubMath)
+        return (try XCTUnwrap(measured.converted[blocks[index].id], markdown.debugDescription), blocks[index],
+                measured.table.heights[index])
+    }
+
+    /// The paragraph style of the line of `string` that holds the dash rule.
+    private func ruleStyle(_ string: NSAttributedString) -> NSParagraphStyle? {
+        let found = (string.string as NSString).range(of: Self.dashRule)
+        guard found.location != NSNotFound else { return nil }
+        return string.attribute(.paragraphStyle, at: found.location, effectiveRange: nil) as? NSParagraphStyle
+    }
+
+    /// A thematic break inside a quote or an alert is drawn as the rule a
+    /// document draws at its margin; until 1.17 its characters showed
+    /// ("___", "***", "* * *"). GitHub (`gh api markdown -f mode=gfm`,
+    /// 2026-11-29): `> iota⏎>⏎> ___⏎>⏎> kappa` →
+    /// `<blockquote><p>iota</p><hr><p>kappa</p></blockquote>`;
+    /// `> zeta⏎>    ***` → `<p>zeta</p><hr>`; `> ***⏎> after` →
+    /// `<hr><p>after</p>`; `> [!NOTE]⏎> nu⏎>⏎> * * *⏎>⏎> xi` → the `<hr>`
+    /// inside the alert; `> a⏎> - - -` → `<p>a</p><hr>` (spaced dashes
+    /// underline nothing). The line is the margin rule's in every role —
+    /// its characters, size and traits, colour (the theme's rule colour),
+    /// one clipped line — in a light and a dark theme.
+    func testARuleInAQuoteIsDrawnAsARule() throws {
+        let rule = Self.dashRule
+        let dracula = MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .dark)
+        for theme in [MarkdownTheme.cached(for: .light), dracula] {
+            let marginBlocks = MarkdownBlockParser(theme: theme).parse("a\n\n---")
+            let marginMeasured = BlockHeightMeasurer.measure(blocks: marginBlocks, theme: theme, fontScale: 1,
+                                                             contentWidth: 700, math: nil)
+            let margin = try XCTUnwrap(marginBlocks.compactMap { marginMeasured.converted[$0.id] }
+                .flatMap(signature).first { $0.hasPrefix(rule) })
+            for (markdown, expected) in [("> iota\n>\n> ___\n>\n> kappa", ["iota", " ", rule, " ", "kappa"]),
+                                         ("> zeta\n>    ***", ["zeta", rule]),
+                                         ("> ***\n> after", [rule, "after"]),
+                                         ("> [!NOTE]\n> nu\n>\n> * * *\n>\n> xi", ["nu", " ", rule, " ", "xi"]),
+                                         ("> a\n> - - -", ["a", rule])] {
+                let tag = "\(theme.isDark ? "dark" : "light") \(markdown.debugDescription)"
+                let body = try measuredQuote(markdown, theme: theme).string
+                XCTAssertEqual(lines(body), expected, tag)
+                let row = try XCTUnwrap(expected.firstIndex(of: rule), tag)
+                XCTAssertEqual(signature(body)[row], margin, tag)
+                XCTAssertEqual(ruleStyle(body)?.lineBreakMode, .byClipping, tag)
+            }
+        }
+        // The signature tells a rule from the quote's text: the text's colour
+        // role is another one.
+        let body = try measuredQuote("> iota\n>\n> ___", theme: dracula).string
+        XCTAssertNotEqual(body.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
+                          body.attribute(.foregroundColor, at: (body.string as NSString).range(of: rule).location,
+                                         effectiveRange: nil) as? NSColor)
+    }
+
+    /// A rule an item of the body owns is the item's, as outside a quote:
+    /// GitHub `> - eta⏎>   ***` → `<blockquote><ul><li>eta<hr></li></ul></blockquote>`;
+    /// `> - eta⏎>⏎>   ---⏎>⏎> - theta` → the `<hr>` inside the first `<li>`;
+    /// `> [!TIP]⏎> - an item in an alert⏎>   ___⏎> - another item` → inside
+    /// the alert's first `<li>`. Drawn as the same list outside a quote
+    /// draws it (`renderItemRule`): one indent unit in the characters, from
+    /// the item's text x, one clipped line; the list goes on past it.
+    func testARuleUnderAQuotedItemStartsAtTheItemsText() throws {
+        let rule = "    " + Self.dashRule
+        for (markdown, outside) in [("> - eta\n>   ***", "- eta\n  ***"),
+                                    ("> - eta\n>\n>   ---\n>\n> - theta", "- eta\n\n  ---\n\n- theta"),
+                                    ("> [!TIP]\n> - an item in an alert\n>   ___\n> - another item",
+                                     "- an item in an alert\n  ___\n- another item")] {
+            let tag = markdown.debugDescription
+            let body = try quoteBody(markdown)
+            let drawn = lines(body)
+            XCTAssertEqual(drawn.filter { $0.contains("─") }, [rule], tag)
+            XCTAssertFalse(drawn.contains { $0.contains("***") || $0.contains("___") || $0.contains("---") }, tag)
+            let outsideRule = try shown(outside).flatMap(signature).filter { $0.hasPrefix(rule) }
+            XCTAssertEqual(outsideRule.count, 1, "outside a quote, the item's rule: \(outside.debugDescription)")
+            XCTAssertEqual(signature(body).filter { $0.hasPrefix(rule) }, outsideRule, tag)
+            let style = try XCTUnwrap(ruleStyle(body), tag)
+            let itemX = try XCTUnwrap(body.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle).headIndent
+            XCTAssertGreaterThan(itemX, 0, tag)
+            XCTAssertEqual(style.headIndent, itemX, accuracy: 0.01, tag)
+            XCTAssertEqual(style.lineBreakMode, .byClipping, tag)
+        }
+    }
+
+    /// `> a⏎> ---` is a Setext heading on GitHub (`<blockquote><h2>a</h2></blockquote>`;
+    /// under an item, `> - eta⏎>   ---`, `<li><h2>eta</h2></li>`), which a
+    /// quote does not draw: the dashes stay the text they were in 1.16 ("a",
+    /// then "---"), never a rule (`isQuotedRule`). Not right under a line of
+    /// text (after a blank line, a heading, at the body's start) they are a rule.
+    func testASetextUnderlineInAQuoteStaysItsText() throws {
+        for markdown in ["> a\n> ---", "> a\n> ------   ", "> [!NOTE]\n> a\n> ---", "> a  \n> ---"] {
+            let body = try quoteBody(markdown)
+            XCTAssertFalse(body.string.contains("─"), markdown.debugDescription)
+            XCTAssertEqual(signature(body), signature(literal(markdown)), markdown.debugDescription)
+        }
+        // Under an item: the item's paragraph line it was.
+        XCTAssertEqual(lines(try quoteBody("> - eta\n>   ---")), ["• eta", "    ---"])
+        for markdown in ["> ---\n> a", "> # Title\n> ---", "> a\n>\n> ---"] {
+            XCTAssertTrue(try quoteBody(markdown).string.contains(Self.dashRule), markdown.debugDescription)
+        }
+    }
+
+    /// The rule's height is layout: the measurer's height is the text
+    /// view's for the shown string — at zoom 0.5, 1 and 3, in a column
+    /// narrower than the rule (120 pt: one clipped line, never a second
+    /// one), a narrow and a wide one, at the body's margin and under an
+    /// item, in a quote and in an alert.
+    func testAQuotedRuleIsMeasuredAsItIsLaidOut() throws {
+        for markdown in ["> iota\n>\n> ___\n>\n> kappa", "> - eta\n>   ***\n> - theta", "> ***",
+                         "> [!NOTE]\n> nu\n>\n> * * *\n>\n> xi", "> [!TIP]\n> - an item\n>   ___\n> - another item"] {
+            for scale in [0.5, 1, 3] as [CGFloat] {
+                for width in [120, 200, 600] as [CGFloat] {
+                    let tag = "\(markdown.debugDescription) ×\(scale) @\(width)"
+                    let quote = try measuredQuote(markdown, theme: theme, scale: scale, width: width)
+                    let bodyWidth: CGFloat
+                    switch quote.block.content {
+                    case .blockquote(_, let level):
+                        bodyWidth = BlockLayout.Quote.bodyWidth(contentWidth: width, level: level)
+                        XCTAssertEqual(quote.height - 2 * BlockLayout.Quote.verticalPadding,
+                                       try liveTextHeight(quote.string, width: bodyWidth), accuracy: 0.5, tag)
+                    default:
+                        bodyWidth = BlockLayout.Alert.bodyWidth(contentWidth: width)
+                        XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: quote.string, width: bodyWidth),
+                                       try liveTextHeight(quote.string, width: bodyWidth), accuracy: 0.5, tag)
+                    }
+                    // One line: its first and last dash on one line fragment.
+                    let storage = NSTextStorage(attributedString: quote.string)
+                    let layout = NSLayoutManager()
+                    let container = NSTextContainer(size: NSSize(width: bodyWidth, height: .greatestFiniteMagnitude))
+                    container.lineFragmentPadding = 0
+                    layout.addTextContainer(container)
+                    storage.addLayoutManager(layout)
+                    let dashes = (quote.string.string as NSString).range(of: Self.dashRule)
+                    XCTAssertNotEqual(dashes.location, NSNotFound, tag)
+                    XCTAssertEqual(layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: dashes.location),
+                                                           effectiveRange: nil),
+                                   layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: NSMaxRange(dashes) - 1),
+                                                           effectiveRange: nil), tag)
+                }
+            }
+        }
+    }
+
+    /// Copy, search, Contents and section copy read a quoted rule as they
+    /// read the margin's: a selection across it copies the drawn rule — in
+    /// plain text the 32 "─" a rule at the margin copies, never "___"; in
+    /// RTF the same characters in the margin rule's font (copy drops every
+    /// colour) — search finds the text around it and not the source's
+    /// characters, Contents lists no heading for it and section copy copies
+    /// the source as written.
+    func testCopySearchAndSectionsReadAQuotedRuleAsTheMargins() throws {
+        let markdown = "## Part\n\n> iota\n>\n> ___\n>\n> kappa\n\n> a\n> ---\n\n## Next\n\nend"
+        let body = try quoteBody("> iota\n>\n> ___\n>\n> kappa")
+        let output = DocumentCopyBuilder.build([.text(body)])
+        XCTAssertEqual(output.plain.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) },
+                       ["iota", "", Self.dashRule, "", "kappa"])
+        let margin = try shown("a\n\n---").map { DocumentCopyBuilder.build([.text($0)]).plain }
+        XCTAssertTrue(margin.contains(Self.dashRule), "the margin's rule copies as the same line: \(margin)")
+        func rtfFont(_ string: NSAttributedString) throws -> NSFont? {
+            let output = DocumentCopyBuilder.build([.text(string)])
+            let rtf = try XCTUnwrap(output.rtf.rtf(from: NSRange(location: 0, length: output.rtf.length),
+                                                   documentAttributes: [:]))
+            let back = try XCTUnwrap(NSAttributedString(rtf: rtf, documentAttributes: nil))
+            let at = (back.string as NSString).range(of: Self.dashRule).location
+            guard at != NSNotFound else { return nil }
+            return back.attribute(.font, at: at, effectiveRange: nil) as? NSFont
+        }
+        let quotedFont = try XCTUnwrap(try rtfFont(body), "RTF keeps the rule's characters")
+        let marginFont = try XCTUnwrap(try shown("a\n\n---").compactMap { try rtfFont($0) }.first)
+        XCTAssertEqual(quotedFont.pointSize, marginFont.pointSize)
+        XCTAssertEqual(quotedFont.fontDescriptor.symbolicTraits, marginFont.fontDescriptor.symbolicTraits)
+
+        let blocks = parse(markdown)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "___", theme: theme).matchBlockIds.count, 0)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "kappa", theme: theme).matchBlockIds.count, 1)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: Self.dashRule, theme: theme).matchBlockIds.count, 1,
+                       "as a rule at the margin is found")
+        let contents = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(contents.map(\.title), ["Part", "Next"])
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: contents[0], blocks: blocks),
+                       "## Part\n\n> iota\n>\n> ___\n>\n> kappa\n\n> a\n> ---")
+    }
+
+    /// A footnote's text keeps its rule line as the text it was: only a
+    /// quote's and an alert's body draws rules (`FootnoteDefinitionBody
+    /// .shownLines` reads the same body lines).
+    func testAFootnotesRuleLineStaysItsText() {
+        XCTAssertEqual(FootnoteDefinitionBody.shownLines(of: "a\n\n___\n\nb"), [.text("a"), .text("___"), .text("b")])
+    }
+
+    /// Print draws the window's rule (`printedQuotedBody`): the margin
+    /// rule's characters in its roles, at the body's margin and, under an
+    /// item, hung at the item's text and never wrapped (the clipped style
+    /// print reads, `PrintedText.Hanging.wraps`) — in a quote and an alert,
+    /// in the standard look and a dark theme; never the source's characters.
+    func testPrintDrawsAQuotedRuleAsTheWindowDoes() throws {
+        let dracula = MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .dark)
+        for theme in [MarkdownTheme.cached(for: .light), dracula] {
+            let renderer = MarkdownRenderer(theme: theme)
+            for markdown in ["> iota\n>\n> ___\n>\n> kappa", "> [!NOTE]\n> nu\n>\n> * * *\n>\n> xi",
+                             "> - eta\n>   ***\n> - theta", "> [!TIP]\n> - an item\n>   ___\n> - another item"] {
+                let tag = "\(theme.isDark ? "dark" : "light") \(markdown.debugDescription)"
+                let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first, tag)
+                let content: String
+                switch block.content {
+                case .blockquote(let body, _), .alert(_, let body): content = body
+                default: return XCTFail(tag)
+                }
+                let printed: [AttributedString] = renderer.printedQuotedBody(content).compactMap {
+                    if case .text(let text) = $0 { return text }
+                    return nil
+                }
+                let window = renderer.renderedQuotedBodyLines(content).compactMap { line -> AttributedString? in
+                    if case .rule = line.line { return line.text }
+                    return nil
+                }
+                XCTAssertEqual(window.count, 1, tag)
+                let rule = try XCTUnwrap(printed.first { String($0.characters).contains(Self.dashRule) }, tag)
+                XCTAssertEqual(rule, window.first, tag)
+                XCTAssertFalse(printed.contains { ["___", "***", "* * *"].contains(where: String($0.characters).contains) }, tag)
+                let color = rule.runs.first { String(rule[$0.range].characters).contains("─") }?[
+                    AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                XCTAssertEqual(color, theme.secondaryTextColor, tag)
+                if markdown.contains("- ") {
+                    guard case .hanging(let hanging)? = PrintedText.pieces(of: rule)?.first else {
+                        return XCTFail("hung at the item's text: \(tag)")
+                    }
+                    XCTAssertFalse(hanging.wraps, tag)
+                }
+            }
+        }
     }
 }

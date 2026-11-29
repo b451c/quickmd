@@ -216,14 +216,16 @@ final class QuoteHardBreakTests: XCTestCase {
     /// quote's code block: `> ```swift␣␣⏎> let a = 1␣␣⏎> ```` draws the line
     /// "let a = 1"; until then one code span, "swift let a = 1 ").
     /// So no shown line ends in white space it did not end in before (a
-    /// blank line is drawn as one space).
+    /// blank line is drawn as one space). A rule line is drawn as the dash
+    /// rule since 1.17 (`QuoteListTests.testARuleInAQuoteIsDrawnAsARule`).
     func testTrailingWhiteSpaceStaysOnlyWhereItBreaksALine() throws {
+        let rule = String(repeating: "─", count: 32)
         let cases: [(markdown: String, stored: String, shown: String)] = [
             ("> # h  \n> text", "# h\ntext", "# h\ntext"),
-            ("> ---  \n> text", "---\ntext", "---\ntext"),
-            ("> ***   \n> text", "***\ntext", "***\ntext"),
+            ("> ---  \n> text", "---\ntext", rule + "\ntext"),
+            ("> ***   \n> text", "***\ntext", rule + "\ntext"),
             ("> [!NOTE]\n> # h  \n> text", "# h\ntext", "# h\ntext"),
-            ("> > ---  \n> > text", "---\ntext", "---\ntext"),
+            ("> > ---  \n> > text", "---\ntext", rule + "\ntext"),
             ("> # h  ", "# h", "# h"),
             ("> text  \n>\n> more", "text\n\nmore", "text\n \nmore"),
             ("> text  \n> - item", "text\n- item", "text\n• item"),

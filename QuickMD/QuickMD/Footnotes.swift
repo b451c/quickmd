@@ -427,7 +427,11 @@ struct FootnoteDefinitionBody {
     /// (`MarkdownRenderer.quotedBodyLines`, one rule for both). A code line
     /// is never one: its `$` are escaped (`codeLine`).
     static func shownLines(of content: String) -> [MarkdownRenderer.QuotedBodyLine] {
-        MarkdownRenderer.quotedBodyLines(content, codeBlocks: false).compactMap { line in
+        MarkdownRenderer.quotedBodyLines(content, codeBlocks: false).compactMap { shown in
+            // A note's rule line keeps the text it was: only a quote's and
+            // an alert's body draws rules (1.17).
+            var line = shown
+            if case .rule(let source) = shown { line = .text(source) }
             guard case .text(let text) = line else { return line == .blank ? nil : line }
             guard !MarkdownRenderer.isBlankLine(text) else { return nil }
             return .text(String(text.drop(while: { $0 == " " || $0 == "\t" })))

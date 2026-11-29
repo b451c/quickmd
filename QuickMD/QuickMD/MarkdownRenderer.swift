@@ -1152,7 +1152,8 @@ struct MarkdownRenderer: Sendable {
     ///
     /// The lines are `renderedQuotedBodyLines`', which print draws one by
     /// one: a list line is drawn as a list line outside a quote (1.17), a
-    /// fenced block as its code lines on a box (`quotedCode`, 1.17).
+    /// fenced block as its code lines on a box (`quotedCode`, 1.17), a
+    /// thematic break as the dash rule (`QuotedBodyLine.rule`, 1.17).
     func renderQuotedBody(_ content: String) -> AttributedString {
         var result = AttributedString()
         let lines = renderedQuotedBodyLines(content)
@@ -1219,6 +1220,11 @@ struct MarkdownRenderer: Sendable {
                 // stands at the item's text, as its later paragraph does.
                 let column = lists?.column(ofRow: row)
                 return (entry.line, quotedCode(lines, language: language, under: column), column)
+            case .rule:
+                // A rule an item of the body owns runs from the item's text,
+                // as outside a quote (`renderItemRule`); else the body's.
+                let column = lists?.column(ofRow: row)
+                return (entry.line, column.map { renderItemRule(column: $0) } ?? renderHorizontalRule(), column)
             }
         }
     }
@@ -1227,8 +1233,9 @@ struct MarkdownRenderer: Sendable {
     enum PrintedQuoteLine: Equatable {
         /// A blank source line (a paragraph break).
         case blank
-        /// A shown line as drawn: inline Markdown, or a list line with its
-        /// marker, box and hang (`renderedQuotedBodyLines`).
+        /// A shown line as drawn: inline Markdown, a list line with its
+        /// marker, box and hang, or a rule's dash line (one clipped line,
+        /// `PrintedText.Hanging.wraps`) (`renderedQuotedBodyLines`).
         case text(AttributedString)
         /// A display formula; `followsDisplay`: right after another one (two
         /// in a row are one padding apart, as on screen); `indent`: under a
@@ -1270,6 +1277,10 @@ struct MarkdownRenderer: Sendable {
                 // The characters only: print's code look is a printed code
                 // block's, none of the window's attributes.
                 return .code(String(line.text.characters), indent: line.column?.textIndent ?? 0)
+            case .rule:
+                // The window's rule line, printed as a rule outside a quote
+                // prints (its text; under an item, hung at the item's text).
+                return .text(line.text)
             }
         }
     }
@@ -1326,6 +1337,13 @@ struct MarkdownRenderer: Sendable {
                     // line) stands in for a block; under the item that owns
                     // it, it is drawn in the item's column.
                     lines.append(MarkdownBlockParser.blockStandIn)
+                    lineOwners.append(owners[entry.first])
+                    roles.append(owners[entry.first].map(Role.owned) ?? .text)
+                case .rule(let source):
+                    // The ordered walk reads the line as written (a rule
+                    // ends a run unless an item owns it); its item, if any,
+                    // draws it in its column.
+                    lines.append(source)
                     lineOwners.append(owners[entry.first])
                     roles.append(owners[entry.first].map(Role.owned) ?? .text)
                 case .text(let text):
@@ -1593,6 +1611,11 @@ struct MarkdownRenderer: Sendable {
         /// string. No join, no inline Markdown, no formula, no list or
         /// heading: nothing in it is read as anything but code.
         case code(lines: [String], language: String)
+        /// A thematic break of the body (1.17; until then it showed its
+        /// characters, "___" or "***"): drawn as a rule outside a quote is
+        /// — in the body's text column, or under an item of the body in the
+        /// item's (`renderItemRule`). `source`: its line as written.
+        case rule(source: String)
     }
 
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
@@ -1697,7 +1720,13 @@ struct MarkdownRenderer: Sendable {
         let start = lines.startIndex
         let raw = Array(lines)
         func shown(_ joined: [(line: String, first: Int)], from offset: Int) -> [(line: QuotedBodyLine, first: Int)] {
-            joined.map { (isBlankLine($0.line) ? .blank : .text($0.line), start + offset + $0.first) }
+            joined.indices.map { index in
+                let line = joined[index].line
+                let shown: QuotedBodyLine = isBlankLine(line) ? .blank
+                    : isQuotedRule(line, under: index > 0 ? joined[index - 1].line : nil) ? .rule(source: line)
+                    : .text(line)
+                return (shown, start + offset + joined[index].first)
+            }
         }
         guard raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) else {
             return shown(joinSoftBreaksIndexed(raw, quoteBody: true), from: 0)
@@ -1734,6 +1763,18 @@ struct MarkdownRenderer: Sendable {
         }
         flush()
         return result
+    }
+
+    /// Whether a line the body's soft-break join gave a line of its own is
+    /// a rule: a thematic break as the join reads it (`isThematicBreak`, its
+    /// own test of a structural line — no second reading), unless it is a
+    /// Setext underline right under a line of text (`> a⏎> ---`, GitHub's
+    /// heading, which a quote does not draw: it stays the text it was).
+    /// `previous`: the join's line before it, nil at the start.
+    private static func isQuotedRule(_ line: String, under previous: String?) -> Bool {
+        guard isThematicBreak(line) else { return false }
+        guard let previous, classify(previous) != .structural else { return true }
+        return MarkdownBlockParser.SetextUnderline(line)?.underlines(ownerColumn: 0) != true
     }
 
     /// The fenced block of `raw` opened at `opening`, whose lines run up to

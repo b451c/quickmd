@@ -1476,7 +1476,8 @@ struct MarkdownBlockParser: Sendable {
                 var content = AttributedString()
                 for (lineIndex, line) in FootnoteDefinitionBody.shownLines(of: def.content).enumerated() {
                     switch line {
-                    case .text(let text):
+                    case .text(let text), .rule(source: let text):
+                        // (`shownLines` gives a note's rule line as text.)
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.renderInline(text))
                     case .displayMath(let latex):
