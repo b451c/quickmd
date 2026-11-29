@@ -233,12 +233,14 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(signature(quote)[2], signature(outside[1])[0], "at the item's text, as outside")
         XCTAssertEqual(signature(quote)[6], signature(try quoteBody("> x\n>\n> after"))[2],
                        "a paragraph at the margin is the quote's own text")
-        // After a hard break inside the item: `<li>a<br>next</li>`. (A
-        // backslash: two trailing spaces do not reach a quote's body, a
-        // limit of its own.)
-        let broken = try quoteBody("> - a\\\n> next")
-        XCTAssertEqual(lines(broken), ["• a", "    next"])
-        XCTAssertEqual(signature(broken), signature(try shown("- a\\\nnext")[0]))
+        // After a hard break inside the item: `<li>a<br>next</li>`, the
+        // item's next line at its text, as outside (T5p: one paragraph).
+        for hard in ["\\", "  "] {
+            let broken = try quoteBody("> - a\(hard)\n> next")
+            DrawnLines.assertBreaks(DrawnLines.of(broken), ["• a", "next"],
+                                    column: try XCTUnwrap(DrawnLines.x(of: "a", in: broken)), hard.debugDescription)
+            XCTAssertEqual(signature(broken), signature(try shown("- a\(hard)\nnext")[0]), hard.debugDescription)
+        }
     }
 
     /// Paragraphs before and after the list keep exactly the lines they had:
@@ -337,6 +339,7 @@ final class QuoteListTests: XCTestCase {
             switch line {
             case .blank: result.append(AttributedString(" "))
             case .text(let text): result.append(renderer.renderInline(text))
+            case .emptyLines(let count): result.append(renderer.emptyLines(count))
             case .displayMath(let latex):
                 var source = AttributedString("$$" + latex.replacingOccurrences(of: "\n", with: " ") + "$$")
                 source.setDualFont(size: 14, fonts: theme.fonts)
@@ -393,26 +396,29 @@ final class QuoteListTests: XCTestCase {
     /// A `<br>` (a line break inside the text, U+2028), a `<br>` line
     /// standing alone, list lines and two-space hard breaks in ONE quote:
     /// each keeps its own reading. The `<br>` parts are drawn as without the
-    /// list (an empty line for the standing tag: a quote's text, as release
-    /// 209b7d0 draws it), the list as outside a quote with its `<br>` and
-    /// hard break (the line after a break at the item's text), the hard
-    /// breaks end their lines; print writes the item's `<br>` lead as the
-    /// document's list does (`printedLines`).
+    /// list (a line of space for the standing tag, B8's rule in a quote),
+    /// the list as outside a quote with its `<br>` and hard break (the line
+    /// after a break at the item's text), a hard break drawn as its `<br>`
+    /// twin (T5p); print writes the item's `<br>` lead as the document's
+    /// list does (`printedLines`).
     func testABreakTagAListAndAHardBreakInOneQuote() throws {
-        let br = MarkdownRenderer.lineBreak
         let body = ["Intro one<br>two", "", "<br>", "", "- item one<br>more", "- [x] task  ", "  after the break",
                     "1. one", "1. two", "", "end  ", "line"]
         let markdown = body.map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
         let drawn = try quoteBody(markdown)
-        XCTAssertEqual(lines(drawn), ["Intro one\(br)two", " ", "", " ", "• item one\(br)more", "☑ task",
-                                      "    after the break", "1. one", "2. two", " ", "end", "line"])
+        let twin = try quoteBody(markdown.replacingOccurrences(of: "task  \n>   after", with: "task<br>after")
+            .replacingOccurrences(of: "end  \n> line", with: "end<br>line"))
+        XCTAssertEqual(signature(drawn), signature(twin), "each hard break as its `<br>` twin")
+        XCTAssertEqual(DrawnLines.of(drawn).map(\.text),
+                       ["Intro one", "two", "• item one", "more", "☑ task", "after the break", "1. one", "2. two",
+                        "end", "line"])
         // The `<br>` lines read as in a quote without list lines.
         let withoutList = try quoteBody("> Intro one<br>two\n>\n> <br>\n>\n> end  \n> line")
         XCTAssertEqual(Array(signature(drawn).prefix(4)), Array(signature(withoutList).prefix(4)))
         XCTAssertEqual(Array(signature(drawn).suffix(2)), Array(signature(withoutList).suffix(2)))
         // The list as outside a quote, its `<br>` and its hard break too.
         let list = "- item one<br>more\n- [x] task  \n  after the break\n1. one\n1. two"
-        XCTAssertEqual(Array(signature(drawn)[4...8]), try shown(list).flatMap(signature))
+        XCTAssertEqual(Array(signature(drawn)[4...7]), try shown(list).flatMap(signature))
         // Print: the item's `<br>` lead as the document's list prints it.
         guard case .blockquote(let content, _) = try XCTUnwrap(parse(markdown).first).content else {
             return XCTFail("quote")
@@ -423,7 +429,7 @@ final class QuoteListTests: XCTestCase {
         }
         guard case .text(let outside) = try XCTUnwrap(parse(list).first).content else { return XCTFail("list") }
         let printedOutside = String(MarkdownRenderer.printedLines(outside).characters).split(separator: "\n").map(String.init)
-        XCTAssertEqual(Array(printed[2...6]), printedOutside)
+        XCTAssertEqual(Array(printed[2...5]), printedOutside)
     }
 
     /// Print and Export as PDF, in the standard look and in a document's
@@ -455,8 +461,11 @@ final class QuoteListTests: XCTestCase {
                     if case .text(let text) = $0 { return text }
                     return nil
                 }
-                XCTAssertEqual(printed.map { String($0.characters) },
-                               ["Steps:", "☑ done", "☐ open", "    after the break", "1. one", "2. two"], tag)
+                // Each printed line's own lines (a hard break is a line
+                // break inside its item's line, T5p).
+                XCTAssertEqual(printed.map { String($0.characters).components(separatedBy: .newlines)
+                                   .map { $0.trimmingCharacters(in: .whitespaces) } },
+                               [["Steps:"], ["☑ done"], ["☐ open", "after the break"], ["1. one"], ["2. two"]], tag)
                 let roles: [(String, Color)] = [("text", theme.textColor), ("checkbox", theme.checkboxColor),
                                                 ("secondary", theme.secondaryTextColor)]
                 func role(_ text: AttributedString, _ word: String) -> String? {
@@ -470,8 +479,8 @@ final class QuoteListTests: XCTestCase {
                 XCTAssertEqual(role(printed[1], "done"), "secondary", tag)
                 XCTAssertEqual(role(printed[2], "☐"), "text", tag)
                 XCTAssertEqual(role(printed[2], "open"), "text", tag)
-                XCTAssertEqual(role(printed[3], "after"), "text", tag)
-                XCTAssertEqual(role(printed[5], "two"), "text", tag)
+                XCTAssertEqual(role(printed[2], "after"), "text", tag)
+                XCTAssertEqual(role(printed[4], "two"), "text", tag)
             }
         }
     }
@@ -500,12 +509,12 @@ final class QuoteListTests: XCTestCase {
     /// exactly the gap between two paragraphs of a quote (`> para⏎>⏎> b`) —
     /// in a quote and in an alert.
     func testABlankQuoteLineGivesAListTheParagraphGap() throws {
-        func row(_ markdown: String) throws -> (lines: [String], height: CGFloat) {
+        func row(_ markdown: String) throws -> (lines: [String], drawn: [String], height: CGFloat) {
             let blocks = parse(markdown)
             let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
                                                        math: nil)
             let string = try XCTUnwrap(measured.converted[blocks[0].id], markdown.debugDescription)
-            return (lines(string), measured.table.heights[0])
+            return (lines(string), DrawnLines.of(string).map(\.text), measured.table.heights[0])
         }
         for opening in ["", "> [!NOTE]\n"] {
             let tight = try row(opening + "> para\n> - a")
@@ -514,7 +523,7 @@ final class QuoteListTests: XCTestCase {
             let twoParagraphs = try row(opening + "> para\n>\n> b")
             XCTAssertEqual(tight.lines, ["para", "• a"], opening)
             XCTAssertEqual(spaced.lines, ["para", " ", "• a"], opening)
-            XCTAssertEqual(oneParagraph.lines, ["para", "b"], opening)
+            XCTAssertEqual(oneParagraph.drawn, ["para", "b"], opening)
             XCTAssertEqual(twoParagraphs.lines, ["para", " ", "b"], opening)
             XCTAssertEqual(tight.height, oneParagraph.height, opening)
             XCTAssertEqual(spaced.height, twoParagraphs.height, opening)

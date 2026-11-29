@@ -745,9 +745,11 @@ final class DocumentSelectionTests: XCTestCase {
                 }
             }
         }
-        // A match that is the break alone (the query " "): no ink to cover.
+        // A match that is the break alone (a query of the pasted break
+        // itself; a query of spaces never matches one): no ink to cover.
         let bare = try NSAttributedString(renderer.render("findme<br>acrossbreak"), including: \.appKit)
-        let (view, matches) = searched(bare, width: 520, focused: 0, appearance: .aqua, term: " ")
+        let (view, matches) = searched(bare, width: 520, focused: 0, appearance: .aqua,
+                                       term: MarkdownRenderer.lineBreak)
         XCTAssertEqual(matches.count, 1)
         let rep = drawn(view)
         var highlighted = 0

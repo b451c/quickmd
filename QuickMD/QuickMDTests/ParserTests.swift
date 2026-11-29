@@ -1544,7 +1544,10 @@ final class ParserTests: XCTestCase {
     func testHardBreakAfterTheDefinitionMarkerSurvives() {
         let blocks = parse("Term\n: first line  \nsecond line")
         XCTAssertEqual(blocks.count, 1, "\(blocks.map(\.id))")
-        XCTAssertEqual(textLines(blocks[0]), ["Term", "first line", "second line"])
+        let lines = DrawnLines.of(blocks.first)
+        XCTAssertEqual(lines.first?.text, "Term")
+        // The definition's next line, at its text.
+        DrawnLines.assertBreaks(Array(lines.dropFirst()), ["first line", "second line"])
     }
 
     func testEmojiShortcodeIsNotADefinitionList() {
