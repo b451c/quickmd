@@ -1217,6 +1217,25 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
+    /// L of the rev-t8 delta review: under a header band of more than half
+    /// a page (not repeated) the first row still sits under that band, so a
+    /// first row taller than the room left there is cut between its lines —
+    /// measured against the whole page, its page ended through them (four
+    /// words in both pages' text). Every word of the row printed once and in
+    /// the pages' text once.
+    func testAFirstRowUnderAHeaderOfHalfAPageIsCutBetweenItsLines() async throws {
+        let rows = (0..<40).map { "| s\($0) | t\($0) |" }.joined(separator: "\n")
+        let markdown = "| " + words("hd", 140).joined(separator: " ") + " | B |\n|---|---|\n| "
+            + words("fr", 150).joined(separator: " ") + " | short |\n" + rows
+        let pdf = try await exported(markdown)
+        let row = words("fr", 150)
+        let printed = try printedPages(in: pdf, words: row)
+        assertTextHoldsEachOnce("first row", pdf, groups: [row])
+        XCTAssertGreaterThan(Set(printed.values.flatMap { $0 }).count, 1, "the first row runs onto the next page")
+        XCTAssertEqual(row.filter { printed[$0] == nil }, [], "lost")
+        XCTAssertEqual(row.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
+    }
+
     /// G of the rev-t8 review: a page that continues a row between its
     /// lines draws the rule under the repeated header band and keeps the
     /// row's air (`PrintedGrid.rowVerticalPadding`) between that rule and

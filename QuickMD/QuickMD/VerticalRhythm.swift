@@ -692,11 +692,16 @@ enum PrintRhythm {
     /// table holds under its repeated `head` — with the rule above the row
     /// (the overlap) and the one under it. Only these are cut between their
     /// lines and print their cells from the top (E); every other row fits
-    /// a page and is never cut.
+    /// a page and is never cut. The first row always sits under the whole
+    /// header band, repeated or not: its room is the page less that band
+    /// (L of the rev-t8 delta review: under a header of half a page, which
+    /// is not repeated, it was measured against the whole page and its page
+    /// ended through its lines).
     static func rowsTallerThanAPage(rows: [CGFloat], head: CGFloat, rule: CGFloat,
                                     pageHeight: CGFloat) -> Set<Int> {
         let room = pageHeight - repeatedHead(head, pageHeight: pageHeight) - 2 * rule
-        return Set(rows.indices.filter { rows[$0] > room })
+        let firstRoom = pageHeight - head - 2 * rule
+        return Set(rows.indices.filter { rows[$0] > ($0 == 0 ? firstRoom : room) })
     }
 
     /// A printed table's height from its bands (`PrintedBands.bandHeights`:

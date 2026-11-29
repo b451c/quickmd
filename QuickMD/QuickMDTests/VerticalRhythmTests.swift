@@ -2800,9 +2800,10 @@ final class VerticalRhythmTests: XCTestCase {
         let room = page - header - 2 * rule
         XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [100, room, room + 0.5, page], head: header, rule: rule,
                                                        pageHeight: page), [2, 3])
-        // A head that would take half the page is not repeated: more room.
-        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [page - 2 * rule, page - 1], head: page / 2, rule: rule,
-                                                       pageHeight: page), [1])
+        // A head that would take half the page is not repeated: more room
+        // (for every row but the first: L, below).
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [100, page - 2 * rule, page - 1], head: page / 2,
+                                                       rule: rule, pageHeight: page), [2])
         for (rowHeight, fits) in [(room, true), (room + 0.5, false)] {
             let rows: [CGFloat] = [300, 300, rowHeight, 100]
             let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
@@ -2819,6 +2820,34 @@ final class VerticalRhythmTests: XCTestCase {
             XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: rows, head: header, rule: rule, pageHeight: page)
                 .contains(2), !fits, "a row \(rowHeight) tall: taller than a page")
         }
+    }
+
+    /// L of the rev-t8 delta review: the first row always sits under the
+    /// whole header band — repeated or not — so it is taller than a page
+    /// when taller than the page less that band and two rules, even under a
+    /// header of half a page, which is not repeated (measured against the
+    /// whole page, its page ended through its lines); a later row there has
+    /// the whole page. Paginate agrees: a first row of exactly that room
+    /// prints whole on the first page.
+    func testTheFirstRowIsTallerThanAPageUnderTheWholeHeader() throws {
+        let page: CGFloat = 712, rule: CGFloat = 1, header: CGFloat = 607
+        let firstRoom = page - header - 2 * rule
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [firstRoom, 300], head: header, rule: rule,
+                                                       pageHeight: page), [])
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [firstRoom + 0.5, 300], head: header, rule: rule,
+                                                       pageHeight: page), [0])
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [50, page - 2 * rule], head: header, rule: rule,
+                                                       pageHeight: page), [], "a later row: the whole page")
+        let rows: [CGFloat] = [firstRoom] + Array(repeating: 20, count: 40)
+        let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+        let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+        var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+        block.cuts = breaks.cuts
+        block.cutOverlap = breaks.cutOverlap
+        block.repeatedHead = breaks.repeatedHead
+        let first = try XCTUnwrap(PrintRhythm.paginate([block], pageHeight: page).first)
+        XCTAssertEqual(first.offset + first.height, header + rule + firstRoom + rule, accuracy: 0.001,
+                       "the first page ends at the first row's cut")
     }
 
     /// G of the rev-t8 review: a slice that starts inside a row (between
