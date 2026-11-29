@@ -162,8 +162,11 @@ final class VerticalRhythmTests: XCTestCase {
         let blocks = parse("Paragraph text.\n1984. A year\n1985) Another")
         XCTAssertEqual(plain(blocks[0]), "Paragraph text. 1984. A year 1985) Another")
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "text. 1984. A year 1985)").matchBlockIds.count, 1)
-        // After a hard break: a line of its own, still text.
-        XCTAssertEqual(plain(parse("Paragraph text.  \n1984. A year")[0]), "Paragraph text.\n1984. A year")
+        // After a hard break: a line of its own, still text (the
+        // paragraph's next line, no item).
+        let afterBreak = parse("Paragraph text.  \n1984. A year")
+        XCTAssertEqual(afterBreak.count, 1)
+        DrawnLines.assertBreaks(DrawnLines.of(afterBreak.first), ["Paragraph text.", "1984. A year"])
         // A list that starts a row is still a list, whatever its number or
         // delimiter (drawn `n.`, as GitHub draws both).
         XCTAssertEqual(parse("Text.\n\n3. third\n4. fourth").count, 2)

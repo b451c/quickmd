@@ -756,7 +756,9 @@ final class PrintedListTests: XCTestCase {
                 }
             }
         }
-        XCTAssertGreaterThan(hanging, 25)
+        // Since T5p the line after the item's hard break is in the item's
+        // paragraph, no hanging paragraph of its own: one fewer than 26.
+        XCTAssertGreaterThan(hanging, 24)
     }
 
     // MARK: - Formulas and owned blocks
@@ -1620,9 +1622,11 @@ final class PrintedListTests: XCTestCase {
     /// blank lines, a setext-looking line, a formula, every such quote and
     /// alert of the README and the CHANGELOG (not by pixels:
     /// `testProsePrintsAsBefore`). The lines a hard break separates are one
-    /// run since 1.17 (`testAQuotesHardBreakLinesHaveItsTextsLinePitch`):
-    /// those quotes are left out here, and checked to be joined. One with a
-    /// list line joins its list's lines and the text lines next to them.
+    /// run since 1.17 (`testAQuotesHardBreakLinesHaveItsTextsLinePitch`);
+    /// since T5p the break is the `<br>` atom inside its line, so such a
+    /// quote has no two text lines in a row: it is checked here with the
+    /// others and prints as a `<br>` quote does. One with a list line joins
+    /// its list's lines and the text lines next to them.
     @MainActor
     func testAQuoteWithoutAListOrAHardBreakPrintsAsBefore() throws {
         let renderer = MarkdownRenderer(colorScheme: .light)
@@ -1666,7 +1670,7 @@ final class PrintedListTests: XCTestCase {
             }
         }
         XCTAssertGreaterThanOrEqual(quotes, 9, "the fixtures' quotes and alerts")
-        XCTAssertGreaterThanOrEqual(hardBreaks, 1, "a quote with a hard break, left out")
+        XCTAssertEqual(hardBreaks, 0, "a hard break is inside its line (T5p): no two text lines in a row")
         let mixed = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(
             "> nnn first\n>\n> nnn para\n> - nnn a\n> - nnn b\n> nnn\n>\n> nnn last").first))
         XCTAssertEqual(PrintedText.quoteRuns(mixed).map { line -> String in
@@ -1680,7 +1684,9 @@ final class PrintedListTests: XCTestCase {
     /// apart on paper, as in the window, which draws the body as one string
     /// — not print's 4 pt stack gap further down (every shown line was a
     /// `Text` of its own). They are one run (`quoteRuns`: every run of
-    /// consecutive text lines); a blank line still gives the paragraph gap.
+    /// consecutive text lines; since T5p the break is the `<br>` atom inside
+    /// its line, so the run is that one line), and the break still starts a
+    /// line of its own on paper; a blank line still gives the paragraph gap.
     @MainActor
     func testAQuotesHardBreakLinesHaveItsTextsLinePitch() throws {
         let renderer = MarkdownRenderer(colorScheme: .light)
@@ -1691,12 +1697,15 @@ final class PrintedListTests: XCTestCase {
                          "> nnn \(Self.words)\u{20}\u{20}\n> nnn after a wrapped line", "> nnn<br>nnn\u{20}\u{20}\n> nnn",
                          "> [!NOTE]\n> nnn\u{20}\u{20}\n> nnn"] {
             let lines = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(markdown).first))
-            XCTAssertGreaterThanOrEqual(lines.count, 2, "\(markdown.debugDescription): a hard break")
             XCTAssertEqual(PrintedText.quoteRuns(lines).count, 1, "\(markdown.debugDescription): one run")
             let quote = try Self.printedQuoteHeight(markdown, renderer: renderer)
+            XCTAssertGreaterThanOrEqual(quote.lines, 2, "\(markdown.debugDescription): a hard break, a new line")
             XCTAssertEqual(quote.height, CGFloat(quote.lines) * pitch, accuracy: 0.26,
                            "\(markdown.debugDescription): \(quote.lines) lines")
         }
+        // Two breaks, three lines: a lost second break would still pass the
+        // checks above.
+        XCTAssertEqual(try Self.printedQuoteHeight("> nnn a\\\n> nnn b\\\n> nnn c", renderer: renderer).lines, 3)
         // A blank line between: the paragraph gap, as between two paragraphs.
         let spaced = "> nnn\u{20}\u{20}\n> nnn\n>\n> nnn"
         XCTAssertEqual(PrintedText.quoteRuns(renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(spaced).first)))

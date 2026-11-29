@@ -534,7 +534,9 @@ enum SelectionPiece {
 /// `<br>` break (U+2028, `MarkdownRenderer.lineBreak`) as a new line: plain
 /// text has no line inside a paragraph, and every app reads "\n" as one;
 /// RTF keeps U+2028, the break inside its paragraph as drawn (T5n). Every
-/// other character is the same in both.
+/// other character is the same in both, except the characters plain text
+/// writes after a break in an item or a definition (`plainText`): the way
+/// to the item's text that RTF's paragraph style gives the line.
 struct DocumentCopyOutput {
     /// What `.string` carries.
     let plain: String
@@ -588,18 +590,56 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
+        // A line of space is copied EMPTY: its stand-ins held it through
+        // the clean-up (`holdEmptyLines`).
+        result.mutableString.replaceOccurrences(of: emptyLineStandIn, with: "", options: [],
+                                                range: NSRange(location: 0, length: result.length))
         // A `<br>` draws U+2028 (`MarkdownRenderer.lineBreak`): plain text
         // gets a new line, which every app reads as one; RTF keeps the break
         // inside its paragraph, as drawn.
-        return DocumentCopyOutput(plain: result.string.replacingOccurrences(of: MarkdownRenderer.lineBreak,
-                                                                            with: "\n"),
-                                  rtf: result)
+        let plain = plainText(of: result)
+        // The stand-ins are gone: `full` is longer than the text now.
+        result.removeAttribute(.copiedLineLead, range: NSRange(location: 0, length: result.length))
+        return DocumentCopyOutput(plain: plain, rtf: result)
+    }
+
+    /// `text` as plain text: every break (U+2028) a new line, and after a
+    /// break in an item or a definition the characters `markBreaks` marks
+    /// it with (`CopiedLineLeadAttribute`: the item's text column in
+    /// spaces): plain text has no hanging indent, so `- a␣␣⏎  b` pastes as
+    /// "• a⏎    b", the second line under the item's text, where the window
+    /// and print draw it and as copy wrote it before T5p (a hard break was
+    /// then a new paragraph that started with those characters). A line the break
+    /// leaves empty (another break, the end) gets none: an empty line is
+    /// copied empty (`emptyWhitespaceLines`). One pass over the breaks.
+    private static func plainText(of text: NSAttributedString) -> String {
+        let string = text.string as NSString
+        let breakUnit = (MarkdownRenderer.lineBreak as NSString).character(at: 0)
+        var plain = ""
+        var copied = 0
+        var search = NSRange(location: 0, length: string.length)
+        while true {
+            let found = string.range(of: MarkdownRenderer.lineBreak, options: .literal, range: search)
+            guard found.location != NSNotFound else { break }
+            plain += string.substring(with: NSRange(location: copied, length: found.location - copied))
+            plain += "\n"
+            let next = NSMaxRange(found)
+            if next < string.length, string.character(at: next) != breakUnit, string.character(at: next) != 0x0A,
+               let lead = text.attribute(.copiedLineLead, at: found.location, effectiveRange: nil) as? String {
+                plain += lead
+            }
+            copied = next
+            search = NSRange(location: copied, length: string.length - copied)
+        }
+        plain += string.substring(from: copied)
+        return plain
     }
 
     private static func attributed(for piece: SelectionPiece) -> NSAttributedString {
         switch piece {
         case .text(let text):
             let cleaned = replacingAttachments(in: text)
+            holdEmptyLines(cleaned)
             // A note's ↩ is the view's way back, not the note's text (v1.17).
             FootnoteLinks.removeBackLinks(from: cleaned)
             trimBlankLines(cleaned)
@@ -748,6 +788,25 @@ enum DocumentCopyBuilder {
         let matches = whitespaceLine.matches(in: text.string, range: NSRange(location: 0, length: text.length))
         for match in matches.reversed() {
             text.replaceCharacters(in: match.range, with: "")
+        }
+    }
+
+    /// What a line of space (`.emptyLine`, a standing `<br>`) holds while
+    /// the clean-up runs: no white space, so no blank-line rule takes the
+    /// line (they are for layout lines, and a line of space is the reader's);
+    /// `build` removes it, so the line is copied EMPTY, never as a space.
+    private static let emptyLineStandIn = "\u{E000}"
+
+    /// Each space of a line of space becomes `emptyLineStandIn`; its breaks
+    /// stay (one line per tag).
+    private static func holdEmptyLines(_ text: NSMutableAttributedString) {
+        var marked: [NSRange] = []
+        text.enumerateAttribute(.emptyLine, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if (value as? Bool) == true { marked.append(range) }
+        }
+        let characters = text.mutableString
+        for range in marked.reversed() {
+            characters.replaceOccurrences(of: " ", with: emptyLineStandIn, options: [], range: range)
         }
     }
 

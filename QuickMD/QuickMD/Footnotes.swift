@@ -423,14 +423,16 @@ struct FootnoteDefinitionBody {
         return out + "  "
     }
 
-    /// The footnote as the list draws it, one entry per drawn line: each
+    /// The footnote as the list draws it, one entry per paragraph: each
     /// paragraph's lines joined by the paragraph rules
     /// (`MarkdownRenderer.joinSoftBreaks`: a soft break is a space, a hard
-    /// break a new line), leading indentation dropped — or, for a paragraph
-    /// made only of `$$…$$` formulas, each formula as a display formula
-    /// (v1.17, T5c), read on the RAW lines as a quote's are
-    /// (`MarkdownRenderer.quotedBodyLines`, one rule for both). A code line
-    /// is never one: its `$` are escaped (`codeLine`).
+    /// break the line ending the inline pass draws as the `<br>` atom),
+    /// leading indentation dropped — or, for a paragraph made only of
+    /// `$$…$$` formulas, each formula as a display formula (v1.17, T5c),
+    /// read on the RAW lines as a quote's are
+    /// (`MarkdownRenderer.quotedBodyLines`, one rule for both: a paragraph
+    /// of only `<br>` lines is a line of space there, `.emptyLines`). A code
+    /// line is never one: its `$` are escaped (`codeLine`).
     static func shownLines(of content: String) -> [MarkdownRenderer.QuotedBodyLine] {
         MarkdownRenderer.quotedBodyLines(content).compactMap { line in
             guard case .text(let text) = line else { return line == .blank ? nil : line }
@@ -440,9 +442,9 @@ struct FootnoteDefinitionBody {
     }
 
     /// The footnote's drawn lines of TEXT (`shownLines` without its display
-    /// formulas): what may cite another footnote. A formula cites nothing,
-    /// as a `$$` block or an inline formula does not (`FootnoteNumbering`
-    /// reads these; the list draws `shownLines`).
+    /// formulas and lines of space): what may cite another footnote. A
+    /// formula cites nothing, as a `$$` block or an inline formula does not
+    /// (`FootnoteNumbering` reads these; the list draws `shownLines`).
     static func displayLines(of content: String) -> [String] {
         shownLines(of: content).compactMap { line in
             guard case .text(let text) = line else { return nil }
