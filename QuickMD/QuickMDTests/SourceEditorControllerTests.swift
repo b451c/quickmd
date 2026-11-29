@@ -1203,7 +1203,9 @@ final class SourceEditorControllerTests: XCTestCase {
         assertSameColor(heading.color, light.keywordColor, appearance: nil)
         XCTAssertEqual(heading.range, NSRange(location: 0, length: 9))
         XCTAssertNil(tint(controller, at: 12).color, "a paragraph is not tinted")
-        assertSameColor(tint(controller, at: 22).color, light.blockquoteColor, appearance: nil)
+        // The quote tint as the editor draws it: the quote colour made to read on its page
+        // (`Style.tintColors`; Auto light's quote grey reads at 3.12 : 1 as written).
+        assertSameColor(tint(controller, at: 22).color, Color(nsColor: style().tintColors[.quote]!), appearance: nil)
         // The storage still holds one plain run in the text colour.
         let storage = controller.textView.textStorage!
         var run = NSRange()
@@ -1306,7 +1308,7 @@ final class SourceEditorControllerTests: XCTestCase {
         idle(0.5)
         XCTAssertEqual(controller.tintApplyCount, 2, "A's result was dropped")
         XCTAssertNil(tint(controller, at: 0).color)
-        assertSameColor(tint(controller, at: 7).color, light.blockquoteColor, appearance: nil)
+        assertSameColor(tint(controller, at: 7).color, Color(nsColor: style().tintColors[.quote]!), appearance: nil)
     }
 
     func testTintIsSkippedAboveTheSizeLimit() {
