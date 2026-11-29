@@ -1785,10 +1785,15 @@ struct MarkdownBlockParser: Sendable {
     /// other's: until 1.17 the body was trimmed as one string, which took the
     /// FIRST line's indent away (harmless while a quote's list lines were
     /// text), so `>   1. a⏎>   1. b⏎>   1. c` drew 1, then a nested 1 and 2
-    /// (GitHub: 1 2 3). A first line that is no item line — paragraph text,
-    /// whose leading white space is no text (CommonMark), a heading, a fence
-    /// — loses its leading white space as it did, so a quote without a list
-    /// line is the body it always was, byte for byte. Blank and white space
+    /// (GitHub: 1 2 3). A first line that opens a fence keeps its indent
+    /// too (1.17): the fence's indent comes off its code lines (CommonMark,
+    /// `MarkdownRenderer.quotedBodyLinesIndexed`), so a fence written two
+    /// columns in shows its lines without those two columns, as the same
+    /// fence after a text line does. Any other
+    /// first line — paragraph text, whose leading white space is no text
+    /// (CommonMark), a heading — loses its leading white space as it did, so
+    /// a quote without a list line or a fence is the body it always was,
+    /// byte for byte. Blank and white space
     /// mean what they meant for that trim (`whitespacesAndNewlines`). A
     /// line's trailing white space stays only where it is a hard break
     /// (`keepingHardBreaks`).
@@ -1800,8 +1805,8 @@ struct MarkdownBlockParser: Sendable {
         guard let first = lines.firstIndex(where: isQuoteTextLine) else { return "" }
         let body = keepingHardBreaks(Array(lines[first...])).joined(separator: "\n").unicodeScalars
         // There is text: a scalar that is not white space.
-        let start = MarkdownRenderer.isListItem(lines[first])
-            ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
+        let keepsIndent = MarkdownRenderer.isListItem(lines[first]) || fenceOpening(markerLine(lines[first])) != nil
+        let start = keepsIndent ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
         var end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
         // A last line `a\␣` keeps the space it was given (`keepingHardBreaks`):
         // without it the backslash would read as a break and vanish.

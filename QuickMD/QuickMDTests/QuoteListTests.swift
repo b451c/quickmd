@@ -781,6 +781,22 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(codeRanges(alert).count, 1)
     }
 
+    /// A fence that is the body's FIRST line keeps its indent (`quoteBody`),
+    /// so the indent comes off its lines as after a text line (CommonMark;
+    /// GitHub draws "code" and "x"), four columns in too. Until the fix the
+    /// first line was trimmed and its lines kept the indent (" code").
+    func testAQuotesFirstLineFenceTakesItsIndentOffItsLines() throws {
+        XCTAssertEqual(lines(try quoteBody(">  ```\n>  code\n>  ```")), ["code"])
+        XCTAssertEqual(lines(try quoteBody(">  ```\n>    code\n>  ```")), ["  code"])
+        XCTAssertEqual(lines(try quoteBody("> [!NOTE]\n>   ```\n>   x\n>   ```")), ["x"])
+        XCTAssertEqual(lines(try quoteBody(">     ```\n>     a\n>     ```")), ["a"])
+        XCTAssertEqual(lines(try quoteBody("> t\n>  ```\n>  code\n>  ```")), ["t", "code"])
+        // The body the footnote numbering reads too keeps the opening's indent.
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyDrawn([" ```", " code", " ```"], level: 1), " ```\n code\n ```")
+        // A first line of text still loses its leading white space.
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyDrawn(["  text"], level: 1), "text")
+    }
+
     /// A blank line inside the fence is a line of code; an unclosed fence
     /// runs to the body's end (CommonMark); a tilde fence is one too; the
     /// fence's indent comes off its lines (an item's text column under an
