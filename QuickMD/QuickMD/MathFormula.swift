@@ -46,8 +46,8 @@ enum MathColorRule {
 
     /// The contrast at which the formula's own colour still counts as
     /// reading on a box (WCAG's 3 : 1 for large text; every built-in theme's
-    /// text colour has 3.6 : 1 or more on each of its grounds, Solarized
-    /// Light's header band the lowest). The formula's own colour is the
+    /// text colour has 4.5 : 1 or more on each of its grounds since 1.17,
+    /// `ReadableRoles`). The formula's own colour is the
     /// theme's choice and is never moved; only the author's colours are.
     static let formulaInkMinimumContrast: CGFloat = 3
 
@@ -111,15 +111,20 @@ enum MathColorRule {
     }
 
     /// `written` (sRGB) with its OKLCH lightness moved only as far as
-    /// `minimumContrast` against `ground` needs: lighter on a dark ground,
+    /// `target` (`minimumContrast` unless asked; a theme's non-text roles
+    /// ask for 3 : 1, `ReadableRoles`) against `ground` needs: lighter on a dark ground,
     /// darker on a light one — the other way when that end cannot reach it
     /// (a mid-tone box); black or white when neither can. Hue kept, chroma
     /// kept unless sRGB cannot hold it at that lightness (then the most it
     /// can, same lightness and hue). Two fixed bisections: deterministic.
-    static func adjusted(_ written: NSColor, on ground: NSColor, lighter: Bool) -> NSColor {
+    /// `written`'s alpha is not read and the result is opaque: a formula's
+    /// colours are; a translucent theme colour gains alpha first instead
+    /// (`ReadableRoles.move`).
+    static func adjusted(_ written: NSColor, on ground: NSColor, lighter: Bool,
+                         target: CGFloat = minimumContrast) -> NSColor {
         let start = OKLCH(written)
         func reaches(_ lightness: Double) -> Bool {
-            (contrast(start.color(lightness: lightness), on: ground) ?? 0) >= minimumContrast
+            (contrast(start.color(lightness: lightness), on: ground) ?? 0) >= target
         }
         var lighter = lighter
         if !reaches(lighter ? 1 : 0) { lighter.toggle() }

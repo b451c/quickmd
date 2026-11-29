@@ -842,7 +842,7 @@ struct PrintableAlertView: View {
                 Text(kind.title)
                     .font(renderer.theme.fonts.swiftUI(size: 12, weight: .semibold))
             }
-            .foregroundColor(accent)
+            .foregroundColor(options.palette.alertTitle(kind))
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
             // (display formulas and, 1.17, list lines too: every drawn line
