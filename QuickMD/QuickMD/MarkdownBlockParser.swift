@@ -1727,11 +1727,14 @@ struct MarkdownBlockParser: Sendable {
     /// begin the PARAGRAPH a Setext underline at the item's text makes the
     /// item's heading row (`1. a⏎   ---`; rev-t5a 1): no block starts on it
     /// (`startsNoBlock`: a fence, `$$`, a heading, a rule, a list item, an
-    /// HTML block such as a comment, a footnote definition), it is no quote
-    /// and no line of pictures only — the lines the top level reads in their
-    /// own branches before an underline is asked. `- <!-- c -->⏎  ---` is a
-    /// comment and a rule, `- > q⏎  ===` a quote whose lazy text the
-    /// underline is. An EMPTY item says yes: its first text is the next
+    /// HTML block such as a comment, a footnote definition), it is no quote,
+    /// no link definition and no line of pictures only — the lines the top
+    /// level reads in their own branches before an underline is asked.
+    /// `- <!-- c -->⏎  ---` is a comment and a rule, `- > q⏎  ===` a quote
+    /// whose lazy text the underline is; `- [r]: https://e.com⏎  ===` is
+    /// GitHub's definition and then text (QuickMD takes no definition from a
+    /// marker line, in either pass: the line and the underline stay the
+    /// item's text). An EMPTY item says yes: its first text is the next
     /// line, which reaches the underline only as paragraph text. Asked alike
     /// by the block loop and the definitions pre-pass
     /// (`DefinitionPlacement.kept`), so a definition after such an underline
@@ -1742,6 +1745,12 @@ struct MarkdownBlockParser: Sendable {
         if innermost.isEmpty { return true }
         let text = String(line[innermost.textStart...])
         guard startsNoBlock(text), !markerLine(text).hasPrefix(">") else { return false }
+        // The pre-pass asks this on every item line: the expression only
+        // where the text starts with `[`.
+        if text.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) == UInt8(ascii: "["),
+           refLinkDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+            return false
+        }
         return InlineSyntaxScanner.standaloneImages(in: text[...], references: [:]) == nil
     }
 

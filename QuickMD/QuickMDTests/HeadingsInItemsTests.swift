@@ -288,6 +288,33 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(quoted).last, "    see [x]")
     }
 
+    /// rev-t5a 1, its last part: an item line whose text is a DEFINITION —
+    /// a link's (`- [r]: https://e.com`) or a footnote's (`- [^1]: n`) — is
+    /// no paragraph either, so an underline under it makes no heading row.
+    /// GitHub's item holds the definition and then the underline as text
+    /// (`<ul><li><p>===</p></li></ul>`); QuickMD takes no definition from a
+    /// marker line (as in 1.16, both passes): the line and the underline are
+    /// the item's text. Pinned both ways — the block loop draws no heading
+    /// and keeps the definition line as text; the pre-pass defines nothing
+    /// there and reads the paragraph on past the underline, so a definition
+    /// right after it is text too and `[x][r]`, `[y][s]` stay unresolved.
+    func testAnUnderlineUnderAnItemsDefinitionLineMakesNoHeadingRow() throws {
+        for (markdown, definition, underline) in [
+            ("- [r]: https://e.com\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s]", "[r]: https://e.com", "==="),
+            ("- [^1]: n\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s] z[^1]", "[^1]: n", "==="),
+            ("1. [r]: https://e.com\n   --\n   [s]: https://e.com\n\n[x][r] [y][s]", "[r]: https://e.com", "--"),
+        ] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(headings(markdown), [], markdown)
+            let texts = shown(blocks).compactMap { $0 }
+            let item = try XCTUnwrap(texts.first, markdown)
+            XCTAssertTrue(item.contains(definition) && item.contains(underline) && item.contains("[s]: https://e.com"),
+                          "\(markdown): \(texts)")
+            XCTAssertEqual(texts.last, String(markdown.split(separator: "\n").last ?? ""), markdown)
+            XCTAssertFalse(blocks.contains(where: \.isFootnoteList), markdown)
+        }
+    }
+
     /// The code blocks of a document, with their language.
     private func code(_ blocks: [MarkdownBlock]) -> [String] {
         blocks.compactMap { block in
