@@ -441,6 +441,64 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(code(parse("```\nx\n\n# not a heading\n- not an item")), [":x\n\n# not a heading\n- not an item"])
     }
 
+    /// rev-t5a on f67c4fb, 1: where an item's open fence ends is ONE
+    /// decision. The pre-pass ends it at a line left of the item's text and
+    /// reads that line afresh — a definition there is taken out of the lines
+    /// the block loop reads, so the loop ends the fence where a taken line
+    /// stood (a gap in its line map), never past it:
+    /// `<ul><li>a<pre><code>x</code></pre></li></ul><p>y</p><p><a>z</a></p>`,
+    /// and with a footnote definition the code keeps no trailing blank line.
+    /// A fence at the top level or in a quote reads as in release (the
+    /// top level's runs to the end; a quote draws its fence as text).
+    func testAnItemsFenceEndsWhereThePrePassTookADefinitionOut() throws {
+        let link = parse("- a\n  ```\n  x\n[r]: https://example.com\n  y\n\n[z][r]")
+        XCTAssertEqual(code(link), [":x"])
+        XCTAssertTrue(shown(link).contains { $0?.trimmingCharacters(in: .whitespaces) == "y" }, "\(shown(link))")
+        let z = try converted(link, link.count - 1)
+        XCTAssertEqual(z.string, "z")
+        XCTAssertNotNil(z.attribute(.link, at: 0, effectiveRange: nil), "the definition is taken")
+        let note = parse("- a\n  ```\n  x\n[^1]: note\n  y\n\nz[^1]")
+        XCTAssertEqual(code(note), [":x"])
+        XCTAssertTrue(note.contains(where: \.isFootnoteList))
+        // As in release.
+        XCTAssertEqual(code(parse("```\nx\n[r]: https://example.com\ny\n\n[z][r]")),
+                       [":x\n[r]: https://example.com\ny\n\n[z][r]"])
+        XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["``` x y", "z"])
+    }
+
+    /// rev-t5a on f67c4fb, 2 — the owner's decision, a deliberate difference
+    /// from GitHub: a bare CLOSING fence left of the item's text (same
+    /// character, at least as long, nothing after it, within three columns
+    /// of its own container) still closes the item's fence, as release
+    /// read it, and the list goes on: a misindented closer is a common slip,
+    /// and GitHub turns the rest of the document into code there. Any other
+    /// line there ends the fence with its item: a shorter closer, one with
+    /// an info string. Both passes read it alike (the definition after the
+    /// list is taken). Its recorded cost: `- a⏎  ```⏎  x⏎```⏎top⏎```` reads
+    /// as release reads it — the first ``` closes, "top" is text, the last
+    /// opens a fence — where GitHub shows two code blocks.
+    func testABareCloserLeftOfAnItemsTextClosesItsFence() throws {
+        let install = parse("1. Install:\n   ```bash\n   npm i\n```\n2. Next\n3. Last\n\n[x]: https://e.com\n\nsee [x]")
+        XCTAssertEqual(code(install), ["bash:npm i"])
+        let texts = shown(install).compactMap { $0 }
+        XCTAssertTrue(texts.contains { $0.contains("2. Next") && $0.contains("3. Last") }, "\(texts)")
+        XCTAssertEqual(try converted(install, install.count - 1).string, "see x")
+        // Nested: at the outer item's text and at the margin.
+        for markdown in ["- a\n  - b\n    ```\n    x\n  ```\n  - c", "- a\n  - b\n    ```\n    x\n```\n- c"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(code(blocks), [":x"], markdown)
+            XCTAssertTrue(shown(blocks).contains { $0?.contains("c") == true }, "\(markdown): \(shown(blocks))")
+        }
+        XCTAssertEqual(code(parse("1. a\n   ~~~\n   x\n~~~\n2. b")), [":x"])
+        // Not closers: the item's rule ends the fence, the line opens one.
+        XCTAssertEqual(code(parse("1. a\n   ````\n   x\n```\n2. b")), [":x", ":2. b"])
+        XCTAssertEqual(code(parse("1. a\n   ```\n   x\n```js\n2. b")), [":x", "js:2. b"])
+        // The recorded cost (as release).
+        let cost = parse("- a\n  ```\n  x\n```\ntop\n```")
+        XCTAssertEqual(code(cost), [":x", ":"])
+        XCTAssertTrue(shown(cost).contains("top"), "\(shown(cost))")
+    }
+
     /// `<h2></h2>`, `<ul><li><h2></h2></li></ul>`, `<h1></h1>`: hashes
     /// alone on the line are an empty heading (rev-t5a, finding a); a
     /// hashtag (`#hashtag`, no space) and seven hashes stay text.
