@@ -1802,11 +1802,18 @@ struct MarkdownRenderer: Sendable {
     /// own test of a structural line — no second reading), unless it is a
     /// Setext underline right under a line of text (`> a⏎> ---`, GitHub's
     /// heading, which a quote does not draw: it stays the text it was).
-    /// `previous`: the join's line before it, nil at the start.
+    /// Under an item line the underline counts from the item's text
+    /// (`underlines(ownerColumn:)` with the innermost item's content
+    /// column): at that column or deeper it is inside the item (`> - a⏎>
+    /// ␣␣---`, GitHub's heading in the item: text); left of it the item
+    /// ends and the line is a rule (`> - a⏎> ---`: a list, then a rule — a
+    /// Setext underline is never an item's lazy line). `previous`: the
+    /// join's line before it, nil at the start.
     private static func isQuotedRule(_ line: String, under previous: String?) -> Bool {
         guard isThematicBreak(line) else { return false }
         guard let previous, classify(previous) != .structural else { return true }
-        return MarkdownBlockParser.SetextUnderline(line)?.underlines(ownerColumn: 0) != true
+        let ownerColumn = itemMarkers(previous).last?.contentColumn ?? 0
+        return MarkdownBlockParser.SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) != true
     }
 
     /// The fenced block of `raw` opened at `opening`, whose lines run up to

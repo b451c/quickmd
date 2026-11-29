@@ -1491,18 +1491,40 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// `> a⏎> ---` is a Setext heading on GitHub (`<blockquote><h2>a</h2></blockquote>`;
-    /// under an item, `> - eta⏎>   ---`, `<li><h2>eta</h2></li>`), which a
+    /// under an item, `> - a⏎>   ---`, `<li><h2>a</h2></li>`), which a
     /// quote does not draw: the dashes stay the text they were in 1.16 ("a",
-    /// then "---"), never a rule (`isQuotedRule`). Not right under a line of
-    /// text (after a blank line, a heading, at the body's start) they are a rule.
+    /// then "---"), never a rule (`isQuotedRule`). Under an item line the
+    /// underline counts from the item's text: left of it the item ends and
+    /// the line is a rule at the body's margin — GitHub `> - a⏎> ---` →
+    /// `<blockquote><ul><li>a</li></ul><hr></blockquote>`, and so after an
+    /// ordered item, a lazy line of the item, in an alert (a Setext
+    /// underline is never an item's lazy line; review of c6e109c). Not
+    /// right under a line of text (after a blank line, a heading, at the
+    /// body's start) the dashes are a rule.
     func testASetextUnderlineInAQuoteStaysItsText() throws {
         for markdown in ["> a\n> ---", "> a\n> ------   ", "> [!NOTE]\n> a\n> ---", "> a  \n> ---"] {
             let body = try quoteBody(markdown)
             XCTAssertFalse(body.string.contains("─"), markdown.debugDescription)
             XCTAssertEqual(signature(body), signature(literal(markdown)), markdown.debugDescription)
         }
-        // Under an item: the item's paragraph line it was.
-        XCTAssertEqual(lines(try quoteBody("> - eta\n>   ---")), ["• eta", "    ---"])
+        // Inside the item (at its text or up to three columns past it): the
+        // item's paragraph line it was.
+        XCTAssertEqual(lines(try quoteBody("> - a\n>   ---")), ["• a", "    ---"])
+        XCTAssertEqual(lines(try quoteBody("> - a\n>     ---")), ["• a", "    ---"])
+        XCTAssertEqual(lines(try quoteBody("> 1. a\n>    ---")), ["1. a", "    ---"])
+        XCTAssertEqual(lines(try quoteBody("> [!TIP]\n> - a\n>   ---")), ["• a", "    ---"])
+        // Left of the item's text: the list ends, a rule at the body's margin.
+        let margin = Self.dashRule
+        for (markdown, shown) in [("> - a\n> ---", ["• a", margin]),
+                                  ("> - a\n>  ---", ["• a", margin]),
+                                  ("> 1. a\n> ---", ["1. a", margin]),
+                                  ("> 1. a\n>   ---", ["1. a", margin]),
+                                  ("> - a\n> b\n> ---", ["• a b", margin]),
+                                  ("> [!NOTE]\n> - a\n> ---\n> after", ["• a", margin, "after"])] {
+            let body = try quoteBody(markdown)
+            XCTAssertEqual(lines(body), shown, markdown.debugDescription)
+            XCTAssertEqual(ruleStyle(body)?.headIndent ?? -1, 0, "at the body's margin: \(markdown.debugDescription)")
+        }
         for markdown in ["> ---\n> a", "> # Title\n> ---", "> a\n>\n> ---"] {
             XCTAssertTrue(try quoteBody(markdown).string.contains(Self.dashRule), markdown.debugDescription)
         }
