@@ -1288,9 +1288,11 @@ final class RendererTests: XCTestCase {
         assertNoComment(c, "c", "i--; ")
     }
 
-    /// A false opener costs at most its own line: a `/*` (or PowerShell's
-    /// `<#`) with no closing after it in the block opens nothing, so one
-    /// stray opener never greys the rest of the block.
+    /// An opener with no closing after it costs at most its own line: a
+    /// `/*` (or PowerShell's `<#`) whose closing is nowhere after it in the
+    /// block opens nothing, so such a stray opener never greys the rest of
+    /// the block. (A false opener that does find a closing runs to it; the
+    /// walk knows those only by where they stand: regex literals, below.)
     func testAFalseOpenerCostsAtMostItsLine() {
         let swift = "let a = 1 /* never closed\nlet b = \"x\"\nlet c = 2"
         XCTAssertFalse(roles(swift, "swift").contains("c"))
@@ -1316,7 +1318,7 @@ final class RendererTests: XCTestCase {
             assertRole(code, language, "\"x\"", "s")
             assertRole(code, language, "/** Doc */", "c")
         }
-        // Where a `/` begins a regex: after `=`, `(`, `=>`, at a line's
+        // Where a `/` begins a regex: after `=`, `(`, `=>`, at the block's
         // start; never after a name, `)` or `<` (a JSX tag).
         let quote = "x = /\"/; y = \"q\""
         assertRole(quote, "js", "\"q\"", "s")
@@ -1332,6 +1334,61 @@ final class RendererTests: XCTestCase {
         let postfix = "let h = a++ / 2 // half\nlet k = i-- / 2 // more"
         assertRole(postfix, "js", "// half", "c")
         assertRole(postfix, "js", "// more", "c")
+        // Each regex reads as one: its quote or slashes open nothing.
+        for code in ["return /'/", "a: /\"/", "f(s => /'/)", "/[//]/ // c", "/=/ // c"] {
+            XCTAssertFalse(roles(code, "js").contains("s"), "```js: \(code)")
+        }
+        assertRole("/[//]/ // c", "js", "// c", "c")
+        assertNoComment("/[//]/ // c", "js", "/[//]/ ")
+        assertRole("b = a /= 2 // c", "js", "// c", "c")
+    }
+
+    /// A line that starts with `/` continues the line before it, as
+    /// JavaScript reads it (no semicolon is inserted before a `/`; review
+    /// rev-t10: dprint puts the operator first on the next line, and
+    /// `/ count /` was read as a regex): after an operand it divides, after
+    /// `;` or an operator it begins a regex, and blank lines and comments
+    /// between do not count.
+    func testALineStartingWithASlashContinuesTheLineBefore() {
+        let dprint = "const total = price\n  / count // per item\nx = {}\n/ 2 // c"
+        for language in ["js", "ts"] {
+            assertRole(dprint, language, "// per item", "c")
+            assertNoComment(dprint, language, "  / count ")
+            assertRole(dprint, language, "// c", "c")
+        }
+        let regex = "let a = 1;\n// the pattern\n\n/\"/.test(s) \"q\"\n/** Doc */"
+        assertNoComment(regex, "js", "/\"/.test(s) ")
+        assertRole(regex, "js", "\"q\"", "s")
+        assertRole(regex, "js", "/** Doc */", "c")
+    }
+
+    /// A `/*` inside a `[…]` that opens right after a `/` (or `/^`) opens
+    /// nothing: that class belongs to a regex the walk does not step over
+    /// (after `)` in JavaScript, Swift's regex literal), and its `/*` ran to
+    /// a later `*/` (review rev-t10; right at 947cadb, which had no `/* */`).
+    /// Brackets elsewhere hold real comments.
+    func testAClassRightAfterASlashHoldsNoBlockComment() {
+        for (language, code) in [("js", "if (ok) /[/*]/.test(s)\nlet t = \"x\" /* real */"),
+                                 ("js", "if (ok) /^[/*]/.test(s)\nlet t = \"x\" /* real */"),
+                                 ("swift", "let r = /[/*]/\nlet t = \"x\" /* real */")] {
+            assertNoComment(code, language, "[/*]/")
+            assertRole(code, language, "\"x\"", "s")
+            assertRole(code, language, "/* real */", "c")
+        }
+        let c = "a[0] = b; /* c */ x[1] /* d */\nint y = z/2; /* e */"
+        assertRole(c, "c", "/* c */", "c")
+        assertRole(c, "c", "/* d */", "c")
+        assertRole(c, "c", "/* e */", "c")
+    }
+
+    /// A `<<` inside shell arithmetic is a shift and opens no heredoc, even
+    /// when a later line is its right operand alone (review rev-t10: the
+    /// lines between lost their comments).
+    func testAShiftInArithmeticOpensNoHeredoc() {
+        let code = "echo $(( a << b ))\n# c1\nb\n(( x = a << y ))\n# c2\ny\ncat <<EOF\n# body\nEOF"
+        assertRole(code, "bash", "# c1", "c")
+        assertRole(code, "bash", "# c2", "c")
+        assertNoComment(code, "bash", "# body")
     }
 
     /// `#` is a line comment again in a ```sql block (MySQL's) and in
@@ -1458,7 +1515,8 @@ final class RendererTests: XCTestCase {
     /// (rev-t10) regex literals holding `/*` before one late `*/`, a line of
     /// regex classes that never close, many here-documents, one without its
     /// terminator, many stray `<<` with distinct words, a long Make recipe
-    /// line of `#`.
+    /// line of `#`, operator-first lines, line-start `/` after comments,
+    /// arithmetic shifts before their operand's line, a line of `/[/*`.
     func testTheScanIsLinear() {
         let inputs: [(String, String, Int, (Int) -> String)] = [
             ("all \"", "swift", 12_500, { String(repeating: "\"", count: $0) }),
@@ -1479,6 +1537,10 @@ final class RendererTests: XCTestCase {
             ("unterminated heredoc", "bash", 6_000, { "cat <<EOF\n" + String(repeating: "# t \"x\"\n", count: $0) }),
             ("stray <<", "bash", 2_000, { n in (0..<n).map { "echo $((a << b\($0))) # c\n" }.joined() }),
             ("recipe #", "make", 12_500, { "\t" + String(repeating: "a#", count: $0) }),
+            ("operator-first lines", "js", 3_000, { String(repeating: "const t = price\n  / count // c\n", count: $0) }),
+            ("/ after comments", "js", 3_000, { String(repeating: "x = 1; // note\n\n/\"/.test(s) /* c */\n", count: $0) }),
+            ("shifts", "bash", 3_000, { String(repeating: "echo $(( a << b ))\n", count: $0) + "b\n" }),
+            ("slash classes", "swift", 12_500, { String(repeating: "x /[/* ", count: $0) }),
         ]
         for (name, language, small, make) in inputs {
             let cost = CostScaling.compare(small: small, limit: 24) { n in

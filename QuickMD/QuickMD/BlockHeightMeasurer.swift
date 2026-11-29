@@ -2575,6 +2575,13 @@ enum CodeStringsAndComments {
         /// A shell's open `$(` on the line that ends at `shellLineEnd`.
         private var shellDepth = 0
         private var shellLineEnd = -1
+        /// A shell's open `((` (arithmetic) on the line that ends at
+        /// `arithmeticLineEnd`: a `<<` there is a shift.
+        private var arithmeticDepth = 0
+        private var arithmeticLineEnd = -1
+        /// The line (by its end) on which a `[` right after a `/` is still
+        /// open (`slashClass`).
+        private var slashClassLineEnd = -1
         /// The line (by its end) on which a regex literal did not close:
         /// no later one on that line is tried.
         private var regexFailedLineEnd = -1
@@ -2626,6 +2633,7 @@ enum CodeStringsAndComments {
                 if style.contains(.heredocs), units[index] == Self.less, !inHeredocBody(index) {
                     noteHeredoc(at: index)
                 }
+                if style.contains(.block) { trackSlashClass(at: index) }
                 if style.contains(.hashShell) { trackShellParens(at: index) }
                 index += 1
             }
@@ -2723,7 +2731,7 @@ enum CodeStringsAndComments {
             case Self.slash where next == Self.slash && style.contains(.slashes):
                 return escapedOrURL(index) ? nil : lineEnd(from: index)
             case Self.slash where next == Self.star && style.contains(.block):
-                guard !escapedOrURL(index), !noBlockClose else { return nil }
+                guard !escapedOrURL(index), !noBlockClose, !insideSlashClass(index) else { return nil }
                 if let close = findPair(Self.star, Self.slash, from: index + 2) { return close + 2 }
                 noBlockClose = true
                 return nil
@@ -2810,12 +2818,22 @@ enum CodeStringsAndComments {
 
         private mutating func trackShellParens(at index: Int) {
             let unit = units[index]
-            if unit == Self.dollar, index + 1 < units.count, units[index + 1] == Self.openParen {
+            let next: UInt16 = index + 1 < units.count ? units[index + 1] : 0
+            if unit == Self.dollar, next == Self.openParen {
                 let end = lineEnd(from: index)
                 if end != shellLineEnd { shellDepth = 0; shellLineEnd = end }
                 shellDepth += 1
             } else if unit == Self.closeParen, shellDepth > 0, lineEnd(from: index) == shellLineEnd {
                 shellDepth -= 1
+            }
+            // Arithmetic, `$(( … ))` or `(( … ))`, on its line.
+            if unit == Self.openParen, next == Self.openParen, index == 0 || units[index - 1] != Self.openParen {
+                let end = lineEnd(from: index)
+                if end != arithmeticLineEnd { arithmeticDepth = 0; arithmeticLineEnd = end }
+                arithmeticDepth += 1
+            } else if unit == Self.closeParen, next == Self.closeParen, arithmeticDepth > 0,
+                      lineEnd(from: index) == arithmeticLineEnd {
+                arithmeticDepth -= 1
             }
         }
 
@@ -2858,17 +2876,24 @@ enum CodeStringsAndComments {
         }
 
         /// Whether a `/` at `index` begins an expression (a regex) rather
-        /// than divides: at the line's start, after an operator or an
-        /// opening `(` `[` `{` `,` `;` `:`, or after a keyword that takes an
-        /// expression (`return /a/`). Never after a name, a number, a quote,
-        /// `)` `]` `}` or `++` / `--` (`a++ / 2 // c` divides, and its
-        /// comment stays one), and never after `<`: JSX's `</a>` and `<A b={c} />`
-        /// are tags, and reading their `/` as a regex would hide a string or
-        /// a `{/* comment */}` later on the line.
+        /// than divides, by the token before it: at the block's start, after
+        /// an operator or an opening `(` `[` `{` `,` `;` `:`, or after a
+        /// keyword that takes an expression (`return /a/`). Never after a
+        /// name, a number, a quote, `)` `]` `}` or `++` / `--` (`a++ / 2 // c`
+        /// divides, and its comment stays one), and never after `<`: JSX's
+        /// `</a>` and `<A b={c} />` are tags, and reading their `/` as a regex
+        /// would hide a string or a `{/* comment */}` later on the line.
+        /// The token may stand on an earlier line, past blank lines and
+        /// comments: JavaScript inserts no semicolon before a `/`, so a line
+        /// that starts with one continues the line before it (`price` then
+        /// `/ count // per item` divides; `x = 1;` then `/re/.test(s)` is a
+        /// regex).
         private func regexMayStart(before index: Int) -> Bool {
             var at = index - 1
-            while at >= 0, Self.isBlank(units[at]) { at -= 1 }
-            guard at >= 0, !Self.isTerminator(units[at]) else { return true }
+            while at >= 0, Self.isBlank(units[at]) || Self.isTerminator(units[at]) || comments.contains(at) {
+                at -= 1
+            }
+            guard at >= 0 else { return true }
             let previous = units[at]
             // `a++ / 2`, `i-- / 2`: a postfix operator ends an operand.
             if previous == 0x2B || previous == Self.dash { return !(at > 0 && units[at - 1] == previous) }
@@ -2887,6 +2912,28 @@ enum CodeStringsAndComments {
             return Self.regexKeywords.contains(Array(units[start...at]))
         }
 
+        /// A `[` right after a `/` (or `/^`) opens a regex's class
+        /// (`/[/*]/`): code of these languages hardly ever has `/[` (an
+        /// Objective-C `y/[obj count]` is the one exception, and loses only a
+        /// `/*` inside its brackets). It stays open to its `]` on the line,
+        /// and a `/*` inside it opens
+        /// nothing — a regex the walk does not step over (after `)`:
+        /// `if (ok) /[/*]/.test(s)`; Swift's `/[/*]/`) cannot reach a later
+        /// `*/` from its class.
+        private mutating func trackSlashClass(at index: Int) {
+            let unit = units[index]
+            if unit == Self.openBracket, index > 0,
+               units[index - 1] == Self.slash || (index > 1 && units[index - 1] == 0x5E && units[index - 2] == Self.slash) {
+                slashClassLineEnd = lineEnd(from: index)
+            } else if unit == Self.closeBracket, index == 0 || units[index - 1] != Self.backslash {
+                slashClassLineEnd = -1
+            }
+        }
+
+        private mutating func insideSlashClass(_ index: Int) -> Bool {
+            slashClassLineEnd >= 0 && lineEnd(from: index) == slashClassLineEnd
+        }
+
         private static let regexKeywords: Set<[UInt16]> = Set(
             ["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
              "yield", "await"].map { Array($0.utf16) })
@@ -2898,12 +2945,15 @@ enum CodeStringsAndComments {
         /// `index`: from the line after the opener's — after the previous
         /// body of that line for a second one (`cat <<A <<B`) — to its
         /// terminator line, the delimiter alone on a line (after tabs for
-        /// `<<-`). Nothing when the delimiter is no word or its terminator
-        /// line never comes: a stray `<<` (`$((x << y))`) costs nothing.
+        /// `<<-`). Nothing inside arithmetic on its line (`$(( a << b ))`,
+        /// `(( x <<= 1 ))` shift, even when a later line is `b`), and
+        /// nothing when the delimiter is no word or its terminator line
+        /// never comes: any other stray `<<` costs nothing.
         private mutating func noteHeredoc(at index: Int) {
             guard index + 2 < units.count, units[index + 1] == Self.less, units[index + 2] != Self.less,
                   index == 0 || units[index - 1] != Self.less else { return }
             let end = lineEnd(from: index)
+            guard arithmeticDepth == 0 || end != arithmeticLineEnd else { return }
             var at = index + 2
             let stripsTabs = at < end && units[at] == Self.dash
             if stripsTabs { at += 1 }
