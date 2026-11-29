@@ -442,8 +442,12 @@ final class LineBreakTagTests: XCTestCase {
     /// holds a space, joined by breaks: a break ending a text draws nothing.
     func testABreakLineStandingAloneIsALineOfSpace() {
         let one = " ", two = " \(br) ", three = " \(br) \(br) "
+        // Inside a paragraph the line is its line break: the paragraph's
+        // next line (the hard break's one atom, T5p).
+        let inside = parse("para one\n<br>\npara two")
+        XCTAssertEqual(inside.count, 1)
+        DrawnLines.assertBreaks(DrawnLines.of(inside.first), ["para one", "para two"])
         let cases: [(String, [String])] = [
-            ("para one\n<br>\npara two", ["para one\npara two"]),
             ("para one\n\n<br>\n\npara two", ["para one", one, "para two"]),
             ("para one\n\n<br><br>\n\npara two", ["para one", two, "para two"]),
             ("para one\n\n<br>\n<br>\n\npara two", ["para one", two, "para two"]),
@@ -521,6 +525,154 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(numbers, ["1", "2"])
     }
 
+    /// Inside a quote or an alert the same rule (review nit c): a run of
+    /// `<br>` alone between two of its paragraphs is a paragraph of one empty
+    /// line per tag, as tall as a paragraph of that many lines (it was an
+    /// empty line 3 pt short of one). A `<br>` line inside a paragraph stays
+    /// its line break.
+    func testInAQuoteABreakLineStandingAloneIsALineOfSpace() {
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>\n\ntwo"),
+                       [.text("one"), .blank, .emptyLines(1), .blank, .text("two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br><br>\n<br/>\n\ntwo"),
+                       [.text("one"), .blank, .emptyLines(3), .blank, .text("two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n\ntwo"), [.emptyLines(1), .blank, .text("two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n<br>\ntwo"), [.text("one <br> two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>text\n\ntwo"),
+                       [.text("one"), .blank, .text("<br>text"), .blank, .text("two")])
+        for (spaced, twin) in [("> one\n>\n> <br>\n>\n> two", "> one\n>\n> x\n>\n> two"),
+                               ("> [!NOTE]\n> one\n>\n> <br><br>\n>\n> two", "> [!NOTE]\n> one\n>\n> x<br>y\n>\n> two")] {
+            for width in [CGFloat(200), 600] {
+                XCTAssertEqual(BlockHeightMeasurer.measure(blocks: parse(spaced), theme: theme, fontScale: 1,
+                                                           contentWidth: width, math: nil).table.heights,
+                               BlockHeightMeasurer.measure(blocks: parse(twin), theme: theme, fontScale: 1,
+                                                           contentWidth: width, math: nil).table.heights,
+                               "\(spaced) @\(Int(width))")
+            }
+        }
+    }
+
+    /// A hard break is a LINE ENDING inside its paragraph
+    /// (`MarkdownRenderer.hardBreakJoin`), read as CommonMark reads one
+    /// (GitHub, `gh api markdown`): a code span over it is one span with a
+    /// space (`<code>code   span</code>`), a formula never spans it
+    /// (`$x<br>y$` is text), emphasis and a link run over it
+    /// (`<em>em<br>phasis</em>`, `<a>link<br>text</a>`). Before T5p the
+    /// break cut the paragraph's line, so all four were drawn as their
+    /// characters; the `<br>` tag in its place would be drawn as written
+    /// inside the code span.
+    func testAHardBreakIsALineEndingToInlineSyntax() throws {
+        func view(_ markdown: String) -> NSAttributedString { DrawnLines.viewString(renderer.render(markdown)) }
+        func attributes(of needle: String, in string: NSAttributedString) throws -> [NSAttributedString.Key: Any] {
+            let found = (string.string as NSString).range(of: needle)
+            XCTAssertNotEqual(found.location, NSNotFound, "\(needle) in \(string.string)")
+            return found.location == NSNotFound ? [:] : string.attributes(at: found.location, effectiveRange: nil)
+        }
+        let codeLook = try attributes(of: "code", in: view("One `code span` two"))
+        let emphasisLook = try attributes(of: "em", in: view("*emphasis*"))
+        for form in ["  \n", "\\\n"] {
+            let label = form.replacingOccurrences(of: "\n", with: "⏎")
+            let code = view("One `code\(form)span` two")
+            XCTAssertEqual(DrawnLines.of(code).map(\.text), ["One code span two"], label)
+            for word in ["code", "span"] {
+                let look = try attributes(of: word, in: code)
+                XCTAssertEqual(look[.font] as? NSFont, codeLook[.font] as? NSFont, "\(word) \(label)")
+                XCTAssertEqual(look[.backgroundColor] as? NSColor, codeLook[.backgroundColor] as? NSColor,
+                               "\(word) \(label)")
+            }
+
+            let formula = renderer.render("A $x\(form)y$ b")
+            XCTAssertFalse(BlockTextConverter.containsInlineMath(formula), label)
+            DrawnLines.assertBreaks(DrawnLines.of(formula), ["A $x", "y$ b"], label)
+            XCTAssertTrue(BlockTextConverter.containsInlineMath(renderer.render("A $x y$ b")), "the control")
+
+            let inline = view("*em\(form)phasis* and [link\(form)text](https://example.com)")
+            DrawnLines.assertBreaks(DrawnLines.of(inline), ["em", "phasis and link", "text"], label)
+            for word in ["em", "phasis"] {
+                XCTAssertEqual(try attributes(of: word, in: inline)[.font] as? NSFont,
+                               emphasisLook[.font] as? NSFont, "\(word) \(label)")
+            }
+            for word in ["link", "text"] {
+                XCTAssertEqual(try attributes(of: word, in: inline)[.link] as? URL, URL(string: "https://example.com"),
+                               "\(word) \(label)")
+            }
+        }
+    }
+
+    /// A quote paragraph whose reference link is inlined
+    /// (`ReferenceLinks.inlined`, quote bodies) is written back as ONE joined
+    /// line; since T5p its hard breaks are inside that line
+    /// (`MarkdownRenderer.hardBreakJoin`) and must come back as breaks, not
+    /// as soft breaks of a re-split line.
+    func testAHardBreakInAQuoteSurvivesItsReferenceLink() throws {
+        for markdown in ["> see [the docs][d]\\\n> next line\n\n[d]: https://example.com",
+                         "> [!NOTE]\n> see [the docs][d]\\\n> next line\n\n[d]: https://example.com",
+                         "> first\\\n> see [the docs][d]\\\n> next line\n\n[d]: https://example.com"] {
+            let block = try XCTUnwrap(parse(markdown).first)
+            let body: String
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content): body = content
+            default: return XCTFail("a quote: \(block.id)")
+            }
+            let lines = DrawnLines.of(renderer.renderQuotedBody(body))
+            let expected = markdown.hasPrefix("> first") ? ["first", "see the docs", "next line"]
+                : ["see the docs", "next line"]
+            DrawnLines.assertBreaks(lines, expected, markdown)
+        }
+    }
+
+    /// In a quote with a list (1.17 draws it as a list) a line of space
+    /// stands where its paragraph stands for the counting walk, owned as the
+    /// document's: under an item the list goes on (`2. two`), at the margin
+    /// it ends the list — the numbers the same lines draw outside a quote.
+    func testInAQuoteALineOfSpaceKeepsTheListsNumbersAsOutside() throws {
+        func numbers(_ texts: [String]) -> [String] {
+            texts.compactMap { text in
+                text.firstIndex(where: \.isNumber).map { String(text[$0...].prefix { $0.isNumber || $0 == "." }) }
+            }
+        }
+        for body in ["1. one\n\n   <br>\n\n1. two", "1. one\n\n<br>\n\n1. two"] {
+            let outside = parse(body).compactMap { block -> String? in
+                guard case .text(let text) = block.content else { return nil }
+                return String(text.characters)
+            }.flatMap { $0.components(separatedBy: "\n") }
+            let quoted = body.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
+            guard case .blockquote(let content, _)? = parse(quoted).first?.content else { return XCTFail(quoted) }
+            let inside = String(renderer.renderQuotedBody(content).characters).components(separatedBy: "\n")
+            XCTAssertEqual(numbers(inside), numbers(outside), body.debugDescription)
+        }
+        XCTAssertEqual(numbers(String(renderer.renderQuotedBody("1. one\n\n   <br>\n\n1. two").characters)
+                               .components(separatedBy: "\n")), ["1.", "2."])
+    }
+
+    /// Copy writes a line of space as an EMPTY line (review nit c: it wrote
+    /// a space, or nothing): between two paragraphs, inside a quote, two
+    /// tags as two empty lines; no space anywhere, plain text and RTF.
+    func testALineOfSpaceCopiesAsAnEmptyLine() throws {
+        func copied(_ markdown: String) throws -> (plain: String, rtf: String) {
+            let pieces = try parse(markdown).map { block -> SelectionPiece in
+                switch block.content {
+                case .text(let text):
+                    return .text(try NSAttributedString(text, including: \.documentText))
+                case .blockquote(let content, _):
+                    return .text(try NSAttributedString(renderer.renderQuotedBody(content), including: \.documentText))
+                default:
+                    throw XCTSkip("not text: \(block.id)")
+                }
+            }
+            let output = DocumentCopyBuilder.build(pieces)
+            return (output.plain, output.rtf.string.replacingOccurrences(of: br, with: "\n"))
+        }
+        let cases = [("para one\n\n<br>\n\npara two", "para one\n\n\n\npara two"),
+                     ("para one\n\n<br><br>\n\npara two", "para one\n\n\n\n\npara two"),
+                     ("> one\n>\n> <br>\n>\n> two", "one\n\n\n\ntwo"),
+                     ("> one\n>\n> two", "one\n\ntwo")]
+        for (markdown, expected) in cases {
+            let copy = try copied(markdown)
+            XCTAssertEqual(copy.plain, expected, markdown)
+            XCTAssertEqual(copy.rtf, expected, "RTF: \(markdown)")
+        }
+    }
+
     // MARK: - Linear
 
     /// The tag scan stops at the next `<` at the latest: a line of N
@@ -594,5 +746,426 @@ final class LineBreakTagTests: XCTestCase {
             }
         }
         XCTAssertNotNil(HTMLBlockSyntax.lineBreakEnd("<br title=\"x y\">"[...]))
+    }
+}
+
+/// Since T5p a hard break is a line break INSIDE its paragraph, so an item
+/// with hard breaks is one joined line of the text run, and a long list is
+/// cut into rows of at most `textChunkLineLimit` drawn lines BETWEEN items,
+/// never inside one (a long plain paragraph at its breaks). Everything that
+/// maps a source line to a row — the editor's landing and ⌘E, the reopened
+/// place, Back / Forward, the list's own anchor across a re-parse (the
+/// side-by-side preview), Contents, folds, section copy, search and ⌘G —
+/// reads `MarkdownBlock.sourceLine` of those rows: pinned here on one
+/// document with hard breaks in list items (cut into two rows), in a
+/// definition and in a footnote.
+final class HardBreakPlacesTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    private func parse(_ lines: [String]) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(lines.joined(separator: "\n"))
+    }
+
+    /// Enough hard-broken items for two rows (`textChunkLineLimit` lines each).
+    private static let itemCount = MarkdownBlockParser.textChunkLineLimit + 10
+
+    /// Each item: its line ending in two spaces, a line ending in a
+    /// backslash, a last line. Every source line's words are its own.
+    private static let document: [String] = {
+        var lines = ["# Guide", ""]
+        for n in 1...itemCount {
+            lines += ["\(n). item \(n)  ", "   line two \(n)\\", "   line three \(n)"]
+        }
+        return lines + ["", "Term", ": first part  ", "second part", "", "Text with a note[^n].", "", "# Next", "",
+                        "After.", "", "[^n]: footnote start  ", "    footnote end"]
+    }()
+
+    /// The words a source line draws: no indent, marker, `[^n]` or break.
+    private static func words(of line: String) -> String {
+        var text = Substring(line.drop(while: { $0 == " " }))
+        if let marker = text.firstRange(of: /^(\d+\. |#+ |: )/) { text = text[marker.upperBound...] }
+        if let note = text.firstIndex(of: "[") { text = text[..<note] }
+        while text.hasSuffix(" ") || text.hasSuffix("\\") { text = text.dropLast() }
+        return String(text)
+    }
+
+    private func text(_ block: MarkdownBlock) -> AttributedString? {
+        if case .text(let text) = block.content { return text }
+        return nil
+    }
+
+    /// What a row shows, as characters (a heading its title).
+    private func shown(_ block: MarkdownBlock) -> String {
+        switch block.content {
+        case .text(let text): return String(text.characters)
+        case .heading(_, let title, _): return title
+        default: return block.id
+        }
+    }
+
+    private var footnoteLine: Int { Self.document.firstIndex { $0.hasPrefix("[^n]:") }! }
+
+    /// The list's rows: several, each starting at an item's first line and
+    /// drawing at most `textChunkLineLimit` lines.
+    private func listRows(_ blocks: [MarkdownBlock]) throws -> [Int] {
+        var rows = [try XCTUnwrap(blocks.firstIndex { shown($0).hasPrefix("1. item 1") })]
+        while let last = rows.last, last + 1 < blocks.count, blocks[last + 1].joinsPrevious { rows.append(last + 1) }
+        XCTAssertGreaterThan(rows.count, 1, "cut into rows")
+        for row in rows {
+            let lines = DrawnLines.of(blocks[row])
+            XCTAssertNotNil(lines.first?.text.wholeMatch(of: /\d+\. item \d+/), "cut between items: \(lines.first?.text ?? "")")
+            XCTAssertLessThanOrEqual(lines.count, MarkdownBlockParser.textChunkLineLimit)
+        }
+        return rows
+    }
+
+    /// A plain paragraph of more hard-broken lines than a row holds is cut at
+    /// its breaks into rows of `textChunkLineLimit` lines (as before T5p):
+    /// one row would lay the whole paragraph out at the first paint (10 000
+    /// lines: 1.7x its CPU). Each row starts at its first line's source
+    /// line, draws its lines once and in order at the paragraph's x — an
+    /// item's paragraph at the item's text.
+    func testALongHardBrokenParagraphIsCutAtItsBreaks() throws {
+        let limit = MarkdownBlockParser.textChunkLineLimit
+        let count = 3 * limit + 5
+        let lines = (0..<count).map { "line \($0) of the paragraph  " }
+        for (prefix, indent) in [([String](), ""), (["1. an item", ""], "   ")] {
+            let blocks = parse(prefix + lines.map { indent + $0 })
+            let rows = blocks.indices.filter { shown(blocks[$0]).contains("of the paragraph") }
+            XCTAssertEqual(rows.map { blocks[$0].joinsPrevious }, [false, true, true, true], "\(prefix)")
+            XCTAssertEqual(rows.map { blocks[$0].sourceLine }, (0..<4).map { prefix.count + $0 * limit })
+            let drawn = rows.flatMap { DrawnLines.of(blocks[$0]) }
+            XCTAssertEqual(drawn.map(\.text), lines.map { $0.trimmingCharacters(in: .whitespaces) })
+            for row in rows { XCTAssertEqual(Set(DrawnLines.of(blocks[row]).map(\.paragraph)).count, 1, "\(row)") }
+            let x = prefix.isEmpty ? 0 : try XCTUnwrap(DrawnLines.x(of: "an item", in: try XCTUnwrap(text(blocks[0]))))
+            for line in drawn { XCTAssertEqual(line.x, x, accuracy: 0.01, "\(line)") }
+        }
+    }
+
+    /// Select all + Copy reads a cut paragraph as ONE paragraph: its lines in
+    /// order, each once, a line break at every hard break and at every cut
+    /// (a continuation row joins with the line break it replaced), never a
+    /// blank line — in a plain paragraph and in an item's. (An item's
+    /// paragraph carries the item's indent in its characters at the start of
+    /// each row, `renderItemParagraph`, as release did on every line: read
+    /// without it.)
+    func testACutParagraphCopiesAsItsLines() throws {
+        let limit = MarkdownBlockParser.textChunkLineLimit
+        let lines = (0..<(2 * limit + 5)).map { "line \($0) of the paragraph" }
+        for (prefix, indent, head) in [([String](), "", ""), (["1. an item", ""], "   ", "1. an item\n\n")] {
+            let blocks = parse(prefix + lines.map { indent + $0 + "  " })
+            func text(_ block: MarkdownBlock) -> NSAttributedString? {
+                guard case .text(let attributed) = block.content else { return nil }
+                return BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                                                 fontScale: 1, math: .none)
+            }
+            XCTAssertEqual(blocks.filter(\.joinsPrevious).count, 2, "cut into three rows: \(prefix)")
+            let all = try XCTUnwrap(DocumentSelection.selectAll(rowCount: blocks.count) { text(blocks[$0])?.length ?? 1 })
+            let copied = DocumentCopyBuilder.build(parts: SelectionRows.parts(of: all, blocks: blocks, text: text,
+                                                                              table: { _ in nil })).plain
+            let read = copied.trimmingCharacters(in: .newlines).components(separatedBy: "\n")
+                .map { $0.drop(while: { $0 == " " }) }.joined(separator: "\n")
+            XCTAssertEqual(read, head + lines.joined(separator: "\n"), "\(prefix)")
+        }
+    }
+
+    /// Copy writes the line after a hard break under its item's text, with
+    /// the characters `markBreaks` marks the break with — what copy wrote
+    /// before T5p, when the break was a new paragraph starting with them: in
+    /// an item, nested items (each level its own indent), an ordered and a
+    /// task item, an item's later paragraph, items in quotes, definitions.
+    /// A plain paragraph, a quote's and an alert's own text have none: their
+    /// line starts the line, as it did. A `<br>` in an item is the same atom
+    /// (T5p) and copies the same way; an empty line stays empty. RTF keeps
+    /// the break inside its paragraph, whose style places the line: no
+    /// characters after it.
+    func testAHardBrokenLineCopiesUnderItsText() throws {
+        let renderer = MarkdownRenderer(theme: theme)
+        func copied(_ markdown: String) throws -> DocumentCopyOutput {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            func text(_ block: MarkdownBlock) -> NSAttributedString? {
+                switch block.content {
+                case .text(let attributed):
+                    return BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false,
+                                                                     theme: theme, fontScale: 1, math: .none)
+                case .blockquote(let content, _), .alert(_, let content):
+                    return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
+                                                         math: .none)
+                default:
+                    return nil
+                }
+            }
+            let all = try XCTUnwrap(DocumentSelection.selectAll(rowCount: blocks.count) { text(blocks[$0])?.length ?? 1 })
+            return DocumentCopyBuilder.build(parts: SelectionRows.parts(of: all, blocks: blocks, text: text,
+                                                                        table: { _ in nil }))
+        }
+        let cases = [("- a  \n  b", "• a\n    b"),
+                     ("- a\\\n  b", "• a\n    b"),
+                     ("- a  \n  **b**", "• a\n    b"),
+                     ("- a  \n  b  \n  c\n- d", "• a\n    b\n    c\n• d"),
+                     ("- x\n  - a  \n    b", "• x\n    • a\n        b"),
+                     ("- x\n  - y\n    - a  \n      b  \n      c",
+                      "• x\n    • y\n        • a\n            b\n            c"),
+                     ("1. a  \n   b", "1. a\n    b"),
+                     ("- [ ] a  \n  b", "☐ a\n    b"),
+                     ("- x\n\n  a  \n  b", "• x\n\n    a\n    b"),
+                     ("> - a  \n>   b", "• a\n    b"),
+                     ("> > - a  \n> >   b", "• a\n    b"),
+                     ("Term\n: a  \n  b", "Term\n    a\n    b"),
+                     ("Term\n: a  \n  b\n: c\\\n  d", "Term\n    a\n    b\n    c\n    d"),
+                     ("a  \nb", "a\nb"),
+                     ("> a  \n> b", "a\nb"),
+                     ("> [!NOTE]\n> a  \n> b", "a\nb"),
+                     ("- a<br>b", "• a\n    b"),
+                     ("- a<br><br>b", "• a\n\n    b")]
+        for (markdown, expected) in cases {
+            let output = try copied(markdown)
+            XCTAssertEqual(output.plain, expected, markdown.debugDescription)
+            XCTAssertFalse(output.rtf.string.contains(MarkdownRenderer.lineBreak + " "), "RTF: \(markdown.debugDescription)")
+        }
+    }
+
+    /// A line after a hard break is the paragraph's TEXT, also where a cut
+    /// starts a row with it, alone or with more lines: `␣␣␣␣# x`,
+    /// `␣␣␣␣## y` and `␣␣␣␣---` after a break are no heading and no rule
+    /// (GitHub: `line<br># x`), at the paragraph's size, in a plain
+    /// paragraph and in an item's. (`␣␣␣␣---` as the paragraph's LAST line
+    /// is read as a Setext underline, and `␣␣␣␣***` as a rule, by the block
+    /// loop before any row is cut: not this rule's.)
+    func testARowCutAtABreakStartsWithText() throws {
+        let limit = MarkdownBlockParser.textChunkLineLimit
+        for (written, counts) in [("# x", [2 * limit, limit + 1]), ("## y", [2 * limit, limit + 1]), ("---", [2 * limit])] {
+            for count in counts {
+                var lines = (0..<count).map { "line \($0) of the paragraph  " }
+                lines[limit] = "    \(written)  "
+                for (prefix, indent) in [([String](), ""), (["1. an item", ""], "   ")] {
+                    let blocks = parse(prefix + lines.map { indent + $0 })
+                    let rows = blocks.indices.filter {
+                        shown(blocks[$0]).contains("of the paragraph") || shown(blocks[$0]).contains(written)
+                    }.filter { $0 >= prefix.count / 2 }
+                    let message = "\(written) \(count) \(prefix)"
+                    XCTAssertEqual(rows.count, 2, message)
+                    guard rows.count == 2, let cut = text(blocks[rows[1]]), let first = text(blocks[rows[0]]) else {
+                        continue
+                    }
+                    XCTAssertTrue(blocks[rows[1]].joinsPrevious, message)
+                    XCTAssertEqual(DrawnLines.of(blocks[rows[1]]).first?.text, written, message)
+                    let shownCut = DrawnLines.viewString(cut), shownFirst = DrawnLines.viewString(first)
+                    let size = { (string: NSAttributedString, needle: String) -> CGFloat? in
+                        let found = (string.string as NSString).range(of: needle)
+                        guard found.location != NSNotFound else { return nil }
+                        return (string.attribute(.font, at: found.location, effectiveRange: nil) as? NSFont)?.pointSize
+                    }
+                    XCTAssertEqual(size(shownCut, written), size(shownFirst, "line 0"), "at the paragraph's size: \(message)")
+                }
+            }
+        }
+    }
+
+    /// ⌘E's landing and the editor's caret line (`SourceEditSupport
+    /// .blockIndex(containingLine:)`): every line of the list, the
+    /// definition and the text lands on the row that draws its words.
+    func testEverySourceLineLandsOnTheRowThatDrawsIt() throws {
+        let blocks = parse(Self.document)
+        _ = try listRows(blocks)
+        for (index, line) in Self.document.enumerated() where index < footnoteLine && !MarkdownRenderer.isBlankLine(line) {
+            let row = try XCTUnwrap(SourceEditSupport.blockIndex(containingLine: index, in: blocks))
+            XCTAssertTrue(shown(blocks[row]).contains(Self.words(of: line)),
+                          "line \(index) \(line) → row \(row) \(blocks[row].id)")
+            var landing = SourceEditLanding()
+            let info = SourceEditSession.LeaveInfo(caretLine: index, shouldLand: true, sequence: 1)
+            XCTAssertEqual(landing.leave(info, installedBlocksAreCurrent: true, blocks: blocks), blocks[row].id)
+        }
+    }
+
+    /// ⌘E from reading opens the editor at the line a row's first drawn
+    /// line comes from — for each row of the cut list too.
+    func testARowOpensTheEditorAtItsFirstLine() throws {
+        let blocks = parse(Self.document)
+        _ = try listRows(blocks)
+        for row in blocks.indices where blocks[row].sourceLine < footnoteLine {
+            let line = try XCTUnwrap(DocumentReadingPosition.editorLine(selection: nil, topRow: row, blocks: blocks))
+            let first = DrawnLines.of(blocks[row]).first?.text ?? shown(blocks[row])
+            XCTAssertTrue(first.contains(Self.words(of: Self.document[line - 1])),
+                          "row \(row) \(first) opens line \(line): \(Self.document[line - 1])")
+        }
+    }
+
+    /// The reopened place (T2c), Back / Forward and the list's own anchor
+    /// after a re-parse (the side-by-side preview) find the list's second
+    /// row again.
+    func testAPlaceInAHardBrokenListIsFoundAgain() throws {
+        let blocks = parse(Self.document)
+        let rows = try listRows(blocks)
+        let second = rows[1]
+        let place = NavigationPlace(block: blocks[second], row: second, offset: 40, blockHeight: 400)
+
+        var places = ReadingPlaces()
+        _ = places.save(place, path: "/hard-breaks.md")
+        let stored = try XCTUnwrap(places.entry(forPath: "/hard-breaks.md"))
+        var work = 0
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: blocks, work: &work), .init(row: second, match: .hint))
+        let inserted = parse(["Added paragraph.", ""] + Self.document)
+        XCTAssertEqual(ReadingPlaces.resolve(stored, in: inserted, work: &work),
+                       .init(row: second + 1, match: .hint), "the row at its line holds its fingerprint")
+
+        var history = NavigationHistory()
+        let next = try XCTUnwrap(blocks.firstIndex { shown($0) == "Next" })
+        history.record(from: place, to: NavigationPlace(block: blocks[next], row: next))
+        XCTAssertEqual(history.go(.back, in: blocks)?.row, second)
+
+        // A word typed into an item of the first row (the preview re-parses
+        // the buffer): the same rows, the anchor where it was.
+        var typed = Self.document
+        let at = try XCTUnwrap(typed.firstIndex(of: "   line three 5"))
+        typed[at] = "   line three 5 typed"
+        let edited = parse(typed)
+        XCTAssertEqual(try listRows(edited), rows)
+        XCTAssertEqual(AnchorResolver.resolve(place, in: edited), .init(row: second, match: .hint))
+    }
+
+    /// Contents jumps to each heading's row, a fold hides every row of its
+    /// section (both list rows, the definition, the text) and section copy
+    /// cuts the same lines, hard breaks as written.
+    func testContentsFoldsAndSectionCopyKeepTheirRows() throws {
+        let blocks = parse(Self.document)
+        let rows = try listRows(blocks)
+        let entries = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(entries.map(\.title), ["Guide", "Next"])
+        for entry in entries {
+            let row = try XCTUnwrap(blocks.firstIndex { $0.id == entry.id })
+            XCTAssertEqual(shown(blocks[row]), entry.title)
+            XCTAssertEqual(Self.document[entry.sourceLine], "# " + entry.title)
+        }
+        let guide = try XCTUnwrap(blocks.firstIndex { $0.id == entries[0].id })
+        let next = try XCTUnwrap(blocks.firstIndex { $0.id == entries[1].id })
+        let sections = SectionBounds.sections(of: blocks)
+        XCTAssertEqual(sections.map(\.row), [guide, next])
+        XCTAssertEqual(sections[0].body, (guide + 1)..<next)
+        XCTAssertTrue(rows.allSatisfy(sections[0].body.contains))
+
+        let section = try XCTUnwrap(SectionExtractor.extractSection(from: Self.document.joined(separator: "\n"),
+                                                                    entry: entries[0], blocks: blocks))
+        let nextLine = try XCTUnwrap(Self.document.firstIndex(of: "# Next"))
+        XCTAssertEqual(section, Self.document[..<nextLine].joined(separator: "\n")
+            .trimmingCharacters(in: .newlines))
+    }
+
+    /// Search counts every item's line after a break in reading order across
+    /// the rows, and ⌘G steps from the first row into the second.
+    func testSearchKeepsItsOrderAcrossTheCutRows() throws {
+        let blocks = parse(Self.document)
+        let rows = try listRows(blocks)
+        let ids = DocumentSearch.computeMatches(in: blocks, term: "line two").matchBlockIds
+        let perRow = rows.map { row in shown(blocks[row]).components(separatedBy: "line two").count - 1 }
+        XCTAssertEqual(perRow.reduce(0, +), Self.itemCount)
+        XCTAssertEqual(ids, zip(rows, perRow).flatMap { Array(repeating: blocks[$0].id, count: $1) })
+        let step = try XCTUnwrap(DocumentSearch.focus(in: ids, at: perRow[0]))
+        XCTAssertEqual(step.blockId, blocks[rows[1]].id)
+        XCTAssertEqual(step.occurrence, 0)
+        // Across a hard break of the definition and of the footnote.
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "first part second").matchBlockIds.count, 1)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "start footnote end").matchBlockIds.count, 1)
+    }
+}
+
+/// A hard break, since T5p the `<br>` atom inside its paragraph, is measured
+/// as it is drawn (constraint 1): in every text kind, at three widths and
+/// three zooms, the row the measurer gives is the height the row's text view
+/// lays its string out at — the view's own stack (`SelfSizingTextView`, the
+/// document layout manager) and its sizing (`measuredHeight(forWidth:)`) —
+/// with the chrome the kind's parity test adds (`BlockHeightMeasurerTests`).
+/// The three breaks, a break at the block's end, two in a row and one
+/// before a nested list.
+final class HardBreakMeasureTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    static let fixtures: [String] = {
+        let wrap = "long enough to wrap at the narrowest width under test, twice at least"
+        var all: [String] = []
+        for form in ["  \n", "\\\n"] {
+            all += [
+                "A paragraph \(wrap), then\(form)its next line, \(wrap).",
+                "**Bold over\(form)the break** and on",
+                "- An item \(wrap)\(form)  its next line\n- the next item",
+                "- [ ] A task\(form)  its next line\n- [x] Done task \(wrap)\(form)  its struck next line",
+                "1. Ordered\(form)   its next line\n2. second",
+                "- outer\n  - nested item\(form)    its next line",
+                "Term\n: A definition \(wrap)\(form)  its next line",
+                "> [!NOTE]\n> An alert \(wrap)\\\n> its next line",
+                "Text[^n].\n\n[^n]: A note \(wrap)\(form)    its next line",
+                "line one\(form)line two\(form)line three",
+                "two in a row\(form)<br>\nafter an empty line",
+                "- an item\(form)  - a nested item after the break",
+                "The block ends in a break" + (form == "  \n" ? "  " : "\\"),
+            ]
+        }
+        all += ["> A quote \(wrap)\\\n> its next line", "> > Nested quote\\\n> > its next line",
+                "> A quote \(wrap)  \n> its next line", "> > Nested quote  \n> > its next line",
+                "> [!NOTE]\n> An alert \(wrap)  \n> its next line", "> - an item in a quote  \n>   its next line",
+                "first line\n<br>\nsecond line", "- item\n  <br>\n  its next line",
+                "> quoted\n> <br>\n> its next line"]
+        return all
+    }()
+
+    /// The height the row's text view lays `string` out at, `width` wide:
+    /// its display stack (configured and installed as `BlockTextView` does)
+    /// and its sizing stack (`addMeasuringStack`, what
+    /// `SelfSizingTextView.measuredHeight(forWidth:)` lays out), which agree.
+    private func drawnHeight(_ string: NSAttributedString, width: CGFloat) throws -> CGFloat {
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        view.textStorage?.setAttributedString(string)
+        let layoutManager = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        layoutManager.ensureLayout(for: container)
+        let drawn = ceil(layoutManager.usedRect(for: container).height)
+        let sizing = view.addMeasuringStack()
+        sizing.container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        sizing.layoutManager.ensureLayout(for: sizing.container)
+        XCTAssertEqual(ceil(sizing.layoutManager.usedRect(for: sizing.container).height), drawn,
+                       "the view's sizing = its own layout")
+        return drawn
+    }
+
+    func testAHardBreakIsMeasuredAsItIsDrawnInEveryTextKind() throws {
+        var checked = 0
+        for markdown in Self.fixtures {
+            for zoom in [CGFloat(1), 1.5, 2] {
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                for width in [CGFloat(300), 520, 800] {
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                               contentWidth: width, math: nil)
+                    for (index, block) in blocks.enumerated() {
+                        let label = "\(markdown.replacingOccurrences(of: "\n", with: "⏎")) ×\(zoom) @\(Int(width))"
+                        guard let string = measured.converted[block.id] else { continue }
+                        XCTAssertEqual(measured.table.kinds[index], .exact, label)
+                        let expected: CGFloat
+                        switch block.content {
+                        case .text:
+                            expected = try drawnHeight(string, width: width)
+                        case .blockquote(_, let level):
+                            expected = try drawnHeight(string, width: BlockLayout.Quote.bodyWidth(contentWidth: width,
+                                                                                                 level: level))
+                                + 2 * BlockLayout.Quote.verticalPadding
+                        case .alert:
+                            expected = BlockLayout.Alert.titleRowHeight(theme: theme, fontScale: zoom)
+                                + BlockLayout.Alert.stackSpacing
+                                + (try drawnHeight(string, width: BlockLayout.Alert.bodyWidth(contentWidth: width)))
+                                + 2 * BlockLayout.Alert.verticalPadding
+                                + 2 * BlockLayout.Document.alertOuterVerticalPadding
+                        default:
+                            continue
+                        }
+                        XCTAssertEqual(measured.table.heights[index], expected, accuracy: 0.5, "\(block.id) \(label)")
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, Self.fixtures.count * 9)
     }
 }

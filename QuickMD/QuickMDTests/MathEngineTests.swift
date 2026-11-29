@@ -4130,7 +4130,9 @@ final class MathEngineTests: XCTestCase {
             if value is DisplayMathAttachment { displays += 1 }
         }
         XCTAssertEqual(displays, 1)
-        let lines = shown.string.components(separatedBy: "\n")
+        // Drawn lines: a hard break is the item's line break inside its
+        // paragraph (U+2028, as a `<br>`; T5p), a paragraph ends in "\n".
+        let lines = shown.string.components(separatedBy: CharacterSet(charactersIn: "\n\u{2028}"))
         XCTAssertTrue(lines.contains { $0.hasSuffix("item one") }, "\(lines)")
         XCTAssertTrue(lines.contains { $0.hasSuffix("more text") }, "the hard break: \(lines)")
         XCTAssertFalse(shown.string.contains("- item"), "drawn as a list: \(lines)")

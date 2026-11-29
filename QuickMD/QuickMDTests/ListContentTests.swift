@@ -48,6 +48,12 @@ final class ListContentTests: XCTestCase {
         return result
     }
 
+    /// A text block's rendered string.
+    private func text(of block: MarkdownBlock) -> AttributedString? {
+        if case .text(let attributed) = block.content { return attributed }
+        return nil
+    }
+
     /// Where the item text of a text block's FIRST paragraph (a list item)
     /// starts — wrapped lines hang there, the first line's text too.
     private func itemTextX(_ block: MarkdownBlock) throws -> CGFloat {
@@ -266,24 +272,49 @@ final class ListContentTests: XCTestCase {
     /// paragraph keeps `2.` as text: `<p>para<br>line two\n2. not an item</p>`.
     func testAHardBreakInsideAnItemKeepsTheNextItem() throws {
         let blocks = parse("1. item 1  \n   line two\n2. item 2")
-        let lines = try paragraphs(blocks[0])
-        XCTAssertEqual(lines.map(\.text), ["1. item 1", "    line two", "2. item 2"])
-        XCTAssertEqual(lines[1].style?.headIndent, lines[0].style?.headIndent)
-        XCTAssertEqual(MarkdownRenderer.joinSoftBreaks(["para  ", "line two", "2. not an item"]),
-                       ["para", "line two 2. not an item"])
+        XCTAssertEqual(blocks.count, 1)
+        let lines = DrawnLines.of(blocks.first)
+        XCTAssertEqual(lines.map(\.text), ["1. item 1", "line two", "2. item 2"])
+        // The break's line is the item's own, at the item's text.
+        DrawnLines.assertBreaks(Array(lines.prefix(2)), ["1. item 1", "line two"],
+                                column: try XCTUnwrap(DrawnLines.x(of: "item 1", in: try XCTUnwrap(text(of: blocks[0])))))
+        XCTAssertNotEqual(lines.last?.paragraph, lines.first?.paragraph, "the next item")
+        // After a hard break in a paragraph, an item that may not interrupt
+        // it is that paragraph's text.
+        DrawnLines.assertBreaks(DrawnLines.of(parse("para  \nline two\n2. not an item").first),
+                                ["para", "line two 2. not an item"])
     }
 
     /// Twelve items of four hard-broken lines are cut into two rows
     /// (`textChunkLineLimit`): every item is one, and "8."/"9." above and
     /// below the cut hang under "12."'s width like the rest.
     func testHardBrokenItemsCutIntoRowsKeepOneTextEdge() throws {
-        let markdown = (1...12).map { "\($0). item \($0)  \n   line two  \n   line three  \n   line four" }
+        // Enough lines to be cut into rows (`textChunkLineLimit` drawn lines
+        // each, between items: a hard-broken item is never cut).
+        let count = MarkdownBlockParser.textChunkLineLimit + 10
+        let markdown = (1...count).map { "\($0). item \($0)  \n   line two  \n   line three  \n   line four" }
             .joined(separator: "\n")
         let blocks = parse(markdown)
-        XCTAssertEqual(blocks.map(\.joinsPrevious), [false, true])
+        XCTAssertGreaterThan(blocks.count, 1)
+        XCTAssertEqual(blocks.map(\.joinsPrevious), [false] + Array(repeating: true, count: blocks.count - 1))
         let items = try blocks.flatMap { try paragraphs($0) }.filter { $0.text.first?.isNumber == true }
-        XCTAssertEqual(items.count, 12)
+        XCTAssertEqual(items.count, count)
         XCTAssertEqual(Set(items.map { $0.style?.headIndent ?? -1 }).count, 1)
+        // Every row starts at an item; every line after a break, in every
+        // row, at the one text edge.
+        let edge = try XCTUnwrap(DrawnLines.x(of: "item 1", in: try XCTUnwrap(text(of: blocks[0]))))
+        for block in blocks {
+            let lines = DrawnLines.of(block)
+            XCTAssertLessThanOrEqual(lines.count, MarkdownBlockParser.textChunkLineLimit)
+            let first = try XCTUnwrap(lines.first?.text)
+            XCTAssertNotNil(first.wholeMatch(of: /\d+\. item \d+/), first)
+            let number = String(first.prefix { $0.isNumber })
+            XCTAssertEqual(try XCTUnwrap(DrawnLines.x(of: "item \(number)", in: try XCTUnwrap(text(of: block)))),
+                           edge, accuracy: 0.01)
+        }
+        let broken = blocks.flatMap { DrawnLines.of($0) }.filter { $0.text.hasPrefix("line") }
+        XCTAssertEqual(broken.count, 3 * count)
+        for line in broken { XCTAssertEqual(line.x, edge, accuracy: 0.01, "\(line)") }
     }
 
     // MARK: - Measurer, rhythm
