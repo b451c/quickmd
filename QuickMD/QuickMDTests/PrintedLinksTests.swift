@@ -647,6 +647,38 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(PrintedLinks.scratches.count, 1, "one block with links: found once for all its pages")
     }
 
+    /// The gate (`PrintedLinks.mayHaveLinks`) never hides a link: every
+    /// block of the README, the CHANGELOG and a set of every way into a link
+    /// in every kind that is rendered again (quotes, alerts, headings, table
+    /// cells: inline links, references, footnotes, angle and bare autolinks,
+    /// `www.`, e-mail) that draws a link when read without the gate passes
+    /// it.
+    func testTheGateNeverHidesALink() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let ways = ["[inline](https://example.com/i)", "[ref][r]", "[r]", "a note[^n]", "<https://example.com/a>",
+                    "https://example.com/bare", "www.example.com", "mail@example.com", "<mail@example.com>"]
+        var synthetic = ways.flatMap { way in
+            ["> quote \(way)", "> [!NOTE]\n> alert \(way)", "## Heading \(way)", "| A |\n|---|\n| cell \(way) |"]
+        }
+        synthetic += ["[r]: https://example.com/r", "[^n]: The note."]
+        let documents = [try String(contentsOf: root.deletingLastPathComponent().appendingPathComponent("README.md"),
+                                    encoding: .utf8),
+                         try String(contentsOf: root.appendingPathComponent("CHANGELOG.md"), encoding: .utf8),
+                         synthetic.joined(separator: "\n\n")]
+        let renderer = MarkdownRenderer(theme: exportOptions().theme)
+        var linked = 0
+        for text in documents {
+            let blocks = await PrintPreparation.printBlocks(of: text, theme: exportOptions().theme)
+            let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer)
+            for block in blocks where PrintedLinks.units(of: block, renderer: renderer, anchors: anchors)
+                .contains(where: { !$0.links.isEmpty }) {
+                linked += 1
+                XCTAssertTrue(PrintedLinks.mayHaveLinks(block), "\(block.content)")
+            }
+        }
+        XCTAssertGreaterThan(linked, 4 * ways.count, "the documents and every way draw links")
+    }
+
     // MARK: - Not covered: no annotation, nothing wrong
 
     /// A formula in link text is drawn as a picture: that link gets no
