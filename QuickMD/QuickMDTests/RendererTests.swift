@@ -1379,6 +1379,12 @@ final class RendererTests: XCTestCase {
         assertRole(c, "c", "/* c */", "c")
         assertRole(c, "c", "/* d */", "c")
         assertRole(c, "c", "/* e */", "c")
+        // A `\` escapes the next unit: `\\]` closes the class, `\]` does not.
+        assertRole("if (ok) /[\\\\]/.test(s) /* c */", "js", "/* c */", "c")
+        assertRole("let r = /[\\\\]/ /* c */", "swift", "/* c */", "c")
+        let escaped = "if (ok) /[\\]/*]/.test(s) /* c */"
+        assertNoComment(escaped, "js", "[\\]/*]/.test(s) ")
+        assertRole(escaped, "js", "/* c */", "c")
     }
 
     /// A `<<` inside shell arithmetic is a shift and opens no heredoc, even

@@ -2580,8 +2580,9 @@ enum CodeStringsAndComments {
         private var arithmeticDepth = 0
         private var arithmeticLineEnd = -1
         /// The line (by its end) on which a `[` right after a `/` is still
-        /// open (`slashClass`).
+        /// open (`slashClass`), and the unit a `\` in it escapes.
         private var slashClassLineEnd = -1
+        private var slashClassEscaped = -1
         /// The line (by its end) on which a regex literal did not close:
         /// no later one on that line is tried.
         private var regexFailedLineEnd = -1
@@ -2921,11 +2922,16 @@ enum CodeStringsAndComments {
         /// `if (ok) /[/*]/.test(s)`; Swift's `/[/*]/`) cannot reach a later
         /// `*/` from its class.
         private mutating func trackSlashClass(at index: Int) {
+            // The unit after a `\` in the class is escaped (`\]` stays in
+            // it, `\\]` closes it), as in `regexLiteral`.
+            guard index != slashClassEscaped else { return }
             let unit = units[index]
             if unit == Self.openBracket, index > 0,
                units[index - 1] == Self.slash || (index > 1 && units[index - 1] == 0x5E && units[index - 2] == Self.slash) {
                 slashClassLineEnd = lineEnd(from: index)
-            } else if unit == Self.closeBracket, index == 0 || units[index - 1] != Self.backslash {
+            } else if unit == Self.backslash, insideSlashClass(index) {
+                slashClassEscaped = index + 1
+            } else if unit == Self.closeBracket {
                 slashClassLineEnd = -1
             }
         }
