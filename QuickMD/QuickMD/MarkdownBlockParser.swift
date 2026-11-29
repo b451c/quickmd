@@ -142,6 +142,14 @@ struct MarkdownBlockParser: Sendable {
         // Fenced code and `$$` blocks, read as the block loop reads them: a
         // definition inside one is that block's text (GitHub).
         var verbatim = VerbatimRegions()
+        // Where each fence this pass reads opens and stops (source lines):
+        // a closing line (true: consumed) or the end of the item that holds
+        // it (false: the line is read afresh). The block loop's reader
+        // follows them (`takeFencedBlock`) — ONE decision of where a fence
+        // ends, the pre-pass's, also where it took a definition out or a
+        // footnote's end put a blank line in the lines the loop reads.
+        var fenceOpenLines = Set<Int>()
+        var fenceStops: [Int: Bool] = [:]
         let allNextMath = Self.nextMathLines(allLines)
         // A link definition cannot interrupt a paragraph (`DefinitionPlacement`).
         var placement = DefinitionPlacement()
@@ -309,7 +317,9 @@ struct MarkdownBlockParser: Sendable {
             // does not reach, unless a later line holds its `-->`; that line
             // is then read like any other.
             verbatim.endComment(before: line, closerFollows: { commentCloserFollows(originalIndex) })
-            verbatim.endItemFence(before: line, containerColumn: { definitionNesting.contentColumn(owning: line) })
+            if verbatim.endItemFence(before: line, containerColumn: { definitionNesting.contentColumn(owning: line) }) {
+                fenceStops[originalIndex] = false
+            }
             // Indented code, under a list item or at the top level, read as
             // the block loop reads it (`ListNesting.readIndentedCode`): its lines
             // are code, a definition in them too. Not inside a fence or `$$`
@@ -351,6 +361,11 @@ struct MarkdownBlockParser: Sendable {
                                  nextMath: allNextMath, markerAt: { Self.markerLine(allLines[$0]) }) {
                 lines.append(line)
                 lineMap.append(originalIndex)
+                switch verbatim.fenceEvent {
+                case .opened: fenceOpenLines.insert(originalIndex)
+                case .closed: fenceStops[originalIndex] = true
+                case nil: break
+                }
                 // Only the opening line starts a block; the rest is its text.
                 if opensVerbatim { definitionNesting.block(startingAt: line) }
                 if let tail = verbatim.commentLine?.containerTail {
@@ -370,6 +385,9 @@ struct MarkdownBlockParser: Sendable {
                     .map { MarkdownRenderer.asParagraphLine(String($0)) } ?? "")
                 continue
             }
+            #if DEBUG
+            Self.definitionLineScans.add()
+            #endif
             let nsRange = NSRange(trimmed.startIndex..., in: trimmed)
             // Footnote definitions must be checked BEFORE reference links
             // because [^id]: text also matches the reference link pattern [id]: url
@@ -462,6 +480,7 @@ struct MarkdownBlockParser: Sendable {
                     if definitionNesting.itemDepth != nil, let fenced = Self.markerFence(line),
                        let opening = Self.fenceOpening(Self.markerLine(fenced.fence)) {
                         verbatim.open(opening, endsBelow: Self.indentColumns(fenced.fence))
+                        fenceOpenLines.insert(originalIndex)
                         definitionNesting.block(startingAt: fenced.fence)
                         placement.verbatim()
                     }
@@ -699,6 +718,24 @@ struct MarkdownBlockParser: Sendable {
                 .trimmingCharacters(in: .whitespaces)
             var codeLines: [String] = []
             var next = start + 1
+            // A fence the pre-pass opened here ends where it ended it
+            // (`fenceStops`): its closing line, consumed, or the end of its
+            // item — also where the line was taken out (a definition) or a
+            // blank line stands for a footnote's end. ONE decision, read
+            // here; the rules below only for a fence the pre-pass did not see.
+            if fenceOpenLines.contains(lineMap[start]) {
+                while next < lines.count {
+                    let low = lineMap[next - 1] + 1, high = lineMap[next]
+                    if low <= high, let stop = (low...high).first(where: { fenceStops[$0] != nil }) {
+                        if fenceStops[stop] == true, stop == high { next += 1 }
+                        break
+                    }
+                    codeLines.append(Self.removingIndentation(lines[next], upTo: fenceIndent))
+                    next += 1
+                }
+                appendFencedBlock(language: language, code: codeLines, at: start)
+                return next
+            }
             reading: while next < lines.count {
                 if let column = endsBelow {
                     // A line the pre-pass took out stood here: it ended the
@@ -727,6 +764,12 @@ struct MarkdownBlockParser: Sendable {
                 codeLines.append(Self.removingIndentation(lines[next], upTo: fenceIndent))
                 next += 1
             }
+            appendFencedBlock(language: language, code: codeLines, at: start)
+            return next
+        }
+        // The block a fence at `start` makes of its code lines: a code
+        // block, a Mermaid diagram or an SVG picture.
+        func appendFencedBlock(language: String, code codeLines: [String], at start: Int) {
             let codeContent = codeLines.joined(separator: "\n")
             // `sourceLine`: the OPENING fence's line.
             let sourceLine = lineMap[start]
@@ -739,7 +782,6 @@ struct MarkdownBlockParser: Sendable {
                                          sourceLine: sourceLine))
             }
             blockIndex += 1
-            return next
         }
 
         while i < lines.count {
@@ -2513,11 +2555,17 @@ struct MarkdownBlockParser: Sendable {
     /// process too — a source-tint parse left queued by another test), and
     /// the test reads the count of its own parse only.
     static let imageParagraphLineScans = ScanCounter()
+    /// Lines the definitions pre-pass asked for a footnote or link
+    /// definition (outside every fenced, `$$`, comment and indented code
+    /// block), per thread as `imageParagraphLineScans`: a fence's lines are
+    /// never asked (rev-hi 1).
+    static let definitionLineScans = ScanCounter(key: "QuickMD.ScanCounter.definitions")
 
     final class ScanCounter: Sendable {
-        private static let key = "QuickMD.ScanCounter"
-        func add() { Thread.current.threadDictionary[Self.key] = count + 1 }
-        var count: Int { Thread.current.threadDictionary[Self.key] as? Int ?? 0 }
+        private let key: String
+        init(key: String = "QuickMD.ScanCounter") { self.key = key }
+        func add() { Thread.current.threadDictionary[key] = count + 1 }
+        var count: Int { Thread.current.threadDictionary[key] as? Int ?? 0 }
     }
     #endif
 
@@ -3156,8 +3204,6 @@ struct MarkdownBlockParser: Sendable {
         return indentColumns(line) < containerColumn() + 4 ? opening : nil
     }
 
-    /// Whether `marker` closes `fence`: the same character, at least as many,
-    /// and nothing after them but spaces and tabs.
     /// What a line is to the fence a list item holds (`takeFencedBlock`'s
     /// `endsBelow`, `VerbatimRegions`' `fenceEndsBelow`: the ONE rule both
     /// passes read). At the item's text or further in: its code, or its
@@ -3176,12 +3222,14 @@ struct MarkdownBlockParser: Sendable {
     static func itemFenceLine(_ line: String, of fence: Fence, itemColumn: Int,
                               containerColumn: () -> Int) -> ItemFenceLine {
         if isBlank(line) { return .code }
-        let closes = closesFence(markerLine(line), fence)
         let indent = indentColumns(line)
+        let closes = closesFence(markerLine(line), fence)
         if indent >= itemColumn { return closes ? .closes : .code }
         return closes && indent - containerColumn() <= 3 ? .closes : .ends
     }
 
+    /// Whether `marker` closes `fence`: the same character, at least as many,
+    /// and nothing after them but spaces and tabs.
     static func closesFence(_ marker: String, _ fence: Fence) -> Bool {
         marker.hasPrefix(String(repeating: fence.marker, count: fence.length))
             && MarkdownRenderer.isBlankLine(marker.drop(while: { $0 == fence.marker }))
@@ -3369,6 +3417,11 @@ struct MarkdownBlockParser: Sendable {
     /// is that block's text.
     struct VerbatimRegions {
         private var fence: Fence?
+        /// What the line `contains` just read did to a fence: opened or
+        /// closed it (the pre-pass records both, `fenceOpenLines`,
+        /// `fenceStops`); nil for any other line.
+        enum FenceEvent { case opened, closed }
+        private(set) var fenceEvent: FenceEvent?
         /// The content column of the item that holds `fence` — opened on
         /// its marker line (`open(_:endsBelow:)`) or on a line of its own
         /// (`contains`, `fenceColumn`); nil at the top level.
@@ -3424,12 +3477,16 @@ struct MarkdownBlockParser: Sendable {
         /// there is taken out, and the block loop ends the fence where it
         /// stood (`takeFencedBlock`). A closing line is consumed by
         /// `contains`. Call before `isOpen` and `contains` for every line.
-        mutating func endItemFence(before line: String, containerColumn: () -> Int) {
-            guard let open = fence, let column = fenceEndsBelow,
+        @discardableResult
+        mutating func endItemFence(before line: String, containerColumn: () -> Int) -> Bool {
+            // Only a line left of the item's text may end it.
+            guard let open = fence, let column = fenceEndsBelow, !MarkdownBlockParser.isBlank(line),
+                  MarkdownBlockParser.indentColumns(line) < column,
                   MarkdownBlockParser.itemFenceLine(line, of: open, itemColumn: column,
-                                                    containerColumn: containerColumn) == .ends else { return }
+                                                    containerColumn: containerColumn) == .ends else { return false }
             fence = nil
             fenceEndsBelow = nil
+            return true
         }
 
         /// Whether the line `index` (`line`, `marker` its `markerLine`)
@@ -3445,10 +3502,12 @@ struct MarkdownBlockParser: Sendable {
                                fenceColumn: () -> Int = { 0 },
                                nextMath: [Int?], markerAt: (Int) -> String) -> Bool {
             commentLine = nil
+            fenceEvent = nil
             if let open = fence {
                 if MarkdownBlockParser.closesFence(marker, open) {
                     fence = nil
                     fenceEndsBelow = nil
+                    fenceEvent = .closed
                 }
                 return true
             }
@@ -3460,10 +3519,15 @@ struct MarkdownBlockParser: Sendable {
                 commentLine = read
                 return true
             }
-            if let opening = MarkdownBlockParser.fenceOpening(line, containerColumn: itemColumn) {
+            // Measured from the item that owns the line, as the block loop
+            // measures it: four columns past the margin is a NESTED item's
+            // normal fence (rev-hi 1). The column is asked only for a line
+            // that looks like a fence (`fenceOpening`'s autoclosure).
+            if let opening = MarkdownBlockParser.fenceOpening(line, containerColumn: fenceColumn()) {
                 fence = opening
                 let column = fenceColumn()
                 fenceEndsBelow = column > 0 ? column : nil
+                fenceEvent = .opened
                 return true
             }
             if marker.hasPrefix("$$") {

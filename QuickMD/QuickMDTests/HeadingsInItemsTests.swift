@@ -497,6 +497,77 @@ final class HeadingsInItemsTests: XCTestCase {
         let cost = parse("- a\n  ```\n  x\n```\ntop\n```")
         XCTAssertEqual(code(cost), [":x", ":"])
         XCTAssertTrue(shown(cost).contains("top"), "\(shown(cost))")
+        // The list goes on, counting: never a new list starting at 2.
+        XCTAssertTrue(shown(parse("1. a\n   ```\n   x\n```\n1. b")).contains("2. b"))
+    }
+
+    /// rev-hi 1: a fence four or more columns in — in a nested item
+    /// (`  - b⏎    ```` is its normal indent), a `10.` item, a `1.␣␣` item —
+    /// opens in the definitions pre-pass as in the block loop, measured from
+    /// the item that owns the line: `<ol start="10"><li>a<pre><code>x</code></pre></li></ol><p>y</p><p><a>z</a></p>`;
+    /// in a nested item one code block holding both lines, the definition
+    /// in it text (`[z][r]` unresolved), no empty block after it; a footnote
+    /// definition in it is code too, no note listed. The pre-pass read such
+    /// a fence's lines as paragraph text.
+    func testAFenceFourColumnsInOpensInBothPasses() throws {
+        for markdown in ["10. a\n    ```\n    x\n[r]: https://e.com\n    y\n\n[z][r]",
+                         "1.  a\n    ```\n    x\n[r]: https://e.com\n    y\n\n[z][r]"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(code(blocks), [":x"], markdown)
+            XCTAssertTrue(shown(blocks).contains { $0?.trimmingCharacters(in: .whitespaces) == "y" },
+                          "\(markdown): \(shown(blocks))")
+            let z = try converted(blocks, blocks.count - 1)
+            XCTAssertEqual(z.string, "z", markdown)
+            XCTAssertNotNil(z.attribute(.link, at: 0, effectiveRange: nil), markdown)
+        }
+        let nested = parse("- a\n  - b\n\n    ```\n    # not heading\n    [r]: https://e.com\n    ```\n\nafter [z][r]")
+        XCTAssertEqual(code(nested), [":# not heading\n[r]: https://e.com"])
+        XCTAssertEqual(shown(nested).last, "after [z][r]")
+        let note = parse("- a\n  - b\n\n    ```\n    [^1]: note\n    ```\n\nz[^1]")
+        XCTAssertEqual(code(note), [":[^1]: note"])
+        XCTAssertFalse(note.contains(where: \.isFootnoteList))
+    }
+
+    /// rev-hi 1, its cost: the pre-pass reads a nested item's fence as the
+    /// fence it is, so no line of it is asked for a definition — the count
+    /// of definition scans does not grow with the fence's length (a 20 000-
+    /// line fence parsed 4 times slower nested than at the top level).
+    /// Counted by work, never by the clock.
+    func testANestedItemsFenceIsNotScannedForDefinitions() {
+        func scans(_ lines: Int) -> Int {
+            let markdown = "- a\n  - b\n\n    ```\n" + String(repeating: "    [x]: y\n", count: lines) + "    ```\n\nend"
+            let before = MarkdownBlockParser.definitionLineScans.count
+            _ = parse(markdown)
+            return MarkdownBlockParser.definitionLineScans.count - before
+        }
+        XCTAssertEqual(scans(100), scans(1_000))
+    }
+
+    /// rev-hi 2: where an item's fence ends is literally ONE decision — the
+    /// pre-pass records the line before which it ended it, and the block
+    /// loop's reader stops there, also where a footnote's end put a blank
+    /// line in the lines it reads (a `---` or text after the definition):
+    /// the code is "x", no blank line after it.
+    func testAnItemsFenceEndsWhereThePrePassEndedIt() {
+        for markdown in ["- a\n  ```\n  x\n[^1]: note\n---\n\nz[^1]", "- a\n  ```\n  x\n[^1]:\ny\n\nz[^1]"] {
+            XCTAssertEqual(code(parse(markdown)), [":x"], markdown)
+        }
+    }
+
+    /// rev-hi 3 (pre-existing): a footnote in an item with a lazy line,
+    /// then the item's fence. The block loop's replay of the taken lines
+    /// closed the item, so its reader took the fence for a top-level one
+    /// that ran to the document's end; it follows the pre-pass's end now:
+    /// code "x", the paragraph "y", the link, the note.
+    func testAnItemsFenceAfterATakenFootnoteWithALazyLineEndsWithTheItem() throws {
+        let blocks = parse("- a\n\n  [^1]: note\nlazy\n  ```\n  x\n[r]: https://e.com\n  y\n\n[z][r] z[^1]")
+        XCTAssertEqual(code(blocks), [":x"])
+        XCTAssertTrue(shown(blocks).contains { $0?.trimmingCharacters(in: .whitespaces) == "y" }, "\(shown(blocks))")
+        XCTAssertTrue(blocks.contains(where: \.isFootnoteList))
+        let last = try XCTUnwrap(blocks.lastIndex { !$0.isFootnoteList })
+        let link = try converted(blocks, last)
+        XCTAssertTrue(link.string.hasPrefix("z "), link.string)
+        XCTAssertNotNil(link.attribute(.link, at: 0, effectiveRange: nil))
     }
 
     /// `<h2></h2>`, `<ul><li><h2></h2></li></ul>`, `<h1></h1>`: hashes
