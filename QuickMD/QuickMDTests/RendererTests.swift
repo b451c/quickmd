@@ -1083,6 +1083,286 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    // MARK: - Strings and comments: whichever starts first (1.17)
+
+    /// Each UTF-16 unit of `code` as the window colours it in the light
+    /// theme: `s` string, `c` comment, `n` number, `k` keyword, `t` type
+    /// name, `.` the code colour.
+    private func roles(_ code: String, _ language: String) -> String {
+        let theme = MarkdownTheme.cached(for: .light)
+        return Self.letters(BlockTextConverter.highlightedCode(code, language: language, theme: theme, fontScale: 1),
+                            theme: theme)
+    }
+
+    private static func letters(_ shown: NSAttributedString, theme: MarkdownTheme) -> String {
+        let roles: [(NSColor, Character)] = [(NSColor(theme.stringColor), "s"), (NSColor(theme.commentColor), "c"),
+                                             (NSColor(theme.numberColor), "n"), (NSColor(theme.keywordColor), "k"),
+                                             (NSColor(theme.typeColor), "t")]
+        XCTAssertEqual(Set(roles.map(\.0)).count, roles.count, "the light theme tells the roles apart")
+        var letters = [Character](repeating: ".", count: shown.length)
+        shown.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+            guard let colour = value as? NSColor, let letter = roles.first(where: { $0.0 == colour })?.1 else { return }
+            for index in range.lowerBound..<NSMaxRange(range) { letters[index] = letter }
+        }
+        return String(letters)
+    }
+
+    /// The highlighter before 1.17, as the reference for what the rule does
+    /// not reach: every string first, a comment dropped where it overlaps
+    /// one, then numbers, keywords and type names where neither is.
+    private static func rolesBefore(_ code: String) -> String {
+        let theme = MarkdownTheme.cached(for: .light)
+        let shown = BlockTextConverter.plainCode(code, theme: theme, fontScale: 1).mutableCopy() as! NSMutableAttributedString
+        let full = NSRange(location: 0, length: (code as NSString).length)
+        var colored = IndexSet()
+        for (pattern, colour) in [
+            (#"\"[^\"]*\"|'[^']*'"#, theme.stringColor), (#"(//.*|#.*|--.*)"#, theme.commentColor),
+            (#"\b\d+\.?\d*\b"#, theme.numberColor),
+            (#"\b(func|function|def|class|struct|enum|let|var|const|if|else|for|while|return|import|from|pub|fn|async|await|try|catch|throw|new|self|this|nil|null|true|false|None|True|False)\b"#, theme.keywordColor),
+            (#"\b[A-Z][a-zA-Z0-9]*\b"#, theme.typeColor),
+        ] {
+            for match in try! NSRegularExpression(pattern: pattern).matches(in: code, range: full) {
+                guard let range = Range(match.range), !range.isEmpty, !colored.intersects(integersIn: range) else { continue }
+                shown.addAttribute(.foregroundColor, value: NSColor(colour), range: match.range)
+                colored.insert(integersIn: range)
+            }
+        }
+        return letters(shown, theme: theme)
+    }
+
+    /// Every unit of `piece` (its first occurrence in `code`) has `role`.
+    private func assertRole(_ code: String, _ language: String, _ piece: String, _ role: Character,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let range = (code as NSString).range(of: piece)
+        guard range.location != NSNotFound else { return XCTFail("\(piece) not in \(code)", file: file, line: line) }
+        let shown = Array(roles(code, language))[range.lowerBound..<NSMaxRange(range)]
+        XCTAssertEqual(String(shown), String(repeating: role, count: range.length),
+                       "```\(language): \(piece) in \(code)", file: file, line: line)
+    }
+
+    /// A comment that holds a quoted string is drawn as a comment, whole:
+    /// it starts before the string, so it wins and runs to its end — it
+    /// lost its colour before (the string won and the comment was dropped).
+    /// A string before it on the line stays a string.
+    func testACommentHoldingAQuoteIsAComment() {
+        let cases: [(language: String, code: String, comment: String, string: String?)] = [
+            ("swift", "let a = 1 // the \"Port\" table", "// the \"Port\" table", nil),
+            ("swift", "// Step 35: read the tide table for \"Port 35\"", "// Step 35: read the tide table for \"Port 35\"", nil),
+            ("js", "f() // it's 'here'", "// it's 'here'", nil),
+            ("python", "print(\"a#b\")  # note \"q\"", "# note \"q\"", "\"a#b\""),
+            ("console", "$ tides --port \"Brest\"   # two \"days\"", "# two \"days\"", "\"Brest\""),
+            ("sql", "select 'a' -- the \"x\" column", "-- the \"x\" column", "'a'"),
+            ("ruby", "x = 'a' # it's", "# it's", "'a'"),
+        ]
+        for (language, code, comment, string) in cases {
+            assertRole(code, language, comment, "c")
+            if let string { assertRole(code, language, string, "s") }
+        }
+    }
+
+    /// An apostrophe in a comment (`// don't`) opens no string: before, it
+    /// opened one that ran to the next apostrophe, a line further, and the
+    /// code there took the string colour.
+    func testAnApostropheInACommentOpensNoString() {
+        let code = "// don't stop\nlet s = 'x' + \"y\""
+        assertRole(code, "js", "// don't stop", "c")
+        assertRole(code, "js", "let", "k")
+        assertRole(code, "js", "'x'", "s")
+        assertRole(code, "js", "\"y\"", "s")
+        let python = "# it's here\nname = 'Brest'  # the port's name"
+        assertRole(python, "python", "# it's here", "c")
+        assertRole(python, "python", "'Brest'", "s")
+        assertRole(python, "python", "# the port's name", "c")
+    }
+
+    /// A string holding `//`, `#`, `/*` or `--` stays a string (it starts
+    /// first), and a comment after it on the line is a comment — before, the
+    /// comment pattern started inside the string and was dropped with it.
+    func testAStringHoldingACommentOpenerIsAString() {
+        let swift = "let u = \"http://x#y/*z--w\" // note"
+        assertRole(swift, "swift", "\"http://x#y/*z--w\"", "s")
+        assertRole(swift, "swift", "// note", "c")
+        let python = "u = 'a # b -- c // d'  # e"
+        assertRole(python, "python", "'a # b -- c // d'", "s")
+        assertRole(python, "python", "# e", "c")
+        let c = "printf(\"/* not a comment */\"); /* one */"
+        assertRole(c, "c", "\"/* not a comment */\"", "s")
+        assertRole(c, "c", "/* one */", "c")
+        let sql = "select '--x' -- y"
+        assertRole(sql, "sql", "'--x'", "s")
+        assertRole(sql, "sql", "-- y", "c")
+        let shell = "echo \"${x#y}\""
+        assertRole(shell, "console", "\"${x#y}\"", "s")
+        XCTAssertFalse(roles(shell, "console").contains("c"))
+    }
+
+    /// `/* … */` in a language that has it: a comment over lines, quotes
+    /// and apostrophes inside it, the code after it coloured as code.
+    func testABlockCommentHoldingQuotesSpansLines() {
+        let swift = "/* the \"Port\"\n   it's here */ let x = 1"
+        assertRole(swift, "swift", "/* the \"Port\"\n   it's here */", "c")
+        assertRole(swift, "swift", "let", "k")
+        assertRole(swift, "swift", "1", "n")
+        assertRole("a { color: red; } /* \"x\" */", "css", "/* \"x\" */", "c")
+        let powershell = "<# it's\n \"here\" #> $a = \"x\""
+        assertRole(powershell, "powershell", "<# it's\n \"here\" #>", "c")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+    }
+
+    /// No `c` in `piece` (its first occurrence in `code`).
+    private func assertNoComment(_ code: String, _ language: String, _ piece: String,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let range = (code as NSString).range(of: piece)
+        guard range.location != NSNotFound else { return XCTFail("\(piece) not in \(code)", file: file, line: line) }
+        let shown = String(Array(roles(code, language))[range.lowerBound..<NSMaxRange(range)])
+        XCTAssertFalse(shown.contains("c"), "```\(language): \(piece) in \(code): \(shown)", file: file, line: line)
+    }
+
+    /// An opener the language has, in a place where it is no comment, opens
+    /// none: the line's strings keep their colour (review rev-pc: each of
+    /// these swallowed the rest of its line, a false `/*` the rest of the
+    /// block). Where 947cadb (strings first) drew them right, they draw as
+    /// it did (the 1.16 highlighter as reference); the others are better.
+    func testAnOpenerWhereItIsNoCommentOpensNone() {
+        let asBefore: [(String, String)] = [
+            ("bash", "if [ $# -lt 1 ]; then echo \"usage: $0 <file>\"; exit 1; fi"),
+            ("bash", "n=${#files[@]}; echo \"$n files\""),
+            ("bash", "base=${path##*/}; echo \"$base\""),
+            ("bash", "echo ${x#prefix} \"done\""),
+            ("console", "$ curl https://x.io/#/a -H \"Accept: json\""),
+            ("console", "# apt install foo \"bar\""),
+            ("perl", "my $n = $#list; print \"n=$n\\n\";"),
+            ("perl", "s#/+#/#g; print \"ok\";"),
+            ("php", "#[Route('/blog', name: 'blog_list')]"),
+            ("ts", "const re = /^https?:\\/\\//; const s = \"x\";"),
+            ("tsx", "<a href=\"http://x\">see http://x</a>; const s = \"y\";"),
+            ("scss", "url(http://x.com/a.png); content: \"y\";"),
+            ("js", "p = p.replace(/\\/*$/, \"\");\nlet q = 1 // real\nlet r = \"z\""),
+        ]
+        for (language, code) in asBefore {
+            XCTAssertEqual(roles(code, language), Self.rolesBefore(code), "```\(language): \(code)")
+        }
+        let powershell = "<# it's #> $a = \"x\""
+        assertRole(powershell, "powershell", "<# it's #>", "c")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+        assertNoComment(powershell, "powershell", "$a = ")
+        let fetch = "fetch(`https://api.example.com/${id}`, { method: \"POST\" })"
+        assertRole(fetch, "js", "`https://api.example.com/${id}`", "s")
+        assertRole(fetch, "js", "\"POST\"", "s")
+        XCTAssertFalse(roles(fetch, "js").contains("c"))
+        let go = "regexp.MustCompile(`https?://\\S+`); s := \"x\""
+        assertRole(go, "go", "`https?://\\S+`", "s")
+        assertRole(go, "go", "\"x\"", "s")
+        XCTAssertFalse(roles(go, "go").contains("c"))
+        assertRole("x = '''it's # not a comment'''", "python", "'''it's # not a comment'''", "s")
+        let haskell = "x --> y  -- \"c\""
+        assertRole(haskell, "haskell", "-- \"c\"", "c")
+        assertNoComment(haskell, "haskell", "x --> y  ")
+        let kotlin = "\"${a + \"//\"}\"; val n = 1"
+        assertRole(kotlin, "kotlin", "\"${a + \"//\"}\"", "s")
+        assertRole(kotlin, "kotlin", "1", "n")
+        XCTAssertFalse(roles(kotlin, "kotlin").contains("c"))
+    }
+
+    /// Only the language's own openers are comments: a `//` in YAML or
+    /// Python, a `#` in Swift or C, a `--` in a shell or C opens none (the
+    /// generic comment painted them grey up to the line's end, or dropped
+    /// the language's real comment after them). `#if DEBUG` in Swift is
+    /// code, as on GitHub (the lead's call on the review).
+    func testOnlyTheLanguagesOwnOpenersAreComments() {
+        let yaml = "url: http://x.io  # the \"main\" one"
+        assertRole(yaml, "yaml", "# the \"main\" one", "c")
+        assertNoComment(yaml, "yaml", "url: http://x.io  ")
+        let python = "mid = (lo + hi) // 2  # the \"mid\""
+        assertRole(python, "python", "# the \"mid\"", "c")
+        assertNoComment(python, "python", "(lo + hi) // 2  ")
+        assertRole(python, "python", "2", "n")
+        let swift = "#if DEBUG // note"
+        assertRole(swift, "swift", "// note", "c")
+        assertNoComment(swift, "swift", "#if DEBUG ")
+        let shell = "ls --all  # list"
+        assertRole(shell, "console", "# list", "c")
+        assertNoComment(shell, "console", "ls --all  ")
+        let c = "i--; // count down"
+        assertRole(c, "c", "// count down", "c")
+        assertNoComment(c, "c", "i--; ")
+    }
+
+    /// A false opener costs at most its own line: a `/*` (or PowerShell's
+    /// `<#`) with no closing after it in the block opens nothing, so one
+    /// stray opener never greys the rest of the block.
+    func testAFalseOpenerCostsAtMostItsLine() {
+        let swift = "let a = 1 /* never closed\nlet b = \"x\"\nlet c = 2"
+        XCTAssertFalse(roles(swift, "swift").contains("c"))
+        assertRole(swift, "swift", "\"x\"", "s")
+        assertRole(swift, "swift", "2", "n")
+        let powershell = "<# never closed\n$a = \"x\""
+        assertRole(powershell, "powershell", "# never closed", "c")
+        assertNoComment(powershell, "powershell", "$a = \"x\"")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+    }
+
+    /// What the rule does not reach is drawn as before (the 1.16
+    /// highlighter as reference): a language the table does not know, a
+    /// comment form a language does not have with a string on its line
+    /// (`/* */` in Python, `#` in Swift), a shell's `#` inside `$( … )` (the
+    /// old handling: a string after it wins) and inside `${x#y}`.
+    func testWhatTheRuleDoesNotReachIsAsBefore() {
+        let samples: [(String, String)] = [
+            ("foobar", "x = 1 // a \"b\"\ny = 'it' # it's\n/* \"z\" */ w"),
+            ("python", "/* \"a\" */ x = 2"),
+            ("swift", "#warning(\"x\")"),
+            ("console", "x=$(date # now)"),
+            ("console", "x=$(date # now) \"s\""),
+            ("console", "echo \"${x#y}\""),
+            ("console", "echo ${x#y} \"done\""),
+            ("json", Self.colourBait), ("foobar", Self.colourBait),
+        ]
+        for (language, code) in samples {
+            XCTAssertEqual(roles(code, language), Self.rolesBefore(code), "```\(language): \(code)")
+        }
+    }
+
+    /// The table of comment forms: the language is the info string's first
+    /// word, case-insensitive, as for plain text; a word it does not know
+    /// has none.
+    func testTheCommentFormsFollowTheInfoStringsFirstWord() {
+        XCTAssertTrue(CodeCommentStyle.of(language: "Swift title=a").isSuperset(of: [.slashes, .block]))
+        XCTAssertTrue(CodeCommentStyle.of(language: "PYTHON").contains(.hash))
+        XCTAssertFalse(CodeCommentStyle.of(language: "PYTHON").contains(.slashes))
+        XCTAssertTrue(CodeCommentStyle.of(language: "sql").isSuperset(of: [.dashes, .block]))
+        XCTAssertTrue(CodeCommentStyle.of(language: "console").isSuperset(of: [.hash, .hashShell, .prompt]))
+        XCTAssertEqual(CodeCommentStyle.of(language: "foobar"), [])
+        XCTAssertEqual(CodeCommentStyle.of(language: ""), [])
+    }
+
+    /// The scan stays linear on the inputs that could make it search again
+    /// and again (rev-pc): runs of one quote, of slashes, 12 500 `/*` with
+    /// no `*/`, an unclosed `/*` over 48 000 lines, 48 000 short Python
+    /// lines, a session's prompts, a shell's `$( # …`, unclosed `"${`.
+    func testTheScanIsLinear() {
+        let inputs: [(String, String, Int, (Int) -> String)] = [
+            ("all \"", "swift", 12_500, { String(repeating: "\"", count: $0) }),
+            ("all '", "python", 12_500, { String(repeating: "'", count: $0) }),
+            ("all /", "swift", 12_500, { String(repeating: "/", count: $0) }),
+            ("all / unknown", "foobar", 12_500, { String(repeating: "/", count: $0) }),
+            ("/* x", "swift", 1_563, { String(repeating: "/* x ", count: $0) }),
+            ("unclosed /*", "swift", 6_000, { "/* open\n" + String(repeating: "let x = 1\n", count: $0) }),
+            ("python lines", "python", 6_000, { String(repeating: "x = 'a'  # c \"q\"\n", count: $0) }),
+            ("prompts", "console", 6_000, { String(repeating: "# ls # \"a\" # b\n", count: $0) }),
+            ("$( #", "bash", 12_500, { "x=$(" + String(repeating: "a # ", count: $0) + ")" }),
+            ("unclosed ${", "kotlin", 12_500, { String(repeating: "\"${a ", count: $0) }),
+            ("closed ${", "kotlin", 6_000, { String(repeating: "\"${a + \"b\"}\" ", count: $0) }),
+        ]
+        for (name, language, small, make) in inputs {
+            let cost = CostScaling.compare(small: small, limit: 24) { n in
+                let code = make(n)
+                return { _ = CodeStringsAndComments.scan(code, language: language) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(name): \(cost.description)")
+        }
+    }
+
     // MARK: - Code spans outrank brackets (review R16)
 
     /// A `]` or `[` inside a code span pairs with nothing (CommonMark); cases

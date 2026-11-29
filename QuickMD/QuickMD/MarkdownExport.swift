@@ -415,13 +415,15 @@ struct PrintableTableView: View, TableAlignmentProvider {
 // MARK: - Printable Code Block View
 
 /// A code block in print/PDF: the options' code font, the code text and box
-/// in the palette's code roles. No token colours yet (constraints
-/// "Plain-text code blocks": if print gains them, through `highlightedCode`
-/// with `options.theme` — the theme is here for that).
+/// in the palette's code roles, its tokens coloured as on screen (v1.17,
+/// T3e): `ink` is the block's printed ink (`PrintedCode.ink`), made just
+/// before the block is measured and held as long as its renderer; nil — a
+/// plain block, a diagram's fallback — prints the code as before.
 struct PrintableCodeBlockView: View {
     let code: String
     let language: String
     let options: ExportOptions
+    var ink: PrintedCodeInk? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -434,9 +436,7 @@ struct PrintableCodeBlockView: View {
                     .padding(.bottom, 2)
             }
 
-            Text(code)
-                .font(options.theme.fonts.swiftUI(size: 11, monospaced: true))
-                .foregroundColor(options.palette.codeText)
+            PrintedCode.codeText(code, colours: ink?.text, options: options)
                 .padding(.horizontal, 10)
                 .padding(.vertical, language.isEmpty ? 10 : 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -584,6 +584,9 @@ struct MarkdownPrintableBlockView: View {
     var documentURL: URL? = nil
     /// The look: the theme the blocks were parsed in and its palette.
     let options: ExportOptions
+    /// A code block's printed ink (`PrintedCode.ink`, made for this block
+    /// just before it is measured): nil prints its code as before.
+    var codeInk: PrintedCodeInk? = nil
     /// A page's slice of a long grid table: its rows only (`PrintRhythm.tableSlice`).
     var tableSlice: PrintRhythm.TableSlice? = nil
     private var theme: MarkdownTheme { options.theme }
@@ -640,7 +643,7 @@ struct MarkdownPrintableBlockView: View {
                 if let table = Self.printedTable(block, options: options, slice: tableSlice) { table }
 
             case .codeBlock(let code, let language):
-                PrintableCodeBlockView(code: code, language: language, options: options)
+                PrintableCodeBlockView(code: code, language: language, options: options, ink: codeInk)
 
             case .image(let url, let alt, let width, _):
                 PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL,
@@ -1379,8 +1382,14 @@ class PDFExportManager {
                                   height: PrintRhythm.tableHeight(header: tableBands.header, rows: tableBands.rows,
                                                                   rule: PrintedTableBox.rule))
                 } else {
+                    // A code block's printed ink (T3e) is made now, for this
+                    // block alone, and held by its view: it lives as long as
+                    // the renderer that measures and draws the block, which
+                    // goes with the block's last page — never the whole
+                    // document's coloured strings at once.
                     let blockView = options.printedBlock(MarkdownPrintableBlockView(
-                        block: block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
+                        block: block, mermaidImages: mermaidImages, documentURL: documentURL, options: options,
+                        codeInk: PrintedCode.ink(for: block, options: options)),
                                                          width: contentWidth)
                     guard let measured = PrintedLayout.measureKeepingRenderer(blockView, cutsPast: contentHeight) else {
                         logger.error("Failed to measure a block: the export stops")

@@ -396,3 +396,117 @@ struct PrintPalette {
             appearanceName: appearanceName)
     }
 }
+
+// MARK: - Code blocks (T3e)
+
+/// A code block's ink in Print and Export as PDF (v1.17, T3e; the owner's
+/// O10 c): syntax-coloured as on screen. The tokens are the window's
+/// (`BlockTextConverter.codeTokens`, the one highlighter), their colours the
+/// ROLES of the theme the export uses (`ExportOptions.theme`): the light
+/// syntax palette in the standard look (Print, and Export as PDF by
+/// default), the theme's own in a themed export, resolved on the export's
+/// side like every printed colour (`printedBlock`'s scheme). The rest of the
+/// code keeps the palette's code colour, as before.
+///
+/// Ink only: the characters, the font (the `codeText` modifier, as before),
+/// the lines and their boxes are the plain code's, so the code box and the
+/// pages are what they were. What the window draws plain (a bare fence, a
+/// plain-text word: `colorsCodeTokens`) prints `Text(code)` exactly as
+/// before, and so does a diagram's fallback code (the window never shows it
+/// as a coloured code block).
+enum PrintedCode {
+
+    /// `code` with its tokens in `theme`'s roles (SwiftUI colours; nothing
+    /// else set), or nil when it has none: then the block prints as before.
+    /// One string, coloured token by token while ONE index walks forward
+    /// over its unicode scalars (the tokens are in code order): never an
+    /// NSRange converted into the string per token (a walk from the start
+    /// each, tokens × length for a 3 000-line block), nor a string appended
+    /// piece by piece (measured: 2.8× the walk).
+    static func text(_ code: String, language: String, theme: MarkdownTheme) -> AttributedString? {
+        let tokens = BlockTextConverter.codeTokens(code, language: language)
+            .sorted { $0.range.location < $1.range.location }
+        guard !tokens.isEmpty else { return nil }
+        let source = code as NSString
+        /// How many unicode scalars the UTF-16 range `from..<to` holds.
+        func scalars(_ from: Int, _ to: Int) -> Int {
+            source.substring(with: NSRange(location: from, length: to - from)).unicodeScalars.count
+        }
+        var colours: [CodeTokenRole: Color] = [:]
+        var text = AttributedString(code)
+        var index = text.startIndex
+        var location = 0
+        for token in tokens {
+            let start = text.unicodeScalars.index(index, offsetBy: scalars(location, token.range.location))
+            let end = text.unicodeScalars.index(start, offsetBy: scalars(token.range.location, NSMaxRange(token.range)))
+            let colour = colours[token.role] ?? token.role.color(in: theme)
+            colours[token.role] = colour
+            text[start..<end][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = colour
+            index = end
+            location = NSMaxRange(token.range)
+        }
+        return text
+    }
+
+    /// `block`'s printed ink, or nil when it prints as before (not a code
+    /// block, or no token to colour). The page generator makes it once per
+    /// block, just before it measures the block, and hands it to that
+    /// block's view alone: the renderer that measures the block draws every
+    /// slice of it and holds the ink as long as it lives (J drops it with
+    /// the block's last page). Built up front for every block and kept to
+    /// the end, the strings of a long document's code stood beside the
+    /// page-bounded renderers: 7.8 MB per 3 000-line Swift block, about
+    /// 36x its source (review rev-pc).
+    static func ink(for block: MarkdownBlock, options: ExportOptions) -> PrintedCodeInk? {
+        guard case .codeBlock(let code, let language) = block.content,
+              let text = text(code, language: language, theme: options.theme) else { return nil }
+        return PrintedCodeInk(text)
+    }
+
+    /// The code text of a printed code box (`PrintableCodeBlockView`): the
+    /// coloured string when there is one, else `code` as before — both in
+    /// the options' code font and the palette's code colour, which the
+    /// tokens' own colours override.
+    static func codeText(_ code: String, colours: AttributedString?, options: ExportOptions) -> some View {
+        (colours.map { Text($0) } ?? Text(code))
+            .font(options.theme.fonts.swiftUI(size: 11, monospaced: true))
+            .foregroundColor(options.palette.codeText)
+    }
+}
+
+/// One code block's printed ink (`PrintedCode.ink`): a class, so the block's
+/// view and its renderer share the one coloured string and it goes when the
+/// renderer goes.
+final class PrintedCodeInk {
+    let text: AttributedString
+
+    init(_ text: AttributedString) {
+        self.text = text
+        #if DEBUG
+        PrintedCodeInk.made.record()
+        PrintedCodeInk.alive.up()
+        #endif
+    }
+
+    #if DEBUG
+    deinit { PrintedCodeInk.alive.down() }
+
+    /// Unit tests only: the inks made (one per coloured code block per
+    /// export) and the most alive at once, as `PrintedLayout.keptRenderers`
+    /// counts the renderers.
+    static let made = PrintedLayout.Count()
+    static let alive = Alive()
+
+    final class Alive: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        private var highest = 0
+        /// Alive now, and the most alive at once since `reset`.
+        var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        var most: Int { lock.lock(); defer { lock.unlock() }; return highest }
+        func up() { lock.lock(); value += 1; highest = max(highest, value); lock.unlock() }
+        func down() { lock.lock(); value -= 1; lock.unlock() }
+        func reset() { lock.lock(); highest = value; lock.unlock() }
+    }
+    #endif
+}

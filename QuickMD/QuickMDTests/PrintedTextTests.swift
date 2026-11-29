@@ -264,13 +264,19 @@ final class PrintedTextTests: XCTestCase {
     /// (c) A code line longer than the column: its wrapped part in the code
     /// colour — it printed in the label grey (one long line at the margin)
     /// or in the block's ground (a 60-word fence under `1. a` / `1. b`).
+    /// Since T3e a fence with a language prints its tokens in their roles'
+    /// colours: the javascript line's tagged words are all type tokens (one
+    /// ink, no `;` glued to the last one), and the plain fences are held to
+    /// a plain fence at the margin, not to the type colour.
     func testAWrappedCodeLineKeepsTheCodeColour() async throws {
         let markdown = "```javascript\nconst " + words("CM", 40).replacingOccurrences(of: " ", with: " + ")
-            + ";\n```\n\nSeparator.\n\n"
+            + "\n```\n\nSeparator.\n\n"
+            + "```\n" + words("CP", 60) + "\n```\n\nSeparator.\n\n"
             + "1. a\n    1. b\n\n       ```\n       " + words("C2", 60) + "\n       ```\n"
         let all = try await exportedWords(markdown)
         assertOneInk(all, tag: "CM", count: 40)
-        let margin = try XCTUnwrap(all.first { $0.text.hasPrefix("CMw") }).ink
+        assertOneInk(all, tag: "CP", count: 60)
+        let margin = try XCTUnwrap(all.first { $0.text.hasPrefix("CPw") }).ink
         assertOneInk(all, tag: "C2", count: 60, reference: margin)
         // The same block at every list indent.
         try await assertEveryIndent("```text\n" + words("CI", 60) + "\n```\n", tag: "CI", count: 60, reference: margin)
