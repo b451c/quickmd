@@ -50,9 +50,64 @@ enum AlertKind: String, Sendable, CaseIterable {
     /// its lightness moved that far (`ReadableRoles.floored`). GitHub's
     /// accents are made for GitHub's pages (Nord's note read at 3.72 : 1,
     /// its caution at 3.52). The bar and the tint stay the accent.
+    ///
+    /// Resolved once per accent and tint (`AlertTitleColors`), never per
+    /// draw: a SwiftUI body asks on every update, print for every alert it
+    /// lays out.
     func titleColor(isDark: Bool, on tint: NSColor) -> NSColor {
-        ReadableRoles.floored(NSColor(accentColor(isDark: isDark)), on: [tint])
+        AlertTitleColors.shared.color(of: NSColor(accentColor(isDark: isDark)), on: tint)
     }
+}
+
+/// The alert titles' colours, each resolved the first time a kind is drawn on
+/// a tint and kept: the floor (`ReadableRoles.floored`) is paid once per
+/// theme, never per draw. Keyed by the two colours' sRGB components, so a
+/// theme change (another page, another tint) resolves anew; at most five
+/// accents per tint, a handful of tints per theme.
+final class AlertTitleColors: @unchecked Sendable {
+    static let shared = AlertTitleColors()
+
+    private struct Key: Hashable {
+        let accent: [CGFloat]
+        let tint: [CGFloat]
+    }
+
+    private let lock = NSLock()
+    private var resolved: [Key: NSColor] = [:]
+    #if DEBUG
+    private var resolutions = 0
+    #endif
+
+    func color(of accent: NSColor, on tint: NSColor) -> NSColor {
+        guard let a = accent.usingColorSpace(.sRGB), let t = tint.usingColorSpace(.sRGB) else {
+            return ReadableRoles.floored(accent, on: [tint])
+        }
+        let key = Key(accent: [a.redComponent, a.greenComponent, a.blueComponent, a.alphaComponent],
+                      tint: [t.redComponent, t.greenComponent, t.blueComponent, t.alphaComponent])
+        lock.lock()
+        if let known = resolved[key] {
+            lock.unlock()
+            return known
+        }
+        lock.unlock()
+        let made = ReadableRoles.floored(accent, on: [tint])
+        lock.lock()
+        resolved[key] = made
+        #if DEBUG
+        resolutions += 1
+        #endif
+        lock.unlock()
+        return made
+    }
+
+    #if DEBUG
+    /// Tests: titles resolved so far, process-wide (a work counter).
+    var resolutionsForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return resolutions
+    }
+    #endif
 }
 
 // MARK: - Image Width (HTML `<img width>`)
