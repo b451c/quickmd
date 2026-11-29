@@ -1773,7 +1773,10 @@ final class PrintedListTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
         }
-        XCTAssertEqual(count(#"PrintedTextBlock\("#), 3, "a text block, a quote's body, an alert's body")
+        XCTAssertEqual(count(#"PrintedTextBlock\("#), 4,
+                       "a text block, a quote's body, an alert's body, an item's heading row")
+        XCTAssertEqual(count(#"if block\.itemHeading != nil \{\s*(//.*\s*)*PrintedTextBlock\(attributed: renderer\.renderHeading\(title, level: level, row: block\.itemHeading\),\s*column: PrintableMath\.columnWidth - listIndent\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, fontSize: renderer\.headerFontSize\(level: level\),\s*maxWidth: \$1\)\s*\}"#),
+                       1, "an item's heading row: hanging in the column its item leaves, at the heading's size")
         XCTAssertEqual(count(#"PrintedTextBlock\(attributed: attributedString, column: PrintableMath\.columnWidth - listIndent\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1\)\s*\}"#),
                        1, "a text block: in the column its item leaves, each piece at its own width")
         XCTAssertEqual(count(#"ForEach\(Array\(PrintedText\.quoteRuns\(renderer\.printedQuotedBody\(content\)\)\.enumerated\(\)\)"#),

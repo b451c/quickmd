@@ -659,9 +659,21 @@ struct MarkdownPrintableBlockView: View {
             case .heading(let level, let title, _):
                 // Formulas typeset at the heading's size, as on screen (v1.15).
                 let renderer = renderer
-                PrintableMath.text(from: renderer.renderHeading(title, level: level, row: block.itemHeading),
-                                   palette: palette, fontSize: renderer.headerFontSize(level: level))
+                if block.itemHeading != nil {
+                    // An item's heading row hangs as its list does
+                    // (`PrintedText`): its marker in the list's marker
+                    // column, every line of its title at the row's text.
+                    PrintedTextBlock(attributed: renderer.renderHeading(title, level: level, row: block.itemHeading),
+                                     column: PrintableMath.columnWidth - listIndent) {
+                        PrintableMath.text(from: $0, palette: palette, fontSize: renderer.headerFontSize(level: level),
+                                           maxWidth: $1)
+                    }
                     .foregroundColor(palette.text)
+                } else {
+                    PrintableMath.text(from: renderer.renderHeading(title, level: level, row: nil),
+                                       palette: palette, fontSize: renderer.headerFontSize(level: level))
+                        .foregroundColor(palette.text)
+                }
 
             case .mathBlock(let latex):
                 PrintableMathBlockView(latex: latex, palette: palette, column: PrintableMath.columnWidth - listIndent)

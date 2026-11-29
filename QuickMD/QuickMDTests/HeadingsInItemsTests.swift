@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import PDFKit
 
 /// Headings inside list items and ATX headings written one to three columns
 /// in (1.17, T5b). Until 1.17 an ATX heading was read only at the margin:
@@ -457,5 +458,182 @@ final class HeadingsInItemsTests: XCTestCase {
         let deep = ToCEntry.entries(of: parse("# Top\n## Sub\n1. # Step"))
         XCTAssertEqual(deep.map(\.outlineLevel), [1, 2, 3])
         XCTAssertEqual(ToCDepth.visible(deep, maxLevel: 2).map(\.title), ["Top", "Sub"])
+    }
+
+    // MARK: - Measure and print
+
+    /// The block `markdown`'s heading row is, and the row as every view
+    /// draws it (`renderHeading`).
+    private func headingRow(_ markdown: String) throws -> (block: MarkdownBlock, row: AttributedString) {
+        let block = try XCTUnwrap(parse(markdown).first { $0.itemHeading != nil }, markdown)
+        guard case .heading(let level, let title, _) = block.content else {
+            throw XCTSkip("not a heading: \(block.content)")
+        }
+        return (block, renderer.renderHeading(title, level: level, row: block.itemHeading))
+    }
+
+    /// A heading row holds no mark of the line rule (`TaskBoxLine.marks`: a
+    /// task item is never a heading row, `itemHeading`), so every stack
+    /// lays it out without the rule — and with it, it would be exactly as
+    /// tall: the measured row is the drawn one in a task list too.
+    func testAHeadingRowNeedsNoLineRule() throws {
+        for markdown in ["- [ ] task\n- # Hnnn", "1. ## Hnnn\n2. [x] done", "- a\n  - ### Hnnn"] {
+            let (_, row) = try headingRow(markdown)
+            let string = try NSAttributedString(row, including: \.documentText)
+            XCTAssertFalse(TaskBoxLine.needsRule(string), markdown)
+            func height(rule: TaskBoxLine?) -> CGFloat {
+                let storage = NSTextStorage(attributedString: string)
+                let layoutManager = NSLayoutManager()
+                layoutManager.delegate = rule
+                let container = NSTextContainer(size: NSSize(width: 200, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                layoutManager.addTextContainer(container)
+                storage.addLayoutManager(layoutManager)
+                layoutManager.ensureLayout(for: container)
+                return layoutManager.usedRect(for: container).height
+            }
+            XCTAssertEqual(height(rule: TaskBoxLine.rule), height(rule: nil), markdown)
+        }
+    }
+
+    /// Print hangs a heading row as its list hangs (lists print as [marker
+    /// column][text], `PrintedText`): the renderer counts the characters
+    /// only its first line carries — its marker and the spaces placing it —
+    /// so print draws them in their own column and every line of the title
+    /// at the row's text x.
+    func testTheRendererCountsTheHeadingRowsMarker() throws {
+        for markdown in ["- # Hnnn", "1. ## Hnnn", "- a\n  - ### Hnnn", "10. # Hnnn"] {
+            let (block, row) = try headingRow(markdown)
+            let pieces = try XCTUnwrap(PrintedText.pieces(of: row), markdown)
+            guard pieces.count == 1, case .hanging(let hanging) = pieces[0] else {
+                return XCTFail("\(markdown): \(pieces)")
+            }
+            XCTAssertEqual(String(hanging.prefix.characters), block.itemHeading?.glyphs, markdown)
+            XCTAssertEqual(String(hanging.text.characters), "Hnnn", markdown)
+            let style = try XCTUnwrap(try NSAttributedString(row, including: \.appKit)
+                .attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertEqual(hanging.firstLineIndent, style.firstLineHeadIndent, accuracy: 0.001, markdown)
+            XCTAssertEqual(hanging.textIndent, style.headIndent, accuracy: 0.001, markdown)
+        }
+    }
+
+    /// Every word an export of `markdown` prints, in reading order: its
+    /// text, page and box (PDF points, origin at the page's bottom left).
+    @MainActor
+    private func exportedWords(_ markdown: String) async throws -> [(text: String, page: Int, box: CGRect)] {
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let pattern = try NSRegularExpression(pattern: #"\S+"#)
+        var words: [(text: String, page: Int, box: CGRect)] = []
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index), let text = page.string else { continue }
+            for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let box = page.selection(for: match.range)?.bounds(for: page), box.width > 0 else { continue }
+                words.append(((text as NSString).substring(with: match.range), index, box))
+            }
+        }
+        return words
+    }
+
+    /// Where the window draws character `index` of `string` (its first
+    /// line): TextKit 1, the measurer's recipe (`lineFragmentPadding` 0), in
+    /// the printed column.
+    private func windowX(_ string: NSAttributedString, at index: Int) -> CGFloat {
+        let storage = NSTextStorage(attributedString: string)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: PrintedText.columnWidth,
+                                                     height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        let glyph = layoutManager.glyphIndexForCharacter(at: index)
+        return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX
+            + layoutManager.location(forGlyphAt: glyph).x
+    }
+
+    /// An exported heading row stands where the window draws it, beside
+    /// its list: its marker and its title where the window's TextKit puts
+    /// them (from the page's margin; for a bullet that is where the next
+    /// item's bullet starts). Printed as one `Text` it started at the margin
+    /// while the list around it hung in its gutter (16 pt off).
+    @MainActor
+    func testAnExportedHeadingRowStandsWhereTheWindowDrawsIt() async throws {
+        for markdown in ["- # Hnnn\n- nnnn", "1. ## Hnnn\n2. nnnn", "- a\n  - ### Hnnn\n  - nnnn", "10. # Hnnn"] {
+            let words = try await exportedWords(markdown)
+            let title = try XCTUnwrap(words.firstIndex { $0.text == "Hnnn" }, "\(markdown): \(words.map(\.text))")
+            XCTAssertGreaterThan(title, 0, markdown)
+            let (block, row) = try headingRow(markdown)
+            let glyphs = try XCTUnwrap(block.itemHeading?.glyphs)
+            let spaces = glyphs.prefix { $0 == " " }.count
+            let window = try NSAttributedString(row, including: \.appKit)
+            let margin = PDFExportManager.margin
+            XCTAssertEqual(words[title - 1].box.minX - margin, windowX(window, at: spaces), accuracy: 0.75,
+                           "\(markdown): the marker")
+            XCTAssertEqual(words[title].box.minX - margin, windowX(window, at: glyphs.count), accuracy: 0.75,
+                           "\(markdown): the title")
+            if markdown.hasPrefix("- "), let next = words.firstIndex(where: { $0.text == "nnnn" }) {
+                XCTAssertEqual(words[title - 1].box.minX, words[next - 1].box.minX, accuracy: 0.75,
+                               "\(markdown): the bullet at the next item's")
+            }
+        }
+    }
+
+    /// The print rhythm reads a heading row as print draws it — hung, its
+    /// paragraph style kept (`PrintedText.measured`) — so where the hang
+    /// decides what its title's first or last line holds (a word in a script
+    /// the heading's face lacks — Thai, whose fallback font's line is taller
+    /// — that the narrower lines move to another line), the gap around it
+    /// follows the printed lines (found among titles of 1…40 words; 漢, an
+    /// emoji or a code span change no heading line's ink).
+    func testTheRhythmReadsAHeadingRowAsPrintDrawsIt() throws {
+        var decided = 0
+        let more = Array(repeating: "nnnn", count: 30).joined(separator: " ")
+        for count in 1...40 {
+            let words = Array(repeating: "nnnn", count: count).joined(separator: " ")
+            let title = count <= 12 ? "\(words) ทั้ง \(more)" : "\(words) ทั้ง nnnn"
+            let (block, row) = try headingRow("- a\n  - a\n    - ## \(title)")
+            let hanging = BlockLayout.Spacing.Edges.text(
+                BlockHeightMeasurer.textInk(text: PrintedText.measured(row), width: PrintedText.columnWidth))
+            let flush = NSMutableAttributedString(attributedString: try NSAttributedString(row, including: \.appKit))
+            flush.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: flush.length))
+            if hanging != .text(BlockHeightMeasurer.textInk(text: flush, width: PrintedText.columnWidth)) {
+                decided += 1
+            }
+            XCTAssertEqual(PrintRhythm.row(for: block, renderer: renderer, width: PrintedText.columnWidth).edges,
+                           hanging, "\(count) words")
+        }
+        XCTAssertGreaterThan(decided, 0, "some title's lines differ with the hang")
+    }
+
+    /// At a page's end a heading row is a heading: never cut, never left
+    /// alone at the foot — it goes to the next page with the item after it
+    /// (`PrintRhythm.paginate`'s keep with next), its marker with it. Found
+    /// where the row alone would still have fitted on the first page.
+    @MainActor
+    func testAHeadingRowAtAPageEndGoesWithTheItemAfterIt() async throws {
+        func filler(_ count: Int) -> String {
+            (1...count).map { String(format: "f%03d", $0) }.joined(separator: "\n\n")
+        }
+        let first = try await exportedWords(filler(80))
+        let perPage = first.filter { $0.page == 0 }.count
+        XCTAssertGreaterThan(perPage, 10)
+        var moved = 0
+        for count in max(1, perPage - 4)...perPage {
+            let words = try await exportedWords(filler(count) + "\n\n- # Hnnn\n- tail")
+            let title = try XCTUnwrap(words.firstIndex { $0.text == "Hnnn" }, "\(count)")
+            let tail = try XCTUnwrap(words.firstIndex { $0.text == "tail" }, "\(count)")
+            XCTAssertEqual(words[title].page, words[tail].page, "\(count): the row with the item after it")
+            XCTAssertEqual(words[title - 1].text, "•", "\(count): the row's marker, printed")
+            XCTAssertEqual(words[title - 1].page, words[title].page, "\(count): the marker with its title")
+            let last = try XCTUnwrap(words.last { $0.text.hasPrefix("f") }, "\(count)")
+            // Room left under the last filler on its page (above the bottom
+            // margin): the row alone would have fitted there.
+            if words[title].page > last.page, last.box.minY - PDFExportManager.margin > 2 * words[title].box.height {
+                moved += 1
+            }
+        }
+        XCTAssertGreaterThan(moved, 0, "a row that fitted alone went over with the item after it")
     }
 }

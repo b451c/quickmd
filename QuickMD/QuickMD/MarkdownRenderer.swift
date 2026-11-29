@@ -1870,8 +1870,11 @@ struct MarkdownRenderer: Sendable {
         }
         attr.append(marks)
         attr.append(renderHeader(title, level: level))
+        // The marker and the spaces placing it are what only the first line
+        // carries: counted, so print hangs the row as its list
+        // (`PrintedText`: the marker in its column, the title at `textX`).
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX,
-                           prefixLength: 0)
+                           prefixLength: row.glyphs.count)
         return attr
     }
 
