@@ -168,8 +168,8 @@ final class FootnoteHangTests: XCTestCase {
     }
 
     /// On paper the notes hang as in the window: every note's first
-    /// paragraph prints as a hanging paragraph — its "N. " (the marked
-    /// prefix, `HangingPrefixAttribute`) in the number column at
+    /// paragraph prints as a hanging paragraph — its "N. " (the counted
+    /// prefix, `HangingPrefixLengthAttribute`) in the number column at
     /// `firstLineHeadIndent`, its text at the hang — read by `PrintedText`
     /// from the list's own style, never recomputed; every later line of a
     /// note (equal indents, no mark) prints at the hang by print's own rule;
