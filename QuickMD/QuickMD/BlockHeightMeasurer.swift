@@ -2355,7 +2355,8 @@ struct CodeToken: Equatable, Sendable {
 // implicit @MainActor isolation — the highlight runs on a background task.
 private enum CodeHighlightRegex {
     /// The generic line comment: from the line's first `//`, `#` or `--` to
-    /// its end, in every language (`CodeStringsAndComments`, second pass).
+    /// its end, for a language not in `CodeCommentStyle`'s table
+    /// (`CodeStringsAndComments`).
     static let comment = try! NSRegularExpression(pattern: #"(//.*|#.*|--.*)"#)
     static let number = try! NSRegularExpression(pattern: #"\b\d+\.?\d*\b"#)
     static let keyword = try! NSRegularExpression(pattern: #"\b(func|function|def|class|struct|enum|let|var|const|if|else|for|while|return|import|from|pub|fn|async|await|try|catch|throw|new|self|this|nil|null|true|false|None|True|False)\b"#)
@@ -2364,24 +2365,59 @@ private enum CodeHighlightRegex {
 
 // MARK: - Strings and comments
 
-/// The comment forms a code block's language has (v1.17): which of the
-/// generic highlighter's comment openers are REAL comments in it, and
-/// whether `/* … */` is one. Only these take part in "whichever starts
-/// first wins" (`CodeStringsAndComments`); an opener the language does not
-/// have keeps the highlighter's old handling (a string on its line wins),
-/// so does every opener in a language not listed here. The language is the
-/// info string's first word, case-insensitive (`colorsCodeTokens`); the
-/// names are Linguist's languages and aliases as writers put them on fences.
+/// The comment and string forms a code block's language has (v1.17), for
+/// `CodeStringsAndComments`: which openers are REAL comments in it, and
+/// where (`#` right after `$` in a shell is not one), and which strings it
+/// has beyond the generic `"…"` and `'…'`. A language not in the table has
+/// none of them: its strings and comments are the highlighter's old ones,
+/// unchanged. The language is the info string's first word,
+/// case-insensitive (`colorsCodeTokens`); the names are Linguist's
+/// languages and aliases as writers put them on fences.
 struct CodeCommentStyle: OptionSet, Sendable {
     let rawValue: Int
+
+    // The comment forms.
     /// `//` to the end of the line.
     static let slashes = CodeCommentStyle(rawValue: 1 << 0)
     /// `#` to the end of the line.
     static let hash = CodeCommentStyle(rawValue: 1 << 1)
     /// `--` to the end of the line.
     static let dashes = CodeCommentStyle(rawValue: 1 << 2)
-    /// `/*` to the next `*/` (or the block's end), over lines.
+    /// `/*` to the next `*/`, over lines.
     static let block = CodeCommentStyle(rawValue: 1 << 3)
+    /// PowerShell's `<#` to the next `#>`, over lines.
+    static let angleBlock = CodeCommentStyle(rawValue: 1 << 4)
+
+    // Where `#` and `--` open one (none of these: anywhere outside a string).
+    /// `#` only at a line's start or after white space (YAML, Make,
+    /// Dockerfile, INI: `url: http://x#top` holds none).
+    static let hashAfterSpace = CodeCommentStyle(rawValue: 1 << 5)
+    /// A shell's `#`: at a line's start, after white space or after `;`,
+    /// `|`, `&` or `(` — never right after `$` or `{` or inside a word
+    /// (`$#`, `${#a}`, `${a#b}`, `${p##*/}`, `x.io/#/a`); inside `$( … )` on
+    /// its line, the old handling (a string after it wins).
+    static let hashShell = CodeCommentStyle(rawValue: 1 << 6)
+    /// A shell session: a `#` that begins a line is the root prompt, so it
+    /// gets the old handling.
+    static let prompt = CodeCommentStyle(rawValue: 1 << 7)
+    /// Perl's `#`: at a line's start, after white space or after `;`, `{`,
+    /// `}`, `(`, `)` or `,` — never after `$` (`$#list`) or as a delimiter
+    /// (`s#a#b#g`).
+    static let hashPerl = CodeCommentStyle(rawValue: 1 << 8)
+    /// PHP: `#[` begins an attribute, not a comment.
+    static let hashAttribute = CodeCommentStyle(rawValue: 1 << 9)
+    /// Haskell's family: `--` inside a longer operator (`-->`, `|--`) opens
+    /// nothing.
+    static let dashOperators = CodeCommentStyle(rawValue: 1 << 10)
+
+    // Strings beyond `"…"` and `'…'`.
+    /// A pair of backticks (JavaScript's templates, Go's raw strings).
+    static let backticks = CodeCommentStyle(rawValue: 1 << 11)
+    /// `"""…"""` and `'''…'''` are one string.
+    static let tripleQuotes = CodeCommentStyle(rawValue: 1 << 12)
+    /// `${…}` inside `"…"` belongs to the string, quotes inside it included
+    /// (`"${a + "//"}"`), when it closes on its line.
+    static let interpolation = CodeCommentStyle(rawValue: 1 << 13)
 
     static func of(language: String) -> CodeCommentStyle {
         guard let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first else { return [] }
@@ -2395,28 +2431,36 @@ struct CodeCommentStyle: OptionSet, Sendable {
         }
         // The C family: `//` and `/* */`.
         add(["c", "h", "cpp", "c++", "cc", "cxx", "hpp", "hxx", "objc", "objective-c", "objectivec", "obj-c",
-             "objective-c++", "objc++", "m", "mm", "java", "javascript", "js", "jsx", "mjs", "cjs",
-             "typescript", "ts", "tsx", "mts", "cts", "swift", "kotlin", "kt", "kts", "go", "golang", "rust",
-             "rs", "csharp", "cs", "c#", "scala", "dart", "groovy", "gradle", "jsonc", "json5", "d", "solidity",
-             "sol", "proto", "protobuf", "glsl", "hlsl", "wgsl", "verilog", "systemverilog", "sv", "cuda", "cu",
-             "metal", "qml", "vala", "haxe", "hx", "apex", "arduino", "ino", "scss", "less", "sass"],
+             "objective-c++", "objc++", "m", "mm", "java", "rust", "rs", "csharp", "cs", "c#", "jsonc", "json5",
+             "d", "solidity", "sol", "proto", "protobuf", "glsl", "hlsl", "wgsl", "verilog", "systemverilog", "sv",
+             "cuda", "cu", "metal", "qml", "vala", "haxe", "hx", "apex", "arduino", "ino", "scss", "less", "sass"],
             [.slashes, .block])
+        add(["javascript", "js", "jsx", "mjs", "cjs", "typescript", "ts", "tsx", "mts", "cts", "go", "golang"],
+            [.slashes, .block, .backticks])
+        add(["swift"], [.slashes, .block, .tripleQuotes])
+        add(["kotlin", "kt", "kts", "scala", "dart", "groovy", "gradle"],
+            [.slashes, .block, .tripleQuotes, .interpolation])
         add(["zig"], [.slashes])
         add(["css"], [.block])
-        add(["php", "hcl", "terraform", "tf"], [.slashes, .hash, .block])
+        add(["php"], [.slashes, .hash, .block, .hashAttribute])
+        add(["hcl", "terraform", "tf"], [.slashes, .hash, .block])
         // `#` to the end of the line.
-        add(["python", "py", "python3", "py3", "ruby", "rb", "bash", "sh", "shell", "shellscript", "zsh",
-             "fish", "ksh", "console", "shell-session", "sh-session", "shellsession", "perl", "pl", "r", "yaml",
-             "yml", "toml", "make", "makefile", "mk", "cmake", "dockerfile", "docker", "containerfile",
-             "powershell", "ps1", "pwsh", "nim", "elixir", "ex", "exs", "coffeescript", "coffee", "julia", "jl",
-             "tcl", "awk", "crystal", "cr", "gdscript", "graphql", "gql", "nix", "starlark", "bzl", "bazel",
-             "raku", "ini", "conf", "properties", "gitignore", "dotenv", "env", "editorconfig"],
-            [.hash])
-        // `--` to the end of the line (SQL with `/* */` too).
-        add(["sql", "mysql", "postgresql", "postgres", "psql", "pgsql", "plsql", "plpgsql", "tsql", "sqlite",
-             "mssql"], [.dashes, .block])
-        add(["lua", "haskell", "hs", "elm", "ada", "vhdl", "applescript", "purescript", "idris", "agda",
-             "eiffel"], [.dashes])
+        add(["ruby", "rb", "r", "nim", "coffeescript", "coffee", "crystal", "cr", "tcl", "awk", "gdscript",
+             "graphql", "gql", "nix", "starlark", "bzl", "bazel", "raku", "cmake"], [.hash])
+        add(["python", "py", "python3", "py3", "julia", "jl", "elixir", "ex", "exs", "toml"], [.hash, .tripleQuotes])
+        add(["bash", "sh", "shell", "shellscript", "zsh", "fish", "ksh"], [.hash, .hashShell, .interpolation])
+        add(["console", "shell-session", "sh-session", "shellsession"],
+            [.hash, .hashShell, .prompt, .interpolation])
+        add(["perl", "pl"], [.hash, .hashPerl])
+        add(["yaml", "yml", "make", "makefile", "mk", "dockerfile", "docker", "containerfile", "ini", "conf",
+             "properties", "gitignore", "dotenv", "env", "editorconfig"], [.hash, .hashAfterSpace])
+        add(["powershell", "ps1", "pwsh"], [.hash, .angleBlock])
+        // `--` to the end of the line (SQL with `/* */` too, MySQL with `#`).
+        add(["sql", "postgresql", "postgres", "psql", "pgsql", "plsql", "plpgsql", "tsql", "sqlite", "mssql"],
+            [.dashes, .block])
+        add(["mysql"], [.dashes, .block, .hash])
+        add(["lua", "ada", "vhdl", "applescript", "eiffel"], [.dashes])
+        add(["haskell", "hs", "elm", "purescript", "idris", "agda"], [.dashes, .dashOperators])
         return table
     }()
 }
@@ -2430,96 +2474,327 @@ struct CodeCommentStyle: OptionSet, Sendable {
 /// apostrophe in a comment opened a string that ran to the next apostrophe,
 /// lines further.
 ///
-/// Two passes, so that what the rule does not reach stays as it was:
-/// 1. One walk, left to right: a quote with a matching quote after it opens
-///    a string to that quote (no escapes, over lines: the highlighter's old
-///    string, unchanged); an opener of the language's own comment forms
-///    (`CodeCommentStyle`) opens a comment to the line's end, `/*` to the
-///    next `*/` or the block's end. Whatever starts first takes the text up
-///    to its end; nothing inside it opens anything.
-/// 2. The generic line comment (`//`, `#` or `--` to the line's end, every
-///    language) as before: dropped where it overlaps a string of pass 1 or
-///    starts inside a comment of pass 1, kept otherwise. In a language not
-///    listed (pass 1 finds strings only) this is exactly the old
-///    highlighter; `#if X // y` in Swift stays one comment from `#`.
-/// Linear: each search for a closing quote, `*/` or line end starts where
-/// the walk is and the walk resumes after what it found; a quote with no
-/// match after it means none of that quote follows, so it is searched once.
+/// A language in `CodeCommentStyle`'s table: one walk, left to right. A
+/// quote with its match after it opens a string to that match (no escapes,
+/// over lines: the old string; triple quotes, backticks and `${…}` where
+/// the language has them). One of the language's own comment openers, in
+/// a place where it opens one, opens a comment to the line's end (`/*` to
+/// the next `*/`, `<#` to `#>`); nothing inside either opens anything. An
+/// opener in a doubtful place (a shell's `#` inside `$( … )`, a session's
+/// root prompt) gets the old handling: a comment to the line's end unless
+/// a string or a comment of the walk overlaps it. An opener in a place
+/// where it is no comment (`$#`, `\/\/`, `http://`, `#[`, `-->`) and an
+/// opener the language does not have open nothing (`#if DEBUG` in Swift is
+/// code, as on GitHub). A false opener costs at most its own line: a `/*`
+/// or `<#` whose closing is nowhere after it in the block opens nothing.
+///
+/// Any other language: the walk takes the strings alone and the generic
+/// line comment (`//`, `#` or `--` to the line's end) follows as before,
+/// dropped where it overlaps a string — exactly the old highlighter.
+///
+/// Linear: every search starts where the walk is and the walk resumes after
+/// what it found; a quote, triple quote, `*/` or `#>` not found after one
+/// place is not searched for again; the line's end is cached per line.
 enum CodeStringsAndComments {
     static func scan(_ code: String, language: String) -> (strings: [NSRange], comments: [NSRange]) {
-        // The UTF-16 units once (NSRange counts them): the walk reads an
-        // array, never the string, per character.
-        let units = Array(code.utf16)
-        let length = units.count
         let style = CodeCommentStyle.of(language: language)
-        let slash: UInt16 = 0x2F, star: UInt16 = 0x2A, hash: UInt16 = 0x23, dash: UInt16 = 0x2D
-        let doubleQuote: UInt16 = 0x22, singleQuote: UInt16 = 0x27
+        var walk = Walk(units: Array(code.utf16), style: style)
+        walk.run()
+        if style.isEmpty {
+            var generic = IndexSet()
+            for match in CodeHighlightRegex.comment.matches(in: code, range: NSRange(location: 0, length: walk.units.count)) {
+                guard let range = Range(match.range), !range.isEmpty,
+                      !walk.stringSet.intersects(integersIn: range) else { continue }
+                generic.insert(integersIn: range)
+            }
+            walk.comments.formUnion(generic)
+        } else {
+            walk.keepDoubtfulComments()
+        }
+        return (walk.strings, walk.comments.rangeView.map { NSRange($0) })
+    }
+
+    /// Where an opener stands, for whether it opens a comment.
+    private enum Opening { case comment, doubtful, nothing }
+
+    private struct Walk {
+        let units: [UInt16]
+        let style: CodeCommentStyle
         var strings: [NSRange] = []
         var stringSet = IndexSet()
         var comments = IndexSet()
-        var unmatched: Set<UInt16> = []
+        /// Openers in a doubtful place, at most one per line (a later one
+        /// on the line is inside the first one's comment).
+        private var doubtful: [Int] = []
+        private var doubtfulLineEnd = -1
+        private var unmatched: Set<UInt16> = []
+        private var unmatchedTriple: Set<UInt16> = []
+        private var noBlockClose = false
+        private var noAngleClose = false
+        private var interpolationOffBefore = 0
+        /// A shell's open `$(` on the line that ends at `shellLineEnd`.
+        private var shellDepth = 0
+        private var shellLineEnd = -1
+        private var cachedFrom = -1
+        private var cachedEnd = -1
 
-        func next(_ index: Int) -> UInt16? { index + 1 < length ? units[index + 1] : nil }
-        /// The first `unit` at or after `index`.
-        func find(_ unit: UInt16, from index: Int) -> Int? {
-            var at = index
-            while at < length { if units[at] == unit { return at }; at += 1 }
-            return nil
-        }
-        /// Where the line holding `index` ends (its terminator, or the end).
-        func lineEnd(from index: Int) -> Int {
-            var at = index
-            while at < length, !lineTerminators.contains(units[at]) { at += 1 }
-            return at
-        }
-        /// Just past the first `*/` at or after `index`, or the end.
-        func blockEnd(from index: Int) -> Int {
-            var at = index
-            while at + 1 < length { if units[at] == star && units[at + 1] == slash { return at + 2 }; at += 1 }
-            return length
+        private static let doubleQuote: UInt16 = 0x22, singleQuote: UInt16 = 0x27, backtick: UInt16 = 0x60
+        private static let slash: UInt16 = 0x2F, star: UInt16 = 0x2A, hash: UInt16 = 0x23, dash: UInt16 = 0x2D
+        private static let backslash: UInt16 = 0x5C, colon: UInt16 = 0x3A, dollar: UInt16 = 0x24
+        private static let openParen: UInt16 = 0x28, closeParen: UInt16 = 0x29
+        private static let openBrace: UInt16 = 0x7B, closeBrace: UInt16 = 0x7D, openBracket: UInt16 = 0x5B
+        private static let less: UInt16 = 0x3C, greater: UInt16 = 0x3E
+
+        init(units: [UInt16], style: CodeCommentStyle) {
+            self.units = units
+            self.style = style
         }
 
-        var index = 0
-        while index < length {
-            let unit = units[index]
-            if unit == doubleQuote || unit == singleQuote, !unmatched.contains(unit) {
-                if let close = find(unit, from: index + 1) {
-                    strings.append(NSRange(location: index, length: close + 1 - index))
-                    stringSet.insert(integersIn: index..<(close + 1))
-                    index = close + 1
+        mutating func run() {
+            var index = 0
+            while index < units.count {
+                if let end = string(at: index) {
+                    strings.append(NSRange(location: index, length: end - index))
+                    stringSet.insert(integersIn: index..<end)
+                    index = end
                     continue
                 }
-                unmatched.insert(unit)
-            } else if style.contains(.block), unit == slash, next(index) == star {
-                let end = blockEnd(from: index + 2)
-                comments.insert(integersIn: index..<end)
-                index = end
-                continue
-            } else if (style.contains(.slashes) && unit == slash && next(index) == slash)
-                        || (style.contains(.hash) && unit == hash)
-                        || (style.contains(.dashes) && unit == dash && next(index) == dash) {
-                let end = lineEnd(from: index)
-                comments.insert(integersIn: index..<end)
-                index = end
-                continue
+                if !style.isEmpty, let end = comment(at: index) {
+                    comments.insert(integersIn: index..<end)
+                    index = end
+                    continue
+                }
+                if style.contains(.hashShell) { trackShellParens(at: index) }
+                index += 1
             }
-            index += 1
         }
 
-        var generic = IndexSet()
-        for match in CodeHighlightRegex.comment.matches(in: code, range: NSRange(location: 0, length: length)) {
-            guard let range = Range(match.range), !range.isEmpty else { continue }
-            guard !stringSet.intersects(integersIn: range), !comments.contains(range.lowerBound) else { continue }
-            generic.insert(integersIn: range)
+        /// The old handling for the doubtful openers: a comment to the
+        /// line's end where no string and no comment of the walk overlaps it.
+        mutating func keepDoubtfulComments() {
+            var kept = IndexSet()
+            for start in doubtful {
+                let range = start..<lineEnd(from: start)
+                guard !range.isEmpty, !stringSet.intersects(integersIn: range),
+                      !comments.intersects(integersIn: range) else { continue }
+                kept.insert(integersIn: range)
+            }
+            comments.formUnion(kept)
         }
-        comments.formUnion(generic)
-        return (strings, comments.rangeView.map { NSRange($0) })
+
+        // MARK: Strings
+
+        /// The end (past its closing quote) of the string opening at `index`.
+        private mutating func string(at index: Int) -> Int? {
+            let unit = units[index]
+            guard unit == Self.doubleQuote || unit == Self.singleQuote
+                    || (unit == Self.backtick && style.contains(.backticks)) else { return nil }
+            if style.contains(.tripleQuotes), unit != Self.backtick, index + 2 < units.count,
+               units[index + 1] == unit, units[index + 2] == unit, !unmatchedTriple.contains(unit) {
+                if let close = findTriple(unit, from: index + 3) { return close + 3 }
+                unmatchedTriple.insert(unit)
+            }
+            if unit == Self.doubleQuote, style.contains(.interpolation), index >= interpolationOffBefore,
+               let end = interpolatedString(from: index) {
+                return end
+            }
+            guard !unmatched.contains(unit) else { return nil }
+            if let close = find(unit, from: index + 1) { return close + 1 }
+            unmatched.insert(unit)
+            return nil
+        }
+
+        /// A `"…"` holding `${…}` that closes on its line, quotes inside it
+        /// included; nil without `${` (the plain string decides) or when it
+        /// does not close on the line (then nothing more on that line tries).
+        private mutating func interpolatedString(from start: Int) -> Int? {
+            let end = lineEnd(from: start)
+            var at = start + 1
+            var interpolated = false
+            while at < end {
+                let unit = units[at]
+                if unit == Self.doubleQuote { return interpolated ? at + 1 : nil }
+                if unit == Self.dollar, at + 1 < end, units[at + 1] == Self.openBrace {
+                    interpolated = true
+                    var depth = 1
+                    at += 2
+                    while at < end, depth > 0 {
+                        let inner = units[at]
+                        if inner == Self.openBrace {
+                            depth += 1
+                        } else if inner == Self.closeBrace {
+                            depth -= 1
+                        } else if inner == Self.doubleQuote || inner == Self.singleQuote {
+                            var close = at + 1
+                            while close < end, units[close] != inner { close += 1 }
+                            guard close < end else { break }
+                            at = close
+                        }
+                        at += 1
+                    }
+                    if depth > 0 { break }
+                    continue
+                }
+                at += 1
+            }
+            interpolationOffBefore = end
+            return nil
+        }
+
+        // MARK: Comments
+
+        /// The end of the comment opening at `index`, if one does.
+        private mutating func comment(at index: Int) -> Int? {
+            let unit = units[index]
+            let next: UInt16 = index + 1 < units.count ? units[index + 1] : 0
+            switch unit {
+            case Self.slash where next == Self.slash && style.contains(.slashes):
+                return escapedOrURL(index) ? nil : lineEnd(from: index)
+            case Self.slash where next == Self.star && style.contains(.block):
+                guard !escapedOrURL(index), !noBlockClose else { return nil }
+                if let close = findPair(Self.star, Self.slash, from: index + 2) { return close + 2 }
+                noBlockClose = true
+                return nil
+            case Self.less where next == Self.hash && style.contains(.angleBlock) && !noAngleClose:
+                if let close = findPair(Self.hash, Self.greater, from: index + 2) { return close + 2 }
+                noAngleClose = true
+                return nil
+            case Self.hash where style.contains(.hash):
+                switch hashOpening(at: index, next: next) {
+                case .comment: return lineEnd(from: index)
+                case .doubtful: noteDoubtful(index)
+                case .nothing: break
+                }
+                return nil
+            case Self.dash where next == Self.dash && style.contains(.dashes):
+                if style.contains(.dashOperators), insideOperator(index) { return nil }
+                return lineEnd(from: index)
+            default:
+                return nil
+            }
+        }
+
+        private mutating func hashOpening(at index: Int, next: UInt16) -> Opening {
+            let previous: UInt16? = index > 0 ? units[index - 1] : nil
+            let lineStart = previous.map(Self.isTerminator) ?? true
+            let afterBlank = previous.map(Self.isBlank) ?? false
+            if style.contains(.hashAttribute), next == Self.openBracket { return .nothing }
+            if style.contains(.prompt), firstOnLine(index) { return .doubtful }
+            if style.contains(.hashShell) {
+                if shellDepth > 0, lineEnd(from: index) == shellLineEnd { return .doubtful }
+                let separator = previous.map { [0x3B, 0x7C, 0x26, 0x28].contains($0) } ?? false   // ; | & (
+                return lineStart || afterBlank || separator ? .comment : .nothing
+            }
+            if style.contains(.hashPerl) {
+                let separator = previous.map { [0x3B, 0x7B, 0x7D, 0x28, 0x29, 0x2C].contains($0) } ?? false
+                return lineStart || afterBlank || separator ? .comment : .nothing
+            }
+            if style.contains(.hashAfterSpace) { return lineStart || afterBlank ? .comment : .nothing }
+            return .comment
+        }
+
+        private mutating func noteDoubtful(_ index: Int) {
+            guard index >= doubtfulLineEnd else { return }
+            doubtful.append(index)
+            doubtfulLineEnd = lineEnd(from: index)
+        }
+
+        /// `/` right after `\` (an escaped slash in a regex), or `//` / `/*`
+        /// right after the `:` of a URL's scheme (`https://`), outside a string.
+        private func escapedOrURL(_ index: Int) -> Bool {
+            if index > 0, units[index - 1] == Self.backslash { return true }
+            guard index >= 2, units[index - 1] == Self.colon else { return false }
+            var at = index - 2
+            while at >= 0, Self.isSchemeCharacter(units[at]) { at -= 1 }
+            let first = at + 1
+            guard first < index - 1, Self.isLetter(units[first]) else { return false }
+            return at < 0 || !(Self.isLetter(units[at]) || Self.isDigit(units[at]) || units[at] == 0x5F)
+        }
+
+        /// Haskell's lexing: dashes touching another symbol make an operator.
+        private func insideOperator(_ index: Int) -> Bool {
+            if index > 0, Self.isOperatorSymbol(units[index - 1]) || units[index - 1] == Self.dash { return true }
+            var at = index
+            while at < units.count, units[at] == Self.dash { at += 1 }
+            return at < units.count && Self.isOperatorSymbol(units[at])
+        }
+
+        private mutating func trackShellParens(at index: Int) {
+            let unit = units[index]
+            if unit == Self.dollar, index + 1 < units.count, units[index + 1] == Self.openParen {
+                let end = lineEnd(from: index)
+                if end != shellLineEnd { shellDepth = 0; shellLineEnd = end }
+                shellDepth += 1
+            } else if unit == Self.closeParen, shellDepth > 0, lineEnd(from: index) == shellLineEnd {
+                shellDepth -= 1
+            }
+        }
+
+        // MARK: Searches
+
+        private func find(_ unit: UInt16, from index: Int) -> Int? {
+            var at = index
+            while at < units.count { if units[at] == unit { return at }; at += 1 }
+            return nil
+        }
+
+        private func findPair(_ first: UInt16, _ second: UInt16, from index: Int) -> Int? {
+            var at = index
+            while at + 1 < units.count {
+                if units[at] == first, units[at + 1] == second { return at }
+                at += 1
+            }
+            return nil
+        }
+
+        private func findTriple(_ unit: UInt16, from index: Int) -> Int? {
+            var at = index
+            while at + 2 < units.count {
+                if units[at] == unit, units[at + 1] == unit, units[at + 2] == unit { return at }
+                at += 1
+            }
+            return nil
+        }
+
+        /// Whether only blanks stand between the line's start and `index`.
+        private func firstOnLine(_ index: Int) -> Bool {
+            var at = index - 1
+            while at >= 0, Self.isBlank(units[at]) { at -= 1 }
+            return at < 0 || Self.isTerminator(units[at])
+        }
+
+        /// The line's end from `index` (its terminator, or the end), cached:
+        /// the walk asks for it again at every opener of a line.
+        private mutating func lineEnd(from index: Int) -> Int {
+            if cachedFrom >= 0, index >= cachedFrom, index <= cachedEnd { return cachedEnd }
+            var at = index
+            while at < units.count, !Self.isTerminator(units[at]) { at += 1 }
+            cachedFrom = index
+            cachedEnd = at
+            return at
+        }
+
+        // MARK: Characters
+
+        /// What ends a line comment: ICU's line terminators, the characters
+        /// `.` does not match in the generic pattern.
+        private static func isTerminator(_ unit: UInt16) -> Bool {
+            unit == 0x0A || unit == 0x0D || unit == 0x0B || unit == 0x0C || unit == 0x85
+                || unit == 0x2028 || unit == 0x2029
+        }
+
+        private static func isBlank(_ unit: UInt16) -> Bool { unit == 0x20 || unit == 0x09 }
+        private static func isLetter(_ unit: UInt16) -> Bool { (0x41...0x5A).contains(unit) || (0x61...0x7A).contains(unit) }
+        private static func isDigit(_ unit: UInt16) -> Bool { (0x30...0x39).contains(unit) }
+        private static func isSchemeCharacter(_ unit: UInt16) -> Bool {
+            isLetter(unit) || isDigit(unit) || unit == 0x2B || unit == 0x2E || unit == 0x2D   // + . -
+        }
+        private static func isOperatorSymbol(_ unit: UInt16) -> Bool {
+            // ! # $ % & * + . / < = > ? @ \ ^ | ~ :
+            [0x21, 0x23, 0x24, 0x25, 0x26, 0x2A, 0x2B, 0x2E, 0x2F, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x5C, 0x5E, 0x7C,
+             0x7E, 0x3A].contains(unit)
+        }
     }
-
-    /// What ends a line comment: the characters `.` does not match in the
-    /// generic pattern (ICU's line terminators), so a comment of the walk
-    /// ends where the generic one does.
-    private static let lineTerminators: Set<UInt16> = [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029]
 }
 
 // MARK: - Read-only NSTextView configuration
