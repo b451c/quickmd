@@ -318,7 +318,10 @@ struct MarkdownBlockParser: Sendable {
                    !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
                     indentedCodeColumns = nil
                 }
-                if indentedCodeColumns == nil {
+                // A lazy line of a quote's paragraph goes on with it, as the
+                // quote branch takes it (`DefinitionPlacement
+                // .continuesQuoteLazily`): no indented code starts there.
+                if indentedCodeColumns == nil, !placement.continuesQuoteLazily(line) {
                     if let code = definitionNesting.readIndentedCode(line) {
                         definitionNesting.block(startingAt: line)
                         indentedCodeColumns = code.columns
@@ -3421,6 +3424,17 @@ struct MarkdownBlockParser: Sendable {
         /// one opened under the quote's text (`> a`, then `>> [x]: url`), or
         /// a line of the group after no open paragraph. Not lazy text, nor
         /// in the quote's fence or table.
+        /// Whether `line`, without `>`, goes on with the open paragraph of
+        /// the quote just read, lazily — as `kept` takes it and as the
+        /// block loop's quote branch does (`continuesQuoteLazily`), which
+        /// never lets indented code start on it: `> - a⏎␣␣␣␣***` is the
+        /// item's text "a ***", and a definition after it is more of it.
+        func continuesQuoteLazily(_ line: String) -> Bool {
+            guard let tip = quote, tip.endsInParagraph,
+                  !MarkdownBlockParser.markerLine(line).hasPrefix(">") else { return false }
+            return MarkdownBlockParser.startsNoBlock(line)
+        }
+
         func linkDefinitionText(_ marker: String) -> String? {
             guard marker.hasPrefix(">") else {
                 // A lazy line of a quote paragraph of definitions only: another.
