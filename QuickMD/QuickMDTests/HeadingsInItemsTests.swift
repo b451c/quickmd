@@ -535,12 +535,18 @@ final class HeadingsInItemsTests: XCTestCase {
     /// Counted by work, never by the clock.
     func testANestedItemsFenceIsNotScannedForDefinitions() {
         func scans(_ lines: Int) -> Int {
-            let markdown = "- a\n  - b\n\n    ```\n" + String(repeating: "    [x]: y\n", count: lines) + "    ```\n\nend"
+            let markdown = "- a\n  - b\n\n    ```\n" + String(repeating: "    [x]: y\n", count: lines) + "    ```\n\n"
+                + "[r]: https://e.com\n\nend [r]"
             let before = MarkdownBlockParser.definitionLineScans.count
             _ = parse(markdown)
             return MarkdownBlockParser.definitionLineScans.count - before
         }
         XCTAssertEqual(scans(100), scans(1_000))
+        // The count moves for the lines outside the fence (rev-hi round two,
+        // 3): the definition after the list, among them, is asked and taken.
+        XCTAssertGreaterThan(scans(100), 0)
+        let blocks = parse("- a\n  - b\n\n    ```\n    [x]: y\n    ```\n\n[r]: https://e.com\n\nend [r]")
+        XCTAssertNotNil(try converted(blocks, blocks.count - 1).attribute(.link, at: 4, effectiveRange: nil))
     }
 
     /// rev-hi round two, 1: a table in an item reports to the pre-pass's
