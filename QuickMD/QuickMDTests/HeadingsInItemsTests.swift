@@ -95,6 +95,29 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(headings("- a\n # h"), [Heading(level: 1, title: "h", owned: false)])
     }
 
+    /// `<ul><li>a\n## b\n[x]: https://e.com</li></ul><p>see [x]</p>`: four
+    /// columns past the item's text (under its paragraph) `##` is the
+    /// paragraph's text — as a rule's or a fence's shape there is (release's
+    /// rule-lines, `isThematicBreak(_:containerColumn:)`,
+    /// `fenceOpening(_:containerColumn:)`) — in both passes: no heading, and
+    /// the definition after it is text too, `[x]` unresolved. Three past it
+    /// is the item's heading, and the definition after it is taken.
+    func testAHashLineFourColumnsPastTheItemsTextIsItsText() throws {
+        let four = parse("- a\n      ## b\n  [x]: https://e.com\n\nsee [x]")
+        XCTAssertEqual(headings("- a\n      ## b\n  [x]: https://e.com\n\nsee [x]"), [])
+        let texts = shown(four).compactMap { $0 }
+        XCTAssertTrue(texts.first?.contains("## b") == true && texts.first?.contains("[x]: https://e.com") == true,
+                      "\(texts)")
+        XCTAssertEqual(texts.last, "see [x]")
+        let three = parse("- a\n     ## b\n  [x]: https://e.com\n\nsee [x]")
+        XCTAssertEqual(headings("- a\n     ## b\n  [x]: https://e.com\n\nsee [x]"),
+                       [Heading(level: 2, title: "b", owned: true)])
+        XCTAssertEqual(try converted(three, three.count - 1).string, "see x")
+        // The same rule for a rule's and a fence's shape four past.
+        XCTAssertEqual(code(parse("- a\n      ```\n  x")), [])
+        XCTAssertFalse(shown(parse("- a\n      ***")).contains { $0?.contains("──") == true })
+    }
+
     /// `<ul><li>a<h2>h</h2></li></ul>`: a heading interrupts the item's
     /// paragraph (it was joined into the item line: "• a ## h").
     func testAHeadingInterruptsTheItemsParagraph() throws {
@@ -682,6 +705,28 @@ final class HeadingsInItemsTests: XCTestCase {
                            hanging, "\(count) words")
         }
         XCTAssertGreaterThan(decided, 0, "some title's lines differ with the hang")
+    }
+
+    /// The one-pass export (J) lays a heading row out once, as any block:
+    /// one layout to measure it, the renderer that measured it draws it,
+    /// and its paragraphs are read twice — once by its drawing
+    /// (`PrintedTextBlock`), once by the rhythm (`PrintedText.measured`) —
+    /// as a text block's are. Counted by work, never by the clock.
+    @MainActor
+    func testTheExportLaysAHeadingRowOutOnce() async throws {
+        let markdown = "- # Hnnn\n- nnnn\n\n1. ## Hmmm\n2. mmmm\n   - ### Hooo\n\nText after.\n\n# Plain"
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        let rows = document.blocks.filter { $0.itemHeading != nil }.count
+        let texts = document.blocks.filter { if case .text = $0.content { return true } else { return false } }.count
+        XCTAssertEqual(rows, 3)
+        PrintedText.layoutsWork.reset()
+        PrintedLayout.drawingRenderers.reset()
+        PrintedLayout.measured.reset()
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+        XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count, "one layout per block")
+        XCTAssertEqual(PrintedLayout.drawingRenderers.count, 0, "no renderer of its own")
+        XCTAssertEqual(PrintedText.layoutsWork.count, 2 * (texts + rows),
+                       "each row's and text block's paragraphs read once to draw, once for the rhythm")
     }
 
     /// At a page's end a heading row is a heading: never cut, never left
