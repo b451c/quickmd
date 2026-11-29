@@ -1065,7 +1065,7 @@ class PDFExportManager {
     /// `options.title` as its title. Neither moves a block: both read the
     /// pagination, neither feeds it.
     static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
-        // The 2000 px image tier serves this export's two render passes only.
+        // The 2000 px image tier serves this export's renders only.
         defer { ImageLoader.clearPrintCache() }
         guard !document.blocks.isEmpty else {
             logger.error("No blocks parsed from document")
@@ -1079,132 +1079,6 @@ class PDFExportManager {
         // the identical substitution). Main actor: the engine is main-only.
         let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: document.blocks)
 
-        // Measure each block's size in points: laid out, nothing drawn
-        // (`PrintedLayout.size`). Never a bitmap to learn a size — one of a
-        // long table is hundreds of MB, and when it could not be made the
-        // block was left out of the PDF (K4) — and never a block left out: a
-        // size that cannot be had fails the export, never a shorter PDF.
-        // A table is measured by its bands (`PrintRhythm.tableHeight`): the
-        // grid is never laid out whole to learn its height (V2), and a long
-        // one is drawn by rows from the same bands.
-        // A block taller than a page also gets where it may be cut between
-        // its lines (`PrintedLineCuts`, V3): no word on two pages.
-        var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
-        var bandsByBlock: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat])] = [:]
-        var lineCutsByBlock: [MarkdownBlock.ID: [PrintRhythm.LineCut]] = [:]
-
-        for block in blocks {
-            // Each block's renders in an autorelease pool of their own: a
-            // render leaves its CoreText objects (lines, runs, typesetter
-            // caches) in the pool, and nothing else drains it before the
-            // export ends — memory grew as blocks x lines (t9: a 5 000-line
-            // quote passed 2 GB; drained, it ends at 233 MB).
-            let measuredOne: Bool = autoreleasepool {
-                #if DEBUG
-                PrintedLayout.renderStarts()
-                #endif
-                if let table = MarkdownPrintableBlockView.printedTable(block, options: options) {
-                    let bands = table.bandHeights()
-                    // A band always has its padding: 0 is a band the renderer
-                    // gave no layout for — the export fails, as for any block.
-                    guard bands.rows.allSatisfy({ $0 > 0 }), (bands.header ?? 1) > 0 else {
-                        logger.error("Failed to measure a table: the export stops")
-                        return false
-                    }
-                    bandsByBlock[block.id] = bands
-                    measuredBlocks.append((block: block, size: CGSize(
-                        width: contentWidth,
-                        height: PrintRhythm.tableHeight(header: bands.header, rows: bands.rows,
-                                                        rule: PrintedTableBox.rule))))
-                    return true
-                }
-                let blockView = options.printedBlock(MarkdownPrintableBlockView(
-                    block: block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
-                                                     width: contentWidth)
-
-                guard let measured = PrintedLayout.measure(blockView, cutsPast: contentHeight) else {
-                    logger.error("Failed to measure a block: the export stops")
-                    return false
-                }
-
-                measuredBlocks.append((block: block, size: measured.size))
-                if !measured.lineCuts.isEmpty { lineCutsByBlock[block.id] = measured.lineCuts }
-                return true
-            }
-            guard measuredOne else { return nil }
-        }
-
-        guard !measuredBlocks.isEmpty else {
-            logger.error("Failed to measure any blocks")
-            return nil
-        }
-
-        // The screen's vertical rhythm (`BlockLayout.Spacing`), from the edges
-        // of the PRINTED views, at 1.0 zoom — print never follows the window's
-        // (the options' theme: its fonts set the headings' ink).
-        let printRenderer = MarkdownRenderer(theme: options.theme)
-        let rhythm = measuredBlocks.map { measured in
-            PrintRhythm.row(for: measured.block, renderer: printRenderer, width: contentWidth,
-                            diagramIsPicture: document.diagramImage(for: measured.block) != nil,
-                            quoteBox: options.palette.quoteBox)
-        }
-        let spacing = BlockLayout.Spacing.column(rhythm, fontScale: 1)
-
-        // Paginate: a block taller than a page is sliced; only its first slice
-        // has the block's space above it, and a heading never ends a page
-        // without the start of the block after it (`PrintRhythm.paginate`).
-        // A table taller than a page breaks between rows, its header band
-        // repeated on each page it continues on (`PrintRhythm.tableBreaks`);
-        // its bands are kept to draw each page's rows only.
-        var tableBands: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat], tall: Set<Int>)] = [:]
-        let slices = PrintRhythm.paginate(
-            measuredBlocks.enumerated().map { index, measured in
-                let isHeading: Bool
-                if case .heading = measured.block.content { isHeading = true } else { isHeading = false }
-                var block = PrintRhythm.Block(height: measured.size.height, spacingAbove: spacing[index],
-                                              keepsWithNext: isHeading)
-                block.lineCuts = lineCutsByBlock[measured.block.id] ?? []
-                if measured.size.height > contentHeight,
-                   let bands = bandsByBlock[measured.block.id],
-                   let breaks = PrintRhythm.tableBreaks(header: bands.header, rows: bands.rows,
-                                                        rule: PrintedTableBox.rule, total: measured.size.height) {
-                    block.cuts = breaks.cuts
-                    block.cutOverlap = breaks.cutOverlap
-                    block.repeatedHead = breaks.repeatedHead
-                    // Rows taller than a page (F): cut between their lines,
-                    // their cells from the top (E).
-                    let tall = PrintRhythm.rowsTallerThanAPage(rows: bands.rows, head: breaks.repeatedHead,
-                                                               rule: PrintedTableBox.rule, pageHeight: contentHeight)
-                    block.lineCuts = autoreleasepool {
-                        rowLineCuts(of: measured.block, options: options, bands: bands, tall: tall)
-                    }
-                    block.prefersCleanLineCuts = true
-                    // A page that continues a row between its lines: the
-                    // rule under the header and the row's air above the line.
-                    block.rowContinuationHead = PrintedTableBox.rule + PrintedGrid<Text>.rowVerticalPadding
-                    tableBands[measured.block.id] = (bands.header, bands.rows, tall)
-                }
-                return block
-            },
-            pageHeight: contentHeight)
-        // The outline, from where the pagination put the headings: through the
-        // MEASURED blocks (a block whose measure failed is not printed, so
-        // slice indices are not the parse's).
-        let outline = options.outline
-            ? PDFOutlinePlan.plan(headings: PDFOutlinePlan.headings(of: blocks, renderer: printRenderer),
-                                  measuredIDs: measuredBlocks.map(\.block.id), slices: slices)
-            : []
-
-        var pages: [[PlacedSegment]] = [[]]
-        for slice in slices {
-            while pages.count <= slice.page { pages.append([]) }
-            let measured = measuredBlocks[slice.block]
-            pages[slice.page].append(PlacedSegment(
-                segment: BlockSegment(block: measured.block, size: measured.size,
-                                      sliceOffset: slice.offset, sliceHeight: slice.height, head: slice.head),
-                yOffset: slice.y))
-        }
-
         let pdfData = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: pageWidth, height: pageHeight)
 
@@ -1215,27 +1089,65 @@ class PDFExportManager {
             return nil
         }
 
-        // Render each page to the PDF context. Every placed segment is drawn:
-        // a renderer that hands no drawing fails the export, never a page with
-        // a block missing (K4).
-        let placedCount = pages.reduce(0) { $0 + $1.count }
+        // The screen's vertical rhythm (`BlockLayout.Spacing`), from the edges
+        // of the PRINTED views, at 1.0 zoom — print never follows the window's
+        // (the options' theme: its fonts set the headings' ink).
+        let printRenderer = MarkdownRenderer(theme: options.theme)
+
+        // One pass, block by block (J of the 1.17 cost review): each block is
+        // measured, placed (`PrintRhythm.Paginator`), and every page the
+        // placing made final is drawn at once — with the renderer that
+        // measured its blocks: a block is laid out once per export, a block
+        // taller than a page once for all its slices (a renderer per drawing
+        // laid each block out again: a short one twice, a tall one once per
+        // page, and the export of lists and notes cost up to 2.6 times
+        // 1.16's). A block's renderer lives from its measure to the page
+        // that draws its last slice, so the export holds a page's renderers,
+        // never the document's (kept for every block, a 1 800-block list held
+        // 319 MB). Nothing it keeps outlives the export.
+        var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
+        measuredBlocks.reserveCapacity(blocks.count)
+        // A table taller than a page: its bands, to draw each page's rows only.
+        var tableBands: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat], tall: Set<Int>)] = [:]
+        // By measured index; a table has none (measured by its bands).
+        var renderers: [Int: ImageRenderer<AnyView>] = [:]
+        var paginator = PrintRhythm.Paginator(pageHeight: contentHeight, capacity: blocks.count)
+        var previousRow: BlockLayout.Spacing.Row?
+        // `paginator.slices` before this one are drawn; so are the pages
+        // before `drawnPages`.
+        var drawnSlices = 0
+        var drawnPages = 0
+        // Every placed segment is drawn: a renderer that hands no drawing
+        // fails the export, never a page with a block missing (K4).
+        var placedCount = 0
         var drawnCount = 0
-        let numbersPages = options.pageNumbers && PageNumbers.shows(pageCount: pages.count)
-        for (pageIndex, pageSegments) in pages.enumerated() {
+
+        /// Draws the next page: its slices, then its number. `pagesAtLeast`:
+        /// what the document is known to have — all of it at its end, and a
+        /// page drawn before the last block's makes two at least, which
+        /// `PageNumbers.shows` (more than one page) numbers as the whole
+        /// count would.
+        func drawPage(pagesAtLeast: Int) {
             // Begun in the page colour over the whole media box, margins
             // included: a dark page must have no white frame (white in the
             // standard look).
             options.beginPage(pdfContext, mediaBox: mediaBox)
 
             // Draw each placed segment using the vector renderer
-            for placed in pageSegments {
+            while drawnSlices < paginator.slices.count, paginator.slices[drawnSlices].page == drawnPages {
+                let slice = paginator.slices[drawnSlices]
+                drawnSlices += 1
+                placedCount += 1
+                let measured = measuredBlocks[slice.block]
+                let segment = BlockSegment(block: measured.block, size: measured.size, sliceOffset: slice.offset,
+                                           sliceHeight: slice.height, head: slice.head)
+                let placed = PlacedSegment(segment: segment, yOffset: slice.y)
                 // Each segment's renders in an autorelease pool of their own
-                // (see the measuring loop): drained before the next segment.
+                // (see the measuring below): drained before the next segment.
                 autoreleasepool {
                     #if DEBUG
                     PrintedLayout.renderStarts()
                     #endif
-                    let segment = placed.segment
                     // A page's slice of a long table: a table of its rows only,
                     // head + slice tall, rounded only at the table's real ends
                     // (H2 of the T3h review). Drawn whole, clipped only to its own
@@ -1253,6 +1165,9 @@ class PDFExportManager {
                         let sliceView = options.printedBlock(MarkdownPrintableBlockView(
                             block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL,
                             options: options, tableSlice: tableSlice), width: contentWidth)
+                        #if DEBUG
+                        PrintedLayout.drawingRenderers.record()
+                        #endif
                         ImageRenderer(content: sliceView).render { size, renderInContext in
                             drawnCount += 1
                             pdfContext.saveGState()
@@ -1282,6 +1197,9 @@ class PDFExportManager {
                                 block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL,
                                 options: options, tableSlice: slice), width: contentWidth)
                         }
+                        #if DEBUG
+                        PrintedLayout.drawingRenderers.record()
+                        #endif
                         if let header = rowSlice.header {
                             ImageRenderer(content: view(header)).render { size, renderInContext in
                                 pdfContext.saveGState()
@@ -1304,21 +1222,26 @@ class PDFExportManager {
                         }
                         return
                     }
-                    // A table broken between rows that gets here (a slice in a
-                    // header band taller than a page, N2) is drawn whole, its
-                    // rows taller than a page from the top as their cuts were
-                    // read (M of the rev-t8 delta review: centred here, a short
-                    // cell's first lines were drawn on no page).
-                    let wholeTable = tableBands[segment.block.id].map { bands in
-                        PrintRhythm.TableSlice(rows: 0..<bands.rows.count, showsHeader: bands.header != nil,
-                                               leadingRule: false, trailingRule: false, roundsTop: true,
-                                               roundsBottom: true, topAlignedRows: bands.tall)
-                    }
-                    let blockView = options.printedBlock(MarkdownPrintableBlockView(
-                        block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options,
-                        tableSlice: wholeTable), width: contentWidth)
-
-                    let renderer = ImageRenderer(content: blockView)
+                    // Any other block, or slice of one: drawn by the renderer
+                    // that measured it. A table (measured by its bands) gets
+                    // one here; one broken between rows that gets here (a
+                    // slice in a header band taller than a page, N2) is drawn
+                    // whole, its rows taller than a page from the top as their
+                    // cuts were read (M of the rev-t8 delta review: centred
+                    // here, a short cell's first lines were drawn on no page).
+                    let renderer = renderers[slice.block] ?? {
+                        #if DEBUG
+                        PrintedLayout.drawingRenderers.record()
+                        #endif
+                        let wholeTable = tableBands[segment.block.id].map { bands in
+                            PrintRhythm.TableSlice(rows: 0..<bands.rows.count, showsHeader: bands.header != nil,
+                                                   leadingRule: false, trailingRule: false, roundsTop: true,
+                                                   roundsBottom: true, topAlignedRows: bands.tall)
+                        }
+                        return ImageRenderer(content: AnyView(options.printedBlock(MarkdownPrintableBlockView(
+                            block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL,
+                            options: options, tableSlice: wholeTable), width: contentWidth)))
+                    }()
                     renderer.render { size, renderInContext in
                         drawnCount += 1
                         // The view's vector commands straight into the PDF page: a
@@ -1339,14 +1262,131 @@ class PDFExportManager {
             }
 
             // After the blocks, outside their clips, in the bottom margin.
-            if numbersPages {
-                PageNumbers.draw(page: pageIndex, in: pdfContext, options: options, pageWidth: pageWidth,
+            if options.pageNumbers && PageNumbers.shows(pageCount: pagesAtLeast) {
+                PageNumbers.draw(page: drawnPages, in: pdfContext, options: options, pageWidth: pageWidth,
                                  bottomMargin: margin)
             }
 
             pdfContext.endPDFPage()
+            drawnPages += 1
+            // Slices come in block order: a block before the next slice's is
+            // drawn whole, and its renderer goes.
+            let next = drawnSlices < paginator.slices.count ? paginator.slices[drawnSlices].block : Int.max
+            renderers = renderers.filter { $0.key >= next }
         }
 
+        // Measure each block's size in points: laid out, nothing drawn
+        // (`PrintedLayout.measureKeepingRenderer`). Never a bitmap to learn a
+        // size — one of a long table is hundreds of MB, and when it could not
+        // be made the block was left out of the PDF (K4) — and never a block
+        // left out: a size that cannot be had fails the export, never a
+        // shorter PDF. A table is measured by its bands
+        // (`PrintRhythm.tableHeight`): the grid is never laid out whole to
+        // learn its height (V2), and a long one is drawn by rows from the
+        // same bands. A block taller than a page also gets where it may be
+        // cut between its lines (`PrintedLineCuts`, V3): no word on two pages.
+        for block in blocks {
+            // Each block's renders in an autorelease pool of their own: a
+            // render leaves its CoreText objects (lines, runs, typesetter
+            // caches) in the pool, and nothing else drains it before the
+            // export ends — memory grew as blocks x lines (t9: a 5 000-line
+            // quote passed 2 GB; drained, it ends at 233 MB).
+            let placedBlock: PrintRhythm.Block? = autoreleasepool {
+                #if DEBUG
+                PrintedLayout.renderStarts()
+                #endif
+                let size: CGSize
+                var lineCuts: [PrintRhythm.LineCut] = []
+                var bands: (header: CGFloat?, rows: [CGFloat])?
+                if let table = MarkdownPrintableBlockView.printedTable(block, options: options) {
+                    let tableBands = table.bandHeights()
+                    // A band always has its padding: 0 is a band the renderer
+                    // gave no layout for — the export fails, as for any block.
+                    guard tableBands.rows.allSatisfy({ $0 > 0 }), (tableBands.header ?? 1) > 0 else {
+                        logger.error("Failed to measure a table: the export stops")
+                        return nil
+                    }
+                    bands = tableBands
+                    size = CGSize(width: contentWidth,
+                                  height: PrintRhythm.tableHeight(header: tableBands.header, rows: tableBands.rows,
+                                                                  rule: PrintedTableBox.rule))
+                } else {
+                    let blockView = options.printedBlock(MarkdownPrintableBlockView(
+                        block: block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
+                                                         width: contentWidth)
+                    guard let measured = PrintedLayout.measureKeepingRenderer(blockView, cutsPast: contentHeight) else {
+                        logger.error("Failed to measure a block: the export stops")
+                        return nil
+                    }
+                    size = measured.size
+                    lineCuts = measured.lineCuts
+                    renderers[measuredBlocks.count] = measured.renderer
+                    #if DEBUG
+                    PrintedLayout.keptRenderers.saw(renderers.count)
+                    #endif
+                }
+                measuredBlocks.append((block: block, size: size))
+
+                // Its place in the rhythm: the space above it follows from
+                // the block before it alone (`BlockLayout.Spacing.above`).
+                let row = PrintRhythm.row(for: block, renderer: printRenderer, width: contentWidth,
+                                          diagramIsPicture: document.diagramImage(for: block) != nil,
+                                          quoteBox: options.palette.quoteBox)
+                let spacingAbove = BlockLayout.Spacing.above(row, after: previousRow, fontScale: 1)
+                previousRow = row
+
+                // A block taller than a page is sliced; only its first slice
+                // has the block's space above it, and a heading never ends a
+                // page without the start of the block after it
+                // (`PrintRhythm.paginate`). A table taller than a page breaks
+                // between rows, its header band repeated on each page it
+                // continues on (`PrintRhythm.tableBreaks`).
+                let isHeading: Bool
+                if case .heading = block.content { isHeading = true } else { isHeading = false }
+                var placed = PrintRhythm.Block(height: size.height, spacingAbove: spacingAbove,
+                                               keepsWithNext: isHeading)
+                placed.lineCuts = lineCuts
+                if size.height > contentHeight, let bands,
+                   let breaks = PrintRhythm.tableBreaks(header: bands.header, rows: bands.rows,
+                                                        rule: PrintedTableBox.rule, total: size.height) {
+                    placed.cuts = breaks.cuts
+                    placed.cutOverlap = breaks.cutOverlap
+                    placed.repeatedHead = breaks.repeatedHead
+                    // Rows taller than a page (F): cut between their lines,
+                    // their cells from the top (E).
+                    let tall = PrintRhythm.rowsTallerThanAPage(rows: bands.rows, head: breaks.repeatedHead,
+                                                               rule: PrintedTableBox.rule, pageHeight: contentHeight)
+                    placed.lineCuts = rowLineCuts(of: block, options: options, bands: bands, tall: tall)
+                    placed.prefersCleanLineCuts = true
+                    // A page that continues a row between its lines: the
+                    // rule under the header and the row's air above the line.
+                    placed.rowContinuationHead = PrintedTableBox.rule + PrintedGrid<Text>.rowVerticalPadding
+                    tableBands[block.id] = (bands.header, bands.rows, tall)
+                }
+                return placed
+            }
+            // A size that cannot be had: no PDF (the pages drawn so far go too).
+            guard let placedBlock else {
+                pdfContext.closePDF()
+                return nil
+            }
+            paginator.add(placedBlock)
+            // Every page before the one this block ends on is final: drawn now.
+            while drawnPages < paginator.page { drawPage(pagesAtLeast: paginator.page + 1) }
+        }
+
+        // The rest: the last block's pages.
+        let pageCount = (paginator.slices.last?.page ?? 0) + 1
+        while drawnPages < pageCount { drawPage(pagesAtLeast: pageCount) }
+
+        // The outline, from where the pagination put the headings: through the
+        // MEASURED blocks (a block whose measure failed is not printed, so
+        // slice indices are not the parse's). Neither it nor the page numbers
+        // move a block: both read the pagination, neither feeds it.
+        let outline = options.outline
+            ? PDFOutlinePlan.plan(headings: PDFOutlinePlan.headings(of: blocks, renderer: printRenderer),
+                                  measuredIDs: measuredBlocks.map(\.block.id), slices: paginator.slices)
+            : []
         PDFOutlineWriter.write(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin)
         pdfContext.closePDF()
         guard drawnCount == placedCount else {
