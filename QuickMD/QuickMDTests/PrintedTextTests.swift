@@ -1132,6 +1132,35 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
+    /// Code in a quote or an alert prints in the code block's font and line
+    /// pitch, never larger (the lead's call, 1.17): read from the exported
+    /// PDF, by role — the two fonts equal, two lines apart alike. No size
+    /// or font named.
+    func testQuotedCodePrintsAsACodeBlockDoes() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let markdown = "```\ncb0000 = 1\ncb0001 = 2\n```\n\n> ```\n> cq0000 = 1\n> cq0001 = 2\n> ```\n\n"
+            + "> [!NOTE]\n> ```\n> ca0000 = 1\n> ca0001 = 2\n> ```\n"
+        for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+            let pdf = try await exported(markdown, options: options)
+            func found(_ word: String) throws -> (font: NSFont, bounds: CGRect) {
+                let selection = try XCTUnwrap(pdf.findString(word, withOptions: []).first, "\(label): \(word)")
+                let page = try XCTUnwrap(selection.pages.first)
+                let text = try XCTUnwrap(selection.attributedString)
+                let font = try XCTUnwrap(text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, "\(label): \(word)")
+                return (font, selection.bounds(for: page))
+            }
+            let block = (try found("cb0000"), try found("cb0001"))
+            for tag in ["cq", "ca"] {
+                let quoted = (try found("\(tag)0000"), try found("\(tag)0001"))
+                XCTAssertEqual(quoted.0.font.fontName, block.0.font.fontName, "\(label) \(tag): the code block's font")
+                XCTAssertEqual(quoted.0.font.pointSize, block.0.font.pointSize, accuracy: 0.01,
+                               "\(label) \(tag): the code block's size")
+                XCTAssertEqual(quoted.0.bounds.minY - quoted.1.bounds.minY, block.0.bounds.minY - block.1.bounds.minY,
+                               accuracy: 0.01, "\(label) \(tag): the code block's line pitch")
+            }
+        }
+    }
+
     /// A quote's code block (1.17) taller than a page is cut between its
     /// lines as a code block is: every line printed once and in order, the
     /// pages' text holding each once — the standard look and a dark theme.

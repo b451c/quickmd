@@ -390,8 +390,10 @@ enum BlockLayout {
     /// A fenced block inside a quote's or an alert's body
     /// (`MarkdownRenderer.QuotedBodyLine.code`): its lines in the quote's
     /// one text view, on a box (`QuotedCodeBox`). Every number of its look
-    /// is here, for the owner's board (question 27): the window, the
-    /// measurer and print read them, at 1.0 zoom (scaled where used).
+    /// in the WINDOW is here, for the owner's board (question 27): the
+    /// window and the measurer read them, at 1.0 zoom (scaled where used).
+    /// On paper it is a printed code block (`PrintedCode`): code in a quote
+    /// never prints larger than code outside one (the lead's call, 1.17).
     enum QuotedCode {
         /// From the box's edges to its text, left and right (paragraph
         /// indents, so it is layout).
@@ -405,6 +407,23 @@ enum BlockLayout {
         /// quote and an alert alike (paragraph spacing; TextKit drops it at
         /// the text's start and end, where the quote's own padding is).
         static let air: CGFloat = 6
+    }
+
+    // MARK: Code on paper
+
+    /// A code block on paper (`PrintableCodeBlockView`) — and a quote's or
+    /// an alert's fenced block, printed as one without its label
+    /// (`PrintedQuotedCodeBlock`): the ONE source of print's code numbers,
+    /// at print's fixed scale. Print's code is smaller than the window's
+    /// (`Code.codeFontSize`), as print's text is.
+    enum PrintedCode {
+        static let fontSize: CGFloat = 11
+        static let horizontalPadding: CGFloat = 10
+        /// Above and below the code; less under a language label, which
+        /// already parts the code from the box's top.
+        static let verticalPadding: CGFloat = 10
+        static let verticalPaddingUnderLanguage: CGFloat = 6
+        static let cornerRadius: CGFloat = 4
     }
 
     // MARK: GFM alerts

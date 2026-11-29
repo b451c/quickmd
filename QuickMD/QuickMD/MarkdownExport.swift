@@ -415,10 +415,17 @@ struct PrintableTableView: View, TableAlignmentProvider {
 // MARK: - Printable Code Block View
 
 /// A code block in print/PDF: the options' code font, the code text and box
-/// in the palette's code roles. No token colours yet (constraints
+/// in the palette's code roles, every number `BlockLayout.PrintedCode`'s —
+/// the same view prints a quote's fenced block, without a label
+/// (`PrintedQuotedCodeBlock`). No token colours yet (constraints
 /// "Plain-text code blocks": if print gains them, through `highlightedCode`
-/// with `options.theme` — the theme is here for that).
+/// with `options.theme` — the theme is here for that). The code keeps its
+/// ideal height (`fixedSize`): inside a quote's stack SwiftUI shortened it
+/// by a fraction of a point in one layout, and a `Text` a fraction short
+/// drops its last line behind an ellipsis (`PrintCutTests`); a block of
+/// its own already has its ideal height, so this changes nothing there.
 struct PrintableCodeBlockView: View {
+    typealias Metrics = BlockLayout.PrintedCode
     let code: String
     let language: String
     let options: ExportOptions
@@ -429,21 +436,22 @@ struct PrintableCodeBlockView: View {
                 Text(language)
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(options.palette.secondaryText)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, Metrics.horizontalPadding)
                     .padding(.top, 6)
                     .padding(.bottom, 2)
             }
 
             Text(code)
-                .font(options.theme.fonts.swiftUI(size: 11, monospaced: true))
+                .font(options.theme.fonts.swiftUI(size: Metrics.fontSize, monospaced: true))
                 .foregroundColor(options.palette.codeText)
-                .padding(.horizontal, 10)
-                .padding(.vertical, language.isEmpty ? 10 : 6)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Metrics.horizontalPadding)
+                .padding(.vertical, language.isEmpty ? Metrics.verticalPadding : Metrics.verticalPaddingUnderLanguage)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         // The rounded shape is the ground's only: a clip over the text drew
         // its wrapped lines in the label's grey (K1, `PrintedTextTests`).
-        .background(RoundedRectangle(cornerRadius: 4).fill(options.palette.codeBackground))
+        .background(RoundedRectangle(cornerRadius: Metrics.cornerRadius).fill(options.palette.codeBackground))
     }
 }
 
@@ -805,10 +813,9 @@ struct PrintableBlockquoteView: View {
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
                                            followsDisplay: followsDisplay)
                         .padding(.leading, indent)
-                case .code(let text, let indent):
-                    // A fenced block (1.17): its lines on the palette's code box.
-                    PrintedQuotedCodeBlock(text: text, indent: indent, fill: palette.codeBackground,
-                                           ink: palette.codeText)
+                case .code(let code, let indent):
+                    // A fenced block (1.17): printed as a code block, no label.
+                    PrintedQuotedCodeBlock(code: code, indent: indent, options: options)
                 }
             }
         }
@@ -869,10 +876,9 @@ struct PrintableAlertView: View {
                                            followsDisplay: followsDisplay,
                                            ground: ground)
                         .padding(.leading, indent)
-                case .code(let text, let indent):
-                    // A fenced block (1.17): its lines on the palette's code box.
-                    PrintedQuotedCodeBlock(text: text, indent: indent, fill: palette.codeBackground,
-                                           ink: palette.codeText)
+                case .code(let code, let indent):
+                    // A fenced block (1.17): printed as a code block, no label.
+                    PrintedQuotedCodeBlock(code: code, indent: indent, options: options)
                 }
             }
         }

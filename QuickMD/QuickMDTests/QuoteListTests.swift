@@ -371,7 +371,7 @@ final class QuoteListTests: XCTestCase {
                 case .text(let text): return String(text.characters)
                 case .formula(let latex, let followsDisplay, let indent):
                     return "<$$\(latex)$$ \(followsDisplay)\(indent > 0 ? " under an item" : "")>"
-                case .code(let text, _): return "<code \(String(text.characters))>"
+                case .code(let code, _): return "<code \(code)>"
                 }
             }
         }
@@ -599,7 +599,8 @@ final class QuoteListTests: XCTestCase {
             }.first)
             let printed = renderer.printedQuotedBody(content).map { line -> String in
                 switch line {
-                case .text(let text), .code(let text, _): return String(text.characters)
+                case .text(let text): return String(text.characters)
+                case .code(let code, _): return code
                 default: return " "
                 }
             }
@@ -657,7 +658,8 @@ final class QuoteListTests: XCTestCase {
             }.first)
             let printed = renderer.printedQuotedBody(content).map { line -> String in
                 switch line {
-                case .text(let text), .code(let text, _): return String(text.characters)
+                case .text(let text): return String(text.characters)
+                case .code(let code, _): return code
                 default: return " "
                 }
             }
@@ -1067,7 +1069,8 @@ final class QuoteListTests: XCTestCase {
         }.first)
         let printed = MarkdownRenderer(theme: theme).printedQuotedBody(content).flatMap { line -> [String] in
             switch line {
-            case .text(let text), .code(let text, _): return String(text.characters).components(separatedBy: "\n")
+            case .text(let text): return String(text.characters).components(separatedBy: "\n")
+            case .code(let code, _): return code.components(separatedBy: "\n")
             default: return [" "]
             }
         }
@@ -1237,10 +1240,10 @@ final class QuoteListTests: XCTestCase {
 
     // MARK: The box on paper
 
-    /// On paper a fenced block is one `.code` line: the window's lines in
-    /// the window's code font, no colour of its own (print's code takes the
-    /// palette's code ink, as a printed code block does), its box where the
-    /// window's starts — the body's margin, or the owning item's text.
+    /// On paper a fenced block is one `.code` line: the window's lines, as
+    /// characters only (print draws them as a printed code block draws its
+    /// code), its box where the window's starts — the body's margin, or the
+    /// owning item's text.
     func testPrintGivesAQuotesFenceItsOwnLine() throws {
         let renderer = MarkdownRenderer(theme: theme)
         func content(_ markdown: String) throws -> String {
@@ -1254,14 +1257,9 @@ final class QuoteListTests: XCTestCase {
         for head in ["", "> [!NOTE]\n"] {
             let printed = renderer.printedQuotedBody(try content(head + "> Run:\n> ```swift\n> let a = 1\n>     indented\n> ```\n> after"))
             XCTAssertEqual(printed.count, 3, head)
-            guard printed.count == 3, case .code(let text, let indent) = printed[1] else { return XCTFail("a code line") }
-            XCTAssertEqual(String(text.characters), "let a = 1\n    indented")
+            guard printed.count == 3, case .code(let code, let indent) = printed[1] else { return XCTFail("a code line") }
+            XCTAssertEqual(code, "let a = 1\n    indented")
             XCTAssertEqual(indent, 0, accuracy: 0.01)
-            XCTAssertTrue(text.runs.allSatisfy { $0.foregroundColor == nil && $0.appKit.foregroundColor == nil },
-                          "no colour of its own, in either scope (`Text` draws an AppKit one too)")
-            XCTAssertTrue(text.runs.allSatisfy {
-                ($0.appKit.font?.fontDescriptor.symbolicTraits.contains(.monoSpace)) == true
-            }, "the code font")
         }
         let owned = try content("> - nnn a\n>   ```\n>   code\n>   ```")
         let item = try XCTUnwrap(try quoteBody("> - nnn a\n>   ```\n>   code\n>   ```")
@@ -1270,42 +1268,57 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(indent, item.headIndent, accuracy: 0.01, "at the item's text")
     }
 
-    /// The printed box: the lines on the fill, from `indent` to the
-    /// column's end, padded as in the window; the lines' ink inside it.
+    /// On paper a quote's fenced block IS a printed code block without its
+    /// label, moved to `indent` (the lead's call: never larger than code
+    /// outside a quote): drawn side by side, the two are the same pixels —
+    /// font, line height, ink, padding and box — the quoted one starting
+    /// at `indent`, nothing of it before. By role: no size or font named.
     @MainActor
-    func testThePrintedCodeBoxStandsUnderItsLines() throws {
-        let text = AttributedString("let a = 1\n    indented")
-        let fill = Color(red: 0.8, green: 0.9, blue: 1), column: CGFloat = 300, indent: CGFloat = 24
-        let view = PrintedQuotedCodeBlock(text: text, indent: indent, fill: fill, ink: .black)
-            .frame(width: column).background(Color.white)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        let image = try XCTUnwrap(renderer.cgImage)
-        let rep = NSBitmapImageRep(cgImage: image)
-        rep.size = NSSize(width: CGFloat(image.width) / 2, height: CGFloat(image.height) / 2)
-        let height = rep.size.height
-        let lines = Text(text).fixedSize()
-        let textHeight = try XCTUnwrap(ImageRenderer(content: lines).nsImage).size.height
-        XCTAssertEqual(height, textHeight + 2 * BlockLayout.QuotedCode.verticalPadding, accuracy: 1,
-                       "the lines and both paddings")
-        let filled = NSColor(fill).usingColorSpace(.sRGB)
-        XCTAssertTrue(near(pixel(rep, NSPoint(x: indent + 3, y: height / 2)), filled), "the box from its indent")
-        XCTAssertTrue(near(pixel(rep, NSPoint(x: column - 3, y: height / 2)), filled), "to the column's end")
-        XCTAssertTrue(near(pixel(rep, NSPoint(x: indent - 3, y: height / 2)), NSColor.white.usingColorSpace(.sRGB)),
-                      "nothing before its indent")
-        // Ink inside the box, past its padding.
-        let inkRows = (Int(BlockLayout.QuotedCode.verticalPadding * 2)..<Int((height - BlockLayout.QuotedCode.verticalPadding) * 2))
-        let inked = inkRows.contains { y in
-            (Int((indent + BlockLayout.QuotedCode.horizontalPadding) * 2)..<Int((indent + 60) * 2)).contains { x in
-                (rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 1) < 0.3
+    func testAQuotesPrintedCodeIsAPrintedCodeBlock() throws {
+        let code = "let a = 1\n    indented\nreturn a"
+        let column: CGFloat = 300, indent: CGFloat = 24
+        for options in [ExportOptions.standard(),
+                        .documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))] {
+            func pixels(_ view: some View, width: CGFloat) throws -> (bytes: [UInt8], width: Int, height: Int) {
+                let renderer = ImageRenderer(content: view.frame(width: width).background(Color.white)
+                    .environment(\.colorScheme, options.colorScheme))
+                renderer.scale = 2
+                let image = try XCTUnwrap(renderer.cgImage)
+                var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+                let context = try XCTUnwrap(CGContext(data: &bytes, width: image.width, height: image.height,
+                                                      bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                return (bytes, image.width, image.height)
             }
+            let quoted = try pixels(PrintedQuotedCodeBlock(code: code, indent: indent, options: options), width: column)
+            let block = try pixels(PrintableCodeBlockView(code: code, language: "", options: options),
+                                   width: column - indent)
+            XCTAssertEqual(quoted.height, block.height, "as tall as the code block")
+            guard quoted.height == block.height else { continue }
+            let shift = Int(indent * 2)
+            var differing = 0, beforeIndent = 0
+            for y in 0..<quoted.height {
+                for x in 0..<quoted.width {
+                    let at = (y * quoted.width + x) * 4
+                    if x < shift {
+                        if quoted.bytes[at..<at + 3].contains(where: { $0 < 250 }) { beforeIndent += 1 }
+                        continue
+                    }
+                    let other = (y * block.width + (x - shift)) * 4
+                    if quoted.bytes[at..<at + 4] != block.bytes[other..<other + 4] { differing += 1 }
+                }
+            }
+            XCTAssertEqual(differing, 0, "the same pixels as the code block")
+            XCTAssertEqual(beforeIndent, 0, "nothing before its indent")
         }
-        XCTAssertTrue(inked, "the lines are drawn inside the box")
     }
 
-    /// The box is a background shape, never a clip around the text (a clip
-    /// around text can print it in another colour in the PDF), and both
-    /// print views draw a fenced block through it.
+    /// The box is the printed code block's background shape, never a clip
+    /// around the text (a clip around text can print it in another colour
+    /// in the PDF), the quoted block is that view, and both print views
+    /// draw a fenced block through it.
     @MainActor
     func testThePrintedCodeBoxIsNoClipAndBothBodiesUseIt() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -1313,14 +1326,18 @@ final class QuoteListTests: XCTestCase {
         let printed = ExportOptionsTests.code(try String(contentsOf: app.appendingPathComponent("PrintedText.swift"),
                                                          encoding: .utf8).components(separatedBy: "\n"))
         let start = try XCTUnwrap(printed.range(of: "struct PrintedQuotedCodeBlock"))
-        let view = printed[start.lowerBound...]
+        XCTAssertTrue(printed[start.lowerBound...].contains("PrintableCodeBlockView(code: code, language: \"\", options: options)"),
+                      "a printed code block without its label")
+        let export = ExportOptionsTests.code(try String(contentsOf: app.appendingPathComponent("MarkdownExport.swift"),
+                                                        encoding: .utf8).components(separatedBy: "\n"))
+        let block = try XCTUnwrap(export.range(of: "struct PrintableCodeBlockView"))
+        let blockEnd = try XCTUnwrap(export.range(of: "struct ", range: block.upperBound..<export.endIndex))
+        let view = export[block.lowerBound..<blockEnd.lowerBound]
         for clip in ["clipShape", ".clipped", ".mask", ".cornerRadius("] {
             XCTAssertFalse(view.contains(clip), clip)
         }
         XCTAssertTrue(view.contains(".background(RoundedRectangle"), "a background shape")
-        let export = ExportOptionsTests.code(try String(contentsOf: app.appendingPathComponent("MarkdownExport.swift"),
-                                                        encoding: .utf8).components(separatedBy: "\n"))
-        let pattern = #"case \.code\(let text, let indent\):\s*PrintedQuotedCodeBlock\(text: text, indent: indent, fill: palette\.codeBackground,\s*ink: palette\.codeText\)"#
+        let pattern = #"case \.code\(let code, let indent\):\s*PrintedQuotedCodeBlock\(code: code, indent: indent, options: options\)"#
         let count = (try NSRegularExpression(pattern: pattern)).numberOfMatches(in: export, range: NSRange(export.startIndex..., in: export))
         XCTAssertEqual(count, 2, "a quote's body and an alert's")
     }
