@@ -49,7 +49,7 @@ extension NSAttributedString.Key {
 /// print's line breaks (`PrintedText.windowLines`) make it their layout
 /// manager's delegate, so the measured row is the drawn one (constraint 1) —
 /// but only for a string that holds one of its marks (`needsRule`; today a
-/// task box): on any other the
+/// task box or a quote's code box): on any other the
 /// rule changes no line, and a delegate costs TextKit a callback per line
 /// fragment (cost bisect 2026-11-28: 3 % of a list's measure). A box line's
 /// change is cached per runs of metrics (`LineRuns`).
@@ -70,6 +70,7 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     /// learns to handle adds its key here, and nowhere else.
     static let marks: [NSAttributedString.Key] = [
         .taskBox,   // a task item's box (`TaskBoxAttribute`)
+        .quotedCode,   // a quote's code box: its vertical padding (`QuotedCodeBox`, 1.17)
     ]
 
     /// THE test of whether a stack laying out `string` needs the line rule:
