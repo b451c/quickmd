@@ -1224,10 +1224,13 @@ struct MarkdownBlockParser: Sendable {
                             }
                         }
 
-                        if nextLevel > groupLevel, tip.inComment {
+                        if nextLevel > groupLevel, tip.inComment || tip.inFence {
                             // A deeper `>` inside the group's comment is its
-                            // text (`QuoteTip.inComment`; the pre-pass reads it
-                            // so too, `DefinitionPlacement.quoteContent`).
+                            // text (`QuoteTip.inComment`), inside its fence its
+                            // code (1.17: a fence holding `> x` is one box with
+                            // "> x" in it, as on GitHub; a quoted `>>>` prompt
+                            // too). The pre-pass reads it so too
+                            // (`DefinitionPlacement.quoteContent`, `step`).
                             takeGroupLine(String(DefinitionPlacement.quoteContent(of: nextLine, level: groupLevel)))
                             i += 1
                             continue
@@ -3173,12 +3176,12 @@ struct MarkdownBlockParser: Sendable {
             let text = MarkdownBlockParser.markerLine(String(content))
             switch step(level: level, content: String(content)) {
             case .same:
+                // A deeper `>` inside the quote's fence is a line of the
+                // group, that fence's code (`step`): no definition there.
                 return quote?.admitsDefinition == true ? text : nil
             case .lazy:
                 return quote?.onlyDefinitions == true ? text : nil
             case .newGroup:
-                // A deeper `>` inside the quote's fence is that fence's code.
-                if level > quoteLevel, quote?.inFence == true { return nil }
                 return text
             }
         }
@@ -3227,8 +3230,9 @@ struct MarkdownBlockParser: Sendable {
 
         private func step(level: Int, content: String) -> QuoteStep {
             guard let tip = quote else { return .newGroup }
-            // A deeper `>` inside the group's comment is its text (`QuoteTip`).
-            if level == quoteLevel || (level > quoteLevel && tip.inComment) { return .same }
+            // A deeper `>` inside the group's comment is its text, inside its
+            // fence its code (`QuoteTip`; the block loop reads them so too).
+            if level == quoteLevel || (level > quoteLevel && (tip.inComment || tip.inFence)) { return .same }
             if level < quoteLevel, tip.endsInParagraph, MarkdownBlockParser.startsNoBlock(content) {
                 return .lazy
             }
@@ -3297,7 +3301,8 @@ struct MarkdownBlockParser: Sendable {
                 switch step(level: level, content: String(content)) {
                 case .same:
                     if level > quoteLevel {
-                        // A deeper `>` inside the group's comment is its text.
+                        // A deeper `>` inside the group's comment is its
+                        // text, inside its fence its code.
                         text = String(Self.quoteContent(of: marker, level: quoteLevel))
                     }
                     comment = tip.take(String(level > quoteLevel ? Self.quoteContent(of: marker, level: quoteLevel)

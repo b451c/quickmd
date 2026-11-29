@@ -797,6 +797,38 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(MarkdownBlockParser.quoteBodyDrawn(["  text"], level: 1), "text")
     }
 
+    /// A deeper `>` inside a quote's fence is the fence's code, not a quote
+    /// in it (CommonMark: a fenced block takes no block start; GitHub draws
+    /// one box holding "> x"): the block loop keeps it in the group and the
+    /// definitions pre-pass reads it so too — a definition there defines
+    /// nothing. Until the fix the line ended the quote: three quotes (an
+    /// empty box, "x", an empty box). After the fence a deeper `>` is a
+    /// quote in the quote again.
+    func testADeeperMarkerInsideAQuotesFenceIsItsCode() throws {
+        func quotes(_ markdown: String) -> [String] {
+            parse(markdown).compactMap { block in
+                switch block.content {
+                case .blockquote(let content, let level): return "\(level): \(content)"
+                case .alert(_, let content): return "alert: \(content)"
+                default: return nil
+                }
+            }
+        }
+        XCTAssertEqual(quotes("> ```\n> > x\n> ```"), ["1: ```\n> x\n```"])
+        XCTAssertEqual(lines(try quoteBody("> ```\n> > x\n> ```")), ["> x"])
+        XCTAssertEqual(lines(try quoteBody("> ```\n> >>> print(1)\n> 1\n> ```")), [">>> print(1)", "1"])
+        XCTAssertEqual(lines(try quoteBody("> [!NOTE]\n> ```\n> > x\n> ```")), ["> x"])
+        XCTAssertEqual(quotes("> > ```\n> > > x\n> > ```"), ["2: ```\n> x\n```"])
+        XCTAssertEqual(quotes("> ```\n> a\n> ```\n> > b"), ["1: ```\na\n```", "2: b"])
+        // The pre-pass agrees: no definition inside the fence.
+        let defined = parse("> ```\n> > [z]: https://e.com\n> ```\n\nsee [z]")
+        XCTAssertEqual(quotes("> ```\n> > [z]: https://e.com\n> ```\n\nsee [z]"), ["1: ```\n> [z]: https://e.com\n```"])
+        let paragraph = try XCTUnwrap(defined.last)
+        guard case .text(let text) = paragraph.content else { return XCTFail("a paragraph") }
+        XCTAssertEqual(String(text.characters), "see [z]")
+        XCTAssertFalse(text.runs.contains { $0.link != nil }, "a definition in the fence defines nothing")
+    }
+
     /// A blank line inside the fence is a line of code; an unclosed fence
     /// runs to the body's end (CommonMark); a tilde fence is one too; the
     /// fence's indent comes off its lines (an item's text column under an
