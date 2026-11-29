@@ -2290,9 +2290,16 @@ enum BlockTextConverter {
             }
         }
 
-        // Same priority as v1.4: strings > comments > others
-        find(CodeHighlightRegex.string, .string)
-        find(CodeHighlightRegex.comment, .comment)
+        // Strings and comments first, decided together
+        // (`CodeStringsAndComments`: whichever starts first wins; they never
+        // overlap), then the other tokens where neither is.
+        let spans = CodeStringsAndComments.scan(code, language: language)
+        for (ranges, role) in [(spans.strings, CodeTokenRole.string), (spans.comments, .comment)] {
+            for range in ranges {
+                tokens.append(CodeToken(range: range, role: role))
+                colored.insert(integersIn: Range(range)!)
+            }
+        }
         find(CodeHighlightRegex.number, .number)
         find(CodeHighlightRegex.keyword, .keyword)
         find(CodeHighlightRegex.type, .type)
@@ -2347,11 +2354,172 @@ struct CodeToken: Equatable, Sendable {
 // File-scope (not members of a View) so they are not swept into a View's
 // implicit @MainActor isolation — the highlight runs on a background task.
 private enum CodeHighlightRegex {
+    /// The generic line comment: from the line's first `//`, `#` or `--` to
+    /// its end, in every language (`CodeStringsAndComments`, second pass).
     static let comment = try! NSRegularExpression(pattern: #"(//.*|#.*|--.*)"#)
-    static let string = try! NSRegularExpression(pattern: #"\"[^\"]*\"|'[^']*'"#)
     static let number = try! NSRegularExpression(pattern: #"\b\d+\.?\d*\b"#)
     static let keyword = try! NSRegularExpression(pattern: #"\b(func|function|def|class|struct|enum|let|var|const|if|else|for|while|return|import|from|pub|fn|async|await|try|catch|throw|new|self|this|nil|null|true|false|None|True|False)\b"#)
     static let type = try! NSRegularExpression(pattern: #"\b[A-Z][a-zA-Z0-9]*\b"#)
+}
+
+// MARK: - Strings and comments
+
+/// The comment forms a code block's language has (v1.17): which of the
+/// generic highlighter's comment openers are REAL comments in it, and
+/// whether `/* … */` is one. Only these take part in "whichever starts
+/// first wins" (`CodeStringsAndComments`); an opener the language does not
+/// have keeps the highlighter's old handling (a string on its line wins),
+/// so does every opener in a language not listed here. The language is the
+/// info string's first word, case-insensitive (`colorsCodeTokens`); the
+/// names are Linguist's languages and aliases as writers put them on fences.
+struct CodeCommentStyle: OptionSet, Sendable {
+    let rawValue: Int
+    /// `//` to the end of the line.
+    static let slashes = CodeCommentStyle(rawValue: 1 << 0)
+    /// `#` to the end of the line.
+    static let hash = CodeCommentStyle(rawValue: 1 << 1)
+    /// `--` to the end of the line.
+    static let dashes = CodeCommentStyle(rawValue: 1 << 2)
+    /// `/*` to the next `*/` (or the block's end), over lines.
+    static let block = CodeCommentStyle(rawValue: 1 << 3)
+
+    static func of(language: String) -> CodeCommentStyle {
+        guard let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first else { return [] }
+        return byLanguage[word.lowercased()] ?? []
+    }
+
+    private static let byLanguage: [String: CodeCommentStyle] = {
+        var table: [String: CodeCommentStyle] = [:]
+        func add(_ names: [String], _ style: CodeCommentStyle) {
+            for name in names { table[name] = style }
+        }
+        // The C family: `//` and `/* */`.
+        add(["c", "h", "cpp", "c++", "cc", "cxx", "hpp", "hxx", "objc", "objective-c", "objectivec", "obj-c",
+             "objective-c++", "objc++", "m", "mm", "java", "javascript", "js", "jsx", "mjs", "cjs",
+             "typescript", "ts", "tsx", "mts", "cts", "swift", "kotlin", "kt", "kts", "go", "golang", "rust",
+             "rs", "csharp", "cs", "c#", "scala", "dart", "groovy", "gradle", "jsonc", "json5", "d", "solidity",
+             "sol", "proto", "protobuf", "glsl", "hlsl", "wgsl", "verilog", "systemverilog", "sv", "cuda", "cu",
+             "metal", "qml", "vala", "haxe", "hx", "apex", "arduino", "ino", "scss", "less", "sass"],
+            [.slashes, .block])
+        add(["zig"], [.slashes])
+        add(["css"], [.block])
+        add(["php", "hcl", "terraform", "tf"], [.slashes, .hash, .block])
+        // `#` to the end of the line.
+        add(["python", "py", "python3", "py3", "ruby", "rb", "bash", "sh", "shell", "shellscript", "zsh",
+             "fish", "ksh", "console", "shell-session", "sh-session", "shellsession", "perl", "pl", "r", "yaml",
+             "yml", "toml", "make", "makefile", "mk", "cmake", "dockerfile", "docker", "containerfile",
+             "powershell", "ps1", "pwsh", "nim", "elixir", "ex", "exs", "coffeescript", "coffee", "julia", "jl",
+             "tcl", "awk", "crystal", "cr", "gdscript", "graphql", "gql", "nix", "starlark", "bzl", "bazel",
+             "raku", "ini", "conf", "properties", "gitignore", "dotenv", "env", "editorconfig"],
+            [.hash])
+        // `--` to the end of the line (SQL with `/* */` too).
+        add(["sql", "mysql", "postgresql", "postgres", "psql", "pgsql", "plsql", "plpgsql", "tsql", "sqlite",
+             "mssql"], [.dashes, .block])
+        add(["lua", "haskell", "hs", "elm", "ada", "vhdl", "applescript", "purescript", "idris", "agda",
+             "eiffel"], [.dashes])
+        return table
+    }()
+}
+
+/// A code block's strings and comments for the generic highlighter (v1.17):
+/// whichever starts first wins and runs to its own end. A string holding
+/// `//`, `#`, `/*` or `--` stays a string (`"http://x"`); a comment holding
+/// a quote stays a comment, and an apostrophe in it (`// don't`) opens no
+/// string. Before, every string was taken first, and a comment overlapping
+/// one was dropped whole: a comment quoting a name lost its colour, and an
+/// apostrophe in a comment opened a string that ran to the next apostrophe,
+/// lines further.
+///
+/// Two passes, so that what the rule does not reach stays as it was:
+/// 1. One walk, left to right: a quote with a matching quote after it opens
+///    a string to that quote (no escapes, over lines: the highlighter's old
+///    string, unchanged); an opener of the language's own comment forms
+///    (`CodeCommentStyle`) opens a comment to the line's end, `/*` to the
+///    next `*/` or the block's end. Whatever starts first takes the text up
+///    to its end; nothing inside it opens anything.
+/// 2. The generic line comment (`//`, `#` or `--` to the line's end, every
+///    language) as before: dropped where it overlaps a string of pass 1 or
+///    starts inside a comment of pass 1, kept otherwise. In a language not
+///    listed (pass 1 finds strings only) this is exactly the old
+///    highlighter; `#if X // y` in Swift stays one comment from `#`.
+/// Linear: each search for a closing quote, `*/` or line end starts where
+/// the walk is and the walk resumes after what it found; a quote with no
+/// match after it means none of that quote follows, so it is searched once.
+enum CodeStringsAndComments {
+    static func scan(_ code: String, language: String) -> (strings: [NSRange], comments: [NSRange]) {
+        // The UTF-16 units once (NSRange counts them): the walk reads an
+        // array, never the string, per character.
+        let units = Array(code.utf16)
+        let length = units.count
+        let style = CodeCommentStyle.of(language: language)
+        let slash: UInt16 = 0x2F, star: UInt16 = 0x2A, hash: UInt16 = 0x23, dash: UInt16 = 0x2D
+        let doubleQuote: UInt16 = 0x22, singleQuote: UInt16 = 0x27
+        var strings: [NSRange] = []
+        var stringSet = IndexSet()
+        var comments = IndexSet()
+        var unmatched: Set<UInt16> = []
+
+        func next(_ index: Int) -> UInt16? { index + 1 < length ? units[index + 1] : nil }
+        /// The first `unit` at or after `index`.
+        func find(_ unit: UInt16, from index: Int) -> Int? {
+            var at = index
+            while at < length { if units[at] == unit { return at }; at += 1 }
+            return nil
+        }
+        /// Where the line holding `index` ends (its terminator, or the end).
+        func lineEnd(from index: Int) -> Int {
+            var at = index
+            while at < length, !lineTerminators.contains(units[at]) { at += 1 }
+            return at
+        }
+        /// Just past the first `*/` at or after `index`, or the end.
+        func blockEnd(from index: Int) -> Int {
+            var at = index
+            while at + 1 < length { if units[at] == star && units[at + 1] == slash { return at + 2 }; at += 1 }
+            return length
+        }
+
+        var index = 0
+        while index < length {
+            let unit = units[index]
+            if unit == doubleQuote || unit == singleQuote, !unmatched.contains(unit) {
+                if let close = find(unit, from: index + 1) {
+                    strings.append(NSRange(location: index, length: close + 1 - index))
+                    stringSet.insert(integersIn: index..<(close + 1))
+                    index = close + 1
+                    continue
+                }
+                unmatched.insert(unit)
+            } else if style.contains(.block), unit == slash, next(index) == star {
+                let end = blockEnd(from: index + 2)
+                comments.insert(integersIn: index..<end)
+                index = end
+                continue
+            } else if (style.contains(.slashes) && unit == slash && next(index) == slash)
+                        || (style.contains(.hash) && unit == hash)
+                        || (style.contains(.dashes) && unit == dash && next(index) == dash) {
+                let end = lineEnd(from: index)
+                comments.insert(integersIn: index..<end)
+                index = end
+                continue
+            }
+            index += 1
+        }
+
+        var generic = IndexSet()
+        for match in CodeHighlightRegex.comment.matches(in: code, range: NSRange(location: 0, length: length)) {
+            guard let range = Range(match.range), !range.isEmpty else { continue }
+            guard !stringSet.intersects(integersIn: range), !comments.contains(range.lowerBound) else { continue }
+            generic.insert(integersIn: range)
+        }
+        comments.formUnion(generic)
+        return (strings, comments.rangeView.map { NSRange($0) })
+    }
+
+    /// What ends a line comment: the characters `.` does not match in the
+    /// generic pattern (ICU's line terminators), so a comment of the walk
+    /// ends where the generic one does.
+    private static let lineTerminators: Set<UInt16> = [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029]
 }
 
 // MARK: - Read-only NSTextView configuration

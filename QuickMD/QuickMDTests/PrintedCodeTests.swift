@@ -137,9 +137,12 @@ final class PrintedCodeTests: XCTestCase {
 
     // MARK: The window is unchanged
 
-    /// The highlighter as it was before its tokens got roles (1.16 to
-    /// 34686c7), frozen here as the reference: the same regexes in the same
-    /// priority, each match coloured unless it overlaps an earlier one.
+    /// The window's highlighter as release/1.17 has it, colouring straight
+    /// from its parts, frozen here as the reference for the split into
+    /// token roles: strings and comments from `CodeStringsAndComments`
+    /// (whichever starts first wins, fix/comment-with-string; its own pins
+    /// are in RendererTests), then the same regexes in the same priority,
+    /// each match coloured unless it overlaps an earlier one.
     private static func windowBeforeTheSplit(_ code: String, language: String, theme: MarkdownTheme,
                                              fontScale: CGFloat) -> NSAttributedString {
         let plain = BlockTextConverter.plainCode(code, theme: theme, fontScale: fontScale)
@@ -155,8 +158,13 @@ final class PrintedCodeTests: XCTestCase {
                 colored.insert(integersIn: range)
             }
         }
-        apply(#"\"[^\"]*\"|'[^']*'"#, theme.stringColor)
-        apply(#"(//.*|#.*|--.*)"#, theme.commentColor)
+        let spans = CodeStringsAndComments.scan(code, language: language)
+        for (ranges, color) in [(spans.strings, theme.stringColor), (spans.comments, theme.commentColor)] {
+            for range in ranges {
+                result.addAttribute(.foregroundColor, value: NSColor(color), range: range)
+                colored.insert(integersIn: Range(range)!)
+            }
+        }
         apply(#"\b\d+\.?\d*\b"#, theme.numberColor)
         apply(#"\b(func|function|def|class|struct|enum|let|var|const|if|else|for|while|return|import|from|pub|fn|async|await|try|catch|throw|new|self|this|nil|null|true|false|None|True|False)\b"#, theme.keywordColor)
         apply(#"\b[A-Z][a-zA-Z0-9]*\b"#, theme.typeColor)
@@ -180,7 +188,7 @@ final class PrintedCodeTests: XCTestCase {
     /// Splitting the highlighter into token roles changed no colour on
     /// screen: for every bundled theme (light and dark), the board's
     /// languages, the plain words and an unknown word, at two zooms, the
-    /// window's string is the frozen highlighter's — the same characters,
+    /// window's string is the release highlighter's — the same characters,
     /// the same font and the same painted colour on every character, so the
     /// same pixels. (The window's pixels before / after are also compared by
     /// the board's probe.)
