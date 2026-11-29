@@ -156,10 +156,9 @@ final class ReadableRolesTests: XCTestCase {
                    [y.redComponent, y.greenComponent, y.blueComponent, y.alphaComponent]).allSatisfy { abs($0 - $1) < 1e-5 }
     }
 
-    /// Every role at its minimum on every ground of `theme`, except `exempt`.
-    func assertReads(_ theme: MarkdownTheme, exempt: Set<ReadableRoles.Role> = [],
-                     file: StaticString = #filePath, line: UInt = #line) {
-        for role in ReadableRoles.Role.allCases where !exempt.contains(role) {
+    /// Every role at its minimum on every ground of `theme`.
+    func assertReads(_ theme: MarkdownTheme, file: StaticString = #filePath, line: UInt = #line) {
+        for role in ReadableRoles.Role.allCases {
             let color = NSColor(ReadableRoles.color(of: role, in: theme))
             for (index, ground) in ReadableRoles.grounds(of: role, in: theme).enumerated() {
                 XCTAssertGreaterThanOrEqual(contrast(color, ground), ReadableRoles.minimumContrast(of: role),
@@ -234,17 +233,14 @@ final class ReadableRolesTests: XCTestCase {
 
     // MARK: The built-in palettes
 
-    /// What a built-in palette draws below the minimum on purpose, by name
-    /// (board Q-B, variant 2: none).
-    let pendingBuiltInRoles: [String: Set<ReadableRoles.Role>] = [:]
-
     /// Every text role of every built-in palette reads on each ground it is
-    /// drawn on, as written (the checked box at 3 : 1).
+    /// drawn on, as written (the checked box at 3 : 1) — one rule for all
+    /// eight, Solarized's token colours included, no exception (D51).
     func testEveryRoleOfABuiltInThemeReadsOnEachOfItsGrounds() {
         let themes = builtInThemes()
         XCTAssertEqual(themes.count, ThemeName.allBuiltIn.count + 1, "Auto counts twice: light and dark")
         for theme in themes {
-            onItsSide(theme) { assertReads(theme, exempt: pendingBuiltInRoles[theme.name] ?? []) }
+            onItsSide(theme) { assertReads(theme) }
         }
     }
 
@@ -254,7 +250,7 @@ final class ReadableRolesTests: XCTestCase {
         for theme in builtInThemes() {
             onItsSide(theme) {
                 let made = ReadableRoles.readable(theme)
-                for role in ReadableRoles.Role.allCases where !(pendingBuiltInRoles[theme.name] ?? []).contains(role) {
+                for role in ReadableRoles.Role.allCases {
                     XCTAssertEqual(ReadableRoles.color(of: role, in: made), ReadableRoles.color(of: role, in: theme),
                                    "\(label(theme)): \(role)")
                 }
@@ -302,6 +298,26 @@ final class ReadableRolesTests: XCTestCase {
                                         MathColorRule.minimumContrast, "printed, standard look: \(kind)")
         }
     }
+
+    #if DEBUG
+    /// An alert title's floor is paid once per accent and tint, never per
+    /// draw: a hundred draws of one kind on one tint resolve it once, and
+    /// the colour is the same every time (a work counter, never the clock).
+    /// The tint is one no theme paints, so this test's first draw resolves.
+    func testAnAlertTitleIsResolvedOncePerTintNeverPerDraw() throws {
+        let tint = NSColor(srgbRed: 0.137, green: 0.161, blue: 0.209, alpha: 1)
+        let start = AlertTitleColors.shared.resolutionsForTesting
+        let first = AlertKind.note.titleColor(isDark: true, on: tint)
+        XCTAssertEqual(AlertTitleColors.shared.resolutionsForTesting, start + 1, "the first draw resolves")
+        for _ in 0..<100 {
+            XCTAssertTrue(same(AlertKind.note.titleColor(isDark: true, on: tint), first))
+        }
+        XCTAssertEqual(AlertTitleColors.shared.resolutionsForTesting, start + 1, "no draw after it resolves again")
+        _ = AlertKind.caution.titleColor(isDark: true, on: tint)
+        XCTAssertEqual(AlertTitleColors.shared.resolutionsForTesting, start + 2, "another accent is another title")
+        XCTAssertGreaterThanOrEqual(contrast(first, tint), MathColorRule.minimumContrast)
+    }
+    #endif
 
     // MARK: The standard print
 
@@ -417,6 +433,56 @@ final class ReadableRolesTests: XCTestCase {
             XCTAssertEqual(theme.name, dto.name)
             XCTAssertEqual(theme.isDark, dto.isDark)
         }
+    }
+
+    /// A custom theme whose every role reads is drawn exactly as its file
+    /// says: every one of its fourteen colours, component for component
+    /// (nothing passes through the floor and back), its name, side and fonts.
+    func testACustomThemeThatReadsIsDrawnExactlyAsWritten() throws {
+        let json = """
+        {"name": "Floor Test Reads", "isDark": false, "textColor": "#1F2328", "secondaryTextColor": "#57606A",
+         "linkColor": "#0550AE", "blockquoteColor": "#D0D7DE", "backgroundColor": "#FFFFFF",
+         "codeBackgroundColor": "#F6F8FA", "headerBackgroundColor": "#F6F8FA", "borderColor": "#D0D7DE",
+         "keywordColor": "#A40E26", "stringColor": "#0A3069", "commentColor": "#57606A", "numberColor": "#0550AE",
+         "typeColor": "#6639BA", "checkboxColor": "#1A7F37"}
+        """
+        let dto = try JSONDecoder().decode(CustomThemeDTO.self, from: Data(json.utf8))
+        XCTAssertNil(dto.validationError)
+        let theme = dto.toTheme()
+        let written: [ReadableRoles.Role: String] = [
+            .text: dto.textColor, .secondaryText: dto.secondaryTextColor, .link: dto.linkColor,
+            .keyword: dto.keywordColor, .string: dto.stringColor, .comment: dto.commentColor,
+            .number: dto.numberColor, .type: dto.typeColor, .checkbox: dto.checkboxColor,
+        ]
+        for role in ReadableRoles.Role.allCases {
+            let color = NSColor(Color(hex: try XCTUnwrap(written[role])))
+            XCTAssertGreaterThanOrEqual(worst(color, ReadableRoles.grounds(of: role, in: theme)),
+                                        ReadableRoles.minimumContrast(of: role), "precondition: \(role) reads")
+        }
+        let fields: [(Color, String, String)] = [
+            (theme.textColor, dto.textColor, "text"), (theme.secondaryTextColor, dto.secondaryTextColor, "secondary"),
+            (theme.linkColor, dto.linkColor, "link"), (theme.blockquoteColor, dto.blockquoteColor, "quote"),
+            (theme.backgroundColor, dto.backgroundColor, "page"),
+            (theme.codeBackgroundColor, dto.codeBackgroundColor, "code box"),
+            (theme.headerBackgroundColor, dto.headerBackgroundColor, "header band"),
+            (theme.borderColor, dto.borderColor, "border"), (theme.keywordColor, dto.keywordColor, "keyword"),
+            (theme.stringColor, dto.stringColor, "string"), (theme.commentColor, dto.commentColor, "comment"),
+            (theme.numberColor, dto.numberColor, "number"), (theme.typeColor, dto.typeColor, "type"),
+            (theme.checkboxColor, dto.checkboxColor, "checked box"),
+        ]
+        XCTAssertEqual(fields.count, 14)
+        for (drawn, hex, name) in fields {
+            XCTAssertEqual(drawn, Color(hex: hex), "\(name): the file's colour")
+            let a = try XCTUnwrap(NSColor(drawn).usingColorSpace(.sRGB))
+            let b = try XCTUnwrap(NSColor(Color(hex: hex)).usingColorSpace(.sRGB))
+            XCTAssertEqual([a.redComponent, a.greenComponent, a.blueComponent, a.alphaComponent],
+                           [b.redComponent, b.greenComponent, b.blueComponent, b.alphaComponent],
+                           "\(name): component for component")
+        }
+        XCTAssertEqual(theme.name, dto.name)
+        XCTAssertEqual(theme.isDark, dto.isDark)
+        XCTAssertNil(theme.fonts.body)
+        XCTAssertNil(theme.fonts.code)
     }
 
     #if DEBUG
