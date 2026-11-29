@@ -858,22 +858,27 @@ final class ListMarkerTests: XCTestCase {
     /// 1.70 s): a quote's items are read (`ListNesting.read`) only where an
     /// indent needs them — a group's readers from its first line that may
     /// be an item, the body's only for a fence or a rule shape four or more
-    /// columns in — and then once per reader: the definitions pre-pass, the
-    /// quote branch, the body. Counted, never timed (constraint 28).
+    /// columns in — and then once per reader: the quote branch, the
+    /// definitions pre-pass, the body. Counted against the same lines
+    /// outside a quote (the pre-pass reads every line of a document once),
+    /// never timed (constraint 28).
     func testAQuoteReadsItsItemsOnlyWhereAnIndentNeedsThem() {
-        func reads(_ markdown: String) -> Int {
+        func reads(_ lines: [String]) -> Int {
             let before = ListNesting.linesReadForTesting
-            _ = parse(markdown)
+            _ = parse(lines.joined(separator: "\n"))
             return ListNesting.linesReadForTesting - before
         }
+        /// What quoting `lines` adds.
+        func quoteReads(_ lines: [String]) -> Int {
+            reads(lines.map { "> " + $0 }) - reads(lines)
+        }
         let count = 300
-        let plain = (0..<count).map { "> line \($0) of a long quote" }.joined(separator: "\n")
-        let items = (0..<count).map { "> - item \($0)" }.joined(separator: "\n")
-        let ruled = (0..<count).map { [0: "> - item \($0)", 1: ">   text \($0)"][$0 % 3] ?? ">     ***" }
-            .joined(separator: "\n")
-        XCTAssertEqual(reads(plain), 0, "no line may be an item")
-        XCTAssertLessThanOrEqual(reads(items), 2 * count, "the group's two readers")
-        XCTAssertLessThanOrEqual(reads(ruled), 3 * count, "and the body's one")
+        let plain = (0..<count).map { "line \($0) of a long quote" }
+        let items = (0..<count).map { "- item \($0)" }
+        let ruled = (0..<count).map { [0: "- item \($0)", 1: "  text \($0)"][$0 % 3] ?? "    ***" }
+        XCTAssertEqual(quoteReads(plain), 0, "no line may be an item")
+        XCTAssertLessThanOrEqual(quoteReads(items), 2 * count, "the group's two readers")
+        XCTAssertLessThanOrEqual(quoteReads(ruled), 3 * count, "and the body's one")
     }
 
     /// An underline indented four or more columns past the paragraph's
