@@ -1083,6 +1083,32 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
+    /// A link on the line after a hard break — in a paragraph, a quote and a
+    /// table cell (`<br>`) — gets its own rect on its own line, and the one
+    /// before the break keeps its (release 947cadb: a hard break is one drawn
+    /// break).
+    func testALinkAfterAHardBreakHasItsOwnRect() async throws {
+        let pdf = try await export("""
+            First line with [pa](https://example.com/pa)\\
+            second line with [pb](https://example.com/pb)
+
+            > quoted first [qa](https://example.com/qa)\\
+            > quoted second [qb](https://example.com/qb)
+
+            | A |
+            |---|
+            | cell first [ca](https://example.com/ca)<br>cell second [cb](https://example.com/cb) |
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.compactMap { $0.url?.lastPathComponent }, ["pa", "pb", "qa", "qb", "ca", "cb"])
+        let byWord = Dictionary(uniqueKeysWithValues: found.map { ($0.words, $0) })
+        for (before, after) in [("pa", "pb"), ("qa", "qb"), ("ca", "cb")] {
+            let first = try XCTUnwrap(byWord[before], before), second = try XCTUnwrap(byWord[after], after)
+            XCTAssertLessThan(second.rect.maxY, first.rect.midY, "\(after): on the line after \(before)'s")
+            XCTAssertFalse(PrintedLinks.sharesLine(first.rect, second.rect))
+        }
+    }
+
     // MARK: - Every printed kind
 
     /// Every kind of printed text draws its links and gets them: what
