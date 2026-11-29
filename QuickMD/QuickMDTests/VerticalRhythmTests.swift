@@ -2568,6 +2568,113 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(slices.map(\.height), [100, 50, 600, 40, 700, 10])
     }
 
+    /// The page generator paginates block by block (`PrintRhythm.Paginator`,
+    /// J of the 1.17 cost review) and draws every page before the one the
+    /// last block ended on at once: such a page never changes, whatever
+    /// comes after — the heading runs that move (`moveToNewPage`), blocks
+    /// taller than a page cut between lines, tables cut between rows under a
+    /// repeated header, rows taller than a page. For every prefix of a
+    /// thousand mixed blocks (a fixed seed): the slices it made final are
+    /// the whole document's, and the whole document's slices are
+    /// `paginate`'s.
+    func testAPageBeforeTheLastBlocksPageNeverChanges() {
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let pageHeight: CGFloat = 700
+        var blocks: [PrintRhythm.Block] = []
+        for _ in 0..<1000 {
+            switch next(10) {
+            case 0, 1:
+                blocks.append(PrintRhythm.Block(height: CGFloat(20 + next(20)), spacingAbove: CGFloat(10 + next(30)),
+                                                keepsWithNext: true))
+            case 2:
+                // Text taller than a page, cut between its lines (some narrow).
+                let height = CGFloat(800 + next(1400))
+                var block = PrintRhythm.Block(height: height, spacingAbove: CGFloat(next(30)), keepsWithNext: false)
+                block.lineCuts = stride(from: CGFloat(17), to: height, by: 17).map {
+                    PrintRhythm.LineCut(end: $0, start: $0 + (next(4) == 0 ? 0 : 2), isClean: next(4) != 0)
+                }
+                blocks.append(block)
+            case 3:
+                // A table cut between rows, its header repeated; now and then
+                // a row taller than a page, cut between its lines.
+                let rows = (0..<(5 + next(40))).map { _ in CGFloat(next(12) == 0 ? 900 + next(300) : 20 + next(60)) }
+                let head: CGFloat = 30, rule: CGFloat = 1
+                let height = PrintRhythm.tableHeight(header: head, rows: rows, rule: rule)
+                var block = PrintRhythm.Block(height: height, spacingAbove: CGFloat(next(30)), keepsWithNext: false)
+                if let breaks = PrintRhythm.tableBreaks(header: head, rows: rows, rule: rule, total: height) {
+                    block.cuts = breaks.cuts
+                    block.cutOverlap = breaks.cutOverlap
+                    block.repeatedHead = breaks.repeatedHead
+                }
+                var top = head + rule
+                for row in rows {
+                    if row > pageHeight {
+                        block.lineCuts += stride(from: top + 17, to: top + row, by: 17).map {
+                            PrintRhythm.LineCut(end: $0, start: $0 + 1, isClean: next(3) != 0)
+                        }
+                    }
+                    top += row + rule
+                }
+                block.prefersCleanLineCuts = true
+                block.rowContinuationHead = rule + 4
+                blocks.append(block)
+            default:
+                blocks.append(PrintRhythm.Block(height: CGFloat(15 + next(400)), spacingAbove: CGFloat(next(40)),
+                                                keepsWithNext: false))
+            }
+        }
+        let whole = PrintRhythm.paginate(blocks, pageHeight: pageHeight)
+        var paginator = PrintRhythm.Paginator(pageHeight: pageHeight)
+        var checked = 0
+        for block in blocks {
+            paginator.add(block)
+            let final = paginator.slices.filter { $0.page < paginator.page }
+            XCTAssertEqual(final, Array(whole.prefix(final.count)), "after block \(paginator.blocks.count - 1)")
+            XCTAssertTrue(paginator.slices.dropFirst(final.count).allSatisfy { $0.page == paginator.page })
+            checked += final.count
+        }
+        XCTAssertEqual(paginator.slices, whole)
+        XCTAssertGreaterThan(whole.last?.page ?? 0, 300, "hundreds of pages")
+        XCTAssertGreaterThan(whole.filter { $0.head > 0 }.count, 20, "continued tables")
+        XCTAssertGreaterThan(checked, 100_000)
+    }
+
+    /// A heading run that keeps with the next block ends at the page it is
+    /// on (`headingRun`: `last.page == page`), and that check keeps a drawn
+    /// page final (rev-t8 on J): a block of 300, two headings of 400 and a
+    /// block of 400 — the first heading fits under the block on page 0, the
+    /// second starts page 1, the block page 2. A run across the page break
+    /// would be moved whole: the first heading would leave page 0, which
+    /// the one-pass export has already drawn (printed twice), and the block
+    /// would land at 820 on a page of 712. After every block: the pages
+    /// before the paginator's page are what they were, and no slice leaves
+    /// its page.
+    func testAHeadingRunNeverReachesBackToADrawnPage() {
+        let pageHeight: CGFloat = 712
+        let blocks = [PrintRhythm.Block(height: 300, spacingAbove: 0, keepsWithNext: false),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: true),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: true),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: false)]
+        var paginator = PrintRhythm.Paginator(pageHeight: pageHeight)
+        var drawn: [PrintRhythm.Slice] = []
+        for block in blocks {
+            paginator.add(block)
+            XCTAssertEqual(Array(paginator.slices.prefix(drawn.count)), drawn,
+                           "after block \(paginator.blocks.count - 1): a drawn page changed")
+            drawn = paginator.slices.filter { $0.page < paginator.page }
+            for slice in paginator.slices {
+                XCTAssertLessThanOrEqual(slice.y + slice.head + slice.height, pageHeight,
+                                         "block \(slice.block) leaves page \(slice.page)")
+            }
+        }
+        XCTAssertEqual(placed(paginator.slices), ["0@0:0", "1@0:310", "2@1:0", "3@2:0"])
+        XCTAssertEqual(PrintRhythm.paginate(blocks, pageHeight: pageHeight), paginator.slices)
+    }
+
     /// Orbit.md on Letter: `## Configuration` ended page 1 and its table
     /// started page 2.
     func testAHeadingMovesWithTheBlockThatStartsTheNextPage() {
@@ -2883,6 +2990,76 @@ final class VerticalRhythmTests: XCTestCase {
         }
         XCTAssertGreaterThan(inside, 0)
         XCTAssertGreaterThan(atRowCut, 0, "the row after the tall one starts at its row cut")
+    }
+
+    /// K's bound, a RECORDED LIMIT (rev-t8's leftover, the lead's decision
+    /// 2026-11-29): a table's row cut between its lines ends a page at the
+    /// last CLEAN line cut within `minimumStartHere` of the room's end
+    /// (`prefersCleanLineCuts`), so a row of 19 pages whose clean cuts come
+    /// every 2nd, 4th or 5th line takes 21-22 pages where the last cut that
+    /// fits would take 20 — each page ending up to 72 pt higher. Never
+    /// paginated twice to win them back: a clean cut is worth at most 72 pt
+    /// of a page, a row up to 6 000 pt loses nothing, no real document
+    /// does. Pinned so that it stays a bound (the reviewer's input: header
+    /// 30, rows 20 / tall / 20, a line cut every 17 pt): no page of the row
+    /// ends more than `minimumStartHere` above the last line cut that fits
+    /// its room, and the pages are at most the last cut's count x page /
+    /// (page - `minimumStartHere`), rounded up. Clean cuts every 6th and 8th
+    /// line (102 and 136 pt apart, more than the 72) keep a loosened limit
+    /// from passing; there only the pages that continue the row are K's —
+    /// the row's first page is V4's (`tallRowStart`: it runs into the row
+    /// to its last clean cut, or ends at the row cut), and with clean cuts
+    /// 136 pt apart it ends 102 pt above the last cut (596 against 698),
+    /// where it ended at the row cut (52) before V4.
+    func testACleanCutCostsARowsPageAtMostMinimumStartHere() throws {
+        let pageHeight: CGFloat = 712, header: CGFloat = 30, rule: CGFloat = 1
+        var outcomes: [String] = []
+        for every in [2, 3, 4, 5, 6, 8] {
+            for tall: CGFloat in [3000, 6000, 13000] {
+                let rows: [CGFloat] = [20, tall, 20]
+                let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+                let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+                var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+                block.cuts = breaks.cuts
+                block.cutOverlap = breaks.cutOverlap
+                block.repeatedHead = breaks.repeatedHead
+                block.prefersCleanLineCuts = true
+                block.rowContinuationHead = rule + 4
+                let top = header + rule + 20 + rule
+                block.lineCuts = stride(from: top + 17, to: top + tall - 4, by: 17).enumerated().map {
+                    PrintRhythm.LineCut(end: $0.element, start: $0.element, isClean: ($0.offset + 1) % every == 0)
+                }
+                var lastCut = block
+                lastCut.prefersCleanLineCuts = false
+                let slices = PrintRhythm.paginate([block], pageHeight: pageHeight)
+                let pages = (slices.last?.page ?? 0) + 1
+                let lastCutPages = (PrintRhythm.paginate([lastCut], pageHeight: pageHeight).last?.page ?? 0) + 1
+                let label = "clean every \(every), row \(Int(tall)) pt"
+                XCTAssertLessThanOrEqual(pages, Int((CGFloat(lastCutPages) * pageHeight
+                                                     / (pageHeight - PrintRhythm.minimumStartHere)).rounded(.up)), label)
+                var ends = 0
+                for slice in slices {
+                    let end = slice.offset + slice.height
+                    guard block.lineCuts.contains(where: { abs($0.end - end) <= 0.001 }),
+                          every <= 5 || slice.offset > 0 else { continue }
+                    let room = pageHeight - slice.y - slice.head
+                    let fits = try XCTUnwrap(block.lineCuts.last { $0.end > slice.offset && $0.end <= slice.offset + room })
+                    XCTAssertLessThanOrEqual(fits.end - end, PrintRhythm.minimumStartHere,
+                                             "\(label): the page \(slice.page) ends at \(end), the last cut fits at \(fits.end)")
+                    ends += 1
+                }
+                XCTAssertGreaterThanOrEqual(ends, lastCutPages - 2, "\(label): the row's pages end at its line cuts")
+                outcomes.append("\(every)/\(Int(tall)): \(pages) vs \(lastCutPages)")
+            }
+        }
+        // The limit itself, as recorded: rows up to 6 000 pt lose nothing,
+        // the 19-page row 1-2 pages with clean cuts every 2nd, 4th or 5th line.
+        XCTAssertEqual(outcomes, ["2/3000: 5 vs 5", "2/6000: 10 vs 10", "2/13000: 21 vs 20",
+                                  "3/3000: 5 vs 5", "3/6000: 10 vs 10", "3/13000: 20 vs 20",
+                                  "4/3000: 5 vs 5", "4/6000: 10 vs 10", "4/13000: 22 vs 20",
+                                  "5/3000: 5 vs 5", "5/6000: 10 vs 10", "5/13000: 21 vs 20",
+                                  "6/3000: 5 vs 5", "6/6000: 10 vs 10", "6/13000: 22 vs 20",
+                                  "8/3000: 5 vs 5", "8/6000: 10 vs 10", "8/13000: 21 vs 20"])
     }
 
     /// V4 for rows: a row taller than a page starts in the room left below
