@@ -249,16 +249,29 @@ enum PrintedText {
 
     /// The paragraphs of `attributed`, without their newlines; a string
     /// ending in a newline ends with an empty one (`Text` draws that line).
-    private static func paragraphs(of attributed: AttributedString) -> [Range<AttributedString.Index>] {
+    /// Read scalar by scalar (J of the 1.17 cost review): a search by
+    /// characters breaks graphemes all the way, and in a long footnote list
+    /// that walk was most of print's paragraph work. The same paragraphs: a
+    /// newline is a character of its own (Unicode breaks before and after
+    /// it), except after a carriage return — CR LF is ONE character, which
+    /// the search by characters never took for a newline.
+    static func paragraphs(of attributed: AttributedString) -> [Range<AttributedString.Index>] {
         var result: [Range<AttributedString.Index>] = []
-        var start = attributed.startIndex
-        let characters = attributed.characters
-        while true {
-            let end = characters[start...].firstIndex(of: "\n") ?? attributed.endIndex
-            result.append(start..<end)
-            guard end < attributed.endIndex else { break }
-            start = characters.index(after: end)
+        let scalars = attributed.unicodeScalars
+        var start = scalars.startIndex
+        var index = start
+        var previous: Unicode.Scalar?
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            let next = scalars.index(after: index)
+            if scalar == "\n" && previous != "\r" {
+                result.append(start..<index)
+                start = next
+            }
+            previous = scalar
+            index = next
         }
+        result.append(start..<attributed.endIndex)
         return result
     }
 
