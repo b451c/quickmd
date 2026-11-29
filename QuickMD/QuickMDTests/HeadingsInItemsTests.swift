@@ -466,7 +466,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["``` x y", "z"])
     }
 
-    /// rev-t5a on f67c4fb, 2 — the owner's decision, a deliberate difference
+    /// rev-t5a on f67c4fb, 2 — the lead's decision, a deliberate difference
     /// from GitHub: a bare CLOSING fence left of the item's text (same
     /// character, at least as long, nothing after it, within three columns
     /// of its own container) still closes the item's fence, as release

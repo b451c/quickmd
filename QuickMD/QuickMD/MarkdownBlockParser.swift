@@ -3166,7 +3166,7 @@ struct MarkdownBlockParser: Sendable {
     /// character, at least as long, nothing after it) within three columns
     /// of its own container (`containerColumn`: the item the line reaches,
     /// 0 at the top level): that closes the fence and is consumed, and the
-    /// list goes on, as release read it (owner's decision 2026-11-29, a
+    /// list goes on, as release read it (the lead's decision 2026-11-29, a
     /// deliberate difference from GitHub: a misindented closer is a common
     /// slip, and one such line must not turn the rest of a document into
     /// code). Its cost: `- a⏎  ```⏎  x⏎```⏎top⏎```` reads as release reads it
