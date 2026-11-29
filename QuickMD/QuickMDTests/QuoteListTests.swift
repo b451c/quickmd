@@ -788,15 +788,59 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(codeRanges(alert).count, 1)
     }
 
+    /// A quoted Makefile keeps its recipe's tab in the code box: the box's
+    /// line is "\tcc main.c" (only the tab a `>` takes its optional space
+    /// from stands for spaces, `expandingQuoteTabs(_:codeLine:)`), and a
+    /// selection over the body copies the tab, plain text and RTF.
+    func testAQuotedMakefileKeepsItsTabInTheBox() throws {
+        let body = try quoteBody("> ```make\n> all:\n> \tcc main.c\n> ```")
+        XCTAssertEqual(lines(body), ["all:", "\tcc main.c"])
+        let box = try XCTUnwrap(codeRanges(body).first)
+        XCTAssertEqual(codeRanges(body).count, 1)
+        XCTAssertEqual((body.string as NSString).substring(with: box), "all:\n\tcc main.c")
+        let output = DocumentCopyBuilder.build([.text(body)])
+        XCTAssertEqual(output.plain, "all:\n\tcc main.c")
+        XCTAssertEqual(output.rtf.string, "all:\n\tcc main.c")
+    }
+
+    /// A fence four or more columns past its container opens no box (a
+    /// fence is indented three columns at most, `readingQuoteBody`): past a
+    /// quoted paragraph, past a quoted item's text, in an alert — the line
+    /// goes on with the paragraph (two backtick lines a code span over the
+    /// text between, tildes their characters). A tab after the `>` is the spaces it stands for: `>⇥```` is
+    /// two columns in, a fence, and opens the box.
+    func testAFenceFourColumnsInOpensNoBoxAndATabbedOneDoes() throws {
+        for (markdown, shown) in [("> c\n>     ```\n>     x\n>     ```\n> d", ["c x d"]),
+                                  ("> - a\n>       ```\n>       x\n>       ```", ["• a x"]),
+                                  ("> [!NOTE]\n> c\n>     ~~~\n>     x\n>     ~~~", ["c ~~~ x ~~~"])] {
+            let body = try quoteBody(markdown)
+            XCTAssertEqual(lines(body), shown, markdown.debugDescription)
+            XCTAssertEqual(codeRanges(body), [], "no box: \(markdown.debugDescription)")
+        }
+        // Three columns past the item's text: a fence, the box.
+        XCTAssertEqual(codeRanges(try quoteBody("> - a\n>\n>      ```\n>      x\n>      ```")).count, 1)
+        let tabbed = try quoteBody(">\t```\n>\tx = 1\n>\t```")
+        XCTAssertEqual(lines(tabbed), ["x = 1"])
+        XCTAssertEqual(codeRanges(tabbed).count, 1, "a box")
+        XCTAssertEqual(signature(tabbed), signature(try quoteBody(">   ```\n>   x = 1\n>   ```")))
+    }
+
     /// A fence that is the body's FIRST line keeps its indent (`quoteBody`),
     /// so the indent comes off its lines as after a text line (CommonMark;
-    /// GitHub draws "code" and "x"), four columns in too. Until the fix the
-    /// first line was trimmed and its lines kept the indent (" code").
+    /// GitHub draws "code" and "x"). Until the fix the first line was
+    /// trimmed and its lines kept the indent (" code"). Four columns in a
+    /// first line shaped like a fence opens none (a fence is indented three
+    /// columns at most, `readingQuoteBody`): it keeps its indent all the
+    /// same, so the body's reading still sees four columns, and is a
+    /// paragraph's first line, which a quote keeps as written
+    /// (`paragraphLine`) — "    " and the code span "a", no box.
     func testAQuotesFirstLineFenceTakesItsIndentOffItsLines() throws {
         XCTAssertEqual(lines(try quoteBody(">  ```\n>  code\n>  ```")), ["code"])
         XCTAssertEqual(lines(try quoteBody(">  ```\n>    code\n>  ```")), ["  code"])
         XCTAssertEqual(lines(try quoteBody("> [!NOTE]\n>   ```\n>   x\n>   ```")), ["x"])
-        XCTAssertEqual(lines(try quoteBody(">     ```\n>     a\n>     ```")), ["a"])
+        let fourIn = try quoteBody(">     ```\n>     a\n>     ```")
+        XCTAssertEqual(lines(fourIn), ["    a"])
+        XCTAssertEqual(codeRanges(fourIn), [], "no box")
         XCTAssertEqual(lines(try quoteBody("> t\n>  ```\n>  code\n>  ```")), ["t", "code"])
         // The body the footnote numbering reads too keeps the opening's indent.
         XCTAssertEqual(MarkdownBlockParser.quoteBodyDrawn([" ```", " code", " ```"], level: 1), " ```\n code\n ```")
@@ -1462,6 +1506,26 @@ final class QuoteListTests: XCTestCase {
         for markdown in ["> ---\n> a", "> # Title\n> ---", "> a\n>\n> ---"] {
             XCTAssertTrue(try quoteBody(markdown).string.contains(Self.dashRule), markdown.debugDescription)
         }
+    }
+
+    /// Which lines are rules is the body's reading's (release 86be69d,
+    /// `readingQuoteBody`): a rule shape four or more columns past its
+    /// container is text, never a rule line here — past the body's margin
+    /// (`> c⏎>     ***` is "c ***", GitHub `<p>c\n***</p>`), past a quoted
+    /// item's text — and a lazy rule line after a quoted item is the item's
+    /// text (`> - a⏎    ***`, GitHub `<li>a\n***</li>`). With its markers,
+    /// two columns past the item's text, it is the item's rule.
+    func testARuleShapeTheBodyReadsAsTextIsNoRule() throws {
+        for (markdown, shown) in [("> c\n>     ***", ["c ***"]),
+                                  ("> [!NOTE]\n> c\n>     ___", ["c ___"]),
+                                  ("> - a\n>       ***", ["• a ***"]),
+                                  ("> - a\n    ***", ["• a ***"]),
+                                  ("> - a\n    - - -", ["• a - - -"])] {
+            let body = try quoteBody(markdown)
+            XCTAssertEqual(lines(body), shown, markdown.debugDescription)
+            XCTAssertFalse(body.string.contains("─"), markdown.debugDescription)
+        }
+        XCTAssertEqual(lines(try quoteBody("> - a\n>     ***")), ["• a", "    " + Self.dashRule], "the item's rule")
     }
 
     /// The rule's height is layout: the measurer's height is the text
