@@ -1288,9 +1288,11 @@ final class RendererTests: XCTestCase {
         assertNoComment(c, "c", "i--; ")
     }
 
-    /// A false opener costs at most its own line: a `/*` (or PowerShell's
-    /// `<#`) with no closing after it in the block opens nothing, so one
-    /// stray opener never greys the rest of the block.
+    /// An opener with no closing after it costs at most its own line: a
+    /// `/*` (or PowerShell's `<#`) whose closing is nowhere after it in the
+    /// block opens nothing, so such a stray opener never greys the rest of
+    /// the block. (A false opener that does find a closing runs to it; the
+    /// walk knows those only by where they stand: regex literals, below.)
     func testAFalseOpenerCostsAtMostItsLine() {
         let swift = "let a = 1 /* never closed\nlet b = \"x\"\nlet c = 2"
         XCTAssertFalse(roles(swift, "swift").contains("c"))
@@ -1300,6 +1302,182 @@ final class RendererTests: XCTestCase {
         assertRole(powershell, "powershell", "# never closed", "c")
         assertNoComment(powershell, "powershell", "$a = \"x\"")
         assertRole(powershell, "powershell", "\"x\"", "s")
+    }
+
+    /// A `/*` inside a JavaScript regex literal opens nothing (review
+    /// rev-t10: it ran to a later doc comment's `*/`, and the lines between
+    /// lost their colours). The regex line and the lines after it draw as
+    /// 947cadb drew them; the doc comment is a comment.
+    func testARegexLiteralHoldingACommentOpenerOpensNone() {
+        let code = "const re = /[/*]/g;\nfunction f() { return \"x\"; }\n/** Doc */"
+        let docStart = (code as NSString).range(of: "/** Doc */").location
+        for language in ["js", "ts"] {
+            XCTAssertEqual(String(roles(code, language).prefix(docStart)), String(Self.rolesBefore(code).prefix(docStart)),
+                           "```\(language): the lines before the doc comment")
+            assertNoComment(code, language, "const re = /[/*]/g;")
+            assertRole(code, language, "\"x\"", "s")
+            assertRole(code, language, "/** Doc */", "c")
+        }
+        // Where a `/` begins a regex: after `=`, `(`, `=>`, at the block's
+        // start; never after a name, `)` or `<` (a JSX tag).
+        let quote = "x = /\"/; y = \"q\""
+        assertRole(quote, "js", "\"q\"", "s")
+        assertNoComment(quote, "js", "x = /\"/; ")
+        let arrow = "list.filter(s => /^[/*]/.test(s)) // c\nlet n = 1 /* d */ / 2"
+        assertNoComment(arrow, "js", "list.filter(s => /^[/*]/.test(s)) ")
+        assertRole(arrow, "js", "// c", "c")
+        assertNoComment(arrow, "js", "let n = 1 ")
+        assertRole(arrow, "js", "/* d */", "c")
+        let jsx = "<Input value={v} /> {/* c */}\n<p>x</p> {\"a\"}"
+        assertRole(jsx, "jsx", "/* c */", "c")
+        assertRole(jsx, "jsx", "\"a\"", "s")
+        let postfix = "let h = a++ / 2 // half\nlet k = i-- / 2 // more"
+        assertRole(postfix, "js", "// half", "c")
+        assertRole(postfix, "js", "// more", "c")
+        // Each regex reads as one: its quote or slashes open nothing.
+        for code in ["return /'/", "a: /\"/", "f(s => /'/)", "/[//]/ // c", "/=/ // c"] {
+            XCTAssertFalse(roles(code, "js").contains("s"), "```js: \(code)")
+        }
+        assertRole("/[//]/ // c", "js", "// c", "c")
+        assertNoComment("/[//]/ // c", "js", "/[//]/ ")
+        assertRole("b = a /= 2 // c", "js", "// c", "c")
+    }
+
+    /// A line that starts with `/` continues the line before it, as
+    /// JavaScript reads it (no semicolon is inserted before a `/`; review
+    /// rev-t10: dprint puts the operator first on the next line, and
+    /// `/ count /` was read as a regex): after an operand it divides, after
+    /// `;` or an operator it begins a regex, and blank lines and comments
+    /// between do not count.
+    func testALineStartingWithASlashContinuesTheLineBefore() {
+        let dprint = "const total = price\n  / count // per item\nx = {}\n/ 2 // c"
+        for language in ["js", "ts"] {
+            assertRole(dprint, language, "// per item", "c")
+            assertNoComment(dprint, language, "  / count ")
+            assertRole(dprint, language, "// c", "c")
+        }
+        let regex = "let a = 1;\n// the pattern\n\n/\"/.test(s) \"q\"\n/** Doc */"
+        assertNoComment(regex, "js", "/\"/.test(s) ")
+        assertRole(regex, "js", "\"q\"", "s")
+        assertRole(regex, "js", "/** Doc */", "c")
+    }
+
+    /// A `/*` inside a `[…]` that opens right after a `/` (or `/^`) opens
+    /// nothing: that class belongs to a regex the walk does not step over
+    /// (after `)` in JavaScript, Swift's regex literal), and its `/*` ran to
+    /// a later `*/` (review rev-t10; right at 947cadb, which had no `/* */`).
+    /// Brackets elsewhere hold real comments.
+    func testAClassRightAfterASlashHoldsNoBlockComment() {
+        for (language, code) in [("js", "if (ok) /[/*]/.test(s)\nlet t = \"x\" /* real */"),
+                                 ("js", "if (ok) /^[/*]/.test(s)\nlet t = \"x\" /* real */"),
+                                 ("swift", "let r = /[/*]/\nlet t = \"x\" /* real */")] {
+            assertNoComment(code, language, "[/*]/")
+            assertRole(code, language, "\"x\"", "s")
+            assertRole(code, language, "/* real */", "c")
+        }
+        let c = "a[0] = b; /* c */ x[1] /* d */\nint y = z/2; /* e */"
+        assertRole(c, "c", "/* c */", "c")
+        assertRole(c, "c", "/* d */", "c")
+        assertRole(c, "c", "/* e */", "c")
+        // A `\` escapes the next unit: `\\]` closes the class, `\]` does not.
+        assertRole("if (ok) /[\\\\]/.test(s) /* c */", "js", "/* c */", "c")
+        assertRole("let r = /[\\\\]/ /* c */", "swift", "/* c */", "c")
+        let escaped = "if (ok) /[\\]/*]/.test(s) /* c */"
+        assertNoComment(escaped, "js", "[\\]/*]/.test(s) ")
+        assertRole(escaped, "js", "/* c */", "c")
+    }
+
+    /// A `<<` inside shell arithmetic is a shift and opens no heredoc, even
+    /// when a later line is its right operand alone (review rev-t10: the
+    /// lines between lost their comments).
+    func testAShiftInArithmeticOpensNoHeredoc() {
+        let code = "echo $(( a << b ))\n# c1\nb\n(( x = a << y ))\n# c2\ny\ncat <<EOF\n# body\nEOF"
+        assertRole(code, "bash", "# c1", "c")
+        assertRole(code, "bash", "# c2", "c")
+        assertNoComment(code, "bash", "# body")
+    }
+
+    /// `#` is a line comment again in a ```sql block (MySQL's) and in
+    /// AppleScript (review rev-t10: the comment table had dropped it). In
+    /// a generic sql block it is one where it begins the line or stands
+    /// alone after white space; touching a word it stays code (a T-SQL
+    /// temporary table, PostgreSQL's `#>`).
+    func testAHashCommentInSQLAndAppleScriptIsAComment() {
+        let sql = "# mysql note\nselect * from #temp where a #> b; # trailing"
+        assertRole(sql, "sql", "# mysql note", "c")
+        assertRole(sql, "sql", "# trailing", "c")
+        assertNoComment(sql, "sql", "select * from #temp where a #> b; ")
+        let applescript = "# note\nset x to \"a\" # more"
+        assertRole(applescript, "applescript", "# note", "c")
+        assertRole(applescript, "applescript", "\"a\"", "s")
+        assertRole(applescript, "applescript", "# more", "c")
+    }
+
+    /// A label before `//` is no URL scheme (review rev-t10: `default:`
+    /// read as one, and the comment after it lost its colour): a URL has
+    /// its next character right after `://`, never a blank or the line's
+    /// end. `/*` after a `:` is no URL either. A real URL stays uncoloured.
+    func testALabelBeforeACommentIsNoURLScheme() {
+        let c = "switch (x) {\ndefault:// fall\ncase X:/* two */ break;\n}\nhttp://x\nchar *u = \"https://a/b\";"
+        assertRole(c, "c", "// fall", "c")
+        assertRole(c, "c", "/* two */", "c")
+        assertNoComment(c, "c", "http://x")
+        assertRole(c, "c", "\"https://a/b\"", "s")
+        assertNoComment(c, "c", "char *u = \"https://a/b\";")
+    }
+
+    /// Make reads `#` as a comment anywhere unless written `\#` (review
+    /// rev-t10: `-O2#c` lost its comment); a recipe line (a tab first) is
+    /// the shell's, where `a#b` holds none.
+    func testAHashAnywhereInAMakefileLineIsAComment() {
+        let make = "CFLAGS = -O2#c\nFOO = a\\#b # d\nall:\n\techo a#b # e"
+        assertRole(make, "make", "#c", "c")
+        assertNoComment(make, "make", "CFLAGS = -O2")
+        assertNoComment(make, "make", "FOO = a\\#b ")
+        assertRole(make, "make", "# d", "c")
+        assertNoComment(make, "make", "\techo a#b ")
+        assertRole(make, "make", "# e", "c")
+    }
+
+    /// A shell here-document's body opens no comment and its strings are
+    /// strings, as 947cadb drew them (review rev-t10: `# Title "x"` was one
+    /// comment): every opener form, the body ending at the terminator line,
+    /// two bodies of one line in order. A `<<` whose terminator line never
+    /// comes opens nothing, so the rest of the block is read as without it.
+    func testAHeredocBodyOpensNoComment() {
+        for opener in ["<<EOF", "<<-EOF", "<<'EOF'", "<<\"EOF\"", "<< EOF"] {
+            let tabs = opener.hasPrefix("<<-") ? "\t" : ""
+            let code = "cat \(opener)\n\(tabs)# Title \"x\"\n\(tabs)EOF\necho a # c"
+            assertNoComment(code, "bash", "# Title \"x\"")
+            assertRole(code, "bash", "\"x\"", "s")
+            assertRole(code, "bash", "# c", "c")
+        }
+        // B's body starts after A's terminator: the `B` inside A's body is
+        // A's text, not B's terminator.
+        let two = "cat <<A <<'B'\n# a\nB\nA\n# b \"y\"\nB\n# after"
+        assertNoComment(two, "sh", "# a\nB\nA\n# b \"y\"\nB\n")
+        assertRole(two, "sh", "\"y\"", "s")
+        assertRole(two, "sh", "# after", "c")
+        // The body's strings end inside it: an apostrophe there does not
+        // reach the code after the terminator.
+        let apostrophe = "cat <<EOF\ndon't\nEOF\necho 'x' # c"
+        assertNoComment(apostrophe, "bash", "don't\nEOF\n")
+        assertRole(apostrophe, "bash", "'x'", "s")
+        assertRole(apostrophe, "bash", "# c", "c")
+        // No terminator line: nothing changes.
+        let open = "cat <<EOF\n# no end\necho $((1 << 2)) # c"
+        assertRole(open, "bash", "# no end", "c")
+        assertRole(open, "bash", "# c", "c")
+    }
+
+    /// A `#` inside a word opens no comment in a shell, inside `$( … )`
+    /// too: `$((2#101))` is a number in base 2 (it was a doubtful opener,
+    /// kept as a comment to the line's end). A `#` after white space
+    /// there keeps the old handling.
+    func testAHashInsideAWordInCommandSubstitutionOpensNone() {
+        assertNoComment("echo $((2#101))", "bash", "echo $((2#101))")
+        assertNoComment("x=$(echo a#b)", "bash", "x=$(echo a#b)")
+        assertRole("x=$(date # now)", "bash", "# now)", "c")
     }
 
     /// What the rule does not reach is drawn as before (the 1.16
@@ -1339,7 +1517,12 @@ final class RendererTests: XCTestCase {
     /// The scan stays linear on the inputs that could make it search again
     /// and again (rev-pc): runs of one quote, of slashes, 12 500 `/*` with
     /// no `*/`, an unclosed `/*` over 48 000 lines, 48 000 short Python
-    /// lines, a session's prompts, a shell's `$( # …`, unclosed `"${`.
+    /// lines, a session's prompts, a shell's `$( # …`, unclosed `"${`; and
+    /// (rev-t10) regex literals holding `/*` before one late `*/`, a line of
+    /// regex classes that never close, many here-documents, one without its
+    /// terminator, many stray `<<` with distinct words, a long Make recipe
+    /// line of `#`, operator-first lines, line-start `/` after comments,
+    /// arithmetic shifts before their operand's line, a line of `/[/*`.
     func testTheScanIsLinear() {
         let inputs: [(String, String, Int, (Int) -> String)] = [
             ("all \"", "swift", 12_500, { String(repeating: "\"", count: $0) }),
@@ -1353,6 +1536,17 @@ final class RendererTests: XCTestCase {
             ("$( #", "bash", 12_500, { "x=$(" + String(repeating: "a # ", count: $0) + ")" }),
             ("unclosed ${", "kotlin", 12_500, { String(repeating: "\"${a ", count: $0) }),
             ("closed ${", "kotlin", 6_000, { String(repeating: "\"${a + \"b\"}\" ", count: $0) }),
+            // rev-t10: regex literals, here-documents, Make's recipe lines.
+            ("regexes holding /*", "js", 3_000, { String(repeating: "x = /[/*]/g;\n", count: $0) + "/* late */" }),
+            ("unclosed regex classes", "js", 12_500, { "= " + String(repeating: "/[ ", count: $0) }),
+            ("heredocs", "bash", 2_000, { String(repeating: "cat <<EOF\n# t \"x\"\nEOF\n", count: $0) }),
+            ("unterminated heredoc", "bash", 6_000, { "cat <<EOF\n" + String(repeating: "# t \"x\"\n", count: $0) }),
+            ("stray <<", "bash", 2_000, { n in (0..<n).map { "echo $((a << b\($0))) # c\n" }.joined() }),
+            ("recipe #", "make", 12_500, { "\t" + String(repeating: "a#", count: $0) }),
+            ("operator-first lines", "js", 3_000, { String(repeating: "const t = price\n  / count // c\n", count: $0) }),
+            ("/ after comments", "js", 3_000, { String(repeating: "x = 1; // note\n\n/\"/.test(s) /* c */\n", count: $0) }),
+            ("shifts", "bash", 3_000, { String(repeating: "echo $(( a << b ))\n", count: $0) + "b\n" }),
+            ("slash classes", "swift", 12_500, { String(repeating: "x /[/* ", count: $0) }),
         ]
         for (name, language, small, make) in inputs {
             let cost = CostScaling.compare(small: small, limit: 24) { n in
