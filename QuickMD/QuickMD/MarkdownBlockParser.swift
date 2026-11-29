@@ -275,7 +275,8 @@ struct MarkdownBlockParser: Sendable {
                 }
                 closeFootnote(ending: line)
             }
-            let trimmed = Self.markerLine(line)
+            // A quote line's markers as CommonMark reads them (`quoteMarkerLine`).
+            let trimmed = Self.quoteMarkerLine(line)
             if let open = commentOpensAt, open.line == originalIndex {
                 verbatim.openComment(column: open.column)
                 commentOpensAt = nil
@@ -1132,7 +1133,7 @@ struct MarkdownBlockParser: Sendable {
                 while i < lines.count {
                     // The predicate the branch was entered on (`markerLine`),
                     // so the first line is always taken.
-                    let qLine = Self.markerLine(lines[i])
+                    let qLine = Self.quoteMarkerLine(lines[i])
                     guard qLine.hasPrefix(">") else { break }
 
                     // Count nesting level (number of leading > chars)
@@ -1193,7 +1194,7 @@ struct MarkdownBlockParser: Sendable {
                         // any line is its text, read after the group's own
                         // markers (`DefinitionPlacement` reads it so too).
                         if tip.inComment, commentCloserFollows(lineMap[i]) {
-                            let marked = Self.markerLine(lines[i])
+                            let marked = Self.quoteMarkerLine(lines[i])
                             let content = String(DefinitionPlacement.quoteContent(of: marked, level: groupLevel))
                             var after = tip
                             let comment = after.take(content)
@@ -1212,7 +1213,7 @@ struct MarkdownBlockParser: Sendable {
                             i += 1
                             continue
                         }
-                        let nextLine = Self.markerLine(lines[i])
+                        let nextLine = Self.quoteMarkerLine(lines[i])
                         guard nextLine.hasPrefix(">") else {
                             // No marker: a lazy continuation of the paragraph
                             // the group ends in (CommonMark), or the quote's end.
@@ -1744,6 +1745,53 @@ struct MarkdownBlockParser: Sendable {
     /// for one decision once hung the parser (a quote marker after U+00A0).
     static func markerLine(_ line: String) -> String {
         line.trimmingCharacters(in: spacesAndTabs)
+    }
+
+    /// A quote line's `markerLine`, its markers read as CommonMark reads
+    /// them (`expandingQuoteTabs`): what every reader of a quote line's `>`
+    /// markers and the text after them reads — the quote branch and the
+    /// definitions pre-pass alike.
+    static func quoteMarkerLine(_ line: String) -> String {
+        markerLine(expandingQuoteTabs(line))
+    }
+
+    /// `line` with every tab among its quote markers — the spaces and tabs
+    /// before, between and right after its `>`s — as the spaces it stands
+    /// for (to the next multiple of 4 on the source line); `line` itself
+    /// when it has no `>` there or no tab. CommonMark expands such a tab
+    /// where it stands, so a `>` right before it takes its optional space
+    /// from it: `>⇥***` is `>␣␣␣***`, the text two columns into the body (a
+    /// rule line), where the raw tab, read later from the body's margin,
+    /// made four (text). Spaces are counted as they are, so a line without
+    /// a tab there reads exactly as before.
+    static func expandingQuoteTabs(_ line: String) -> String {
+        let bytes = line.utf8
+        var end = bytes.startIndex
+        var hasMarker = false
+        var hasTab = false
+        scan: while end < bytes.endIndex {
+            switch bytes[end] {
+            case UInt8(ascii: ">"): hasMarker = true
+            case UInt8(ascii: "\t"): hasTab = true
+            case UInt8(ascii: " "): break
+            default: break scan
+            }
+            end = bytes.index(after: end)
+        }
+        guard hasMarker, hasTab else { return line }
+        var expanded = ""
+        var column = 0
+        for byte in bytes[..<end] {
+            if byte == UInt8(ascii: "\t") {
+                let width = 4 - column % 4
+                expanded += String(repeating: " ", count: width)
+                column += width
+            } else {
+                expanded.unicodeScalars.append(Unicode.Scalar(byte))
+                column += 1
+            }
+        }
+        return expanded + line[end...]
     }
 
     /// A quote line's text after its `>` markers — `afterMarkers`, read on
@@ -3347,7 +3395,7 @@ struct MarkdownBlockParser: Sendable {
                            containerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             quoteLine = nil
             if continuesQuoteComment, var tip = quote {
-                let marker = MarkdownBlockParser.markerLine(line)
+                let marker = MarkdownBlockParser.quoteMarkerLine(line)
                 let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
                 if tip.endsQuote(onUnmarked: marker, closing: comment) {
                     // The text after its `-->` is outside the quote: a
@@ -3364,7 +3412,7 @@ struct MarkdownBlockParser: Sendable {
                 quote = nil
                 return nil
             }
-            let marker = MarkdownBlockParser.markerLine(line)
+            let marker = MarkdownBlockParser.quoteMarkerLine(line)
             if marker.hasPrefix(">") {
                 let (level, content) = Self.quoteMarkers(of: marker)
                 var tip = quote ?? QuoteTip()
