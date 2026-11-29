@@ -1192,6 +1192,31 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
+    /// K of the rev-t8 delta review: a formula's taller line in one cell
+    /// puts the cells out of phase (their clean gaps far apart) and costs
+    /// no page: the table takes as many pages as without the formula (a
+    /// clean cut taken anywhere ended page 1 at 274 pt instead of 699, a
+    /// page more), and no word's ink is cut.
+    func testAFormulaInATallRowsCellCostsNoPage() async throws {
+        let formula = "$\\frac{\\frac{a}{b}}{c}$"
+        for (after, count) in [(60, 600), (200, 600), (120, 618)] {
+            let plain = words("xa", count), other = words("xb", count).joined(separator: " ")
+            func table(_ cell: [String]) -> String {
+                "| A | B |\n|---|---|\n| " + cell.joined(separator: " ") + " | " + other + " |"
+            }
+            var withFormula = plain
+            withFormula.insert(formula, at: after)
+            let label = "formula after word \(after), \(count)/\(count)"
+            let pdf = try await exported(table(withFormula))
+            let without = try await exported(table(plain))
+            XCTAssertEqual(pdf.pageCount, without.pageCount, "\(label): no page more")
+            let all = plain + words("xb", count)
+            let printed = try printedPages(in: pdf, words: all)
+            XCTAssertEqual(all.filter { printed[$0] == nil }, [], "\(label): lost")
+            XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }.prefix(4), [], "\(label): printed on two pages")
+        }
+    }
+
     /// G of the rev-t8 review: a page that continues a row between its
     /// lines draws the rule under the repeated header band and keeps the
     /// row's air (`PrintedGrid.rowVerticalPadding`) between that rule and
@@ -1449,22 +1474,27 @@ final class PrintCutTests: XCTestCase {
 
     /// E of the rev-t8 review: a table whose rows are cut between their
     /// lines (`prefersCleanLineCuts`) ends a page at the last CLEAN line cut
-    /// that fits — two cells in different fonts share a clean gap only now
-    /// and then, and a narrow gap between them puts a line in the text of
-    /// both pages; with no clean one, the last gap; a block of text keeps
-    /// the last gap, clean or not.
+    /// that fits within `minimumStartHere` of the room's end — two cells in
+    /// different fonts share a clean gap only now and then, and a narrow gap
+    /// between them puts a line in the text of both pages. A clean cut
+    /// higher up is not taken (K of the delta review: page 1 of a table
+    /// ended at 274 pt instead of 699, a page more): the last gap, as a
+    /// block of text keeps, clean or not.
     func testATablesRowEndsAPageAtACleanCutWhenOneFits() {
         let cuts = [PrintRhythm.LineCut(end: 300, start: 302, isClean: true),
-                    PrintRhythm.LineCut(end: 560, start: 560, isClean: false),
-                    PrintRhythm.LineCut(end: 990, start: 990, isClean: false)]
-        var row = PrintRhythm.Block(height: 1500, spacingAbove: 0, keepsWithNext: false)
+                    PrintRhythm.LineCut(end: 640, start: 642, isClean: true),
+                    PrintRhythm.LineCut(end: 680, start: 680, isClean: false),
+                    PrintRhythm.LineCut(end: 900, start: 902, isClean: true),
+                    PrintRhythm.LineCut(end: 1300, start: 1300, isClean: false)]
+        var row = PrintRhythm.Block(height: 2500, spacingAbove: 0, keepsWithNext: false)
         row.lineCuts = cuts
-        XCTAssertEqual(PrintRhythm.paginate([row], pageHeight: 700).map(\.height).first, 560, "text: the last gap")
+        XCTAssertEqual(PrintRhythm.paginate([row], pageHeight: 700).map(\.height).first, 680, "text: the last gap")
         row.prefersCleanLineCuts = true
         let slices = PrintRhythm.paginate([row], pageHeight: 700)
-        XCTAssertEqual(slices.first?.height, 300, "a table's row: the clean cut")
-        XCTAssertEqual(slices.dropFirst().first?.offset, 302)
-        XCTAssertEqual(slices.dropFirst().first?.height, 990 - 302, "no clean one fits: the last gap")
+        XCTAssertEqual(slices.first?.height, 640, "a table's row: the clean cut 60 pt above the room's end")
+        XCTAssertEqual(slices.dropFirst().first?.offset, 642)
+        XCTAssertEqual(slices.dropFirst().first?.height, 1300 - 642,
+                       "the clean cut 440 pt above the room's end is not taken: the last gap")
     }
 
     /// Pagination: a block of text ends each slice at the last gap that

@@ -614,10 +614,11 @@ enum PrintRhythm {
         /// no rule). Set for a table only.
         var rowContinuationHead: CGFloat = 0
         /// A table whose rows are cut between their lines: a page ends at
-        /// the last CLEAN line cut that fits, when one does, not at the last
-        /// gap — two cells in different fonts share a clean gap only now and
-        /// then (E of the rev-t8 review: between those, the narrow gaps they
-        /// share put a line in the text of both pages).
+        /// the last CLEAN line cut that fits within `minimumStartHere` of the
+        /// room's end, when one does, not at the last gap — two cells in
+        /// different fonts share a clean gap only now and then (E of the
+        /// rev-t8 review: the narrow gaps they share put a line in the text
+        /// of both pages). Farther up, the last gap, as for text (K).
         var prefersCleanLineCuts = false
     }
 
@@ -1032,11 +1033,17 @@ enum PrintRhythm {
         /// that fits, clean or not — the same gap V3 chose. Its `start` is
         /// at or below its `end`, so the next slice's room reaches at least
         /// as far down as before: never a page more. A table's rows
-        /// (`prefersCleanLineCuts`) take the last CLEAN one that fits when
-        /// there is one: a page may end higher, never through a line's text.
+        /// (`prefersCleanLineCuts`) take the last CLEAN one that fits when it
+        /// lies within `minimumStartHere` of the room's end (the 72 pt V4
+        /// asks of a start): a page ends at most that much higher. A clean
+        /// cut higher up is not taken (K of the rev-t8 delta review: a
+        /// formula's taller line put two cells out of phase, page 1 ended at
+        /// 274 pt instead of 699 and the table took a page more, the later
+        /// pages ending at narrow gaps anyway).
         func lineCut(of block: Block, from offset: CGFloat, room: CGFloat) -> LineCut? {
             let fits = { (cut: LineCut) in cut.end > offset && cut.end <= offset + room }
-            if block.prefersCleanLineCuts, let clean = block.lineCuts.last(where: { $0.isClean && fits($0) }) {
+            if block.prefersCleanLineCuts, let clean = block.lineCuts.last(where: { $0.isClean && fits($0) }),
+               clean.end >= offset + room - minimumStartHere {
                 return clean
             }
             return block.lineCuts.last(where: fits)
