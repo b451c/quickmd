@@ -207,15 +207,30 @@ enum PrintedLinks {
         }
     }
 
-    /// Whether `source` can hold a link the renderer draws: `[` (a link, a
-    /// reference, a footnote reference), `<` (an autolink), `://` and `www.`
-    /// (a bare URL) or `@` (an e-mail address) — the only ways in
+    /// Whether `source` can hold a link the renderer draws: `](` (a link:
+    /// `InlineSyntaxScanner.linkTail` takes the `(` right after the `]`, and
+    /// the parser already wrote every defined reference in a quote, an
+    /// alert, a cell or a heading in that form, `ReferenceLinks`), `[^` (a
+    /// footnote reference), `<` (an autolink, an HTML link), `://` and
+    /// `www.` (a bare URL) or `@` (an e-mail address) — the only ways in
     /// (`MarkdownRenderer.renderInline`). A block's text without any of
-    /// them is never rendered again to look for links: an export without
-    /// links pays nothing for them.
+    /// them is never rendered again to look for links — brackets alone
+    /// (`[x]`, a quoted `[!NOTE]`) are no way in: an export without links
+    /// pays nothing for them.
     static func mayLink(_ source: String) -> Bool {
-        source.utf8.contains { $0 == UInt8(ascii: "[") || $0 == UInt8(ascii: "<") || $0 == UInt8(ascii: "@") }
-            || source.contains("://") || source.contains("www.")
+        var previous: UInt8 = 0
+        for byte in source.utf8 {
+            switch byte {
+            case UInt8(ascii: "<"), UInt8(ascii: "@"):
+                return true
+            case UInt8(ascii: "(") where previous == UInt8(ascii: "]"),
+                 UInt8(ascii: "^") where previous == UInt8(ascii: "["):
+                return true
+            default:
+                previous = byte
+            }
+        }
+        return source.contains("://") || source.contains("www.")
     }
 
     /// Whether `block` can draw a link or a note (`links(of:)` looks no

@@ -622,7 +622,8 @@ final class PrintedLinksTests: XCTestCase {
     /// a paragraph on three pages too — and a long table's on each of its
     /// pages.
     func testAnExportWithoutLinksPaysNothing() async throws {
-        let plain = "# Title\n\nPlain text with no link at all.\n\n> A quote.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+        let plain = "# Title [draft]\n\nPlain text with no link at all.\n\n> A quote with [brackets] (and parentheses).\n"
+            + "lazy line\n> [!NOTE]\n> 2^3 [x]\n\n| a [1] | b |\n|---|---|\n| 1 | [ ] (2) |\n\n"
             + "```swift\nlet x = 1\n```\n\n- item one\n- item two\n"
         var counts: [[Int]] = []
         for links in [true, false] {
@@ -650,33 +651,43 @@ final class PrintedLinksTests: XCTestCase {
     /// The gate (`PrintedLinks.mayHaveLinks`) never hides a link: every
     /// block of the README, the CHANGELOG and a set of every way into a link
     /// in every kind that is rendered again (quotes, alerts, headings, table
-    /// cells: inline links, references, footnotes, angle and bare autolinks,
-    /// `www.`, e-mail) that draws a link when read without the gate passes
-    /// it.
+    /// cells: inline links to the web, to a heading and to `mailto:`,
+    /// references to either, footnotes, angle autolinks with and without
+    /// `//`, bare URLs, `www.`, e-mail) that draws a link when read without
+    /// the gate passes it — and every way draws one in every kind.
     func testTheGateNeverHidesALink() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let ways = ["[inline](https://example.com/i)", "[ref][r]", "[r]", "a note[^n]", "<https://example.com/a>",
+        let ways = ["[inline](https://example.com/i)", "[jump](#target)", "[mail](mailto:team)", "[ref][r]", "[r]",
+                    "[to it][rel]", "[rel]", "a note[^n]", "<https://example.com/a>", "<mailto:team>",
                     "https://example.com/bare", "www.example.com", "mail@example.com", "<mail@example.com>"]
         var synthetic = ways.flatMap { way in
             ["> quote \(way)", "> [!NOTE]\n> alert \(way)", "## Heading \(way)", "| A |\n|---|\n| cell \(way) |"]
         }
-        synthetic += ["[r]: https://example.com/r", "[^n]: The note."]
+        synthetic += ["[r]: https://example.com/r", "[rel]: #target", "[^n]: The note.", "## Target"]
         let documents = [try String(contentsOf: root.deletingLastPathComponent().appendingPathComponent("README.md"),
                                     encoding: .utf8),
                          try String(contentsOf: root.appendingPathComponent("CHANGELOG.md"), encoding: .utf8),
                          synthetic.joined(separator: "\n\n")]
         let renderer = MarkdownRenderer(theme: exportOptions().theme)
-        var linked = 0
+        var linked: [Int] = []
+        var unlinked: [String] = []
         for text in documents {
             let blocks = await PrintPreparation.printBlocks(of: text, theme: exportOptions().theme)
             let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer)
-            for block in blocks where PrintedLinks.units(of: block, renderer: renderer, anchors: anchors)
-                .contains(where: { !$0.links.isEmpty }) {
-                linked += 1
+            linked.append(0)
+            for block in blocks {
+                guard PrintedLinks.units(of: block, renderer: renderer, anchors: anchors)
+                    .contains(where: { !$0.links.isEmpty }) else {
+                    if linked.count == documents.count { unlinked.append("\(block.content)") }
+                    continue
+                }
+                linked[linked.count - 1] += 1
                 XCTAssertTrue(PrintedLinks.mayHaveLinks(block), "\(block.content)")
             }
         }
-        XCTAssertGreaterThan(linked, 4 * ways.count, "the documents and every way draw links")
+        XCTAssertGreaterThan(linked[0], 4, "the README draws links")
+        XCTAssertGreaterThan(linked[1], 4, "the CHANGELOG draws links")
+        XCTAssertEqual(linked[2], 4 * ways.count, "every way draws a link in every kind; none: \(unlinked)")
     }
 
     // MARK: - Not covered: no annotation, nothing wrong
