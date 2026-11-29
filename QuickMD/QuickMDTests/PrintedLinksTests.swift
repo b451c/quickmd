@@ -624,7 +624,11 @@ final class PrintedLinksTests: XCTestCase {
     func testAnExportWithoutLinksPaysNothing() async throws {
         let plain = "# Title [draft]\n\nPlain text with no link at all.\n\n> A quote with [brackets] (and parentheses).\n"
             + "lazy line\n> [!NOTE]\n> 2^3 [x]\n\n| a [1] | b |\n|---|---|\n| 1 | [ ] (2) |\n\n"
-            + "```swift\nlet x = 1\n```\n\n- item one\n- item two\n"
+            + "```swift\nlet x = 1\n```\n\n- item one\n- item two\n\n"
+            // F6 of the rev-pl review: `<` and `@` that open no link, links
+            // that can be no annotation.
+            + "| a<br>b | c |\n|---|---|\n| 1 | x <= y |\n\n# C++ <T>\n\n> mail me @ home\n\n## Ping @team\n\n"
+            + "Only [local](notes.md) here.\n\n[![pic](x.png)](notes.md)\n\n> see a <b>bold</b> word\n"
         var counts: [[Int]] = []
         for links in [true, false] {
             PrintedLinks.unitsRead.reset()
@@ -649,6 +653,44 @@ final class PrintedLinksTests: XCTestCase {
         let pdf = try await export(long)
         XCTAssertGreaterThan(pdf.pageCount, 2)
         XCTAssertEqual(PrintedLinks.scratches.count, 1, "one block with links: found once for all its pages")
+    }
+
+    /// Placing units is one walk (`PrintedLinks.Matcher`): units that start
+    /// alike — 300 and 2 400 lines "line N plain words …", one with a link —
+    /// cost work in proportion to their number, never its square (F3 of the
+    /// rev-pl review: the three-scalar index took 4 s for 2 400); and an
+    /// export of a quote of such paragraphs with one link the same way.
+    func testPlacingUnitsIsLinear() async throws {
+        func work(_ count: Int) -> (work: Int, placed: Int) {
+            var units: [PrintedLinks.Unit] = []
+            var text: [Unicode.Scalar] = []
+            for index in 1...count {
+                var unit = PrintedLinks.Unit()
+                unit.text = Array("line\(index)plainwordshereandmore".unicodeScalars)
+                if index == count { unit.links = [.init(range: 0..<4, target: .web(URL(string: "https://example.com")!))] }
+                unit.order = index - 1
+                units.append(unit)
+                text += unit.text
+            }
+            PrintedLinks.placeWork.reset()
+            let placed = PrintedLinks.place(units, in: text).count
+            return (PrintedLinks.placeWork.count, placed)
+        }
+        let small = work(300), large = work(2400)
+        XCTAssertEqual(small.placed, 1)
+        XCTAssertEqual(large.placed, 1)
+        XCTAssertLessThan(Double(large.work), Double(small.work) * 8 * 1.25, "linear: \(small.work) -> \(large.work)")
+
+        func exportWork(_ count: Int) async throws -> Int {
+            let quote = (1...count).map { "> line \($0) plain words here and more" }.joined(separator: "\n>\n")
+                + "\n>\n> [one](https://example.com/1)"
+            PrintedLinks.placeWork.reset()
+            _ = try await exportData(quote, exportOptions())
+            return PrintedLinks.placeWork.count
+        }
+        let fewer = try await exportWork(100), more = try await exportWork(800)
+        XCTAssertGreaterThan(fewer, 0)
+        XCTAssertLessThan(Double(more), Double(fewer) * 8 * 1.25, "linear: \(fewer) -> \(more)")
     }
 
     /// The gate (`PrintedLinks.mayHaveLinks`) never hides a link: every
@@ -712,8 +754,9 @@ final class PrintedLinksTests: XCTestCase {
     /// the link's rect on that line takes its frame in — a formula before,
     /// inside and after the words, a link that is one formula, two formulas
     /// side by side, in a paragraph, a quote, a table cell and a heading. A
-    /// formula that is no link's is in no rect. An emoji is a picture too:
-    /// its link takes it in, and the words of the link are found.
+    /// formula that is no link's is in no rect. (Formulas print as images on
+    /// every macOS — `Text(Image)` — so their frames are counted; emoji are
+    /// left to `testAnEmojiInLinkTextIsNeverAWrongRect`.)
     func testAFormulaInLinkTextIsPartOfTheLink() async throws {
         let data = try await exportData("""
             A [$x^2$ squared](https://example.com/f) link, [see $a+b$ here](https://example.com/m), \
@@ -727,8 +770,6 @@ final class PrintedLinksTests: XCTestCase {
             | in a [$t$ cell](https://example.com/c) here |
 
             ## Heading [$h$](https://example.com/h) end
-
-            Then 🚀 rocket [🚀 launch now](https://example.com/r) here.
             """, exportOptions())
         let pdf = try XCTUnwrap(PDFDocument(data: data))
         XCTAssertEqual(pdf.pageCount, 1)
@@ -736,7 +777,7 @@ final class PrintedLinksTests: XCTestCase {
         let frames = try pictures(data)
         let expected: [(url: String, words: String, pictures: Int)] = [
             ("f", "squared", 1), ("m", "see here", 1), ("e", "cubed", 1), ("y", "", 1), ("two", "", 2),
-            ("p", "plain", 0), ("q", "quoted", 1), ("c", "cell", 1), ("h", "", 1), ("r", "launch now", 1)]
+            ("p", "plain", 0), ("q", "quoted", 1), ("c", "cell", 1), ("h", "", 1)]
         XCTAssertEqual(found.compactMap { $0.url?.absoluteString }, expected.map { "https://example.com/" + $0.url })
         var inLinks: [Int] = []
         for (link, want) in zip(found, expected) {
@@ -752,9 +793,29 @@ final class PrintedLinksTests: XCTestCase {
             }
             inLinks += inside
         }
-        XCTAssertEqual(frames.count, 12, "10 formulas and 2 emoji, one of them in a link")
-        XCTAssertEqual(Set(inLinks).count, 10, "each picture in one link at most")
-        XCTAssertEqual(frames.indices.filter { !inLinks.contains($0) }.count, 2, "$w$ and the first rocket: none")
+        XCTAssertEqual(frames.count, 10, "10 formulas")
+        XCTAssertEqual(Set(inLinks).count, 9, "each formula in one link at most")
+        XCTAssertEqual(frames.indices.filter { !inLinks.contains($0) }.count, 1, "$w$: in none")
+    }
+
+    /// An emoji is a picture with no characters; whether a PDF draws it as
+    /// an image depends on the system's emoji font. On every system its link
+    /// gets an annotation over the link's words or none — never over other
+    /// words, never on another line (F5 of the rev-pl review).
+    func testAnEmojiInLinkTextIsNeverAWrongRect() async throws {
+        let pdf = try await export("Then 🚀 rocket [🚀 launch now](https://example.com/r) here.\n\n"
+                                   + "[👍](https://example.com/thumb) alone, and [go 👍 on](https://example.com/on).")
+        let found = links(in: pdf)
+        let byURL = Dictionary(grouping: found) { $0.url?.absoluteString ?? "" }
+        XCTAssertLessThanOrEqual(byURL["https://example.com/r"]?.count ?? 0, 1)
+        if let rocket = byURL["https://example.com/r"]?.first { XCTAssertEqual(rocket.words, "launch now") }
+        XCTAssertLessThanOrEqual(byURL["https://example.com/on"]?.count ?? 0, 1)
+        if let on = byURL["https://example.com/on"]?.first { XCTAssertEqual(on.words, "go on") }
+        for link in byURL["https://example.com/thumb"] ?? [] { XCTAssertEqual(link.words, "", "the emoji alone") }
+        let lines = try ["launch now", "alone"].map { try line(of: $0, in: pdf).rect }
+        for link in found {
+            XCTAssertTrue(lines.contains { PrintedLinks.sharesLine($0, link.rect) }, "on its own line: \(link.rect)")
+        }
     }
 
     /// A formula at a line's start or end — or the unit's — is found from the
@@ -798,18 +859,15 @@ final class PrintedLinksTests: XCTestCase {
     /// paragraph is found in its lines by their places, and every link of it
     /// keeps its annotation, the plain one too, and a link the split cuts in
     /// two is one rect over its own words. Whether PDFKit splits a given
-    /// paragraph depends on its lines: the test asserts the outcome, and
-    /// that this paragraph is one PDFKit does read out of order.
+    /// paragraph depends on its lines and on the system (macOS 27.2 splits
+    /// this one): the test asserts the outcome only (F4 of the rev-pl
+    /// review); `testAUnitOutOfOrderIsFoundInItsLines` makes the split.
     func testAParagraphPDFKitReadsAsColumnsKeepsItsLinks() async throws {
         let data = try await exportData("""
             Plain [first](https://example.com/plain) then a link [around $x^2$ the formula](https://example.com/around), \
             a link that is one formula [$e^{i\\pi}$](https://example.com/euler), and a formula that is no link: $a+b$.
             """, exportOptions())
         let pdf = try XCTUnwrap(PDFDocument(data: data))
-        let page = try XCTUnwrap(pdf.page(at: 0))
-        let read = PrintedLinks.Reading(string: page.string ?? "")
-        let text = String(String.UnicodeScalarView(read.text))
-        XCTAssertFalse(text.contains("aroundtheformula"), "PDFKit reads this paragraph out of order: \(text)")
         let found = links(in: pdf)
         let frames = try pictures(data)
         XCTAssertEqual(found.compactMap { $0.url?.absoluteString },
@@ -817,6 +875,44 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(found.map(\.words), ["first", "around the formula", ""])
         XCTAssertEqual(found.map { covered(by: $0, frames) }, [[], [0], [1]], "each its own formula")
         XCTAssertEqual(found.map(\.rect.height).filter { $0 > 40 }, [], "one line each")
+    }
+
+    /// The split made on any system: the page's reading with its second
+    /// half first (as PDFKit's columns put the rest of a line after the next
+    /// one) holds no unit whole; the unit with a formula is found in the
+    /// page's lines by their places and gets the same rects as from the true
+    /// reading. A unit without pictures is not looked for again (PDFKit
+    /// splits lines only at pictures).
+    func testAUnitOutOfOrderIsFoundInItsLines() async throws {
+        let markdown = "Plain [first](https://example.com/plain) then [around $x^2$ the formula](https://example.com/around) "
+            + "and [$y$](https://example.com/y) end."
+        let data = try await exportData(markdown, exportOptions())
+        let page = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
+        let frames = try pictures(data)
+        let theme = exportOptions().theme
+        let renderer = MarkdownRenderer(theme: theme)
+        let blocks = await PrintPreparation.printBlocks(of: markdown, theme: theme)
+        let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer)
+        let units = try XCTUnwrap(blocks.first.map { PrintedLinks.units(of: $0, renderer: renderer, anchors: anchors) })
+        let unit = try XCTUnwrap(units.first)
+        XCTAssertFalse(unit.pictures.isEmpty)
+        let truth = PrintedLinks.locate(units, on: page, frames: frames).links
+        XCTAssertEqual(truth.count, 3)
+
+        var scrambled = PrintedLinks.Reading(string: page.string ?? "")
+        let half = scrambled.text.count / 2
+        func swapped<T>(_ items: [T]) -> [T] { Array(items[half...] + items[..<half]) }
+        scrambled.text = swapped(scrambled.text)
+        scrambled.ranges = swapped(scrambled.ranges)
+        scrambled.order = swapped(scrambled.order)
+        scrambled.breaks = swapped(scrambled.breaks)
+        XCTAssertFalse(String(String.UnicodeScalarView(scrambled.text)).contains(String(String.UnicodeScalarView(unit.text))))
+        XCTAssertEqual(PrintedLinks.locate(units, on: page, frames: frames, reading: scrambled).links, truth)
+
+        var plain = unit
+        plain.pictures = []
+        plain.links = plain.links.filter { $0.pictures.isEmpty }
+        XCTAssertEqual(PrintedLinks.locate([plain], on: page, reading: scrambled).links, [], "no pictures: no second look")
     }
 
     /// Notes that hold formulas are lines PDFKit reads as columns too: the
@@ -844,6 +940,63 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
+    /// A footnote list with a display formula prints as a stack — runs of
+    /// text lines and each formula a view (`PrintableTextWithFormulas`): its
+    /// units are those runs, so every reference lands on its note's line and
+    /// the links inside the notes, before and after the formula, keep their
+    /// annotations (F2 of the rev-pl review: all three jumped to the list's
+    /// top, no note link was annotated). A list over two pages: a note on
+    /// the second page is jumped to there.
+    func testNotesWithADisplayFormulaKeepTheirPlaces() async throws {
+        let filler = (1...45).map { "Filler line \($0)." }.joined(separator: "\n\n")
+        let pdf = try await export("""
+            Claims[^1][^2][^3].
+
+            \(filler)
+
+            [^1]: First note alpha with [na](https://example.com/na).
+            [^2]: Second note beta:
+
+                $$x^2 + y^2 = z^2$$
+
+                and after it [nb](https://example.com/nb).
+            [^3]: Third note gamma with [nc](https://example.com/nc).
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(Set(found.compactMap { $0.url?.lastPathComponent }), ["na", "nb", "nc"])
+        let jumps = found.filter { $0.jump != nil }
+        XCTAssertEqual(jumps.map(\.words), ["¹", "²", "³"])
+        for (jump, note) in zip(jumps, ["First note alpha", "Second note beta", "Third note gamma"]) {
+            let line = try line(of: note, in: pdf)
+            XCTAssertEqual(jump.jump?.page, line.page, note)
+            XCTAssertGreaterThanOrEqual(jump.jump?.y ?? 0, line.rect.maxY - 0.5, note)
+            XCTAssertLessThanOrEqual(jump.jump?.y ?? 0, line.rect.maxY + PDFOutlineWriter.headroom + 0.5, note)
+        }
+
+        let count = 70
+        let long = try await export("Many" + (1...count).map { "[^\($0)]" }.joined() + ".\n\n"
+            + (1...count).map { index in
+                index == 2 ? "[^2]: fq0002 with a formula:\n\n    $$a^2 + b^2$$\n\n    and after it."
+                    : String(format: "[^%d]: fq%04d note text", index, index)
+            }.joined(separator: "\n"))
+        var noteJumps: [Found] = []
+        for link in links(in: long) where link.jump != nil {
+            if let last = noteJumps.last, last.jump?.page == link.jump?.page, last.jump?.y == link.jump?.y { continue }
+            noteJumps.append(link)
+        }
+        XCTAssertEqual(noteJumps.count, count)
+        var pages: Set<Int> = []
+        for (index, jump) in noteJumps.enumerated() {
+            let line = try line(of: String(format: "fq%04d", index + 1), in: long)
+            pages.insert(line.page)
+            XCTAssertEqual(jump.jump?.page, line.page, "note \(index + 1)")
+            XCTAssertLessThanOrEqual(jump.jump?.y ?? 0, line.rect.maxY + PDFOutlineWriter.headroom + 0.5,
+                                     "note \(index + 1)")
+            XCTAssertGreaterThanOrEqual(jump.jump?.y ?? 0, line.rect.maxY - 0.5, "note \(index + 1)")
+        }
+        XCTAssertGreaterThan(pages.count, 1, "the list runs over two pages")
+    }
+
     /// Pictures are found only when the page draws exactly as many between
     /// the two characters as the unit lists there: two formulas drawn where
     /// one is listed (as a picture `isEmojiPicture` does not know would be)
@@ -863,6 +1016,71 @@ final class PrintedLinksTests: XCTestCase {
         }
         XCTAssertEqual(located(pictures: [1, 1]).map(\.rects), [[frames[0]]], "two listed: the first is the link's")
         XCTAssertEqual(located(pictures: [1]), [], "one listed, two drawn: no link")
+    }
+
+    // MARK: - Quoted lists and a link's own occurrence
+
+    /// A quote's or an alert's list lines print with their markers — "•",
+    /// counted numbers, "☐" (`printedQuotedBody`), never the source's: each
+    /// link of them is annotated over its own words on its own line (F1 of
+    /// the rev-pl review: `- [mail](…)` was looked for as "-mail" and found
+    /// in "e-mail" on the next line; `- [docs](…)`, a lazily counted
+    /// `1. [two](…)` and `- [ ] [task](…)` got none).
+    func testListLinesInAQuoteOrAnAlertAreTheirOwn() async throws {
+        let cases: [(markdown: String, url: String, words: String, otherLine: String?)] = [
+            ("> - [mail](mailto:a@example.com)\n> - Send an e-mail first", "mailto:a@example.com", "mail", "Send"),
+            ("> [!TIP]\n> - [setup](https://example.com/setup)\n> - Run pre-setup first", "https://example.com/setup",
+             "setup", "Run"),
+            ("> - [x86](https://example.com/x86)\n> - Build for non-x86 targets", "https://example.com/x86", "x86", "Build"),
+            ("> - [docs](https://example.com/docs)", "https://example.com/docs", "docs", nil),
+            ("> 1. one\n> 1. [two](https://example.com/two)", "https://example.com/two", "two", nil),
+            ("> - [ ] [task](https://example.com/task)", "https://example.com/task", "task", nil),
+            ("> [!NOTE]\n> - [ ] [boxed](https://example.com/boxed) in an alert", "https://example.com/boxed", "boxed",
+             nil),
+        ]
+        for item in cases {
+            let pdf = try await export(item.markdown)
+            let found = links(in: pdf)
+            XCTAssertEqual(found.map { $0.url?.absoluteString }, [item.url], item.markdown)
+            XCTAssertEqual(found.first?.words, item.words, item.markdown)
+            if let other = item.otherLine, let link = found.first {
+                let line = try line(of: other, in: pdf).rect
+                XCTAssertFalse(PrintedLinks.sharesLine(line, link.rect), "\(item.markdown): not on the next line")
+            }
+        }
+    }
+
+    /// Within its unit a link is placed by its offset, never looked for by
+    /// its words: the same word elsewhere in the paragraph, the cell or the
+    /// item, or a later word holding the link's text, never gets the rect.
+    /// A cell whose whole text can also be read across two cells ("docs" |
+    /// "[docs](…) docs": "docs docs" twice, overlapping) is left without one.
+    func testALinksRectIsItsOwnOccurrence() async throws {
+        let pdf = try await export("""
+            The docs, then [docs](https://example.com/p) and docs again.
+
+            | docs | see [docs](https://example.com/c) and docs |
+            |---|---|
+            | docs | [docs](https://example.com/open) docs |
+
+            - docs and [docs](https://example.com/i) and docs
+
+            [mail](https://example.com/m) by e-mail or email
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.compactMap { $0.url?.absoluteString },
+                       ["https://example.com/p", "https://example.com/c", "https://example.com/i",
+                        "https://example.com/m"], "the open cell gets none")
+        for (link, nth) in zip(found, [1, 1, 1, 0]) {
+            // The occurrences of its word on its line, left to right: the link's is the nth.
+            let word = link.url?.lastPathComponent == "m" ? "mail" : "docs"
+            let onLine = places(of: word, in: pdf).filter { PrintedLinks.sharesLine($0.rect, link.rect) }
+                .sorted { $0.rect.minX < $1.rect.minX }
+            XCTAssertGreaterThan(onLine.count, nth, "\(link.url!): its line")
+            for (index, place) in onLine.enumerated() {
+                XCTAssertEqual(covers(link, place), index == nth, "\(link.url!): occurrence \(index)")
+            }
+        }
     }
 
     // MARK: - Every printed kind
@@ -887,6 +1105,8 @@ final class PrintedLinksTests: XCTestCase {
             ("quoted item", "- item\n\n    > quote under it with [k13 link](https://example.com/k13)"),
             ("bold", "**bold [k14 link](https://example.com/k14)** and `code` after"),
             ("footnote", "Cited[^k15].\n\n[^k15]: a note with [k15 link](https://example.com/k15) in it"),
+            ("quoted list", "> - first\n> - quoted item with [k16 link](https://example.com/k16)"),
+            ("alert list", "> [!TIP]\n> 1. one\n> 1. counted item with [k17 link](https://example.com/k17)"),
         ]
         let pdf = try await export(kinds.map(\.1).joined(separator: "\n\n"))
         let found = links(in: pdf)
@@ -954,6 +1174,20 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
+    /// The page loop finds a block's links by its id, never by an index
+    /// (F7 of the rev-pl review: the loop counts blocks as measured, the plan
+    /// as given — they agree only while a failed measure stops the export).
+    func testThePageLoopFindsLinksByBlockID() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
+        let lookups = source.components(separatedBy: "linkPlan?.blocks[").dropFirst()
+        XCTAssertEqual(lookups.count, 5)
+        for lookup in lookups {
+            let key = lookup.prefix { $0 != "?" && $0 != "{" && $0 != "\n" }.trimmingCharacters(in: .whitespaces)
+            XCTAssertTrue(key.hasSuffix(".id]"), "keyed by a block id: \(key)")
+        }
+    }
+
     /// Print has no links: its options never ask for them; only Export as
     /// PDF's do.
     func testOnlyExportAsPDFHasLinks() {
@@ -984,6 +1218,36 @@ final class PrintedLinksTests: XCTestCase {
 
     /// A unit is found by its whole text; a longer one first, so a short one
     /// never lands inside it; the same unit drawn twice is placed twice; a
+    /// A unit is found only from a break to a break of the page's reading
+    /// (`Reading.breaks`: after white space, a line break or nothing): never
+    /// inside a word — "-mail" is not in "e-mail", "mail" not in "mailbox" —
+    /// but on a line of its own, or after a space, it is.
+    func testAUnitIsNeverFoundInsideAWord() {
+        func placed(_ unit: String, in page: String) -> [Int] {
+            let read = PrintedLinks.Reading(string: page)
+            return PrintedLinks.place([self.unit(unit, [(0..<1, "https://example.com")])], in: read.text,
+                                      breaks: read.breaks).map(\.1)
+        }
+        XCTAssertEqual(placed("-mail", in: "Send an e-mail first"), [])
+        XCTAssertEqual(placed("mail", in: "a mailbox"), [])
+        XCTAssertEqual(placed("mail", in: "e-mail"), [])
+        XCTAssertEqual(placed("-mail", in: "Send an\n-mail first"), [6], "a line of its own")
+        XCTAssertEqual(placed("mail", in: "a mail box"), [1], "between spaces")
+        XCTAssertEqual(placed("mailbox", in: "a mail box"), [1], "white space is not compared")
+    }
+
+    /// A text found at two places that overlap is placed nowhere — even
+    /// when as many units share it as there are places (which is which, and
+    /// where each one is, are both open); apart, they are paired by reading
+    /// order.
+    func testOverlappingOccurrencesPlaceNothing() {
+        let pair = [unit("docsdocs", [(0..<4, "https://example.com/a")], order: 0),
+                    unit("docsdocs", [(0..<4, "https://example.com/b")], order: 1)]
+        let bounds: (Range<Int>) -> CGRect? = { CGRect(x: CGFloat($0.lowerBound), y: 0, width: CGFloat($0.count), height: 1) }
+        XCTAssertEqual(starts(pair, in: "docsdocsdocs", bounds: bounds), [:])
+        XCTAssertEqual(starts(pair, in: "docsdocs|docsdocs", bounds: bounds), ["docsdocs": [0, 9]])
+    }
+
     /// text shared by units with other links, or drawn more often than
     /// listed, is placed nowhere; a unit not drawn is not found.
     func testUnitsArePlacedOnlyWhereCertain() {

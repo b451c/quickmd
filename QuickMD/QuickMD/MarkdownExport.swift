@@ -1130,7 +1130,8 @@ class PDFExportManager {
         /// note or a first reference it could not place; any on a long
         /// table's pages): at its top, on its first slice — a jump lands.
         func writeBlockTopDestinations(slice: PrintRhythm.Slice, at top: CGPoint, spots: [PrintedLinks.Spot] = []) {
-            guard slice.offset == 0, let names = linkPlan?.blocks[slice.block]?.destinations else { return }
+            guard slice.offset == 0,
+                  let names = linkPlan?.blocks[measuredBlocks[slice.block].block.id]?.destinations else { return }
             for name in names.subtracting(spots.map(\.name)).subtracting(writtenDestinations).sorted() {
                 writtenDestinations.insert(name)
                 pdfContext.addDestination(name as CFString, at: top)
@@ -1200,7 +1201,7 @@ class PDFExportManager {
                             pdfContext.restoreGState()
                             // Its links: this page's rows (and its header band),
                             // read from this page's own view (L3).
-                            if let rowLinks = linkPlan?.blocks[slice.block]?.restricted(to: tableSlice) {
+                            if let rowLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: tableSlice) {
                                 writeLinks(PrintedLinks.locate(rowLinks, size: size, draw: renderInContext),
                                            offset: CGPoint(x: margin, y: bottom),
                                            clip: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))
@@ -1241,7 +1242,7 @@ class PDFExportManager {
                                 renderInContext(pdfContext)
                                 pdfContext.restoreGState()
                                 // The header band's links, read from its own view.
-                                if let headerLinks = linkPlan?.blocks[slice.block]?.restricted(to: header) {
+                                if let headerLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: header) {
                                     writeLinks(PrintedLinks.locate(headerLinks, size: size, draw: renderInContext),
                                                offset: origin, clip: headClip)
                                 }
@@ -1257,7 +1258,7 @@ class PDFExportManager {
                                 renderInContext($0)
                             }
                             // The rows' links, read from this page's view of them.
-                            if let rowLinks = linkPlan?.blocks[slice.block]?.restricted(to: rows) {
+                            if let rowLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: rows) {
                                 writeLinks(PrintedLinks.locate(rowLinks, size: size, draw: renderInContext),
                                            offset: CGPoint(x: margin, y: pageHeight - margin - top - size.height
                                                             + rowSlice.offset),
@@ -1310,7 +1311,7 @@ class PDFExportManager {
                         // where this slice shows them — its frame (a link is
                         // text inside it; the descenders' allowance is ink,
                         // never a link's room).
-                        if let blockLinks = linkPlan?.blocks[slice.block] {
+                        if let blockLinks = linkPlan?.blocks[segment.block.id] {
                             let links = located[slice.block]
                                 ?? PrintedLinks.locate(blockLinks, size: size, draw: renderInContext)
                             located[slice.block] = links

@@ -133,7 +133,13 @@ enum PrintedLinks {
     /// a relative path resolved against the document's folder, an absolute
     /// one as written, the same standardized path. Nil for any other link.
     static func sameDocumentFragment(of url: URL, anchors: Anchors) -> String? {
-        guard let documentPath = anchors.documentPath, let fragment = url.fragment(percentEncoded: false),
+        sameDocumentFragment(of: url, documentPath: anchors.documentPath)
+    }
+
+    /// `sameDocumentFragment(of:anchors:)` for the document at
+    /// `documentPath` (standardized).
+    static func sameDocumentFragment(of url: URL, documentPath: String?) -> String? {
+        guard let documentPath, let fragment = url.fragment(percentEncoded: false),
               url.scheme == nil || url.scheme?.lowercased() == "file" else { return nil }
         let folder = URL(fileURLWithPath: documentPath).deletingLastPathComponent()
         let resolved = url.path.hasPrefix("/") ? URL(fileURLWithPath: url.path)
@@ -236,11 +242,18 @@ enum PrintedLinks {
     /// One walk over the bytes: `String.contains` with a string argument
     /// costs far more per character, and every quote, alert, heading and
     /// cell of a document without links is asked.
+    ///
+    /// `<` counts only where an autolink or an HTML link can start — a
+    /// scheme and its colon (`<https:`, `<mailto:`), an address (`<a@b.c>`),
+    /// `<a ` — and `@` only inside an address (`a@b.c`): `<br>`, `<T>`, a
+    /// lone `@` or `@team` are no way in (F6 of the rev-pl review).
     static func mayLink(_ source: String) -> Bool {
+        let bytes = Array(source.utf8)
         var last: (UInt8, UInt8, UInt8) = (0, 0, 0)   // the three bytes before, the nearest first
-        for byte in source.utf8 {
+        for (index, byte) in bytes.enumerated() {
             switch byte {
-            case UInt8(ascii: "<"), UInt8(ascii: "@"):
+            case UInt8(ascii: "<") where opensAutolink(bytes, at: index),
+                 UInt8(ascii: "@") where isInAddress(bytes, at: index):
                 return true
             case UInt8(ascii: "(") where last.0 == UInt8(ascii: "]"),
                  UInt8(ascii: "^") where last.0 == UInt8(ascii: "["),
@@ -248,20 +261,91 @@ enum PrintedLinks {
                  UInt8(ascii: ".") where last == (UInt8(ascii: "w"), UInt8(ascii: "w"), UInt8(ascii: "w")):
                 return true
             default:
-                last = (byte, last.0, last.1)
+                break
             }
+            last = (byte, last.0, last.1)
         }
         return false
     }
 
+    /// Whether the `<` at `index` can open a link: `<scheme:` (a letter,
+    /// then letters, digits, `+ . -`, then `:`; CommonMark's autolink), an
+    /// address before the next `>` or white space, or `<a` and a space or
+    /// `>` (an HTML link). Wider than the renderer, never narrower.
+    private static func opensAutolink(_ bytes: [UInt8], at index: Int) -> Bool {
+        func isLetter(_ byte: UInt8) -> Bool { (byte | 0x20) >= UInt8(ascii: "a") && (byte | 0x20) <= UInt8(ascii: "z") }
+        func isDigit(_ byte: UInt8) -> Bool { byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9") }
+        var position = index + 1
+        guard position < bytes.count, isLetter(bytes[position]) else { return false }
+        if bytes[position] | 0x20 == UInt8(ascii: "a"), position + 1 < bytes.count,
+           [UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: ">")].contains(bytes[position + 1]) {
+            return true
+        }
+        while position < bytes.count {
+            let byte = bytes[position]
+            if byte == UInt8(ascii: ":") || byte == UInt8(ascii: "@") { return true }
+            guard isLetter(byte) || isDigit(byte) || byte >= 0x80
+                    || [UInt8(ascii: "+"), UInt8(ascii: "."), UInt8(ascii: "-"), UInt8(ascii: "_"),
+                        UInt8(ascii: "%")].contains(byte) else { return false }
+            position += 1
+        }
+        return false
+    }
+
+    /// Whether the `@` at `index` stands inside an e-mail address: a
+    /// character of its local part before it, and after it a domain
+    /// character, later a `.` and another one (GFM's extended autolink
+    /// needs a dot in the domain). Wider than the renderer, never narrower.
+    private static func isInAddress(_ bytes: [UInt8], at index: Int) -> Bool {
+        func isAlphanumeric(_ byte: UInt8) -> Bool {
+            let lower = byte | 0x20
+            return (lower >= UInt8(ascii: "a") && lower <= UInt8(ascii: "z"))
+                || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")) || byte >= 0x80
+        }
+        guard index > 0, index + 1 < bytes.count else { return false }
+        let before = bytes[index - 1]
+        guard isAlphanumeric(before)
+                || [UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "-"), UInt8(ascii: "+"),
+                    UInt8(ascii: "%")].contains(before),
+              isAlphanumeric(bytes[index + 1]) else { return false }
+        var position = index + 2
+        while position + 1 < bytes.count {
+            let byte = bytes[position]
+            if byte == UInt8(ascii: "."), isAlphanumeric(bytes[position + 1]) { return true }
+            guard isAlphanumeric(byte) || byte == UInt8(ascii: "-") || byte == UInt8(ascii: "_") else { return false }
+            position += 1
+        }
+        return false
+    }
+
+    /// Whether a link to `url` can become an annotation (`target(of:)`
+    /// without the headings): http, https, mailto; a fragment of this
+    /// document — `#x`, or this document's own name with one. Never a local
+    /// file, another scheme or a toggle.
+    static func mayBeTarget(_ url: URL, documentPath: String?) -> Bool {
+        if HTMLBlockSyntax.toggledContainer(url) != nil { return false }
+        if HeadingAnchors.inDocumentFragment(of: url) != nil { return true }
+        if sameDocumentFragment(of: url, documentPath: documentPath) != nil { return true }
+        switch url.scheme?.lowercased() {
+        case "http", "https", "mailto": return true
+        default: return false
+        }
+    }
+
     /// Whether `block` can draw a link or a note (`links(of:)` looks no
-    /// further otherwise): a text block's rendered runs say it, a quote's,
-    /// an alert's, a heading's and a table's source (`mayLink`), a picture
-    /// its link.
-    static func mayHaveLinks(_ block: MarkdownBlock) -> Bool {
+    /// further otherwise): a text block's rendered runs say it (a link that
+    /// can become an annotation, `mayBeTarget`; the footnote list's notes are
+    /// destinations), a quote's, an alert's, a heading's and a table's source
+    /// (`mayLink`), a picture its link (`mayBeTarget`). A paragraph whose only
+    /// link is local, a picture linked to a file: no.
+    static func mayHaveLinks(_ block: MarkdownBlock, documentPath: String? = nil) -> Bool {
+        func mayBe(_ link: URL?) -> Bool {
+            link.map { mayBeTarget($0, documentPath: documentPath) } ?? false
+        }
         switch block.content {
         case .text(let attributed):
-            return block.isFootnoteList || attributed.runs[\.link].contains { $0.0 != nil }
+            return block.isFootnoteList
+                || attributed.runs[\.link].contains { $0.0.map { mayBeTarget($0, documentPath: documentPath) } ?? false }
         case .heading(_, let title, _):
             return mayLink(title)
         case .blockquote(let content, _), .alert(_, let content):
@@ -269,9 +353,9 @@ enum PrintedLinks {
         case .table(let headers, let rows, _, _):
             return headers.contains(where: mayLink) || rows.contains { $0.contains(where: mayLink) }
         case .image(_, _, _, let link):
-            return link != nil
+            return mayBe(link)
         case .imageRow(let images):
-            return images.contains { $0.link != nil }
+            return images.contains { mayBe($0.link) }
         case .codeBlock, .mathBlock, .mermaidDiagram, .svgImage:
             return false
         }
@@ -280,7 +364,7 @@ enum PrintedLinks {
     /// `block`'s text units and pictures; nil when it draws no link and no
     /// note.
     static func links(of block: MarkdownBlock, renderer: MarkdownRenderer, anchors: Anchors) -> BlockLinks? {
-        guard mayHaveLinks(block) else { return nil }
+        guard mayHaveLinks(block, documentPath: anchors.documentPath) else { return nil }
         var links = BlockLinks(units: units(of: block, renderer: renderer, anchors: anchors))
         switch block.content {
         case .image(let url, let alt, _, let link):
@@ -312,12 +396,30 @@ enum PrintedLinks {
         let strings: [(AttributedString, Unit.Band?)]
         switch block.content {
         case .text(let attributed):
-            strings = [(block.opensContainer != nil ? HTMLBlockSyntax.removingToggleLinks(attributed) : attributed, nil)]
+            if block.opensContainer != nil {
+                strings = [(HTMLBlockSyntax.removingToggleLinks(attributed), nil)]
+            } else if BlockTextConverter.containsDisplayMath(attributed) {
+                // `PrintableTextWithFormulas` (the footnote list with display
+                // formulas): its runs of text lines, each formula a view of
+                // its own with no characters (F2 of the rev-pl review).
+                strings = PrintedText.formulaPieces(of: attributed).compactMap { piece in
+                    if case .text(let lines) = piece { return (lines, nil) }
+                    return nil
+                }
+            } else {
+                strings = [(attributed, nil)]
+            }
         case .heading(let level, let title, _):
             strings = [(renderer.renderHeader(title, level: level), nil)]
         case .blockquote(let content, _), .alert(_, let content):
-            strings = MarkdownRenderer.quotedBodyLines(content).compactMap { line in
-                if case .text(let text) = line { return (renderer.renderInline(text), nil) }
+            // What `PrintableBlockquoteView` and `PrintableAlertView` draw:
+            // `printedQuotedBody`'s lines — list markers, counted numbers and
+            // boxes as printed, never the source's `-`, `1.` or `[ ]` (F1 of
+            // the rev-pl review: `- [mail](…)` was looked for as "-mail" and
+            // found inside "e-mail") — consecutive lines one `Text`
+            // (`PrintedText.quoteRuns`).
+            strings = PrintedText.quoteRuns(renderer.printedQuotedBody(content)).compactMap { line in
+                if case .text(let text) = line { return (text, nil) }
                 return nil
             }
         case .table(let headers, let rows, _, let style):
@@ -616,8 +718,9 @@ enum PrintedLinks {
     /// PDFKit's reading does not hold whole is looked for again in its lines
     /// by their places (`Reading(linesOf:)`) — the whole text again, never
     /// pieces of it.
-    static func locate(_ units: [Unit], on page: PDFPage, frames: [CGRect] = []) -> Located {
-        let read = Reading(string: page.string ?? "")
+    /// `reading`: the page's, as PDFKit gives it (tests hand in another).
+    static func locate(_ units: [Unit], on page: PDFPage, frames: [CGRect] = [], reading: Reading? = nil) -> Located {
+        let read = reading ?? Reading(string: page.string ?? "")
         var located = Located()
         var claimed = Set<Int>()
         func write(_ unit: Unit, at start: Int, in read: Reading) {
@@ -657,7 +760,7 @@ enum PrintedLinks {
                 }
             }
         }
-        let placed = place(units, in: read.text, bounds: { read.bounds(of: $0, on: page) })
+        let placed = place(units, in: read.text, bounds: { read.bounds(of: $0, on: page) }, breaks: read.breaks)
         for (unit, start) in placed { write(unit, at: start, in: read) }
         let missing = units.filter { unit in
             !unit.pictures.isEmpty && (!unit.links.isEmpty || !unit.marks.isEmpty)
@@ -667,7 +770,8 @@ enum PrintedLinks {
         let lines = Reading(linesOf: page, reading: read)
         // Every unit again, so a longer one takes its text first; only the
         // missing ones are written.
-        for (unit, start) in place(units, in: lines.text, bounds: { lines.bounds(of: $0, on: page) })
+        for (unit, start) in place(units, in: lines.text, bounds: { lines.bounds(of: $0, on: page) },
+                                   breaks: lines.breaks)
         where missing.contains(unit) {
             write(unit, at: start, in: lines)
         }
@@ -760,23 +864,43 @@ enum PrintedLinks {
 
     /// PDFKit's reading of a page: its characters made comparable, and for
     /// each comparable scalar the UTF-16 range of its character in the page's
-    /// string (what `PDFPage.selection(for: NSRange)` takes) and its position
-    /// in the page's own order (`order`: itself, unless read by lines).
+    /// string (what `PDFPage.selection(for: NSRange)` takes), its position in
+    /// the page's own order (`order`: itself, unless read by lines) and
+    /// whether a `Text` can start there (`breaks`: the first scalar of a
+    /// character after white space, a line break or nothing — `place` takes
+    /// a unit only between two of them, never inside a word: "-mail" is not
+    /// in "e-mail").
     struct Reading {
         var text: [Unicode.Scalar] = []
         var ranges: [NSRange] = []
         var order: [Int] = []
+        var breaks: [Bool] = []
 
         init(string: String) {
             var offset = 0
+            var afterBreak = true
             for character in string {
                 let length = character.utf16.count
-                for scalar in PrintedLinks.comparable(character) {
-                    order.append(text.count)
+                append(character, at: offset, length: length, afterBreak: &afterBreak, position: text.count)
+                offset += length
+            }
+        }
+
+        /// `character`'s comparable scalars at `offset` of the page's string,
+        /// the first at page-order `position` (nil: not in the page's order).
+        private mutating func append(_ character: Character, at offset: Int, length: Int, afterBreak: inout Bool,
+                                     position: Int?) {
+            let scalars = PrintedLinks.comparable(character)
+            if !scalars.isEmpty, let first = position {
+                for (step, scalar) in scalars.enumerated() {
+                    order.append(first + step)
                     text.append(scalar)
                     ranges.append(NSRange(location: offset, length: length))
+                    breaks.append(step == 0 && afterBreak)
                 }
-                offset += length
+                afterBreak = false
+            } else if character.isWhitespace || character.isNewline {
+                afterBreak = true
             }
         }
 
@@ -804,15 +928,10 @@ enum PrintedLinks {
                         let range = line.range(at: index, on: page)
                         guard range.location != NSNotFound, NSMaxRange(range) <= string.length else { continue }
                         var offset = range.location
+                        var afterBreak = true   // a piece starts where a `Text` can
                         for character in string.substring(with: range) {
                             let length = character.utf16.count
-                            if let start = first[offset] {
-                                for (step, scalar) in PrintedLinks.comparable(character).enumerated() {
-                                    order.append(start + step)
-                                    text.append(scalar)
-                                    ranges.append(NSRange(location: offset, length: length))
-                                }
-                            }
+                            append(character, at: offset, length: length, afterBreak: &afterBreak, position: first[offset])
                             offset += length
                         }
                     }
@@ -857,30 +976,65 @@ enum PrintedLinks {
     ///   reading order, the units' (`Unit.order`) paired with the
     ///   occurrences' on the page (`bounds`, `readingOrder`) — "[docs](a)"
     ///   and "[docs](b)" in two rows of a table.
-    /// Anything else leaves the order open and none of them is placed. Every
-    /// occurrence is taken either way, so no shorter unit lands inside it.
+    /// Anything else leaves the order open and none of them is placed — so
+    /// does a text found at two places that overlap. Every occurrence is
+    /// taken either way, so no shorter unit lands inside it.
+    ///
+    /// What makes a link's rect its own: within a unit a link is placed by
+    /// its offset in the unit, never looked for by its words; and a unit is
+    /// placed only where its whole text is the one way the page's free text
+    /// holds it — from a break to a break (`breaks`, the reading's: a `Text`
+    /// starts and ends at one, so a unit is never found inside a word of
+    /// another text), no second occurrence, overlapping or not (a second
+    /// one leaves it unplaced: no annotation, never a wrong one). The rest
+    /// rests on the units being the drawn `Text`s (`units(of:)`, pinned
+    /// kind by kind). Every unit is found in ONE walk over
+    /// `text` (`Matcher`), whatever the units share: the work grows with the
+    /// text and the units' length, never with their product
+    /// (`placeWork`; F3 of the rev-pl review: 2 400 lines that start alike
+    /// cost 4 s through a three-scalar index).
     static func place(_ units: [Unit], in text: [Unicode.Scalar],
-                      bounds: ((Range<Int>) -> CGRect?)? = nil) -> [(Unit, Int)] {
+                      bounds: ((Range<Int>) -> CGRect?)? = nil, breaks: [Bool]? = nil) -> [(Unit, Int)] {
         var taken = [Bool](repeating: false, count: text.count)
         var groups: [[Unicode.Scalar]: [Unit]] = [:]
         for unit in units where !unit.text.isEmpty { groups[unit.text, default: []].append(unit) }
-        let finder = Finder(text)
         var result: [(Unit, Int)] = []
-        let longestFirst = groups.sorted {
-            $0.key.count != $1.key.count ? $0.key.count > $1.key.count
-                : $0.key.lexicographicallyPrecedes($1.key) { $0.value < $1.value }
+        // Longest first; one length in the units' order (the texts are not
+        // compared: units that start alike cost no more to sort).
+        let longestFirst = groups.sorted { a, b in
+            if a.key.count != b.key.count { return a.key.count > b.key.count }
+            let (first, second) = (a.value.map(\.order).min() ?? 0, b.value.map(\.order).min() ?? 0)
+            return first != second ? first < second : a.key.lexicographicallyPrecedes(b.key) { $0.value < $1.value }
         }
-        for (needle, group) in longestFirst {
-            // Free occurrences, non-overlapping, left to right.
+        var work = 0
+        var occurrences = [[Int]](repeating: [], count: longestFirst.count)
+        Matcher(longestFirst.map(\.key), work: &work).scan(text, work: &work) { needle, start in
+            let end = start + longestFirst[needle].key.count
+            if let breaks, !(breaks[start] && (end == text.count || breaks[end])) { return }
+            occurrences[needle].append(start)
+        }
+        defer {
+            #if DEBUG
+            placeWork.record(work)
+            #endif
+        }
+        for (index, (needle, group)) in longestFirst.enumerated() {
+            // Free occurrences, left to right. Two that overlap leave it
+            // open where the text is ("docs | docs docs": the cell "docs
+            // docs" is at the second "docs" or across both cells): none of
+            // the group is placed, and both are taken.
             var starts: [Int] = []
-            for start in finder.occurrences(of: needle)
-            where !taken[start..<(start + needle.count)].contains(true)
-                && (starts.last.map { start >= $0 + needle.count } ?? true) {
+            var overlaps = false
+            for start in occurrences[index] {
+                work += needle.count
+                guard !taken[start..<(start + needle.count)].contains(true) else { continue }
+                if let last = starts.last, start < last + needle.count { overlaps = true }
                 starts.append(start)
             }
             for start in starts {
                 for position in start..<(start + needle.count) { taken[position] = true }
             }
+            if overlaps { continue }
             // A unit is placed for its links and its notes' places.
             let first = group[0]
             if group.allSatisfy({ $0.links == first.links && $0.marks == first.marks }) {
@@ -898,9 +1052,98 @@ enum PrintedLinks {
         return result
     }
 
+    /// Every occurrence of every needle in one text, in one walk
+    /// (Aho–Corasick): the needles' trie with each node's longest proper
+    /// suffix that is also a path (`fail`) and the nearest such suffix that
+    /// ends a needle (`output`). Building costs the needles' length, the walk
+    /// the text's length (each fail step is paid for by a step forward) plus
+    /// one step per occurrence. `work` counts every step.
+    struct Matcher {
+        private var next: [UInt64: Int32] = [:]
+        private var fail: [Int32] = [0]
+        private var needleAt: [Int32] = [-1]
+        private var output: [Int32] = [0]
+        private let lengths: [Int]
+
+        private static func key(_ node: Int32, _ scalar: UInt32) -> UInt64 {
+            UInt64(UInt32(bitPattern: node)) << 32 | UInt64(scalar)
+        }
+
+        /// `needles`: distinct texts.
+        init(_ needles: [[Unicode.Scalar]], work: inout Int) {
+            lengths = needles.map(\.count)
+            var parent: [Int32] = [0], via: [UInt32] = [0], depth: [Int] = [0]
+            for (index, needle) in needles.enumerated() {
+                var node: Int32 = 0
+                for scalar in needle {
+                    work += 1
+                    let key = Self.key(node, scalar.value)
+                    if let child = next[key] {
+                        node = child
+                        continue
+                    }
+                    let child = Int32(fail.count)
+                    next[key] = child
+                    fail.append(0)
+                    needleAt.append(-1)
+                    output.append(0)
+                    parent.append(node)
+                    via.append(scalar.value)
+                    depth.append(depth[Int(node)] + 1)
+                    node = child
+                }
+                needleAt[Int(node)] = Int32(index)
+            }
+            // The links by depth: a node's parent's is known before its own.
+            var byDepth = [[Int32]](repeating: [], count: (depth.max() ?? 0) + 1)
+            for node in 1..<fail.count { byDepth[depth[node]].append(Int32(node)) }
+            for level in byDepth {
+                for node in level.map(Int.init) {
+                    if parent[node] != 0 {
+                        var suffix = fail[Int(parent[node])]
+                        while true {
+                            work += 1
+                            if let target = next[Self.key(suffix, via[node])] {
+                                fail[node] = target
+                                break
+                            }
+                            if suffix == 0 { break }
+                            suffix = fail[Int(suffix)]
+                        }
+                    }
+                    let suffix = Int(fail[node])
+                    output[node] = needleAt[suffix] >= 0 ? Int32(suffix) : output[suffix]
+                }
+            }
+        }
+
+        /// Calls `found(needle, start)` for every occurrence, by its end.
+        func scan(_ text: [Unicode.Scalar], work: inout Int, _ found: (Int, Int) -> Void) {
+            var node: Int32 = 0
+            for (position, scalar) in text.enumerated() {
+                while true {
+                    work += 1
+                    if let target = next[Self.key(node, scalar.value)] {
+                        node = target
+                        break
+                    }
+                    if node == 0 { break }
+                    node = fail[Int(node)]
+                }
+                var hit = needleAt[Int(node)] >= 0 ? node : output[Int(node)]
+                while hit != 0 {
+                    work += 1
+                    let needle = Int(needleAt[Int(hit)])
+                    found(needle, position - lengths[needle] + 1)
+                    hit = output[Int(hit)]
+                }
+            }
+        }
+    }
+
     /// Finds every occurrence of a needle in one text, through an index of
-    /// the text's three-scalar prefixes (a page of a long table lists
-    /// thousands of cells; most are not on the page).
+    /// the text's three-scalar prefixes: a picture's placeholder words (a
+    /// handful per block; units go through `Matcher`).
     struct Finder {
         private let text: [Unicode.Scalar]
         private var index: [Key: [Int]] = [:]
@@ -1021,6 +1264,8 @@ enum PrintedLinks {
     static let unitsRead = PrintedLayout.Count()
     static let scratches = PrintedLayout.Count()
     static let anchorsBuilt = PrintedLayout.Count()
+    /// The steps `place` takes (`Matcher`'s, and each occurrence checked).
+    static let placeWork = PrintedLayout.Count()
     #endif
 }
 
@@ -1037,9 +1282,10 @@ enum PrintedLinks {
 /// the export), and a block writes each destination it owns where it finds
 /// it or, when it cannot, at its own top: every jump lands.
 struct PrintedLinkPlan {
-    /// By the block's index in the export's blocks, only for blocks that
-    /// draw a link or write a destination.
-    private(set) var blocks: [Int: PrintedLinks.BlockLinks] = [:]
+    /// By the block's id (`MarkdownBlock.id`), only for blocks that draw a
+    /// link or write a destination — never by an index: the page loop counts
+    /// its blocks as measured, the plan as given.
+    private(set) var blocks: [String: PrintedLinks.BlockLinks] = [:]
     /// The ids (`MarkdownBlock.id`) of the blocks a jump goes to (their
     /// tops: `destinationName`).
     private(set) var jumpTargets: Set<String> = []
@@ -1047,7 +1293,8 @@ struct PrintedLinkPlan {
     init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, documentURL: URL?) {
         // A document no block of which can draw a link (`mayHaveLinks`)
         // builds nothing — not even its headings' ids (`Anchors`).
-        guard blocks.contains(where: PrintedLinks.mayHaveLinks) else { return }
+        let documentPath = documentURL?.standardizedFileURL.path
+        guard blocks.contains(where: { PrintedLinks.mayHaveLinks($0, documentPath: documentPath) }) else { return }
         let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer, documentURL: documentURL)
         var found: [Int: PrintedLinks.BlockLinks] = [:]
         var referenced: Set<Int> = []          // notes a reference jumps to
@@ -1091,7 +1338,7 @@ struct PrintedLinkPlan {
             }
             links.firstReferences = Set(backTo.subtracting(unreached).filter { firstReference[$0] == index })
             links.destinations.formUnion(links.firstReferences.map(PrintedLinks.referenceDestination))
-            if links.isNeeded { self.blocks[index] = links }
+            if links.isNeeded { self.blocks[blocks[index].id] = links }
         }
     }
 }
