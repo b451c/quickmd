@@ -179,9 +179,6 @@ struct MarkdownRenderer: Sendable {
         entitiesLiteral ? text : HTMLEntities.decode(text)
     }
 
-    // Static precompiled regex for parsing (avoid recompilation per line)
-    private static let headerRegex = try! NSRegularExpression(pattern: MarkdownTheme.headerPattern)
-
     init(theme: MarkdownTheme, fontScale: CGFloat = 1.0, referenceDefinitions: [String: String] = [:], footnoteDefinitions: [(id: String, content: String)] = []) {
         self.theme = theme
         self.fontScale = fontScale
@@ -831,21 +828,17 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// Must mirror the dispatch in `renderLine`, or a structural line could
-    /// get glued into the paragraph before it. No regular expression unless
-    /// the line starts with `#` (it is asked about every line).
+    /// get glued into the paragraph before it. An ATX heading by the
+    /// parser's one rule (`MarkdownBlockParser.atxHeading`: up to three
+    /// columns in, `##` alone too; a byte scan, it is asked about every line),
+    /// so the joining the footnote numbering reads ends a paragraph where the
+    /// block loop does (`` `x⏎  ## h [^a]` ``: the reference counts).
     private static func classify(_ line: String) -> LineKind {
         if isBlankLine(line) { return .structural }
-        if isATXHeading(line) { return .structural }
+        if MarkdownBlockParser.atxHeading(line) != nil { return .structural }
         if isThematicBreak(line) { return .structural }
         if ListMarker.read(line) != nil { return .listItem }
         return .paragraph
-    }
-
-    /// `headerRegex` on `line`, asked only when the line starts with `#`
-    /// (the pattern has no leading white space).
-    private static func isATXHeading(_ line: String) -> Bool {
-        guard line.utf8.first == UInt8(ascii: "#") else { return false }
-        return headerRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
     }
 
     /// The item marker `line` starts with (`ListMarker.read`), nil for a
@@ -895,14 +888,10 @@ struct MarkdownRenderer: Sendable {
     /// indentation).
     private func renderLine(_ line: String, marker: OrderedMarker? = nil, parent: ListItemColumn? = nil,
                             layout: ItemLineLayout? = nil, level: Int? = nil) -> AttributedString {
-        // Header - extract hash count from regex group, not space position
-        if line.utf8.first == UInt8(ascii: "#"),
-           let match = Self.headerRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-           let hashRange = Range(match.range(at: 1), in: line),
-           let contentRange = Range(match.range(at: 2), in: line) {
-            let level = line[hashRange].count  // Count actual # characters
-            let content = String(line[contentRange]).trimmingCharacters(in: .whitespaces)
-            return renderHeader(content, level: min(max(level, 1), 6))
+        // A heading by the parser's one rule (`atxHeading`), as `classify`
+        // reads it: closing hashes dropped, up to three columns in.
+        if let heading = MarkdownBlockParser.atxHeading(line) {
+            return renderHeader(heading.title, level: heading.level)
         }
 
         // Horizontal rule — before any list reading (`- - -`).
@@ -1909,6 +1898,87 @@ struct MarkdownRenderer: Sendable {
         let hangWidth = layout.textXs[layout.textXs.count - 1]
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth,
                            prefixLength: prefixLength)
+        return attr
+    }
+
+    /// What an item's heading row draws besides its title (1.17, T5b): the
+    /// item's marker as its list lays it out, every x measured once, by the
+    /// parser (`itemHeadingRow`). Kept on the block
+    /// (`MarkdownBlock.itemHeading`) as these values, never as the drawn
+    /// string: the row is drawn when a view asks (`renderHeading`), as every
+    /// heading is — kept drawn, a document of heading rows parsed 17 %
+    /// slower and held 90 % more memory; measured at each draw, every
+    /// re-measure (a window resize) paid the marker's width again (rev-t5a 5).
+    struct ItemHeadingRow: Equatable, Sendable {
+        /// The marker glyphs as the list draws them, the spaces placing them
+        /// first (`ItemLineLayout.glyphs`, joined).
+        let glyphs: String
+        /// The first line's lead (`ItemLineLayout.starts[0]`) and the kern
+        /// on the last space before the marker (`leadKern`).
+        let lead: CGFloat
+        let leadKern: CGFloat
+        /// Where the title starts: right after the heading-sized marker and
+        /// its space, never left of the list's text x
+        /// (`ItemLineLayout.textXs`, last) — the kern on the marker's last
+        /// character (`markerKern`) moves it there.
+        let textX: CGFloat
+        let markerKern: CGFloat
+    }
+
+    /// The row an item whose first content is a heading of `level` draws
+    /// (`1. # Title`, `- ## h`, `1. a⏎   ---`; decision O10), laid out with
+    /// its list (`MarkdownBlockParser.renderPendingRows`: `marker`,
+    /// `parent`, `layout` and `listLevel` as for the item line `line`). Nil
+    /// for a line without markers.
+    func itemHeadingRow(_ line: String, level: Int, marker: OrderedMarker?, parent: ListItemColumn?,
+                        layout: ItemLineLayout?, listLevel: Int?) -> ItemHeadingRow? {
+        let markers = Self.itemMarkers(line)
+        guard !markers.isEmpty else { return nil }
+        let layout = layout ?? itemLineLayout(line, markers: markers, ordered: marker,
+                                              drawn: Self.drawnItem(line, markers: markers, level: listLevel),
+                                              parent: parent, level: listLevel)
+        let joined = layout.glyphs.joined()
+        let spaces = String(joined.prefix(while: { $0 == " " }))
+        let glyphs = joined.dropFirst(spaces.count)
+        let natural = layout.starts[0] + width(of: spaces) + layout.leadKern
+            + (String(glyphs) as NSString).size(withAttributes: [.font: headerAppKitFont(level: level)]).width
+        let textX = max(layout.textXs[layout.textXs.count - 1], natural)
+        return ItemHeadingRow(glyphs: joined, lead: layout.starts[0], leadKern: layout.leadKern, textX: textX,
+                              markerKern: textX - natural > 0.01 ? textX - natural : 0)
+    }
+
+    /// A heading as drawn: a plain one (`renderHeader`), or an item's
+    /// heading row (`row`) — ONE line of its list drawn as the heading. The
+    /// item's marker stands where an item line's marker does, in the
+    /// heading's size and weight (its indent spaces keep the body size: they
+    /// place the marker, as on any item line); then the title as the heading
+    /// draws it, right after the marker and its space — never left of the
+    /// item's text x (the other items' text; a bold marker at a heading size
+    /// reaches past it in the bundled faces, so that is a guard); wrapped
+    /// title lines stand under its first. Every view of a heading asks this:
+    /// its row, the measurer, print, search and copy.
+    func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
+        guard let row else { return renderHeader(title, level: level) }
+        let spaces = String(row.glyphs.prefix(while: { $0 == " " }))
+        let glyphs = String(row.glyphs.dropFirst(spaces.count))
+        var attr = AttributedString(spaces)
+        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
+        if row.leadKern > 0.01, let last = attr.characters.indices.last {
+            attr.setDualKern(row.leadKern, in: last..<attr.endIndex)
+        }
+        var marks = AttributedString(glyphs)
+        marks.setDualFont(size: headerFontSize(level: level), bold: true, fonts: theme.fonts)
+        marks.setDualForeground(theme.textColor)
+        if row.markerKern > 0, let last = marks.characters.indices.last {
+            marks.setDualKern(row.markerKern, in: last..<marks.endIndex)
+        }
+        attr.append(marks)
+        attr.append(renderHeader(title, level: level))
+        // The marker and the spaces placing it are what only the first line
+        // carries: counted, so print hangs the row as its list
+        // (`PrintedText`: the marker in its column, the title at `textX`).
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX,
+                           prefixLength: row.glyphs.count)
         return attr
     }
 

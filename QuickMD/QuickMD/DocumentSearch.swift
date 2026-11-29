@@ -396,7 +396,7 @@ enum DocumentSearch {
             // The measurer keeps the title it measured; without it, rendered
             // here exactly as `HeadingBlockView` renders it.
             if let shown = converted[block.id] { return shown.string }
-            return shownWithFormulas(renderer.renderHeader(title, level: level)) {
+            return shownWithFormulas(renderer.renderHeading(title, level: level, row: block.itemHeading)) {
                 BlockTextConverter.headingTitle($0, level: level, renderer: renderer, math: searchMathPlaceholder)
             }
         case .table, .codeBlock, .image, .imageRow, .svgImage, .mathBlock, .mermaidDiagram:

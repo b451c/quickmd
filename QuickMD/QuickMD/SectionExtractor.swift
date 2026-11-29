@@ -12,6 +12,27 @@ struct ToCEntry: Identifiable, Sendable {
     /// As shown (`MarkdownRenderer.shownHeadingTitle`): one line.
     let title: String
     let sourceLine: Int
+    /// The heading opens a section (`MarkdownBlock.sectionLevel`): one a
+    /// list item owns (1.17, T5b) is listed, but has no section to copy, so
+    /// its row offers no copy button.
+    var opensSection = true
+    /// Where the entry stands in the outline (Contents' indent and size, the
+    /// depth setting): its level — for a heading a list item owns, at least
+    /// one below the section that holds its list (the last heading that
+    /// opens one, `entries(of:)`), so `# Top⏎1. # Step` lists `Step` under
+    /// `Top`, a leaf, and a heading after it nests as if it were not there
+    /// (rev-t5a 3; the PDF outline makes it a leaf too, `PDFOutlinePlan`).
+    let outlineLevel: Int
+
+    init(id: String, level: Int, title: String, sourceLine: Int, opensSection: Bool = true,
+         outlineLevel: Int? = nil) {
+        self.id = id
+        self.level = level
+        self.title = title
+        self.sourceLine = sourceLine
+        self.opensSection = opensSection
+        self.outlineLevel = outlineLevel ?? level
+    }
 
     /// What the Contents sidebar lists: exactly the text the heading shows
     /// (`renderHeader`'s characters — markup gone, references decoded, a code
@@ -25,10 +46,14 @@ struct ToCEntry: Identifiable, Sendable {
 
     /// The headings of `blocks`, in document order.
     static func entries(of blocks: [MarkdownBlock]) -> [ToCEntry] {
-        blocks.compactMap { block in
+        var sectionLevel = 0
+        return blocks.compactMap { block in
             guard case .heading(let level, let title, let sourceLine) = block.content else { return nil }
+            let opensSection = block.sectionLevel != nil
+            if opensSection { sectionLevel = level }
             return ToCEntry(id: block.id, level: level, title: MarkdownRenderer.shownHeadingTitle(title),
-                            sourceLine: sourceLine)
+                            sourceLine: sourceLine, opensSection: opensSection,
+                            outlineLevel: opensSection ? level : min(max(level, sectionLevel + 1), 6))
         }
     }
 }
@@ -60,8 +85,10 @@ enum ToCDepth {
         } ?? all
     }
 
+    /// By where each entry stands in the outline (`ToCEntry.outlineLevel`):
+    /// a heading an item owns is as deep as it is listed.
     static func visible(_ headings: [ToCEntry], maxLevel: Int) -> [ToCEntry] {
-        maxLevel >= all ? headings : headings.filter { $0.level <= maxLevel }
+        maxLevel >= all ? headings : headings.filter { $0.outlineLevel <= maxLevel }
     }
 }
 

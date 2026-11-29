@@ -385,8 +385,10 @@ struct FootnoteDefinitionBody {
         // A rule's shape four columns past the note's content is its text
         // (`MarkdownRenderer.indentedRuleAsText`).
         lines.append(MarkdownRenderer.indentedRuleAsText(text, containerColumn: 0) ?? text)
-        let range = NSRange(marker.startIndex..., in: marker)
-        let closesParagraph = MarkdownBlockParser.headerRegex.firstMatch(in: marker, range: range) != nil
+        // A heading by the parser's one rule (`atxHeading`): up to three
+        // columns past the note's own, `##` alone too; further in, the line
+        // is more of the paragraph.
+        let closesParagraph = MarkdownBlockParser.atxHeading(text) != nil
             || MarkdownRenderer.isThematicBreak(text, containerColumn: 0)
             || MarkdownBlockParser.startsHTMLBlock(text, marker: marker)
         paragraphOpen = !closesParagraph

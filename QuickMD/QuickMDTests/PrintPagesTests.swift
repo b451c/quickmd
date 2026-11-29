@@ -160,6 +160,34 @@ final class PrintPagesTests: XCTestCase {
         XCTAssertEqual(headings.map(\.level), [1, 2, 3, 2])
     }
 
+    private func owned(_ id: String, _ level: Int) -> Heading {
+        Heading(id: id, level: level, title: id, opensSection: false)
+    }
+
+    /// rev-t5a 3: a heading a list item owns (`1. # Step`) is never a parent:
+    /// a leaf under the section that holds its list — the last heading that
+    /// opens one — and the next heading nests as if it were not there:
+    /// `# Top⏎1. # Step⏎## Next` is Top(Step Next), not Top Step(Next).
+    /// Contents lists it so too (`ToCEntry.outlineLevel`).
+    func testAnOwnedHeadingIsALeafUnderTheSectionThatHoldsItsList() {
+        let renderer = MarkdownRenderer(theme: MarkdownTheme.cached(for: .light))
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light)).parse("# Top\n1. # Step\n## Next")
+        let headings = PDFOutlinePlan.headings(of: blocks, renderer: renderer)
+        XCTAssertEqual(headings.map(\.opensSection), [true, false, true])
+        let ids = headings.map(\.id)
+        XCTAssertEqual(shape(PDFOutlinePlan.plan(headings: headings, measuredIDs: ids, slices: flat(ids))),
+                       "Top(Step Next)")
+
+        func plan(_ headings: [Heading]) -> String {
+            let ids = headings.map(\.id)
+            return shape(PDFOutlinePlan.plan(headings: headings, measuredIDs: ids, slices: flat(ids)))
+        }
+        XCTAssertEqual(plan([heading("t", 1), owned("s", 1), heading("d", 3)]), "t(s d)")
+        XCTAssertEqual(plan([heading("t", 1), heading("u", 2), owned("s", 1), heading("v", 3)]), "t(u(s v))")
+        XCTAssertEqual(plan([owned("s", 2), heading("n", 2)]), "s n")
+        XCTAssertEqual(plan([heading("t", 2), owned("s", 4), owned("r", 1), heading("n", 1)]), "t(s r) n")
+    }
+
     // MARK: The writer
 
     /// A two-page PDF with selectable text in two fonts, as the generator

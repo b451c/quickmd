@@ -225,6 +225,10 @@ struct ListNesting {
             if innermost.isEmpty {
                 paragraphOpen = false
                 emptyItem = (innermost.contentColumn, sourceLine, owner)
+            } else if MarkdownBlockParser.itemHeading(line) != nil {
+                // Its first content is a heading (`- ## h`, T5b): a block,
+                // no paragraph — nothing goes on from it lazily.
+                paragraphOpen = false
             } else {
                 paragraphOpen = true
                 plainParagraph = false
@@ -258,6 +262,27 @@ struct ListNesting {
         return (reading.paragraphStart, reading.paragraphItemColumn)
     }
 
+    /// The open paragraph `line` (on `sourceLine`, read next) ends, as a
+    /// Setext underline under it sees it, when that paragraph is a list
+    /// item's FIRST content — the text of its item line with the lines that
+    /// go on with it, or an empty item's first text: the item's line and its
+    /// content column. An underline there makes the paragraph the item's
+    /// heading row (`1. a⏎   ---`, T5b). Nil for every other paragraph
+    /// (`setextParagraph` answers for those). Asks only.
+    func itemSetextParagraph(endingWith line: String, sourceLine: Int) -> (itemLine: Int, contentColumn: Int)? {
+        var reading = self
+        _ = reading.text(line, sourceLine: sourceLine)
+        guard reading.paragraphOpen, !reading.plainParagraph, let owner = reading.paragraphOwner,
+              reading.paragraphStart == owner.line else { return nil }
+        return (owner.line, reading.paragraphItemColumn)
+    }
+
+    /// The open paragraph became a heading (an item's first paragraph over
+    /// its underline, T5b): it is over, the item goes on.
+    mutating func headingEndsParagraph() {
+        paragraphOpen = false
+    }
+
     /// The content column of the item the open paragraph is in, 0 when no
     /// paragraph is open or it is in no item: what a Setext underline under
     /// it must reach (`MarkdownBlockParser.SetextUnderline`; the definitions
@@ -281,11 +306,14 @@ struct ListNesting {
 
     /// Any line of the document, classified by itself: blank, an item or
     /// paragraph text (`text`), or the start of a block (`block`) — a
-    /// fence, `$$`, heading, rule, HTML block or quote. For the definition
-    /// pre-pass, which reads the lines before the block loop decides them,
-    /// and for a quote's or an alert's body
-    /// (`MarkdownRenderer.renderedQuotedBodyLines`), whose lines no block
-    /// loop reads. Returns the item the line belongs to: the one that owns
+    /// fence, `$$`, heading, rule, HTML block or quote. For a quote's or an
+    /// alert's body (`MarkdownRenderer.renderedQuotedBodyLines`), whose lines
+    /// no block loop reads, and for the few lines of the definitions
+    /// pre-pass no branch of the block loop takes apart (a quote's comment
+    /// line): every other line it reports as the block loop's branch for
+    /// that line reports it (`MarkdownBlockParser`'s `readKeptLine`, 1.17
+    /// rev-hi round two — this classification called a table's rows
+    /// paragraph text). Returns the item the line belongs to: the one that owns
     /// the paragraph it starts or goes on with, or the one a block starting
     /// on it is in — nil for a blank line, an item line (it draws itself)
     /// and a line outside every item.
@@ -304,7 +332,8 @@ struct ListNesting {
             // takes for text.
             return block(startingAt: line)
         } else if MarkdownRenderer.isListItem(line)
-                    || (MarkdownBlockParser.startsNoBlock(line) && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
+                    || (MarkdownBlockParser.startsNoBlock(line, contentColumn: contentColumn(owning: line))
+                        && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
             return text(line, sourceLine: sourceLine)
         } else {
             return block(startingAt: line)

@@ -410,6 +410,30 @@ final class FootnoteTests: XCTestCase {
         XCTAssertGreaterThan(drawn[2].x, drawn[1].x, "the indentation kept: \(drawn)")
     }
 
+    /// An ATX line is read by ONE rule wherever it stands
+    /// (`MarkdownBlockParser.atxHeading`, rev-t5a 4): one to three columns
+    /// in, hashes alone too. In a note (`<p>note<br>## h<br>lazy</p>`: eight
+    /// columns are the note's text; `<p>note</p><h2></h2>` then `<p>lazy</p>`:
+    /// an empty heading ends the note's paragraph), in the joining the
+    /// numbering reads (`` `x⏎  ## h [^a]` `` is a paragraph and a heading,
+    /// `<h2>h <sup>2</sup>`</h2>`, so the reference in the heading counts),
+    /// and in the renderer's own pair, the joining and the line drawing
+    /// (`para⏎  ## h`: two lines, the second a heading).
+    func testEveryReaderOfAnATXLineReadsTheParsersRule() throws {
+        XCTAssertEqual(notes(parse("R[^a]\n\n[^a]: note\n        ## h\nlazy")), ["1. note ## h lazy"])
+        let empty = parse("R[^a]\n\n[^a]: note\n    ##\nlazy")
+        XCTAssertEqual(notes(empty)?.first, "1. note")
+        XCTAssertTrue(bodyTexts(empty).contains("lazy"), "\(bodyTexts(empty))")
+        XCTAssertEqual(notes(parse("Ref[^b]\n\n`x\n  ## h [^a]`\n\n[^a]: A\n[^b]: B")), ["1. B", "2. A"])
+
+        let renderer = MarkdownRenderer(theme: theme)
+        let drawn = try NSAttributedString(renderer.render("para\n  ## h ##"), including: \.appKit)
+        XCTAssertEqual(drawn.string.trimmingCharacters(in: .newlines), "para\nh")
+        let title = (drawn.string as NSString).range(of: "h", options: .backwards).location
+        let font = try XCTUnwrap(drawn.attribute(.font, at: title, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(font.pointSize, renderer.headerFontSize(level: 2))
+    }
+
     /// R2: a definition inside a list item counts its 4 columns from the
     /// item's content (GitHub: `Para of item` is the item's second `<p>`;
     /// under `- Item`, `indented 6` is the footnote's). At the top level a
