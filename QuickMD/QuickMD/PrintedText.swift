@@ -12,10 +12,10 @@ import AppKit
 // paragraph at a time: a hanging paragraph as [marker column][text], both
 // numbers READ from the paragraph style the renderer set
 // (`firstLineHeadIndent`, `headIndent`) — the prefix found by the renderer's
-// mark (`HangingPrefixAttribute`, set where the hang is), never re-detected
+// count (`HangingPrefixLengthAttribute`, set where the hang is), never re-detected
 // from the characters and never re-computed (constraints 21, 30) — and the
 // other paragraphs between them as they printed before, one `Text` per run.
-// A paragraph with no marked prefix whose every line starts at one x
+// A paragraph with no counted prefix whose every line starts at one x
 // (`firstLineHeadIndent` == `headIndent` > 0) prints at that x. A paragraph
 // with an indent style that runs right to left (Arabic, Hebrew) is never
 // split: it prints line by line as the window breaks it (`windowLines`).
@@ -255,10 +255,10 @@ enum PrintedText {
 
     /// How print lays out `paragraph`, whose paragraph style is `style`
     /// (`layouts` reads it). Two shapes the renderer gives a style hang:
-    /// - a prefix marked at its start (an item's markers, a definition's or
+    /// - a prefix counted at its start (an item's markers, a definition's or
     ///   a later paragraph's indent characters, a footnote's number) and a
     ///   `headIndent` > 0: the prefix in its column, the text at `headIndent`;
-    /// - NO marked prefix and one x for every line (`firstLineHeadIndent` ==
+    /// - NO counted prefix and one x for every line (`firstLineHeadIndent` ==
     ///   `headIndent` > 0: a later paragraph written without indent
     ///   characters): the whole paragraph at that x, an empty prefix.
     /// Anything else is `.plain`: it prints as it always did. A paragraph
@@ -273,23 +273,24 @@ enum PrintedText {
         guard let first = paragraph.runs.first, let style, style.headIndent > 0 else { return .plain }
         if runsRightToLeft(paragraph, style: style) { return .rightToLeft }
         let wraps = style.lineBreakMode != .byClipping
-        guard first[HangingPrefixAttribute.self] == true else {
+        guard let prefixLength = first[HangingPrefixLengthAttribute.self], prefixLength > 0 else {
             guard abs(style.firstLineHeadIndent - style.headIndent) < 0.01 else { return .plain }
             var text = AttributedString(paragraph)
             text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
             return .hanging(Hanging(firstLineIndent: style.headIndent, textIndent: style.headIndent,
                                     prefix: AttributedString(), text: text, wraps: wraps))
         }
-        var prefixEnd = paragraph.startIndex
-        for run in paragraph.runs {
-            guard run[HangingPrefixAttribute.self] == true else { break }
-            prefixEnd = run.range.upperBound
-        }
+        // The count's characters from the paragraph's start (set on the whole
+        // paragraph, as its style: `HangingPrefixLengthAttribute`).
+        let prefixEnd = paragraph.characters.index(paragraph.startIndex, offsetBy: prefixLength,
+                                                   limitedBy: paragraph.endIndex) ?? paragraph.endIndex
+        var prefix = AttributedString(paragraph[paragraph.startIndex..<prefixEnd])
+        prefix[prefix.startIndex..<prefix.endIndex][HangingPrefixLengthAttribute.self] = nil
         var text = AttributedString(paragraph[prefixEnd..<paragraph.endIndex])
         text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
+        text[text.startIndex..<text.endIndex][HangingPrefixLengthAttribute.self] = nil
         return .hanging(Hanging(firstLineIndent: style.firstLineHeadIndent, textIndent: style.headIndent,
-                                prefix: AttributedString(paragraph[paragraph.startIndex..<prefixEnd]), text: text,
-                                wraps: wraps))
+                                prefix: prefix, text: text, wraps: wraps))
     }
 
     /// `paragraph` (a `.rightToLeft` piece: a right-to-left paragraph with its
@@ -306,7 +307,7 @@ enum PrintedText {
         }
         let storage = NSTextStorage(attributedString: appKit)
         let manager = NSLayoutManager()
-        manager.delegate = TaskBoxLine.rule
+        manager.delegate = TaskBoxLine.rule(for: appKit)
         let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         manager.addTextContainer(container)

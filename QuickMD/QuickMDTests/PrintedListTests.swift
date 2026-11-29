@@ -696,7 +696,7 @@ final class PrintedListTests: XCTestCase {
                     XCTAssertTrue(paragraph.text.runs[PrintedLineLeadAttribute.self].allSatisfy { $0.0 == nil },
                                   "no break writes indent characters: the text starts at the hang already")
                 case .lines(let lines):
-                    XCTAssertTrue(lines.runs[HangingPrefixAttribute.self].allSatisfy { $0.0 == nil },
+                    XCTAssertTrue(lines.runs[HangingPrefixLengthAttribute.self].allSatisfy { $0.0 == nil },
                                   String(lines.characters.prefix(12)))
                 case .rightToLeft(let paragraph):
                     XCTFail("no right-to-left paragraph here: \(paragraph.characters.prefix(12))")
@@ -786,8 +786,9 @@ final class PrintedListTests: XCTestCase {
 
     /// A text block of `paragraphs`, each the renderer's inline text with the
     /// given paragraph style (nil: none) and, when `prefix` is set, those
-    /// characters before it marked as the first line's own
-    /// (`HangingPrefixAttribute`), as the renderer marks an item's markers.
+    /// characters before it counted as the first line's own, the count on the
+    /// whole paragraph (`HangingPrefixLengthAttribute`), as the renderer
+    /// counts an item's markers.
     static func styledBlock(_ paragraphs: [(text: String, prefix: String?, first: CGFloat, head: CGFloat)?],
                             prose: String = "Nnn prose at the margin.") throws -> MarkdownBlock {
         let renderer = MarkdownRenderer(colorScheme: .light)
@@ -799,12 +800,16 @@ final class PrintedListTests: XCTestCase {
                 continue
             }
             var line = AttributedString()
+            var prefixLength = 0
             if let prefix = paragraph.prefix {
-                var marked = renderer.renderInline(prefix)
-                marked[marked.startIndex..<marked.endIndex][HangingPrefixAttribute.self] = true
+                let marked = renderer.renderInline(prefix)
+                prefixLength = marked.characters.count
                 line.append(marked)
             }
             line.append(renderer.renderInline(paragraph.text))
+            if prefixLength > 0 {
+                line[line.startIndex..<line.endIndex][HangingPrefixLengthAttribute.self] = prefixLength
+            }
             let style = NSMutableParagraphStyle()
             style.firstLineHeadIndent = paragraph.first
             style.headIndent = paragraph.head
@@ -1785,5 +1790,71 @@ final class PrintedListTests: XCTestCase {
         XCTAssertEqual(count(#"PrintedFormulaTextBlock\(attributed: attributed, column: column\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1\)\s*\} formula: \{ formula, width in\s*PrintableMathBlockView\(latex: formula\.latex, palette: palette, column: width, fontSize: formula\.fontSize,"#),
                        1, "its text hanging, each formula sized and centred in the width it is handed")
         XCTAssertEqual(count(#"printedPieces\("#), 0, "no piece drawn past PrintedFormulaTextBlock")
+    }
+}
+
+/// The cost of a list's string (cost bisect 2026-11-29: lists measured 6 %
+/// more since ae32431): print's count of a hanging paragraph's prefix
+/// (`HangingPrefixLengthAttribute`) lies on the whole paragraph, the range
+/// its style covers, so it adds no run — every conversion and scan of the
+/// string walks its runs, and a mark on the prefix alone gave every plain
+/// item one more. A work counter (runs), never the clock (constraint 28).
+final class HangingPrefixRunTests: XCTestCase {
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    func testThePrintCountAddsNoRun() {
+        let markdown = """
+        - plain item
+        - item with **bold**, `code` and a [link](https://example.com)
+          - nested item
+            - deeper item
+        1. numbered
+        2. numbered *two*
+        10. ten
+        - [ ] a task
+        - [x] a done task
+
+        - item
+
+          a later paragraph of the item
+
+          ---
+
+        Term
+        : a definition
+
+        Text with a note.[^1] And another.[^2]
+
+        [^1]: The note.
+        [^2]: A second note, with *emphasis*.
+        """
+        var counted = 0
+        for block in MarkdownBlockParser(theme: theme).parse(markdown) {
+            guard case .text(let attributed) = block.content else { continue }
+            guard attributed.runs[HangingPrefixLengthAttribute.self].contains(where: { $0.0 != nil }) else { continue }
+            counted += 1
+            var stripped = attributed
+            stripped[stripped.startIndex..<stripped.endIndex][HangingPrefixLengthAttribute.self] = nil
+            XCTAssertEqual(attributed.runs.count, stripped.runs.count,
+                           "the count adds no run: \(String(attributed.characters.prefix(24)))")
+        }
+        XCTAssertGreaterThanOrEqual(counted, 3, "lists, the definition and the footnote list carry the count")
+    }
+
+    /// Print still finds the prefix by the count: a plain item's markers in
+    /// the marker column, its text at the hang.
+    func testPrintFindsThePrefixByTheCount() throws {
+        let blocks = MarkdownBlockParser(theme: theme).parse("- plain item\n  - nested item")
+        guard case .text(let attributed)? = blocks.first?.content else { return XCTFail("a text block") }
+        let pieces = try XCTUnwrap(PrintedText.pieces(of: attributed))
+        var prefixes: [String] = []
+        for piece in pieces {
+            if case .hanging(let paragraph) = piece {
+                prefixes.append(String(paragraph.prefix.characters))
+                XCTAssertFalse(String(paragraph.text.characters).hasPrefix(" "), "the text after its markers")
+            }
+        }
+        XCTAssertEqual(prefixes.count, 2, "both items hang")
+        XCTAssertTrue(prefixes.allSatisfy { $0.contains("•") }, "each prefix holds its marker: \(prefixes)")
     }
 }
