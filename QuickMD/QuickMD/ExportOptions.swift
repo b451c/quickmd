@@ -41,24 +41,15 @@ struct ExportOptions {
     var colorScheme: ColorScheme { isDark ? .dark : .light }
 
     /// Print, and Export as PDF unless the reader asks for the theme: the
-    /// Auto light palette as it reads on paper (`paperTheme`) with the
-    /// Settings fonts and the print colours of 1.0–1.16
-    /// (`PrintPalette.standard`).
+    /// Auto light palette with the Settings fonts (`exportTheme(for: .light)`
+    /// when `fonts` are the stored ones) and the print colours of 1.0–1.16
+    /// (`PrintPalette.standard`). The palette needs no floor of its own on
+    /// paper: its every role reads on white and on the code box as written
+    /// (1.17, `ReadableRolesTests`).
     static func standard(fonts: DocumentFonts = .fromUserDefaults()) -> ExportOptions {
-        let theme = paperTheme.resolvingFonts(defaults: fonts)
+        let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts)
         return ExportOptions(theme: theme, palette: .standard(theme: theme))
     }
-
-    /// The Auto light palette with every text role readable on white paper
-    /// (`ReadableRoles.readable`, resolved on the light side, once per
-    /// process): 1.16 printed links in the system blue at 3.52 : 1 and the
-    /// number token at 4.42 on the code box. A role that reads is the
-    /// palette's own.
-    static let paperTheme: MarkdownTheme = {
-        var theme = MarkdownTheme.cached(for: .light)
-        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { theme = ReadableRoles.readable(theme) }
-        return theme
-    }()
 
     /// Export as PDF in `theme` — the window's, colours and fonts as the
     /// window resolved them (`MarkdownView`'s theme, Settings fonts merged).

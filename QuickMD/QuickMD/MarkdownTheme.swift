@@ -99,9 +99,10 @@ struct MarkdownTheme: Sendable, Identifiable {
         theme(named: ThemeName.auto, colorScheme: colorScheme)
     }
 
-    /// Theme for print / PDF export: the Auto palette for the given scheme
-    /// (white-page safe) plus the user's Settings fonts. Theme-specific fonts
-    /// don't apply here — export never renders with the current theme.
+    /// The standard print / PDF theme: the Auto palette for the given scheme
+    /// (white-page safe) plus the user's Settings fonts, never a theme's own
+    /// fonts. Export as PDF in the window's theme does not come through here
+    /// (`ExportOptions.documentTheme`).
     static func exportTheme(for colorScheme: ColorScheme) -> MarkdownTheme {
         cached(for: colorScheme).resolvingFonts(defaults: .fromUserDefaults())
     }

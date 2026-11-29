@@ -168,7 +168,7 @@ final class ExportOptionsTests: XCTestCase {
     func testPrintAndTheDefaultExportAreTheStandardLook() {
         suite.defaults.set("Georgia", forKey: DocumentFonts.bodyDefaultsKey)
         let fonts = DocumentFonts.fromUserDefaults(suite.defaults)
-        let printTheme = ExportOptions.paperTheme.resolvingFonts(defaults: fonts)
+        let printTheme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts)
         XCTAssertEqual(ExportOptions.standard().theme.fonts, MarkdownTheme.exportTheme(for: .light).fonts,
                        "by default the stored Settings fonts, as `exportTheme(for: .light)`")
         let standard = ExportOptions.standard(fonts: fonts)
