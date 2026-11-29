@@ -836,6 +836,35 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertTrue(try lastBlockDefinesX(">   ```\n>   x\n>   ```\n> [x]: http://e.com\n\n[x]"))
     }
 
+    /// A quote's code keeps its own tabs: only the tab a `>` takes its
+    /// optional space from stands for spaces (the columns it has left), as
+    /// CommonMark reads it; every other tab of a code line is the code's
+    /// (review: `> ⇥cc main.c` in a quoted Makefile was kept as "␣␣cc main.c",
+    /// and the recipe no longer worked; GitHub keeps the tab) — in the quote's
+    /// text, as the copy button would copy it. `>␣␣⇥z` in code is "␣⇥z". A
+    /// tab inside quoted text, or in an item's continuation, stays too; the
+    /// indent tests still read a tab where it stands
+    /// (`testATabAfterAQuoteMarkerIsTheSpacesItStandsFor`).
+    func testAQuotesCodeKeepsItsOwnTabs() throws {
+        func content(_ markdown: String) throws -> [String] {
+            guard case .blockquote(let quote, _)? = parse(markdown).first?.content else {
+                XCTFail("a quote: \(markdown.debugDescription)")
+                return []
+            }
+            return quote.components(separatedBy: "\n")
+        }
+        let makefile = "> ```make\n> all:\n> \tcc main.c\n> ```"
+        let lines = try content(makefile)
+        XCTAssertEqual(lines, ["```make", "all:", "\tcc main.c", "```"])
+        // The code between the fences, as the copy button copies a block's code.
+        let code = lines.dropFirst().dropLast().joined(separator: "\n")
+        XCTAssertEqual(CopiedCode.text(for: code, language: "make").text, "all:\n\tcc main.c")
+        XCTAssertTrue(try content("> ```\n>  \tz\n> ```").contains(" \tz"))
+        XCTAssertTrue(try content("> ```\n>\t\tz\n> ```").contains("  \tz"), "after the spaces a `>` takes")
+        XCTAssertTrue(try content("> a\tb\n> c").contains("a\tb"))
+        XCTAssertTrue(try content("> - c\n>   d\te").contains("  d\te"))
+    }
+
     /// A lazy line (no `>`, or fewer than its quote's) goes on with the
     /// quote's paragraph whatever it looks like, and its columns count from
     /// where it stands, never from the quote's item: `> - a⏎␣␣␣␣***` is the
