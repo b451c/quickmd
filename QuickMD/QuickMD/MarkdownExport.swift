@@ -1290,9 +1290,19 @@ class PDFExportManager {
                         }
                         return
                     }
+                    // A table broken between rows that gets here (a slice in a
+                    // header band taller than a page, N2) is drawn whole, its
+                    // rows taller than a page from the top as their cuts were
+                    // read (M of the rev-t8 delta review: centred here, a short
+                    // cell's first lines were drawn on no page).
+                    let wholeTable = tableBands[segment.block.id].map { bands in
+                        PrintRhythm.TableSlice(rows: 0..<bands.rows.count, showsHeader: bands.header != nil,
+                                               leadingRule: false, trailingRule: false, roundsTop: true,
+                                               roundsBottom: true, topAlignedRows: bands.tall)
+                    }
                     let blockView = options.printedBlock(MarkdownPrintableBlockView(
-                        block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
-                                                         width: contentWidth)
+                        block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options,
+                        tableSlice: wholeTable), width: contentWidth)
 
                     let renderer = ImageRenderer(content: blockView)
                     renderer.render { size, renderInContext in

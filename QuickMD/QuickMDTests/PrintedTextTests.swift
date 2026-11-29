@@ -1236,6 +1236,24 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(row.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
     }
 
+    /// M of the rev-t8 delta review: under a header band taller than a page
+    /// (its own lines cut where the page ends: N2, recorded) a slice that
+    /// starts in the band is drawn as the whole table — with its tall row's
+    /// cells from the top, as the row's cuts were read: centred there, the
+    /// short cell's first lines were on no page. Every word of the row
+    /// printed once and in the pages' text once.
+    func testATallRowUnderAHeaderTallerThanAPageIsDrawnAsItWasCut() async throws {
+        let markdown = "| " + words("hd", 200).joined(separator: " ") + " | B |\n|---|---|\n| "
+            + words("ra", 1200).joined(separator: " ") + " | " + words("rb", 300).joined(separator: " ") + " |"
+        let pdf = try await exported(markdown)
+        let groups = [words("ra", 1200), words("rb", 300)]
+        let printed = try printedPages(in: pdf, words: groups.flatMap { $0 })
+        assertTextHoldsEachOnce("tall row", pdf, groups: groups)
+        let all = groups.flatMap { $0 }
+        XCTAssertEqual(all.filter { printed[$0] == nil }.prefix(4), [], "lost")
+        XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }.prefix(4), [], "printed on two pages")
+    }
+
     /// G of the rev-t8 review: a page that continues a row between its
     /// lines draws the rule under the repeated header band and keeps the
     /// row's air (`PrintedGrid.rowVerticalPadding`) between that rule and
