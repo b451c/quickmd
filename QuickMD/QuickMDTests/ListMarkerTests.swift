@@ -836,6 +836,23 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertTrue(try lastBlockDefinesX(">   ```\n>   x\n>   ```\n> [x]: http://e.com\n\n[x]"))
     }
 
+    /// A lazy line (no `>`, or fewer than its quote's) goes on with the
+    /// quote's paragraph whatever it looks like, and its columns count from
+    /// where it stands, never from the quote's item: `> - a⏎␣␣␣␣***` is the
+    /// item's text "a ***" (GitHub `<li>a\n***</li>`; review: the body read
+    /// the line under its item, two columns past its text, and drew a rule
+    /// there). The same under fewer markers (`>␣␣␣␣***` four columns into
+    /// the outer quote: text, CommonMark). A rule line WITH its markers
+    /// stays the item's rule line.
+    func testALazyRuleLineAfterAQuotedItemIsText() throws {
+        XCTAssertEqual(try quotedBody("> - a\n    ***"), "• a ***")
+        XCTAssertEqual(try quotedBody("> - a\n      ***"), "• a ***")
+        XCTAssertEqual(try quotedBody("> - a\n    - - -"), "• a - - -")
+        XCTAssertEqual(try quotedBody("> > - a\n>     ***"), "• a ***")
+        XCTAssertEqual(try quotedBody("> c\n    ***"), "c ***")
+        XCTAssertEqual(try quotedBody("> - a\n>     ***"), "• a\n    ***", "with its marker: the item's rule line")
+    }
+
     /// An underline indented four or more columns past the paragraph's
     /// content is its text (`<p>foo<br>--</p>`; round 2: 1.17 made it a
     /// heading, as 1.16 did with `===`), three or more dashes too
