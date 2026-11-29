@@ -77,6 +77,13 @@ struct ListNesting {
     /// the stack need not grow (`100. a⏎  - x`: 5, then 4): nothing may
     /// assume they do.
     private(set) var items: [Item] = []
+
+    #if DEBUG
+    /// Tests: how many lines were read (`read(_:sourceLine:)`), every
+    /// nesting counted — the work counter of the quote readers' cost.
+    static var linesReadForTesting = 0
+    #endif
+
     /// A paragraph goes on into the next line: it is not closed by a blank
     /// line or a block. A hard break does not close it (CommonMark).
     private(set) var paragraphOpen = false
@@ -284,6 +291,9 @@ struct ListNesting {
     /// and a line outside every item.
     @discardableResult
     mutating func read(_ line: String, sourceLine: Int) -> Owner? {
+        #if DEBUG
+        Self.linesReadForTesting += 1
+        #endif
         if MarkdownRenderer.isBlankLine(line) {
             blank()
             return nil

@@ -853,6 +853,29 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quotedBody("> - a\n>     ***"), "• a\n    ***", "with its marker: the item's rule line")
     }
 
+    /// What the quote's indent checks cost (review: the body's items read
+    /// in more passes made a 200 000-line quote parse in 2.75 s, not
+    /// 1.70 s): a quote's items are read (`ListNesting.read`) only where an
+    /// indent needs them — a group's readers from its first line that may
+    /// be an item, the body's only for a fence or a rule shape four or more
+    /// columns in — and then once per reader: the definitions pre-pass, the
+    /// quote branch, the body. Counted, never timed (constraint 28).
+    func testAQuoteReadsItsItemsOnlyWhereAnIndentNeedsThem() {
+        func reads(_ markdown: String) -> Int {
+            let before = ListNesting.linesReadForTesting
+            _ = parse(markdown)
+            return ListNesting.linesReadForTesting - before
+        }
+        let count = 300
+        let plain = (0..<count).map { "> line \($0) of a long quote" }.joined(separator: "\n")
+        let items = (0..<count).map { "> - item \($0)" }.joined(separator: "\n")
+        let ruled = (0..<count).map { [0: "> - item \($0)", 1: ">   text \($0)"][$0 % 3] ?? ">     ***" }
+            .joined(separator: "\n")
+        XCTAssertEqual(reads(plain), 0, "no line may be an item")
+        XCTAssertLessThanOrEqual(reads(items), 2 * count, "the group's two readers")
+        XCTAssertLessThanOrEqual(reads(ruled), 3 * count, "and the body's one")
+    }
+
     /// An underline indented four or more columns past the paragraph's
     /// content is its text (`<p>foo<br>--</p>`; round 2: 1.17 made it a
     /// heading, as 1.16 did with `===`), three or more dashes too
