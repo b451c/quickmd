@@ -552,6 +552,59 @@ final class PrintedListTests: XCTestCase {
         XCTAssertGreaterThan(hanging, 10, "the documents have lists")
     }
 
+    /// Print's paragraphs, read scalar by scalar (J of the 1.17 cost
+    /// review), are the paragraphs the search by characters found: the same
+    /// ranges for every text block of the README and the CHANGELOG, and
+    /// where scalars and characters part — CR LF (one character, never a
+    /// newline to that search), a mark right after a newline, emoji
+    /// sequences, attributes that change at the newline, empty strings and
+    /// paragraphs.
+    func testPrintsParagraphsAreTheCharactersParagraphs() throws {
+        func byCharacters(_ attributed: AttributedString) -> [Range<AttributedString.Index>] {
+            var result: [Range<AttributedString.Index>] = []
+            var start = attributed.startIndex
+            let characters = attributed.characters
+            while true {
+                let end = characters[start...].firstIndex(of: "\n") ?? attributed.endIndex
+                result.append(start..<end)
+                guard end < attributed.endIndex else { break }
+                start = characters.index(after: end)
+            }
+            return result
+        }
+        func offsets(_ ranges: [Range<AttributedString.Index>], in attributed: AttributedString) -> [Range<Int>] {
+            ranges.map {
+                attributed.characters.distance(from: attributed.startIndex, to: $0.lowerBound)
+                    ..< attributed.characters.distance(from: attributed.startIndex, to: $0.upperBound)
+            }
+        }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        var strings: [AttributedString] = []
+        for document in [try String(contentsOf: root.deletingLastPathComponent().appendingPathComponent("README.md"),
+                                    encoding: .utf8),
+                         try String(contentsOf: root.appendingPathComponent("CHANGELOG.md"), encoding: .utf8)] {
+            for block in Self.parse(document) {
+                if case .text(let attributed) = block.content { strings.append(attributed) }
+            }
+        }
+        XCTAssertGreaterThan(strings.count, 50)
+        var bold = AttributedString("one\n")
+        bold.inlinePresentationIntent = .stronglyEmphasized
+        bold.append(AttributedString("two\nthree"))
+        strings += ["", "\n", "\n\n", "a", "a\n", "a\nb", "a\r\nb", "a\r\n", "\r\n\r\n", "a\r\nb\nc", "\r\n\n",
+                    "a\n\u{301}b", "\u{301}\n\u{301}", "👍🏽\n👨‍👩‍👧\nz", "e\u{301}\n", "\u{2028}a\nb"].map { AttributedString($0) }
+        strings.append(bold)
+        var crossings = 0
+        for attributed in strings {
+            let scalars = PrintedText.paragraphs(of: attributed)
+            let characters = byCharacters(attributed)
+            XCTAssertEqual(scalars, characters, String(attributed.characters).debugDescription)
+            XCTAssertEqual(offsets(scalars, in: attributed), offsets(characters, in: attributed))
+            crossings += characters.count - 1
+        }
+        XCTAssertGreaterThan(crossings, 200, "the documents' text blocks hold many newlines")
+    }
+
     // MARK: - Measured as drawn
 
     /// The rhythm reads a printed text block as print lays it out: the
@@ -1857,5 +1910,48 @@ final class HangingPrefixRunTests: XCTestCase {
         }
         XCTAssertEqual(prefixes.count, 2, "both items hang")
         XCTAssertTrue(prefixes.allSatisfy { $0.contains("•") }, "each prefix holds its marker: \(prefixes)")
+    }
+
+    /// The count's UNIT is Characters — the renderer counts an item's
+    /// markers so (`renderItemLine`: `characters.count`), and print reads it
+    /// so (`PrintedText.layout`: `characters.index(_:offsetBy:)`). A prefix
+    /// holding a character of several scalars (an emoji with a skin tone:
+    /// 1 Character, 2 scalars, 4 UTF-16 units) is cut after it and its
+    /// space; a count read in scalars or UTF-16 units cuts inside it.
+    func testTheCountIsInCharacters() throws {
+        let prefix = "\u{1F44D}\u{1F3FD} "
+        XCTAssertEqual(prefix.count, 2)
+        XCTAssertEqual(prefix.unicodeScalars.count, 3)
+        XCTAssertEqual(prefix.utf16.count, 5)
+        var paragraph = AttributedString(prefix + "nnn text")
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = 4
+        style.headIndent = 40
+        paragraph.mergeAttributes(try AttributeContainer([.paragraphStyle: style], including: \.appKit),
+                                  mergePolicy: .keepNew)
+        paragraph[paragraph.startIndex..<paragraph.endIndex][HangingPrefixLengthAttribute.self] = prefix.count
+        let pieces = try XCTUnwrap(PrintedText.pieces(of: paragraph))
+        guard case .hanging(let hanging)? = pieces.first else { return XCTFail("it hangs: \(pieces)") }
+        XCTAssertEqual(String(hanging.prefix.characters), prefix, "the whole emoji and its space")
+        XCTAssertEqual(String(hanging.text.characters), "nnn text")
+    }
+
+    /// The renderer's side of the unit: an item whose text starts with a
+    /// combining mark (U+0301 after the marker's space: the space and the
+    /// mark are ONE Character). The count, taken from the markers alone,
+    /// reaches past the mark, as the window lays it out (the mark sits on
+    /// the space); print's prefix and text together are the item, nothing
+    /// lost or doubled, and the text starts at its first letter. A count in
+    /// scalars or UTF-16 units would start the text with a lone mark.
+    func testATextThatStartsWithACombiningMark() throws {
+        let blocks = MarkdownBlockParser(theme: theme).parse("- \u{0301}x item")
+        guard case .text(let attributed)? = blocks.first?.content else { return XCTFail("a text block") }
+        let pieces = try XCTUnwrap(PrintedText.pieces(of: attributed), "\(String(attributed.characters).unicodeScalars.map { String($0.value, radix: 16) })")
+        guard case .hanging(let hanging)? = pieces.first else { return XCTFail("it hangs: \(pieces)") }
+        let prefix = String(hanging.prefix.characters)
+        let text = String(hanging.text.characters)
+        XCTAssertEqual(text, "x item", "prefix: \(prefix.unicodeScalars.map { String($0.value, radix: 16) })")
+        XCTAssertEqual(prefix.unicodeScalars.last, "\u{0301}", "the mark stays on the space, as in the window")
+        XCTAssertEqual(prefix + text, String(attributed.characters))
     }
 }

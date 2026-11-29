@@ -964,13 +964,91 @@ enum PrintRhythm {
     ///   rows, `tallRowStart`): it starts below the rows before it, its
     ///   table's header too when it is the first row.
     static func paginate(_ blocks: [Block], pageHeight: CGFloat) -> [Slice] {
-        var slices: [Slice] = []
-        slices.reserveCapacity(blocks.count)
-        var page = 0
-        var bottom: CGFloat = 0        // of the last slice on `page`
-        var pageIsEmpty = true
+        var paginator = Paginator(pageHeight: pageHeight, capacity: blocks.count)
+        for block in blocks { paginator.add(block) }
+        return paginator.slices
+    }
 
-        func put(_ block: Int, offset: CGFloat = 0, height: CGFloat, head: CGFloat = 0, at y: CGFloat) {
+    /// `paginate` one block at a time: the page generator adds each block as
+    /// soon as it is measured and draws every page before `page` at once (J
+    /// of the 1.17 cost review: a block's renderer is kept from its measure
+    /// to its drawing, so it is laid out once — kept for every block of the
+    /// document, a 1 800-block list held 319 MB). A block added later never
+    /// changes those pages: it goes on `page` or after it, and the one thing
+    /// that moves back (a heading run, `moveToNewPage`) moves from `page`
+    /// only. The same slices as `paginate`, which is this loop.
+    struct Paginator {
+        let pageHeight: CGFloat
+        private(set) var blocks: [Block] = []
+        private(set) var slices: [Slice] = []
+        /// The page the last slice is on: every page before it is final.
+        private(set) var page = 0
+        private var bottom: CGFloat = 0        // of the last slice on `page`
+        private var pageIsEmpty = true
+
+        init(pageHeight: CGFloat, capacity: Int = 0) {
+            self.pageHeight = pageHeight
+            blocks.reserveCapacity(capacity)
+            slices.reserveCapacity(capacity)
+        }
+
+        /// Places `block` after the blocks added before it.
+        mutating func add(_ block: Block) {
+            let index = blocks.count
+            blocks.append(block)
+            let y = pageIsEmpty ? 0 : bottom + block.spacingAbove
+            let run = headingRun(before: index)
+            if block.height <= pageHeight {
+                if pageIsEmpty || y + block.height <= pageHeight {
+                    put(index, height: block.height, at: y)
+                } else if canMove(run), runHeight(run) + block.spacingAbove + block.height <= pageHeight {
+                    moveToNewPage(run)
+                    put(index, height: block.height, at: bottom + block.spacingAbove)
+                } else {
+                    newPage()
+                    put(index, height: block.height, at: 0)
+                }
+                return
+            }
+
+            // Taller than a page: sliced, a page per slice — except the first
+            // slice after a heading run, which fills the rest of the run's page,
+            // and the first of a block with cut points (a table, broken between
+            // rows), which starts below whatever its page already holds.
+            var offset: CGFloat = 0
+            if !run.isEmpty, Self.firstSlice(of: block, room: pageHeight - y) == nil, canMove(run) {
+                moveToNewPage(run)
+            }
+            let top = pageIsEmpty ? 0 : bottom + block.spacingAbove
+            let first: (end: CGFloat, next: CGFloat)?
+            if !run.isEmpty || (!block.cuts.isEmpty && !pageIsEmpty) {
+                first = Self.firstSlice(of: block, room: pageHeight - top)
+            } else if !pageIsEmpty {
+                first = Self.startHere(block, room: pageHeight - top)
+            } else {
+                first = nil
+            }
+            if let first {
+                put(index, height: first.end, at: top)
+                offset = first.next
+            }
+            // A head that would take half the page is not repeated.
+            let head = PrintRhythm.repeatedHead(block.repeatedHead, pageHeight: pageHeight)
+            while offset < block.height {
+                if !pageIsEmpty { newPage() }
+                // A slice that starts inside a row (between two of its lines)
+                // has the rule and the row's air under the header too (G).
+                let insideRow = block.rowContinuationHead > 0
+                    && !block.cuts.contains { abs($0 - block.cutOverlap - offset) <= 0.001 }
+                let repeated = offset > 0 ? head + (head > 0 && insideRow ? block.rowContinuationHead : 0) : 0
+                let end = Self.slice(of: block, from: offset, room: pageHeight - repeated)
+                put(index, offset: offset, height: end.end - offset, head: repeated, at: 0)
+                offset = end.next
+            }
+        }
+
+        private mutating func put(_ block: Int, offset: CGFloat = 0, height: CGFloat, head: CGFloat = 0,
+                                  at y: CGFloat) {
             slices.append(Slice(block: block, offset: offset, height: height, page: page, y: y, head: head))
             bottom = y + head + height
             pageIsEmpty = false
@@ -981,7 +1059,7 @@ enum PrintRhythm {
         /// it (the rule under the last row comes again); else its line cut
         /// (`lineCut`); else, for a block without either, all of the room.
         /// Nil when less than `minimumFirstSlice` fits.
-        func firstSlice(of block: Block, room: CGFloat) -> (end: CGFloat, next: CGFloat)? {
+        private static func firstSlice(of block: Block, room: CGFloat) -> (end: CGFloat, next: CGFloat)? {
             if !block.cuts.isEmpty {
                 let cut = block.cuts.last(where: { $0 <= room })
                 // The row after it (the first row when none fits) is taller
@@ -990,11 +1068,12 @@ enum PrintRhythm {
                 if let line = tallRowStart(of: block, after: cut ?? firstRow, upTo: room) {
                     return line
                 }
-                guard let cut, cut >= minimumFirstSlice else { return nil }
+                guard let cut, cut >= PrintRhythm.minimumFirstSlice else { return nil }
                 return (cut, cut - block.cutOverlap)
             }
-            if block.lineCuts.isEmpty { return room >= minimumFirstSlice ? (room, room) : nil }
-            guard let line = lineCut(of: block, from: 0, room: room), line.end >= minimumFirstSlice else { return nil }
+            if block.lineCuts.isEmpty { return room >= PrintRhythm.minimumFirstSlice ? (room, room) : nil }
+            guard let line = lineCut(of: block, from: 0, room: room),
+                  line.end >= PrintRhythm.minimumFirstSlice else { return nil }
             return (line.end, line.start)
         }
         /// Where the first slice of a block of text taller than a page ends in
@@ -1003,10 +1082,10 @@ enum PrintRhythm {
         /// `minimumStartHere` down. Nil for a block without line cuts (no
         /// place to end but the room's end, through a line) or with cut
         /// points (a table: `firstSlice`).
-        func startHere(_ block: Block, room: CGFloat) -> (end: CGFloat, next: CGFloat)? {
+        private static func startHere(_ block: Block, room: CGFloat) -> (end: CGFloat, next: CGFloat)? {
             guard block.cuts.isEmpty,
                   let line = block.lineCuts.last(where: { $0.isClean && $0.end <= room }),
-                  line.end >= minimumStartHere else { return nil }
+                  line.end >= PrintRhythm.minimumStartHere else { return nil }
             return (line.end, line.start)
         }
         /// Where the slice of `block` from `offset` in `room` ends, and where
@@ -1015,7 +1094,8 @@ enum PrintRhythm {
         /// every slice moves on) — the cut ITSELF, never `offset` plus a
         /// difference that rounds — the next `cutOverlap` above it; else a
         /// line cut (`lineCut`), the next at its `start`; else the room's end.
-        func slice(of block: Block, from offset: CGFloat, room: CGFloat) -> (end: CGFloat, next: CGFloat) {
+        private static func slice(of block: Block, from offset: CGFloat, room: CGFloat)
+            -> (end: CGFloat, next: CGFloat) {
             guard block.height - offset > room else { return (block.height, block.height) }
             if let cut = block.cuts.last(where: { $0 > offset + block.cutOverlap && $0 <= offset + room }) {
                 if let line = tallRowStart(of: block, after: cut, upTo: offset + room) { return line }
@@ -1031,11 +1111,12 @@ enum PrintRhythm {
         /// `minimumStartHere` of the row; nil otherwise (the slice ends at
         /// the row cut, as for any row). No page then holds only a table's
         /// header and a short row above a tall one.
-        func tallRowStart(of block: Block, after top: CGFloat, upTo end: CGFloat) -> (end: CGFloat, next: CGFloat)? {
+        private static func tallRowStart(of block: Block, after top: CGFloat, upTo end: CGFloat)
+            -> (end: CGFloat, next: CGFloat)? {
             let bottom = block.cuts.first(where: { $0 > top + 0.001 }) ?? block.height
             guard let line = block.lineCuts.last(where: {
                 $0.isClean && $0.end > top && $0.end < bottom && $0.end <= end
-            }), line.end - top >= minimumStartHere else { return nil }
+            }), line.end - top >= PrintRhythm.minimumStartHere else { return nil }
             return (line.end, line.start)
         }
         /// The line cut a slice from `offset` in `room` ends at: the last one
@@ -1049,22 +1130,22 @@ enum PrintRhythm {
         /// formula's taller line put two cells out of phase, page 1 ended at
         /// 274 pt instead of 699 and the table took a page more, the later
         /// pages ending at narrow gaps anyway).
-        func lineCut(of block: Block, from offset: CGFloat, room: CGFloat) -> LineCut? {
+        private static func lineCut(of block: Block, from offset: CGFloat, room: CGFloat) -> LineCut? {
             let fits = { (cut: LineCut) in cut.end > offset && cut.end <= offset + room }
             if block.prefersCleanLineCuts, let clean = block.lineCuts.last(where: { $0.isClean && fits($0) }),
-               clean.end >= offset + room - minimumStartHere {
+               clean.end >= offset + room - PrintRhythm.minimumStartHere {
                 return clean
             }
             return block.lineCuts.last(where: fits)
         }
-        func newPage() {
+        private mutating func newPage() {
             page += 1
             bottom = 0
             pageIsEmpty = true
         }
         /// The headings that end the current page right before `block`, as
         /// indices into `slices` (empty: none).
-        func headingRun(before block: Int) -> Range<Int> {
+        private func headingRun(before block: Int) -> Range<Int> {
             var first = slices.count
             var expected = block - 1
             while first > 0 {
@@ -1077,9 +1158,9 @@ enum PrintRhythm {
             return first..<slices.count
         }
         /// Moving a run helps only when something precedes it on its page.
-        func canMove(_ run: Range<Int>) -> Bool { !run.isEmpty && slices[run.lowerBound].y > 0 }
+        private func canMove(_ run: Range<Int>) -> Bool { !run.isEmpty && slices[run.lowerBound].y > 0 }
         /// Moves `run` to the top of a new page.
-        func moveToNewPage(_ run: Range<Int>) {
+        private mutating func moveToNewPage(_ run: Range<Int>) {
             let moved = Array(slices[run])
             slices.removeSubrange(run)
             newPage()
@@ -1088,62 +1169,9 @@ enum PrintRhythm {
                     at: pageIsEmpty ? 0 : bottom + blocks[slice.block].spacingAbove)
             }
         }
-        func runHeight(_ run: Range<Int>) -> CGFloat {
+        private func runHeight(_ run: Range<Int>) -> CGFloat {
             guard let first = run.first else { return 0 }
             return slices[run.last ?? first].y + slices[run.last ?? first].height - slices[first].y
         }
-
-        for (index, block) in blocks.enumerated() {
-            let y = pageIsEmpty ? 0 : bottom + block.spacingAbove
-            let run = headingRun(before: index)
-            if block.height <= pageHeight {
-                if pageIsEmpty || y + block.height <= pageHeight {
-                    put(index, height: block.height, at: y)
-                } else if canMove(run), runHeight(run) + block.spacingAbove + block.height <= pageHeight {
-                    moveToNewPage(run)
-                    put(index, height: block.height, at: bottom + block.spacingAbove)
-                } else {
-                    newPage()
-                    put(index, height: block.height, at: 0)
-                }
-                continue
-            }
-
-            // Taller than a page: sliced, a page per slice — except the first
-            // slice after a heading run, which fills the rest of the run's page,
-            // and the first of a block with cut points (a table, broken between
-            // rows), which starts below whatever its page already holds.
-            var offset: CGFloat = 0
-            if !run.isEmpty, firstSlice(of: block, room: pageHeight - y) == nil, canMove(run) {
-                moveToNewPage(run)
-            }
-            let top = pageIsEmpty ? 0 : bottom + block.spacingAbove
-            let first: (end: CGFloat, next: CGFloat)?
-            if !run.isEmpty || (!block.cuts.isEmpty && !pageIsEmpty) {
-                first = firstSlice(of: block, room: pageHeight - top)
-            } else if !pageIsEmpty {
-                first = startHere(block, room: pageHeight - top)
-            } else {
-                first = nil
-            }
-            if let first {
-                put(index, height: first.end, at: top)
-                offset = first.next
-            }
-            // A head that would take half the page is not repeated.
-            let head = repeatedHead(block.repeatedHead, pageHeight: pageHeight)
-            while offset < block.height {
-                if !pageIsEmpty { newPage() }
-                // A slice that starts inside a row (between two of its lines)
-                // has the rule and the row's air under the header too (G).
-                let insideRow = block.rowContinuationHead > 0
-                    && !block.cuts.contains { abs($0 - block.cutOverlap - offset) <= 0.001 }
-                let repeated = offset > 0 ? head + (head > 0 && insideRow ? block.rowContinuationHead : 0) : 0
-                let end = slice(of: block, from: offset, room: pageHeight - repeated)
-                put(index, offset: offset, height: end.end - offset, head: repeated, at: 0)
-                offset = end.next
-            }
-        }
-        return slices
     }
 }

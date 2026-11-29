@@ -550,17 +550,29 @@ enum PrintedLayout {
     /// into a scratch PDF, never a second layout.
     @MainActor static func measure(_ view: some View, cutsPast threshold: CGFloat)
         -> (size: CGSize, lineCuts: [PrintRhythm.LineCut])? {
+        measureKeepingRenderer(view, cutsPast: threshold).map { ($0.size, $0.lineCuts) }
+    }
+
+    /// `measure`, and the renderer that laid the view out: the page
+    /// generator draws the block with it (every slice of it), so the block
+    /// is laid out once per export (J: a new renderer per drawing laid the
+    /// view out again — a short block twice, a tall one once per page).
+    /// A renderer drawn again draws the very same thing: the PDFs of 57
+    /// documents in two looks came out byte for byte as with a new renderer
+    /// per drawing (dates and file id aside).
+    @MainActor static func measureKeepingRenderer(_ view: some View, cutsPast threshold: CGFloat)
+        -> (size: CGSize, lineCuts: [PrintRhythm.LineCut], renderer: ImageRenderer<AnyView>)? {
         #if DEBUG
         measured.record()
         if let failing = failingForTesting, measured.count == failing { return nil }
         #endif
-        let renderer = ImageRenderer(content: view)
+        let renderer = ImageRenderer(content: AnyView(view))
         renderer.scale = 1
         var result: (size: CGSize, lineCuts: [PrintRhythm.LineCut])?
         renderer.render { laidOut, draw in
             result = (laidOut, laidOut.height > threshold ? PrintedLineCuts.cuts(drawing: draw, size: laidOut) : [])
         }
-        return result
+        return result.map { ($0.size, $0.lineCuts, renderer) }
     }
 
     #if DEBUG
@@ -583,6 +595,14 @@ enum PrintedLayout {
     /// tokens of earlier renders still alive when one starts: 0 when every
     /// render's pool is drained before the next.
     static let pool = PoolCount()
+
+    /// Unit tests only: the segments the page generator draws with new
+    /// renderers (J: a table's pages and a table drawn whole only — every
+    /// other block is drawn by the renderer that measured it), and the most
+    /// measuring renderers it held at once (a page's blocks, never the
+    /// document's).
+    static let drawingRenderers = Count()
+    static let keptRenderers = Peak()
 
     static func renderStarts() {
         pool.started()
@@ -619,6 +639,15 @@ enum PrintedLayout {
         private var value = 0
         var count: Int { lock.lock(); defer { lock.unlock() }; return value }
         func record() { lock.lock(); value += 1; lock.unlock() }
+        func reset() { lock.lock(); value = 0; lock.unlock() }
+    }
+
+    final class Peak: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        /// The largest value seen since `reset`.
+        var most: Int { lock.lock(); defer { lock.unlock() }; return value }
+        func saw(_ count: Int) { lock.lock(); value = max(value, count); lock.unlock() }
         func reset() { lock.lock(); value = 0; lock.unlock() }
     }
     #endif
