@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 
 /// A hard break inside a quote or an alert ends the shown line, as it does
 /// in a paragraph outside one (CommonMark; GitHub `<blockquote><p>a<br>b</p></blockquote>`):
@@ -8,6 +9,9 @@ import AppKit
 /// trimmed, `markerLine`), so `> a␣␣⏎> b` showed "a b"; only the backslash
 /// worked. The rule is the document's own (`joinSoftBreaksIndexed`,
 /// `endsWithHardBreak`): the body keeps each line's trailing white space.
+/// Since T5p a hard break is the `<br>` atom inside its paragraph, so these
+/// pins describe its ROLE (`DrawnLines`: a new line of the same paragraph
+/// at the text column) and compare it with its `<br>` twin.
 final class QuoteHardBreakTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -43,30 +47,74 @@ final class QuoteHardBreakTests: XCTestCase {
 
     private static let breaks = ["  ", "   ", "\\"]
 
+    /// The quote's or alert's body of `markdown` (the first one) as shown.
+    private func shownBody(_ markdown: String) throws -> AttributedString {
+        renderer.renderQuotedBody(try content(markdown))
+    }
+
+    /// The role of the break in the first quote of `markdown`: `texts` drawn
+    /// as lines of one paragraph, at `column` (the first line's x when nil),
+    /// and the body exactly as its `<br>` twin's (`twin`).
+    private func assertBreaks(_ markdown: String, _ texts: [String], twin: String, itemText: String? = nil,
+                              file: StaticString = #filePath, line: UInt = #line) throws {
+        let shown = try shownBody(markdown)
+        let column = try itemText.map { try XCTUnwrap(DrawnLines.x(of: $0, in: shown), file: file, line: line) }
+        DrawnLines.assertBreaks(DrawnLines.of(shown), texts, column: column, markdown.debugDescription,
+                                file: file, line: line)
+        XCTAssertEqual(shown, try shownBody(twin), "the `<br>` twin: \(markdown.debugDescription)", file: file, line: line)
+    }
+
+    /// The lines print draws for the body of the quote or alert of
+    /// `markdown`: each of its printed lines (`printedQuotedBody`, which both
+    /// print views iterate) drawn as `PrintableMath.text` draws a line
+    /// without formulas — SwiftUI `Text` of `printedLines` — counted as
+    /// bands of ink.
+    @MainActor
+    private func printedLines(_ markdown: String) throws -> Int {
+        var total = 0
+        for line in renderer.printedQuotedBody(try content(markdown)) {
+            guard case .text(let text) = line else { continue }
+            let view = Text(MarkdownRenderer.printedLines(text)).foregroundColor(.black).fixedSize()
+            let image = try XCTUnwrap(ImageRenderer(content: view).cgImage)
+            let width = image.width, height = image.height
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let context = try XCTUnwrap(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
+                                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            var previous = false
+            for y in 0..<height {
+                let ink = (0..<width).contains { pixels[(y * width + $0) * 4 + 3] > 0 }
+                if ink, !previous { total += 1 }
+                previous = ink
+            }
+        }
+        return total
+    }
+
     /// In a quote, a nested quote, an alert, a quote under a list item, and
     /// after a lazy line, by two (or more) spaces or a backslash.
-    func testAHardBreakEndsTheLineInEveryKindOfQuote() {
+    func testAHardBreakEndsTheLineInEveryKindOfQuote() throws {
         for hard in Self.breaks {
             // <blockquote><p>a<br>b</p></blockquote>
-            XCTAssertEqual(bodies("> a\(hard)\n> b"), ["a\nb"], hard.debugDescription)
-            XCTAssertEqual(bodies("> a\(hard)\n> b\(hard)\n> c"), ["a\nb\nc"], hard.debugDescription)
+            try assertBreaks("> a\(hard)\n> b", ["a", "b"], twin: "> a<br>b")
+            try assertBreaks("> a\(hard)\n> b\(hard)\n> c", ["a", "b", "c"], twin: "> a<br>b<br>c")
             // <blockquote><blockquote><p>a<br>b</p></blockquote></blockquote>
-            XCTAssertEqual(bodies("> > a\(hard)\n> > b"), ["a\nb"], hard.debugDescription)
+            try assertBreaks("> > a\(hard)\n> > b", ["a", "b"], twin: "> > a<br>b")
             // A lazy line, with fewer markers or none: more of the paragraph,
             // its own break kept (`<blockquote><blockquote><p>a b<br>c</p>…`,
             // `<blockquote><p>a<br>b<br>c</p></blockquote>`).
-            XCTAssertEqual(bodies("> > a\(hard)\n> b"), ["a\nb"], hard.debugDescription)
-            XCTAssertEqual(bodies("> > a\n> b\(hard)\n> > c"), ["a b\nc"], hard.debugDescription)
-            XCTAssertEqual(bodies("> a\(hard)\nb"), ["a\nb"], hard.debugDescription)
-            XCTAssertEqual(bodies("> a\(hard)\nb\(hard)\n> c"), ["a\nb\nc"], hard.debugDescription)
+            try assertBreaks("> > a\(hard)\n> b", ["a", "b"], twin: "> > a<br>b")
+            try assertBreaks("> > a\n> b\(hard)\n> > c", ["a b", "c"], twin: "> > a b<br>c")
+            try assertBreaks("> a\(hard)\nb", ["a", "b"], twin: "> a<br>b")
+            try assertBreaks("> a\(hard)\nb\(hard)\n> c", ["a", "b", "c"], twin: "> a<br>b<br>c")
             // <div class="markdown-alert markdown-alert-note">…<p>a<br>b</p></div>
-            XCTAssertEqual(bodies("> [!NOTE]\n> a\(hard)\n> b"), ["a\nb"], hard.debugDescription)
+            try assertBreaks("> [!NOTE]\n> a\(hard)\n> b", ["a", "b"], twin: "> [!NOTE]\n> a<br>b")
             // <ul><li><p>item</p><blockquote><p>a<br>b</p></blockquote></li></ul>
-            XCTAssertEqual(bodies("- item\n\n  > a\(hard)\n  > b"), ["a\nb"], hard.debugDescription)
+            try assertBreaks("- item\n\n  > a\(hard)\n  > b", ["a", "b"], twin: "- item\n\n  > a<br>b")
             // <blockquote><ul><li>a<br>next</li></ul></blockquote>: the item's
-            // text, which carries its indent in its characters as outside a
-            // quote (`renderItemParagraph`).
-            XCTAssertEqual(bodies("> - a\(hard)\n> next"), ["• a\n    next"], hard.debugDescription)
+            // next line, at the item's text as outside a quote.
+            try assertBreaks("> - a\(hard)\n> next", ["• a", "next"], twin: "> - a<br>next", itemText: "a")
         }
     }
 
@@ -91,19 +139,21 @@ final class QuoteHardBreakTests: XCTestCase {
                 }
                 return result
             }
-            XCTAssertEqual(indents(quote).count, 2, hard.debugDescription)
+            XCTAssertEqual(DrawnLines.of(quote).map(\.text), ["• a", "next"], hard.debugDescription)
             XCTAssertEqual(indents(quote), indents(list), hard.debugDescription)
         }
     }
 
-    /// Search, copy and print read the break too: the search text has a
-    /// line break where the source had the hard break (so "a b" is not
-    /// found), a copy of the quote has it, print draws two lines.
+    /// Search, copy and print read the break too: search finds a phrase
+    /// across it as across a `<br>` (T5p, the break is one space for a
+    /// query with one), a copy of the quote has the line break, print draws
+    /// two lines — in a quote and in an alert, as their `<br>` twins.
+    @MainActor
     func testSearchCopyAndPrintCarryTheBreak() throws {
         for hard in Self.breaks {
             let markdown = "> a\(hard)\n> b"
             let blocks = parse(markdown)
-            XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "a b").matchBlockIds.count, 0,
+            XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "a b").matchBlockIds.count, 1,
                            hard.debugDescription)
             XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "b").matchBlockIds.count, 1,
                            hard.debugDescription)
@@ -114,8 +164,38 @@ final class QuoteHardBreakTests: XCTestCase {
             let parts = SelectionRows.parts(of: all, blocks: blocks, text: { measured.converted[$0.id] },
                                             table: { _ in nil })
             XCTAssertEqual(DocumentCopyBuilder.build(parts: parts).plain, "a\nb", hard.debugDescription)
-            let printed = renderer.renderedQuotedBodyLines(try content(markdown)).map { String($0.text.characters) }
-            XCTAssertEqual(printed, ["a", "b"], hard.debugDescription)
+            for (quote, twin) in [(markdown, "> a<br>b"), ("> [!NOTE]\n" + markdown, "> [!NOTE]\n> a<br>b")] {
+                XCTAssertEqual(try printedLines(quote), 2, quote.debugDescription)
+                XCTAssertEqual(try printedLines(twin), 2, twin)
+            }
+        }
+    }
+
+    /// The row of a quote or an alert with a hard break is its `<br>`
+    /// twin's row (T5p: one atom), at three widths and three zooms — a
+    /// quote, a nested quote, an alert, an item in a quote, the two-space
+    /// and the backslash form — and draws the twin's lines.
+    func testAHardBrokenQuotesRowIsItsBreakTagTwins() throws {
+        let wrap = "long enough to wrap at the narrowest width under test, twice at least"
+        for hard in Self.breaks {
+            for (markdown, twin) in [("> A quote \(wrap)\(hard)\n> next", "> A quote \(wrap)<br>next"),
+                                     ("> > Nested\(hard)\n> > next", "> > Nested<br>next"),
+                                     ("> [!TIP]\n> An alert \(wrap)\(hard)\n> next", "> [!TIP]\n> An alert \(wrap)<br>next"),
+                                     ("> - an item \(wrap)\(hard)\n>   next", "> - an item \(wrap)<br>next")] {
+                for zoom in [CGFloat(1), 1.5, 2] {
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                    let twins = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(twin)
+                    for width in [CGFloat(300), 520, 800] {
+                        func rows(_ blocks: [MarkdownBlock]) -> [CGFloat] {
+                            BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                        contentWidth: width, math: nil).table.heights
+                        }
+                        XCTAssertEqual(rows(blocks), rows(twins), "\(markdown.debugDescription) ×\(zoom) @\(Int(width))")
+                    }
+                }
+                XCTAssertEqual(DrawnLines.of(try shownBody(markdown)).map(\.text),
+                               DrawnLines.of(try shownBody(twin)).map(\.text), markdown.debugDescription)
+            }
         }
     }
 
@@ -163,8 +243,12 @@ final class QuoteHardBreakTests: XCTestCase {
         }
         XCTAssertEqual(bodies("> a\\ \n> b"), ["a\\ b"])
         XCTAssertEqual(bodies("> a\\ \n> > b"), ["a\\", "b"])
-        // A fence's lines as in 1.16 (a quote's fence is text there).
-        XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["``` a\n```"])
+        // A fence's lines are read trimmed as in 1.16 (a quote's fence is
+        // text there), so `a\` ends in a backslash break; since T5p that
+        // break is a line ending INSIDE the joined line, where the backticks
+        // make one code span over it (a space, CommonMark) — the soft-break
+        // twin's reading, as a quote's fence always read.
+        XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), bodies("> ```\n> a\n> ```"))
     }
 
     /// Setext headings are not drawn in a quote (nor ATX ones: `> # Title`
@@ -225,7 +309,8 @@ final class QuoteHardBreakTests: XCTestCase {
             ("> # h  ", "# h", "# h"),
             ("> text  \n>\n> more", "text\n\nmore", "text\n \nmore"),
             ("> text  \n> - item", "text\n- item", "text\n• item"),
-            ("> a  \n> b", "a  \nb", "a\nb"),
+            // The break shown as its `<br>` twin shows it (T5p).
+            ("> a  \n> b", "a  \nb", bodies("> a<br>b")[0]),
             ("> ```swift  \n> let a = 1  \n> ```", "```swift\nlet a = 1\n```", "swift let a = 1 "),
         ]
         for (markdown, stored, shown) in cases {

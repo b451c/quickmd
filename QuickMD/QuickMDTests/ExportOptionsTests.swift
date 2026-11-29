@@ -669,9 +669,15 @@ final class ExportOptionsTests: XCTestCase {
                        "the outline planned when the options ask for it")
         XCTAssertEqual(count(#"PDFOutlineWriter\.write\(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin\)"#,
                              in: code), 1, "and written into the PDF")
-        XCTAssertEqual(count(#"let numbersPages = options\.pageNumbers && PageNumbers\.shows\(pageCount: pages\.count\)"#,
+        // A page is drawn as soon as it is final (J): by what the document is
+        // known to have then — two pages at least before the last block's,
+        // the whole count after it.
+        XCTAssertEqual(count(#"if options\.pageNumbers && PageNumbers\.shows\(pageCount: pagesAtLeast\) \{"#,
                              in: code), 1, "numbers only when asked, never on a one-page document")
-        XCTAssertEqual(count(#"if numbersPages \{"#, in: code), 1)
+        XCTAssertEqual(count(#"PageNumbers\.(shows|draw)\("#, in: code), 2, "decided and drawn in one place")
+        XCTAssertEqual(count(#"while drawnPages < paginator\.page \{ drawPage\(pagesAtLeast: paginator\.page \+ 1\) \}"#,
+                             in: code), 1)
+        XCTAssertEqual(count(#"while drawnPages < pageCount \{ drawPage\(pagesAtLeast: pageCount\) \}"#, in: code), 1)
         XCTAssertEqual(count(#"PDFOutlineWriter\.auxiliaryInfo\(title: options\.title\)"#, in: code), 1,
                        "the PDF's title is the options' title")
         XCTAssertEqual(count(#"title: url\.map\(ExportOptions\.title\(forSavedFile:\)\)\)"#, in: code), 1,

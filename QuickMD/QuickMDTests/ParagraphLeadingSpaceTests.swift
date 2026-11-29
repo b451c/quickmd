@@ -33,11 +33,13 @@ final class ParagraphLeadingSpaceTests: XCTestCase {
         return try blocks.map { try XCTUnwrap(measured.converted[$0.id], "\($0.id) in \(markdown.debugDescription)") }
     }
 
-    /// Each line (paragraph) of `string`.
+    /// Each line of `string` as it is cut, unwrapped: a paragraph, and each
+    /// line a line break inside it starts (a hard break and a `<br>` are
+    /// one line break, U+2028, T5p) — the role, never the character.
     private func lines(_ string: NSAttributedString) -> [String] {
         var result: [String] = []
         let text = string.string as NSString
-        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byParagraphs) { line, _, _, _ in
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byLines) { line, _, _, _ in
             result.append(line ?? "")
         }
         return result
@@ -118,13 +120,13 @@ final class ParagraphLeadingSpaceTests: XCTestCase {
     /// first line does (`test-definition-lists.md`: "second line stays
     /// indented" — at the definition's text, not two spaces past it).
     func testADefinitionsLineAfterAHardBreakStandsUnderItsFirstLine() throws {
-        let definition = try shown("Espresso\n: First line ends with two spaces  \n  second line stays indented.")
-        let drawn = definition.flatMap(signature)
-        XCTAssertEqual(drawn.count, 3, "\(drawn)")
-        let first = drawn[1].components(separatedBy: " @ ")
-        let second = drawn[2].components(separatedBy: " @ ")
-        XCTAssertEqual(second[0].prefix(while: { $0 == " " }).count, first[0].prefix(while: { $0 == " " }).count)
-        XCTAssertEqual(second[1].prefix(15), first[1].prefix(15))
+        let definition = try XCTUnwrap(
+            try shown("Espresso\n: First line ends with two spaces  \n  second line stays indented.").last)
+        let drawn = DrawnLines.of(definition)
+        XCTAssertEqual(drawn.first?.text, "Espresso")
+        DrawnLines.assertBreaks(Array(drawn.dropFirst()),
+                                ["First line ends with two spaces", "second line stays indented."],
+                                column: DrawnLines.x(of: "First line", in: definition))
     }
 
     // MARK: - In a quote
