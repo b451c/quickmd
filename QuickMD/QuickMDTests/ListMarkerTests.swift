@@ -831,6 +831,9 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quotedBody("> - a\n>\t  ***"), "• a\n    ***", "the item's rule line")
         XCTAssertFalse(try lastBlockDefinesX(">\t```\n> [x]: http://e.com\n>\t```\n\n[x]"), "in the quote's code")
         XCTAssertFalse(try lastBlockDefinesX(">   ```\n> [x]: http://e.com\n>   ```\n\n[x]"))
+        // After the closed fence a definition starts the quote's paragraph.
+        XCTAssertTrue(try lastBlockDefinesX(">\t```\n>\tx\n>\t```\n> [x]: http://e.com\n\n[x]"), "after the code")
+        XCTAssertTrue(try lastBlockDefinesX(">   ```\n>   x\n>   ```\n> [x]: http://e.com\n\n[x]"))
     }
 
     /// An underline indented four or more columns past the paragraph's
