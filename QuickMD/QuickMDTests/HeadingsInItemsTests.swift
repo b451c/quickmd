@@ -390,6 +390,34 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(code(parse("- a\n  - ```js\n    x\n  - b\n- c")), ["js:x"])
     }
 
+    /// A fence on a line of its own inside an item, never closed, ends where
+    /// its item ends too (GitHub: `<ol><li><p>a</p><pre><code class="language-js">x\n\ny\n</code></pre></li><li>next</li></ol><h2>After</h2>…`),
+    /// in both passes: the list counts on, the heading after it is a
+    /// heading, a definition after it is taken. A nested item's open fence
+    /// ends with the nested item and the outer item goes on. Unchanged: a
+    /// closed fence in an item, and an open fence at the top level, which
+    /// runs to the document's end (GitHub's rule). Until 1.17 the item's
+    /// open fence ran to the document's end.
+    func testAnUnclosedFenceInAnItemEndsWithItsItem() throws {
+        let markdown = "1. a\n   ```js\n   x\n\n   y\n2. next\n\n## After\n\n[x]: https://e.com\n\nsee [x]"
+        let blocks = parse(markdown)
+        XCTAssertEqual(code(blocks), ["js:x\n\ny"])
+        XCTAssertEqual(headings(markdown), [Heading(level: 2, title: "After", owned: false)])
+        XCTAssertTrue(shown(blocks).contains("2. next"), "\(shown(blocks))")
+        let see = try converted(blocks, blocks.count - 1)
+        XCTAssertEqual(see.string, "see x")
+        XCTAssertNotNil(see.attribute(.link, at: 4, effectiveRange: nil), "the definition after the item is taken")
+        // Nested: ends with the nested item; `c` is the outer item's text.
+        let nested = parse("- a\n  - b\n    ```\n    x\n  c\n- d")
+        XCTAssertEqual(code(nested), [":x"])
+        XCTAssertTrue(shown(nested).contains { $0?.contains("c") == true && $0?.contains("x") == false },
+                      "\(shown(nested))")
+        XCTAssertEqual(shown(nested).last, "• d")
+        // Unchanged: closed in an item; open at the top level.
+        XCTAssertEqual(code(parse("- a\n  ```\n  x\n  ```\n- b")), [":x"])
+        XCTAssertEqual(code(parse("```\nx\n\n# not a heading\n- not an item")), [":x\n\n# not a heading\n- not an item"])
+    }
+
     /// `<h2></h2>`, `<ul><li><h2></h2></li></ul>`, `<h1></h1>`: hashes
     /// alone on the line are an empty heading (rev-t5a, finding a); a
     /// hashtag (`#hashtag`, no space) and seven hashes stay text.
