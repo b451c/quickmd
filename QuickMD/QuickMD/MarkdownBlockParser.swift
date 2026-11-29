@@ -1269,6 +1269,12 @@ struct MarkdownBlockParser: Sendable {
                         }
                         if definitionLines.contains(i) {
                             tip.takeDefinition()
+                        } else if tip.inFence {
+                            // A line of the quote's fence is code: its own
+                            // tabs stay (`expandingQuoteTabs`).
+                            let code = Self.quoteMarkerLine(lines[i], codeLine: true)
+                            takeGroupLine(Self.quoteLineText(DefinitionPlacement.quoteContent(of: code, level: groupLevel),
+                                                             of: lines[i]))
                         } else {
                             takeGroupLine(Self.quoteLineText(nextScanner, of: lines[i]))
                         }
@@ -1756,9 +1762,10 @@ struct MarkdownBlockParser: Sendable {
     /// A quote line's `markerLine`, its markers read as CommonMark reads
     /// them (`expandingQuoteTabs`): what every reader of a quote line's `>`
     /// markers and the text after them reads — the quote branch and the
-    /// definitions pre-pass alike.
-    static func quoteMarkerLine(_ line: String) -> String {
-        markerLine(expandingQuoteTabs(line))
+    /// definitions pre-pass alike. `codeLine`: the line is inside the
+    /// quote's fence, so its text is code and keeps its own tabs.
+    static func quoteMarkerLine(_ line: String, codeLine: Bool = false) -> String {
+        markerLine(expandingQuoteTabs(line, codeLine: codeLine))
     }
 
     /// `line` with every tab among its quote markers — the spaces and tabs
@@ -1770,7 +1777,16 @@ struct MarkdownBlockParser: Sendable {
     /// rule line), where the raw tab, read later from the body's margin,
     /// made four (text). Spaces are counted as they are, so a line without
     /// a tab there reads exactly as before.
-    static func expandingQuoteTabs(_ line: String) -> String {
+    ///
+    /// Outside code, the white space a body line starts with is only its
+    /// indent (a paragraph's is no text, an item's places it), so all of it
+    /// is expanded and every indent test reads it where it stands. A CODE
+    /// line (`codeLine`, inside the quote's fence) keeps its own tabs: only
+    /// the tabs before the first `>` and a tab right after a `>`, which that
+    /// marker takes its optional space from, stand for spaces (the columns
+    /// such a tab has left after the space, CommonMark) — `>␣⇥cc main.c` is
+    /// the code "⇥cc main.c" (a quoted Makefile), `>␣␣⇥z` is "␣⇥z".
+    static func expandingQuoteTabs(_ line: String, codeLine: Bool = false) -> String {
         let bytes = line.utf8
         var end = bytes.startIndex
         var hasMarker = false
@@ -1787,10 +1803,18 @@ struct MarkdownBlockParser: Sendable {
         guard hasMarker, hasTab else { return line }
         var expanded = ""
         var column = 0
+        var previous: UInt8?
+        var markers = false
         for byte in bytes[..<end] {
+            defer { previous = byte }
+            if byte == UInt8(ascii: ">") { markers = true }
             if byte == UInt8(ascii: "\t") {
                 let width = 4 - column % 4
-                expanded += String(repeating: " ", count: width)
+                if codeLine, markers, previous != UInt8(ascii: ">") {
+                    expanded.unicodeScalars.append("\t")
+                } else {
+                    expanded += String(repeating: " ", count: width)
+                }
                 column += width
             } else {
                 expanded.unicodeScalars.append(Unicode.Scalar(byte))
@@ -3534,6 +3558,12 @@ struct MarkdownBlockParser: Sendable {
                 var tip = quote ?? QuoteTip()
                 var comment: HTMLBlockSyntax.CommentBlockReader.Line?
                 var text = MarkdownBlockParser.quoteLineText(content, of: line)
+                if level == quoteLevel, quote?.inFence == true {
+                    // A line of the quote's fence is code: its own tabs stay,
+                    // as the quote branch keeps them (`expandingQuoteTabs`).
+                    let code = MarkdownBlockParser.quoteMarkerLine(line, codeLine: true)
+                    text = MarkdownBlockParser.quoteLineText(Self.quoteContent(of: code, level: level), of: line)
+                }
                 switch step(level: level, content: String(content)) {
                 case .same:
                     if level > quoteLevel {
