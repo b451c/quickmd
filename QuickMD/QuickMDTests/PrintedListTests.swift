@@ -552,6 +552,59 @@ final class PrintedListTests: XCTestCase {
         XCTAssertGreaterThan(hanging, 10, "the documents have lists")
     }
 
+    /// Print's paragraphs, read scalar by scalar (J of the 1.17 cost
+    /// review), are the paragraphs the search by characters found: the same
+    /// ranges for every text block of the README and the CHANGELOG, and
+    /// where scalars and characters part — CR LF (one character, never a
+    /// newline to that search), a mark right after a newline, emoji
+    /// sequences, attributes that change at the newline, empty strings and
+    /// paragraphs.
+    func testPrintsParagraphsAreTheCharactersParagraphs() throws {
+        func byCharacters(_ attributed: AttributedString) -> [Range<AttributedString.Index>] {
+            var result: [Range<AttributedString.Index>] = []
+            var start = attributed.startIndex
+            let characters = attributed.characters
+            while true {
+                let end = characters[start...].firstIndex(of: "\n") ?? attributed.endIndex
+                result.append(start..<end)
+                guard end < attributed.endIndex else { break }
+                start = characters.index(after: end)
+            }
+            return result
+        }
+        func offsets(_ ranges: [Range<AttributedString.Index>], in attributed: AttributedString) -> [Range<Int>] {
+            ranges.map {
+                attributed.characters.distance(from: attributed.startIndex, to: $0.lowerBound)
+                    ..< attributed.characters.distance(from: attributed.startIndex, to: $0.upperBound)
+            }
+        }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        var strings: [AttributedString] = []
+        for document in [try String(contentsOf: root.deletingLastPathComponent().appendingPathComponent("README.md"),
+                                    encoding: .utf8),
+                         try String(contentsOf: root.appendingPathComponent("CHANGELOG.md"), encoding: .utf8)] {
+            for block in Self.parse(document) {
+                if case .text(let attributed) = block.content { strings.append(attributed) }
+            }
+        }
+        XCTAssertGreaterThan(strings.count, 50)
+        var bold = AttributedString("one\n")
+        bold.inlinePresentationIntent = .stronglyEmphasized
+        bold.append(AttributedString("two\nthree"))
+        strings += ["", "\n", "\n\n", "a", "a\n", "a\nb", "a\r\nb", "a\r\n", "\r\n\r\n", "a\r\nb\nc", "\r\n\n",
+                    "a\n\u{301}b", "\u{301}\n\u{301}", "👍🏽\n👨‍👩‍👧\nz", "e\u{301}\n", "\u{2028}a\nb"].map { AttributedString($0) }
+        strings.append(bold)
+        var crossings = 0
+        for attributed in strings {
+            let scalars = PrintedText.paragraphs(of: attributed)
+            let characters = byCharacters(attributed)
+            XCTAssertEqual(scalars, characters, String(attributed.characters).debugDescription)
+            XCTAssertEqual(offsets(scalars, in: attributed), offsets(characters, in: attributed))
+            crossings += characters.count - 1
+        }
+        XCTAssertGreaterThan(crossings, 200, "the documents' text blocks hold many newlines")
+    }
+
     // MARK: - Measured as drawn
 
     /// The rhythm reads a printed text block as print lays it out: the

@@ -563,7 +563,7 @@ final class PrintMeasureTests: XCTestCase {
         for bitmap in [".nsImage", ".cgImage", "cacheDisplay", "bitmapImageRep", "CGContext(data:"] {
             XCTAssertFalse(generator.contains(bitmap), "no bitmap in the page generator: \(bitmap)")
         }
-        XCTAssertTrue(generator.contains("guard let measured = PrintedLayout.measure(blockView, cutsPast: contentHeight) else {"))
+        XCTAssertTrue(generator.contains("guard let measured = PrintedLayout.measureKeepingRenderer(blockView, cutsPast: contentHeight) else {"))
         XCTAssertTrue(generator.contains("guard drawnCount == placedCount else {"), "every placed block drawn")
     }
 
@@ -634,6 +634,96 @@ final class PrintMeasureTests: XCTestCase {
             XCTAssertGreaterThan(pdf.pageCount, 3)
             XCTAssertEqual(PrintedLayout.pool.mostAlive, 0, "\(count) paragraphs: an earlier render's objects alive")
         }
+    }
+
+    /// (7) Every block is laid out ONCE per export (J of the 1.17 cost
+    /// review): the renderer that measured it draws it, every slice of it
+    /// when it is taller than a page — a new renderer per drawing laid the
+    /// view out again (a short block twice, a footnote list on n pages
+    /// n + 1 times; the export of 80 notes cost 2.6 times 1.16's). Counted
+    /// by work, never by the clock: a text block's paragraphs are read once
+    /// by its drawing and once by the rhythm's measure, however many pages
+    /// the footnote list takes; only a table (measured by its bands) is
+    /// drawn by a renderer of its own.
+    func testEveryBlockIsLaidOutOncePerExport() async throws {
+        var pagesSeen: [Int] = []
+        for notes in [40, 120] {
+            let markdown = (1...6).map { "Paragraph \($0) cites a note[^n\($0)] and goes on." }.joined(separator: "\n\n")
+                + "\n\n- an item\n  - a nested item\n- another item\n\n```swift\nlet value = 42\n```\n\n"
+                + "| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+                + (7...notes).map { "More text[^n\($0)]." }.joined(separator: "\n\n") + "\n\n"
+                + (1...notes).map { "[^n\($0)]: Note \($0) is long enough to take two lines of the printed column, "
+                    + "with a few more words in it to be sure of it." }.joined(separator: "\n")
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            let textBlocks = document.blocks.filter { if case .text = $0.content { return true } else { return false } }
+            XCTAssertTrue(textBlocks.contains(where: \.isFootnoteList))
+            PrintedText.layoutsWork.reset()
+            PrintedLayout.drawingRenderers.reset()
+            PrintedLayout.measured.reset()
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            pagesSeen.append(pdf.pageCount)
+            XCTAssertEqual(PrintedText.layoutsWork.count, 2 * textBlocks.count,
+                           "\(notes) notes: each text block's paragraphs read once to draw, once for the rhythm")
+            XCTAssertEqual(PrintedLayout.drawingRenderers.count, 1, "\(notes) notes: only the table gets a renderer")
+            XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count - 1, "one layout per other block")
+        }
+        XCTAssertGreaterThan(pagesSeen[1], pagesSeen[0] + 2, "the longer note list takes more pages")
+    }
+
+    /// (8) A block's renderer lives from its measure to the page that draws
+    /// it (J): the export holds a page's renderers, never the document's —
+    /// kept for every block, a list of 1 800 blocks held 319 MB. The most
+    /// held at once does not grow with the document. No byte limit.
+    func testTheExportHoldsAPagesRenderersNotTheDocuments() async throws {
+        var most: [Int] = []
+        for count in [300, 600] {
+            let markdown = (0..<count).map { "Paragraph \($0) with a few words in it." }.joined(separator: "\n\n")
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedLayout.keptRenderers.reset()
+            XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+            most.append(PrintedLayout.keptRenderers.most)
+        }
+        XCTAssertEqual(most[0], most[1], "twice the paragraphs, the same renderers at once")
+        XCTAssertGreaterThan(most[0], 1)
+        XCTAssertLessThan(most[0], 300 / 4, "a page or two of paragraphs, not the document")
+    }
+
+    /// (7) and (8) with a quote that holds code (1.17, the quote's code
+    /// box): the quote is one block, laid out once per export — measured
+    /// once and drawn by the renderer that measured it, every slice of it
+    /// when its code takes pages (no renderer of its own) — and its text is
+    /// read as often whether it takes one page or several; quotes with code
+    /// all through a document keep a page's renderers, not the document's.
+    func testAQuoteWithCodeIsLaidOutOncePerExport() async throws {
+        var reads: [Int] = []
+        var pages: [Int] = []
+        for lines in [10, 160] {
+            let markdown = "Intro paragraph.\n\n> Before the code:\n> ```swift\n"
+                + (1...lines).map { "> let value\($0) = \($0)" }.joined(separator: "\n")
+                + "\n> ```\n> After the code.\n\n> [!NOTE]\n> ```\n> alert code\n> ```\n\nThe end."
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedText.layoutsWork.reset()
+            PrintedLayout.drawingRenderers.reset()
+            PrintedLayout.measured.reset()
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            pages.append(pdf.pageCount)
+            reads.append(PrintedText.layoutsWork.count)
+            XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count, "\(lines) lines: one layout per block")
+            XCTAssertEqual(PrintedLayout.drawingRenderers.count, 0, "\(lines) lines: no renderer of its own")
+        }
+        XCTAssertGreaterThan(pages[1], pages[0] + 1, "the long code takes pages")
+        XCTAssertEqual(reads[0], reads[1], "its text read as often on one page as on several")
+        var most: [Int] = []
+        for count in [150, 300] {
+            let markdown = (0..<count).map { "> Quote \($0):\n> ```\n> code \($0)\n> ```" }.joined(separator: "\n\n")
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedLayout.keptRenderers.reset()
+            XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+            most.append(PrintedLayout.keptRenderers.most)
+        }
+        XCTAssertEqual(most[0], most[1], "twice the quotes, the same renderers at once")
+        XCTAssertGreaterThan(most[0], 1)
+        XCTAssertLessThan(most[0], 150 / 4, "a page or two of quotes, not the document")
     }
 
     /// (5) A table band the renderer gives no layout for (height 0) fails
