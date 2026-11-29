@@ -1162,7 +1162,7 @@ struct MarkdownBlockParser: Sendable {
                         groupLines.append("")
                         // A container tag shows as text, as on any quote line.
                         if let shown = comment.shown ?? comment.containerTail {
-                            groupLines.append(MarkdownRenderer.asParagraphLine(String(shown)))
+                            groupLines.append(Self.quotedParagraphLine(String(shown)))
                             groupLines.append("")
                         }
                     }
@@ -1817,6 +1817,18 @@ struct MarkdownBlockParser: Sendable {
             end = body.index(after: end)
         }
         return String(body[start...end])
+    }
+
+    /// The text a quote line shows beside a comment or a container tag, as
+    /// a line of the quote's body: `MarkdownRenderer.asParagraphLine`, and a
+    /// fence's opening backslash-escaped too (1.17). The body's reader opens
+    /// a fence on any line that starts with one (`quoteBodyFences`), but a
+    /// fence opens only at a line's start in the source, and this text
+    /// stands after a comment there: the quote branch's `QuoteTip` opened
+    /// none, so the lines after it are text and its definitions define.
+    static func quotedParagraphLine(_ text: String) -> String {
+        let line = MarkdownRenderer.asParagraphLine(text)
+        return fenceOpening(line) != nil ? "\\" + line : line
     }
 
     /// Whether a quote line holds text: a scalar that is no white space or

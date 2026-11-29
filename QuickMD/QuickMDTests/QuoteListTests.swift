@@ -829,6 +829,31 @@ final class QuoteListTests: XCTestCase {
         XCTAssertFalse(text.runs.contains { $0.link != nil }, "a definition in the fence defines nothing")
     }
 
+    /// A fence opens only at a line's start: text beside a comment that
+    /// looks like a fence's opening (`<!-- c --> ````) is text, in the
+    /// renderer as in the pre-pass (`quotedParagraphLine`) — the lines after
+    /// it are text and a definition after it defines. Until the fix the
+    /// renderer opened a fence there that the pre-pass did not: "see [z]"
+    /// was code while `[z]` linked elsewhere.
+    func testTextBesideACommentOpensNoFenceInAQuote() throws {
+        for fence in ["```", "~~~ sh"] {
+            let markdown = "> <!-- c --> \(fence)\n> [z]: https://e.com\n> see [z]\n\n[z]"
+            let body = try quoteBody(markdown)
+            XCTAssertTrue(codeRanges(body).isEmpty, "no code box: \(markdown.debugDescription)")
+            let text = body.string as NSString
+            XCTAssertNotEqual(text.range(of: fence).location, NSNotFound, "the fence's characters show as text")
+            let see = text.range(of: "see z")
+            guard see.location != NSNotFound else {
+                XCTFail("\"see z\" (a link) in \(body.string.debugDescription)")
+                continue
+            }
+            XCTAssertNotNil(body.attribute(.link, at: NSMaxRange(see) - 1, effectiveRange: nil), "[z] is defined")
+        }
+        XCTAssertEqual(MarkdownBlockParser.quotedParagraphLine("  ```js"), "\\```js")
+        XCTAssertEqual(MarkdownBlockParser.quotedParagraphLine("``a``"), "``a``", "a code span opens no fence")
+        XCTAssertEqual(MarkdownBlockParser.quotedParagraphLine("# x"), "\\# x", "asParagraphLine's own escapes stay")
+    }
+
     /// A blank line inside the fence is a line of code; an unclosed fence
     /// runs to the body's end (CommonMark); a tilde fence is one too; the
     /// fence's indent comes off its lines (an item's text column under an
