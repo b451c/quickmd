@@ -1112,11 +1112,32 @@ class PDFExportManager {
         // (`PrintedLinkPlan`: a jump may go back to a page already drawn).
         let linkPlan = options.links
             ? PrintedLinkPlan(blocks: blocks, renderer: printRenderer,
-                              anchors: PrintedLinks.Anchors(blocks: blocks, renderer: printRenderer))
+                              anchors: PrintedLinks.Anchors(blocks: blocks, renderer: printRenderer,
+                                                            documentURL: documentURL))
             : nil
-        // A block's links, located on its first drawn slice (by measured
-        // index); they go with its renderer.
-        var placedLinks: [Int: [PrintedLinks.Placed]] = [:]
+        // A block's links and destinations, located on its first drawn slice
+        // (by measured index); they go with its renderer.
+        var located: [Int: PrintedLinks.Located] = [:]
+        // The destinations written so far (each once).
+        var writtenDestinations: Set<String> = []
+        /// Writes the links a slice's render shows: `links` (located once
+        /// per block, or per page of a long table) moved by `offset`, cut to
+        /// `clip`; the destinations it shows too.
+        func writeLinks(_ links: PrintedLinks.Located, offset: CGPoint, clip: CGRect) {
+            PrintedLinks.annotate(links.links, in: pdfContext, offset: offset, clip: clip)
+            PrintedLinks.writeSpots(links.spots, in: pdfContext, offset: offset, clip: clip, pageHeight: pageHeight,
+                                    written: &writtenDestinations)
+        }
+        /// The destinations a block writes that it did not find (`spots`: a
+        /// note or a first reference it could not place; any on a long
+        /// table's pages): at its top, on its first slice — a jump lands.
+        func writeBlockTopDestinations(slice: PrintRhythm.Slice, at top: CGPoint, spots: [PrintedLinks.Spot] = []) {
+            guard slice.offset == 0, let names = linkPlan?.blocks[slice.block]?.destinations else { return }
+            for name in names.subtracting(spots.map(\.name)).subtracting(writtenDestinations).sorted() {
+                writtenDestinations.insert(name)
+                pdfContext.addDestination(name as CFString, at: top)
+            }
+        }
 
         /// Draws the next page: its slices, then its number. `pagesAtLeast`:
         /// what the document is known to have — all of it at its end, and a
@@ -1140,10 +1161,10 @@ class PDFExportManager {
                 let placed = PlacedSegment(segment: segment, yOffset: slice.y)
                 // A block a jump goes to: its named destination, written with
                 // the page its top is on (where its bookmark opens).
+                let blockTop = CGPoint(x: 0, y: PDFOutlineWriter.destinationTop(
+                    blockTop: placed.yOffset, pageHeight: pageHeight, topMargin: margin))
                 if slice.offset == 0, linkPlan?.jumpTargets.contains(segment.block.id) == true {
-                    pdfContext.addDestination(PrintedLinks.destinationName(segment.block.id) as CFString,
-                                              at: CGPoint(x: 0, y: PDFOutlineWriter.destinationTop(
-                                                blockTop: placed.yOffset, pageHeight: pageHeight, topMargin: margin)))
+                    pdfContext.addDestination(PrintedLinks.destinationName(segment.block.id) as CFString, at: blockTop)
                 }
                 // Each segment's renders in an autorelease pool of their own
                 // (see the measuring below): drained before the next segment.
@@ -1179,7 +1200,15 @@ class PDFExportManager {
                             pdfContext.translateBy(x: margin, y: bottom)
                             renderInContext(pdfContext)
                             pdfContext.restoreGState()
+                            // Its links: this page's rows (and its header band),
+                            // read from this page's own view (L3).
+                            if let rowLinks = linkPlan?.blocks[slice.block]?.restricted(to: tableSlice) {
+                                writeLinks(PrintedLinks.locate(rowLinks, size: size, draw: renderInContext),
+                                           offset: CGPoint(x: margin, y: bottom),
+                                           clip: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))
+                            }
                         }
+                        writeBlockTopDestinations(slice: slice, at: blockTop)
                         return
                     }
                     // A slice that starts or ends inside a row taller than a page
@@ -1207,22 +1236,40 @@ class PDFExportManager {
                             ImageRenderer(content: view(header)).render { size, renderInContext in
                                 pdfContext.saveGState()
                                 let headY = pageHeight - margin - placed.yOffset - segment.head
-                                pdfContext.clip(to: CGRect(x: margin, y: headY, width: contentWidth,
-                                                           height: segment.head))
-                                pdfContext.translateBy(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
+                                let headClip = CGRect(x: margin, y: headY, width: contentWidth, height: segment.head)
+                                pdfContext.clip(to: headClip)
+                                let origin = CGPoint(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
+                                pdfContext.translateBy(x: origin.x, y: origin.y)
                                 renderInContext(pdfContext)
                                 pdfContext.restoreGState()
+                                // The header band's links, read from its own view.
+                                if let headerLinks = linkPlan?.blocks[slice.block]?.restricted(to: header) {
+                                    writeLinks(PrintedLinks.locate(headerLinks, size: size, draw: renderInContext),
+                                               offset: origin, clip: headClip)
+                                }
                             }
                         }
                         ImageRenderer(content: view(rows)).render { size, renderInContext in
                             drawnCount += 1
+                            let top = placed.yOffset + segment.head
                             PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
-                                                    contentWidth: contentWidth, yOffset: placed.yOffset + segment.head,
+                                                    contentWidth: contentWidth, yOffset: top,
                                                     viewHeight: size.height, sliceOffset: rowSlice.offset,
                                                     sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false) {
                                 renderInContext($0)
                             }
+                            // The rows' links, read from this page's view of them.
+                            if let rowLinks = linkPlan?.blocks[slice.block]?.restricted(to: rows) {
+                                writeLinks(PrintedLinks.locate(rowLinks, size: size, draw: renderInContext),
+                                           offset: CGPoint(x: margin, y: pageHeight - margin - top - size.height
+                                                            + rowSlice.offset),
+                                           clip: PrintRhythm.segmentClip(
+                                            pageHeight: pageHeight, margin: margin, contentWidth: contentWidth,
+                                            yOffset: top, viewHeight: size.height, sliceOffset: rowSlice.offset,
+                                            sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false))
+                            }
                         }
+                        writeBlockTopDestinations(slice: slice, at: blockTop)
                         return
                     }
                     // Any other block, or slice of one: drawn by the renderer
@@ -1266,18 +1313,17 @@ class PDFExportManager {
                         // text inside it; the descenders' allowance is ink,
                         // never a link's room).
                         if let blockLinks = linkPlan?.blocks[slice.block] {
-                            let links = placedLinks[slice.block]
+                            let links = located[slice.block]
                                 ?? PrintedLinks.locate(blockLinks, size: size, draw: renderInContext)
-                            placedLinks[slice.block] = links
+                            located[slice.block] = links
                             let top = placed.yOffset + segment.head
-                            PrintedLinks.annotate(links, in: pdfContext,
-                                                  offset: CGPoint(x: margin, y: pageHeight - margin - top - size.height
-                                                                    + segment.sliceOffset),
-                                                  clip: PrintRhythm.segmentClip(
-                                                    pageHeight: pageHeight, margin: margin, contentWidth: contentWidth,
-                                                    yOffset: top, viewHeight: size.height,
-                                                    sliceOffset: segment.sliceOffset, sliceHeight: segment.sliceHeight,
-                                                    inkMayLeaveFrame: false))
+                            writeLinks(links, offset: CGPoint(x: margin, y: pageHeight - margin - top - size.height
+                                                                + segment.sliceOffset),
+                                       clip: PrintRhythm.segmentClip(
+                                        pageHeight: pageHeight, margin: margin, contentWidth: contentWidth,
+                                        yOffset: top, viewHeight: size.height, sliceOffset: segment.sliceOffset,
+                                        sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false))
+                            writeBlockTopDestinations(slice: slice, at: blockTop, spots: links.spots)
                         }
                     }
                 }
@@ -1295,7 +1341,7 @@ class PDFExportManager {
             // drawn whole, and its renderer goes.
             let next = drawnSlices < paginator.slices.count ? paginator.slices[drawnSlices].block : Int.max
             renderers = renderers.filter { $0.key >= next }
-            placedLinks = placedLinks.filter { $0.key >= next }
+            located = located.filter { $0.key >= next }
         }
 
         // Measure each block's size in points: laid out, nothing drawn

@@ -452,6 +452,167 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
+    // MARK: - Footnotes, this document, local files
+
+    /// The page and line PDFKit finds `text` on: the page index and the
+    /// line's rect (the first occurrence).
+    private func line(of text: String, in pdf: PDFDocument) throws -> (page: Int, rect: CGRect) {
+        let selection = try XCTUnwrap(pdf.findString(text, withOptions: []).first, text)
+        let page = try XCTUnwrap(selection.pages.first)
+        let line = try XCTUnwrap(selection.selectionsByLine().first).bounds(for: page)
+        return (pdf.index(for: page), line)
+    }
+
+    /// A footnote reference jumps to its note — the page and the line the
+    /// note's text starts on, `PDFOutlineWriter.headroom` above it, as a
+    /// heading's bookmark opens — never through a heading's id (L2 of the
+    /// rev-t5a review: a `## fn:1` heading is there, `#fn1` jumps to it). A
+    /// `#fnref:N` link jumps back to the first printed reference to note N.
+    func testAFootnoteReferenceJumpsToItsNote() async throws {
+        let filler = (1...60).map { "Filler line \($0) to push the notes down." }.joined(separator: "\n\n")
+        let pdf = try await export("""
+            ## fn:1
+
+            First claim[^a] and a second one[^b], then [the heading](#fn1).
+
+            \(filler)
+
+            Back to [where note a is cited](#fnref:1) from here.
+
+            [^a]: Note alpha says where the first claim comes from.
+            [^b]: Note beta says where the second claim comes from.
+            """)
+        let found = links(in: pdf)
+        let alpha = try line(of: "Note alpha says", in: pdf), beta = try line(of: "Note beta says", in: pdf)
+        XCTAssertGreaterThan(alpha.page, 0, "the notes are on a later page")
+        let notes = found.filter { $0.url == nil && $0.page == 0 && ["¹", "²"].contains($0.words) }
+        XCTAssertEqual(notes.map(\.words), ["¹", "²"], "each reference over its own number")
+        for (reference, note) in zip(notes, [alpha, beta]) {
+            let jump = try XCTUnwrap(reference.jump, reference.words)
+            XCTAssertEqual(jump.page, note.page, "\(reference.words): the note's page")
+            XCTAssertGreaterThanOrEqual(jump.y, note.rect.maxY - 0.5, "\(reference.words): at or above its line")
+            XCTAssertLessThanOrEqual(jump.y, note.rect.maxY + PDFOutlineWriter.headroom + 0.5,
+                                     "\(reference.words): the line at the top")
+        }
+        let heading = try XCTUnwrap(found.first { $0.words == "the heading" })
+        XCTAssertEqual(heading.jump?.page, 0, "#fn1 is the heading's id: it jumps there")
+        let back = try XCTUnwrap(found.first { $0.words == "where note a is cited" })
+        let cited = try XCTUnwrap(notes.first)
+        XCTAssertEqual(back.jump?.page, cited.page, "back to the first reference's page")
+        XCTAssertGreaterThanOrEqual(back.jump?.y ?? 0, cited.rect.maxY - 0.5)
+        XCTAssertLessThanOrEqual(back.jump?.y ?? 0, cited.rect.maxY + PDFOutlineWriter.headroom + 3)
+        for link in found {
+            let page = try XCTUnwrap(pdf.page(at: link.page)).bounds(for: .mediaBox)
+            XCTAssertTrue(page.insetBy(dx: 39, dy: 39).contains(link.rect), "inside the page's margins: \(link.rect)")
+        }
+    }
+
+    /// A link to this very document with a fragment jumps as `#fragment`
+    /// does (the window's rule); every other local link — another Markdown
+    /// file, a relative path, a program, a script, an absolute path, a
+    /// `file:` URL — is no link, and the PDF names no file at all: no
+    /// `file:` address, no launch or remote action (a viewer would open it
+    /// without `LocalLinkSafety`).
+    func testOnlyThisDocumentsOwnLinksJumpAndNoFileIsNamed() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PrintedLinksTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let filler = (1...50).map { "Filler line \($0)." }.joined(separator: "\n\n")
+        let markdown = """
+            # Start
+
+            [own](doc.md#the-end), [own again](./doc.md#the-end), [other](other.md#the-end), \
+            [notes](notes.md), [script](./run.sh), [app](file:///Applications/Calculator.app), \
+            [tool](/usr/bin/true) and [guide](docs/guide.md).
+
+            \(filler)
+
+            ## The end
+
+            Done.
+            """
+        let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
+            DiagramPictures.Collected()
+        }
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(
+            document, documentURL: folder.appendingPathComponent("doc.md")))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.words), ["own", "own again"])
+        let end = try line(of: "The end", in: pdf)
+        XCTAssertTrue(found.allSatisfy { $0.jump?.page == end.page && $0.url == nil }, "both jump to The end")
+        let raw = String(data: data, encoding: .isoLatin1) ?? ""
+        for word in ["file:", "/Launch", "/GoToR", "Calculator", "run.sh", "notes.md", "guide.md", "/usr/bin"] {
+            XCTAssertFalse(raw.contains(word), "the PDF names no file: \(word)")
+        }
+    }
+
+    // MARK: - A long table's pages
+
+    /// A table longer than a page draws each page's rows as a table of its
+    /// own (`PrintRhythm.tableSlice`): each page's links are read from that
+    /// page's view and are its rows' (L3 of the rev-t5a review) — every row's
+    /// link once, on the page that shows the row, over its words; a link in
+    /// the header band on every page that repeats it. A row taller than a
+    /// page (cut between its lines, `PrintRhythm.rowSlice`) keeps every one
+    /// of its links, each on the page that shows its line.
+    func testALongTablesLinksAreOnTheirOwnPages() async throws {
+        let rows = (1...120).map { "| row \($0) | [r\($0) link](https://example.com/r\($0)) |" }.joined(separator: "\n")
+        let pdf = try await export("| Item | [Head link](https://example.com/head) |\n|---|---|\n" + rows)
+        XCTAssertGreaterThan(pdf.pageCount, 2)
+        let found = links(in: pdf)
+        for index in 1...120 {
+            let matches = found.filter { $0.url?.absoluteString == "https://example.com/r\(index)" }
+            XCTAssertEqual(matches.count, 1, "r\(index): once")
+            XCTAssertEqual(matches.first?.words, "r\(index) link", "r\(index): over its words")
+            if let match = matches.first {
+                XCTAssertTrue(places(of: "row \(index)", in: pdf).contains { $0.page == match.page },
+                              "r\(index): on its row's page")
+            }
+        }
+        let heads = found.filter { $0.url?.absoluteString == "https://example.com/head" }
+        XCTAssertEqual(heads.map(\.page), Array(0..<pdf.pageCount), "the header's link on every page that repeats it")
+        XCTAssertTrue(heads.allSatisfy { $0.words == "Head link" })
+
+        let words = (1...700).map { "[t\($0)](https://example.com/t\($0))" }.joined(separator: " ")
+        let tall = try await export("| A | B |\n|---|---|\n| short | \(words) |\n| after | row |")
+        XCTAssertGreaterThan(tall.pageCount, 1)
+        let cut = links(in: tall)
+        XCTAssertEqual(Set(cut.compactMap { $0.url?.absoluteString }).count, 700, "every link of the tall row")
+        XCTAssertEqual(cut.count, 700, "each once: none lost or doubled at a cut")
+        XCTAssertGreaterThan(Set(cut.map(\.page)).count, 1, "over pages")
+        for link in cut.prefix(40) + cut.suffix(40) {
+            XCTAssertEqual("https://example.com/" + link.words, link.url?.absoluteString, "over its own word")
+        }
+    }
+
+    // MARK: - Right to left
+
+    /// A unit (a paragraph, a quote's line, a cell) that holds right-to-left
+    /// script gets no annotation (L1 of the rev-t5a review, a recorded
+    /// limit): PDFKit reads such a line in its own order, and a mirrored word
+    /// stood where the other one is. Its left-to-right links go with it; the
+    /// other units keep theirs.
+    func testRightToLeftLinksGetNoAnnotation() async throws {
+        let pdf = try await export("""
+            > [שלום](https://example.com/a)
+            > [םולש](https://example.com/b)
+
+            [שלום](https://example.com/c) םולש and [mixed](https://example.com/m).
+
+            A [plain](https://example.com/p) paragraph.
+
+            | [לא](https://example.com/d) | [אל](https://example.com/e) |
+            |---|---|
+            | x | [cell](https://example.com/q) |
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.compactMap { $0.url?.absoluteString }.sorted(),
+                       ["https://example.com/p", "https://example.com/q"])
+        XCTAssertEqual(found.map(\.words).sorted(), ["cell", "plain"])
+    }
+
     // MARK: - Not covered: no annotation, nothing wrong
 
     /// A formula in link text is drawn as a picture: that link gets no
@@ -490,6 +651,7 @@ final class PrintedLinksTests: XCTestCase {
             ("summary", "<details>\n<summary>Summary [k12 link](https://example.com/k12)</summary>\n\nBody.\n\n</details>"),
             ("quoted item", "- item\n\n    > quote under it with [k13 link](https://example.com/k13)"),
             ("bold", "**bold [k14 link](https://example.com/k14)** and `code` after"),
+            ("footnote", "Cited[^k15].\n\n[^k15]: a note with [k15 link](https://example.com/k15) in it"),
         ]
         let pdf = try await export(kinds.map(\.1).joined(separator: "\n\n"))
         let found = links(in: pdf)
@@ -499,7 +661,8 @@ final class PrintedLinksTests: XCTestCase {
             XCTAssertEqual(matches.count, 1, "\(kind.0): one annotation")
             XCTAssertEqual(matches.first?.words, "\(tag) link", "\(kind.0): over its words")
         }
-        XCTAssertEqual(found.count, kinds.count)
+        XCTAssertEqual(found.filter { $0.url != nil }.count, kinds.count)
+        XCTAssertEqual(found.filter { $0.url == nil }.map(\.words), ["¹"], "and the note's reference, a jump")
     }
 
     // MARK: - The rest of the PDF is the same

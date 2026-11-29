@@ -33,6 +33,22 @@ import SwiftUI
 // drawing order; otherwise the reading order of pictures and placeholders,
 // each placeholder checked against its picture's words — no match, no
 // picture links in that block.
+//
+// A footnote reference jumps to its note, where the note's first line is
+// printed (a named destination inside the footnote list, read from the
+// same scratch page as the links); a `#fnref:N` link to the first printed
+// reference of note N. Paper prints no back arrows
+// (`PrintPreparation.printable`): there is nothing else to click in a note.
+//
+// A local link (a relative path, `notes.md`, `file:`, an absolute path) is
+// no link in the PDF, whatever it names: the window opens Markdown in
+// QuickMD and anything else only after `LocalLinkSafety`'s check, and a PDF
+// viewer does neither — a `file:` action would hand a program or a script
+// to Launch Services unchecked. A relative path resolves against wherever
+// the PDF is read (the other document is not there: a PDF travels alone),
+// and an absolute one names the author's own disk (their home folder's
+// name in the file). Only a link to this very document with a fragment
+// (`README.md#install` inside README.md) jumps, as in the window.
 
 /// What a printed link does in the PDF.
 enum PrintedLinkTarget: Equatable, Hashable {
@@ -41,30 +57,58 @@ enum PrintedLinkTarget: Equatable, Hashable {
     /// Jumps to the heading block with this id (`MarkdownBlock.id`); the top
     /// of the document is its first block.
     case block(String)
+    /// Jumps to note N in the footnote list (a reference, `#fn:N`).
+    case note(Int)
+    /// Jumps to the first printed reference to note N (`#fnref:N`).
+    case reference(Int)
 }
 
 enum PrintedLinks {
 
-    /// The headings a fragment link may name, and the document's first block
-    /// (`#` and `#top`): `HeadingAnchors`' rules, as the window follows them.
+    /// The headings a fragment link may name, the document's first block
+    /// (`#` and `#top`), the notes the footnote list prints and the document
+    /// itself: `HeadingAnchors`' and `FootnoteLinks`' rules, as the window
+    /// follows them.
     struct Anchors {
         let headings: [(id: String, text: String)]
         let firstBlockID: String?
+        /// The numbers of the notes the footnote list prints.
+        let notes: Set<Int>
+        /// The document's own path (standardized), nil for an untitled one.
+        let documentPath: String?
 
-        init(blocks: [MarkdownBlock], renderer: MarkdownRenderer) {
+        init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, documentURL: URL? = nil) {
             headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
             firstBlockID = blocks.first?.id
+            var notes: Set<Int> = []
+            for block in blocks where block.isFootnoteList {
+                guard case .text(let list) = block.content else { continue }
+                for (number, _) in list.runs[FootnoteNoteAttribute.self] {
+                    if let number { notes.insert(number) }
+                }
+            }
+            self.notes = notes
+            documentPath = documentURL?.standardizedFileURL.path
         }
     }
 
     /// What `url` becomes in the PDF; nil: no annotation. The window's rules
-    /// (`MarkdownView.handleLinkActivation`): a fragment is a heading or the
-    /// top (a fragment that names nothing does nothing), http, https and
-    /// mailto open; a `<details>` toggle, a relative path, a file URL and any
-    /// other scheme are not links in a PDF.
+    /// (`MarkdownView.handleLinkActivation`): a footnote link goes to its note
+    /// or its first reference — never through a heading's id (`FootnoteLinks`
+    /// first, as `followAnchor` tries it); another fragment is a heading or
+    /// the top (a fragment that names nothing does nothing), also written as
+    /// this document's own name; http, https and mailto open; a `<details>`
+    /// toggle, a local path or file and any other scheme are not links in a
+    /// PDF (see the top of this file).
     static func target(of url: URL, anchors: Anchors) -> PrintedLinkTarget? {
         if HTMLBlockSyntax.toggledContainer(url) != nil { return nil }
-        if let fragment = HeadingAnchors.inDocumentFragment(of: url) {
+        if let fragment = HeadingAnchors.inDocumentFragment(of: url) ?? sameDocumentFragment(of: url, anchors: anchors) {
+            if let aim = FootnoteLinks.aim(forFragment: fragment) {
+                switch aim {
+                case .note(let number): return anchors.notes.contains(number) ? .note(number) : nil
+                case .reference(let number): return anchors.notes.contains(number) ? .reference(number) : nil
+                }
+            }
             switch HeadingAnchors.target(forFragment: fragment, in: anchors.headings) {
             case .heading(let id): return .block(id)
             case .top: return anchors.firstBlockID.map(PrintedLinkTarget.block)
@@ -77,6 +121,19 @@ enum PrintedLinks {
         }
     }
 
+    /// The fragment of a link to this very document (`README.md#install`
+    /// inside README.md, or its file URL): the window's same-document rule —
+    /// a relative path resolved against the document's folder, an absolute
+    /// one as written, the same standardized path. Nil for any other link.
+    static func sameDocumentFragment(of url: URL, anchors: Anchors) -> String? {
+        guard let documentPath = anchors.documentPath, let fragment = url.fragment(percentEncoded: false),
+              url.scheme == nil || url.scheme?.lowercased() == "file" else { return nil }
+        let folder = URL(fileURLWithPath: documentPath).deletingLastPathComponent()
+        let resolved = url.path.hasPrefix("/") ? URL(fileURLWithPath: url.path)
+            : folder.appendingPathComponent(url.path)
+        return resolved.standardizedFileURL.path == documentPath ? fragment : nil
+    }
+
     // MARK: - Units: the Text views a printed block draws
 
     /// One `Text` of a printed block: its characters as compared with what
@@ -86,8 +143,23 @@ enum PrintedLinks {
             let range: Range<Int>
             let target: PrintedLinkTarget
         }
+        /// Where note `note` starts in `text` (the footnote list's "N."):
+        /// its destination's place.
+        struct Mark: Equatable {
+            let offset: Int
+            let note: Int
+        }
+        /// A table's band: its header, or row `n`.
+        enum Band: Equatable {
+            case header
+            case row(Int)
+        }
         var text: [Unicode.Scalar] = []
         var links: [Link] = []
+        var marks: [Mark] = []
+        /// A table cell's band (nil for any other text): a page of a long
+        /// table draws some of its rows only (`BlockLinks.restricted`).
+        var band: Band?
         /// Its place in reading order among the block's units: top to bottom,
         /// a row of a table left to right (`place` pairs units that share a
         /// text by it).
@@ -102,13 +174,41 @@ enum PrintedLinks {
         var units: [Unit] = []
         var pictures: [PrintedLinkTarget?] = []
         var placeholders: [[Unicode.Scalar]] = []
+        /// The notes whose FIRST printed reference this block draws: a
+        /// `#fnref:N` jump's destination is written here (`PrintedLinkPlan`).
+        var firstReferences: Set<Int> = []
+        /// The named destinations this block writes (`PrintedLinkPlan`): where
+        /// it finds them (`Spot`), else at its top — a jump always lands.
+        var destinations: Set<String> = []
 
         var hasLinks: Bool {
             units.contains { !$0.links.isEmpty } || pictures.contains { $0 != nil }
         }
+
+        /// What this block has to write: links, a note's place, a first
+        /// reference's place.
+        var isNeeded: Bool {
+            hasLinks || units.contains { !$0.marks.isEmpty } || !destinations.isEmpty
+        }
+
+        /// What a page of a long table draws (`slice`: its rows, and its
+        /// header band when it shows one): those cells' units; nil when they
+        /// hold no link.
+        func restricted(to slice: PrintRhythm.TableSlice) -> BlockLinks? {
+            var restricted = BlockLinks()
+            restricted.units = units.filter { unit in
+                switch unit.band {
+                case .header: return slice.showsHeader
+                case .row(let row): return slice.rows.contains(row)
+                case nil: return false
+                }
+            }
+            return restricted.hasLinks ? restricted : nil
+        }
     }
 
-    /// `block`'s text units and pictures; nil when it draws no link.
+    /// `block`'s text units and pictures; nil when it draws no link and no
+    /// note.
     static func links(of block: MarkdownBlock, renderer: MarkdownRenderer, anchors: Anchors) -> BlockLinks? {
         var links = BlockLinks(units: units(of: block, renderer: renderer, anchors: anchors))
         switch block.content {
@@ -121,7 +221,7 @@ enum PrintedLinks {
         default:
             break
         }
-        return links.hasLinks ? links : nil
+        return links.isNeeded ? links : nil
     }
 
     /// A picture's placeholder words, comparable (`PrintableImageView`'s).
@@ -135,41 +235,54 @@ enum PrintedLinks {
     /// the view's strings (a test renders every kind and finds each unit);
     /// a unit listed but not drawn, or drawn differently, is simply not found.
     static func units(of block: MarkdownBlock, renderer: MarkdownRenderer, anchors: Anchors) -> [Unit] {
-        let strings: [AttributedString]
+        let strings: [(AttributedString, Unit.Band?)]
         switch block.content {
         case .text(let attributed):
-            strings = [block.opensContainer != nil ? HTMLBlockSyntax.removingToggleLinks(attributed) : attributed]
+            strings = [(block.opensContainer != nil ? HTMLBlockSyntax.removingToggleLinks(attributed) : attributed, nil)]
         case .heading(let level, let title, _):
-            strings = [renderer.renderHeader(title, level: level)]
+            strings = [(renderer.renderHeader(title, level: level), nil)]
         case .blockquote(let content, _), .alert(_, let content):
             strings = MarkdownRenderer.quotedBodyLines(content).compactMap { line in
-                if case .text(let text) = line { return renderer.renderInline(text) }
+                if case .text(let text) = line { return (renderer.renderInline(text), nil) }
                 return nil
             }
         case .table(let headers, let rows, _, let style):
             if style == .properties {
-                strings = rows.map { TableTextBuilder.valueCell($0.count > 1 ? $0[1] : "", renderer: renderer) }
+                strings = rows.enumerated().map { index, row in
+                    (TableTextBuilder.valueCell(row.count > 1 ? row[1] : "", renderer: renderer), .row(index))
+                }
             } else {
                 let showsHeader = headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                strings = (showsHeader ? headers : []).map { renderer.renderInline($0) }
-                    + rows.flatMap { $0.map { renderer.renderInline($0) } }
+                strings = (showsHeader ? headers : []).map { (renderer.renderInline($0), .header) }
+                    + rows.enumerated().flatMap { index, row in row.map { (renderer.renderInline($0), .row(index)) } }
             }
         case .codeBlock, .image, .imageRow, .mathBlock, .mermaidDiagram, .svgImage:
             strings = []
         }
         let units = strings.enumerated().map { index, string in
-            var unit = unit(of: string, anchors: anchors)
+            var unit = unit(of: string.0, anchors: anchors, marksNotes: block.isFootnoteList)
+            unit.band = string.1
             unit.order = index
+            // A unit holding right-to-left script keeps no link (L1 of the
+            // rev-t5a review, a recorded limit): PDFKit reads such a line in
+            // its own order, and a mirrored word (`שלום` / `םולש`) was found
+            // where the other one stands. It is still placed, so no shorter
+            // unit lands inside it.
+            if unit.text.contains(where: PrintedText.isStrongRightToLeft) {
+                unit.links = []
+                unit.marks = []
+            }
             return unit
         }
-        return units.contains { !$0.links.isEmpty } ? units : []
+        return units.contains { !$0.links.isEmpty || !$0.marks.isEmpty } ? units : []
     }
 
     /// `attributed` as a unit: its drawn characters, comparable, and the
     /// ranges of its links (a link is a run of one URL). A formula is drawn
     /// as a picture: it adds no characters, and a link whose text holds one
-    /// is left out.
-    static func unit(of attributed: AttributedString, anchors: Anchors) -> Unit {
+    /// is left out. `marksNotes` (the footnote list): where each note's "N."
+    /// starts (`FootnoteNoteAttribute`).
+    static func unit(of attributed: AttributedString, anchors: Anchors, marksNotes: Bool = false) -> Unit {
         var unit = Unit()
         var open: (url: URL, start: Int, hasFormula: Bool)?
         func close() {
@@ -186,6 +299,10 @@ enum PrintedLinks {
             let isFormula: Bool
             if case .math = piece.segment { isFormula = true } else { isFormula = false }
             for run in attributed[index..<end].runs {
+                if marksNotes, !isFormula, let note = run[FootnoteNoteAttribute.self], anchors.notes.contains(note),
+                   !unit.marks.contains(where: { $0.note == note }) {
+                    unit.marks.append(Unit.Mark(offset: unit.text.count, note: note))
+                }
                 if run.link != open?.url { close() }
                 if let url = run.link, open == nil { open = (url, unit.text.count, false) }
                 if isFormula {
@@ -232,29 +349,51 @@ enum PrintedLinks {
         var isPicture = false
     }
 
+    /// A named destination inside a drawn block: a note's first line, a
+    /// note's first printed reference — the line's rect, in the block's own
+    /// PDF space.
+    struct Spot: Equatable {
+        let name: String
+        let rect: CGRect
+    }
+
+    /// A drawn block's links and destinations.
+    struct Located: Equatable {
+        var links: [Placed] = []
+        var spots: [Spot] = []
+    }
+
     /// Draws a block (`draw`, the page loop's render closure) alone into a
-    /// one-page scratch PDF of `size` and finds its links on it: rects in the
-    /// block's own PDF space (origin at its bottom left).
-    static func locate(_ links: BlockLinks, size: CGSize, draw: (CGContext) -> Void) -> [Placed] {
+    /// one-page scratch PDF of `size` and finds its links and destinations on
+    /// it: rects in the block's own PDF space (origin at its bottom left).
+    static func locate(_ links: BlockLinks, size: CGSize, draw: (CGContext) -> Void) -> Located {
         let data = NSMutableData()
         var box = CGRect(origin: .zero, size: size)
         guard let consumer = CGDataConsumer(data: data),
-              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return [] }
+              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Located() }
         context.beginPDFPage(nil)
         draw(context)
         context.endPDFPage()
         context.closePDF()
-        var placed: [Placed] = []
+        var located = Located()
         let page = PDFDocument(data: data as Data)?.page(at: 0)
-        if links.units.contains(where: { !$0.links.isEmpty }), let page {
-            placed += locate(links.units, on: page)
+        if links.units.contains(where: { !$0.links.isEmpty || !$0.marks.isEmpty }), let page {
+            located = locate(links.units, on: page)
         }
         if links.pictures.contains(where: { $0 != nil }),
            let provider = CGDataProvider(data: data as CFData),
            let pictures = CGPDFDocument(provider)?.page(at: 1) {
-            placed += locatePictures(links, frames: pictureFrames(on: pictures), page: page)
+            located.links += locatePictures(links, frames: pictureFrames(on: pictures), page: page)
         }
-        return placed
+        // A note's first printed reference: the first in reading order of
+        // this block's links to it.
+        for note in links.firstReferences.sorted() {
+            let rects = located.links.filter { $0.target == .note(note) && !$0.isPicture }.compactMap(\.rects.first)
+            if let first = readingOrder(rects).first {
+                located.spots.append(Spot(name: referenceDestination(note), rect: rects[first]))
+            }
+        }
+        return located
     }
 
     /// The pictures' links: `frames` (drawing order) when every picture
@@ -370,9 +509,9 @@ enum PrintedLinks {
     /// rect per line PDFKit selects (the line's height, so a click on the
     /// words' line hits). `characterBounds(at:)` is not used: past a line
     /// break its indices are not the string's (probe 2026-11-27, macOS 27.2).
-    static func locate(_ units: [Unit], on page: PDFPage) -> [Placed] {
+    static func locate(_ units: [Unit], on page: PDFPage) -> Located {
         let read = Reading(string: page.string ?? "")
-        var placed: [Placed] = []
+        var located = Located()
         func bounds(_ range: Range<Int>) -> CGRect? {
             let first = read.ranges[range.lowerBound], last = read.ranges[range.upperBound - 1]
             return page.selection(for: NSRange(location: first.location,
@@ -386,10 +525,17 @@ enum PrintedLinks {
                                                                    length: NSMaxRange(last) - first.location))
                 else { continue }
                 let rects = selection.selectionsByLine().map { $0.bounds(for: page) }.filter { !$0.isEmpty }
-                if !rects.isEmpty { placed.append(Placed(target: link.target, rects: rects)) }
+                if !rects.isEmpty { located.links.append(Placed(target: link.target, rects: rects)) }
+            }
+            // A note's place: the line its "N." starts.
+            for mark in unit.marks where start + mark.offset < read.ranges.count {
+                if let line = page.selection(for: read.ranges[start + mark.offset])?.selectionsByLine().first?
+                    .bounds(for: page), !line.isEmpty {
+                    located.spots.append(Spot(name: noteDestination(mark.note), rect: line))
+                }
             }
         }
-        return placed
+        return located
     }
 
     /// PDFKit's reading of a page: its characters made comparable, and for
@@ -447,16 +593,17 @@ enum PrintedLinks {
             for start in starts {
                 for position in start..<(start + needle.count) { taken[position] = true }
             }
-            let links = group[0].links
-            if group.allSatisfy({ $0.links == links }) {
-                guard !links.isEmpty, starts.count <= group.count else { continue }
-                for start in starts { result.append((group[0], start)) }
+            // A unit is placed for its links and its notes' places.
+            let first = group[0]
+            if group.allSatisfy({ $0.links == first.links && $0.marks == first.marks }) {
+                guard !first.links.isEmpty || !first.marks.isEmpty, starts.count <= group.count else { continue }
+                for start in starts { result.append((first, start)) }
                 continue
             }
             let rects = starts.compactMap { bounds?($0..<($0 + needle.count)) }
             guard starts.count == group.count, rects.count == starts.count else { continue }
             let byOrder = group.sorted { $0.order < $1.order }
-            for (unit, occurrence) in zip(byOrder, readingOrder(rects)) where !unit.links.isEmpty {
+            for (unit, occurrence) in zip(byOrder, readingOrder(rects)) where !unit.links.isEmpty || !unit.marks.isEmpty {
                 result.append((unit, starts[occurrence]))
             }
         }
@@ -533,6 +680,20 @@ enum PrintedLinks {
 
     /// A named destination's name for the block with `id`.
     static func destinationName(_ id: String) -> String { "qmd-block-\(id)" }
+    /// For note N's first line in the footnote list.
+    static func noteDestination(_ note: Int) -> String { "qmd-note-\(note)" }
+    /// For the first printed reference to note N.
+    static func referenceDestination(_ note: Int) -> String { "qmd-ref-\(note)" }
+
+    /// The destination a jump to `target` names; nil for a web address.
+    static func destination(of target: PrintedLinkTarget) -> String? {
+        switch target {
+        case .web: return nil
+        case .block(let id): return destinationName(id)
+        case .note(let note): return noteDestination(note)
+        case .reference(let note): return referenceDestination(note)
+        }
+    }
 
     /// Writes `links`, read from a block drawn at `offset` on the current
     /// page, as link annotations: the part of each line the page's slice
@@ -541,40 +702,95 @@ enum PrintedLinks {
         for link in links {
             for rect in link.rects {
                 guard let shown = visible(rect, offset: offset, clip: clip, isPicture: link.isPicture) else { continue }
-                switch link.target {
-                case .web(let url): context.setURL(url as CFURL, for: shown)
-                case .block(let id): context.setDestination(destinationName(id) as CFString, for: shown)
+                if case .web(let url) = link.target {
+                    context.setURL(url as CFURL, for: shown)
+                } else if let name = destination(of: link.target) {
+                    context.setDestination(name as CFString, for: shown)
                 }
             }
+        }
+    }
+
+    /// Writes the `spots` of a block drawn at `offset` that the page's slice
+    /// (`clip`) shows — a line is the page's that shows at least half of it,
+    /// as for a link — each name once (`written`): the page opens with the
+    /// line `PDFOutlineWriter.headroom` below its top, as a heading's
+    /// bookmark does.
+    static func writeSpots(_ spots: [Spot], in context: CGContext, offset: CGPoint, clip: CGRect,
+                           pageHeight: CGFloat, written: inout Set<String>) {
+        for spot in spots where !written.contains(spot.name) {
+            guard let shown = visible(spot.rect, offset: offset, clip: clip) else { continue }
+            written.insert(spot.name)
+            context.addDestination(spot.name as CFString,
+                                   at: CGPoint(x: 0, y: min(pageHeight, shown.maxY + PDFOutlineWriter.headroom)))
         }
     }
 }
 
 /// The links of one export (`ExportOptions.links`), found before any page
 /// is drawn: what each block that draws a link draws, by its index in the
-/// export's blocks, and the blocks a jump goes to. The one-pass export
-/// draws a page as soon as it is final (`PDFExportManager`), and a named
-/// destination is written while its page is open: so the blocks that get
-/// one are known first — a jump back to a page already drawn finds its
-/// destination there. The links point at the NAME, which CoreGraphics
-/// resolves when the PDF is closed (as the outline is written at the end):
-/// a jump forward to a page not drawn yet works the same way. Every block is
-/// printed (a block whose size cannot be had fails the export), so every
-/// jump has its destination.
+/// export's blocks, and every named destination a jump goes to, with the
+/// block that writes it. The one-pass export draws a page as soon as it is
+/// final (`PDFExportManager`), and a named destination is written while its
+/// page is open: so the destinations are known first — a jump back to a page
+/// already drawn finds its destination there. The links point at the NAME,
+/// which CoreGraphics resolves when the PDF is closed (as the outline is
+/// written at the end): a jump forward to a page not drawn yet works the
+/// same way. Every block is printed (a block whose size cannot be had fails
+/// the export), and a block writes each destination it owns where it finds
+/// it or, when it cannot, at its own top: every jump lands.
 struct PrintedLinkPlan {
-    /// By the block's index in the export's blocks, only for blocks with a
-    /// link.
+    /// By the block's index in the export's blocks, only for blocks that
+    /// draw a link or write a destination.
     private(set) var blocks: [Int: PrintedLinks.BlockLinks] = [:]
-    /// The ids (`MarkdownBlock.id`) of the blocks a jump goes to.
+    /// The ids (`MarkdownBlock.id`) of the blocks a jump goes to (their
+    /// tops: `destinationName`).
     private(set) var jumpTargets: Set<String> = []
 
     init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, anchors: PrintedLinks.Anchors) {
+        var found: [Int: PrintedLinks.BlockLinks] = [:]
+        var referenced: Set<Int> = []          // notes a reference jumps to
+        var backTo: Set<Int> = []              // notes a `#fnref:N` link jumps back from
+        var firstReference: [Int: Int] = [:]   // note -> the first block that draws a reference to it
         for (index, block) in blocks.enumerated() {
             guard let links = PrintedLinks.links(of: block, renderer: renderer, anchors: anchors) else { continue }
-            self.blocks[index] = links
+            found[index] = links
             for target in links.units.flatMap({ $0.links.map(\.target) }) + links.pictures.compactMap({ $0 }) {
-                if case .block(let id) = target { jumpTargets.insert(id) }
+                switch target {
+                case .web: break
+                case .block(let id): jumpTargets.insert(id)
+                case .note(let note):
+                    referenced.insert(note)
+                    if firstReference[note] == nil { firstReference[note] = index }
+                case .reference(let note): backTo.insert(note)
+                }
             }
+        }
+        // A jump back to a reference that no block draws has nowhere to go.
+        let unreached = backTo.subtracting(firstReference.keys)
+        for (index, var links) in found {
+            for unit in links.units.indices {
+                links.units[unit].links.removeAll {
+                    if case .reference(let note) = $0.target { return unreached.contains(note) }
+                    return false
+                }
+                // A note's place only where a reference jumps to it.
+                links.units[unit].marks.removeAll { !referenced.contains($0.note) }
+            }
+            links.pictures = links.pictures.map { target in
+                if case .reference(let note)? = target, unreached.contains(note) { return nil }
+                return target
+            }
+            if blocks[index].isFootnoteList, case .text(let list) = blocks[index].content {
+                for (note, _) in list.runs[FootnoteNoteAttribute.self] {
+                    if let note, referenced.contains(note) {
+                        links.destinations.insert(PrintedLinks.noteDestination(note))
+                    }
+                }
+            }
+            links.firstReferences = Set(backTo.subtracting(unreached).filter { firstReference[$0] == index })
+            links.destinations.formUnion(links.firstReferences.map(PrintedLinks.referenceDestination))
+            if links.isNeeded { self.blocks[index] = links }
         }
     }
 }
