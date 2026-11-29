@@ -575,9 +575,9 @@ final class HeadingsInItemsTests: XCTestCase {
     /// inputs and a generated mix of every block kind inside and after
     /// items at several indents, with lazy lines (`NestingMix`, a fixed
     /// seed), the open items of the two nestings are the same at every
-    /// source line (`MarkdownBlockParser.NestingTrace`). The one kind that
-    /// cannot agree by construction is pinned on its own
-    /// (`testWhereTheNestingsDisagreeTheBlockLoopReadsTheFence`).
+    /// source line (`MarkdownBlockParser.NestingTrace`), with no exception:
+    /// a definition among a definition list's lines too (rev-hi round
+    /// three, `testADefinitionAmongADefinitionListsLinesEndsItForBothPasses`).
     func testBothPassesOwnEveryLineAlike() {
         var checked = 0
         for markdown in NestingMix.fixtures + NestingMix.documents(1_200) {
@@ -593,25 +593,97 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertGreaterThan(checked, 10_000)
     }
 
-    /// The one kind the two nestings cannot agree on by construction: a
-    /// definition among a definition list's lines. The pre-pass reads the
-    /// list in the source lines, before it knows which of them it takes
-    /// out; the block loop reads it in the lines without them. Here the
-    /// pre-pass's list runs on over the footnote to the second `: def`; the
-    /// loop's ends at the blank line (the comment, the next line it reads,
-    /// is left of the item), and the comment closes the item for the loop
-    /// only. Where the two disagree at a fence's opening line, the block
-    /// loop's own reading — what it draws — decides the fence
-    /// (`FenceRecord.column`): a top-level fence its closer closes, as in
-    /// release. Following the pre-pass's record, it ended at "top" and its
-    /// closer opened a fence that took the rest of the document.
-    func testWhereTheNestingsDisagreeTheBlockLoopReadsTheFence() {
-        let markdown = "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n  ```\n  code\ntop\n  ```\n\n# After\n\nz[^1]"
-        let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
-        XCTAssertEqual(NestingMix.firstDisagreement(trace)?.line, 6, "the recorded difference")
-        let blocks = parse(markdown)
-        XCTAssertEqual(code(blocks), [":code\ntop"])
-        XCTAssertEqual(headings(markdown), [Heading(level: 1, title: "After", owned: false)])
+    /// rev-hi round three: a definition among a definition list's lines in
+    /// an item, then a line left of the item. The pre-pass read the list
+    /// over the source lines, on over the footnote to the second `: def`,
+    /// and told its nesting nothing of them; the block loop read it over
+    /// the lines without the footnote, where it ends at the blank line (the
+    /// comment, the next line it reads, is left of the item), so the
+    /// comment closed the item for the loop only — and every decision the
+    /// pre-pass made below followed its own reading. Both read the list
+    /// over the same lines now, those before the first one the pre-pass
+    /// takes out (`firstTakenLine`, the loop's `definitionListLimit`):
+    /// the comment closes the item for both. As release draws them
+    /// (GitHub too):
+    /// - a top-level fence its closer closes, and the reference after it
+    ///   cites the note (constraint 22). The pre-pass took the fence for
+    ///   item a's, ended it at "top", read the closer as an opener running
+    ///   to the end, counted the reference as code and dropped the note;
+    /// - an indented definition at the top level is code. The pre-pass,
+    ///   which skips the indented-code check inside a list, took it out;
+    /// - an indented comment at the top level is code, the definition
+    ///   under it is taken out, `-->` is text. The pre-pass opened a
+    ///   comment in item a, which the loop never sees, and kept the
+    ///   definition as its text.
+    func testADefinitionAmongADefinitionListsLinesEndsItForBothPasses() throws {
+        let head = "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n"
+        func check(_ markdown: String) -> [MarkdownBlock] {
+            let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
+            XCTAssertNil(NestingMix.firstDisagreement(trace).map(\.line), markdown)
+            let blocks = parse(markdown)
+            XCTAssertTrue(blocks.contains(where: \.isFootnoteList), markdown)
+            return blocks
+        }
+        let fence = check(head + "  ```\n  code\ntop\n  ```\n\n# After\n\nz[^1]")
+        XCTAssertEqual(code(fence), [":code\ntop"])
+        XCTAssertEqual(headings(head + "  ```\n  code\ntop\n  ```\n\n# After\n\nz[^1]"),
+                       [Heading(level: 1, title: "After", owned: false)])
+        let cited = try XCTUnwrap(fence.lastIndex { !$0.isFootnoteList })
+        XCTAssertEqual(try converted(fence, cited).string, "z¹")
+
+        let indented = check(head + "\n    [r]: https://e.com\n\n[z][r] z[^1]")
+        XCTAssertEqual(code(indented), [":[r]: https://e.com"])
+        let text = try XCTUnwrap(indented.lastIndex { !$0.isFootnoteList })
+        let unlinked = try converted(indented, text)
+        XCTAssertEqual(unlinked.string, "[z][r] z¹")
+        XCTAssertNil(unlinked.attribute(.link, at: 1, effectiveRange: nil))
+
+        let comment = check(head + "\n    <!-- hidden\n  [r]: https://e.com\n  -->\n\n[z][r] z[^1]")
+        XCTAssertEqual(code(comment), [":<!-- hidden"])
+        XCTAssertTrue(shown(comment).contains { $0?.trimmingCharacters(in: .whitespaces) == "-->" },
+                      "\(shown(comment))")
+        let last = try XCTUnwrap(comment.lastIndex { !$0.isFootnoteList })
+        let linked = try converted(comment, last)
+        XCTAssertEqual(linked.string, "z z¹")
+        XCTAssertNotNil(linked.attribute(.link, at: 0, effectiveRange: nil))
+    }
+
+    /// How the two passes keep reading a definition list over the same
+    /// lines (rev-hi round three), each pinned where it decides:
+    /// - the block loop reads the list only to where the pre-pass ended it
+    ///   (`definitionListLimits`), also when the line the pre-pass found is
+    ///   not taken out after all: here the list ends at the blank line (its
+    ///   look-ahead stops at the footnote), the indented line under it is
+    ///   code in item a and the footnote is more of that code
+    ///   (`<pre><code>x⏎[^1]: n</code></pre>`, GitHub), `: d2` text. Read
+    ///   on, the loop took "x" and the footnote for terms of "d2";
+    /// - its look-ahead stops where the pre-pass took a line out: the
+    ///   pre-pass's list ends at the blank line (after "x", the footnote is
+    ///   no term the list reads to a definition), so "x[^2]" is code, which
+    ///   cites nothing; read on over the gap, the loop found `: d2` right
+    ///   under "x" and drew "x[^2]" as its term;
+    /// - the footnote that ends the list right below it is taken out as it
+    ///   was found among the list's lines (`listTakesLine`): no indented
+    ///   code starts on it, the note is listed and cited, as in 1.16.
+    func testADefinitionListEndsWhereThePrePassEndsIt() throws {
+        for markdown in ["- a\n  Term\n  : def\n\n      x\n      [^1]: n\n  : d2",
+                         "- a\n  Term\n  : def\n\n      x[^2]\n  [^1]: n\n      - y\n\n  : d2\n\n[^2]: two"] {
+            let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
+            XCTAssertNil(NestingMix.firstDisagreement(trace).map(\.line), markdown)
+            let blocks = parse(markdown)
+            XCTAssertEqual(code(blocks).count, 1, markdown)
+            XCTAssertFalse(blocks.contains(where: \.isFootnoteList), markdown)
+            XCTAssertEqual(shown(blocks).last??.trimmingCharacters(in: .whitespaces), ": d2", markdown)
+        }
+        XCTAssertEqual(code(parse("- a\n  Term\n  : def\n\n      x\n      [^1]: n\n  : d2")), [":x\n[^1]: n"])
+        XCTAssertEqual(code(parse("- a\n  Term\n  : def\n\n      x[^2]\n  [^1]: n\n      - y\n\n  : d2\n\n[^2]: two")),
+                       [":x[^2]"])
+
+        let kept = parse("Term\n: def\n    [^1]: note\n\nz[^1]")
+        XCTAssertEqual(code(kept), [])
+        XCTAssertTrue(kept.contains(where: \.isFootnoteList))
+        let cited = try XCTUnwrap(kept.lastIndex { !$0.isFootnoteList })
+        XCTAssertEqual(try converted(kept, cited).string, "z¹")
     }
 
     /// rev-hi round two, 2: the block loop reads the record of a fence the
@@ -1078,6 +1150,15 @@ private enum NestingMix {
         "- ## h\n  ![a](x.png)\n<img src=\"x.png\">\n  ```\n  x\ntop\n  ```",
         "- a\n  Term\n  <div>\n  : def\n<!-- c\nx -->\n  ```\n  x\ntop\n  ```",
         "- a\n  Term\n  : def\n[^1]:\n  : d2\n  ```\n  x\ntop\n  ```\n\nz[^1]",
+        // A definition among a definition list's lines, then a line left of
+        // the item (rev-hi round three).
+        "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n  ```\n  code\ntop\n  ```\n\n# After\n\nz[^1]",
+        "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n\n    [r]: https://e.com\n\n[z][r] z[^1]",
+        "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n\n    <!-- hidden\n  [r]: https://e.com\n  -->\n\n"
+            + "[z][r] z[^1]",
+        "- a\n  Term\n  : def\n\n      x\n      [^1]: n\n  : d2",
+        "- a\n  Term\n  : def\n\n      x[^2]\n  [^1]: n\n      - y\n\n  : d2\n\n[^2]: two",
+        "  T2\n  : d2\n    [^1]: note\nlazy\n    - a\n| 1 | 2 |",
     ]
 
     static let pieces: [[String]] = [
@@ -1099,6 +1180,14 @@ private enum NestingMix {
         ["Term", ": def"], ["Term", ": def", "^lazy"], ["Term", ": def", "  more"], ["Term", "", ": def"],
         ["Term", ": def", "", ": more"], ["Term", ": def", "", "T2", ": d2"], ["Term", ": def", "--"],
         ["Term", ": def", "==="], ["Term", ": def", "<!-- c", "x -->"],
+        // A definition or footnote among a definition list's lines, in an
+        // item, then a line left of it; and the same at the top level.
+        ["- a", "  Term", "  : def", "", "  [^1]: note", "^<!-- c -->", "  : def"],
+        ["- a", "  Term", "  : def", "", "  [x]: /u", "^text", "  : d2"],
+        ["- a", "  Term", "  : def", "  [^1]: n", "^lazy", "  : d2"],
+        ["- a", "  Term", "  : def", "", "  T2", "  [^1]: n", "^<!-- c -->", "  : d2"],
+        ["Term", ": def", "", "[^1]: n", ": d2"], ["Term", ": def", "", "[x]: /u", "T2", ": d2"],
+        ["- a", "  Term", "  : def", "", "      x", "      [^1]: n", "  : d2"], ["Term", ": def", "    [^1]: note"],
         ["[x]: /u"], ["[x]:", "/u"], ["[x]: /u", "Term", ": def"], ["- [r]: url", "  ==="],
         ["[^1]: note"], ["[^1]: note", "^lazy"], ["[^1]: note", "    more"], ["text", "[^1]: n", "more"],
         ["- [^1]: n", "  ==="],
