@@ -306,11 +306,14 @@ struct ListNesting {
 
     /// Any line of the document, classified by itself: blank, an item or
     /// paragraph text (`text`), or the start of a block (`block`) — a
-    /// fence, `$$`, heading, rule, HTML block or quote. For the definition
-    /// pre-pass, which reads the lines before the block loop decides them,
-    /// and for a quote's or an alert's body
-    /// (`MarkdownRenderer.renderedQuotedBodyLines`), whose lines no block
-    /// loop reads. Returns the item the line belongs to: the one that owns
+    /// fence, `$$`, heading, rule, HTML block or quote. For a quote's or an
+    /// alert's body (`MarkdownRenderer.renderedQuotedBodyLines`), whose lines
+    /// no block loop reads, and for the few lines of the definitions
+    /// pre-pass no branch of the block loop takes apart (a quote's comment
+    /// line): every other line it reports as the block loop's branch for
+    /// that line reports it (`MarkdownBlockParser`'s `readKeptLine`, 1.17
+    /// rev-hi round two — this classification called a table's rows
+    /// paragraph text). Returns the item the line belongs to: the one that owns
     /// the paragraph it starts or goes on with, or the one a block starting
     /// on it is in — nil for a blank line, an item line (it draws itself)
     /// and a line outside every item.

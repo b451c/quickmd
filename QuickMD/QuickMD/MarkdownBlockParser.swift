@@ -105,6 +105,13 @@ struct MarkdownBlockParser: Sendable {
         // column), and which lines are an item's indented code — verbatim,
         // so a `[x]: url` in it stays code (GitHub).
         var definitionNesting = ListNesting()
+        #if DEBUG
+        // Only this parse records: one it makes on the way (a footnote's or
+        // a quote's text, the second pass at the end) finds no trace.
+        let nestingTrace = Self.activeNestingTrace
+        if nestingTrace != nil { Self.setActiveNestingTrace(nil) }
+        defer { if let nestingTrace { Self.setActiveNestingTrace(nestingTrace) } }
+        #endif
         // The columns an item's indented code takes off its lines, while in it.
         var indentedCodeColumns: Int?
         // The footnote definition whose lines may go on
@@ -147,12 +154,33 @@ struct MarkdownBlockParser: Sendable {
         // where it stops — a closing line (consumed) or the end of that item
         // (the line is read afresh); none when it runs to the document's
         // end. The block loop's reader follows the record of a fence it
-        // reads (`takeFencedBlock`) — ONE decision of where a fence ends, the
-        // pre-pass's, also where it took a definition out or a footnote's
-        // end put a blank line in the lines the loop reads.
+        // reads in the same item (`takeFencedBlock`) — ONE decision of where
+        // a fence ends, the pre-pass's, also where it took a definition out
+        // or a footnote's end put a blank line in the lines the loop reads.
         var fences: [Int: FenceRecord] = [:]
         // The opening line of the fence open now.
         var openFence: Int?
+        // The source line after the last row of the table this pass read
+        // last (`tableEnd`): its separator and body rows are the table's,
+        // reported to the nesting with its header only, as the block loop's
+        // table branch reports them.
+        var tableBodyEnd = 0
+        // The source line after the last one a block this pass read takes
+        // with its first line in the block loop — a definition list's, a
+        // picture tag's spread over lines, a run of `<br>` lines: the loop's
+        // nesting hears nothing of them, nor does this pass's.
+        var nestingQuietUntil = 0
+        // The last line the block loop keeps as paragraph text (its text
+        // buffer's last line that is not blank), and the blank lines read
+        // since: a `: ` line under a term there starts a definition list
+        // (`trailingTermRun`). Nil after anything the loop does not keep as
+        // text; a line taken out (a definition) or one the loop skips (a
+        // layout tag) leaves it.
+        var textAbove: String?
+        var blanksBelowText = 0
+        // `imageParagraph` is not tried again before this line, as in the
+        // block loop (its `imageParagraphSkip`).
+        var picturesTriedUntil = 0
         let allNextMath = Self.nextMathLines(allLines)
         // A link definition cannot interrupt a paragraph (`DefinitionPlacement`).
         var placement = DefinitionPlacement()
@@ -165,6 +193,13 @@ struct MarkdownBlockParser: Sendable {
         // block loop skips them where it tells the nesting about the lines
         // this pass took out.
         var definitionContinuations = Set<Int>()
+        // The lines a footnote definition goes on with (its text, read into
+        // `FootnoteDefinitionBody`): no block starts on them, for this
+        // pass's nesting as for the block loop's.
+        var footnoteContinuations = Set<Int>()
+        // The source lines of footnote definitions the pre-pass put a blank
+        // line in place of (`closeFootnote`): each started a block there.
+        var footnoteBlanks = Set<Int>()
         // The source lines of the link definitions taken out (not a quote's,
         // which stay as markers): each opens the paragraph the definition is
         // read from (`ListNesting.definition`), so the block loop tells the
@@ -206,6 +241,7 @@ struct MarkdownBlockParser: Sendable {
             if blanksAfterFootnote.isEmpty, let ending, let previous = lines.last,
                !MarkdownRenderer.isBlankLine(previous), Self.wouldContinueParagraph(ending) {
                 blanksAfterFootnote.append(open.line)
+                footnoteBlanks.insert(open.line)
             }
             for blank in blanksAfterFootnote {
                 lines.append(blank == open.line ? "" : allLines[blank])
@@ -213,6 +249,7 @@ struct MarkdownBlockParser: Sendable {
                 placement.kept("")
                 footnoteNumbering.keep("")
                 definitionNesting.blank()
+                blanksBelowText += 1
             }
             blanksAfterFootnote.removeAll()
         }
@@ -259,7 +296,162 @@ struct MarkdownBlockParser: Sendable {
             }
             return true
         }
+        // The block loop's Setext branches take `line` (on `index`) with the
+        // underline below it (`nextUnderline`): an item's first paragraph
+        // over an underline at its text, any other paragraph over one it
+        // reaches — not one or two dashes under a definition with a term
+        // above (`Term⏎: def⏎-`, `termAbove`), which the definition-list
+        // branch takes. The same questions of the same nesting.
+        func setextTakes(_ line: String, at index: Int, column: Int, termAbove: () -> Bool) -> Bool {
+            // The underline first: a byte scan of the next line, which ends
+            // the question for nearly every line.
+            guard index + 1 < allLines.count, let underline = SetextUnderline(allLines[index + 1]) else { return false }
+            let marker = Self.markerLine(line)
+            guard !marker.isEmpty, !marker.utf8.contains(UInt8(ascii: "|")), !marker.hasPrefix(">") else { return false }
+            if let item = definitionNesting.itemSetextParagraph(endingWith: line, sourceLine: index),
+               underline.underlines(ownerColumn: item.contentColumn),
+               Self.itemTextIsParagraph(allLines[item.itemLine]) {
+                return true
+            }
+            guard let paragraph = definitionNesting.setextParagraph(endingWith: line, sourceLine: index),
+                  underline.underlines(ownerColumn: paragraph.ownerColumn) else { return false }
+            return !(underline.level == 2 && underline.length < 3
+                     && Self.definitionText(of: line, itemColumn: { column }) != nil && termAbove())
+        }
+        // A line the block loop reads at the start of a turn, past every
+        // definition, verbatim and indented code block, reported to this
+        // pass's nesting as the branch that takes it in the loop reports it
+        // to its own (constraint 21), in the loop's order:
+        // - an ATX heading: a block;
+        // - a line of Markdown pictures: paragraph text;
+        // - an HTML picture line: paragraph text, its tag possibly spread
+        //   over the lines below; a run of `<br>` lines standing alone a
+        //   paragraph of empty lines; a layout tag or a `<br>` under text
+        //   tells nothing;
+        // - a paragraph's line over a Setext underline (`setextTakes`): more
+        //   of the paragraph, which the underline ends — the underline is
+        //   the heading's;
+        // - a table's header row (`tableEnd`): a block, the table's other
+        //   lines its own (`tableBodyEnd`);
+        // - the first line of a quote run: a block (the run's other lines
+        //   are read above, `inQuoteRun`);
+        // - a `: ` line under a term: a block, the definition list's other
+        //   lines its own (`scanDefinitionList`, `nestingQuietUntil`);
+        // - every other line — text, an item, a rule, `$$` that opens no
+        //   formula, an HTML line that is no picture, layout tag, comment or
+        //   container (the HTML block it starts was told by
+        //   `readIndentedCode`): the text branch.
+        func readKeptLine(_ line: String, at index: Int) {
+            if MarkdownRenderer.isBlankLine(line) {
+                definitionNesting.blank()
+                blanksBelowText += 1
+                return
+            }
+            let column = definitionNesting.contentColumn(owning: line)
+            if Self.atxHeading(line, contentColumn: column) != nil {
+                definitionNesting.block(startingAt: line)
+                textAbove = nil
+                return
+            }
+            // Where no paragraph goes on (`noParagraphOpen`: nothing kept as
+            // text above, or a blank line or a rule last), a paragraph made
+            // only of pictures (`imageParagraph`): its first line is
+            // paragraph text, its other lines its own — no HTML block starts
+            // on an `<img>` line among them. Asked only of a line that may
+            // be pictures (its first character `!`, `[` or `<`): for any
+            // other the answer is no, and the loop's skip does not move.
+            if index >= picturesTriedUntil,
+               textAbove.map({ blanksBelowText > 0 || MarkdownRenderer.isThematicBreak($0) }) ?? true,
+               let first = line.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }),
+               first == UInt8(ascii: "!") || first == UInt8(ascii: "[") || first == UInt8(ascii: "<") {
+                switch imageParagraph(at: index, in: allLines, references: referenceDefinitions, containerColumn: column) {
+                case .images(_, let end):
+                    _ = definitionNesting.text(line, sourceLine: index)
+                    nestingQuietUntil = end
+                    textAbove = nil
+                    return
+                case .notImages(let checkedUntil):
+                    picturesTriedUntil = checkedUntil
+                }
+            }
+            if InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) != nil {
+                _ = definitionNesting.text(line, sourceLine: index)
+                textAbove = nil
+                return
+            }
+            if let html = htmlImageLine(allLines, at: index) {
+                nestingQuietUntil = html.end
+                if !html.images.isEmpty {
+                    _ = definitionNesting.text(line, sourceLine: index)
+                    textAbove = nil
+                } else if html.lineBreakOnly,
+                          let run = Self.standingLineBreaks(allLines, at: index, sourceLine: { $0 },
+                                                            allLines: allLines, firstContentLine: firstContentLine) {
+                    _ = definitionNesting.text(line, sourceLine: index)
+                    nestingQuietUntil = run.end
+                    textAbove = nil
+                }
+                return
+            }
+            let termAbove = {
+                textAbove.map { blanksBelowText <= 1
+                    && self.isTermCandidate($0, references: referenceDefinitions, itemColumn: column) } ?? false
+            }
+            if setextTakes(line, at: index, column: column, termAbove: termAbove) {
+                _ = definitionNesting.text(line, sourceLine: index)
+                definitionNesting.headingEndsParagraph()
+                nestingQuietUntil = index + 2
+                textAbove = nil
+                return
+            }
+            if let end = tableEnd(allLines, at: index) {
+                definitionNesting.block(startingAt: line)
+                tableBodyEnd = end
+                textAbove = nil
+                // A header row with `>` (`> | a | b |`) is the table's, which
+                // the table branch takes before the quote branch: no quote
+                // run goes on below the table.
+                placement.endQuote()
+                return
+            }
+            if Self.markerLine(line).hasPrefix(">") {
+                definitionNesting.block(startingAt: line)
+                textAbove = nil
+                return
+            }
+            if let definition = Self.definitionText(of: line, itemColumn: { column }), termAbove() {
+                definitionNesting.block(startingAt: line)
+                nestingQuietUntil = scanDefinitionList(allLines, terms: [], firstDefinition: definition,
+                                                       from: index + 1, references: referenceDefinitions,
+                                                       itemColumn: definitionNesting.items.last?.contentColumn ?? 0).end
+                textAbove = nil
+                return
+            }
+            _ = definitionNesting.text(line, sourceLine: index)
+            // An item whose first content is a heading is a block row of its
+            // own (`- ## h`): nothing is kept as text after it.
+            textAbove = definitionNesting.itemDepth != nil && Self.itemHeading(line) != nil ? nil : line
+            blanksBelowText = 0
+            // The nesting knows whether the line is an empty item or
+            // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
+            if definitionNesting.awaitsItemContent { placement.emptyItemOpened() }
+            // An item whose first content is a fence (`1. ```bash`):
+            // its code from the next line on, as the block loop reads
+            // the fence it puts where this line stood.
+            if definitionNesting.itemDepth != nil, let fenced = Self.markerFence(line),
+               let opening = Self.fenceOpening(Self.markerLine(fenced.fence)) {
+                verbatim.open(opening, endsBelow: Self.indentColumns(fenced.fence))
+                fences[index] = FenceRecord(column: Self.indentColumns(fenced.fence))
+                openFence = index
+                definitionNesting.block(startingAt: fenced.fence)
+                placement.verbatim()
+                textAbove = nil
+            }
+        }
         for originalIndex in firstContentLine..<allLines.count {
+            #if DEBUG
+            nestingTrace?.prePass[originalIndex] = definitionNesting.items.map(\.owner)
+            #endif
             let line = allLines[originalIndex]
             // A line a link definition took (its destination or title): gone
             // like the definition's first line. It is that definition's
@@ -282,6 +474,11 @@ struct MarkdownBlockParser: Sendable {
                 openFootnote = open
                 if step != .ended {
                     blanksAfterFootnote.removeAll()
+                    // The definition's text, never a block start — a lazy
+                    // line at the margin keeps the item the definition is
+                    // in open (GitHub) — so the nesting is told nothing, nor
+                    // by the block loop (`footnoteContinuations`).
+                    footnoteContinuations.insert(originalIndex)
                     continue
                 }
                 closeFootnote(ending: line)
@@ -325,6 +522,39 @@ struct MarkdownBlockParser: Sendable {
                 fences[open]?.stop = (line: originalIndex, consumed: false)
                 openFence = nil
             }
+            if originalIndex < tableBodyEnd {
+                // A table's separator or body row (`tableEnd`): the block
+                // loop's table branch takes it with the header and tells its
+                // nesting nothing — no indented code, no paragraph text. It
+                // is the text of no definition either: a row starts no block
+                // (`interruptsTable`) and goes on with the table, which a
+                // link definition may not interrupt (`DefinitionPlacement`).
+                lines.append(line)
+                lineMap.append(originalIndex)
+                placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn,
+                               containerColumn: definitionNesting.contentColumn(owning: line))
+                footnoteNumbering.keep(line)
+                textAbove = nil
+                continue
+            }
+            // A picture line ends a quote's paragraph run in the block loop
+            // (`continuesQuoteLazily`): never a lazy line of it here either.
+            if placement.inQuote, !trimmed.hasPrefix(">"),
+               htmlImageLine(allLines, at: originalIndex) != nil
+                || InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) != nil {
+                placement.endQuote()
+            }
+            // The line goes on with the quote run above it — a line with `>`,
+            // a lazy line of its paragraph: the block loop's quote branch
+            // takes it with the run's first line and tells its nesting
+            // nothing of it (no indented code starts there either).
+            let inQuoteRun = placement.inQuote && (trimmed.hasPrefix(">") || placement.continuesQuoteLazily(line))
+            // What the block loop's nesting hears of this line: nothing for a
+            // line of a run or of a block that started above it (a
+            // definition list, a picture's tag over several lines, a run of
+            // `<br>` lines, `nestingQuietUntil`).
+            let nestingHearsLine = !inQuoteRun && originalIndex >= nestingQuietUntil
+            if !nestingHearsLine { textAbove = nil }
             // Indented code, under a list item or at the top level, read as
             // the block loop reads it (`ListNesting.readIndentedCode`): its lines
             // are code, a definition in them too. Not inside a fence or `$$`
@@ -334,10 +564,11 @@ struct MarkdownBlockParser: Sendable {
                    !(MarkdownRenderer.isBlankLine(line) || Self.indentColumns(line) >= columns) {
                     indentedCodeColumns = nil
                 }
-                // A lazy line of a quote's paragraph goes on with it, as the
-                // quote branch takes it (`DefinitionPlacement
-                // .continuesQuoteLazily`): no indented code starts there.
-                if indentedCodeColumns == nil, !placement.continuesQuoteLazily(line) {
+                // A line of a quote run (a lazy line of its paragraph too, as
+                // the quote branch takes it, `DefinitionPlacement
+                // .continuesQuoteLazily`) or of a block above: no indented
+                // code starts there (`nestingHearsLine`).
+                if indentedCodeColumns == nil, nestingHearsLine {
                     if let code = definitionNesting.readIndentedCode(line) {
                         definitionNesting.block(startingAt: line)
                         indentedCodeColumns = code.columns
@@ -346,8 +577,10 @@ struct MarkdownBlockParser: Sendable {
                         // paragraph, as the block loop's text run ends there
                         // (review I4): the references above and below it are
                         // counted apart, so a code span never joins them
-                        // (review F1, constraint 22).
+                        // (review F1, constraint 22). Nothing is kept as text
+                        // above the line any more (`textAbove`).
                         footnoteNumbering.note("")
+                        textAbove = nil
                     }
                 }
                 if indentedCodeColumns != nil {
@@ -355,17 +588,22 @@ struct MarkdownBlockParser: Sendable {
                     lineMap.append(originalIndex)
                     placement.verbatim()
                     footnoteNumbering.note("")
+                    textAbove = nil
                     continue
                 }
             }
             let opensVerbatim = !verbatim.isOpen
-            if verbatim.contains(trimmed, line: line, at: originalIndex,
+            // A line of a quote run or of a block above (`nestingHearsLine`)
+            // is that block's text, as the block loop draws it: it opens no
+            // comment there, nor a fence the item it would reach holds.
+            if nestingHearsLine, verbatim.contains(trimmed, line: line, at: originalIndex,
                                  itemColumn: Self.commentColumn(of: line, marker: trimmed,
                                                                 in: definitionNesting),
                                  fenceColumn: { definitionNesting.contentColumn(owning: line) },
                                  nextMath: allNextMath, markerAt: { Self.markerLine(allLines[$0]) }) {
                 lines.append(line)
                 lineMap.append(originalIndex)
+                textAbove = nil
                 switch verbatim.fenceEvent {
                 case .opened:
                     fences[originalIndex] = FenceRecord(column: definitionNesting.contentColumn(owning: line))
@@ -424,7 +662,9 @@ struct MarkdownBlockParser: Sendable {
                     footnoteDefinitions.append((id: fnId, content: String(text[contentRange])))
                 }
                 footnoteNumbering.noteDefinition(String(text[contentRange]), id: isNew ? fnId : nil)
-                definitionNesting.block(startingAt: line)
+                // The quote's block, on the run's first line (`inQuoteRun`).
+                if !inQuoteRun { definitionNesting.block(startingAt: line) }
+                textAbove = nil
                 _ = placement.definitionTaken(trimmed)
                 lines.append(line)
                 lineMap.append(originalIndex)
@@ -439,8 +679,10 @@ struct MarkdownBlockParser: Sendable {
                 linkDefinitionEnd = originalIndex + 1 + definition.extraLines
                 footnoteNumbering.note("")
                 if placement.definitionTaken(trimmed) {
-                    // A quote's line, kept as a marker: the quote's block.
-                    definitionNesting.block(startingAt: line)
+                    // A quote's line, kept as a marker: the quote's block, on
+                    // the run's first line (`inQuoteRun`).
+                    if !inQuoteRun { definitionNesting.block(startingAt: line) }
+                    textAbove = nil
                     lines.append(line)
                     lineMap.append(originalIndex)
                     definitionLines.insert(lines.count - 1)
@@ -459,13 +701,15 @@ struct MarkdownBlockParser: Sendable {
                     // beside the comments is drawn (a paragraph of its own).
                     footnoteNumbering.note((quoteComment.shown ?? quoteComment.containerTail)
                         .map { MarkdownRenderer.asParagraphLine(String($0)) } ?? "")
-                    definitionNesting.read(line, sourceLine: originalIndex)
+                    if nestingHearsLine { definitionNesting.read(line, sourceLine: originalIndex) }
+                    textAbove = nil
                 } else if originalIndex < containerLinesNotedUntil {
                     // A line of a summary an earlier container line took: the
                     // block loop reads it with that line and tells the
                     // nesting nothing, so neither does this pass.
                     footnoteNumbering.note("")
-                } else if !readContainerLine(at: originalIndex, line: line) {
+                    textAbove = nil
+                } else if !nestingHearsLine || !readContainerLine(at: originalIndex, line: line) {
                     if let quoted = placement.quoteLine, !picturedLines.contains(originalIndex) {
                         // A line of a quote's body: read as the quote draws it.
                         footnoteNumbering.keepQuoted(quoted.text, level: quoted.level, group: quoted.group)
@@ -477,24 +721,11 @@ struct MarkdownBlockParser: Sendable {
                         // A pictured line draws no reference (`parse(_:notCounting:)`).
                         footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
                     }
-                    definitionNesting.read(line, sourceLine: originalIndex)
-                    // A Setext underline ended the paragraph (a heading in the
-                    // block loop): the nesting's paragraph ends with it.
-                    if placement.underlineEndedParagraph { definitionNesting.headingEndsParagraph() }
-                    // The nesting knows whether the line is an empty item or
-                    // text that goes on with a paragraph (`- a⏎-` vs `a⏎1.`).
-                    if definitionNesting.awaitsItemContent { placement.emptyItemOpened() }
-                    // An item whose first content is a fence (`1. ```bash`):
-                    // its code from the next line on, as the block loop reads
-                    // the fence it puts where this line stood.
-                    if definitionNesting.itemDepth != nil, let fenced = Self.markerFence(line),
-                       let opening = Self.fenceOpening(Self.markerLine(fenced.fence)) {
-                        verbatim.open(opening, endsBelow: Self.indentColumns(fenced.fence))
-                        fences[originalIndex] = FenceRecord(column: Self.indentColumns(fenced.fence))
-                        openFence = originalIndex
-                        definitionNesting.block(startingAt: fenced.fence)
-                        placement.verbatim()
+                    if nestingHearsLine {
+                        readKeptLine(line, at: originalIndex)
                     }
+                } else {
+                    textAbove = nil
                 }
             }
         }
@@ -729,16 +960,21 @@ struct MarkdownBlockParser: Sendable {
                 .trimmingCharacters(in: .whitespaces)
             var codeLines: [String] = []
             var next = start + 1
-            // A fence the pre-pass opened here ends where it ended it
-            // (`fences`): its closing line, consumed, or the end of its item
-            // — also where the line was taken out (a definition) or a blank
-            // line stands for a footnote's end. ONE decision, read here: one
-            // lookup per fence, one comparison per line. The rules below only
-            // for a fence the pre-pass did not see.
+            // A fence the pre-pass opened here, in the same item, ends where
+            // it ended it (`fences`): its closing line, consumed, or the end
+            // of its item — also where the line was taken out (a definition)
+            // or a blank line stands for a footnote's end. ONE decision, read
+            // here: one lookup per fence, one comparison per line. The rules
+            // below only for a fence the pre-pass did not see, or saw in
+            // another item: the two nestings agree on every line
+            // (`NestingTrace`) but where a definition stands among a
+            // definition list's lines (the pre-pass reads the list in the
+            // source lines, the loop in the lines without the definition),
+            // and there the block loop's reading — what it draws — decides.
             #if DEBUG
             Self.fenceRecordReads.add()
             #endif
-            if let record = fences[lineMap[start]] {
+            if let record = fences[lineMap[start]], record.column == endsBelow ?? 0 {
                 let stop = record.stop?.line ?? Int.max
                 while next < lines.count, lineMap[next] < stop {
                     codeLines.append(Self.removingIndentation(lines[next], upTo: fenceIndent))
@@ -797,6 +1033,28 @@ struct MarkdownBlockParser: Sendable {
             blockIndex += 1
         }
 
+        // A source line the pre-pass took out of `lines` (a definition, a
+        // footnote's lines): it started a block there — at the margin it
+        // ends a list (GitHub) — or, a link definition, the paragraph it is
+        // read from (`ListNesting.definition`). Not a blank line, nor a line
+        // a definition goes on with (a link's title or destination, a
+        // footnote's text: `definitionContinuations`,
+        // `footnoteContinuations`): a lazy one at the margin keeps the item
+        // the definition is in open, as in the pre-pass (rev-hi 3: the
+        // loop's nesting closed it, the pre-pass's kept it open).
+        func hearRemovedLine(_ removed: Int) {
+            #if DEBUG
+            nestingTrace?.loop[removed] = nesting.items.map(\.owner)
+            #endif
+            guard !Self.isBlank(allLines[removed]), !definitionContinuations.contains(removed),
+                  !footnoteContinuations.contains(removed) else { return }
+            if linkDefinitionStarts.contains(removed) {
+                nesting.definition(startingAt: allLines[removed], sourceLine: removed)
+            } else {
+                nesting.block(startingAt: allLines[removed])
+            }
+        }
+
         while i < lines.count {
             // The item that owns the block(s) this turn appends, and where in
             // `blocks` they start (after the text the branch flushed first).
@@ -809,6 +1067,36 @@ struct MarkdownBlockParser: Sendable {
             defer {
                 if let turnOwner, let owner = turnOwner.owner, turnOwner.from < blocks.count {
                     for position in turnOwner.from..<blocks.count { everyBlockOwner[position] = owner }
+                }
+                // The lines this turn's block took after its first tell the
+                // nesting nothing (they were read with it), but the lines the
+                // pre-pass took out from among them — a footnote between a
+                // quote's lines or in a definition list's, the blank line it
+                // put where one stood — started blocks there, as it told its
+                // own nesting (constraint 21): heard here, in order, before
+                // the next turn. Walked only when the turn holds such a line
+                // (a gap in its line numbers, or a footnote's blank): a fence
+                // of 200 000 lines costs one comparison here.
+                #if DEBUG
+                let tracing = nestingTrace != nil
+                #else
+                let tracing = false
+                #endif
+                if i > turnStart + 1, i <= lines.count,
+                   tracing || !footnoteBlanks.isEmpty || lineMap[i - 1] - lineMap[turnStart] > i - 1 - turnStart {
+                    for taken in (turnStart + 1)..<i {
+                        for removed in (lineMap[taken - 1] + 1)..<max(lineMap[taken - 1] + 1, lineMap[taken]) {
+                            hearRemovedLine(removed)
+                        }
+                        #if DEBUG
+                        if let nestingTrace, nestingTrace.loop[lineMap[taken]] == nil {
+                            nestingTrace.loop[lineMap[taken]] = nesting.items.map(\.owner)
+                        }
+                        #endif
+                        if footnoteBlanks.contains(lineMap[taken]) {
+                            nesting.block(startingAt: allLines[lineMap[taken]])
+                        }
+                    }
                 }
                 if i <= turnStart {
                     assertionFailure("MarkdownBlockParser: no line consumed at \(turnStart)")
@@ -826,15 +1114,13 @@ struct MarkdownBlockParser: Sendable {
             // destination: that definition's text, `definitionContinuations`).
             let firstRemoved = i > 0 ? lineMap[i - 1] + 1 : firstContentLine
             if firstRemoved < sourceLine {
-                for removed in firstRemoved..<sourceLine
-                where !Self.isBlank(allLines[removed]) && !definitionContinuations.contains(removed) {
-                    if linkDefinitionStarts.contains(removed) {
-                        nesting.definition(startingAt: allLines[removed], sourceLine: removed)
-                    } else {
-                        nesting.block(startingAt: allLines[removed])
-                    }
-                }
+                for removed in firstRemoved..<sourceLine { hearRemovedLine(removed) }
             }
+            #if DEBUG
+            if let nestingTrace, nestingTrace.loop[sourceLine] == nil {
+                nestingTrace.loop[sourceLine] = nesting.items.map(\.owner)
+            }
+            #endif
 
             // A rule's shape four or more columns past the content of the
             // item the line reaches (the margin outside lists) is no rule:
@@ -1101,8 +1387,8 @@ struct MarkdownBlockParser: Sendable {
                     if html.lineBreakOnly, let last = textBuffer.indices.last, !Self.isBlank(textBuffer[last].line) {
                         textBuffer[last].line += "  "
                     } else if html.lineBreakOnly,
-                              let run = Self.standingLineBreaks(lines, at: i, lineMap: lineMap, allLines: allLines,
-                                                                firstContentLine: firstContentLine) {
+                              let run = Self.standingLineBreaks(lines, at: i, sourceLine: { lineMap[$0] },
+                                                                allLines: allLines, firstContentLine: firstContentLine) {
                         flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                         turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                         blocks.append(.text(index: blockIndex, renderer.emptyLines(run.breaks), sourceLine: sourceLine,
@@ -1207,7 +1493,13 @@ struct MarkdownBlockParser: Sendable {
                 var preceding = Array(textBuffer[..<start])
                 textBuffer.removeAll()
                 flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                turnOwner = (nesting.block(startingAt: line), blocks.count)
+                // The heading is the paragraph's, in the item the paragraph is
+                // in — a lazy last line (`- a⏎⏎  t⏎lazy⏎  ===`) ends no item —
+                // and the underline ends it: as the definitions pre-pass reads
+                // the two lines (constraint 21), and as the item's heading row
+                // above is read.
+                turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
+                nesting.headingEndsParagraph()
                 blocks.append(.heading(index: blockIndex, level: underline.level,
                                        title: ReferenceLinks.inlinedHeading(title, definitions: referenceDefinitions,
                                                                             footnoteIds: footnoteDefinitions.map(\.id)),
@@ -1217,44 +1509,37 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
 
-            // Table detection
-            if Self.pipeCount(line) >= 2 && !trimmed.isEmpty {
-                if !isTableSeparator(trimmed) && i + 1 < lines.count && isTableSeparator(lines[i + 1]) {
-                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                    turnOwner = (nesting.block(startingAt: line), blocks.count)
+            // Table detection (`tableEnd`, the pre-pass's reading too).
+            if let tableEnd = tableEnd(lines, at: i) {
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                turnOwner = (nesting.block(startingAt: line), blocks.count)
 
-                    var alignments = parseTableAlignments(lines[i + 1])
-                    // The separator row is authoritative for column count: a header row
-                    // of entirely empty cells (`| | |`, a headerless table) parses to zero
-                    // cells, which would otherwise collapse the whole table to nothing.
-                    var headers = parseTableRow(line)
-                    let columnCount = max(headers.count, alignments.count)
-                    var rows: [[String]] = []
-                    i += 2 // Skip header and separator
+                var alignments = parseTableAlignments(lines[i + 1])
+                // The separator row is authoritative for column count: a header row
+                // of entirely empty cells (`| | |`, a headerless table) parses to zero
+                // cells, which would otherwise collapse the whole table to nothing.
+                var headers = parseTableRow(line)
+                let columnCount = max(headers.count, alignments.count)
+                // The body rows: after the header and the separator.
+                var rows = lines[(i + 2)..<tableEnd].map(parseTableRow)
+                i = tableEnd
 
-                    while i < lines.count && lines[i].unicodeScalars.contains("|") && !isTableSeparator(lines[i])
-                            && !Self.interruptsTable(lines[i]) {
-                        rows.append(parseTableRow(lines[i]))
-                        i += 1
-                    }
-
-                    // Normalize: ensure headers, rows, and alignments match column count
-                    headers = normalizeArray(headers, to: columnCount, default: "")
-                    alignments = normalizeArray(alignments, to: columnCount, default: .leading)
-                    rows = rows.map { normalizeArray($0, to: columnCount, default: "") }
-                    // Cells are rendered later without the definitions (`ReferenceLinks`).
-                    if !referenceDefinitions.isEmpty || !footnoteDefinitions.isEmpty {
-                        let ids = footnoteDefinitions.map(\.id)
-                        headers = headers.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: ids) }
-                        rows = rows.map { $0.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: ids) } }
-                    }
-
-                    // Header row line — `i` has already walked past the body rows.
-                    blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: alignments,
-                                         style: .grid, sourceLine: sourceLine))
-                    blockIndex += 1
-                    continue
+                // Normalize: ensure headers, rows, and alignments match column count
+                headers = normalizeArray(headers, to: columnCount, default: "")
+                alignments = normalizeArray(alignments, to: columnCount, default: .leading)
+                rows = rows.map { normalizeArray($0, to: columnCount, default: "") }
+                // Cells are rendered later without the definitions (`ReferenceLinks`).
+                if !referenceDefinitions.isEmpty || !footnoteDefinitions.isEmpty {
+                    let ids = footnoteDefinitions.map(\.id)
+                    headers = headers.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: ids) }
+                    rows = rows.map { $0.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: ids) } }
                 }
+
+                // Header row line — `i` has already walked past the body rows.
+                blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: alignments,
+                                     style: .grid, sourceLine: sourceLine))
+                blockIndex += 1
+                continue
             }
 
             // Blockquote detection - group consecutive > lines by nesting level
@@ -1541,6 +1826,10 @@ struct MarkdownBlockParser: Sendable {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
             }
             if Self.isBlank(line) {
+                // The blank line the pre-pass put where a footnote definition
+                // stood (`closeFootnote`): that definition started a block
+                // there, as a line taken out does (`firstRemoved`).
+                if footnoteBlanks.contains(sourceLine) { nesting.block(startingAt: allLines[sourceLine]) }
                 nesting.blank()
             } else if let owner = nesting.text(line, sourceLine: sourceLine) {
                 paragraphOwners[sourceLine] = owner
@@ -1593,6 +1882,12 @@ struct MarkdownBlockParser: Sendable {
             }
             textBuffer.append((line: line, originalIndex: sourceLine))
             i += 1
+        }
+        // The lines the pre-pass took out after the last line read (a
+        // footnote at the end): heard, as every other one, so the two
+        // nestings have read the same lines when the parse ends.
+        for removed in (lineMap.last.map { $0 + 1 } ?? firstContentLine)..<max(allLines.count, firstContentLine) {
+            hearRemovedLine(removed)
         }
 
         flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
@@ -1915,6 +2210,42 @@ struct MarkdownBlockParser: Sendable {
     private func isTableSeparator(_ line: String) -> Bool {
         Self.markerLine(line)
             .range(of: MarkdownTheme.tableSeparatorPattern, options: .regularExpression) != nil
+    }
+
+    /// The table whose header row would be `lines[index]`: a line with two
+    /// or more `|` that is no separator, over a separator row; its body rows
+    /// run on while they hold a `|`, are no separator and start no block
+    /// (`interruptsTable`). Returns the index after its last row, nil when
+    /// no table starts there. The ONE reading of a table's lines: the block
+    /// loop's table branch takes exactly these, and the definitions pre-pass
+    /// reports them to its nesting as that branch reports them to its own
+    /// (constraint 21) — a block starting on the header, the rest of the
+    /// table's lines no paragraph text (rev-hi, round two: read as text,
+    /// they kept the item open for an unindented line below the table, and
+    /// the item's fence after it ended where the block loop's never did).
+    private func tableEnd(_ lines: [String], at index: Int) -> Int? {
+        let line = lines[index]
+        guard index + 1 < lines.count, Self.holdsTwoPipes(line) else { return nil }
+        let marker = Self.markerLine(line)
+        guard !marker.isEmpty, !isTableSeparator(marker), isTableSeparator(lines[index + 1]) else { return nil }
+        var end = index + 2
+        while end < lines.count && lines[end].unicodeScalars.contains("|") && !isTableSeparator(lines[end])
+                && !Self.interruptsTable(lines[end]) {
+            end += 1
+        }
+        return end
+    }
+
+    /// `pipeCount(line) >= 2`, stopping at the second: the pre-pass asks it
+    /// of every line it keeps as text (`tableEnd`). A `|` is one byte in
+    /// UTF-8 and never part of another character's bytes.
+    private static func holdsTwoPipes(_ line: String) -> Bool {
+        var seen = 0
+        for byte in line.utf8 where byte == UInt8(ascii: "|") {
+            seen += 1
+            if seen == 2 { return true }
+        }
+        return false
     }
 
     /// Parse a table row into array of cell strings
@@ -2584,6 +2915,38 @@ struct MarkdownBlockParser: Sendable {
         func add() { Thread.current.threadDictionary[key] = count + 1 }
         var count: Int { Thread.current.threadDictionary[key] as? Int ?? 0 }
     }
+
+    /// The open list items of the definitions pre-pass's `ListNesting` and
+    /// of the block loop's at every source line (constraint 21: the two
+    /// read the lines alike, and the pre-pass's decides where an item's
+    /// fence ends, `fences`): the items open BEFORE the line is read —
+    /// for a line a block took with its first one (a table's rows, a
+    /// quote's lazy line), after that block was told. Recorded only inside
+    /// `tracingNesting`, on its thread, by the outermost parse (the second
+    /// pass of `parse(_:notCounting:)` reads the lines alike).
+    final class NestingTrace {
+        fileprivate(set) var prePass: [Int: [ListNesting.Owner]] = [:]
+        fileprivate(set) var loop: [Int: [ListNesting.Owner]] = [:]
+    }
+
+    /// Runs `body` with the nesting traced on this thread.
+    static func tracingNesting(_ body: () -> Void) -> NestingTrace {
+        let trace = NestingTrace()
+        setActiveNestingTrace(trace)
+        defer { setActiveNestingTrace(nil) }
+        body()
+        return trace
+    }
+
+    fileprivate static var activeNestingTrace: NestingTrace? {
+        Thread.current.threadDictionary[nestingTraceKey] as? NestingTrace
+    }
+
+    private static func setActiveNestingTrace(_ trace: NestingTrace?) {
+        Thread.current.threadDictionary[nestingTraceKey] = trace
+    }
+
+    private static let nestingTraceKey = "QuickMD.NestingTrace"
     #endif
 
     /// A line ending in ONE backslash (CommonMark's hard line break when a
@@ -2666,10 +3029,12 @@ struct MarkdownBlockParser: Sendable {
     /// `<br><br>` a paragraph of two breaks), so it is ONE paragraph of that
     /// many empty lines (B8). Its tag count and the first line after it; nil
     /// when it does not stand alone (a `<br>` line under a picture line is
-    /// the pictures' paragraph's, GitHub's one `<p>`).
-    private static func standingLineBreaks(_ lines: [String], at index: Int, lineMap: [Int], allLines: [String],
-                                           firstContentLine: Int) -> (breaks: Int, end: Int)? {
-        let before = lineMap[index] - 1
+    /// the pictures' paragraph's, GitHub's one `<p>`). `sourceLine`: the
+    /// original line of `lines[k]` (the block loop's `lineMap`; the
+    /// definitions pre-pass reads the original lines themselves).
+    private static func standingLineBreaks(_ lines: [String], at index: Int, sourceLine: (Int) -> Int,
+                                           allLines: [String], firstContentLine: Int) -> (breaks: Int, end: Int)? {
+        let before = sourceLine(index) - 1
         guard before < firstContentLine || isBlank(allLines[before]) else { return nil }
         var breaks = 0
         var end = index
@@ -2678,7 +3043,7 @@ struct MarkdownBlockParser: Sendable {
             end += 1
         }
         guard breaks > 0 else { return nil }
-        let after = lineMap[end - 1] + 1
+        let after = sourceLine(end - 1) + 1
         guard after >= allLines.count || isBlank(allLines[after]) else { return nil }
         return (breaks, end)
     }
@@ -3824,18 +4189,6 @@ struct MarkdownBlockParser: Sendable {
         /// reads it (rev-t5a 1) — so a definition after it stays text
         /// (`- > q⏎  ===⏎  [x]: url`, GitHub).
         private var itemTextIsBlock = false
-        /// The line just kept is a Setext underline that ended the open
-        /// paragraph — a heading, or an item's heading row, in the block loop
-        /// (`===`, `-`: no rule, so the definitions nesting read it as more
-        /// of the paragraph). The pre-pass ends its nesting's paragraph there
-        /// too (`ListNesting.headingEndsParagraph`, rev-t5a c): an indented
-        /// line under the heading is code in both passes. Not under a line
-        /// that holds a `|` or starts with `>`, where the block loop reads no
-        /// underline (`nextUnderline`): its paragraph goes on there.
-        private(set) var underlineEndedParagraph = false
-        /// The line `kept` read before this one (or the quote line a
-        /// definition was taken from): the line an underline would be under.
-        private var lineAbove = ""
         /// The quote group being read, grouped as the block loop groups it:
         /// what its lines end in (`QuoteTip`) and its `>` count. A line with
         /// more markers opens a nested quote, a new group; one with fewer
@@ -3876,6 +4229,13 @@ struct MarkdownBlockParser: Sendable {
         /// A definition the pre-pass took out: it ends what came before.
         mutating func definition() {
             paragraphOpen = false
+            quote = nil
+        }
+
+        /// A line without `>` that the block loop's quote branch never takes
+        /// lazily — a picture line (`continuesQuoteLazily`): the quote is
+        /// over before it, and the line is read as any other.
+        mutating func endQuote() {
             quote = nil
         }
 
@@ -3940,7 +4300,6 @@ struct MarkdownBlockParser: Sendable {
         /// paragraph goes on with it; any other definition ends what came
         /// before.
         mutating func definitionTaken(_ marker: String) -> Bool {
-            lineAbove = marker
             if marker.hasPrefix(">") {
                 let (level, content) = Self.quoteMarkers(of: marker)
                 var tip = quote ?? QuoteTip()
@@ -3957,15 +4316,6 @@ struct MarkdownBlockParser: Sendable {
             if let tip = quote, tip.endsInParagraph, tip.onlyDefinitions { return false }
             definition()
             return false
-        }
-
-        /// The block loop reads no Setext underline under `line`: it holds a
-        /// `|` or its `markerLine` starts with `>` (`nextUnderline`). A byte
-        /// scan, asked only under an underline.
-        static func refusesUnderline(_ line: String) -> Bool {
-            let bytes = line.utf8
-            if bytes.contains(UInt8(ascii: "|")) { return true }
-            return bytes.first { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") } == UInt8(ascii: ">")
         }
 
         /// How a quote line goes on from the group being read — the block
@@ -4021,9 +4371,6 @@ struct MarkdownBlockParser: Sendable {
         mutating func kept(_ line: String, ownerColumn: Int = 0,
                            containerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             quoteLine = nil
-            underlineEndedParagraph = false
-            let above = lineAbove
-            lineAbove = line
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.quoteMarkerLine(line)
                 let comment = tip.take(String(Self.quoteContent(of: marker, level: quoteLevel)))
@@ -4091,9 +4438,6 @@ struct MarkdownBlockParser: Sendable {
                 // the item line's text is a block (`itemTextIsBlock`).
                 || (paragraphOpen && !itemTextIsBlock
                     && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
-                underlineEndedParagraph = paragraphOpen && !MarkdownRenderer.isThematicBreak(line, containerColumn: containerColumn)
-                    && MarkdownBlockParser.atxHeading(line, contentColumn: containerColumn) == nil
-                    && !Self.refusesUnderline(above)
                 paragraphOpen = false
                 return nil
             }

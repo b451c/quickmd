@@ -251,8 +251,11 @@ final class ImageRowTests: XCTestCase {
         // The counter is per thread (another test's background parse cannot
         // add to it); this parse ran here, so it counted.
         XCTAssertGreaterThanOrEqual(small, 200, "the counter saw this thread's parse")
-        XCTAssertLessThanOrEqual(small, 2 * 201, "each line scanned at most twice (once per attempt)")
-        XCTAssertLessThanOrEqual(large, 2 * small + 4, "200: \(small) scans, 400: \(large)")
+        // At most twice per pass (once per attempt): the definitions pre-pass
+        // reads a paragraph of pictures as the block loop does, with its own
+        // skip (constraint 21, rev-hi round two).
+        XCTAssertLessThanOrEqual(small, 4 * 201, "each line scanned at most twice per pass (once per attempt)")
+        XCTAssertLessThanOrEqual(large, 2 * small + 8, "200: \(small) scans, 400: \(large)")
         // And the parse is the pre-1.15 paragraph of linked placeholders.
         let blocks = parser.parse(lines.joined(separator: "\n"))
         XCTAssertTrue(blocks.allSatisfy { if case .text = $0.content { return true } else { return false } })

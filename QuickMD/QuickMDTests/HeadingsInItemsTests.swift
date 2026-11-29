@@ -543,6 +543,71 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(scans(100), scans(1_000))
     }
 
+    /// rev-hi round two, 1: a table in an item reports to the pre-pass's
+    /// nesting as the block loop's table branch reports it to its own — a
+    /// block on its header row, its separator and body rows its own lines
+    /// (`tableEnd`, ONE reading for both) — so the unindented line under it
+    /// ends the item in both passes and the fence after it is a top-level
+    /// one, closed by its closer: code "code⏎top text⏎more code", the
+    /// heading, the paragraph, as release 947cadb reads it. The pre-pass
+    /// read the table's lines as paragraph text: the item stayed open, the
+    /// fence ended at "top text" and its closer opened a fence that took the
+    /// rest of the document.
+    func testATableInAnItemEndsItAsTheBlockLoopReadsIt() {
+        let markdown = "- a\n\n  | x | y |\n  |---|---|\n  | 1 | 2 |\nlazy\n  ```\n  code\ntop text\n  more code\n  ```\n\n"
+            + "# Next section\n\nbody"
+        let blocks = parse(markdown)
+        XCTAssertEqual(code(blocks), [":code\ntop text\nmore code"])
+        XCTAssertEqual(headings(markdown), [Heading(level: 1, title: "Next section", owned: false)])
+        XCTAssertEqual(shown(blocks).last, "body")
+    }
+
+    /// rev-hi round two, 1, the class (constraint 21): every block branch
+    /// of the block loop reports to its nesting, and the definitions
+    /// pre-pass, whose nesting decides where an item's fence ends
+    /// (`fences`), reports the same lines in the same way. Over this file's
+    /// inputs and a generated mix of every block kind inside and after
+    /// items at several indents, with lazy lines (`NestingMix`, a fixed
+    /// seed), the open items of the two nestings are the same at every
+    /// source line (`MarkdownBlockParser.NestingTrace`). The one kind that
+    /// cannot agree by construction is pinned on its own
+    /// (`testWhereTheNestingsDisagreeTheBlockLoopReadsTheFence`).
+    func testBothPassesOwnEveryLineAlike() {
+        var checked = 0
+        for markdown in NestingMix.fixtures + NestingMix.documents(1_200) {
+            let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
+            // Both read every line from the first one past the front matter.
+            XCTAssertEqual(trace.loop.count, trace.prePass.count, markdown)
+            if let disagreement = NestingMix.firstDisagreement(trace) {
+                return XCTFail("line \(disagreement.line): pre-pass \(disagreement.prePass), block loop "
+                               + "\(disagreement.loop) in\n\(markdown)")
+            }
+            checked += trace.loop.count
+        }
+        XCTAssertGreaterThan(checked, 10_000)
+    }
+
+    /// The one kind the two nestings cannot agree on by construction: a
+    /// definition among a definition list's lines. The pre-pass reads the
+    /// list in the source lines, before it knows which of them it takes
+    /// out; the block loop reads it in the lines without them. Here the
+    /// pre-pass's list runs on over the footnote to the second `: def`; the
+    /// loop's ends at the blank line (the comment, the next line it reads,
+    /// is left of the item), and the comment closes the item for the loop
+    /// only. Where the two disagree at a fence's opening line, the block
+    /// loop's own reading — what it draws — decides the fence
+    /// (`FenceRecord.column`): a top-level fence its closer closes, as in
+    /// release. Following the pre-pass's record, it ended at "top" and its
+    /// closer opened a fence that took the rest of the document.
+    func testWhereTheNestingsDisagreeTheBlockLoopReadsTheFence() {
+        let markdown = "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n  ```\n  code\ntop\n  ```\n\n# After\n\nz[^1]"
+        let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
+        XCTAssertEqual(NestingMix.firstDisagreement(trace)?.line, 6, "the recorded difference")
+        let blocks = parse(markdown)
+        XCTAssertEqual(code(blocks), [":code\ntop"])
+        XCTAssertEqual(headings(markdown), [Heading(level: 1, title: "After", owned: false)])
+    }
+
     /// rev-hi round two, 2: the block loop reads the record of a fence the
     /// pre-pass read once (`fences`), whatever the fence's length, and then
     /// compares one line number per line; a search over the source lines
@@ -558,6 +623,22 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(reads(fences: 1, lines: 10), 1)
         XCTAssertEqual(reads(fences: 1, lines: 5_000), 1)
         XCTAssertEqual(reads(fences: 40, lines: 2), 40)
+    }
+
+    /// The block loop reads a Setext heading's lines as the pre-pass reads
+    /// them (constraint 21): the paragraph's last line is more of the
+    /// paragraph — a lazy one ends no item — and the underline ends it.
+    /// `- a⏎⏎  t⏎lazy⏎  ===` is a heading in the item (the underline is
+    /// inside it, CommonMark), and the list goes on. The loop told its
+    /// nesting a block started on the lazy line, which closed the item: the
+    /// heading was drawn at the margin and `- b` began a new list.
+    func testALazyLineOfASetextHeadingEndsNoItem() {
+        // As the same lines written at the item's text read.
+        let lazy = parse("- a\n\n  t\nlazy\n  ===\n  more\n- b")
+        let written = parse("- a\n\n  t\n  lazy\n  ===\n  more\n- b")
+        XCTAssertEqual(shown(lazy), shown(written))
+        XCTAssertEqual(lazy.map(\.listIndent), written.map(\.listIndent))
+        XCTAssertEqual(headings("- a\n\n  t\nlazy\n  ===\n  more\n- b"), [Heading(level: 1, title: "t\nlazy", owned: true)])
     }
 
     /// rev-hi 2: where an item's fence ends is literally ONE decision — the
@@ -942,5 +1023,109 @@ final class HeadingsInItemsTests: XCTestCase {
         let marker = parse("- a  \n- ```js\n  x\n  ```")
         XCTAssertEqual(code(marker), ["js:x"])
         XCTAssertEqual(try drawn(marker, 0), ["• a", "•"])
+    }
+}
+
+/// Documents for the nesting agreement (`testBothPassesOwnEveryLineAlike`):
+/// fixed inputs, and a generated mix of every block kind inside and after
+/// list items — at the margin and two to six columns in, with blank lines
+/// and lazy lines between — from a fixed seed, the same on every run. In a
+/// piece, `^` at a line's start: written at the margin whatever the piece's
+/// indent (a lazy line).
+private enum NestingMix {
+    static let fixtures = [
+        "- a\n\n  | x | y |\n  |---|---|\n  | 1 | 2 |\nlazy\n  ```\n  code\ntop text\n  more code\n  ```\n\n# Next section\n\nbody",
+        "1. ```bash\n   # clone the repo\n   git clone x\n   ```\n2. next",
+        "9. ```text / plaintext blocks\n   kept\n\n   kept too\n10. next item\n\n## After\n\n[x]: https://e.com\n\nsee [x]",
+        "1. a\n   ```js\n   x\n\n   y\n2. next\n\n## After\n\n[x]: https://e.com\n\nsee [x]",
+        "- a\n  - b\n    ```\n    x\n  c\n- d",
+        "- a\n  ```\n  x\n[r]: https://example.com\n  y\n\n[z][r]",
+        "- a\n  ```\n  x\n[^1]: note\n  y\n\nz[^1]",
+        "1. Install:\n   ```bash\n   npm i\n```\n2. Next\n3. Last\n\n[x]: https://e.com\n\nsee [x]",
+        "10. a\n    ```\n    x\n[r]: https://e.com\n    y\n\n[z][r]",
+        "- a\n  - b\n\n    ```\n    # not heading\n    [r]: https://e.com\n    ```\n\nafter [z][r]",
+        "- a\n  ```\n  x\n[^1]: note\n---\n\nz[^1]",
+        "- a\n\n  [^1]: note\nlazy\n  ```\n  x\n[r]: https://e.com\n  y\n\n[z][r] z[^1]",
+        "1. Title\n   ===\n       x[^a]\n\n[^a]: note",
+        "- a\n\n  Title\n  ---\n      x[^a]\n\n[^a]: note",
+        "- a | b\n  ===\n      x[^a]\n\n[^a]: note",
+        "- [r]: url\n  ===\n- [^1]: n\n  ===",
+        "- a\n  > q\nlazy\n  ```\n  x\ntop\n  ```",
+        "- a\n  Term\n  : def\nlazy\n  ```\n  x\ntop\n  ```",
+        "- a\n  <div>\n  inside\n  </div>\n  ```\n  x\ntop\n  ```",
+        "- a\n\n  t\nlazy\n  ===\n  more\n- b",
+        "- a  \n  ## b",
+        "- a  \n- ```js\n  x\n  ```",
+        // Found by the mix, made minimal (each one a reading that differed).
+        "- [r]: url\n   ![a](x.png)\n   ![b](y.png)\n<img src=\"x.png\">\n\n2) a\n\n   ![a](x.png)\n<img src=\"x.png\">\n"
+            + "  - [r]: url",
+        "  ```\n  ```\n   -\n     > q\n      ~~~\nlazy\nbody",
+        "Term\n: def\n--\n  ===\n     * a\n     10. a",
+        "  - [r]: url\n      | x | y |\n|---|---|\n      : def\n      ===\n  /u\n      x -->",
+        "1. a\n    <br>\n    ===\n      -\nT2\n: d2",
+        "~~~ x\n~~~\n- ## h\n  > body\n     <!-- c -->\nlazy\n      ![a](x.png)",
+        "- a\n  > | a | b |\n  |---|---|\nTerm\n: def\n  ```\n  x\ntop\n  ```",
+        "10. a\n\n      Term\n      : def\n      [^1]: n\n  [^1]: note\n   <!-- c -->\n    text",
+        "Term\n: def\n--\n  -\n  2) a\n  alt=\"a\">",
+        "- a\n  > q\n[^1]: n\n> r\n  ```\n  x\ntop\n  ```\n\n[^1]",
+        "- a\n  - b\n\n    text\n[^1]: n\nmore\n    ```\n    x\n  top\n    ```\n\nz[^1]",
+        "- ## h\n  ![a](x.png)\n<img src=\"x.png\">\n  ```\n  x\ntop\n  ```",
+        "- a\n  Term\n  <div>\n  : def\n<!-- c\nx -->\n  ```\n  x\ntop\n  ```",
+    ]
+
+    static let pieces: [[String]] = [
+        ["- a"], ["1. a"], ["- - a"], ["-"], ["10. a"], ["* a"], ["2) a"],
+        ["| x | y |", "|---|---|", "| 1 | 2 |"], ["| x | y |", "|---|---|", "| 1 | 2 |", "^lazy"],
+        ["- | a | b |", "|---|---|"], ["# a | b", "|---|---|"], ["| a | b |", "|---|---|", "| 1"],
+        ["| x | y |", "^|---|---|", "^| 1 | 2 |"], ["> | a | b |", "|---|---|"],
+        ["```", "code", "```"], ["```", "code"], ["~~~ x", "code", "~~~"], ["1. ```bash", "   code"],
+        ["- ```", "  code", "  ```"], ["$$", "x^2", "$$"], ["$$x|y|z$$"], ["$$ unclosed"],
+        ["<div>", "inside", "</div>"], ["<table>", "x", "</table>"],
+        ["<details>", "<summary>S</summary>", "body", "</details>"], ["<details>", "body"],
+        ["<!-- c", "still -->"], ["<!-- c -->"], ["<!-- c --><details>", "body", "</details>"],
+        ["> q"], ["> q", "^lazy"], ["> q", "> > r", "^lazy"], ["> [!NOTE]", "> body"],
+        ["> [!NOTE]", "> body", "^lazy"], ["> q", "![a](x.png)"], ["> q", "<img src=\"x.png\">"],
+        ["![a](x.png)"], ["![a](x.png)", "![b](y.png)"], ["![a](x.png)", "==="], ["<img src=\"x.png\">"],
+        ["<img src=\"x.png\"", "alt=\"a\">"], ["<br>"], ["<br>", "<br>"], ["text", "<br>", "==="],
+        ["## h"], ["- ## h", "  text"], ["Title", "---"], ["Title", "==="], ["t", "^lazy", "==="],
+        ["t", "^lazy", "---"], ["- a", "  ---"], ["-", "  a", "  ==="],
+        ["Term", ": def"], ["Term", ": def", "^lazy"], ["Term", ": def", "  more"], ["Term", "", ": def"],
+        ["Term", ": def", "", ": more"], ["Term", ": def", "", "T2", ": d2"], ["Term", ": def", "--"],
+        ["Term", ": def", "==="], ["Term", ": def", "<!-- c", "x -->"],
+        ["[x]: /u"], ["[x]:", "/u"], ["[x]: /u", "Term", ": def"], ["- [r]: url", "  ==="],
+        ["[^1]: note"], ["[^1]: note", "^lazy"], ["[^1]: note", "    more"], ["text", "[^1]: n", "more"],
+        ["- [^1]: n", "  ==="],
+        ["***"], ["text"], ["text", "^lazy"], ["text  ", "^after break"], ["    code"],
+    ]
+    static let indents = [0, 0, 2, 2, 3, 4, 5, 6]
+
+    /// The first `count` documents of the mix.
+    static func documents(_ count: Int) -> [String] {
+        var state: UInt64 = 0x517c_c1b7_2722_0a95
+        func next(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(bound))
+        }
+        return (0..<count).map { _ in
+            var lines: [String] = []
+            for _ in 0..<(4 + next(6)) {
+                if next(2) == 0, !lines.isEmpty { lines.append("") }
+                let indent = String(repeating: " ", count: indents[next(indents.count)])
+                for line in pieces[next(pieces.count)] {
+                    lines.append(line.hasPrefix("^") ? String(line.dropFirst()) : indent + line)
+                }
+            }
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    /// The first source line where the two nestings' open items differ.
+    static func firstDisagreement(_ trace: MarkdownBlockParser.NestingTrace)
+        -> (line: Int, prePass: [ListNesting.Owner], loop: [ListNesting.Owner])? {
+        for line in trace.loop.keys.sorted() {
+            guard let prePass = trace.prePass[line], let loop = trace.loop[line], prePass != loop else { continue }
+            return (line, prePass, loop)
+        }
+        return nil
     }
 }
