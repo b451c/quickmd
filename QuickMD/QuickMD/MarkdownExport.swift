@@ -289,15 +289,22 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// The printed cells' horizontal padding (each side).
     private static let horizontalPadding: CGFloat = 8
 
+    /// A slice of a grid table broken between rows: only its rows, its
+    /// rules and corners (`PrintRhythm.TableSlice`); nil: the whole table.
+    private let slice: PrintRhythm.TableSlice?
+
     /// `column`: the printed column the table is in — the page's, or less
-    /// under the list item that owns it (`printedListIndent`).
+    /// under the list item that owns it (`printedListIndent`). `slice`: the
+    /// part a page of a long table draws (a grid table only).
     init(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle,
-         options: ExportOptions, column: CGFloat = PrintableMath.columnWidth) {
+         options: ExportOptions, column: CGFloat = PrintableMath.columnWidth,
+         slice: PrintRhythm.TableSlice? = nil) {
         self.headers = headers
         self.rows = rows
         self.alignments = alignments
         self.style = style
         self.column = column
+        self.slice = style == .grid ? slice : nil
         self.palette = options.palette
         let renderer = MarkdownRenderer(theme: options.theme)
         self.renderer = renderer
@@ -320,91 +327,88 @@ struct PrintableTableView: View, TableAlignmentProvider {
     private func propertiesBody(keyColumnWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                PropertiesRowLayout(keyColumnWidth: keyColumnWidth) {
-                    Text(TableTextBuilder.keyCell(row.first ?? "", renderer: renderer))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Self.horizontalPadding)
-                        .padding(.vertical, 4)
-                    Rectangle().fill(palette.tableBorder)
-                    Text(TableTextBuilder.valueCell(row.count > 1 ? row[1] : "", renderer: renderer))
-                        .foregroundColor(palette.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Self.horizontalPadding)
-                        .padding(.vertical, 4)
-                }
+                propertiesRow(row, keyColumnWidth: keyColumnWidth)
 
                 if rowIndex < rows.count - 1 {
-                    Rectangle().fill(palette.tableBorder).frame(height: 1)
+                    Rectangle().fill(palette.tableBorder).frame(height: PrintedTableBox.rule)
                 }
             }
         }
-        .background(palette.tableBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.tableBorder, lineWidth: 1))
+        .modifier(PrintedTableBox(background: palette.tableBackground, border: palette.tableBorder))
     }
 
-    /// A grid cell's text width in print: equal columns of the printed
-    /// column, less the 1 pt dividers and 2 × 8 padding.
+    /// One front-matter row: the key, its divider, the value.
+    private func propertiesRow(_ row: [String], keyColumnWidth: CGFloat) -> some View {
+        PropertiesRowLayout(keyColumnWidth: keyColumnWidth) {
+            Text(TableTextBuilder.keyCell(row.first ?? "", renderer: renderer))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Self.horizontalPadding)
+                .padding(.vertical, 4)
+            Rectangle().fill(palette.tableBorder)
+            Text(TableTextBuilder.valueCell(row.count > 1 ? row[1] : "", renderer: renderer))
+                .foregroundColor(palette.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Self.horizontalPadding)
+                .padding(.vertical, 4)
+        }
+    }
+
+    /// The heights of the table's bands as it lays them out — the header
+    /// band (nil when it shows none), then every row — for the page breaks
+    /// between rows (`PrintRhythm.tableBreaks`, checked against the table's
+    /// measured height).
+    @MainActor
+    func bandHeights() -> (header: CGFloat?, rows: [CGFloat]) {
+        if let keyColumnWidth {
+            return (nil, rows.map { PrintedLayout.height(of: propertiesRow($0, keyColumnWidth: keyColumnWidth),
+                                                         width: column) })
+        }
+        return grid.bandHeights()
+    }
+
+    /// It draws a slice's rows only (a grid table given a slice); a
+    /// front-matter table is drawn whole and clipped, as any block.
+    var slicesByRows: Bool { slice != nil }
+
+    /// A grid cell's text width in print (`PrintedGrid.cellTextWidth`): a
+    /// formula in a cell fits this.
     private var printedCellWidth: CGFloat {
-        let columns = CGFloat(max(1, columnCount))
-        return max(1, (column - (columns - 1)) / columns - 16)
+        PrintedGrid<Text>.cellTextWidth(width: column, columns: columnCount)
     }
 
-    private var gridBody: some View {
-        VStack(spacing: 0) {
-            if showsHeader {
-                // Header row
-                HStack(spacing: 0) {
-                    ForEach(0..<columnCount, id: \.self) { index in
-                        PrintableMath.text(from: TableTextBuilder.printableCell(
-                            index < headers.count ? headers[index] : "", isHeader: true, renderer: renderer),
-                                           palette: palette, maxWidth: printedCellWidth,
-                                           ground: palette.formulaTableHeader)
-                            .foregroundColor(palette.text)
-                            .multilineTextAlignment(textAlignmentFor(index))
-                            .frame(maxWidth: .infinity, alignment: alignmentFor(index))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
+    /// The grid (`PrintedGrid`: equal columns that add up to `column`, rules,
+    /// the box), its cells the printable text of each header and row cell.
+    private var gridBody: some View { grid }
 
-                        if index < columnCount - 1 {
-                            Rectangle().fill(palette.tableBorder).frame(width: 1)
-                        }
-                    }
-                }
-                .background(palette.tableHeaderBackground)
-
-                // Header separator
-                Rectangle().fill(palette.tableBorder).frame(height: 1)
-            }
-
-            // Data rows
-            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                HStack(spacing: 0) {
-                    ForEach(0..<columnCount, id: \.self) { colIndex in
-                        let cell = colIndex < row.count ? row[colIndex] : ""
-                        PrintableMath.text(from: TableTextBuilder.printableCell(cell, isHeader: false,
-                                                                                renderer: renderer),
-                                           palette: palette, maxWidth: printedCellWidth)
-                            .foregroundColor(palette.text)
-                            .multilineTextAlignment(textAlignmentFor(colIndex))
-                            .frame(maxWidth: .infinity, alignment: alignmentFor(colIndex))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-
-                        if colIndex < columnCount - 1 {
-                            Rectangle().fill(palette.tableBorder).frame(width: 1)
-                        }
-                    }
-                }
-
-                if rowIndex < rows.count - 1 {
-                    Rectangle().fill(palette.tableBorder).frame(height: 1)
-                }
-            }
+    /// The whole table, or the slice's rows (equal columns: each row lays
+    /// out as in the whole table).
+    private var grid: some View & PrintedBands {
+        PrintedGrid(columnCount: columnCount, rows: slice?.rows ?? 0..<rows.count,
+                    showsHeader: slice?.showsHeader ?? showsHeader, width: column,
+                    border: palette.tableBorder, headerBackground: palette.tableHeaderBackground,
+                    background: palette.tableBackground,
+                    alignment: { alignmentFor($0) }, leadingRule: slice?.leadingRule ?? false,
+                    trailingRule: slice?.trailingRule ?? false, roundsTop: slice?.roundsTop ?? true,
+                    roundsBottom: slice?.roundsBottom ?? true,
+                    topAlignedRows: slice?.topAlignedRows ?? [], airBelowHeader: slice?.air ?? 0) { row, column in
+            cellText(row: row, column: column)
         }
-        .background(palette.tableBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.tableBorder, lineWidth: 1))
+    }
+
+    /// A cell's printable text (`row` nil: the header), formulas fitted to
+    /// the cell (`printedCellWidth`).
+    private func cellText(row: Int?, column index: Int) -> some View {
+        let source: String
+        if let row {
+            source = index < rows[row].count ? rows[row][index] : ""
+        } else {
+            source = index < headers.count ? headers[index] : ""
+        }
+        return PrintableMath.text(from: TableTextBuilder.printableCell(source, isHeader: row == nil, renderer: renderer),
+                                  palette: palette, maxWidth: printedCellWidth,
+                                  ground: row == nil ? palette.formulaTableHeader : nil)
+            .foregroundColor(palette.text)
+            .multilineTextAlignment(textAlignmentFor(index))
     }
 }
 
@@ -437,8 +441,9 @@ struct PrintableCodeBlockView: View {
                 .padding(.vertical, language.isEmpty ? 10 : 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(options.palette.codeBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        // The rounded shape is the ground's only: a clip over the text drew
+        // its wrapped lines in the label's grey (K1, `PrintedTextTests`).
+        .background(RoundedRectangle(cornerRadius: 4).fill(options.palette.codeBackground))
     }
 }
 
@@ -490,8 +495,9 @@ struct PrintableImageView: View {
                 }
                 .font(.system(size: 11))
                 .padding(8)
-                .background(palette.codeBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                // The rounded shape is the ground's only, never a clip over
+                // the label (K1).
+                .background(RoundedRectangle(cornerRadius: 4).fill(palette.codeBackground))
             }
 
             if showsCaption && !alt.isEmpty {
@@ -578,6 +584,8 @@ struct MarkdownPrintableBlockView: View {
     var documentURL: URL? = nil
     /// The look: the theme the blocks were parsed in and its palette.
     let options: ExportOptions
+    /// A page's slice of a long grid table: its rows only (`PrintRhythm.tableSlice`).
+    var tableSlice: PrintRhythm.TableSlice? = nil
     private var theme: MarkdownTheme { options.theme }
     private var palette: PrintPalette { options.palette }
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
@@ -586,6 +594,20 @@ struct MarkdownPrintableBlockView: View {
     /// window (`printedListIndent`): the block is padded by it and its
     /// widths — formula fit, picture cap — come from the narrower column.
     private var listIndent: CGFloat { MarkdownRenderer.printedListIndent(block.listIndent) }
+
+    /// The table `block` prints as (nil for any other block), whole or the
+    /// `slice` a page draws, in the export's look (`options`: its fonts set
+    /// the bands' heights): one construction for the page, its row breaks
+    /// and its line cuts (`PDFExportManager.generateMultiPagePDF`).
+    static func printedTable(_ block: MarkdownBlock, options: ExportOptions,
+                             slice: PrintRhythm.TableSlice? = nil) -> PrintableTableView? {
+        guard case .table(let headers, let rows, let alignments, let style) = block.content else { return nil }
+        return PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style,
+                                  options: options,
+                                  column: PrintableMath.columnWidth
+                                      - MarkdownRenderer.printedListIndent(block.listIndent),
+                                  slice: slice)
+    }
 
     var body: some View {
         Group {
@@ -614,9 +636,8 @@ struct MarkdownPrintableBlockView: View {
                     .foregroundColor(palette.text)
                 }
 
-            case .table(let headers, let rows, let alignments, let style):
-                PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: style,
-                                   options: options, column: PrintableMath.columnWidth - listIndent)
+            case .table:
+                if let table = Self.printedTable(block, options: options, slice: tableSlice) { table }
 
             case .codeBlock(let code, let language):
                 PrintableCodeBlockView(code: code, language: language, options: options)
@@ -728,8 +749,9 @@ struct PrintableBlockquoteView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(options.palette.quoteBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        // The rounded shape is the ground's only: a clip over the text
+        // printed a quote under a list item white (K1, `PrintedTextTests`).
+        .background(RoundedRectangle(cornerRadius: 4).fill(options.palette.quoteBackground))
     }
 
     /// The quote as the window draws it (`BlockquoteView`, a themed
@@ -849,11 +871,16 @@ struct PrintableAlertView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(accent.opacity(BlockLayout.Alert.tintOpacity))
-        .overlay(alignment: .leading) {
-            Rectangle().fill(accent).frame(width: 3)
+        // The tint and the bar, rounded together inside the ground: a clip
+        // over the text printed its lines after the first in the accent (K1,
+        // `PrintedTextTests`). The bar lies in the padding, under no text.
+        .background {
+            ZStack(alignment: .leading) {
+                Rectangle().fill(accent.opacity(BlockLayout.Alert.tintOpacity))
+                Rectangle().fill(accent).frame(width: 3)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 4))
     }
 }
 
@@ -992,6 +1019,9 @@ class PDFExportManager {
         let size: CGSize
         let sliceOffset: CGFloat
         let sliceHeight: CGFloat
+        /// The block's top this tall is drawn first (a continued table's
+        /// header band); 0 for none.
+        let head: CGFloat
     }
 
     struct PlacedSegment {
@@ -1035,22 +1065,59 @@ class PDFExportManager {
         // the identical substitution). Main actor: the engine is main-only.
         let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: document.blocks)
 
-        // Measure each block's size in points
+        // Measure each block's size in points: laid out, nothing drawn
+        // (`PrintedLayout.size`). Never a bitmap to learn a size — one of a
+        // long table is hundreds of MB, and when it could not be made the
+        // block was left out of the PDF (K4) — and never a block left out: a
+        // size that cannot be had fails the export, never a shorter PDF.
+        // A table is measured by its bands (`PrintRhythm.tableHeight`): the
+        // grid is never laid out whole to learn its height (V2), and a long
+        // one is drawn by rows from the same bands.
+        // A block taller than a page also gets where it may be cut between
+        // its lines (`PrintedLineCuts`, V3): no word on two pages.
         var measuredBlocks: [(block: MarkdownBlock, size: CGSize)] = []
+        var bandsByBlock: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat])] = [:]
+        var lineCutsByBlock: [MarkdownBlock.ID: [PrintRhythm.LineCut]] = [:]
 
         for block in blocks {
-            let blockView = options.printedBlock(MarkdownPrintableBlockView(block: block, mermaidImages: mermaidImages,
-                                                                            documentURL: documentURL, options: options),
-                                                 width: contentWidth)
+            // Each block's renders in an autorelease pool of their own: a
+            // render leaves its CoreText objects (lines, runs, typesetter
+            // caches) in the pool, and nothing else drains it before the
+            // export ends — memory grew as blocks x lines (t9: a 5 000-line
+            // quote passed 2 GB; drained, it ends at 233 MB).
+            let measuredOne: Bool = autoreleasepool {
+                #if DEBUG
+                PrintedLayout.renderStarts()
+                #endif
+                if let table = MarkdownPrintableBlockView.printedTable(block, options: options) {
+                    let bands = table.bandHeights()
+                    // A band always has its padding: 0 is a band the renderer
+                    // gave no layout for — the export fails, as for any block.
+                    guard bands.rows.allSatisfy({ $0 > 0 }), (bands.header ?? 1) > 0 else {
+                        logger.error("Failed to measure a table: the export stops")
+                        return false
+                    }
+                    bandsByBlock[block.id] = bands
+                    measuredBlocks.append((block: block, size: CGSize(
+                        width: contentWidth,
+                        height: PrintRhythm.tableHeight(header: bands.header, rows: bands.rows,
+                                                        rule: PrintedTableBox.rule))))
+                    return true
+                }
+                let blockView = options.printedBlock(MarkdownPrintableBlockView(
+                    block: block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
+                                                     width: contentWidth)
 
-            let renderer = ImageRenderer(content: blockView)
-            renderer.scale = 1.0
+                guard let measured = PrintedLayout.measure(blockView, cutsPast: contentHeight) else {
+                    logger.error("Failed to measure a block: the export stops")
+                    return false
+                }
 
-            guard let size = renderer.nsImage?.size else {
-                continue
+                measuredBlocks.append((block: block, size: measured.size))
+                if !measured.lineCuts.isEmpty { lineCutsByBlock[block.id] = measured.lineCuts }
+                return true
             }
-
-            measuredBlocks.append((block: block, size: size))
+            guard measuredOne else { return nil }
         }
 
         guard !measuredBlocks.isEmpty else {
@@ -1072,12 +1139,38 @@ class PDFExportManager {
         // Paginate: a block taller than a page is sliced; only its first slice
         // has the block's space above it, and a heading never ends a page
         // without the start of the block after it (`PrintRhythm.paginate`).
+        // A table taller than a page breaks between rows, its header band
+        // repeated on each page it continues on (`PrintRhythm.tableBreaks`);
+        // its bands are kept to draw each page's rows only.
+        var tableBands: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat], tall: Set<Int>)] = [:]
         let slices = PrintRhythm.paginate(
             measuredBlocks.enumerated().map { index, measured in
                 let isHeading: Bool
                 if case .heading = measured.block.content { isHeading = true } else { isHeading = false }
-                return PrintRhythm.Block(height: measured.size.height, spacingAbove: spacing[index],
-                                         keepsWithNext: isHeading)
+                var block = PrintRhythm.Block(height: measured.size.height, spacingAbove: spacing[index],
+                                              keepsWithNext: isHeading)
+                block.lineCuts = lineCutsByBlock[measured.block.id] ?? []
+                if measured.size.height > contentHeight,
+                   let bands = bandsByBlock[measured.block.id],
+                   let breaks = PrintRhythm.tableBreaks(header: bands.header, rows: bands.rows,
+                                                        rule: PrintedTableBox.rule, total: measured.size.height) {
+                    block.cuts = breaks.cuts
+                    block.cutOverlap = breaks.cutOverlap
+                    block.repeatedHead = breaks.repeatedHead
+                    // Rows taller than a page (F): cut between their lines,
+                    // their cells from the top (E).
+                    let tall = PrintRhythm.rowsTallerThanAPage(rows: bands.rows, head: breaks.repeatedHead,
+                                                               rule: PrintedTableBox.rule, pageHeight: contentHeight)
+                    block.lineCuts = autoreleasepool {
+                        rowLineCuts(of: measured.block, options: options, bands: bands, tall: tall)
+                    }
+                    block.prefersCleanLineCuts = true
+                    // A page that continues a row between its lines: the
+                    // rule under the header and the row's air above the line.
+                    block.rowContinuationHead = PrintedTableBox.rule + PrintedGrid<Text>.rowVerticalPadding
+                    tableBands[measured.block.id] = (bands.header, bands.rows, tall)
+                }
+                return block
             },
             pageHeight: contentHeight)
         // The outline, from where the pagination put the headings: through the
@@ -1094,7 +1187,7 @@ class PDFExportManager {
             let measured = measuredBlocks[slice.block]
             pages[slice.page].append(PlacedSegment(
                 segment: BlockSegment(block: measured.block, size: measured.size,
-                                      sliceOffset: slice.offset, sliceHeight: slice.height),
+                                      sliceOffset: slice.offset, sliceHeight: slice.height, head: slice.head),
                 yOffset: slice.y))
         }
 
@@ -1108,7 +1201,11 @@ class PDFExportManager {
             return nil
         }
 
-        // Render each page to the PDF context
+        // Render each page to the PDF context. Every placed segment is drawn:
+        // a renderer that hands no drawing fails the export, never a page with
+        // a block missing (K4).
+        let placedCount = pages.reduce(0) { $0 + $1.count }
+        var drawnCount = 0
         let numbersPages = options.pageNumbers && PageNumbers.shows(pageCount: pages.count)
         for (pageIndex, pageSegments) in pages.enumerated() {
             // Begun in the page colour over the whole media box, margins
@@ -1118,20 +1215,111 @@ class PDFExportManager {
 
             // Draw each placed segment using the vector renderer
             for placed in pageSegments {
-                let segment = placed.segment
-                let blockView = options.printedBlock(MarkdownPrintableBlockView(
-                    block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
-                                                     width: contentWidth)
+                // Each segment's renders in an autorelease pool of their own
+                // (see the measuring loop): drained before the next segment.
+                autoreleasepool {
+                    #if DEBUG
+                    PrintedLayout.renderStarts()
+                    #endif
+                    let segment = placed.segment
+                    // A page's slice of a long table: a table of its rows only,
+                    // head + slice tall, rounded only at the table's real ends
+                    // (H2 of the T3h review). Drawn whole, clipped only to its own
+                    // frame as every block is (the box's outer half-stroke stays
+                    // off the margin, as on every other table) — never a slice
+                    // cut out of the whole table. In the export's look, as every
+                    // block (`printedBlock`).
+                    if let bands = tableBands[segment.block.id],
+                       let tableSlice = PrintRhythm.tableSlice(offset: segment.sliceOffset, height: segment.sliceHeight,
+                                                               head: segment.head, header: bands.header,
+                                                               rows: bands.rows, rule: PrintedTableBox.rule)?
+                        .topAligning(bands.tall),
+                       MarkdownPrintableBlockView.printedTable(segment.block, options: options,
+                                                               slice: tableSlice)?.slicesByRows == true {
+                        let sliceView = options.printedBlock(MarkdownPrintableBlockView(
+                            block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL,
+                            options: options, tableSlice: tableSlice), width: contentWidth)
+                        ImageRenderer(content: sliceView).render { size, renderInContext in
+                            drawnCount += 1
+                            pdfContext.saveGState()
+                            let bottom = pageHeight - margin - placed.yOffset - size.height
+                            pdfContext.clip(to: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))
+                            pdfContext.translateBy(x: margin, y: bottom)
+                            renderInContext(pdfContext)
+                            pdfContext.restoreGState()
+                        }
+                        return
+                    }
+                    // A slice that starts or ends inside a row taller than a page
+                    // (cut between its lines): a table of the rows it touches,
+                    // under the header band drawn alone when it repeats — never
+                    // the whole table, clipped (R3 of the rev-t8 review).
+                    if let bands = tableBands[segment.block.id],
+                       let rowSlice = PrintRhythm.rowSlice(offset: segment.sliceOffset, height: segment.sliceHeight,
+                                                           head: segment.head, header: bands.header, rows: bands.rows,
+                                                           rule: PrintedTableBox.rule),
+                       MarkdownPrintableBlockView.printedTable(segment.block, options: options,
+                                                               slice: rowSlice.rows)?.slicesByRows == true {
+                        let rows = rowSlice.rows.topAligning(bands.tall)
+                        // A closure, not a local function: it keeps the main
+                        // actor (`contentWidth`) inside the pool's closure.
+                        let view = { (slice: PrintRhythm.TableSlice) in
+                            options.printedBlock(MarkdownPrintableBlockView(
+                                block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL,
+                                options: options, tableSlice: slice), width: contentWidth)
+                        }
+                        if let header = rowSlice.header {
+                            ImageRenderer(content: view(header)).render { size, renderInContext in
+                                pdfContext.saveGState()
+                                let headY = pageHeight - margin - placed.yOffset - segment.head
+                                pdfContext.clip(to: CGRect(x: margin, y: headY, width: contentWidth,
+                                                           height: segment.head))
+                                pdfContext.translateBy(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
+                                renderInContext(pdfContext)
+                                pdfContext.restoreGState()
+                            }
+                        }
+                        ImageRenderer(content: view(rows)).render { size, renderInContext in
+                            drawnCount += 1
+                            PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
+                                                    contentWidth: contentWidth, yOffset: placed.yOffset + segment.head,
+                                                    viewHeight: size.height, sliceOffset: rowSlice.offset,
+                                                    sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false) {
+                                renderInContext($0)
+                            }
+                        }
+                        return
+                    }
+                    // A table broken between rows that gets here (a slice in a
+                    // header band taller than a page, N2) is drawn whole, its
+                    // rows taller than a page from the top as their cuts were
+                    // read (M of the rev-t8 delta review: centred here, a short
+                    // cell's first lines were drawn on no page).
+                    let wholeTable = tableBands[segment.block.id].map { bands in
+                        PrintRhythm.TableSlice(rows: 0..<bands.rows.count, showsHeader: bands.header != nil,
+                                               leadingRule: false, trailingRule: false, roundsTop: true,
+                                               roundsBottom: true, topAlignedRows: bands.tall)
+                    }
+                    let blockView = options.printedBlock(MarkdownPrintableBlockView(
+                        block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL, options: options,
+                        tableSlice: wholeTable), width: contentWidth)
 
-                let renderer = ImageRenderer(content: blockView)
-                renderer.render { size, renderInContext in
-                    // The view's vector commands straight into the PDF page.
-                    PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
-                                            contentWidth: contentWidth, yOffset: placed.yOffset,
-                                            viewHeight: size.height, sliceOffset: segment.sliceOffset,
-                                            sliceHeight: segment.sliceHeight,
-                                            inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(segment.block)) {
-                        renderInContext($0)
+                    let renderer = ImageRenderer(content: blockView)
+                    renderer.render { size, renderInContext in
+                        drawnCount += 1
+                        // The view's vector commands straight into the PDF page: a
+                        // slice keeps its slice's clip (the cut is the page break,
+                        // between lines since V3), a table or a box its frame; only
+                        // bare text printed whole may reach `textInkAllowance` past
+                        // its frame. (A continued table's header band is drawn by
+                        // the two table paths above: no slice with one gets here.)
+                        PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
+                                                contentWidth: contentWidth, yOffset: placed.yOffset + segment.head,
+                                                viewHeight: size.height, sliceOffset: segment.sliceOffset,
+                                                sliceHeight: segment.sliceHeight,
+                                                inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(segment.block)) {
+                            renderInContext($0)
+                        }
                     }
                 }
             }
@@ -1147,7 +1335,46 @@ class PDFExportManager {
 
         PDFOutlineWriter.write(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin)
         pdfContext.closePDF()
+        guard drawnCount == placedCount else {
+            logger.error("Drew \(drawnCount) of \(placedCount) blocks: the export stops")
+            return nil
+        }
         return pdfData as Data
+    }
+
+    /// Where a table may be cut inside its `tall` rows (V3, taller than a
+    /// page: `PrintRhythm.rowsTallerThanAPage`): the gaps between lines that
+    /// every cell of the row has (`PrintedLineCuts` of the row drawn alone,
+    /// its cells from the top as print draws it, or of a key-value table
+    /// drawn whole), as offsets from the table's top. Other rows are never
+    /// cut.
+    private static func rowLineCuts(of block: MarkdownBlock, options: ExportOptions,
+                                    bands: (header: CGFloat?, rows: [CGFloat]),
+                                    tall: Set<Int>) -> [PrintRhythm.LineCut] {
+        let rule = PrintedTableBox.rule
+        var cuts: [PrintRhythm.LineCut] = []
+        var whole: [PrintRhythm.LineCut]?
+        var top = bands.header.map { $0 + rule } ?? 0
+        for (index, height) in bands.rows.enumerated() {
+            defer { top += height + rule }
+            guard tall.contains(index) else { continue }
+            let alone = PrintRhythm.TableSlice(rows: index..<(index + 1), showsHeader: false, leadingRule: false,
+                                               trailingRule: false, roundsTop: false, roundsBottom: false,
+                                               topAlignedRows: [index])
+            if MarkdownPrintableBlockView.printedTable(block, options: options, slice: alone)?.slicesByRows == true {
+                let row = options.printedBlock(MarkdownPrintableBlockView(block: block, options: options,
+                                                                          tableSlice: alone), width: contentWidth)
+                cuts += (PrintedLayout.measure(row, cutsPast: 0)?.lineCuts ?? []).map { $0.shifted(by: top) }
+            } else {
+                if whole == nil {
+                    let table = options.printedBlock(MarkdownPrintableBlockView(block: block, options: options),
+                                                     width: contentWidth)
+                    whole = PrintedLayout.measure(table, cutsPast: 0)?.lineCuts ?? []
+                }
+                cuts += (whole ?? []).filter { $0.end > top && $0.start < top + height }
+            }
+        }
+        return cuts
     }
 
     private static func showError(_ message: String) {

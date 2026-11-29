@@ -198,9 +198,10 @@ enum BlockLayout {
 
         /// The language label is a SwiftUI `Text` in the *system monospaced*
         /// face (not the theme's code family — `CodeBlockView` asks for
-        /// `.system(design: .monospaced)`).
+        /// `.system(design: .monospaced)`). Kept by `SystemMonospacedFonts`:
+        /// the bare factory can hand back nil, and a nil font measures 0 pt.
         static func languageLabelFont(fontScale: CGFloat) -> NSFont {
-            .monospacedSystemFont(ofSize: languageLabelFontSize * fontScale, weight: .medium)
+            SystemMonospacedFonts.shared.font(size: languageLabelFontSize * fontScale, weight: .medium)
         }
 
         /// Height of the language-label row.
