@@ -28,7 +28,7 @@ final class FontTests: XCTestCase {
         XCTAssertEqual(fonts.appKit(size: 14, weight: .bold).fontName,
                        NSFont.systemFont(ofSize: 14, weight: .bold).fontName)
         XCTAssertEqual(fonts.appKit(size: 13, monospaced: true).fontName,
-                       NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                       SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
     }
 
     func testCustomFamilyResolvesWithTraits() {
@@ -53,7 +53,7 @@ final class FontTests: XCTestCase {
         let fonts = DocumentFonts(body: "NoSuchFamily-QuickMD-Test", code: "AlsoNotAFont-QuickMD")
         XCTAssertEqual(fonts.appKit(size: 14).fontName, NSFont.systemFont(ofSize: 14).fontName)
         XCTAssertEqual(fonts.appKit(size: 13, monospaced: true).fontName,
-                       NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                       SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
         XCTAssertFalse(DocumentFonts.isInstalled("NoSuchFamily-QuickMD-Test"))
         XCTAssertTrue(DocumentFonts.isInstalled(Self.body))
     }
@@ -140,6 +140,34 @@ final class FontTests: XCTestCase {
         XCTAssertGreaterThan(shared.handedOutForTesting, before, "the language label")
         XCTAssertTrue(BlockLayout.Code.languageLabelFont(fontScale: 1)
             === shared.font(size: BlockLayout.Code.languageLabelFontSize, weight: .medium))
+    }
+
+    /// No code of the project — app or tests — asks AppKit for the system
+    /// monospaced face or the label font by their factories: both can hand
+    /// back nil (macOS 27.2) where Swift sees a font. Every such face comes
+    /// from `SystemMonospacedFonts`, whose `appKitFactory` is the one call
+    /// (through `#selector`). Comments may name them.
+    func testNothingElseAsksAppKitForTheMonospacedFace() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let factories = ["monospacedSystem" + "Font(", "label" + "Font(ofSize"]
+        var found: [String] = []
+        for folder in ["QuickMD", "QuickMDTests"] {
+            let base = root.appendingPathComponent(folder)
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil))
+            for case let file as URL in files where file.pathExtension == "swift" {
+                let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+                for (index, line) in lines.enumerated() {
+                    let code = line.trimmingCharacters(in: .whitespaces)
+                    guard !code.hasPrefix("//"), factories.contains(where: { code.contains($0) }),
+                          !code.contains("#selector(NSFont.monospacedSystem" + "Font(ofSize:weight:))") else { continue }
+                    found.append("\(folder)/\(file.lastPathComponent):\(index + 1)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(try String(contentsOf: root.appendingPathComponent("QuickMD/DocumentFonts.swift"),
+                                        encoding: .utf8).components(separatedBy: "#selector(NSFont.monospacedSystem").count,
+                             1, "the one call is where this test looks")
+        XCTAssertEqual(found, [], "a bare factory call")
     }
 
     func testEmptyAndWhitespaceMeanSystem() {
@@ -253,7 +281,7 @@ final class FontTests: XCTestCase {
             let text = String(out[run.range].characters)
             guard let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self] else { continue }
             if text == "code" {
-                XCTAssertEqual(font.fontName, NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                XCTAssertEqual(font.fontName, SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
             } else if text == "bold" {
                 XCTAssertEqual(font.fontName, NSFont.systemFont(ofSize: 14, weight: .bold).fontName)
             } else if text.hasPrefix("plain") {

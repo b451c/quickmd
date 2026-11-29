@@ -248,7 +248,9 @@ struct DocumentFonts: Sendable, Hashable {
 /// compiled away.
 ///
 /// Holds one font per size and weight the app draws code at (zoom steps × a
-/// few roles): a few dozen small objects.
+/// few roles): a few dozen small objects. Nothing else in the project, app
+/// or tests, calls the factory (nor `labelFont(ofSize:)`, which fails the
+/// same way): `FontTests.testNothingElseAsksAppKitForTheMonospacedFace`.
 final class SystemMonospacedFonts: @unchecked Sendable {
     static let shared = SystemMonospacedFonts()
 
