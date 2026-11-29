@@ -12,9 +12,10 @@ import PDFKit
 /// and line boxes, so pagination is what it was. What the window draws
 /// plain (a bare fence, the plain-text words) prints as before.
 ///
-/// `MarkdownExport.swift` is not in this target: the printed code text is
-/// built here (`PrintedCode`, ExportOptions.swift) and the export's call
-/// sites are read (`testEachCodeBlockIsColouredOncePerExport`).
+/// The printed code text is built in ExportOptions.swift (`PrintedCode`);
+/// the export itself (`PDFExportManager`) runs here too: a coloured export
+/// is compared with the same document whose code is plain, line by line and
+/// by the page generator's own layout counters.
 @MainActor
 final class PrintedCodeTests: XCTestCase {
 
@@ -352,14 +353,16 @@ final class PrintedCodeTests: XCTestCase {
         return found
     }
 
-    // MARK: Once per block, before the passes
+    // MARK: Once per block, in the one-pass export
 
-    /// The export colours each code block ONCE, before its two passes and
-    /// every page slice: `colours(for:options:)` keys the coloured strings
-    /// by block, only for code blocks with tokens. The export file is read:
-    /// it calls it once, hands the result to both passes, and no printable
-    /// view highlights by itself; a diagram's fallback code prints as before
-    /// (the window never shows it as a coloured code block).
+    /// The export colours each code block ONCE, before any block is
+    /// measured: `colours(for:options:)` keys the coloured strings by block,
+    /// only for code blocks with tokens, and the renderer that measures a
+    /// block draws it (`PrintedLayout.measureKeepingRenderer`, the one-pass
+    /// generator). The export file is read: it calls it once, hands it to the
+    /// measuring call, and no printable view highlights by itself; a
+    /// diagram's fallback code prints as before (the window never shows it
+    /// as a coloured code block).
     func testEachCodeBlockIsColouredOncePerExport() throws {
         let markdown = """
             # Tides
@@ -393,9 +396,9 @@ final class PrintedCodeTests: XCTestCase {
                 in: export, range: NSRange(export.startIndex..., in: export)) ?? -1
         }
         XCTAssertEqual(count(#"let codeColours = PrintedCode\.colours\(for: blocks, options: options\)"#), 1,
-                       "once per export, from the blocks both passes draw")
-        XCTAssertEqual(count(#"MarkdownPrintableBlockView\([^;]*?codeColours: codeColours"#), 2,
-                       "both passes draw the same colours")
+                       "once per export, from the blocks the export draws")
+        XCTAssertEqual(count(#"MarkdownPrintableBlockView\([^;]*?codeColours: codeColours\)[^;]*?measureKeepingRenderer"#), 1,
+                       "the measuring call gets them; its renderer draws the block")
         XCTAssertEqual(count(#"PrintableCodeBlockView\(code: code, language: language, options: options,\s*colours: codeColours\[block\.id\]\)"#), 1,
                        "a code block takes its precomputed colours")
         XCTAssertEqual(count(#"PrintableCodeBlockView\(code: source, language: "(mermaid|svg)", options: options\)"#), 2,
@@ -405,28 +408,139 @@ final class PrintedCodeTests: XCTestCase {
                        "no view highlights while it is drawn (once per block, never per slice)")
     }
 
-    /// A block taller than a page is laid out ONCE per export: its
-    /// measuring renderer is kept and draws every one of its slices (a new
-    /// renderer per slice lays the view out again — a coloured 3 000-line
-    /// code block cost 19× release that way, measured; kept, 0.78×). The
-    /// export file is read: tall renderers are kept by block id from the
-    /// measuring pass, taken by the drawing pass, and a block's consecutive
-    /// slices share the one renderer.
-    func testATallBlockIsLaidOutOncePerExport() throws {
-        let export = try Self.exportSource()
-        func count(_ pattern: String) -> Int {
-            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
-                in: export, range: NSRange(export.startIndex..., in: export)) ?? -1
+    /// Every line of a PDF: its page, its box and its text (PDFKit).
+    private static func lines(of data: Data) throws -> [(page: Int, box: CGRect, text: String)] {
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        var result: [(Int, CGRect, String)] = []
+        for index in 0..<pdf.pageCount {
+            let page = try XCTUnwrap(pdf.page(at: index))
+            for line in page.selection(for: page.bounds(for: .mediaBox))?.selectionsByLine() ?? [] {
+                result.append((index, line.bounds(for: page), line.string ?? ""))
+            }
         }
-        XCTAssertEqual(count(#"if size\.height > contentHeight \{ tallRenderers\[block\.id\] = renderer \}"#), 1,
-                       "the measuring pass keeps a tall block's renderer")
-        XCTAssertEqual(count(#"else if let measured = tallRenderers\.removeValue\(forKey: segment\.block\.id\)"#), 1,
-                       "the drawing pass takes it")
-        XCTAssertEqual(count(#"if let current = sliced, current\.id == segment\.block\.id \{\s*renderer = current\.renderer"#), 1,
-                       "the block's next slices reuse it")
-        XCTAssertEqual(count(#"ImageRenderer\(content: AnyView\(blockView\)\)"#), 2,
-                       "one renderer type for both passes")
-        XCTAssertEqual(count(#"ImageRenderer\("#), 2, "no other renderer of a block")
+        return result
+    }
+
+    /// For each of `inks`, how many pixels of page `index` of a PDF (rastered
+    /// at 1.5x over white) are that ink over `ground`: off the line from the
+    /// ground to the code colour `base`, and nearer the line from the ground
+    /// to the ink (`count(_:_:_:in:)`'s rule, on the page's raw bytes).
+    private static func inkPixels(of inks: [NSColor], ground: NSColor, base: NSColor, pdf data: Data,
+                                  page index: Int) throws -> [Int] {
+        let page = try XCTUnwrap(PDFDocument(data: data)?.page(at: index))
+        let box = page.bounds(for: .mediaBox)
+        let scale: CGFloat = 1.5
+        let (width, height) = (Int(box.width * scale), Int(box.height * scale))
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.scaleBy(x: scale, y: scale)
+            context.translateBy(x: -box.minX, y: -box.minY)
+            page.draw(with: .mediaBox, to: context)
+            return true
+        }
+        XCTAssertTrue(drawn)
+        func vector(_ colour: NSColor) -> SIMD3<Double> {
+            let c = rgb(colour)
+            return SIMD3(Double(c[0]), Double(c[1]), Double(c[2]))
+        }
+        /// How far `p` is from the segment `a`–`b`.
+        func distance(_ p: SIMD3<Double>, _ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double {
+            let ab = b - a, ap = p - a
+            let length = (ab * ab).sum()
+            let t = length > 0 ? max(0, min(1, (ap * ab).sum() / length)) : 0
+            let d = ap - t * ab
+            return (d * d).sum().squareRoot()
+        }
+        let (g, b) = (vector(ground), vector(base))
+        let targets = inks.map(vector)
+        var found = [Int](repeating: 0, count: inks.count)
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            let p = SIMD3(Double(bytes[i]), Double(bytes[i + 1]), Double(bytes[i + 2])) / 255
+            let fromBase = distance(p, g, b)
+            guard fromBase > 0.1 else { continue }
+            for (index, ink) in targets.enumerated() where distance(p, g, ink) < fromBase / 2 {
+                found[index] += 1
+            }
+        }
+        return found
+    }
+
+    /// A tall code block exported with colours is the same PDF as with none
+    /// but for the ink: the same pages, cut at the same lines, every line at
+    /// the same y and height with the same text (a line's x within 0.1 pt:
+    /// each colour is its own text run), and it costs the page generator no
+    /// more layouts — one measure per block (`PrintedLayout.measured`), no
+    /// renderer made to draw (`drawingRenderers`), the same renders
+    /// (`pool.renders`). "Without colours" is the same code under ```text,
+    /// which the window and print draw plain: only the language label
+    /// differs. And the colours reach the paper through the export itself:
+    /// on a page of the listing every role told apart from the code colour
+    /// leaves its own ink, which the plain export never has. Standard look
+    /// and a themed one.
+    func testATallColouredCodeBlockIsCutAndLaidOutAsAPlainOne() async throws {
+        let code = (0..<160).map { index -> String in
+            switch index % 4 {
+            case 0: return "// line \(index): the tide table for \"Port \(index)\""
+            case 1: return "let height\(index) = \(index % 97).\(index % 10)  // metres, a line long enough to wrap in the printed column once"
+            case 2: return "func tide\(index)(day: Int) -> Double { return Double(day) * 0.5 }"
+            default: return "struct Port\(index) { let name = \"Brest\"; var open = true }"
+            }
+        }.joined(separator: "\n")
+        func document(_ language: String) -> String {
+            "# Tides\n\nA paragraph before the listing.\n\n```\(language)\n\(code)\n```\n\nA paragraph after it.\n"
+        }
+        for options in [ExportOptions.standard(), .documentTheme(nord)] {
+            var exports: [(data: Data, lines: [(page: Int, box: CGRect, text: String)], measured: Int, drawing: Int,
+                           renders: Int)] = []
+            for language in ["swift", "text"] {
+                let prepared = await PDFExportManager.prepare(documentText: document(language), options: options)
+                PrintedLayout.measured.reset()
+                PrintedLayout.drawingRenderers.reset()
+                PrintedLayout.pool.reset()
+                let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(prepared))
+                exports.append((data, try Self.lines(of: data), PrintedLayout.measured.count,
+                                PrintedLayout.drawingRenderers.count, PrintedLayout.pool.renders))
+            }
+            let (coloured, plain) = (exports[0], exports[1])
+            let label = options.theme.name
+            // The ink: page 2 is the listing's alone.
+            let dark = options.isDark
+            let ground = Self.over(Self.resolved(options.palette.codeBackground, dark: dark),
+                                   Self.resolved(options.palette.page, dark: dark))
+            let base = Self.resolved(options.palette.codeText, dark: dark)
+            let roles = Set(BlockTextConverter.codeTokens(code, language: "swift").map(\.role)).filter {
+                Self.offLine(Self.rgb(Self.resolved($0.color(in: options.theme), dark: dark)),
+                             Self.rgb(ground), Self.rgb(base)) > 0.15
+            }
+            XCTAssertFalse(roles.isEmpty, "\(label): a role told apart")
+            let inks = roles.map { Self.resolved($0.color(in: options.theme), dark: dark) }
+            let colouredInk = try Self.inkPixels(of: inks, ground: ground, base: base, pdf: coloured.data, page: 1)
+            let plainInk = try Self.inkPixels(of: inks, ground: ground, base: base, pdf: plain.data, page: 1)
+            for (role, (inked, none)) in zip(roles, zip(colouredInk, plainInk)) {
+                XCTAssertGreaterThan(inked, 3, "\(label): \(role) is inked in the export")
+                XCTAssertEqual(none, 0, "\(label): \(role) is not in the plain export")
+            }
+            XCTAssertEqual(coloured.measured, plain.measured, "\(label): one measure per block")
+            XCTAssertEqual(coloured.drawing, plain.drawing, "\(label): no renderer made to draw")
+            XCTAssertEqual(coloured.renders, plain.renders, "\(label): the same renders")
+            XCTAssertEqual(coloured.lines.count, plain.lines.count, "\(label): the same lines")
+            XCTAssertGreaterThan(Set(plain.lines.map(\.page)).count, 2, "\(label): the listing is cut over pages")
+            for (index, (a, b)) in zip(coloured.lines, plain.lines).enumerated() {
+                let line = "\(label), line \(index): \(b.text.prefix(30))"
+                XCTAssertEqual(a.page, b.page, line + ": page (the same cuts)")
+                XCTAssertEqual(a.box.minY, b.box.minY, accuracy: 0.001, line + ": y")
+                XCTAssertEqual(a.box.height, b.box.height, accuracy: 0.001, line + ": height")
+                if a.text == "swift" && b.text == "text" { continue }   // the language label
+                XCTAssertEqual(a.text, b.text, line + ": text")
+                XCTAssertEqual(a.box.minX, b.box.minX, accuracy: 0.1, line + ": x")
+            }
+        }
     }
 
     private static func exportSource() throws -> String {

@@ -435,9 +435,10 @@ enum PrintedCode {
     }
 
     /// Every code block's printed ink, keyed by block id — once per export,
-    /// before the measuring and the drawing pass, so a tall block sliced
-    /// over many pages is coloured once, never per slice. Only `.codeBlock`
-    /// blocks with tokens get an entry.
+    /// before any block is measured, so a tall block cut over many pages is
+    /// coloured once, never per slice, and the renderer that measures it is
+    /// the one that draws every slice. Only `.codeBlock` blocks with tokens
+    /// get an entry.
     static func colours(for blocks: [MarkdownBlock], options: ExportOptions) -> [String: AttributedString] {
         var result: [String: AttributedString] = [:]
         for block in blocks {
