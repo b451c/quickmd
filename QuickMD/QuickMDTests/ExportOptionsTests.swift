@@ -558,9 +558,9 @@ final class ExportOptionsTests: XCTestCase {
     /// What may stay, each for a reason. An entry that no longer matches
     /// anything fails too, so the list cannot grow stale.
     private static let allowed: [(file: String, text: String, reason: String)] = [
-        ("MarkdownExport.swift", ".background(accent.opacity(BlockLayout.Alert.tintOpacity))",
+        ("MarkdownExport.swift", "Rectangle().fill(accent.opacity(BlockLayout.Alert.tintOpacity))",
          "the alert's tint of its own accent, as AlertBlockView draws it on screen: a palette role (alertAccent) "
-         + "at the screen's opacity"),
+         + "at the screen's opacity (with the bar, clipped inside the ground: K1)"),
     ]
 
     /// The files of the print path: the printable views, the page loop and
@@ -631,12 +631,17 @@ final class ExportOptionsTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: text, range: NSRange(text.startIndex..., in: text)) ?? -1
         }
-        // Both passes: every printable block through `printedBlock`.
-        XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 2, "the measuring and the drawing pass")
-        XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\("#, in: code), 2,
-                       "each pass renders its block through printedBlock (width, height, colour scheme)")
+        // Both passes: every printable block through `printedBlock` — the
+        // measuring pass, the drawing pass, a page of a long table's rows,
+        // a slice inside a tall row (R3: its rows only, its header band),
+        // and for a table row taller than a page its line cuts (the row
+        // drawn alone, or a key-value table drawn whole).
+        XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 6,
+                       "measuring, drawing, a page of rows, a slice in a tall row, a tall row's line cuts (two ways)")
+        XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\("#, in: code), 6,
+                       "each renders its block through printedBlock (width, height, colour scheme)")
         XCTAssertEqual(count(#"options\.printedBlock\(\s*MarkdownPrintableBlockView\([^;]*?\),\s*width: contentWidth\)"#,
-                             in: code), 2, "both passes at the page's content width: measured as drawn")
+                             in: code), 6, "all at the page's content width: measured as drawn")
         XCTAssertEqual(count(#"\.environment\(\\\.colorScheme"#, in: code), 0,
                        "the colour scheme only through printedBlock")
         // Every page begun in its colour.
@@ -729,7 +734,7 @@ final class ExportOptionsTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
         }
-        XCTAssertEqual(count(#"ground: palette\.formulaTableHeader\)"#), 1, "header cells")
+        XCTAssertEqual(count(#"ground: row == nil \? palette\.formulaTableHeader : nil\)"#), 1, "header cells")
         XCTAssertEqual(count(#"private var ground: NSColor \{ options\.palette\.formulaAlert\(kind\) \}"#), 1)
         XCTAssertEqual(count(#"(?<!back)ground: ground\)"#), 3,
                        "an alert's lines and display formulas, and the quoted formula's test (`drawsDisplayFormula`)")

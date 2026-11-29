@@ -1567,15 +1567,18 @@ struct MarkdownRenderer: Sendable {
     // A list item is one paragraph: "<indent spaces><marker> <item text>".
     // Two things have to happen for it to read as a list:
     //
-    //  1. Nesting — carried by the leading spaces in the marker prefix. It has
-    //     to live in the CHARACTERS, not in the paragraph style, because the
-    //     print/PDF pipeline renders blocks through SwiftUI `Text`, which
-    //     ignores NSParagraphStyle entirely.
+    //  1. Nesting — carried by the leading spaces in the marker prefix. It
+    //     lives in the CHARACTERS as well as in the paragraph style: copy and
+    //     search read them, and print/PDF draws them (its SwiftUI `Text`
+    //     ignores NSParagraphStyle; the prefix is drawn as written).
     //  2. A hanging indent so a wrapped item's continuation lines line up under
     //     the item text instead of falling back to the marker's own margin
     //     (which made bullets/numbers and body text share one left edge).
-    //     Only the paragraph style can express that, so the NSTextView pipeline
-    //     gets it and `Text` degrades to flush-left wrapping as before.
+    //     Only the paragraph style can express that. The NSTextView pipeline
+    //     gets it; print reads the same two numbers from it and draws the
+    //     prefix (`HangingPrefixLengthAttribute`) in its own column, the text at the
+    //     hang (`PrintedText`, 1.17) — before that a printed list wrapped
+    //     flush-left.
 
     /// Points between the text margin and a list marker, at 1.0 zoom. Separates
     /// the list from surrounding paragraphs at every nesting level.
@@ -1636,9 +1639,11 @@ struct MarkdownRenderer: Sendable {
     /// and print read the same text: `renderItemLine` puts each gap between
     /// markers on a line into a kern on the space before the nested marker,
     /// and a nested line's way past its indent to its parent's text into a
-    /// kern on its last indent space (`leadKern`: what print, which ignores
-    /// the paragraph style, draws too) plus the paragraph style's first-line
-    /// lead (the hangs, screen only). `listItemColumn` takes the text x of
+    /// kern on its last indent space (`leadKern`: the characters alone reach
+    /// it too) plus the paragraph style's first-line lead (the hangs).
+    /// Print reads that style as the window does since 1.17 (`PrintedText`:
+    /// the prefix, kerns and all, drawn from the first-line start): the
+    /// kerns change no x there either. `listItemColumn` takes the text x of
     /// each marker's item from here — one layout for the view, the measurer
     /// and the blocks an item owns.
     struct ItemLineLayout: Equatable {
@@ -1654,8 +1659,8 @@ struct MarkdownRenderer: Sendable {
         /// negative).
         var leadKern: CGFloat = 0
         /// Where the text of each marker's item starts by the characters
-        /// alone (the glyphs and their kerns, no paragraph style: what
-        /// print draws), from the line's start.
+        /// alone (the glyphs and their kerns, no paragraph style: what print
+        /// drew until 1.17), from the line's start.
         var characterTextXs: [CGFloat] = []
     }
 
@@ -1700,7 +1705,7 @@ struct MarkdownRenderer: Sendable {
                 if let parent, !spaces.isEmpty {
                     // The marker after its indent, but never left of the
                     // parent's text — on screen, and by the characters (the
-                    // parent's text as print draws it). The characters' way
+                    // parent's text by its characters alone). The characters' way
                     // past the indent is a kern on the last indent space, the
                     // rest (the hangs, screen only) the first-line lead.
                     // Neither goes negative: a text on screen is never left
@@ -1753,6 +1758,7 @@ struct MarkdownRenderer: Sendable {
         let glyphs = layout.glyphs
         let nested = glyphs.count > 1
         var attr = AttributedString(nested ? glyphs.joined() : glyphs[0])
+        let prefixLength = attr.characters.count
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
         attr.setDualForeground(item.task == true && !nested ? theme.checkboxColor : theme.textColor)
         if layout.leadKern > 0.01 {
@@ -1786,7 +1792,8 @@ struct MarkdownRenderer: Sendable {
         Self.markBreaks(&content, lead: bodyCharacters(Self.indentSpaces(layout.levels[layout.levels.count - 1] + 1)))
         attr.append(content)
         let hangWidth = layout.textXs[layout.textXs.count - 1]
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth)
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth,
+                           prefixLength: prefixLength)
         return attr
     }
 
@@ -1863,7 +1870,8 @@ struct MarkdownRenderer: Sendable {
         }
         attr.append(marks)
         attr.append(renderHeader(title, level: level))
-        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX)
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX,
+                           prefixLength: 0)
         return attr
     }
 
@@ -1888,7 +1896,8 @@ struct MarkdownRenderer: Sendable {
         let textIndent: CGFloat
         /// The same text's x by the characters alone, from the line's start
         /// (`ItemLineLayout.characterTextXs`): where print, which ignores
-        /// the paragraph style, draws it.
+        /// the paragraph style, drew it until 1.17 (`PrintedText` draws by
+        /// the style since).
         var characterTextX: CGFloat = 0
     }
 
@@ -1944,13 +1953,15 @@ struct MarkdownRenderer: Sendable {
         return d == 0 ? listLevel(for: itemLine[..<markers[0].start]) : nestedLevel(markers[d], in: itemLine)
     }
 
-    /// `MarkdownBlock.listIndent` for print/PDF, which parses at 1.0 and
-    /// draws text through SwiftUI `Text`: that ignores the paragraph style,
-    /// so there is no list gutter and an item's text starts after its
-    /// marker characters alone. A block under the item (every kind with a
-    /// `listIndent`) lines up with that text by leaving the gutter out.
-    static func printedListIndent(_ listIndent: CGFloat) -> CGFloat {
-        max(0, listIndent - listGutter)
+    /// `MarkdownBlock.listIndent` for print/PDF, which parses at 1.0: the
+    /// window's inset (`BlockLayout.ListInset.leading`, at most half the
+    /// column). Print draws an item's text where the window does, gutter and
+    /// hang included (`PrintedText`), so a block the item owns (every kind
+    /// with a `listIndent`) lines up with it as on screen. `contentWidth`:
+    /// the printed column.
+    static func printedListIndent(_ listIndent: CGFloat,
+                                  contentWidth: CGFloat = PrintedText.columnWidth) -> CGFloat {
+        BlockLayout.ListInset.leading(listIndent: listIndent, contentWidth: contentWidth)
     }
 
     /// A paragraph of a list item after its first (CommonMark: indented to
@@ -1988,7 +1999,7 @@ struct MarkdownRenderer: Sendable {
         attr.append(content)
         let lead = width(of: spaces)
         applyHangingIndent(&attr, indent: max(0, column.textIndent - lead), firstLineLead: 0,
-                           hangWidth: column.textIndent - max(0, column.textIndent - lead))
+                           hangWidth: column.textIndent - max(0, column.textIndent - lead), prefixLength: spaces.count)
         return attr
     }
 
@@ -2001,18 +2012,37 @@ struct MarkdownRenderer: Sendable {
     /// marker, a definition's plain-text indent). Shared by list items and
     /// definition-list bodies so there is ONE hanging-indent mechanism.
     private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat, hangingUnder prefix: String) {
-        applyHangingIndent(&attr, indent: indent, firstLineLead: 0, hangWidth: width(of: prefix))
+        applyHangingIndent(&attr, indent: indent, firstLineLead: 0, hangWidth: width(of: prefix),
+                           prefixLength: prefix.count)
     }
 
     /// First line starts at `indent + firstLineLead`, wrapped lines at
     /// `indent + hangWidth`. `firstLineLead` is what right-aligns a narrow
     /// marker under a wider one; it is 0 whenever the item hangs under itself.
+    ///
+    /// The first `prefixLength` characters of `attr` are the ones only the
+    /// first line carries (the markers and their indent, or the indent of a
+    /// later paragraph or a definition): their count is set on the paragraph
+    /// (`HangingPrefixLengthAttribute`), so print — whose SwiftUI `Text`
+    /// ignores the paragraph style — draws them in their own column and every
+    /// line of the rest at `headIndent` (`PrintedText`), reading both numbers
+    /// from this style: never a second hang computed or a marker re-detected.
+    /// The count lies on the whole of `attr`, exactly where its style does
+    /// (`attr` is one paragraph: every caller renders one source line, and a
+    /// hard break is U+2028, never a newline), so it adds no run boundary: a
+    /// mark on the prefix alone split every item into one more run, which
+    /// every conversion and scan of the string pays for (cost bisect
+    /// 2026-11-29: 6 % of a list's measure).
     private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat,
-                                    firstLineLead: CGFloat, hangWidth: CGFloat) {
+                                    firstLineLead: CGFloat, hangWidth: CGFloat, prefixLength: Int) {
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = indent + firstLineLead
         style.headIndent = indent + hangWidth
         attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
+        if prefixLength > 0,
+           attr.characters.index(attr.startIndex, offsetBy: prefixLength, limitedBy: attr.endIndex) != nil {
+            attr[HangingPrefixLengthAttribute.self] = prefixLength
+        }
     }
 
     /// Typeset width of body-font text — the marker prefix, to size the hang.
@@ -3171,4 +3201,18 @@ enum FootnoteNumberAttribute: AttributedStringKey {
 enum PrintedLineLeadAttribute: AttributedStringKey {
     typealias Value = AttributedString
     static let name = "qmdPrintedLineLead"
+}
+
+/// How many characters at the start of a hanging paragraph its FIRST line
+/// alone carries — an item's markers and their indent, the indent of an
+/// item's later paragraph or of a definition, a footnote's "N. " — set where
+/// the hang is (`MarkdownRenderer.applyHangingIndent`, `FootnoteHang.apply`)
+/// on the whole paragraph, the range its paragraph style covers: print draws
+/// those characters in the marker column and the rest of the paragraph at the
+/// hang (`PrintedText`). On the paragraph, never on the prefix alone: a mark
+/// on the prefix added a run to every item (cost bisect 2026-11-29). Outside
+/// the AppKit scope: a text view never sees it.
+enum HangingPrefixLengthAttribute: AttributedStringKey {
+    typealias Value = Int
+    static let name = "qmdHangingPrefixLength"
 }

@@ -202,7 +202,10 @@ final class PrintPagesTests: XCTestCase {
             context.beginPDFPage(nil)
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-            let font: NSFont = index == 0 ? .systemFont(ofSize: 14) : .monospacedSystemFont(ofSize: 13, weight: .regular)
+            // The kept monospaced face: the bare factory, asked again right
+            // after this helper's first call freed its font, can hand back nil.
+            let font: NSFont = index == 0 ? .systemFont(ofSize: 14)
+                : SystemMonospacedFonts.shared.font(size: 13, weight: .regular)
             NSAttributedString(string: text, attributes: [.font: font]).draw(at: NSPoint(x: 40, y: 700))
             NSGraphicsContext.restoreGraphicsState()
             context.endPDFPage()

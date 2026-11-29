@@ -12,10 +12,12 @@ import AppKit
 /// characters do not change (search, selection, copy, Source Edit, the
 /// landing aims and the mark read the same string), and the text view and
 /// the measurer lay out the same string, so measured == drawn. Print / PDF
-/// draw SwiftUI `Text`, which ignores the style, and measure without it
-/// (`PrintRhythm.row` strips it): print does not hang the notes yet (it
-/// will through fix/print-lists' `PrintedText`). AppKit scope only, the
-/// documented NSParagraphStyle exception to the dual-scope rule.
+/// draw SwiftUI `Text`, which ignores the style; they hang the notes through
+/// `PrintedText`, which reads both numbers from this style and finds the
+/// number by its count (`HangingPrefixLengthAttribute`, set here for the "N. "), and
+/// measure them with it (`PrintedText.measured`): never a second hang
+/// computed. AppKit scope only, the documented NSParagraphStyle exception to
+/// the dual-scope rule.
 enum FootnoteHang {
 
     /// How wide `prefix` ("N. ", as the list draws it) is: its AppKit
@@ -27,7 +29,13 @@ enum FootnoteHang {
     /// Hangs `note` — its "N. " (`prefixWidth` wide), its text, its later
     /// paragraphs, its back link and the newline that ends it — at `hang`:
     /// the first paragraph starts `hang - prefixWidth` in (the number
-    /// right-aligned), every other line of the note at `hang`.
+    /// right-aligned), every other line of the note at `hang`. Its first
+    /// `prefixLength` characters (the "N. ") are the first line's prefix, a
+    /// count on the first paragraph (`HangingPrefixLengthAttribute`), so print draws them in the number
+    /// column and the note's text at `hang`: `firstLineHeadIndent` +
+    /// `prefixWidth` = `headIndent`, print's invariant, holds by
+    /// construction. The note's later lines (equal indents, no mark) print
+    /// at `hang` by `PrintedText`'s own rule.
     ///
     /// The hang is what a line's own indents STAND ON: they are added to,
     /// never replaced, so a line that hangs by itself (a list item's marker
@@ -36,9 +44,15 @@ enum FootnoteHang {
     /// the two head indents change; a style a line already has (a centred
     /// display formula's) keeps everything else and is copied, never changed
     /// in place.
-    static func apply(to note: inout AttributedString, prefixWidth: CGFloat, hang: CGFloat) {
+    static func apply(to note: inout AttributedString, prefixLength: Int = 0, prefixWidth: CGFloat, hang: CGFloat) {
         let characters = note.characters
         let laterStart = characters.firstIndex(of: "\n").map { characters.index(after: $0) } ?? note.endIndex
+        // The count on the first paragraph, the range its style covers (set
+        // below): it adds no run boundary.
+        if prefixLength > 0,
+           note.characters.index(note.startIndex, offsetBy: prefixLength, limitedBy: note.endIndex) != nil {
+            note[note.startIndex..<laterStart][HangingPrefixLengthAttribute.self] = prefixLength
+        }
         // Every part is read before anything is written: the characters
         // never change, so the ranges stay the note's.
         let appKit = try? NSAttributedString(note, including: \.appKit)

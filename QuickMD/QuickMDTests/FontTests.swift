@@ -28,7 +28,7 @@ final class FontTests: XCTestCase {
         XCTAssertEqual(fonts.appKit(size: 14, weight: .bold).fontName,
                        NSFont.systemFont(ofSize: 14, weight: .bold).fontName)
         XCTAssertEqual(fonts.appKit(size: 13, monospaced: true).fontName,
-                       NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                       SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
     }
 
     func testCustomFamilyResolvesWithTraits() {
@@ -53,9 +53,121 @@ final class FontTests: XCTestCase {
         let fonts = DocumentFonts(body: "NoSuchFamily-QuickMD-Test", code: "AlsoNotAFont-QuickMD")
         XCTAssertEqual(fonts.appKit(size: 14).fontName, NSFont.systemFont(ofSize: 14).fontName)
         XCTAssertEqual(fonts.appKit(size: 13, monospaced: true).fontName,
-                       NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                       SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
         XCTAssertFalse(DocumentFonts.isInstalled("NoSuchFamily-QuickMD-Test"))
         XCTAssertTrue(DocumentFonts.isInstalled(Self.body))
+    }
+
+    // MARK: - System monospaced face (item D)
+
+    /// A factory that fails as AppKit's does on macOS 27.2: nil for the
+    /// first `nils` calls of each size, then AppKit's face. Counts its calls
+    /// by size.
+    private final class FailingFactory: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [CGFloat: Int] = [:]
+        let nils: Int
+        init(nils: Int) { self.nils = nils }
+
+        func callCount(size: CGFloat) -> Int { lock.lock(); defer { lock.unlock() }; return calls[size, default: 0] }
+
+        var factory: SystemMonospacedFonts.Factory {
+            { size, weight in
+                self.lock.lock()
+                self.calls[size, default: 0] += 1
+                let failing = self.calls[size, default: 0] <= self.nils
+                self.lock.unlock()
+                return failing ? nil : SystemMonospacedFonts.appKitFactory(size: size, weight: weight)
+            }
+        }
+    }
+
+    private func assertMonospaced(_ font: NSFont, size: CGFloat, _ label: String,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(font.pointSize, size, "\(label): a font of its size", file: file, line: line)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.monoSpace), "\(label): monospaced",
+                      file: file, line: line)
+        XCTAssertEqual(font.fontName, DocumentFonts.system.appKit(size: size, monospaced: true).fontName,
+                       "\(label): the system monospaced face", file: file, line: line)
+    }
+
+    /// The face is asked for once per size and weight and kept: handed out
+    /// again, never asked for again — a freed instance is what makes AppKit's
+    /// factory hand back nil. A nil from the factory is asked again; its own
+    /// instances, not the process's kept faces.
+    func testTheSystemMonospacedFaceIsAskedForOnceAndKept() {
+        let failing = FailingFactory(nils: SystemMonospacedFonts.attempts - 1)
+        let fonts = SystemMonospacedFonts(factory: failing.factory)
+        let first = fonts.font(size: 13, weight: .regular)
+        assertMonospaced(first, size: 13, "after the nils")
+        XCTAssertEqual(failing.callCount(size: 13), SystemMonospacedFonts.attempts, "asked until it gave a face")
+        for _ in 0..<5 {
+            XCTAssertTrue(fonts.font(size: 13, weight: .regular) === first, "the kept face")
+        }
+        XCTAssertEqual(failing.callCount(size: 13), SystemMonospacedFonts.attempts, "never asked again")
+        XCTAssertFalse(fonts.font(size: 13, weight: .bold) === first, "a weight is a face of its own")
+        XCTAssertTrue(fonts.font(size: 13, weight: .bold).fontDescriptor.symbolicTraits.contains(.bold))
+    }
+
+    /// A factory that keeps failing still gives a font: the same face
+    /// through its descriptor, never nil (a nil font throws when the text is
+    /// laid out — `PrintPagesTests` crashed so once).
+    func testTheSystemMonospacedFaceIsAFontWhenTheFactoryKeepsFailing() {
+        let failing = FailingFactory(nils: .max)
+        let fonts = SystemMonospacedFonts(factory: failing.factory)
+        for size: CGFloat in [9, 13, 14.5, 26] {
+            let font = fonts.font(size: size, weight: .regular)
+            assertMonospaced(font, size: size, "\(size) pt")
+            XCTAssertEqual(failing.callCount(size: size), SystemMonospacedFonts.attempts)
+            let drawn = NSAttributedString(string: "let x = 1", attributes: [.font: font])
+            XCTAssertGreaterThan(drawn.size().height, 0, "\(size) pt: lays out")
+        }
+    }
+
+    /// Every place that draws in the system monospaced face takes the kept
+    /// one: the code font when no family is chosen (upright and italic) and
+    /// the code block's language label.
+    func testTheCodeFontAndTheLanguageLabelTakeTheKeptFace() {
+        let shared = SystemMonospacedFonts.shared
+        var before = shared.handedOutForTesting
+        _ = DocumentFonts.system.appKit(size: 13, monospaced: true)
+        XCTAssertGreaterThan(shared.handedOutForTesting, before, "the code font")
+        before = shared.handedOutForTesting
+        _ = DocumentFonts.system.appKit(size: 13, italic: true, monospaced: true)
+        XCTAssertGreaterThan(shared.handedOutForTesting, before, "the italic code font")
+        before = shared.handedOutForTesting
+        _ = BlockLayout.Code.languageLabelFont(fontScale: 1)
+        XCTAssertGreaterThan(shared.handedOutForTesting, before, "the language label")
+        XCTAssertTrue(BlockLayout.Code.languageLabelFont(fontScale: 1)
+            === shared.font(size: BlockLayout.Code.languageLabelFontSize, weight: .medium))
+    }
+
+    /// No code of the project — app or tests — asks AppKit for the system
+    /// monospaced face or the label font by their factories: both can hand
+    /// back nil (macOS 27.2) where Swift sees a font. Every such face comes
+    /// from `SystemMonospacedFonts`, whose `appKitFactory` is the one call
+    /// (through `#selector`). Comments may name them.
+    func testNothingElseAsksAppKitForTheMonospacedFace() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let factories = ["monospacedSystem" + "Font(", "label" + "Font(ofSize"]
+        var found: [String] = []
+        for folder in ["QuickMD", "QuickMDTests"] {
+            let base = root.appendingPathComponent(folder)
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil))
+            for case let file as URL in files where file.pathExtension == "swift" {
+                let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+                for (index, line) in lines.enumerated() {
+                    let code = line.trimmingCharacters(in: .whitespaces)
+                    guard !code.hasPrefix("//"), factories.contains(where: { code.contains($0) }),
+                          !code.contains("#selector(NSFont.monospacedSystem" + "Font(ofSize:weight:))") else { continue }
+                    found.append("\(folder)/\(file.lastPathComponent):\(index + 1)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(try String(contentsOf: root.appendingPathComponent("QuickMD/DocumentFonts.swift"),
+                                        encoding: .utf8).components(separatedBy: "#selector(NSFont.monospacedSystem").count,
+                             1, "the one call is where this test looks")
+        XCTAssertEqual(found, [], "a bare factory call")
     }
 
     func testEmptyAndWhitespaceMeanSystem() {
@@ -169,7 +281,7 @@ final class FontTests: XCTestCase {
             let text = String(out[run.range].characters)
             guard let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self] else { continue }
             if text == "code" {
-                XCTAssertEqual(font.fontName, NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                XCTAssertEqual(font.fontName, SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
             } else if text == "bold" {
                 XCTAssertEqual(font.fontName, NSFont.systemFont(ofSize: 14, weight: .bold).fontName)
             } else if text.hasPrefix("plain") {
