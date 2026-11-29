@@ -819,6 +819,31 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(found.map(\.rect.height).filter { $0 > 40 }, [], "one line each")
     }
 
+    /// Notes that hold formulas are lines PDFKit reads as columns too: the
+    /// footnote list is found in its lines by their places, and each of 40
+    /// references lands on its own note's line (they all landed on the
+    /// list's top before, the fallback for a note not found).
+    func testReferencesToNotesWithFormulasLandOnTheirNotes() async throws {
+        let count = 40
+        let references = (1...count).map { "[^\($0)]" }.joined()
+        let notes = (1...count).map { String(format: "[^%d]: fp%04d half and $\\tfrac{1}{2}$ of it", $0, $0) }
+        let pdf = try await export("Text with notes\(references).\n\n" + notes.joined(separator: "\n"))
+        var jumps: [Found] = []
+        for link in links(in: pdf) where link.jump != nil {
+            // A reference broken over two lines: a rect on each, one jump.
+            if let last = jumps.last, last.jump?.page == link.jump?.page, last.jump?.y == link.jump?.y { continue }
+            jumps.append(link)
+        }
+        XCTAssertEqual(jumps.count, count)
+        for (index, jump) in jumps.enumerated() {
+            let note = try line(of: String(format: "fp%04d", index + 1), in: pdf)
+            XCTAssertEqual(jump.jump?.page, note.page, "note \(index + 1): its page")
+            XCTAssertGreaterThanOrEqual(jump.jump?.y ?? 0, note.rect.maxY - 0.5, "note \(index + 1): at or above its line")
+            XCTAssertLessThanOrEqual(jump.jump?.y ?? 0, note.rect.maxY + PDFOutlineWriter.headroom + 0.5,
+                                     "note \(index + 1): its line at the top")
+        }
+    }
+
     /// Pictures are found only when the page draws exactly as many between
     /// the two characters as the unit lists there: two formulas drawn where
     /// one is listed (as a picture `isEmojiPicture` does not know would be)
