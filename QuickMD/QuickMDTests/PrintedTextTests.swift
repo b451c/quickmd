@@ -688,6 +688,44 @@ final class PrintMeasureTests: XCTestCase {
         XCTAssertLessThan(most[0], 300 / 4, "a page or two of paragraphs, not the document")
     }
 
+    /// (7) and (8) with a quote that holds code (1.17, the quote's code
+    /// box): the quote is one block, laid out once per export — measured
+    /// once and drawn by the renderer that measured it, every slice of it
+    /// when its code takes pages (no renderer of its own) — and its text is
+    /// read as often whether it takes one page or several; quotes with code
+    /// all through a document keep a page's renderers, not the document's.
+    func testAQuoteWithCodeIsLaidOutOncePerExport() async throws {
+        var reads: [Int] = []
+        var pages: [Int] = []
+        for lines in [10, 160] {
+            let markdown = "Intro paragraph.\n\n> Before the code:\n> ```swift\n"
+                + (1...lines).map { "> let value\($0) = \($0)" }.joined(separator: "\n")
+                + "\n> ```\n> After the code.\n\n> [!NOTE]\n> ```\n> alert code\n> ```\n\nThe end."
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedText.layoutsWork.reset()
+            PrintedLayout.drawingRenderers.reset()
+            PrintedLayout.measured.reset()
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            pages.append(pdf.pageCount)
+            reads.append(PrintedText.layoutsWork.count)
+            XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count, "\(lines) lines: one layout per block")
+            XCTAssertEqual(PrintedLayout.drawingRenderers.count, 0, "\(lines) lines: no renderer of its own")
+        }
+        XCTAssertGreaterThan(pages[1], pages[0] + 1, "the long code takes pages")
+        XCTAssertEqual(reads[0], reads[1], "its text read as often on one page as on several")
+        var most: [Int] = []
+        for count in [150, 300] {
+            let markdown = (0..<count).map { "> Quote \($0):\n> ```\n> code \($0)\n> ```" }.joined(separator: "\n\n")
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedLayout.keptRenderers.reset()
+            XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+            most.append(PrintedLayout.keptRenderers.most)
+        }
+        XCTAssertEqual(most[0], most[1], "twice the quotes, the same renderers at once")
+        XCTAssertGreaterThan(most[0], 1)
+        XCTAssertLessThan(most[0], 150 / 4, "a page or two of quotes, not the document")
+    }
+
     /// (5) A table band the renderer gives no layout for (height 0) fails
     /// the export too (R4 of the rev-t8 review: the check could be dropped
     /// unseen): a table measured short by a band would print its rows over
