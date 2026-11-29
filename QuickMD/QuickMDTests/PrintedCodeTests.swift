@@ -641,9 +641,11 @@ final class PrintedCodeTests: XCTestCase {
     /// The printed ground of code (the palette's code box over its page)
     /// and the window's (the theme's code background over its document
     /// background), and each role's contrast on both: paper is never less
-    /// readable than the window, for the standard look and every bundled
-    /// theme. (Contrast is reported per theme in the board's notes; no
-    /// colour is invented for paper.)
+    /// readable than the window, and every token role reads on paper at the
+    /// floor the window's palettes keep (`ReadableRoles`, theme-contrast),
+    /// for the standard look and a themed export in every bundled theme. No
+    /// colour is invented for paper: the corrected theme slots print as the
+    /// window draws them.
     func testEveryTokenIsAsReadableOnPaperAsInTheWindow() {
         var looks: [(String, ExportOptions, MarkdownTheme)] = [("standard", .standard(), MarkdownTheme.cached(for: .light))]
         for theme in MarkdownTheme.allBuiltInThemes + [autoDark] {
@@ -660,6 +662,8 @@ final class PrintedCodeTests: XCTestCase {
                 let windowInk = Self.resolved(role.color(in: window), dark: window.isDark)
                 XCTAssertGreaterThanOrEqual(Self.contrast(ink, paper) + 0.005, Self.contrast(windowInk, screen),
                                             "\(label): \(role)")
+                XCTAssertGreaterThanOrEqual(Self.contrast(ink, paper) + 0.005, MathColorRule.minimumContrast,
+                                            "\(label): \(role) reads on its printed code ground")
             }
         }
     }
