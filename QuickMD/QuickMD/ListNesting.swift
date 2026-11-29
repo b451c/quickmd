@@ -77,6 +77,13 @@ struct ListNesting {
     /// the stack need not grow (`100. a⏎  - x`: 5, then 4): nothing may
     /// assume they do.
     private(set) var items: [Item] = []
+
+    #if DEBUG
+    /// Tests: how many lines were read (`read(_:sourceLine:)`), every
+    /// nesting counted — the work counter of the quote readers' cost.
+    static var linesReadForTesting = 0
+    #endif
+
     /// A paragraph goes on into the next line: it is not closed by a blank
     /// line or a block. A hard break does not close it (CommonMark).
     private(set) var paragraphOpen = false
@@ -158,7 +165,10 @@ struct ListNesting {
     /// (`emptyItemContinuesParagraph`). A line holding nested markers
     /// (`- - x`) opens one item per marker.
     mutating func text(_ line: String, sourceLine: Int) -> Owner? {
-        text(line, sourceLine: sourceLine, isRule: MarkdownRenderer.isThematicBreak(line),
+        // A rule's shape four columns past the content of the item the line
+        // reaches is no rule (`isThematicBreak(_:containerColumn:)`).
+        text(line, sourceLine: sourceLine,
+             isRule: MarkdownRenderer.isThematicBreak(line, containerColumn: contentColumn(owning: line)),
              markers: MarkdownRenderer.itemMarkers(line))
     }
 
@@ -281,9 +291,18 @@ struct ListNesting {
     /// and a line outside every item.
     @discardableResult
     mutating func read(_ line: String, sourceLine: Int) -> Owner? {
+        #if DEBUG
+        Self.linesReadForTesting += 1
+        #endif
         if MarkdownRenderer.isBlankLine(line) {
             blank()
             return nil
+        } else if MarkdownRenderer.isThematicBreak(line, containerColumn: contentColumn(owning: line))
+                    || MarkdownBlockParser.fenceOpening(line, containerColumn: contentColumn(owning: line)) != nil {
+            // A rule or a fence in the item its indent reaches (`- a⏎    ***`,
+            // `1. a⏎    ````), which `startsNoBlock`, read against the margin,
+            // takes for text.
+            return block(startingAt: line)
         } else if MarkdownRenderer.isListItem(line)
                     || (MarkdownBlockParser.startsNoBlock(line) && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
             return text(line, sourceLine: sourceLine)
