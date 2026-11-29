@@ -882,6 +882,23 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quotedBody("> - a\n>     ***"), "• a\n    ***", "with its marker: the item's rule line")
     }
 
+    /// The definitions pre-pass reads a lazy line of a quote's paragraph as
+    /// the quote branch does: the paragraph goes on, so a definition right
+    /// after it is that paragraph's text, never taken (review: `> -
+    /// a⏎␣␣␣␣***⏎> [r]: …` drew "a ***" and the definition line, but the
+    /// pre-pass read the lazy line as indented code that ended the quote and
+    /// took `[r]:`; GitHub: "a *** [r]: https://example.com", `[y][r]` as
+    /// written). The same after a lazy fence line and a lazy line of text;
+    /// a definition after the quote is still one.
+    func testThePrePassReadsALazyQuoteLineAsTheQuoteBranchDoes() throws {
+        for lazy in ["    ***", "    ```", "    b"] {
+            let markdown = "> - a\n\(lazy)\n> [x]: http://e.com\n\n[x]"
+            XCTAssertTrue(try quotedBody(markdown).hasSuffix("[x]: http://e.com"), lazy)
+            XCTAssertFalse(try lastBlockDefinesX(markdown), lazy)
+        }
+        XCTAssertTrue(try lastBlockDefinesX("> - a\n    ```\n> c\n\n[x]: http://e.com\n\n[x]"))
+    }
+
     /// What the quote's indent checks cost (review: the body's items read
     /// in more passes made a 200 000-line quote parse in 2.75 s, not
     /// 1.70 s): a quote's items are read (`ListNesting.read`) only where an
