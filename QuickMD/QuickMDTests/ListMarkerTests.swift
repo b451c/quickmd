@@ -796,6 +796,43 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertFalse(try lastBlockDefinesX("c\n   ```\n\n[x]: http://e.com\n\n[x]"), "three columns: code to the end")
     }
 
+    /// A quote's body as drawn (one quote or alert in `markdown`).
+    private func quotedBody(_ markdown: String) throws -> String {
+        let quotes = parse(markdown).compactMap { block -> String? in
+            if case .blockquote(let quote, _) = block.content { return quote }
+            if case .alert(_, let alert) = block.content { return alert }
+            return nil
+        }
+        XCTAssertEqual(quotes.count, 1, markdown.debugDescription)
+        return String(MarkdownRenderer(theme: theme).renderQuotedBody(try XCTUnwrap(quotes.first)).characters)
+    }
+
+    /// A tab among a quote line's markers stands for the spaces it reaches
+    /// on the source line, and a tab right after a `>` pays that marker's
+    /// optional space with one of them (CommonMark): `>⇥***` is `>␣␣␣***`,
+    /// two columns into the body — a rule line, where the tab read from the
+    /// body's margin made four and the line text (review: `> a⏎>⇥***` was
+    /// joined into "a ***" and `> - a⏎>⇥␣␣***` into the item's text; release
+    /// and GitHub draw a rule). So in a nested quote, after an indented `>`,
+    /// with a second tab, for a fence and for an item: each line as its
+    /// spaces, and the definitions pre-pass reads the fence so too.
+    func testATabAfterAQuoteMarkerIsTheSpacesItStandsFor() throws {
+        for (tabbed, spaced) in [("> a\n>\t***", "> a\n>   ***"),
+                                 ("> - a\n>\t  ***", "> - a\n>     ***"),
+                                 ("> > a\n> >\t***", "> > a\n> > ***"),
+                                 ("  > a\n  >\t***", "  > a\n  > ***"),
+                                 ("> a\n>\t\t***", "> a\n>       ***"),
+                                 (">\t```\n>\tx = 1\n>\t```", ">   ```\n>   x = 1\n>   ```"),
+                                 ("> - a\n>\t  ```\n>\t  x = 1\n>\t  ```", "> - a\n>     ```\n>     x = 1\n>     ```"),
+                                 (">\t- a\n>\t  ***", ">   - a\n>     ***")] {
+            XCTAssertEqual(try quotedBody(tabbed), try quotedBody(spaced), tabbed.debugDescription)
+        }
+        XCTAssertEqual(try quotedBody("> a\n>\t***"), "a\n  ***", "the rule's line of its own")
+        XCTAssertEqual(try quotedBody("> - a\n>\t  ***"), "• a\n    ***", "the item's rule line")
+        XCTAssertFalse(try lastBlockDefinesX(">\t```\n> [x]: http://e.com\n>\t```\n\n[x]"), "in the quote's code")
+        XCTAssertFalse(try lastBlockDefinesX(">   ```\n> [x]: http://e.com\n>   ```\n\n[x]"))
+    }
+
     /// An underline indented four or more columns past the paragraph's
     /// content is its text (`<p>foo<br>--</p>`; round 2: 1.17 made it a
     /// heading, as 1.16 did with `===`), three or more dashes too
