@@ -172,7 +172,8 @@ final class SearchTests: XCTestCase {
                 note.setDualForeground(theme.secondaryTextColor)
                 runs.append(note)
                 runs.append(AttributedString("\n"))
-                let string = NSMutableAttributedString(try NSAttributedString(runs, including: \.appKit))
+                let string = NSMutableAttributedString(
+                    attributedString: try NSAttributedString(runs, including: \.appKit))
                 string.append(BlockTextConverter.highlightedCode("let find = \"find\" // find", language: "swift",
                                                                  theme: theme, fontScale: 1))
                 let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 200))
