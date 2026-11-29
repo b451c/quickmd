@@ -1666,10 +1666,24 @@ struct MarkdownRenderer: Sendable {
     /// Whether `text` holds `count` `byte`s in a row (```` ``` ````, `~~~`,
     /// `$$`) — a byte scan: Foundation's `contains` pays a bridge on every
     /// call, and a quote's body is read for these on every line of every
-    /// quote (it cost a quote-heavy document 3 % of its parse).
-    static func containsRun(of byte: UInt8, count: Int, in text: some StringProtocol) -> Bool {
+    /// quote (it cost a quote-heavy document 3 % of its parse). Not generic
+    /// to its callers: a generic called from another file is not
+    /// specialized in a build that compiles file by file (Debug), and
+    /// there the scan cost more than the trimming it saves (measured with
+    /// `-O` per file; Release compiles the whole module).
+    static func containsRun(of byte: UInt8, count: Int, in text: String) -> Bool {
+        containsRun(of: byte, count: count, inUTF8: text.utf8)
+    }
+
+    /// `containsRun` on a slice.
+    static func containsRun(of byte: UInt8, count: Int, in text: Substring) -> Bool {
+        containsRun(of: byte, count: count, inUTF8: text.utf8)
+    }
+
+    private static func containsRun<Units: Sequence>(of byte: UInt8, count: Int, inUTF8 units: Units) -> Bool
+    where Units.Element == UInt8 {
         var run = 0
-        for unit in text.utf8 {
+        for unit in units {
             guard unit == byte else {
                 run = 0
                 continue

@@ -1905,10 +1905,20 @@ struct MarkdownBlockParser: Sendable {
     /// Read on each line's `markerLine` (`fenceOpening`, `closesFence`), as
     /// the quote branch's `QuoteTip` reads them — the ONE reader of a body's
     /// fences for its builder (`quoteBody`) and its list lines
-    /// (`MarkdownRenderer.renderedQuotedBodyLines`).
+    /// (`MarkdownRenderer.renderedQuotedBodyLines`). A body none of whose
+    /// lines holds three backticks or tildes in a row has none: a byte scan
+    /// answers (`containsRun`) before any line is trimmed — most bodies,
+    /// read several times each (the join, the list lines, the definitions).
     static func quoteBodyFences(_ lines: [String]) -> (opens: [Bool], inside: [Bool]) {
         var opens = [Bool](repeating: false, count: lines.count)
         var inside = [Bool](repeating: false, count: lines.count)
+        guard lines.contains(where: {
+            MarkdownRenderer.containsRun(of: UInt8(ascii: "`"), count: 3, in: $0)
+                || MarkdownRenderer.containsRun(of: UInt8(ascii: "~"), count: 3, in: $0)
+        }) else { return (opens, inside) }
+        #if DEBUG
+        quoteBodyFenceLinesReadForTesting += lines.count
+        #endif
         var fence: Fence?
         for (index, line) in lines.enumerated() {
             let marker = markerLine(line)
@@ -1922,6 +1932,12 @@ struct MarkdownBlockParser: Sendable {
         }
         return (opens, inside)
     }
+
+    #if DEBUG
+    /// Tests: how many body lines `quoteBodyFences` read line by line (none
+    /// for a body its byte scan clears).
+    static var quoteBodyFenceLinesReadForTesting = 0
+    #endif
 
     /// The column an HTML comment starting on `line` counts its indentation
     /// from: the content column of the item that owns the line, as its

@@ -930,6 +930,27 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(renderer.quotedCode(["let a = 1", "let b = 2"], language: "swift").runs.count, 2)
     }
 
+    /// Cost (work, not the clock): a quote body without three backticks or
+    /// tildes in a row is cleared by a byte scan, its lines never read one
+    /// by one for fences (`quoteBodyFences`, which the join, the list
+    /// lines and the definitions ask, several times per body); a body with
+    /// a fence is read and answered as before.
+    func testABodyWithoutAFenceIsNotReadLineByLineForFences() {
+        let saved = MarkdownBlockParser.quoteBodyFenceLinesReadForTesting
+        defer { MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = saved }
+        let plain = (1...200).map { "> line \($0) with `code`, ~~gone~~ and $5\n>\n> - an item ``x``" }
+            .joined(separator: "\n>\n")
+        MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = 0
+        _ = parse(plain)
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        _ = parse("> text\n> ~~~\n> code\n> ~~~")
+        XCTAssertGreaterThan(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        let fences = MarkdownBlockParser.quoteBodyFences(["a", "  ````", "``", "````"])
+        XCTAssertEqual(fences.opens, [false, true, false, false])
+        XCTAssertEqual(fences.inside, [false, false, true, true])
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["`` ` ``", "~~x~~"]).opens, [false, false])
+    }
+
     /// The quote path's checks for ```` ``` ````, `~~~` and `$$` read bytes
     /// (`containsRun`): a run of exactly that many, anywhere, longer runs too.
     func testTheBodysFenceAndFormulaChecksReadRuns() {
