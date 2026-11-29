@@ -46,7 +46,9 @@ struct ExportOptions {
     /// Print, and Export as PDF unless the reader asks for the theme: the
     /// Auto light palette with the Settings fonts (`exportTheme(for: .light)`
     /// when `fonts` are the stored ones) and the print colours of 1.0–1.16
-    /// (`PrintPalette.standard`).
+    /// (`PrintPalette.standard`). The palette needs no floor of its own on
+    /// paper: its every role reads on white and on the code box as written
+    /// (1.17, `ReadableRolesTests`).
     static func standard(fonts: DocumentFonts = .fromUserDefaults()) -> ExportOptions {
         let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts)
         return ExportOptions(theme: theme, palette: .standard(theme: theme))
@@ -258,6 +260,11 @@ struct PrintPalette {
 
     /// GitHub's alert accent on the palette's side (`AlertKind.accentColor`).
     func alertAccent(_ kind: AlertKind) -> Color { kind.accentColor(isDark: isDark) }
+    /// An alert's title row: the accent, readable on its tint over the page
+    /// (`AlertKind.titleColor`, as `AlertBlockView` draws it).
+    func alertTitle(_ kind: AlertKind) -> Color {
+        Color(nsColor: kind.titleColor(isDark: isDark, on: formulaAlert(kind)))
+    }
 
     // What formulas are printed on (`MathGround`: the colour rule judges an
     // author's colours against it, and it is part of every picture's key):
@@ -334,13 +341,16 @@ struct PrintPalette {
     /// The print look of 1.0–1.16, value for value (each was a literal in
     /// the printable view named): a white page and white blocks, black text,
     /// fixed greys, the light alert palette; the table's rules and header
-    /// band from the light export theme, as they were.
+    /// band from the light export theme, as they were. One change (1.17):
+    /// the code label, placeholder and caption print in the theme's
+    /// secondary colour, as the footnotes already did — 1.16's #808080 read
+    /// at 3.56 : 1 on the code box.
     static func standard(theme: MarkdownTheme) -> PrintPalette {
         PrintPalette(
             page: .white,                                   // the page loop's white fill
             blockBackground: .white,                        // MarkdownPrintableBlockView
             text: .black,                                   // text, headings, summaries, formula sources
-            secondaryText: Color(white: 0.5),               // code label, image placeholder, caption
+            secondaryText: theme.secondaryTextColor,        // code label, image placeholder, caption: as the footnotes
             codeBackground: Color(white: 0.95),             // code box, image placeholder box
             codeText: .black,                               // PrintableCodeBlockView
             quoteBar: Color.gray.opacity(0.4),              // PrintableBlockquoteView
