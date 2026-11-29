@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import PDFKit
 
 /// Lists inside quotes and alerts (1.17, T5m). Until 1.17 a quote's or an
 /// alert's body was inline text line by line (`renderQuotedBody` →
@@ -1666,6 +1667,58 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(contents.map(\.title), ["Part", "Next"])
         XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: contents[0], blocks: blocks),
                        "## Part\n\n> iota\n>\n> ___\n>\n> kappa\n\n> a\n> ---")
+    }
+
+    /// An exported PDF (the one-pass page generator) prints every quoted
+    /// rule as the dash rule — at the body's margin, under an item, in an
+    /// alert — and none of the source's characters, in the standard look
+    /// and a dark theme; `> a⏎> ---` prints the text it shows.
+    @MainActor
+    func testAnExportedPDFPrintsTheQuotedRules() async throws {
+        let markdown = """
+            > iota
+            >
+            > ___
+            >
+            > kappa
+
+            > zeta
+            >    ***
+
+            > - eta
+            >   ***
+
+            > a
+            > ---
+
+            > [!NOTE]
+            > nu
+            >
+            > * * *
+
+            > - eta
+            >
+            >   ---
+            >
+            > - theta
+
+            > [!TIP]
+            > - an item in an alert
+            >   ___
+            > - another item
+            """
+        let dracula = MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .dark)
+        for options in [ExportOptions.standard(), .documentTheme(dracula)] {
+            let document = await PDFExportManager.prepare(documentText: markdown, options: options)
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            let text = try XCTUnwrap(pdf.string)
+            let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+            XCTAssertEqual(lines.filter { $0 == Self.dashRule }.count, 6, text)
+            for source in ["___", "***", "* * *"] {
+                XCTAssertFalse(text.contains(source), source)
+            }
+            XCTAssertTrue(lines.contains("---"), "the Setext line's text")
+        }
     }
 
     /// A footnote's text keeps its rule line as the text it was: only a
