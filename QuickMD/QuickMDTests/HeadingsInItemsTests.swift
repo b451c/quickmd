@@ -1077,6 +1077,7 @@ private enum NestingMix {
         "- a\n  - b\n\n    text\n[^1]: n\nmore\n    ```\n    x\n  top\n    ```\n\nz[^1]",
         "- ## h\n  ![a](x.png)\n<img src=\"x.png\">\n  ```\n  x\ntop\n  ```",
         "- a\n  Term\n  <div>\n  : def\n<!-- c\nx -->\n  ```\n  x\ntop\n  ```",
+        "- a\n  Term\n  : def\n[^1]:\n  : d2\n  ```\n  x\ntop\n  ```\n\nz[^1]",
     ]
 
     static let pieces: [[String]] = [
