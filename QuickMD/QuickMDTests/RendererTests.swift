@@ -1197,36 +1197,125 @@ final class RendererTests: XCTestCase {
     }
 
     /// `/* … */` in a language that has it: a comment over lines, quotes
-    /// and apostrophes inside it, the code after it coloured as code; an
-    /// unclosed one runs to the block's end.
+    /// and apostrophes inside it, the code after it coloured as code.
     func testABlockCommentHoldingQuotesSpansLines() {
         let swift = "/* the \"Port\"\n   it's here */ let x = 1"
         assertRole(swift, "swift", "/* the \"Port\"\n   it's here */", "c")
         assertRole(swift, "swift", "let", "k")
         assertRole(swift, "swift", "1", "n")
-        let open = "int a; /* \"open\n still"
-        assertRole(open, "c", "/* \"open\n still", "c")
-        assertRole(open, "c", "int a; ", ".")
         assertRole("a { color: red; } /* \"x\" */", "css", "/* \"x\" */", "c")
+        let powershell = "<# it's\n \"here\" #> $a = \"x\""
+        assertRole(powershell, "powershell", "<# it's\n \"here\" #>", "c")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+    }
+
+    /// No `c` in `piece` (its first occurrence in `code`).
+    private func assertNoComment(_ code: String, _ language: String, _ piece: String,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let range = (code as NSString).range(of: piece)
+        guard range.location != NSNotFound else { return XCTFail("\(piece) not in \(code)", file: file, line: line) }
+        let shown = String(Array(roles(code, language))[range.lowerBound..<NSMaxRange(range)])
+        XCTAssertFalse(shown.contains("c"), "```\(language): \(piece) in \(code): \(shown)", file: file, line: line)
+    }
+
+    /// An opener the language has, in a place where it is no comment, opens
+    /// none: the line's strings keep their colour (review rev-pc: each of
+    /// these swallowed the rest of its line, a false `/*` the rest of the
+    /// block). Where 947cadb (strings first) drew them right, they draw as
+    /// it did (the 1.16 highlighter as reference); the others are better.
+    func testAnOpenerWhereItIsNoCommentOpensNone() {
+        let asBefore: [(String, String)] = [
+            ("bash", "if [ $# -lt 1 ]; then echo \"usage: $0 <file>\"; exit 1; fi"),
+            ("bash", "n=${#files[@]}; echo \"$n files\""),
+            ("bash", "base=${path##*/}; echo \"$base\""),
+            ("bash", "echo ${x#prefix} \"done\""),
+            ("console", "$ curl https://x.io/#/a -H \"Accept: json\""),
+            ("console", "# apt install foo \"bar\""),
+            ("perl", "my $n = $#list; print \"n=$n\\n\";"),
+            ("perl", "s#/+#/#g; print \"ok\";"),
+            ("php", "#[Route('/blog', name: 'blog_list')]"),
+            ("ts", "const re = /^https?:\\/\\//; const s = \"x\";"),
+            ("tsx", "<a href=\"http://x\">see http://x</a>; const s = \"y\";"),
+            ("scss", "url(http://x.com/a.png); content: \"y\";"),
+            ("js", "p = p.replace(/\\/*$/, \"\");\nlet q = 1 // real\nlet r = \"z\""),
+        ]
+        for (language, code) in asBefore {
+            XCTAssertEqual(roles(code, language), Self.rolesBefore(code), "```\(language): \(code)")
+        }
+        let powershell = "<# it's #> $a = \"x\""
+        assertRole(powershell, "powershell", "<# it's #>", "c")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+        assertNoComment(powershell, "powershell", "$a = ")
+        let fetch = "fetch(`https://api.example.com/${id}`, { method: \"POST\" })"
+        assertRole(fetch, "js", "`https://api.example.com/${id}`", "s")
+        assertRole(fetch, "js", "\"POST\"", "s")
+        XCTAssertFalse(roles(fetch, "js").contains("c"))
+        let go = "regexp.MustCompile(`https?://\\S+`); s := \"x\""
+        assertRole(go, "go", "`https?://\\S+`", "s")
+        assertRole(go, "go", "\"x\"", "s")
+        XCTAssertFalse(roles(go, "go").contains("c"))
+        assertRole("x = '''it's # not a comment'''", "python", "'''it's # not a comment'''", "s")
+        let haskell = "x --> y  -- \"c\""
+        assertRole(haskell, "haskell", "-- \"c\"", "c")
+        assertNoComment(haskell, "haskell", "x --> y  ")
+        let kotlin = "\"${a + \"//\"}\"; val n = 1"
+        assertRole(kotlin, "kotlin", "\"${a + \"//\"}\"", "s")
+        assertRole(kotlin, "kotlin", "1", "n")
+        XCTAssertFalse(roles(kotlin, "kotlin").contains("c"))
+    }
+
+    /// Only the language's own openers are comments: a `//` in YAML or
+    /// Python, a `#` in Swift or C, a `--` in a shell or C opens none (the
+    /// generic comment painted them grey up to the line's end, or dropped
+    /// the language's real comment after them). `#if DEBUG` in Swift is
+    /// code, as on GitHub (the lead's call on the review).
+    func testOnlyTheLanguagesOwnOpenersAreComments() {
+        let yaml = "url: http://x.io  # the \"main\" one"
+        assertRole(yaml, "yaml", "# the \"main\" one", "c")
+        assertNoComment(yaml, "yaml", "url: http://x.io  ")
+        let python = "mid = (lo + hi) // 2  # the \"mid\""
+        assertRole(python, "python", "# the \"mid\"", "c")
+        assertNoComment(python, "python", "(lo + hi) // 2  ")
+        assertRole(python, "python", "2", "n")
+        let swift = "#if DEBUG // note"
+        assertRole(swift, "swift", "// note", "c")
+        assertNoComment(swift, "swift", "#if DEBUG ")
+        let shell = "ls --all  # list"
+        assertRole(shell, "console", "# list", "c")
+        assertNoComment(shell, "console", "ls --all  ")
+        let c = "i--; // count down"
+        assertRole(c, "c", "// count down", "c")
+        assertNoComment(c, "c", "i--; ")
+    }
+
+    /// A false opener costs at most its own line: a `/*` (or PowerShell's
+    /// `<#`) with no closing after it in the block opens nothing, so one
+    /// stray opener never greys the rest of the block.
+    func testAFalseOpenerCostsAtMostItsLine() {
+        let swift = "let a = 1 /* never closed\nlet b = \"x\"\nlet c = 2"
+        XCTAssertFalse(roles(swift, "swift").contains("c"))
+        assertRole(swift, "swift", "\"x\"", "s")
+        assertRole(swift, "swift", "2", "n")
+        let powershell = "<# never closed\n$a = \"x\""
+        assertRole(powershell, "powershell", "# never closed", "c")
+        assertNoComment(powershell, "powershell", "$a = \"x\"")
+        assertRole(powershell, "powershell", "\"x\"", "s")
     }
 
     /// What the rule does not reach is drawn as before (the 1.16
     /// highlighter as reference): a language the table does not know, a
-    /// comment form a language does not have (`/* */` in Python, `#` in
-    /// Swift, `--` in a shell), shell `#` inside `$( … )` and `${x#y}`, and
-    /// lines with no quote in a comment and no comment opener in a string.
+    /// comment form a language does not have with a string on its line
+    /// (`/* */` in Python, `#` in Swift), a shell's `#` inside `$( … )` (the
+    /// old handling: a string after it wins) and inside `${x#y}`.
     func testWhatTheRuleDoesNotReachIsAsBefore() {
         let samples: [(String, String)] = [
             ("foobar", "x = 1 // a \"b\"\ny = 'it' # it's\n/* \"z\" */ w"),
             ("python", "/* \"a\" */ x = 2"),
-            ("python", "a // b  # floor division"),
             ("swift", "#warning(\"x\")"),
-            ("swift", "#if DEBUG // note"),
             ("console", "x=$(date # now)"),
+            ("console", "x=$(date # now) \"s\""),
             ("console", "echo \"${x#y}\""),
-            ("console", "ls --all  # list"),
-            ("c", "i--; // count down"),
-            ("swift", Self.colourBait), ("python", Self.colourBait), ("sh", Self.colourBait),
+            ("console", "echo ${x#y} \"done\""),
             ("json", Self.colourBait), ("foobar", Self.colourBait),
         ]
         for (language, code) in samples {
@@ -1238,12 +1327,40 @@ final class RendererTests: XCTestCase {
     /// word, case-insensitive, as for plain text; a word it does not know
     /// has none.
     func testTheCommentFormsFollowTheInfoStringsFirstWord() {
-        XCTAssertEqual(CodeCommentStyle.of(language: "Swift title=a"), [.slashes, .block])
-        XCTAssertEqual(CodeCommentStyle.of(language: "PYTHON"), [.hash])
-        XCTAssertEqual(CodeCommentStyle.of(language: "sql"), [.dashes, .block])
-        XCTAssertEqual(CodeCommentStyle.of(language: "console"), [.hash])
+        XCTAssertTrue(CodeCommentStyle.of(language: "Swift title=a").isSuperset(of: [.slashes, .block]))
+        XCTAssertTrue(CodeCommentStyle.of(language: "PYTHON").contains(.hash))
+        XCTAssertFalse(CodeCommentStyle.of(language: "PYTHON").contains(.slashes))
+        XCTAssertTrue(CodeCommentStyle.of(language: "sql").isSuperset(of: [.dashes, .block]))
+        XCTAssertTrue(CodeCommentStyle.of(language: "console").isSuperset(of: [.hash, .hashShell, .prompt]))
         XCTAssertEqual(CodeCommentStyle.of(language: "foobar"), [])
         XCTAssertEqual(CodeCommentStyle.of(language: ""), [])
+    }
+
+    /// The scan stays linear on the inputs that could make it search again
+    /// and again (rev-pc): runs of one quote, of slashes, 12 500 `/*` with
+    /// no `*/`, an unclosed `/*` over 48 000 lines, 48 000 short Python
+    /// lines, a session's prompts, a shell's `$( # …`, unclosed `"${`.
+    func testTheScanIsLinear() {
+        let inputs: [(String, String, Int, (Int) -> String)] = [
+            ("all \"", "swift", 12_500, { String(repeating: "\"", count: $0) }),
+            ("all '", "python", 12_500, { String(repeating: "'", count: $0) }),
+            ("all /", "swift", 12_500, { String(repeating: "/", count: $0) }),
+            ("all / unknown", "foobar", 12_500, { String(repeating: "/", count: $0) }),
+            ("/* x", "swift", 1_563, { String(repeating: "/* x ", count: $0) }),
+            ("unclosed /*", "swift", 6_000, { "/* open\n" + String(repeating: "let x = 1\n", count: $0) }),
+            ("python lines", "python", 6_000, { String(repeating: "x = 'a'  # c \"q\"\n", count: $0) }),
+            ("prompts", "console", 6_000, { String(repeating: "# ls # \"a\" # b\n", count: $0) }),
+            ("$( #", "bash", 12_500, { "x=$(" + String(repeating: "a # ", count: $0) + ")" }),
+            ("unclosed ${", "kotlin", 12_500, { String(repeating: "\"${a ", count: $0) }),
+            ("closed ${", "kotlin", 6_000, { String(repeating: "\"${a + \"b\"}\" ", count: $0) }),
+        ]
+        for (name, language, small, make) in inputs {
+            let cost = CostScaling.compare(small: small, limit: 24) { n in
+                let code = make(n)
+                return { _ = CodeStringsAndComments.scan(code, language: language) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(name): \(cost.description)")
+        }
     }
 
     // MARK: - Code spans outrank brackets (review R16)
