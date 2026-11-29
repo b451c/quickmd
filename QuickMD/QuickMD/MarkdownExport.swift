@@ -1111,9 +1111,7 @@ class PDFExportManager {
         // that draws one draws, found before any page is drawn
         // (`PrintedLinkPlan`: a jump may go back to a page already drawn).
         let linkPlan = options.links
-            ? PrintedLinkPlan(blocks: blocks, renderer: printRenderer,
-                              anchors: PrintedLinks.Anchors(blocks: blocks, renderer: printRenderer,
-                                                            documentURL: documentURL))
+            ? PrintedLinkPlan(blocks: blocks, renderer: printRenderer, documentURL: documentURL)
             : nil
         // A block's links and destinations, located on its first drawn slice
         // (by measured index); they go with its renderer.

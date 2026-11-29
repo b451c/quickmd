@@ -78,6 +78,9 @@ enum PrintedLinks {
         let documentPath: String?
 
         init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, documentURL: URL? = nil) {
+            #if DEBUG
+            PrintedLinks.anchorsBuilt.record()
+            #endif
             headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
             firstBlockID = blocks.first?.id
             var notes: Set<Int> = []
@@ -217,20 +220,26 @@ enum PrintedLinks {
     /// them is never rendered again to look for links — brackets alone
     /// (`[x]`, a quoted `[!NOTE]`) are no way in: an export without links
     /// pays nothing for them.
+    ///
+    /// One walk over the bytes: `String.contains` with a string argument
+    /// costs far more per character, and every quote, alert, heading and
+    /// cell of a document without links is asked.
     static func mayLink(_ source: String) -> Bool {
-        var previous: UInt8 = 0
+        var last: (UInt8, UInt8, UInt8) = (0, 0, 0)   // the three bytes before, the nearest first
         for byte in source.utf8 {
             switch byte {
             case UInt8(ascii: "<"), UInt8(ascii: "@"):
                 return true
-            case UInt8(ascii: "(") where previous == UInt8(ascii: "]"),
-                 UInt8(ascii: "^") where previous == UInt8(ascii: "["):
+            case UInt8(ascii: "(") where last.0 == UInt8(ascii: "]"),
+                 UInt8(ascii: "^") where last.0 == UInt8(ascii: "["),
+                 UInt8(ascii: "/") where last.0 == UInt8(ascii: "/") && last.1 == UInt8(ascii: ":"),
+                 UInt8(ascii: ".") where last == (UInt8(ascii: "w"), UInt8(ascii: "w"), UInt8(ascii: "w")):
                 return true
             default:
-                previous = byte
+                last = (byte, last.0, last.1)
             }
         }
-        return source.contains("://") || source.contains("www.")
+        return false
     }
 
     /// Whether `block` can draw a link or a note (`links(of:)` looks no
@@ -240,7 +249,7 @@ enum PrintedLinks {
     static func mayHaveLinks(_ block: MarkdownBlock) -> Bool {
         switch block.content {
         case .text(let attributed):
-            return block.isFootnoteList || attributed.runs.contains { $0.link != nil }
+            return block.isFootnoteList || attributed.runs[\.link].contains { $0.0 != nil }
         case .heading(_, let title, _):
             return mayLink(title)
         case .blockquote(let content, _), .alert(_, let content):
@@ -783,11 +792,12 @@ enum PrintedLinks {
     }
 
     #if DEBUG
-    /// Unit tests only: the blocks whose text was read for links (`units`)
-    /// and the scratch pages drawn to find them (`locate`) — none for an
-    /// export without links.
+    /// Unit tests only: the blocks whose text was read for links (`units`),
+    /// the scratch pages drawn to find them (`locate`) and the headings' ids
+    /// built for jumps (`Anchors`) — none for an export without links.
     static let unitsRead = PrintedLayout.Count()
     static let scratches = PrintedLayout.Count()
+    static let anchorsBuilt = PrintedLayout.Count()
     #endif
 }
 
@@ -811,7 +821,11 @@ struct PrintedLinkPlan {
     /// tops: `destinationName`).
     private(set) var jumpTargets: Set<String> = []
 
-    init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, anchors: PrintedLinks.Anchors) {
+    init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, documentURL: URL?) {
+        // A document no block of which can draw a link (`mayHaveLinks`)
+        // builds nothing — not even its headings' ids (`Anchors`).
+        guard blocks.contains(where: PrintedLinks.mayHaveLinks) else { return }
+        let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer, documentURL: documentURL)
         var found: [Int: PrintedLinks.BlockLinks] = [:]
         var referenced: Set<Int> = []          // notes a reference jumps to
         var backTo: Set<Int> = []              // notes a `#fnref:N` link jumps back from

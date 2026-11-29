@@ -617,8 +617,8 @@ final class PrintedLinksTests: XCTestCase {
 
     /// An export without links pays nothing for them: no block's text is
     /// read for links (`PrintedLinks.unitsRead`), no scratch page is drawn
-    /// (`scratches`), and the generator lays out and draws exactly as without
-    /// links (J's counters). With links, each block's links are found ONCE —
+    /// (`scratches`), no heading's id is built (`anchorsBuilt`), and the
+    /// generator lays out and draws exactly as without links (J's counters). With links, each block's links are found ONCE —
     /// a paragraph on three pages too — and a long table's on each of its
     /// pages.
     func testAnExportWithoutLinksPaysNothing() async throws {
@@ -629,17 +629,20 @@ final class PrintedLinksTests: XCTestCase {
         for links in [true, false] {
             PrintedLinks.unitsRead.reset()
             PrintedLinks.scratches.reset()
+            PrintedLinks.anchorsBuilt.reset()
             PrintedText.layoutsWork.reset()
             PrintedLayout.measured.reset()
             PrintedLayout.drawingRenderers.reset()
             _ = try await exportData(plain, exportOptions(links: links))
-            counts.append([PrintedLinks.unitsRead.count, PrintedLinks.scratches.count, PrintedText.layoutsWork.count,
-                           PrintedLayout.measured.count, PrintedLayout.drawingRenderers.count])
+            counts.append([PrintedLinks.unitsRead.count, PrintedLinks.scratches.count, PrintedLinks.anchorsBuilt.count,
+                           PrintedText.layoutsWork.count, PrintedLayout.measured.count,
+                           PrintedLayout.drawingRenderers.count])
         }
         XCTAssertEqual(counts[0], counts[1], "links on: the same work as links off")
         XCTAssertEqual(counts[0][0], 0, "no text read for links")
         XCTAssertEqual(counts[0][1], 0, "no scratch page")
-        XCTAssertGreaterThan(counts[0][3], 3, "the blocks were measured")
+        XCTAssertEqual(counts[0][2], 0, "no headings' ids built")
+        XCTAssertGreaterThan(counts[0][4], 3, "the blocks were measured")
 
         let long = "[" + (1...1500).map { "w\($0)" }.joined(separator: " ") + "](https://example.com/all)\n\nAfter."
         PrintedLinks.scratches.reset()
