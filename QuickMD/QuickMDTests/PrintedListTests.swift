@@ -1650,6 +1650,9 @@ final class PrintedListTests: XCTestCase {
             XCTAssertEqual(quote.height, CGFloat(quote.lines) * pitch, accuracy: 0.26,
                            "\(markdown.debugDescription): \(quote.lines) lines")
         }
+        // Two breaks, three lines: a lost second break would still pass the
+        // checks above.
+        XCTAssertEqual(try Self.printedQuoteHeight("> nnn a\\\n> nnn b\\\n> nnn c", renderer: renderer).lines, 3)
         // A blank line between: the paragraph gap, as between two paragraphs.
         let spaced = "> nnn\u{20}\u{20}\n> nnn\n>\n> nnn"
         XCTAssertEqual(PrintedText.quoteRuns(renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(spaced).first)))
