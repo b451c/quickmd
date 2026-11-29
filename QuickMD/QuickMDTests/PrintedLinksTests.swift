@@ -693,21 +693,124 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(linked[2], 4 * ways.count, "every way draws a link in every kind; none: \(unlinked)")
     }
 
-    // MARK: - Not covered: no annotation, nothing wrong
+    // MARK: - Formulas in link text
 
-    /// A formula in link text is drawn as a picture: that link gets no
-    /// annotation, the other links of the paragraph do. Emoji are pictures
-    /// too: the words of their link are found.
-    func testWhatIsNotCoveredGetsNoAnnotation() async throws {
-        let pdf = try await export("""
-            A [$x^2$ squared](https://example.com/f) formula link, then [plain](https://example.com/p).
+    /// The pictures of page 1 (index 0) of an export, in reading order.
+    private func pictures(_ data: Data) throws -> [CGRect] {
+        let frames = try pictureFrames(data).filter { $0.page == 0 }.map(\.rect)
+        return PrintedLinks.readingOrder(frames).map { frames[$0] }
+    }
 
-            🚀 Rocket [🚀 launch now](https://example.com/r) here.
-            """)
+    /// Which of `frames` a link's rect takes in (by their centres).
+    private func covered(by found: Found, _ frames: [CGRect]) -> [Int] {
+        frames.indices.filter { found.rect.insetBy(dx: -0.5, dy: -0.5).contains(CGPoint(x: frames[$0].midX,
+                                                                                         y: frames[$0].midY)) }
+    }
+
+    /// A formula in link text is part of the link: drawn as a picture with
+    /// no characters, it is found between the characters around it, and
+    /// the link's rect on that line takes its frame in — a formula before,
+    /// inside and after the words, a link that is one formula, two formulas
+    /// side by side, in a paragraph, a quote, a table cell and a heading. A
+    /// formula that is no link's is in no rect. An emoji is a picture too:
+    /// its link takes it in, and the words of the link are found.
+    func testAFormulaInLinkTextIsPartOfTheLink() async throws {
+        let data = try await exportData("""
+            A [$x^2$ squared](https://example.com/f) link, [see $a+b$ here](https://example.com/m), \
+            [cubed $z^3$](https://example.com/e), just [$y$](https://example.com/y), \
+            [$p$ $q$](https://example.com/two), then $w$ alone and [plain](https://example.com/p).
+
+            > A quote with [$k$ quoted](https://example.com/q) inside.
+
+            | Cell |
+            |---|
+            | in a [$t$ cell](https://example.com/c) here |
+
+            ## Heading [$h$](https://example.com/h) end
+
+            Then 🚀 rocket [🚀 launch now](https://example.com/r) here.
+            """, exportOptions())
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertEqual(pdf.pageCount, 1)
         let found = links(in: pdf)
-        XCTAssertEqual(found.map(\.url?.absoluteString), ["https://example.com/p", "https://example.com/r"])
-        XCTAssertEqual(found.first?.words, "plain")
-        XCTAssertEqual(found.last?.words, "launch now")
+        let frames = try pictures(data)
+        let expected: [(url: String, words: String, pictures: Int)] = [
+            ("f", "squared", 1), ("m", "see here", 1), ("e", "cubed", 1), ("y", "", 1), ("two", "", 2),
+            ("p", "plain", 0), ("q", "quoted", 1), ("c", "cell", 1), ("h", "", 1), ("r", "launch now", 1)]
+        XCTAssertEqual(found.compactMap { $0.url?.absoluteString }, expected.map { "https://example.com/" + $0.url })
+        var inLinks: [Int] = []
+        for (link, want) in zip(found, expected) {
+            let inside = covered(by: link, frames)
+            XCTAssertEqual(inside.count, want.pictures, "\(want.url): its formulas, no other picture")
+            XCTAssertEqual(link.words, want.words, "\(want.url): over its words")
+            for index in inside {
+                // All of it, but what leaves the block's frame (the slice's
+                // clip: an emoji stands a point taller than its line).
+                let shown = link.rect.intersection(frames[index])
+                XCTAssertEqual(shown.width, frames[index].width, accuracy: 0.5, "\(want.url): the whole picture")
+                XCTAssertGreaterThan(shown.height, frames[index].height * 0.9, "\(want.url): the whole picture")
+            }
+            inLinks += inside
+        }
+        XCTAssertEqual(frames.count, 12, "10 formulas and 2 emoji, one of them in a link")
+        XCTAssertEqual(Set(inLinks).count, 10, "each picture in one link at most")
+        XCTAssertEqual(frames.indices.filter { !inLinks.contains($0) }.count, 2, "$w$ and the first rocket: none")
+    }
+
+    /// A formula at a line's start or end — or the unit's — is found from the
+    /// one character beside it on its line (a hard break puts formulas
+    /// there whatever the fonts): the first link of a paragraph, the end of
+    /// a line and the start of the next standing between the same two
+    /// characters, three pictures split over a break, the last link of a
+    /// paragraph. Each link takes in exactly its own formulas, in order. A
+    /// formula ending a table cell never reaches into the next cell's.
+    func testAFormulaAtALineBreakIsFoundFromItsLine() async throws {
+        let data = try await exportData("""
+            [$s$](https://example.com/s) Start [$a$](https://example.com/a)\\
+            [$b$](https://example.com/b) middle [$c$ $d$](https://example.com/cd)\\
+            [$e$ words](https://example.com/e) end [$p$](https://example.com/p)
+            """, exportOptions())
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let found = links(in: pdf)
+        let frames = try pictures(data)
+        XCTAssertEqual(frames.count, 7)
+        let expected: [(url: String, pictures: [Int])] = [("s", [0]), ("a", [1]), ("b", [2]), ("cd", [3, 4]),
+                                                          ("e", [5]), ("p", [6])]
+        XCTAssertEqual(found.compactMap { $0.url?.absoluteString }, expected.map { "https://example.com/" + $0.url })
+        for (link, want) in zip(found, expected) {
+            XCTAssertEqual(covered(by: link, frames), want.pictures, want.url)
+        }
+        XCTAssertEqual(found.last?.words, "", "the last link is its formula alone")
+        XCTAssertEqual(found.first { $0.url?.absoluteString == "https://example.com/e" }?.words, "words")
+
+        let cells = try await exportData("| A | B |\n|---|---|\n| x [$a$](https://example.com/a) | $b$ y |",
+                                         exportOptions())
+        let row = try pictures(cells)
+        XCTAssertEqual(row.count, 2)
+        let cell = links(in: try XCTUnwrap(PDFDocument(data: cells)))
+        XCTAssertEqual(cell.map(\.url?.absoluteString), ["https://example.com/a"])
+        XCTAssertEqual(cell.first.map { covered(by: $0, row) }, [0], "its own cell's formula only")
+    }
+
+    /// Pictures are found only when the page draws exactly as many between
+    /// the two characters as the unit lists there: two formulas drawn where
+    /// one is listed (as a picture `isEmojiPicture` does not know would be)
+    /// is no link, never the first frame taken for it.
+    func testAPictureCountThatDoesNotMatchIsNoLink() async throws {
+        let data = try await exportData("A $x$ $y$ B.", exportOptions())
+        let page = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
+        let frames = try pictures(data)
+        XCTAssertEqual(frames.count, 2)
+        func located(pictures: [Int]) -> [PrintedLinks.Placed] {
+            var unit = PrintedLinks.Unit()
+            unit.text = Array("AB.".unicodeScalars)
+            unit.pictures = pictures
+            unit.links = [PrintedLinks.Unit.Link(range: 1..<1, target: .web(URL(string: "https://example.com/x")!),
+                                                 pictures: 0..<1)]
+            return PrintedLinks.locate([unit], on: page, frames: frames).links
+        }
+        XCTAssertEqual(located(pictures: [1, 1]).map(\.rects), [[frames[0]]], "two listed: the first is the link's")
+        XCTAssertEqual(located(pictures: [1]), [], "one listed, two drawn: no link")
     }
 
     // MARK: - Every printed kind

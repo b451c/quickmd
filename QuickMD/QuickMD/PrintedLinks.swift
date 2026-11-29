@@ -18,10 +18,14 @@ import SwiftUI
 // reads that page's characters back (`locate`). Every `Text` the block draws
 // is a `Unit`; a unit is found by its whole text, so a link is placed by its
 // offset in that text — the third "docs" of a paragraph is the third, never
-// the first plain one. What cannot be placed with certainty gets NO
-// annotation, never a wrong one: a link whose text holds a formula (drawn as
-// a picture), a unit the block draws more than once with different links,
-// a unit whose drawn text is not the one listed here.
+// the first plain one. A formula in link text (and an emoji) is drawn as a
+// picture with no characters: its frame is read from the same scratch page
+// (`pictureFrames`) between the characters around it (`pictureRects`), and
+// the link's rect on that line takes it in. What cannot be placed with
+// certainty gets NO annotation, never a wrong one: a unit the block draws
+// more than once with different links, a unit whose drawn text is not the
+// one listed here (a formula SwiftMath cannot typeset prints its source), a
+// link one of whose formulas is not found exactly.
 //
 // A linked picture (`[![alt](img)](url)`) is annotated over the picture:
 // its frame is read from the same scratch page (`pictureFrames`: where the
@@ -145,6 +149,9 @@ enum PrintedLinks {
         struct Link: Equatable {
             let range: Range<Int>
             let target: PrintedLinkTarget
+            /// The unit's pictures (`Unit.pictures`) its text holds: its
+            /// formulas (a link may be one formula and nothing else).
+            var pictures: Range<Int> = 0..<0
         }
         /// Where note `note` starts in `text` (the footnote list's "N."):
         /// its destination's place.
@@ -160,6 +167,11 @@ enum PrintedLinks {
         var text: [Unicode.Scalar] = []
         var links: [Link] = []
         var marks: [Mark] = []
+        /// Where each picture the `Text` draws stands in `text` (between
+        /// `text[offset - 1]` and `text[offset]`), in order: a formula
+        /// (`PrintableMath.text`: `Text(Image)`) or an emoji (CoreText draws
+        /// its glyph as an image). Neither adds characters.
+        var pictures: [Int] = []
         /// A table cell's band (nil for any other text): a page of a long
         /// table draws some of its rows only (`BlockLinks.restricted`).
         var band: Band?
@@ -339,38 +351,46 @@ enum PrintedLinks {
         return units.contains { !$0.links.isEmpty || !$0.marks.isEmpty } ? units : []
     }
 
-    /// `attributed` as a unit: its drawn characters, comparable, and the
-    /// ranges of its links (a link is a run of one URL). A formula is drawn
-    /// as a picture: it adds no characters, and a link whose text holds one
-    /// is left out. `marksNotes` (the footnote list): where each note's "N."
-    /// starts (`FootnoteNoteAttribute`).
+    /// `attributed` as a unit: its drawn characters, comparable, its
+    /// pictures (formulas, emoji) and the ranges of its links (a link is a
+    /// run of one URL). `marksNotes` (the footnote list): where each note's
+    /// "N." starts (`FootnoteNoteAttribute`).
     static func unit(of attributed: AttributedString, anchors: Anchors, marksNotes: Bool = false) -> Unit {
         var unit = Unit()
-        var open: (url: URL, start: Int, hasFormula: Bool)?
+        var open: (url: URL, start: Int, firstPicture: Int)?
         func close() {
-            if let link = open, !link.hasFormula, link.start < unit.text.count,
+            if let link = open, link.start < unit.text.count || link.firstPicture < unit.pictures.count,
                let target = target(of: link.url, anchors: anchors) {
-                unit.links.append(Unit.Link(range: link.start..<unit.text.count, target: target))
+                unit.links.append(Unit.Link(range: link.start..<unit.text.count, target: target,
+                                            pictures: link.firstPicture..<unit.pictures.count))
             }
             open = nil
+        }
+        func enter(_ url: URL?) {
+            if url != open?.url { close() }
+            if let url, open == nil { open = (url, unit.text.count, unit.pictures.count) }
         }
         var index = attributed.startIndex
         for piece in InlineMathSegmenter.pieces(of: attributed) {
             guard let end = attributed.characters.index(index, offsetBy: piece.length,
                                                         limitedBy: attributed.endIndex) else { break }
-            let isFormula: Bool
-            if case .math = piece.segment { isFormula = true } else { isFormula = false }
+            if case .math = piece.segment {
+                // One picture, in the link of its first run (`PrintableMath.text`).
+                enter(attributed[index..<end].runs.first?.link)
+                unit.pictures.append(unit.text.count)
+                index = end
+                continue
+            }
             for run in attributed[index..<end].runs {
-                if marksNotes, !isFormula, let note = run[FootnoteNoteAttribute.self], anchors.notes.contains(note),
+                if marksNotes, let note = run[FootnoteNoteAttribute.self], anchors.notes.contains(note),
                    !unit.marks.contains(where: { $0.note == note }) {
                     unit.marks.append(Unit.Mark(offset: unit.text.count, note: note))
                 }
-                if run.link != open?.url { close() }
-                if let url = run.link, open == nil { open = (url, unit.text.count, false) }
-                if isFormula {
-                    open?.hasFormula = true
-                } else {
-                    for character in attributed[run.range].characters {
+                enter(run.link)
+                for character in attributed[run.range].characters {
+                    if isEmojiPicture(character) {
+                        unit.pictures.append(unit.text.count)
+                    } else {
                         unit.text.append(contentsOf: comparable(character))
                     }
                 }
@@ -386,15 +406,17 @@ enum PrintedLinks {
     /// white space and line breaks (wrapping makes and drops them), invisible
     /// format characters, and emoji (drawn as pictures, so not text).
     static func comparable(_ character: Character) -> [Unicode.Scalar] {
-        if character.isWhitespace || character.isNewline { return [] }
-        let scalars = character.unicodeScalars
-        if let first = scalars.first, first.properties.isEmoji,
-           first.properties.isEmojiPresentation || scalars.count > 1 {
-            return []
-        }
+        if character.isWhitespace || character.isNewline || isEmojiPicture(character) { return [] }
         return String(character).precomposedStringWithCanonicalMapping.unicodeScalars.filter { scalar in
             !invisible.contains(scalar.value) && !scalar.properties.isWhitespace
         }
+    }
+
+    /// An emoji drawn as one: a picture in the PDF, no text.
+    static func isEmojiPicture(_ character: Character) -> Bool {
+        let scalars = character.unicodeScalars
+        guard let first = scalars.first, first.properties.isEmoji else { return false }
+        return first.properties.isEmojiPresentation || scalars.count > 1
     }
 
     private static let invisible: Set<UInt32> = [0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0xFFFC, 0xFE0F]
@@ -442,13 +464,22 @@ enum PrintedLinks {
         context.closePDF()
         var located = Located()
         let page = PDFDocument(data: data as Data)?.page(at: 0)
-        if links.units.contains(where: { !$0.links.isEmpty || !$0.marks.isEmpty }), let page {
-            located = locate(links.units, on: page)
-        }
-        if links.pictures.contains(where: { $0 != nil }),
+        // Where the page draws its pictures: a linked picture, a formula in
+        // link text.
+        let frames: [CGRect]
+        if links.pictures.contains(where: { $0 != nil })
+            || links.units.contains(where: { $0.links.contains { !$0.pictures.isEmpty } }),
            let provider = CGDataProvider(data: data as CFData),
-           let pictures = CGPDFDocument(provider)?.page(at: 1) {
-            located.links += locatePictures(links, frames: pictureFrames(on: pictures), page: page)
+           let drawn = CGPDFDocument(provider)?.page(at: 1) {
+            frames = pictureFrames(on: drawn)
+        } else {
+            frames = []
+        }
+        if links.units.contains(where: { !$0.links.isEmpty || !$0.marks.isEmpty }), let page {
+            located = locate(links.units, on: page, frames: frames)
+        }
+        if links.pictures.contains(where: { $0 != nil }) {
+            located.links += locatePictures(links, frames: frames, page: page)
         }
         // A note's first printed reference: the first in reading order of
         // this block's links to it.
@@ -572,9 +603,12 @@ enum PrintedLinks {
     /// `units`' links on `page`, from PDFKit's reading of its characters:
     /// each link is the selection of its characters in the page's string, one
     /// rect per line PDFKit selects (the line's height, so a click on the
-    /// words' line hits). `characterBounds(at:)` is not used: past a line
-    /// break its indices are not the string's (probe 2026-11-27, macOS 27.2).
-    static func locate(_ units: [Unit], on page: PDFPage) -> Located {
+    /// words' line hits), each of its formulas' frames (`frames`, the page's
+    /// pictures: `pictureRects`) taken into the rect of its line — a link
+    /// with a formula not found exactly gets none. `characterBounds(at:)` is
+    /// not used: past a line break its indices are not the string's (probe
+    /// 2026-11-27, macOS 27.2).
+    static func locate(_ units: [Unit], on page: PDFPage, frames: [CGRect] = []) -> Located {
         let read = Reading(string: page.string ?? "")
         var located = Located()
         func bounds(_ range: Range<Int>) -> CGRect? {
@@ -582,14 +616,32 @@ enum PrintedLinks {
             return page.selection(for: NSRange(location: first.location,
                                                length: NSMaxRange(last) - first.location))?.bounds(for: page)
         }
+        var claimed = Set<Int>()
         for (unit, start) in place(units, in: read.text, bounds: bounds) {
+            let pictures = unit.links.contains { !$0.pictures.isEmpty }
+                ? pictureRects(of: unit, at: start, read: read, page: page, frames: frames, claimed: &claimed)
+                : []
             for link in unit.links {
-                let first = read.ranges[start + link.range.lowerBound]
-                let last = read.ranges[start + link.range.upperBound - 1]
-                guard let selection = page.selection(for: NSRange(location: first.location,
-                                                                   length: NSMaxRange(last) - first.location))
-                else { continue }
-                let rects = selection.selectionsByLine().map { $0.bounds(for: page) }.filter { !$0.isEmpty }
+                var rects: [CGRect] = []
+                if !link.range.isEmpty {
+                    let first = read.ranges[start + link.range.lowerBound]
+                    let last = read.ranges[start + link.range.upperBound - 1]
+                    guard let selection = page.selection(for: NSRange(location: first.location,
+                                                                       length: NSMaxRange(last) - first.location))
+                    else { continue }
+                    rects = selection.selectionsByLine().map { $0.bounds(for: page) }.filter { !$0.isEmpty }
+                }
+                if !link.pictures.isEmpty {
+                    let frames = link.pictures.compactMap { pictures.indices.contains($0) ? pictures[$0] : nil }
+                    guard frames.count == link.pictures.count else { continue }
+                    for frame in frames {
+                        if let line = rects.firstIndex(where: { sharesLine($0, frame) }) {
+                            rects[line] = rects[line].union(frame)
+                        } else {
+                            rects.append(frame)
+                        }
+                    }
+                }
                 if !rects.isEmpty { located.links.append(Placed(target: link.target, rects: rects)) }
             }
             // A note's place: the line its "N." starts.
@@ -601,6 +653,90 @@ enum PrintedLinks {
             }
         }
         return located
+    }
+
+    /// Where each of `unit`'s pictures (`Unit.pictures`; the unit placed at
+    /// `start` in `read`) is drawn: one of `frames` (the page's pictures,
+    /// `pictureFrames`; each taken once, `claimed`), or nil where that is not
+    /// certain. The pictures that stand between the same two characters are
+    /// found together, from those characters' lines (PDFKit's selections):
+    /// on one line, the frames on it between them; at a line break, the
+    /// frames that follow the one before on its line, each within half a
+    /// line's height of the last, and those that lead up to the one after
+    /// on its line, the same way; at the unit's start or end, only the one
+    /// side. The count must be the pictures' exactly — never a frame of
+    /// something else.
+    static func pictureRects(of unit: Unit, at start: Int, read: Reading, page: PDFPage, frames: [CGRect],
+                             claimed: inout Set<Int>) -> [CGRect?] {
+        var found = [CGRect?](repeating: nil, count: unit.pictures.count)
+        func line(_ position: Int) -> CGRect? {
+            guard position >= 0, position < read.ranges.count,
+                  let line = page.selection(for: read.ranges[position])?.selectionsByLine().first?.bounds(for: page),
+                  !line.isEmpty else { return nil }
+            return line
+        }
+        func onLine(_ frame: CGRect, _ line: CGRect) -> Bool {
+            frame.midY >= line.minY && frame.midY <= line.maxY
+        }
+        let tolerance: CGFloat = 1
+        var first = 0
+        while first < unit.pictures.count {
+            let offset = unit.pictures[first]
+            var end = first + 1
+            while end < unit.pictures.count, unit.pictures[end] == offset { end += 1 }
+            defer { first = end }
+            let before = offset > 0 ? line(start + offset - 1) : nil
+            let after = offset < unit.text.count ? line(start + offset) : nil
+            if offset > 0, before == nil { continue }
+            if offset < unit.text.count, after == nil { continue }
+            let free = frames.indices.filter { !claimed.contains($0) }
+            var chosen: [Int] = []
+            if let before, let after, sharesLine(before, after) {
+                chosen = free.filter { index in
+                    let frame = frames[index]
+                    return (onLine(frame, before) || onLine(frame, after))
+                        && frame.midX > before.midX && frame.midX < after.midX
+                }.sorted { frames[$0].minX < frames[$1].minX }
+            } else {
+                if let before {
+                    var x = before.maxX
+                    let gap = before.height / 2
+                    for index in free.filter({ onLine(frames[$0], before) && frames[$0].midX > before.midX })
+                        .sorted(by: { frames[$0].minX < frames[$1].minX }) {
+                        let frame = frames[index]
+                        guard frame.minX >= x - tolerance, frame.minX - x <= gap else { break }
+                        chosen.append(index)
+                        x = frame.maxX
+                    }
+                }
+                if let after {
+                    var x = after.minX
+                    let gap = after.height / 2
+                    var leading: [Int] = []
+                    for index in free.filter({ onLine(frames[$0], after) && frames[$0].midX < after.midX
+                                                   && !chosen.contains($0) })
+                        .sorted(by: { frames[$0].maxX > frames[$1].maxX }) {
+                        let frame = frames[index]
+                        guard frame.maxX <= x + tolerance, x - frame.maxX <= gap else { break }
+                        leading.insert(index, at: 0)
+                        x = frame.minX
+                    }
+                    chosen += leading
+                }
+            }
+            guard chosen.count == end - first else { continue }
+            for (picture, index) in zip(first..<end, chosen) {
+                found[picture] = frames[index]
+                claimed.insert(index)
+            }
+        }
+        return found
+    }
+
+    /// Whether two rects are on one line: they overlap by more than half
+    /// the lower one's height.
+    static func sharesLine(_ a: CGRect, _ b: CGRect) -> Bool {
+        min(a.maxY, b.maxY) - max(a.minY, b.minY) > min(a.height, b.height) / 2
     }
 
     /// PDFKit's reading of a page: its characters made comparable, and for
