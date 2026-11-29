@@ -30,6 +30,9 @@ struct ExportOptions {
     /// The PDF's title (its info dictionary): the document's name in Export
     /// as PDF; none in Print.
     var title: String?
+    /// Links that work in the PDF (`PrintedLinks`: web and mail links open,
+    /// in-document links jump): always in Export as PDF, never in Print.
+    var links = false
 
     /// Mermaid's theme and the side every dynamic colour resolves on.
     var isDark: Bool { theme.isDark }
@@ -71,6 +74,7 @@ struct ExportOptions {
             options = .standard()
         }
         options.outline = true
+        options.links = true
         options.pageNumbers = pageNumbers
         options.title = title
         return options

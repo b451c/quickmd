@@ -638,7 +638,7 @@ enum PrintedLayout {
         private let lock = NSLock()
         private var value = 0
         var count: Int { lock.lock(); defer { lock.unlock() }; return value }
-        func record() { lock.lock(); value += 1; lock.unlock() }
+        func record(_ amount: Int = 1) { lock.lock(); value += amount; lock.unlock() }
         func reset() { lock.lock(); value = 0; lock.unlock() }
     }
 
