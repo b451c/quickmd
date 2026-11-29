@@ -2643,6 +2643,38 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertGreaterThan(checked, 100_000)
     }
 
+    /// A heading run that keeps with the next block ends at the page it is
+    /// on (`headingRun`: `last.page == page`), and that check keeps a drawn
+    /// page final (rev-t8 on J): a block of 300, two headings of 400 and a
+    /// block of 400 — the first heading fits under the block on page 0, the
+    /// second starts page 1, the block page 2. A run across the page break
+    /// would be moved whole: the first heading would leave page 0, which
+    /// the one-pass export has already drawn (printed twice), and the block
+    /// would land at 820 on a page of 712. After every block: the pages
+    /// before the paginator's page are what they were, and no slice leaves
+    /// its page.
+    func testAHeadingRunNeverReachesBackToADrawnPage() {
+        let pageHeight: CGFloat = 712
+        let blocks = [PrintRhythm.Block(height: 300, spacingAbove: 0, keepsWithNext: false),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: true),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: true),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: false)]
+        var paginator = PrintRhythm.Paginator(pageHeight: pageHeight)
+        var drawn: [PrintRhythm.Slice] = []
+        for block in blocks {
+            paginator.add(block)
+            XCTAssertEqual(Array(paginator.slices.prefix(drawn.count)), drawn,
+                           "after block \(paginator.blocks.count - 1): a drawn page changed")
+            drawn = paginator.slices.filter { $0.page < paginator.page }
+            for slice in paginator.slices {
+                XCTAssertLessThanOrEqual(slice.y + slice.head + slice.height, pageHeight,
+                                         "block \(slice.block) leaves page \(slice.page)")
+            }
+        }
+        XCTAssertEqual(placed(paginator.slices), ["0@0:0", "1@0:310", "2@1:0", "3@2:0"])
+        XCTAssertEqual(PrintRhythm.paginate(blocks, pageHeight: pageHeight), paginator.slices)
+    }
+
     /// Orbit.md on Letter: `## Configuration` ended page 1 and its table
     /// started page 2.
     func testAHeadingMovesWithTheBlockThatStartsTheNextPage() {
