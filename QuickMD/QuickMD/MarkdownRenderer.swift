@@ -1659,7 +1659,7 @@ struct MarkdownRenderer: Sendable {
     //     (which made bullets/numbers and body text share one left edge).
     //     Only the paragraph style can express that. The NSTextView pipeline
     //     gets it; print reads the same two numbers from it and draws the
-    //     prefix (`HangingPrefixAttribute`) in its own column, the text at the
+    //     prefix (`HangingPrefixLengthAttribute`) in its own column, the text at the
     //     hang (`PrintedText`, 1.17) — before that a printed list wrapped
     //     flush-left.
 
@@ -2027,11 +2027,17 @@ struct MarkdownRenderer: Sendable {
     ///
     /// The first `prefixLength` characters of `attr` are the ones only the
     /// first line carries (the markers and their indent, or the indent of a
-    /// later paragraph or a definition): they are marked
-    /// (`HangingPrefixAttribute`), so print — whose SwiftUI `Text` ignores
-    /// the paragraph style — draws them in their own column and every line of
-    /// the rest at `headIndent` (`PrintedText`), reading both numbers from
-    /// this style: never a second hang computed or a marker re-detected.
+    /// later paragraph or a definition): their count is set on the paragraph
+    /// (`HangingPrefixLengthAttribute`), so print — whose SwiftUI `Text`
+    /// ignores the paragraph style — draws them in their own column and every
+    /// line of the rest at `headIndent` (`PrintedText`), reading both numbers
+    /// from this style: never a second hang computed or a marker re-detected.
+    /// The count lies on the whole of `attr`, exactly where its style does
+    /// (`attr` is one paragraph: every caller renders one source line, and a
+    /// hard break is U+2028, never a newline), so it adds no run boundary: a
+    /// mark on the prefix alone split every item into one more run, which
+    /// every conversion and scan of the string pays for (cost bisect
+    /// 2026-11-29: 6 % of a list's measure).
     private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat,
                                     firstLineLead: CGFloat, hangWidth: CGFloat, prefixLength: Int) {
         let style = NSMutableParagraphStyle()
@@ -2039,8 +2045,8 @@ struct MarkdownRenderer: Sendable {
         style.headIndent = indent + hangWidth
         attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
         if prefixLength > 0,
-           let end = attr.characters.index(attr.startIndex, offsetBy: prefixLength, limitedBy: attr.endIndex) {
-            attr[attr.startIndex..<end][HangingPrefixAttribute.self] = true
+           attr.characters.index(attr.startIndex, offsetBy: prefixLength, limitedBy: attr.endIndex) != nil {
+            attr[HangingPrefixLengthAttribute.self] = prefixLength
         }
     }
 
@@ -3248,13 +3254,16 @@ extension NSAttributedString.Key {
     static let copiedLineLead = NSAttributedString.Key(CopiedLineLeadAttribute.name)
 }
 
-/// On the characters a hanging paragraph's FIRST line alone carries — an
-/// item's markers and their indent, the indent of an item's later paragraph
-/// or of a definition — set where the hang is (`MarkdownRenderer
-/// .applyHangingIndent`): print draws them in the marker column and the rest
-/// of the paragraph at the hang (`PrintedText`). Outside the AppKit scope: a
-/// text view never sees it.
-enum HangingPrefixAttribute: AttributedStringKey {
-    typealias Value = Bool
-    static let name = "qmdHangingPrefix"
+/// How many characters at the start of a hanging paragraph its FIRST line
+/// alone carries — an item's markers and their indent, the indent of an
+/// item's later paragraph or of a definition, a footnote's "N. " — set where
+/// the hang is (`MarkdownRenderer.applyHangingIndent`, `FootnoteHang.apply`)
+/// on the whole paragraph, the range its paragraph style covers: print draws
+/// those characters in the marker column and the rest of the paragraph at the
+/// hang (`PrintedText`). On the paragraph, never on the prefix alone: a mark
+/// on the prefix added a run to every item (cost bisect 2026-11-29). Outside
+/// the AppKit scope: a text view never sees it.
+enum HangingPrefixLengthAttribute: AttributedStringKey {
+    typealias Value = Int
+    static let name = "qmdHangingPrefixLength"
 }

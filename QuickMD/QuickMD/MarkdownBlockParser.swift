@@ -1456,6 +1456,10 @@ struct MarkdownBlockParser: Sendable {
                 return prefix
             }
             let prefixWidths = prefixes.map(FootnoteHang.width(of:))
+            // The room every display formula of the list leaves for a note's
+            // ↩, whether it follows that formula or not (`FormulaRoomAttribute`).
+            let formulaRoom = FootnoteHang.width(of: FootnoteLinks.backLink(to: 1, fontSize: renderer.scaled(12),
+                                                                            theme: theme))
             let hang = prefixWidths.max() ?? 0
 
             for (index, def) in footnoteDefinitions.enumerated() {
@@ -1476,7 +1480,9 @@ struct MarkdownBlockParser: Sendable {
                         content.append(activeRenderer.renderInline(text))
                     case .displayMath(let latex):
                         content.append(AttributedString("\n"))
-                        content.append(activeRenderer.displayMathLine(latex))
+                        var formula = activeRenderer.displayMathLine(latex)
+                        formula[FormulaRoomAttribute.self] = formulaRoom
+                        content.append(formula)
                     case .emptyLines(let count):
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.emptyLines(count))
