@@ -252,11 +252,12 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(wrapped.minX, itemX, accuracy: 0.6)
     }
 
-    /// A paragraph outside any list is untouched.
+    /// A paragraph outside any list is untouched (its leading spaces are no
+    /// text since 1.17, `paragraphStart`: `<p>indented paragraph</p>`).
     func testAParagraphOutsideAListHasNoItemColumn() throws {
         let blocks = parse("Intro.\n\n  indented paragraph\n\n- item")
         XCTAssertNil(try paragraphs(blocks[1]).first?.style)
-        XCTAssertEqual(try paragraphs(blocks[1]).first?.text, "  indented paragraph")
+        XCTAssertEqual(try paragraphs(blocks[1]).first?.text, "indented paragraph")
     }
 
     /// A line after a hard break is more of the item's paragraph, so the
@@ -436,12 +437,16 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(BlockLayout.ListInset.leading(listIndent: 30, contentWidth: width), 30)
     }
 
-    /// Print has no list gutter (SwiftUI `Text` ignores the paragraph
-    /// style): the code lines up with the item's characters there.
-    func testPrintedIndentLeavesTheGutterOut() throws {
+    /// Print draws an item's text where the window does, gutter included
+    /// (1.17, T3a, `PrintedText`): the code lines up with it there, by the
+    /// window's inset — until 1.17 print had no gutter and the code sat at
+    /// the item's characters, 16 pt further left (rewritten on purpose).
+    func testPrintedIndentIsTheWindowsInset() throws {
         let blocks = MarkdownBlockParser(colorScheme: .light).parse("1. Step\n\n       code")
         let prefix = ("1. " as NSString).size(withAttributes: [.font: MarkdownTheme.exportTheme(for: .light).fonts.appKit(size: 14)]).width
-        XCTAssertEqual(MarkdownRenderer.printedListIndent(blocks[1].listIndent), prefix, accuracy: 0.01)
+        XCTAssertEqual(MarkdownRenderer.printedListIndent(blocks[1].listIndent), 16 + prefix, accuracy: 0.01)
+        XCTAssertEqual(MarkdownRenderer.printedListIndent(blocks[1].listIndent),
+                       BlockLayout.ListInset.leading(listIndent: blocks[1].listIndent, contentWidth: 532))
         XCTAssertEqual(MarkdownRenderer.printedListIndent(0), 0)
     }
 
