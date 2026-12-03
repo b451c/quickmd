@@ -1053,3 +1053,237 @@ extension DocumentSelectionTests {
         XCTAssertEqual(registry.allViews.count, 2)
     }
 }
+
+// MARK: - A selection through a cut (a long block drawn as several rows)
+
+/// A long list or a long hard-broken paragraph is cut into rows
+/// (`MarkdownBlockParser.textChunkLineLimit`), each its own text. A selection
+/// that runs THROUGH the cut highlights the two lines at it as the uncut
+/// text would — the upper line to the right edge (its line break is
+/// selected), the lower one from the left edge — and nothing else changes:
+/// a selection that ends or starts at the cut, and every boundary between
+/// two blocks, keep their rects.
+final class SelectionAcrossCutTests: XCTestCase {
+
+    private func theme(_ spacing: BodySpacing) -> MarkdownTheme {
+        MarkdownTheme.cached(for: .light).withSpacing(spacing)
+    }
+
+    /// The rows `markdown` is drawn as (block, string the view draws).
+    private func rows(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat, width: CGFloat)
+        -> [(block: MarkdownBlock, string: NSAttributedString)] {
+        let theme = theme(spacing)
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                   contentWidth: width, math: .none)
+        return blocks.compactMap { block in measured.converted[block.id].map { (block, $0) } }
+    }
+
+    /// What the selection covers of one line: from `minX` to `maxX`, and
+    /// from `top` to `bottom` below the top of the line's box (its used
+    /// rect: an item gap above it, which a text's first line has not, left
+    /// out) — positions inside the line, so rows and the uncut text compare
+    /// (AppKit merges the rects of whole lines into one; this reads them
+    /// back line by line).
+    private struct LineRect: Equatable, CustomStringConvertible {
+        let line: Int
+        let minX: CGFloat
+        let maxX: CGFloat
+        let top: CGFloat
+        let bottom: CGFloat
+        var description: String { "line \(line): x \(minX)…\(maxX) y \(top)…\(bottom)" }
+    }
+
+    /// The selection of `string` laid out at `width` with `covered` selected
+    /// and `joins` set, line by line (`firstLine`: the index of its first
+    /// line in the document's list), and how many lines it has.
+    private func lineRects(_ string: NSAttributedString, width: CGFloat, covered: NSRange,
+                           joins: SelectionJoins, firstLine: Int = 0) -> (rects: [LineRect], lines: Int) {
+        let view = DrawnLines.laidOut(string, width: width)
+        guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { return ([], 0) }
+        layoutManager.selectionCoveredRange = covered
+        layoutManager.selectionJoins = joins
+        var fragments: [(rect: CGRect, used: CGRect)] = []
+        layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
+            rect, used, _, _, _ in fragments.append((rect, used))
+        }
+        let rects = layoutManager.selectionRects(in: view)
+        let lines = fragments.enumerated().compactMap { index, fragment -> LineRect? in
+            let parts = rects.map { $0.intersection(fragment.rect) }.filter { $0.height > 0.01 && $0.width > 0.01 }
+            guard !parts.isEmpty else { return nil }
+            let box = fragment.used.minY
+            return LineRect(line: firstLine + index, minX: parts.map(\.minX).min()!, maxX: parts.map(\.maxX).max()!,
+                            top: parts.map(\.minY).min()! - box, bottom: parts.map(\.maxY).max()! - box)
+        }
+        return (lines, fragments.count)
+    }
+
+    /// The text the rows would be uncut: the rows' strings joined by
+    /// `separator` (a paragraph break between two items, a hard break
+    /// between two lines of one paragraph) in the upper row's last look.
+    private func uncut(_ rows: [NSAttributedString], separator: String) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                text.append(NSAttributedString(string: separator,
+                                               attributes: rows[index - 1].attributes(at: rows[index - 1].length - 1,
+                                                                                      effectiveRange: nil)))
+            }
+            text.append(row)
+        }
+        return text
+    }
+
+    /// `selection` over the rows `drawn`, line by line, as the rows draw it
+    /// (each row's covered range and joins, as `SelectionController` hands
+    /// them out) and as the uncut text draws the same characters. A point at
+    /// a cut — a row's end or the next row's offset 0 — is the boundary
+    /// itself: a selection that only starts or ends there covers no line
+    /// break in the uncut text either.
+    private func assertDrawnAsUncut(_ drawn: [(block: MarkdownBlock, string: NSAttributedString)], separator: String,
+                                    selection: DocumentSelection, width: CGFloat, _ label: String) {
+        let blocks = drawn.map(\.block), lengths = drawn.map(\.string.length)
+        var bases: [Int] = []
+        var base = 0
+        for length in lengths {
+            bases.append(base)
+            base += length + (separator as NSString).length
+        }
+        let (start, end) = selection.normalized
+        func uncutOffset(_ point: SelectionPoint, isEnd: Bool) -> Int {
+            if isEnd, point.offset == 0, point.row > 0 { return bases[point.row] - (separator as NSString).length }
+            if !isEnd, point.offset == lengths[point.row], point.row + 1 < lengths.count { return bases[point.row + 1] }
+            return bases[point.row] + point.offset
+        }
+        let whole = uncut(drawn.map(\.string), separator: separator)
+        let from = uncutOffset(start, isEnd: false), to = uncutOffset(end, isEnd: true)
+        let expected = to > from
+            ? lineRects(whole, width: width, covered: NSRange(location: from, length: to - from), joins: []).rects : []
+        var got: [LineRect] = []
+        var line = 0
+        for (row, item) in drawn.enumerated() {
+            let joins = SelectionRows.joins(of: selection, row: row, blocks: blocks) { lengths[$0] }
+            let covered = selection.range(inRow: row, rowLength: lengths[row])
+            let part = lineRects(item.string, width: width, covered: covered ?? NSRange(location: 0, length: 0),
+                                 joins: joins, firstLine: line)
+            if covered != nil { got += part.rects }
+            line += part.lines
+        }
+        XCTAssertEqual(got.count, expected.count, label)
+        for (have, want) in zip(got, expected) where have != want {
+            XCTFail("\(have) is not \(want): \(label)")
+        }
+    }
+
+    /// A list of 35 items (one cut) and of 70 (two), and a paragraph of 75
+    /// hard-broken lines (two cuts), in both spacings at 100 % and 125 %:
+    /// every line of Select All, of a selection through a cut from one
+    /// character before it to a few after (forwards and backwards, as a
+    /// Shift-click extends either way), of one that ends at the cut or
+    /// starts at it (both spellings of the cut), and of one inside a row,
+    /// is drawn as in the uncut text.
+    @MainActor
+    func testASelectionThroughACutIsTheUncutTextsSelection() {
+        let cases: [(markdown: String, separator: String, rows: Int)] = [
+            ((1...35).map { "- item \($0) of the long list" }.joined(separator: "\n"), "\n", 2),
+            ((1...70).map { "- item \($0) of the long list" }.joined(separator: "\n"), "\n", 3),
+            ((1...75).map { "line \($0) of a long paragraph\\" }.joined(separator: "\n") + "\nthe end", "\u{2028}", 3),
+        ]
+        func point(_ row: Int, _ offset: Int) -> SelectionPoint { SelectionPoint(row: row, offset: offset) }
+        for (markdown, separator, rowCount) in cases {
+            for spacing in BodySpacing.allCases {
+                for zoom in [1.0, 1.25] as [CGFloat] {
+                    let width = 500 * zoom
+                    let drawn = rows(markdown, spacing, zoom: zoom, width: width)
+                    let label = "\(markdown.prefix(8)) \(spacing) @\(zoom)"
+                    XCTAssertEqual(drawn.count, rowCount, label)
+                    XCTAssertEqual(drawn.dropFirst().filter { SelectionRows.isCut($0.block) }.count, rowCount - 1, label)
+                    guard drawn.count == rowCount else { continue }
+                    let first = drawn[0].string.length, last = drawn[rowCount - 1].string.length
+                    let selections: [(String, DocumentSelection)] = [
+                        ("all", DocumentSelection(anchor: point(0, 0), focus: point(rowCount - 1, last))),
+                        ("through", DocumentSelection(anchor: point(0, first - 3), focus: point(1, 4))),
+                        ("through backwards", DocumentSelection(anchor: point(1, 4), focus: point(0, first - 3))),
+                        ("through every cut", DocumentSelection(anchor: point(0, first - 1), focus: point(rowCount - 1, 2))),
+                        ("ends at the row's end", DocumentSelection(anchor: point(0, 5), focus: point(0, first))),
+                        ("ends at the next row's start", DocumentSelection(anchor: point(0, 5), focus: point(1, 0))),
+                        ("starts at the row's end", DocumentSelection(anchor: point(0, first), focus: point(1, 6))),
+                        ("starts at the next row's start", DocumentSelection(anchor: point(1, 0), focus: point(1, 6))),
+                        ("inside a row", DocumentSelection(anchor: point(0, 2), focus: point(0, 12))),
+                    ]
+                    for (name, selection) in selections {
+                        assertDrawnAsUncut(drawn, separator: separator, selection: selection, width: width,
+                                           "\(name): \(label)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a selection runs through a cut, and where it does not: only a
+    /// text row cut from the one before it, only when the selection covers
+    /// characters on both sides — never between two blocks (a paragraph and
+    /// a list, a list and a paragraph) or two nested quote groups.
+    func testOnlyASelectionThatCoversBothSidesOfACutRunsThroughIt() {
+        let markdown = "An intro paragraph.\n\n" + (1...35).map { "- item \($0)" }.joined(separator: "\n")
+            + "\n\nA paragraph after the list.\n\n> a quote\n>> and its nested group\n"
+        let blocks = MarkdownBlockParser(theme: theme(.compact), fontScale: 1).parse(markdown)
+        XCTAssertEqual(blocks.map { SelectionRows.isCut($0) }, [false, false, true, false, false, false])
+        XCTAssertTrue(blocks[5].joinsPrevious, "the nested quote group continues its quote row")
+        let lengths = [19, 200, 40, 27, 7, 20]
+        func joins(_ from: (Int, Int), _ to: (Int, Int)) -> [SelectionJoins] {
+            let selection = DocumentSelection(anchor: SelectionPoint(row: from.0, offset: from.1),
+                                              focus: SelectionPoint(row: to.0, offset: to.1))
+            return blocks.indices.map { SelectionRows.joins(of: selection, row: $0, blocks: blocks) { lengths[$0] } }
+        }
+        let none: SelectionJoins = []
+        XCTAssertEqual(joins((0, 0), (5, 20)), [none, .intoNext, .fromPrevious, none, none, none], "Select All")
+        XCTAssertEqual(joins((1, 199), (2, 1)), [none, .intoNext, .fromPrevious, none, none, none], "one each side")
+        XCTAssertEqual(joins((2, 1), (1, 199)), [none, .intoNext, .fromPrevious, none, none, none], "backwards")
+        XCTAssertEqual(joins((1, 3), (1, 200)), [none, none, none, none, none, none], "ends at the row's end")
+        XCTAssertEqual(joins((1, 3), (2, 0)), [none, none, none, none, none, none], "ends at the next row's start")
+        XCTAssertEqual(joins((1, 200), (2, 5)), [none, none, none, none, none, none], "starts at the row's end")
+        XCTAssertEqual(joins((2, 0), (2, 5)), [none, none, none, none, none, none], "starts at the next row's start")
+        XCTAssertEqual(joins((0, 0), (0, 5)), [none, none, none, none, none, none], "inside a row")
+        XCTAssertEqual(joins((4, 0), (5, 3)), [none, none, none, none, none, none], "a nested quote group")
+    }
+
+    /// A code chip and a search hit on the lines at a cut keep their rects
+    /// (both are filled around their glyphs by `lineGlyphRects`): the uncut
+    /// text's, with the selection running through the cut.
+    @MainActor
+    func testChipsAndSearchHitsAtACutKeepTheirRects() {
+        let markdown = (1...35).map { number -> String in
+            switch number {
+            case 30: return "- item 30 ends with `a chip`"
+            case 31: return "- `a chip` starts item 31"
+            default: return "- item \(number)"
+            }
+        }.joined(separator: "\n")
+        for spacing in BodySpacing.allCases {
+            let drawn = rows(markdown, spacing, zoom: 1, width: 500)
+            guard drawn.count == 2 else { return XCTFail("\(spacing)") }
+            let whole = uncut(drawn.map(\.string), separator: "\n")
+            func rects(_ string: NSAttributedString, joins: SelectionJoins, occurrence: Int) -> [[CGFloat]] {
+                let view = DrawnLines.laidOut(string, width: 500)
+                guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { return [] }
+                layoutManager.selectionCoveredRange = NSRange(location: 0, length: string.length)
+                layoutManager.selectionJoins = joins
+                let text = string.string as NSString
+                var range = text.range(of: "a chip")
+                if occurrence == 1 {
+                    range = text.range(of: "a chip", range: NSRange(location: NSMaxRange(range),
+                                                                     length: text.length - NSMaxRange(range)))
+                }
+                let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                return layoutManager.lineGlyphRects(forGlyphRange: glyphs, origin: .zero).rects.map {
+                    [$0.minX, $0.width, $0.height]
+                }
+            }
+            XCTAssertEqual(rects(drawn[0].string, joins: .intoNext, occurrence: 0),
+                           rects(whole, joins: [], occurrence: 0), "item 30's chip, \(spacing)")
+            XCTAssertEqual(rects(drawn[1].string, joins: .fromPrevious, occurrence: 0),
+                           rects(whole, joins: [], occurrence: 1), "item 31's chip, \(spacing)")
+        }
+    }
+}

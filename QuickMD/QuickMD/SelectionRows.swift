@@ -69,7 +69,50 @@ struct AttachedViewRegistry<View: AnyObject> {
     var allViews: [View] { entries.values.joined().compactMap { $0.view } }
 }
 
+/// Where a row's part of the selection runs on into a row its text is cut
+/// from or into (`SelectionRows.joins`): there the line at the cut is
+/// highlighted as the uncut text would highlight it
+/// (`DocumentSelectionLayoutManager.selectionJoins`).
+struct SelectionJoins: OptionSet, Equatable {
+    let rawValue: Int
+    /// From the row before: the first line runs from the text's left edge.
+    static let fromPrevious = SelectionJoins(rawValue: 1)
+    /// Into the row after: the last line runs to the text's right edge.
+    static let intoNext = SelectionJoins(rawValue: 2)
+}
+
 enum SelectionRows {
+
+    /// A text row that continues the one before it: a long paragraph or list
+    /// cut into rows (`MarkdownBlock.joinsPrevious` on a `.text` row,
+    /// `MarkdownBlockParser.textChunkLineLimit` — between two joined lines,
+    /// or between two hard-broken lines of one paragraph). Not a nested
+    /// quote group (`joinsPrevious` on a quote row): a quote level of its
+    /// own, in a column of its own.
+    static func isCut(_ block: MarkdownBlock) -> Bool {
+        guard block.joinsPrevious, case .text = block.content else { return false }
+        return true
+    }
+
+    /// Where `selection` runs THROUGH a cut at `row`'s edges: it covers
+    /// characters on both sides of the boundary between `row` and a row cut
+    /// from it (`isCut`), the end of the upper row and the start of the
+    /// lower one. A selection that ends at the cut (the upper row's end, or
+    /// offset 0 of the lower row) or starts there does not; nor does any
+    /// boundary between two blocks. `length` answers a row's selectable
+    /// string length. Asked only next to a cut.
+    static func joins(of selection: DocumentSelection, row: Int, blocks: [MarkdownBlock],
+                      length: (Int) -> Int) -> SelectionJoins {
+        guard !selection.isEmpty, row >= 0, row < blocks.count else { return [] }
+        let (start, end) = selection.normalized
+        func runsThrough(boundaryAfter upper: Int) -> Bool {
+            start < SelectionPoint(row: upper, offset: length(upper)) && SelectionPoint(row: upper + 1, offset: 0) < end
+        }
+        var joins: SelectionJoins = []
+        if row > 0, isCut(blocks[row]), runsThrough(boundaryAfter: row - 1) { joins.insert(.fromPrevious) }
+        if row + 1 < blocks.count, isCut(blocks[row + 1]), runsThrough(boundaryAfter: row) { joins.insert(.intoNext) }
+        return joins
+    }
 
     /// Rows selected whole, with no text of their own to select (S-D3). A
     /// table is NOT one since v1.13 (TS-D5): it is one text view over its
