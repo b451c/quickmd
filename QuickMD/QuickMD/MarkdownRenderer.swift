@@ -2620,12 +2620,28 @@ struct MarkdownRenderer: Sendable {
     /// raised where it is converted, `BlockTextConverter.raiseLines`), an
     /// item line also the item gap above it — folded in here, not laid on in
     /// a pass of their own. Compact: nothing.
+    ///
+    /// Every paragraph that hangs is LEFT TO RIGHT (1.17), whatever script
+    /// its text is in: its prefix — a marker, a task box, the indent of a
+    /// later paragraph or a definition — is the column at the LEFT that the
+    /// hang and print's prefix column assume, as GitHub draws a list item
+    /// (`li`, left to right) with a Hebrew or Arabic run after its marker.
+    /// With the natural direction a Hebrew or Arabic first letter made the
+    /// paragraph right to left: the marker went to the right end of the
+    /// text, the indents to the right edge, and the line stayed left-aligned
+    /// (natural alignment follows the app's language), so nesting vanished.
+    /// One rule for every item, nested, ordered, task, in a quote or an
+    /// alert, an item's heading row, its later paragraphs and rules, and a
+    /// definition's body; text in a left-to-right script lays out exactly
+    /// as before. A right-to-left document layout (marker at the right
+    /// edge) is a feature of its own, not this.
     private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat,
                                     firstLineLead: CGFloat, hangWidth: CGFloat, prefixLength: Int,
                                     line: BodyLeading.Kind) {
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = indent + firstLineLead
         style.headIndent = indent + hangWidth
+        style.baseWritingDirection = .leftToRight
         if let leading, BodyLeading.follows(line) {
             if let body = leading.body { style.minimumLineHeight = body.height }
             if line == .listItem, leading.itemGap > 0 { style.paragraphSpacingBefore = leading.itemGap }

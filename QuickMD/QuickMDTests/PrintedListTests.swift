@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import PDFKit
 
 /// T3a (1.17): lists in Print / PDF stand where the window draws them.
 ///
@@ -1089,9 +1090,9 @@ final class PrintedListTests: XCTestCase {
     static let arabic = Array(repeating: "هذه ملاحظة طويلة", count: 14).joined(separator: " ")
     static let hebrew = Array(repeating: "זוהי הערה ארוכה", count: 14).joined(separator: " ")
 
-    /// A paragraph that runs RIGHT TO LEFT — an Arabic or Hebrew list item
-    /// or footnote: its first strong character decides, as the window's
-    /// natural writing direction does — prints as the window draws it:
+    /// A paragraph that runs RIGHT TO LEFT — an Arabic or Hebrew footnote:
+    /// its first strong character decides, as the window's natural writing
+    /// direction does — prints as the window draws it:
     /// never the left-to-right hang ([marker column][text] from the left
     /// edge) that a left-to-right paragraph gets (rev-t2 on f5f794e: the
     /// note's "1." printed at the left and its text at the hang, while the
@@ -1101,20 +1102,24 @@ final class PrintedListTests: XCTestCase {
     /// starts and ends where the window's does (one flat `Text`, as print
     /// drew it before 1.17, wraps in the whole column: 13 lines for the
     /// window's 15 here). The rhythm measures it with its style; the
-    /// left-to-right items and notes around it still hang. Bullets, a task,
-    /// an ordered item, a nested item, Hebrew, and notes on the list print
-    /// draws.
+    /// left-to-right items and notes around it still hang. An Arabic or
+    /// Hebrew LIST ITEM is a left-to-right paragraph in the window since
+    /// 1.17 (`MarkdownRenderer.applyHangingIndent`, as GitHub's list item):
+    /// it hangs on paper too, its text behind a left-to-right mark so its
+    /// `Text` keeps the window's order, and its lines start and end where the
+    /// window's do. Bullets, a task, an ordered item, a nested item, Hebrew,
+    /// and notes on the list print draws.
     @MainActor
     func testARightToLeftItemOrNotePrintsAsTheWindowDrawsIt() throws {
         let documents = [
             "- nnn \(Self.words)\n- \(Self.arabic)\n- [ ] \(Self.arabic)\n  - \(Self.hebrew)\n- nnn after",
             "1. nnn\n2. \(Self.arabic)\n3. nnn",
             "Nnn[^1][^2][^3].\n\n[^1]: \(Self.arabic)\n[^2]: nnn \(Self.words)\n[^3]: \(Self.hebrew)\n"]
-        var rightToLeft = 0, leftToRight = 0
+        var rightToLeft = 0, leftToRight = 0, hungRightToLeftText = 0
         for markdown in documents {
             for block in PrintPreparation.printable(Self.parse(markdown)) {
                 guard case .text(let attributed) = block.content else { continue }
-                let before = rightToLeft
+                let before = rightToLeft, hungBefore = hungRightToLeftText
                 let label = String(markdown.prefix(12))
                 // The pieces: a right-to-left paragraph is never hung; it is
                 // drawn line by line as the window breaks it.
@@ -1123,8 +1128,11 @@ final class PrintedListTests: XCTestCase {
                     switch piece {
                     case .hanging(let hanging):
                         let text = String(hanging.text.characters)
-                        XCTAssertFalse(text.contains("هذه") || text.contains("זוהי"),
-                                       "\(label): hung right to left: \(text.prefix(20))")
+                        if text.contains("هذه") || text.contains("זוהי") {
+                            // An item: left to right, as the window lays it out.
+                            XCTAssertEqual(text.first, "\u{200E}", "\(label): a left-to-right mark first")
+                            hungRightToLeftText += 1
+                        }
                         if text.hasPrefix("nnn") { leftToRight += 1 }
                     case .rightToLeft(let paragraph):
                         drawnByLines += 1
@@ -1156,7 +1164,8 @@ final class PrintedListTests: XCTestCase {
                         guard location < string.length else { break }
                     }
                 }
-                XCTAssertEqual(drawnByLines, rightToLeft - before, "\(label): every right-to-left paragraph by lines")
+                XCTAssertEqual(drawnByLines + hungRightToLeftText - hungBefore, rightToLeft - before,
+                               "\(label): every right-to-left note by lines, every item hung")
                 // The ink of the lists and the notes (the citing paragraph
                 // is plain prose): every line starts and ends where the
                 // window's does.
@@ -1173,6 +1182,7 @@ final class PrintedListTests: XCTestCase {
             }
         }
         XCTAssertEqual(rightToLeft, 6, "six right-to-left paragraphs: three items, an ordered item, two notes")
+        XCTAssertEqual(hungRightToLeftText, 4, "the three items and the ordered item hang, left to right")
         XCTAssertGreaterThanOrEqual(leftToRight, 4, "the left-to-right items and notes still hang")
     }
 
@@ -1964,5 +1974,68 @@ final class HangingPrefixRunTests: XCTestCase {
         XCTAssertEqual(text, "x item", "prefix: \(prefix.unicodeScalars.map { String($0.value, radix: 16) })")
         XCTAssertEqual(prefix.unicodeScalars.last, "\u{0301}", "the mark stays on the space, as in the window")
         XCTAssertEqual(prefix + text, String(attributed.characters))
+    }
+}
+
+// MARK: - Right-to-left items on paper (1.17)
+
+/// A list item in Hebrew or Arabic prints as the window draws it (1.17): a
+/// left-to-right paragraph, its marker in the prefix column at the left, its
+/// text after the marker — words in the window's order — at the text column
+/// an English item's text starts at. `PrintedText.runsRightToLeft` reads the
+/// item's explicit direction before its first letter.
+final class RightToLeftPrintedItemTests: XCTestCase {
+
+    /// Every word an export of `markdown` prints: its text, page and box.
+    @MainActor
+    private func exportedWords(_ markdown: String) async throws -> [(text: String, page: Int, box: CGRect)] {
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let pattern = try NSRegularExpression(pattern: #"\S+"#)
+        var words: [(text: String, page: Int, box: CGRect)] = []
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index), let text = page.string else { continue }
+            for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let box = page.selection(for: match.range)?.bounds(for: page), box.width > 0 else { continue }
+                words.append(((text as NSString).substring(with: match.range), index, box))
+            }
+        }
+        return words
+    }
+
+    /// A bullet, a numbered and a task item whose text starts in Hebrew, and
+    /// one in Arabic: on the printed page the marker is left of the text, the
+    /// tagged words follow in the window's left-to-right order (zq01 before
+    /// zq02), and the text starts where an English twin's does.
+    @MainActor
+    func testARightToLeftItemPrintsItsMarkerLeftOfItsText() async throws {
+        let cases: [(marker: String, first: String)] = [("-", "שלום"), ("1.", "שלום"), ("- [ ]", "שלום"), ("-", "مرحبا")]
+        for (marker, first) in cases {
+            let label = "\(marker) \(first)"
+            let words = try await exportedWords("\(marker) \(first) zq01 עולם zq02\n")
+            let twin = try await exportedWords("\(marker) hello zq01 world zq02\n")
+            func box(_ text: String, in words: [(text: String, page: Int, box: CGRect)]) -> CGRect? {
+                words.first { $0.text.contains(text) }?.box
+            }
+            guard let one = box("zq01", in: words), let two = box("zq02", in: words),
+                  let twinOne = box("zq01", in: twin) else { XCTFail("tags not printed: \(label)"); continue }
+            XCTAssertLessThan(one.minX, two.minX, "the window's word order: \(label)")
+            // A marker is a printed word with no letter: "•", "☐", "1." (which
+            // PDFKit reads back as ".1" on a line with Hebrew in it).
+            func isMarker(_ word: String) -> Bool {
+                word.unicodeScalars.allSatisfy { !CharacterSet.letters.contains($0) }
+            }
+            let line = words.filter { abs($0.box.midY - one.midY) < one.height / 2 }
+            let text = line.filter { !isMarker($0.text) }
+            let markers = line.filter { isMarker($0.text) }
+            XCTAssertFalse(markers.isEmpty, "the marker printed: \(label) \(line.map(\.text))")
+            XCTAssertLessThan(markers.map(\.box.maxX).max() ?? .infinity, text.map(\.box.minX).min() ?? 0,
+                              "the marker left of the text: \(label)")
+            let twinLine = twin.filter { abs($0.box.midY - twinOne.midY) < twinOne.height / 2 }
+            let twinText = twinLine.filter { !isMarker($0.text) }
+            XCTAssertEqual(text.map(\.box.minX).min() ?? 0, twinText.map(\.box.minX).min() ?? 0, accuracy: 1,
+                           "the text column: \(label)")
+        }
     }
 }

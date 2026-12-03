@@ -1228,3 +1228,236 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertLessThanOrEqual(owners.ratio, 24, "\(owners) (quadratic would be ~64×)")
     }
 }
+
+// MARK: - Right-to-left items (1.17)
+
+/// A list item in Hebrew or Arabic is a LEFT-TO-RIGHT paragraph, as GitHub
+/// draws a list item: its marker at the left, its text after the marker at
+/// the item's text column, nested, numbered and checked as an English item —
+/// in a quote and an alert too (`MarkdownRenderer.applyHangingIndent`). Until
+/// 1.17 its first letter made it right to left: the marker went to the right
+/// end of the text, the indents to the right edge, and the text stayed at the
+/// left margin. Paragraphs, headings, a quote's own text and table cells keep
+/// their natural direction.
+final class RightToLeftListItemTests: XCTestCase {
+
+    private func theme(_ spacing: BodySpacing) -> MarkdownTheme {
+        MarkdownTheme.cached(for: .light).withSpacing(spacing)
+    }
+
+    /// The words of each script: one per item, so the documents have the
+    /// same structure (a long item wraps in every script at the width used).
+    private static let scripts: [(name: String, words: [String])] = [
+        ("English", ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"]),
+        ("Hebrew", ["אלפא", "בטא", "גמא", "דלתא", "אפסילון", "זטא", "אטא", "תטא"]),
+        ("Arabic", ["ألفا", "بيتا", "غاما", "دلتا", "إبسيلون", "زيتا", "إيتا", "ثيتا"]),
+    ]
+
+    /// Every kind of item, in `words`' script: bullets with a wrapped and a
+    /// nested item, ten numbered items (the hang of the widest number), a
+    /// ")" list, tasks, a quoted list and an alert's list.
+    private static func document(_ words: [String]) -> String {
+        let long = Array(repeating: words[1], count: 24).joined(separator: " ")
+        let numbered = (1...10).map { "\($0). \(words[$0 % words.count]) \(words[2])" }.joined(separator: "\n")
+        return """
+            - \(words[0]) \(words[3])
+            - \(long)
+              - \(words[4]) \(words[5])
+
+            \(numbered)
+
+            1) \(words[6]) \(words[7])
+            2) \(words[7]) \(words[6])
+
+            - [ ] \(words[2]) \(words[0])
+            - [x] \(words[3]) \(words[1])
+
+            > - \(words[5]) \(words[4])
+            >   - \(words[6]) \(words[2])
+
+            > [!NOTE]
+            > - \(words[7]) \(words[3])
+            > - \(long)
+            """
+    }
+
+    /// The text-kind rows of `markdown` as the views draw them.
+    private func rows(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat, width: CGFloat)
+        -> (blocks: [MarkdownBlock], measured: MeasuredBlocks) {
+        let theme = theme(spacing)
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+        return (blocks, BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                    contentWidth: width, math: .none))
+    }
+
+    /// Where an item line of a laid-out text puts its parts, by the glyphs'
+    /// origins (`location(forGlyphAt:)`; a fallback font's bounding boxes
+    /// reach far past its glyphs): its marker (the first glyph that is not a
+    /// space, and the last before the text), where its text starts on its
+    /// first line (the leftmost glyph after the prefix: in a left-to-right
+    /// paragraph a Hebrew run starts there), and where each wrapped line
+    /// starts.
+    private struct Item: Equatable, CustomStringConvertible {
+        let markerX: CGFloat
+        let markerMaxX: CGFloat
+        let textX: CGFloat
+        let wrapXs: [CGFloat]
+        var description: String { "marker \(markerX)…\(markerMaxX) text \(textX) wraps \(wrapXs)" }
+    }
+
+    private func items(of string: NSAttributedString, width: CGFloat) -> [Item] {
+        let view = DrawnLines.laidOut(string, width: width)
+        guard let layoutManager = view.layoutManager else { return [] }
+        let text = string.string as NSString
+        func x(_ character: Int) -> CGFloat {
+            layoutManager.location(forGlyphAt: layoutManager.glyphIndexForCharacter(at: character)).x
+                + layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: character),
+                                                 effectiveRange: nil).minX
+        }
+        var result: [Item] = []
+        var location = 0
+        while location < text.length {
+            let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
+            location = NSMaxRange(paragraph)
+            let characters = (0..<paragraph.length).map { paragraph.location + $0 }
+            // The prefix: everything before the paragraph's first letter.
+            guard let first = characters.first(where: { index in
+                      guard let scalar = Unicode.Scalar(text.character(at: index)) else { return false }
+                      return CharacterSet.letters.contains(scalar)
+                  }),
+                  let marker = characters.first(where: { index in
+                      guard let scalar = Unicode.Scalar(text.character(at: index)) else { return false }
+                      return !CharacterSet.whitespaces.contains(scalar)
+                  }), marker < first else { continue }
+            let prefix = (marker..<first).filter { index in
+                guard let scalar = Unicode.Scalar(text.character(at: index)) else { return false }
+                return !CharacterSet.whitespaces.contains(scalar)
+            }
+            var lines: [[Int]] = []
+            var lastLine = CGFloat.nan
+            for index in first..<NSMaxRange(paragraph) {
+                guard let scalar = Unicode.Scalar(text.character(at: index)),
+                      !CharacterSet.whitespacesAndNewlines.contains(scalar) else { continue }
+                let line = layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: index),
+                                                          effectiveRange: nil).minY
+                if line != lastLine { lines.append([]); lastLine = line }
+                lines[lines.count - 1].append(index)
+            }
+            guard let firstLine = lines.first else { continue }
+            result.append(Item(markerX: x(marker), markerMaxX: prefix.map(x).max() ?? 0,
+                               textX: firstLine.map(x).min() ?? 0,
+                               wrapXs: lines.dropFirst().map { $0.map(x).min() ?? 0 }))
+        }
+        return result
+    }
+
+    /// The items of every text, quote and alert row of `markdown`.
+    private func drawnItems(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat) -> [Item] {
+        let width = 320 * zoom
+        let (blocks, measured) = rows(markdown, spacing, zoom: zoom, width: width)
+        return blocks.flatMap { block -> [Item] in
+            guard let string = measured.converted[block.id] else { return [] }
+            return items(of: string, width: width)
+        }
+    }
+
+    /// A Hebrew and an Arabic item are drawn as an English one: the marker at
+    /// the same place, LEFT of the text; the text from the item's text column
+    /// (the same x as the English text: nesting by the same step, numbers
+    /// hung at the widest drawn number, a task's box where an English task
+    /// has it, in a quote and an alert alike); a wrapped line from the text
+    /// column too. Both spacings, 100 % and 125 %.
+    func testAHebrewOrArabicItemIsDrawnAsAnEnglishOne() {
+        for spacing in BodySpacing.allCases {
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                let english = drawnItems(Self.document(Self.scripts[0].words), spacing, zoom: zoom)
+                XCTAssertEqual(english.count, 21, "every item found: \(spacing) @\(zoom)")
+                XCTAssertGreaterThanOrEqual(english.filter { !$0.wrapXs.isEmpty }.count, 2, "two items wrap")
+                for (name, words) in Self.scripts.dropFirst() {
+                    let label = "\(name) \(spacing) @\(zoom)"
+                    let drawn = drawnItems(Self.document(words), spacing, zoom: zoom)
+                    XCTAssertEqual(drawn.count, english.count, label)
+                    for (index, (item, twin)) in zip(drawn, english).enumerated() {
+                        XCTAssertEqual(item.markerX, twin.markerX, accuracy: 0.5, "marker of item \(index): \(label)")
+                        XCTAssertEqual(item.textX, twin.textX, accuracy: 0.5, "text of item \(index): \(label)")
+                        XCTAssertLessThan(item.markerMaxX, item.textX, "marker left of the text \(index): \(label)")
+                        XCTAssertEqual(item.wrapXs.isEmpty, twin.wrapXs.isEmpty, "item \(index) wraps: \(label)")
+                        for x in item.wrapXs {
+                            XCTAssertEqual(x, twin.textX, accuracy: 0.5, "wrapped line at the text column \(index): \(label)")
+                        }
+                    }
+                    // The numbered items hang at the widest number: one text x for all ten.
+                    let numbered = drawn[3..<13].map(\.textX)
+                    XCTAssertLessThanOrEqual((numbered.max() ?? 0) - (numbered.min() ?? 0), 0.5, label)
+                }
+            }
+        }
+    }
+
+    /// Measured = drawn for the rows of those items, in every script, both
+    /// spacings, 100 % and 125 %: the direction is in the string the view
+    /// and the measurer both lay out.
+    func testTheMeasurerAgreesWithTheViewForRightToLeftItems() {
+        for (name, words) in Self.scripts {
+            for spacing in BodySpacing.allCases {
+                for zoom in [1.0, 1.25] as [CGFloat] {
+                    let width = 320 * zoom
+                    let (blocks, measured) = rows(Self.document(words), spacing, zoom: zoom, width: width)
+                    var checked = 0
+                    for (index, block) in blocks.enumerated() {
+                        guard let string = measured.converted[block.id] else { continue }
+                        let textWidth: CGFloat, chrome: CGFloat
+                        switch block.content {
+                        case .text:
+                            textWidth = BlockLayout.ContainerSummary.textWidth(of: block, textWidth: width,
+                                                                               contentWidth: width, fontScale: zoom)
+                            chrome = 0
+                        case .blockquote(_, let level):
+                            textWidth = BlockLayout.Quote.bodyWidth(contentWidth: width, level: level)
+                            chrome = 2 * BlockLayout.Quote.verticalPadding
+                        default:
+                            continue
+                        }
+                        let view = DrawnLines.laidOut(string, width: textWidth)
+                        let drawn = ceil(view.layoutManager!.usedRect(for: view.textContainer!).height)
+                        XCTAssertEqual(measured.table.heights[index], drawn + chrome, "\(name) \(spacing) @\(zoom) row \(index)")
+                        checked += 1
+                    }
+                    XCTAssertGreaterThanOrEqual(checked, 5, "\(name) \(spacing) @\(zoom)")
+                }
+            }
+        }
+    }
+
+    /// What is not an item keeps its natural direction: a Hebrew paragraph,
+    /// heading, a quote's own text and a table cell run right to left as
+    /// before (no explicit direction is set on them).
+    func testParagraphsHeadingsQuoteTextAndCellsKeepTheirDirection() {
+        let markdown = "# כותרת בעברית\n\nפסקה בעברית.\n\n> ציטוט בעברית.\n\n| עמודה |\n|---|\n| תא |\n"
+        let (blocks, measured) = rows(markdown, .compact, zoom: 1, width: 400)
+        var seen: [String] = []
+        for block in blocks {
+            let string: NSAttributedString?
+            switch block.content {
+            case .table(let headers, let rows, let alignments, let style):
+                string = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                                theme: theme(.compact), fontScale: 1, math: .none).string
+                seen.append("table")
+            case .heading(let level, let title, _):
+                let renderer = MarkdownRenderer(theme: theme(.compact), fontScale: 1)
+                string = DrawnLines.viewString(renderer.renderHeading(title, level: level, row: block.itemHeading))
+                seen.append("heading")
+            default:
+                string = measured.converted[block.id]
+                if string != nil { seen.append("\(block.content)".prefix(5).description) }
+            }
+            guard let string else { continue }
+            let text = string.string as NSString
+            let hebrew = text.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{05D0}"..."\u{05EA}"))
+            guard hebrew.location != NSNotFound else { continue }
+            let style = string.attribute(.paragraphStyle, at: hebrew.location, effectiveRange: nil) as? NSParagraphStyle
+            XCTAssertEqual(style?.baseWritingDirection ?? .natural, .natural, "\(block.content)")
+        }
+        XCTAssertEqual(seen.count, 4, "\(seen)")
+    }
+}

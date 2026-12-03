@@ -780,6 +780,10 @@ final class PrintedViewInkTests: XCTestCase {
     /// quote, a 60-word alert, a 60-word `text` fence).
     static let rows: [Row] = [
         Row(name: "paragraph", markdown: { $0 }, ink: text),
+        // 1.17: a list item whose text starts in Hebrew prints left to right,
+        // its marker in the prefix column (`PrintedText.runsRightToLeft`
+        // reads the item's explicit direction).
+        Row(name: "a Hebrew list item", markdown: { "- שלום \($0)" }, ink: text),
         Row(name: "quote box (K1)", markdown: { "> \($0)" }, ink: text, count: 45),
         Row(name: "quote under a list item", markdown: { "- item\n\n  > \($0)" }, ink: text),
         Row(name: "nested quote", markdown: { "> > \($0)" }, ink: text),
