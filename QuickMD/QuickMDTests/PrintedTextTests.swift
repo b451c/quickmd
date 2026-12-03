@@ -410,6 +410,50 @@ final class PrintedTextTests: XCTestCase {
         }
     }
 
+    /// The lead's clip check for the 1.17 quote kinds: a quote's code box
+    /// (`PrintedQuotedCodeBlock`: the printed code block, its box that
+    /// view's background shape) and a quoted rule's dash line with the text
+    /// after it — in a quote, under a quoted item and in an alert — each
+    /// block drawn at offsets from 0 to 60 pt, every 3rd in the standard
+    /// look (the quote's box, where K1 printed a quote white) and every
+    /// 10th in Auto light: every word printed, each tag in one ink (its
+    /// text's fill colour kept in the vector PDF); the code wraps. The box
+    /// itself is the printed code block's view, which the check above
+    /// draws at every offset ("C"); here it stands in the quote's stack,
+    /// on the quote's box. The code is plain text, so one ink is its colour
+    /// (a coloured fence's tokens have their own: `PrintedCodeTests`).
+    /// PrintedText.swift, where the quoted code box lives, holds no clip at
+    /// all (`testNoPrintedViewClipsAShapeOverText`).
+    func testAQuotesCodeBoxAndRuleKeepTheirTextAtEveryOffset() async throws {
+        let n = 12
+        let looks: [(ExportOptions, stride: Int)] = [
+            (.standard(), 3),
+            (.documentTheme(MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)), 10),
+        ]
+        let blocks: [(markdown: String, tags: [String])] = [
+            ("> ```text\n> \(words("QC", n))\n> ```\n> ***\n> \(words("QR", n))\n"
+                + "> - item\n>   ```text\n>   \(words("IC", n))\n>   ```\n>   ***\n>   \(words("IR", n))",
+             ["QC", "QR", "IC", "IR"]),
+            ("> [!NOTE]\n> ```text\n> \(words("AC", n))\n> ```\n> ***\n> \(words("AR", n))", ["AC", "AR"]),
+        ]
+        for (options, step) in looks {
+            for (markdown, tags) in blocks {
+                let document = await PDFExportManager.prepare(documentText: markdown + "\n", options: options)
+                let block = try XCTUnwrap(document.blocks.first)
+                for offset in stride(from: 0, through: 60, by: step).map({ CGFloat($0) }) {
+                    let view = MarkdownPrintableBlockView(block: block, options: options)
+                        .padding(.leading, offset)
+                        .frame(width: PDFExportManager.contentWidth)
+                        .fixedSize(horizontal: false, vertical: true)
+                    let all = try printedWords(view, origin: CGPoint(x: 40, y: 40))
+                    for tag in tags {
+                        assertOneInk(all, tag: tag, count: n, indent: offset)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - The rule, by scan
 
     /// No printed view clips a shape over its text: a `clipShape`,
@@ -422,6 +466,9 @@ final class PrintedTextTests: XCTestCase {
             .appendingPathComponent("QuickMD")
         // Each allowed clip, as it reads, and how often.
         let allowed: [String: [(String, Int)]] = [
+            // The printed text blocks, the hanging lists and a quote's code
+            // box (`PrintedQuotedCodeBlock`, 1.17): no clip at all.
+            "PrintedText.swift": [],
             "MarkdownExport.swift": [
                 // The alert's tint and bar, inside its `.background`.
                 ("    Rectangle().fill(accent).frame(width: 3)\n            }\n            .clipShape(RoundedRectangle(cornerRadius: 4))\n        }", 1),
