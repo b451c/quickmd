@@ -10,8 +10,8 @@ import AppKit
 ///   between list items — the look of every release before the setting.
 ///   Its strings are the release's, byte for byte (`BodyLeading.make`
 ///   returns nil);
-/// - `comfortable`: every line of body text 1.4 × the body size tall
-///   (19.5 pt at 14 pt) and 0.25 × the body size between list items
+/// - `comfortable`: every line of body text 1.4 × the body size tall, to
+///   a whole point (20 pt at 14 pt), and 0.25 × the body size between list items
 ///   (3.5 pt) — `BodyLeading`. The DEFAULT (owner, 2026-12-03): everyone
 ///   who has not chosen reads Comfortable, after an update too — no
 ///   migration, no marker.
@@ -80,7 +80,15 @@ enum BodySpacing: String, CaseIterable, Sendable {
 ///   puts the extra ABOVE the glyphs;
 /// - every run of the line is raised by half the extra (`baselineOffset`),
 ///   so the glyphs sit in the middle of the taller line box.
-/// Both are rounded to half points (whole device pixels on Retina). A
+/// Both are WHOLE points (owner, 2026-12-03, variant W): text and its
+/// underline then move by the same whole number of points, so AppKit draws
+/// a link's underline as far below the glyphs as in Compact on every line,
+/// at every zoom, on 1× and 2× screens. Half-point line heights or raises
+/// put it a device pixel into the glyphs (AppKit rounds the underline its
+/// own way: 125 of 792 measured cases — 12 body fonts × 11 zoom steps ×
+/// 1×/2× × wrapped link, list item, formula — even with a measured
+/// correction; 12 with whole points, all where Compact itself splits a
+/// formula's underline). Never reintroduce half-point line heights. A
 /// formula or a font taller than the line keeps its own height (no maximum
 /// is set), and a font whose own line is already as tall gets nothing.
 /// Not `lineHeightMultiple` (it multiplies a formula's line too), not
@@ -187,9 +195,9 @@ final class BodyLeading: @unchecked Sendable {
     static func line(fontSize: CGFloat, spacing: BodySpacing, fonts: DocumentFonts) -> Line? {
         guard let multiple = spacing.lineHeightMultiple else { return nil }
         let natural = BlockLayout.ContainerSummary.plainLine(fonts.appKit(size: fontSize)).height
-        let height = halfPoints(multiple * fontSize)
+        let height = (multiple * fontSize).rounded()
         guard height > natural else { return nil }
-        let offset = Double(halfPoints((height - natural) / 2))
+        let offset = Double(((height - natural) / 2).rounded())
         let plain = NSMutableParagraphStyle()
         plain.minimumLineHeight = height
         let rule = NSMutableParagraphStyle()
@@ -206,7 +214,8 @@ final class BodyLeading: @unchecked Sendable {
         return Line(height: height, baselineOffset: offset, plain: container(plain), rule: container(rule))
     }
 
-    /// To the nearest half point (a whole device pixel on Retina).
+    /// To the nearest half point: the item gap only (it moves whole lines,
+    /// never a line's text against its underline).
     static func halfPoints(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
 
     /// What a drawn line is, as far as the spacing goes.
