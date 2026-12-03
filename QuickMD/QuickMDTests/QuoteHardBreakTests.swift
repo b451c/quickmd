@@ -243,10 +243,11 @@ final class QuoteHardBreakTests: XCTestCase {
         }
         XCTAssertEqual(bodies("> a\\ \n> b"), ["a\\ b"])
         XCTAssertEqual(bodies("> a\\ \n> > b"), ["a\\", "b"])
-        // A fence's lines are read trimmed, as in 1.16: since 1.17 the
-        // quote's code block shows the line as stored (no break, no space;
-        // until then a code span over the joined line, T5p's reading).
-        XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["a\\"])
+        // A fence's code line is code (1.17, the quote's code block): as
+        // written, its backslash and the space after it kept, no break
+        // (until then a code span over the joined line, T5p's reading;
+        // the code box read the line trimmed, "a\\", until the merge).
+        XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["a\\ "])
     }
 
     /// Setext headings are not drawn in a quote (nor ATX ones: `> # Title`
@@ -293,9 +294,10 @@ final class QuoteHardBreakTests: XCTestCase {
     /// otherwise the one read trimmed, as before the fix: never on a
     /// heading line, a rule line, the last line of a paragraph or the body,
     /// a line before an item that starts its own line anyway, nor on a
-    /// fence's lines, which are read trimmed as they were (since 1.17 the
-    /// quote's code block: `> ```swift␣␣⏎> let a = 1␣␣⏎> ```` draws the line
-    /// "let a = 1"; until then one code span, "swift let a = 1 ").
+    /// fence's opening and closing lines, read trimmed as they were. A
+    /// fence's code line is code since 1.17 (the quote's code block): as
+    /// written, `> ```swift␣␣⏎> let a = 1␣␣⏎> ```` draws the line
+    /// "let a = 1␣␣" (until then one code span, "swift let a = 1 ").
     /// So no shown line ends in white space it did not end in before (a
     /// blank line is drawn as one space). A rule line is drawn as the dash
     /// rule since 1.17 (`QuoteListTests.testARuleInAQuoteIsDrawnAsARule`).
@@ -312,7 +314,8 @@ final class QuoteHardBreakTests: XCTestCase {
             ("> text  \n> - item", "text\n- item", "text\n• item"),
             // The break shown as its `<br>` twin shows it (T5p).
             ("> a  \n> b", "a  \nb", bodies("> a<br>b")[0]),
-            ("> ```swift  \n> let a = 1  \n> ```", "```swift\nlet a = 1\n```", "let a = 1"),
+            // A code line is code: as written (its fence lines trimmed).
+            ("> ```swift  \n> let a = 1  \n> ```", "```swift\nlet a = 1  \n```", "let a = 1  "),
         ]
         for (markdown, stored, shown) in cases {
             XCTAssertEqual(try content(markdown), stored, markdown.debugDescription)

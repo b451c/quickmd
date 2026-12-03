@@ -2646,8 +2646,13 @@ struct MarkdownBlockParser: Sendable {
     /// second rule says what a break is: a heading or a
     /// rule line, a paragraph's or the body's last line, a line before an
     /// item that starts its own line anyway keep nothing, and their shown,
-    /// searched, copied and printed text is what it was. A fence's lines
-    /// (`quoteBodyFences`) are read trimmed whatever they end in, as in 1.16.
+    /// searched, copied and printed text is what it was. A fence's opening
+    /// and closing lines (`quoteBodyFences`) are read trimmed whatever they
+    /// end in, as in 1.16; its code lines are code, kept VERBATIM (1.17,
+    /// `QuotedBodyLine.code`): `> a␣␣` in a quote's code box is "a␣␣", as in
+    /// a code block and on GitHub (it was "a" until then). (The last line of
+    /// a fence that runs to the body's end loses its trailing white space
+    /// with the body's, `quoteBody`.)
     /// The join runs only for a body with a candidate (two trailing spaces).
     ///
     /// Read trimmed, a line ending in a backslash and white space (`a\␣`,
@@ -2665,9 +2670,14 @@ struct MarkdownBlockParser: Sendable {
             return String(scalars[...last])
         }
         var bare = lines.map(trimmed)
-        for index in bare.indices where bare[index].utf8.count < lines[index].utf8.count
-            && !fences.opens[index] && !fences.inside[index] && endsInOddBackslashes(bare[index].unicodeScalars) {
-            bare[index] += " "
+        for index in bare.indices where bare[index].utf8.count < lines[index].utf8.count {
+            if fences.inside[index] {
+                // A code line (another of the block's lines follows it; the
+                // last one may be its closing line): as written.
+                if index + 1 < lines.count, fences.inside[index + 1] { bare[index] = lines[index] }
+            } else if !fences.opens[index], endsInOddBackslashes(bare[index].unicodeScalars) {
+                bare[index] += " "
+            }
         }
         let candidates = lines.indices.filter { index in
             lines[index].hasSuffix("  ") && !fences.opens[index] && !fences.inside[index]
