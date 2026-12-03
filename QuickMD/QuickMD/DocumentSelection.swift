@@ -533,11 +533,19 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// (`FittingMathAttachment.drawLinkUnderlines`, v1.16): TextKit skips an
     /// attachment when it underlines a link. Drawing only, like everything
     /// here. A footnote landing's mark goes first: under the glyphs, over
-    /// every background (the selection, a chip, a search match).
+    /// every background (the selection, a chip, a search match), its line
+    /// rects on whole device pixels (`onDevicePixels`): filled one by one in
+    /// a translucent colour, two lines of a wrapped mark met on a pixel row
+    /// both covered in part — a lighter line through the mark wherever the
+    /// view sits a fraction of a device pixel off the grid (measured
+    /// 2026-12-03: every line boundary of a five-line mark at 1× ¼, ½, ¾
+    /// and 2× ¼, ¾). On the grid nothing moves.
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         if let mark = landingMark {
             mark.color.setFill()
-            for rect in landingMarkRects(origin: origin, within: glyphsToShow) { rect.fill(using: .sourceOver) }
+            for rect in Self.onDevicePixels(landingMarkRects(origin: origin, within: glyphsToShow)) {
+                rect.fill(using: .sourceOver)
+            }
         }
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin)
@@ -609,7 +617,13 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                           forCharacterRange charRange: NSRange, color: NSColor) {
         // A run on one line is ONE rect: AppKit's own, untouched — unless it
-        // ends with a line break, whose rect runs to the right edge.
+        // ends with a line break, whose rect runs to the right edge. A
+        // wrapped run's line rects are NOT snapped here (as the landing
+        // mark's are): AppKit fills the list on whole pixel rows itself,
+        // each edge out to the row it cuts into, as one fill (no row covered
+        // twice where two lines meet) — snapped to the nearest row, a wrapped
+        // chip started a row below a one-line chip on the same line
+        // (measured 2026-12-03, 1× ½ / ¾ pt, 2× ¼ / ¾ pt).
         if rectCount > 1 || endsWithLineBreak(charRange),
            let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
             rects.withUnsafeBufferPointer { buffer in

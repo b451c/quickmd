@@ -1910,4 +1910,140 @@ final class SelectionAcrossCutTests: XCTestCase {
             }
         }
     }
+
+    /// A wrapped chip, a wrapped search match and a wrapped landing mark are
+    /// filled on whole device pixels wherever the view sits (the fraction in
+    /// the drawing transform, ¼, ½, ¾ pt at 1× and 2×): in a column through
+    /// all its lines, from above its first line to below its last, every
+    /// pixel is its fill (over the selection, when selected) or the ground —
+    /// no lighter row where two of its lines meet (the landing mark's lines,
+    /// filled one by one in a translucent colour, met on a pixel row both
+    /// covered in part, until its rects were snapped) and no half-covered row
+    /// along its top or bottom: the run starts and ends inside the text,
+    /// whose view's own edges the view's clip cuts wherever it sits. A chip
+    /// and a match are AppKit's fills, on whole rows by themselves (a guard
+    /// here). The text is drawn without ink, so a column shows the fills
+    /// alone. Selected (Select All) and not, both spacings, 100 % and 125 %.
+    @MainActor
+    func testAWrappedChipMatchOrMarkIsFilledOnWholeDevicePixels() {
+        let words = Array(repeating: "unau", count: 30).joined(separator: " ")
+        let prose = Array(repeating: "some prose", count: 12).joined(separator: " ")
+        for spacing in BodySpacing.allCases {
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                let width = 300 * zoom
+                for kind in ["chip", "search match", "landing mark"] {
+                    let markdown = kind == "chip" ? "\(prose) `\(words)` \(prose)." : "\(prose) \(words) \(prose)."
+                    guard let string = rows(markdown, spacing, zoom: zoom, width: width).first?.string else {
+                        XCTFail("\(kind) \(spacing)"); continue
+                    }
+                    let text = NSMutableAttributedString(attributedString: string)
+                    text.addAttribute(.foregroundColor, value: NSColor.clear, range: NSRange(location: 0, length: text.length))
+                    let characters = text.string as NSString
+                    let first = characters.range(of: "unau"), last = characters.range(of: "unau", options: .backwards)
+                    let run = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+                    for selected in [false, true] {
+                        for scale in [1, 2] as [CGFloat] {
+                            for offset in [0, 0.25, 0.5, 0.75] as [CGFloat] {
+                                let label = "\(kind)\(selected ? ", selected" : "") \(spacing) @\(zoom) \(Int(scale))x offset \(offset)"
+                                let view = selectedView(text, width: width).view
+                                guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { continue }
+                                if !selected { layoutManager.selectionCoveredRange = nil }
+                                switch kind {
+                                case "search match":
+                                    layoutManager.addTemporaryAttribute(.backgroundColor, value: NSColor.findHighlightColor,
+                                                                        forCharacterRange: run)
+                                case "landing mark":
+                                    layoutManager.landingMark = (run, NSColor.systemYellow.withAlphaComponent(0.35))
+                                default:
+                                    break
+                                }
+                                let lines = layoutManager.lineGlyphRects(
+                                    forGlyphRange: layoutManager.glyphRange(forCharacterRange: run, actualCharacterRange: nil),
+                                    origin: view.textContainerOrigin).rects
+                                guard lines.count >= 3 else { XCTFail("the run wraps: \(label)"); continue }
+                                let rep = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: width,
+                                                                offset: offset, scale: scale) { $0.draw($0.bounds) }
+                                let transform = view.deviceTransform
+                                func device(_ point: NSPoint) -> NSPoint { point.applying(transform) }
+                                func row(_ y: CGFloat) -> CGFloat { device(NSPoint(x: 0, y: y)).y }
+                                // Per column: the run's lines over it (one after another), from
+                                // above the first to below the last.
+                                var stray: [Int] = []
+                                var columns = 0
+                                for x in stride(from: CGFloat(2), to: width - 2, by: 5) {
+                                    let over = lines.filter { $0.minX + 1 <= x && x <= $0.maxX - 1 }
+                                    guard over.count >= 2, let upper = over.first, let lower = over.last else { continue }
+                                    columns += 1
+                                    let column = Int(device(NSPoint(x: x, y: 0)).x)
+                                    let rows = Int(row(upper.minY).rounded(.down)) - 2 ..< Int(row(lower.maxY).rounded(.up)) + 2
+                                    XCTAssertTrue(rows.lowerBound >= 0 && rows.upperBound <= rep.pixelsHigh, label)
+                                    // The fill, and what lies above and below the run.
+                                    let shown = [bytes(rep, column, Int(row(over[over.count / 2].midY))),
+                                                 bytes(rep, column, rows.lowerBound), bytes(rep, column, rows.upperBound - 1)]
+                                    stray += rows.filter { !shown.contains(bytes(rep, column, $0)) }
+                                    // Drawn: its fill is not the ground (a selected chip is
+                                    // clipped out: the selection shows there).
+                                    if !(selected && kind == "chip"), shown[0] == shown[1] { stray.append(-1) }
+                                }
+                                XCTAssertGreaterThan(columns, 20, "columns through two lines or more: \(label)")
+                                XCTAssertEqual(Set(stray).sorted(), [], "rows neither the fill nor the ground: \(label)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A wrapped chip starts on the pixel row a one-line chip on its first
+    /// line starts on, and ends on the row a one-line chip on its last line
+    /// ends on, wherever the view sits: AppKit fills both out to the rows
+    /// their edges cut into. (Snapped to the nearest row, the wrapped chip's
+    /// lines started a row below and ended a row below the chips beside
+    /// them at 1× ½, ¾ pt and 2× ¼, ¾ pt.) Unselected, through the drawing
+    /// transform, both spacings.
+    @MainActor
+    func testAWrappedChipMeetsTheRowsOfAOneLineChipBesideIt() {
+        let words = Array(repeating: "unau", count: 30).joined(separator: " ")
+        let prose = Array(repeating: "some prose", count: 8).joined(separator: " ")
+        let width: CGFloat = 300
+        for spacing in BodySpacing.allCases {
+            guard let string = rows("\(prose) `one` and `\(words)` and `two` \(prose).", spacing, zoom: 1,
+                                    width: width).first?.string else { XCTFail("\(spacing)"); continue }
+            let text = NSMutableAttributedString(attributedString: string)
+            text.addAttribute(.foregroundColor, value: NSColor.clear, range: NSRange(location: 0, length: text.length))
+            let characters = text.string as NSString
+            for scale in [1, 2] as [CGFloat] {
+                for offset in [0.25, 0.5, 0.75] as [CGFloat] {
+                    let label = "\(spacing) \(Int(scale))x offset \(offset)"
+                    let view = selectedView(text, width: width).view
+                    guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { continue }
+                    layoutManager.selectionCoveredRange = nil
+                    let origin = view.textContainerOrigin
+                    func lines(_ word: String, backwards: Bool = false) -> [NSRect] {
+                        let found = characters.range(of: word, options: backwards ? .backwards : [])
+                        return layoutManager.lineGlyphRects(
+                            forGlyphRange: layoutManager.glyphRange(forCharacterRange: found, actualCharacterRange: nil),
+                            origin: origin).rects
+                    }
+                    guard let one = lines("one").first, let two = lines("two").first,
+                          let firstLine = lines("unau").first, let lastLine = lines("unau", backwards: true).first,
+                          one.minY == firstLine.minY, two.maxY == lastLine.maxY, firstLine.minY < lastLine.minY else {
+                        XCTFail("a one-line chip on the wrapped chip's first and last line: \(label)"); continue
+                    }
+                    let rep = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: width,
+                                                    offset: offset, scale: scale) { $0.draw($0.bounds) }
+                    let transform = view.deviceTransform
+                    /// The first or last filled pixel row of the column through `rect`'s middle, near its edge.
+                    func edgeRow(_ rect: NSRect, top: Bool) -> Int? {
+                        let point = NSPoint(x: rect.midX, y: top ? rect.minY : rect.maxY).applying(transform)
+                        let rows = (Int(point.y) - 3...Int(point.y) + 3).filter { bytes(rep, Int(point.x), $0)[3] > 0 }
+                        return top ? rows.first : rows.last
+                    }
+                    XCTAssertEqual(edgeRow(firstLine, top: true), edgeRow(one, top: true), "the top row: \(label)")
+                    XCTAssertEqual(edgeRow(lastLine, top: false), edgeRow(two, top: false), "the bottom row: \(label)")
+                }
+            }
+        }
+    }
 }
