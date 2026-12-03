@@ -1136,12 +1136,14 @@ final class SelectionAcrossCutTests: XCTestCase {
 
     /// `selection` over the rows `drawn`, line by line, as the rows draw it
     /// (each row's covered range and joins, as `SelectionController` hands
-    /// them out) and as the uncut text draws the same characters. A point at
-    /// a cut — a row's end or the next row's offset 0 — is the boundary
-    /// itself: a selection that only starts or ends there covers no line
-    /// break in the uncut text either.
+    /// them out) and as ONE text view draws the same characters of the uncut
+    /// text — offsets mapped as the document's own: a row's end is before
+    /// the line break at the cut, the next row's offset 0 after it.
+    /// `reference`: another selection of the uncut text to compare with (a
+    /// recorded limit).
     private func assertDrawnAsUncut(_ drawn: [(block: MarkdownBlock, string: NSAttributedString)], separator: String,
-                                    selection: DocumentSelection, width: CGFloat, _ label: String) {
+                                    selection: DocumentSelection, reference: DocumentSelection? = nil,
+                                    width: CGFloat, _ label: String) {
         let blocks = drawn.map(\.block), lengths = drawn.map(\.string.length)
         var bases: [Int] = []
         var base = 0
@@ -1149,14 +1151,9 @@ final class SelectionAcrossCutTests: XCTestCase {
             bases.append(base)
             base += length + (separator as NSString).length
         }
-        let (start, end) = selection.normalized
-        func uncutOffset(_ point: SelectionPoint, isEnd: Bool) -> Int {
-            if isEnd, point.offset == 0, point.row > 0 { return bases[point.row] - (separator as NSString).length }
-            if !isEnd, point.offset == lengths[point.row], point.row + 1 < lengths.count { return bases[point.row + 1] }
-            return bases[point.row] + point.offset
-        }
+        let (start, end) = (reference ?? selection).normalized
         let whole = uncut(drawn.map(\.string), separator: separator)
-        let from = uncutOffset(start, isEnd: false), to = uncutOffset(end, isEnd: true)
+        let from = bases[start.row] + start.offset, to = bases[end.row] + end.offset
         let expected = to > from
             ? lineRects(whole, width: width, covered: NSRange(location: from, length: to - from), joins: []).rects : []
         var got: [LineRect] = []
@@ -1179,9 +1176,16 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// hard-broken lines (two cuts), in both spacings at 100 % and 125 %:
     /// every line of Select All, of a selection through a cut from one
     /// character before it to a few after (forwards and backwards, as a
-    /// Shift-click extends either way), of one that ends at the cut or
-    /// starts at it (both spellings of the cut), and of one inside a row,
-    /// is drawn as in the uncut text.
+    /// Shift-click extends either way), of one that ends at the cut (at the
+    /// row's end: no line break selected; at the next row's start: the line
+    /// break is selected, the upper line runs to the right edge), of one
+    /// that starts at the next row's start, and of one inside a row, is
+    /// drawn as the uncut text draws it. Recorded limit: a selection that
+    /// STARTS at a row's end and runs into the next row selects the line
+    /// break in the uncut text (a rect from the end of the upper line's
+    /// text to the right edge, the lower line from the left edge); the rows
+    /// draw it as a selection that starts at the next row's start — the
+    /// upper row has no selected character to draw that rect from.
     @MainActor
     func testASelectionThroughACutIsTheUncutTextsSelection() {
         let cases: [(markdown: String, separator: String, rows: Int)] = [
@@ -1207,7 +1211,6 @@ final class SelectionAcrossCutTests: XCTestCase {
                         ("through every cut", DocumentSelection(anchor: point(0, first - 1), focus: point(rowCount - 1, 2))),
                         ("ends at the row's end", DocumentSelection(anchor: point(0, 5), focus: point(0, first))),
                         ("ends at the next row's start", DocumentSelection(anchor: point(0, 5), focus: point(1, 0))),
-                        ("starts at the row's end", DocumentSelection(anchor: point(0, first), focus: point(1, 6))),
                         ("starts at the next row's start", DocumentSelection(anchor: point(1, 0), focus: point(1, 6))),
                         ("inside a row", DocumentSelection(anchor: point(0, 2), focus: point(0, 12))),
                     ]
@@ -1215,15 +1218,23 @@ final class SelectionAcrossCutTests: XCTestCase {
                         assertDrawnAsUncut(drawn, separator: separator, selection: selection, width: width,
                                            "\(name): \(label)")
                     }
+                    // The recorded limit: drawn as a selection from the next row's start.
+                    assertDrawnAsUncut(drawn, separator: separator,
+                                       selection: DocumentSelection(anchor: point(0, first), focus: point(1, 6)),
+                                       reference: DocumentSelection(anchor: point(1, 0), focus: point(1, 6)),
+                                       width: width, "starts at the row's end: \(label)")
                 }
             }
         }
     }
 
     /// Where a selection runs through a cut, and where it does not: only a
-    /// text row cut from the one before it, only when the selection covers
-    /// characters on both sides — never between two blocks (a paragraph and
-    /// a list, a list and a paragraph) or two nested quote groups.
+    /// text row cut from the one before it; into the next row when the
+    /// selection covers the upper row's end and the line break at the cut
+    /// (it ends at the next row's start or later), from the previous row
+    /// when it covers characters on both sides — never between two blocks (a
+    /// paragraph and a list, a list and a paragraph) or two nested quote
+    /// groups.
     func testOnlyASelectionThatCoversBothSidesOfACutRunsThroughIt() {
         let markdown = "An intro paragraph.\n\n" + (1...35).map { "- item \($0)" }.joined(separator: "\n")
             + "\n\nA paragraph after the list.\n\n> a quote\n>> and its nested group\n"
@@ -1241,7 +1252,8 @@ final class SelectionAcrossCutTests: XCTestCase {
         XCTAssertEqual(joins((1, 199), (2, 1)), [none, .intoNext, .fromPrevious, none, none, none], "one each side")
         XCTAssertEqual(joins((2, 1), (1, 199)), [none, .intoNext, .fromPrevious, none, none, none], "backwards")
         XCTAssertEqual(joins((1, 3), (1, 200)), [none, none, none, none, none, none], "ends at the row's end")
-        XCTAssertEqual(joins((1, 3), (2, 0)), [none, none, none, none, none, none], "ends at the next row's start")
+        XCTAssertEqual(joins((1, 3), (2, 0)), [none, .intoNext, none, none, none, none],
+                       "ends at the next row's start: the line break at the cut is selected")
         XCTAssertEqual(joins((1, 200), (2, 5)), [none, none, none, none, none, none], "starts at the row's end")
         XCTAssertEqual(joins((2, 0), (2, 5)), [none, none, none, none, none, none], "starts at the next row's start")
         XCTAssertEqual(joins((0, 0), (0, 5)), [none, none, none, none, none, none], "inside a row")

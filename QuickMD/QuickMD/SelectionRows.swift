@@ -94,23 +94,35 @@ enum SelectionRows {
         return true
     }
 
-    /// Where `selection` runs THROUGH a cut at `row`'s edges: it covers
-    /// characters on both sides of the boundary between `row` and a row cut
-    /// from it (`isCut`), the end of the upper row and the start of the
-    /// lower one. A selection that ends at the cut (the upper row's end, or
-    /// offset 0 of the lower row) or starts there does not; nor does any
-    /// boundary between two blocks. `length` answers a row's selectable
-    /// string length. Asked only next to a cut.
+    /// Where `selection` runs THROUGH a cut at `row`'s edges, as one text
+    /// view would draw the uncut text, whose line break at the cut is a
+    /// character (a row's end is before it, the next row's offset 0 after
+    /// it):
+    /// - into the next row (`.intoNext`) when the selection covers the end
+    ///   of `row` and that line break — it starts before `row`'s end and
+    ///   ends at the next row's start or later;
+    /// - from the previous row (`.fromPrevious`) when it covers characters
+    ///   on both sides — the previous row's end and `row`'s start.
+    /// A selection that ends at `row`'s end, or starts at the next row's
+    /// start, does not; nor does any boundary between two blocks. One that
+    /// STARTS at the upper row's end covers the line break too, but the rows
+    /// draw it as one from the next row's start (a recorded limit: the
+    /// upper row has no selected character to draw the break's rect from).
+    /// `length` answers a row's selectable string length. Asked only next to
+    /// a cut.
     static func joins(of selection: DocumentSelection, row: Int, blocks: [MarkdownBlock],
                       length: (Int) -> Int) -> SelectionJoins {
         guard !selection.isEmpty, row >= 0, row < blocks.count else { return [] }
         let (start, end) = selection.normalized
-        func runsThrough(boundaryAfter upper: Int) -> Bool {
-            start < SelectionPoint(row: upper, offset: length(upper)) && SelectionPoint(row: upper + 1, offset: 0) < end
-        }
+        func coversEnd(of upper: Int) -> Bool { start < SelectionPoint(row: upper, offset: length(upper)) }
         var joins: SelectionJoins = []
-        if row > 0, isCut(blocks[row]), runsThrough(boundaryAfter: row - 1) { joins.insert(.fromPrevious) }
-        if row + 1 < blocks.count, isCut(blocks[row + 1]), runsThrough(boundaryAfter: row) { joins.insert(.intoNext) }
+        if row > 0, isCut(blocks[row]), coversEnd(of: row - 1), SelectionPoint(row: row, offset: 0) < end {
+            joins.insert(.fromPrevious)
+        }
+        if row + 1 < blocks.count, isCut(blocks[row + 1]), coversEnd(of: row),
+           SelectionPoint(row: row + 1, offset: 0) <= end {
+            joins.insert(.intoNext)
+        }
         return joins
     }
 
