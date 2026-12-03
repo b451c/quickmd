@@ -327,4 +327,275 @@ final class QuoteHardBreakTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Beside a quote's code block and rule (1.17)
+    //
+    // A quote's fenced block is its code box and a thematic break in it a
+    // rule (both 1.17, the quote branches); a hard break is one drawn break
+    // (T5p). Where they meet. Each test says what release 8521de0 alone and
+    // the quote branch alone (4495fee) drew.
+
+    /// The hard break forms and the `<br>` tag.
+    private static let breaksAndTag = breaks + ["<br>"]
+
+    /// The characters each code box of `markdown`'s first quote or alert
+    /// holds, as its view shows them.
+    private func codeBoxes(_ markdown: String) throws -> [String] {
+        let shown = DrawnLines.viewString(try shownBody(markdown))
+        let characters = shown.string as NSString
+        var boxes: [String] = []
+        shown.enumerateAttribute(.quotedCode, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+            guard value != nil else { return }
+            var text = characters.substring(with: range)
+            if text.hasSuffix("\n") { text.removeLast() }
+            boxes.append(text)
+        }
+        return boxes
+    }
+
+    /// The drawn lines of `markdown`'s first quote or alert.
+    private func drawn(_ markdown: String) throws -> [DrawnLines.Line] {
+        DrawnLines.of(try shownBody(markdown))
+    }
+
+    /// The string the view of `markdown`'s first quote or alert shows, as
+    /// the measurer converts it (what selection copies and search reads).
+    private func converted(_ markdown: String) throws -> NSAttributedString {
+        let blocks = parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: nil)
+        let quote = try XCTUnwrap(blocks.first { block in
+            switch block.content {
+            case .blockquote, .alert: return true
+            default: return false
+            }
+        })
+        return try XCTUnwrap(measured.converted[quote.id])
+    }
+
+    /// The dash rule a document draws for a thematic break.
+    private static let dashRule = String(repeating: "─", count: 32)
+
+    /// A hard break on the line right before a quote's fenced block draws
+    /// nothing: the block starts a line of its own (CommonMark: a fence
+    /// interrupts a paragraph, so that line is the paragraph's LAST, where
+    /// no break is drawn — GitHub
+    /// `<p>intro⏎a</p><pre><code class="language-js">x</code></pre>`). The paragraph
+    /// before the box, then the box with its code alone; the twin without
+    /// a break draws the same. In a quote, an alert, and a list item of the
+    /// quote (its box at the item's text).
+    /// Release alone: the fence was the paragraph's text, so the break was
+    /// drawn and a code span "js x" stood on the line after it. Branch
+    /// alone: as now. The backslash form shows "intro a" — GitHub keeps a
+    /// paragraph's last backslash ("intro a\"); here it goes on every
+    /// paragraph's last line since 1.16 (`fix/trailing-backslash`, which
+    /// gives it back: this pin then reads "intro a\").
+    func testAHardBreakRightBeforeAQuotesFenceDrawsNothing() throws {
+        for head in ["", "> [!NOTE]\n"] {
+            for hard in Self.breaksAndTag {
+                let markdown = head + "> intro\n> a\(hard)\n> ```js\n> x\n> ```"
+                XCTAssertEqual(try codeBoxes(markdown), ["x"], markdown.debugDescription)
+                XCTAssertEqual(try drawn(markdown).map(\.text), ["intro a", "x"], markdown.debugDescription)
+                XCTAssertEqual(try drawn(markdown), try drawn(head + "> intro\n> a\n> ```js\n> x\n> ```"),
+                               "\(markdown.debugDescription): as without the break")
+                let item = head + "> - a\(hard)\n>   ```\n>   x\n>   ```"
+                XCTAssertEqual(try codeBoxes(item), ["x"], item.debugDescription)
+                XCTAssertEqual(try drawn(item), try drawn(head + "> - a\n>   ```\n>   x\n>   ```"),
+                               "\(item.debugDescription): as without the break")
+                XCTAssertEqual(try drawn(item).map(\.text), ["• a", "x"], item.debugDescription)
+            }
+        }
+    }
+
+    /// A hard break on the first line after a quote's closing fence is the
+    /// break of the paragraph that starts there: "b" and "c" are one
+    /// paragraph, two drawn lines, as their `<br>` twin. Under a list item
+    /// of the quote, at the item's text. The closing line's own trailing
+    /// spaces keep it a closing line; a backslash after it makes it no
+    /// closing line (CommonMark: only spaces and tabs may follow one), so
+    /// the block runs to the body's end, the backslash its code.
+    /// Release alone: "x b" then "c" — the closing fence's line and "b"
+    /// joined into one code span. Branch alone: "x", "b", "c" each a
+    /// paragraph of its own (the break was a joined line before T5p).
+    func testAHardBreakRightAfterAQuotesFenceBreaksTheParagraphAfterIt() throws {
+        for head in ["", "> [!NOTE]\n"] {
+            for hard in Self.breaks {
+                let markdown = head + "> ```\n> x\n> ```\n> b\(hard)\n> c"
+                XCTAssertEqual(try codeBoxes(markdown), ["x"], markdown.debugDescription)
+                let lines = try drawn(markdown)
+                XCTAssertEqual(lines.first?.text, "x", markdown.debugDescription)
+                DrawnLines.assertBreaks(Array(lines.dropFirst()), ["b", "c"], markdown.debugDescription)
+                let twin = head + "> ```\n> x\n> ```\n> b<br>c"
+                XCTAssertEqual(String(try shownBody(markdown).characters), String(try shownBody(twin).characters),
+                               "\(markdown.debugDescription): the `<br>` twin")
+                XCTAssertEqual(lines, try drawn(twin), "\(markdown.debugDescription): the `<br>` twin")
+
+                let item = head + "> - a\n>   ```\n>   x\n>   ```\n>   b\(hard)\n>   c"
+                let shown = try shownBody(item)
+                let itemLines = DrawnLines.of(shown)
+                XCTAssertEqual(itemLines.prefix(2).map(\.text), ["• a", "x"], item.debugDescription)
+                let column = try XCTUnwrap(DrawnLines.x(of: "a", in: shown))
+                DrawnLines.assertBreaks(Array(itemLines.dropFirst(2)), ["b", "c"], column: column, item.debugDescription)
+                XCTAssertEqual(itemLines.last.map(\.x) ?? -1, column, accuracy: 0.01, "\(item.debugDescription): at the item's text")
+            }
+            let spaced = head + "> ```  \n> x\n> ```  \n> c"
+            XCTAssertEqual(try codeBoxes(spaced), ["x"], spaced.debugDescription)
+            XCTAssertEqual(try drawn(spaced).map(\.text), ["x", "c"], spaced.debugDescription)
+            XCTAssertEqual(try codeBoxes(head + "> ```\n> x\n> ```\\\n> c"), ["x\n```\\\nc"])
+        }
+    }
+
+    /// Inside a quote's code box a line ending in two spaces or a
+    /// backslash, or holding a `<br>`, is code: verbatim — no break drawn,
+    /// nothing taken off (its trailing spaces and tab, its backslashes, its
+    /// tags), as a code block outside a quote shows it and as GitHub does.
+    /// The lines around the box are the quote's text. In a quote, an alert
+    /// and under a list item of the quote (the fence's indent taken off);
+    /// a selection over the quote copies the code as written.
+    /// Release alone: one code span "md a b c<br>d e<br> …" (the lines
+    /// joined, their breaks and spaces read as text). Branch alone: the
+    /// lines with their trailing white space removed ("a", "  g").
+    func testAQuotesCodeKeepsItsBreaksAsWritten() throws {
+        let code = ["a  ", "b\\", "c<br>d", "e<br>", "<br>", "f\\\\", "  g  ", "h\t"]
+        for head in ["", "> [!WARNING]\n"] {
+            let markdown = head + "> before  \n> ```md\n" + code.map { "> " + $0 }.joined(separator: "\n")
+                + "\n> ```\n> after"
+            XCTAssertEqual(try codeBoxes(markdown), [code.joined(separator: "\n")], markdown.debugDescription)
+            XCTAssertFalse(String(try shownBody(markdown).characters).contains(MarkdownRenderer.lineBreak),
+                           "\(markdown.debugDescription): no break drawn")
+            XCTAssertEqual(DocumentCopyBuilder.build([.text(try converted(markdown))]).plain,
+                           (["before"] + code + ["after"]).joined(separator: "\n"), markdown.debugDescription)
+        }
+        let item = "> - item\n>   ```\n" + code.map { ">   " + $0 }.joined(separator: "\n") + "\n>   ```"
+        XCTAssertEqual(try codeBoxes(item), [code.joined(separator: "\n")], item.debugDescription)
+    }
+
+    /// A thematic break right after a line ending in a hard break is the
+    /// quote's rule on a line of its own; the break draws nothing (a rule
+    /// is no paragraph line). Every rule form but a dashed one (`---`
+    /// under text is a Setext underline: its own test), spaced ones too.
+    /// Under a list item of the quote the rule starts at the item's text;
+    /// left of it at the body's margin (the item is over). A hard break on
+    /// the line right after a rule breaks the paragraph there.
+    /// Release alone: the rule's characters ("***", "- - -") as text on
+    /// their own line. Branch alone: as now, a rule.
+    func testAQuotedRuleAfterAHardBreakStartsItsOwnLine() throws {
+        for head in ["", "> [!NOTE]\n"] {
+            for hard in Self.breaksAndTag {
+                for dashes in ["***", "* * *", "- - -", "_ _ _", "___", " ***  "] {
+                    let markdown = head + "> a\(hard)\n> \(dashes)"
+                    let lines = MarkdownRenderer.quotedBodyLines(try content(markdown))
+                    XCTAssertEqual(lines.count, 2, markdown.debugDescription)
+                    guard case .rule? = lines.last else { return XCTFail("\(markdown.debugDescription): a rule") }
+                    XCTAssertEqual(try drawn(markdown).map(\.text), ["a", Self.dashRule], markdown.debugDescription)
+                }
+                let owned = try shownBody(head + "> - a\(hard)\n>   ***")
+                XCTAssertEqual(DrawnLines.of(owned).map(\.text), ["• a", Self.dashRule], hard.debugDescription)
+                XCTAssertEqual(try XCTUnwrap(DrawnLines.x(of: "─", in: owned)),
+                               try XCTUnwrap(DrawnLines.x(of: "a", in: owned)), accuracy: 0.01, "at the item's text")
+                let margin = try shownBody(head + "> - a\(hard)\n> ***")
+                XCTAssertEqual(DrawnLines.of(margin).map(\.text), ["• a", Self.dashRule], hard.debugDescription)
+                XCTAssertEqual(try XCTUnwrap(DrawnLines.x(of: "─", in: margin)), 0, accuracy: 0.01, "at the margin")
+            }
+            for hard in Self.breaks {
+                let markdown = head + "> ***\n> b\(hard)\n> c"
+                let lines = try drawn(markdown)
+                XCTAssertEqual(lines.first?.text, Self.dashRule, markdown.debugDescription)
+                DrawnLines.assertBreaks(Array(lines.dropFirst()), ["b", "c"], markdown.debugDescription)
+            }
+        }
+    }
+
+    /// `> a\⏎> ---`: the dashes are a Setext underline right under a line
+    /// of text — GitHub's heading `<h2>a\</h2>`, which a quote does not
+    /// draw (headings in quotes are a later task) — so they stay their
+    /// text, "---" on a line of their own, never a rule. The line over them
+    /// shows "a": the backslash is the paragraph's last character, dropped
+    /// there since 1.16 (`fix/trailing-backslash` gives it back). The
+    /// release's rule for the line over an underline: it gets no trailing
+    /// white space back (`keepingHardBreaks`), so two spaces never break
+    /// it — `> a␣␣⏎> ---` is "a", "---" and `> a␣␣⏎> ===` the one line
+    /// "a ===" — while a backslash is no white space and is the break the
+    /// join takes over `===` ("a", "===": one paragraph, as in 1.16, where
+    /// only a backslash broke a quote's line). Release alone, branch alone
+    /// and now alike. Under a quoted item the dashes left of its text are
+    /// a rule (the item is over, a Setext underline is never lazy), at its
+    /// text they are its text.
+    func testALineEndingInABackslashOverDashesInAQuote() throws {
+        for head in ["", "> [!NOTE]\n"] {
+            let markdown = head + "> a\\\n> ---"
+            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(markdown)), [.text("a"), .text("---")],
+                           markdown.debugDescription)
+            let lines = try drawn(markdown)
+            XCTAssertEqual(lines.map(\.text), ["a", "---"], markdown.debugDescription)
+            XCTAssertEqual(Set(lines.map(\.paragraph)).count, 2, "\(markdown.debugDescription): two paragraphs")
+            XCTAssertEqual(try drawn(head + "> a  \n> ---").map(\.text), ["a", "---"])
+            DrawnLines.assertBreaks(try drawn(head + "> a\\\n> ==="), ["a", "==="], head + "backslash over ===")
+            XCTAssertEqual(try drawn(head + "> a  \n> ===").map(\.text), ["a ==="])
+            let two = try drawn(head + "> a\\\n> b\n> ---")
+            DrawnLines.assertBreaks(Array(two.prefix(2)), ["a", "b"], head + "a paragraph over the dashes")
+            XCTAssertEqual(two.last?.text, "---")
+            XCTAssertNotEqual(two.last?.paragraph, two.first?.paragraph)
+
+            let left = try drawn(head + "> - a\\\n> ---")
+            XCTAssertEqual(left.map(\.text), ["• a", Self.dashRule], head + "left of the item's text")
+            let inside = try drawn(head + "> - a\\\n>   ---")
+            XCTAssertEqual(inside.map(\.text), ["• a", "---"], head + "at the item's text")
+        }
+    }
+
+    /// One quote with every meeting point — hard breaks of all three forms,
+    /// a code box with lines that end in spaces and hold `<br>`, a rule, an
+    /// item with its own box and a later paragraph, a `<br>` paragraph — read
+    /// by every reader: a selection's copy (plain: each break a new line,
+    /// the code as written, the rule's dashes; RTF: the breaks as U+2028
+    /// inside their paragraphs), Copy section (the source as written),
+    /// search (a phrase across a break, the code's characters as written,
+    /// the item's lines), Source Edit's tint (one quote span, the code box
+    /// inside it) and print (`printedQuotedBody`: the same lines, the boxes
+    /// numbered for their ink, the item's box at its text).
+    @MainActor
+    func testEveryReaderReadsAQuoteWithBreaksCodeAndARule() throws {
+        let quote = ["> Run:  ", "> then\\", "> go", "> ```sh", "> echo \"a  b\"  ", "> ls<br>", "> ```",
+                     "> after  ", "> more", "> ***", "> - item<br>", ">   more", ">   ```", ">   x  ", ">   ```",
+                     ">   tail\\", ">   end", ">", "> last<br>line"].joined(separator: "\n")
+        let markdown = "# T\n\n" + quote + "\n\nafter"
+        let blocks = parse(markdown)
+        let rule = Self.dashRule
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600,
+                                                   math: nil)
+        let all = try XCTUnwrap(DocumentSelection.selectAll(rowCount: blocks.count,
+                                                            lengths: { measured.converted[blocks[$0].id]?.length ?? 0 }))
+        let parts = SelectionRows.parts(of: all, blocks: blocks, text: { measured.converted[$0.id] }, table: { _ in nil })
+        let copy = DocumentCopyBuilder.build(parts: parts)
+        XCTAssertEqual(copy.plain, "T\n\nRun:\nthen\ngo\necho \"a  b\"  \nls<br>\nafter\nmore\n\(rule)\n• item\n    more\n"
+                       + "x  \n    tail\n    end\n\nlast\nline\n\nafter")
+        let ls = MarkdownRenderer.lineBreak
+        XCTAssertEqual(copy.rtf.string, "T\n\nRun:\(ls)then\(ls)go\necho \"a  b\"  \nls<br>\nafter\(ls)more\n\(rule)\n"
+                       + "• item\(ls)more\nx  \n    tail\(ls)end\n\nlast\(ls)line\n\nafter")
+        let toc = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: try XCTUnwrap(toc.first), blocks: blocks),
+                       markdown, "Copy section: the source as written")
+        for (term, count) in [("Run: then go", 1), ("echo \"a  b\"", 1), ("ls<br>", 1), ("after more", 1), ("x  ", 1),
+                              ("item more", 1), ("tail end", 1), ("last line", 1), ("***", 0), ("then\\", 0)] {
+            XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: term, theme: theme).matchBlockIds.count, count,
+                           term)
+        }
+        let source = markdown as NSString
+        let tint = SourceTint.spans(for: blocks, lineStarts: SourceEditSupport.lineStarts(in: source), in: source)
+        XCTAssertEqual(tint.map { source.substring(with: $0.range) }, ["# T", quote])
+        XCTAssertEqual(tint.map(\.kind), [.heading, .quote])
+
+        let printed = MarkdownRenderer(theme: theme).printedQuotedBody(try content(markdown)).map { line -> String in
+            switch line {
+            case .blank: return "<blank>"
+            case .text(let text): return String(MarkdownRenderer.printedLines(text).characters)
+            case .formula(let latex, _, _): return "<$$\(latex)$$>"
+            case .code(let code, let indent, let box): return "<code \(box) \(indent > 0 ? "item" : "margin") \(code)>"
+            }
+        }
+        XCTAssertEqual(printed, ["Run:\(ls)then\(ls)go", "<code 0 margin echo \"a  b\"  \nls<br>>", "after\(ls)more", rule,
+                                 "• item\(ls)    more", "<code 1 item x  >", "    tail\(ls)    end", "<blank>",
+                                 "last\(ls)line"])
+    }
 }
