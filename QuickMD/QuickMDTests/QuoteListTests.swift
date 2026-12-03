@@ -1471,6 +1471,40 @@ final class QuoteListTests: XCTestCase {
                                          effectiveRange: nil) as? NSColor)
     }
 
+    /// The item after a quoted rule is an item: each shown line of the
+    /// body is ONE row of its list (`QuotedBodyLists`). The merge of the
+    /// rule branch with the release (a76afa3) read a rule's row twice, so
+    /// every line after a rule in a body with an item took the role of the
+    /// line before it: `> - a⏎>   ***⏎> - c` drew "    - c", the item's
+    /// paragraph text. GitHub: `<ul><li><p>a</p><hr></li><li><p>c</p></li></ul>`.
+    /// The rule branch alone (4495fee) and the release (no quoted rules)
+    /// drew "• c". With a hard break in the item, in an alert, and with the
+    /// rule at the margin.
+    func testAnItemAfterAQuotedRuleIsAnItem() throws {
+        let rule = Self.dashRule
+        for head in ["", "> [!NOTE]\n"] {
+            for (markdown, expected) in [
+                (head + "> - a\n>   ***\n> - c", ["• a", rule, "• c"]),
+                (head + "> - a  \n>   b\n>   ***\n> - c", ["• a\u{2028}b", rule, "• c"]),
+                (head + "> - a\n> ***\n> - c\n> 1. d", ["• a", rule, "• c", "1. d"]),
+            ] {
+                let body = try quoteBody(markdown)
+                XCTAssertEqual(lines(body).map { $0.trimmingCharacters(in: .whitespaces) }, expected,
+                               markdown.debugDescription)
+                let text = body.string as NSString
+                let first = body.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+                let c = text.range(of: "• c")
+                XCTAssertNotEqual(c.location, NSNotFound, markdown.debugDescription)
+                guard c.location != NSNotFound else { continue }
+                let style = body.attribute(.paragraphStyle, at: c.location, effectiveRange: nil) as? NSParagraphStyle
+                XCTAssertEqual(style?.firstLineHeadIndent ?? -1, first?.firstLineHeadIndent ?? -2, accuracy: 0.01,
+                               "\(markdown.debugDescription): c hangs as a does")
+                XCTAssertEqual(style?.headIndent ?? -1, first?.headIndent ?? -2, accuracy: 0.01,
+                               "\(markdown.debugDescription): c's text where a's is")
+            }
+        }
+    }
+
     /// A rule an item of the body owns is the item's, as outside a quote:
     /// GitHub `> - eta⏎>   ***` → `<blockquote><ul><li>eta<hr></li></ul></blockquote>`;
     /// `> - eta⏎>⏎>   ---⏎>⏎> - theta` → the `<hr>` inside the first `<li>`;

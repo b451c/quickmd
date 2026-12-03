@@ -1420,7 +1420,6 @@ struct MarkdownRenderer: Sendable {
                     lines.append(source)
                     lineOwners.append(owners[entry.first])
                     roles.append(owners[entry.first].map(Role.owned) ?? .text)
-                    roles.append(owners[entry.first].map(Role.owned) ?? .text)
                 case .text(let text):
                     if MarkdownRenderer.isListItem(text) {
                         lines.append(text)
