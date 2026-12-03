@@ -549,3 +549,26 @@ struct PrintedFormulaTextBlock<Formula: View>: View {
         }
     }
 }
+
+/// A quote's or an alert's fenced block on paper (1.17,
+/// `MarkdownRenderer.PrintedQuoteLine.code`): a printed code block without
+/// its label (`PrintableCodeBlockView`, `BlockLayout.PrintedCode`) — the
+/// same font, line height, ink, padding and box as code outside a quote,
+/// never larger (the lead's call: the window's 13 pt and 12 / 8 printed it
+/// bigger) — from `indent` to the column's end. Its box is that view's
+/// BACKGROUND shape, never a clip around the text, and its code keeps its
+/// ideal height (both in `PrintableCodeBlockView`). Its tokens take the
+/// window's colours (D52) from the quote's printed ink, box `box`
+/// (`PrintedCode.ink`); without an ink it prints plain.
+struct PrintedQuotedCodeBlock: View {
+    let code: String
+    let indent: CGFloat
+    let options: ExportOptions
+    var ink: PrintedCodeInk? = nil
+    var box = 0
+
+    var body: some View {
+        PrintableCodeBlockView(code: code, language: "", options: options, ink: ink, box: box)
+            .padding(.leading, indent)
+    }
+}

@@ -332,6 +332,50 @@ final class PrintedTextTests: XCTestCase {
         }
     }
 
+    /// The lead's clip check for the 1.17 quote kinds: a quote's code box
+    /// (`PrintedQuotedCodeBlock`: the printed code block, its box that
+    /// view's background shape) and a quoted rule's dash line with the text
+    /// after it — in a quote, under a quoted item and in an alert — each
+    /// block drawn at offsets from 0 to 60 pt, every 3rd in the standard
+    /// look (the quote's box, where K1 printed a quote white) and every
+    /// 10th in Auto light: every word printed, each tag in one ink (its
+    /// text's fill colour kept in the vector PDF); the code wraps. The box
+    /// itself is the printed code block's view, which the check above
+    /// draws at every offset ("C"); here it stands in the quote's stack,
+    /// on the quote's box. The code is plain text, so one ink is its colour
+    /// (a coloured fence's tokens have their own: `PrintedCodeTests`).
+    /// PrintedText.swift, where the quoted code box lives, holds no clip at
+    /// all (`testNoPrintedViewClipsAShapeOverText`).
+    func testAQuotesCodeBoxAndRuleKeepTheirTextAtEveryOffset() async throws {
+        let n = 12
+        let looks: [(ExportOptions, stride: Int)] = [
+            (.standard(), 3),
+            (.documentTheme(MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)), 10),
+        ]
+        let blocks: [(markdown: String, tags: [String])] = [
+            ("> ```text\n> \(words("QC", n))\n> ```\n> ***\n> \(words("QR", n))\n"
+                + "> - item\n>   ```text\n>   \(words("IC", n))\n>   ```\n>   ***\n>   \(words("IR", n))",
+             ["QC", "QR", "IC", "IR"]),
+            ("> [!NOTE]\n> ```text\n> \(words("AC", n))\n> ```\n> ***\n> \(words("AR", n))", ["AC", "AR"]),
+        ]
+        for (options, step) in looks {
+            for (markdown, tags) in blocks {
+                let document = await PDFExportManager.prepare(documentText: markdown + "\n", options: options)
+                let block = try XCTUnwrap(document.blocks.first)
+                for offset in stride(from: 0, through: 60, by: step).map({ CGFloat($0) }) {
+                    let view = MarkdownPrintableBlockView(block: block, options: options)
+                        .padding(.leading, offset)
+                        .frame(width: PDFExportManager.contentWidth)
+                        .fixedSize(horizontal: false, vertical: true)
+                    let all = try printedWords(view, origin: CGPoint(x: 40, y: 40))
+                    for tag in tags {
+                        assertOneInk(all, tag: tag, count: n, indent: offset)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - The rule, by scan
 
     /// A clip that shapes a ground or a line only, never a view that holds
@@ -1442,6 +1486,44 @@ final class PrintMeasureTests: XCTestCase {
         XCTAssertLessThan(most[0], 300 / 4, "a page or two of paragraphs, not the document")
     }
 
+    /// (7) and (8) with a quote that holds code (1.17, the quote's code
+    /// box): the quote is one block, laid out once per export — measured
+    /// once and drawn by the renderer that measured it, every slice of it
+    /// when its code takes pages (no renderer of its own) — and its text is
+    /// read as often whether it takes one page or several; quotes with code
+    /// all through a document keep a page's renderers, not the document's.
+    func testAQuoteWithCodeIsLaidOutOncePerExport() async throws {
+        var reads: [Int] = []
+        var pages: [Int] = []
+        for lines in [10, 160] {
+            let markdown = "Intro paragraph.\n\n> Before the code:\n> ```swift\n"
+                + (1...lines).map { "> let value\($0) = \($0)" }.joined(separator: "\n")
+                + "\n> ```\n> After the code.\n\n> [!NOTE]\n> ```\n> alert code\n> ```\n\nThe end."
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedText.layoutsWork.reset()
+            PrintedLayout.drawingRenderers.reset()
+            PrintedLayout.measured.reset()
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            pages.append(pdf.pageCount)
+            reads.append(PrintedText.layoutsWork.count)
+            XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count, "\(lines) lines: one layout per block")
+            XCTAssertEqual(PrintedLayout.drawingRenderers.count, 0, "\(lines) lines: no renderer of its own")
+        }
+        XCTAssertGreaterThan(pages[1], pages[0] + 1, "the long code takes pages")
+        XCTAssertEqual(reads[0], reads[1], "its text read as often on one page as on several")
+        var most: [Int] = []
+        for count in [150, 300] {
+            let markdown = (0..<count).map { "> Quote \($0):\n> ```\n> code \($0)\n> ```" }.joined(separator: "\n\n")
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedLayout.keptRenderers.reset()
+            XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+            most.append(PrintedLayout.keptRenderers.most)
+        }
+        XCTAssertEqual(most[0], most[1], "twice the quotes, the same renderers at once")
+        XCTAssertGreaterThan(most[0], 1)
+        XCTAssertLessThan(most[0], 150 / 4, "a page or two of quotes, not the document")
+    }
+
     /// (5) A table band the renderer gives no layout for (height 0) fails
     /// the export too (R4 of the rev-t8 review: the check could be dropped
     /// unseen): a table measured short by a band would print its rows over
@@ -1936,6 +2018,114 @@ final class PrintCutTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// Code in a quote or an alert prints in the code block's font and line
+    /// pitch, never larger (the lead's call, 1.17): read from the exported
+    /// PDF, by role — the two fonts equal, two lines apart alike. No size
+    /// or font named.
+    func testQuotedCodePrintsAsACodeBlockDoes() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let markdown = "```\ncb0000 = 1\ncb0001 = 2\n```\n\n> ```\n> cq0000 = 1\n> cq0001 = 2\n> ```\n\n"
+            + "> [!NOTE]\n> ```\n> ca0000 = 1\n> ca0001 = 2\n> ```\n"
+        for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+            let pdf = try await exported(markdown, options: options)
+            func found(_ word: String) throws -> (font: NSFont, bounds: CGRect) {
+                let selection = try XCTUnwrap(pdf.findString(word, withOptions: []).first, "\(label): \(word)")
+                let page = try XCTUnwrap(selection.pages.first)
+                let text = try XCTUnwrap(selection.attributedString)
+                let font = try XCTUnwrap(text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, "\(label): \(word)")
+                return (font, selection.bounds(for: page))
+            }
+            let block = (try found("cb0000"), try found("cb0001"))
+            for tag in ["cq", "ca"] {
+                let quoted = (try found("\(tag)0000"), try found("\(tag)0001"))
+                XCTAssertEqual(quoted.0.font.fontName, block.0.font.fontName, "\(label) \(tag): the code block's font")
+                XCTAssertEqual(quoted.0.font.pointSize, block.0.font.pointSize, accuracy: 0.01,
+                               "\(label) \(tag): the code block's size")
+                XCTAssertEqual(quoted.0.bounds.minY - quoted.1.bounds.minY, block.0.bounds.minY - block.1.bounds.minY,
+                               accuracy: 0.01, "\(label) \(tag): the code block's line pitch")
+            }
+        }
+    }
+
+    /// A quote's code block (1.17) taller than a page is cut between its
+    /// lines as a code block is: every line printed once and in order, the
+    /// pages' text holding each once — the standard look and a dark theme.
+    func testAQuotesCodeBlockTallerThanAPageIsCutBetweenItsLines() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let lines = words("qk", 140)
+        let markdown = "> A quote with a long listing:\n>\n> ```swift\n"
+            + lines.map { "> let \($0) = \"s\" + 1" }.joined(separator: "\n") + "\n> ```\n> After the listing.\n"
+        for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+            let pdf = try await exported(markdown, options: options)
+            XCTAssertGreaterThan(pdf.pageCount, 1, label)
+            assertTextHoldsEachOnce("\(label) quoted code", pdf, groups: [lines])
+            let printed = try printedPages(in: pdf, words: lines)
+            XCTAssertEqual(lines.filter { printed[$0]?.count != 1 }, [], "\(label): every code line printed once")
+            let pages = lines.compactMap { printed[$0]?.first }
+            XCTAssertEqual(pages, pages.sorted(), "\(label): in order")
+            XCTAssertGreaterThan(Set(pages).count, 1, "\(label): over pages")
+        }
+    }
+
+    /// A quote taller than a page with a short code block, moved line by
+    /// line across the page's end: the page ends before the box, between
+    /// two of its lines or after it, every line printed once — and no page
+    /// holds a strip of the box without a line of it (the box's fill read
+    /// in a dark theme, against the page's ground, beside its short lines).
+    func testAShortQuotedCodeBlockAtAPageEndLeavesNoStripOfItsBox() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let box = words("qb", 3)
+        let paragraphs = words("qp", 30)
+        var boxRowsSeen = 0
+        for shift in 0..<12 {
+            var lines = ["> A quote taller than a page, short lines only.", ">"]
+            if shift > 0 { lines += (1..<shift).map { "> Shift \($0).\\" } + ["> Shift \(shift).", ">"] }
+            for (index, word) in paragraphs.enumerated() {
+                lines += ["> Paragraph \(word) is short,\\", "> on two lines.", ">"]
+                if index == 7 { lines += ["> ```sh"] + box.map { "> echo \($0)" } + ["> ```", ">"] }
+            }
+            let markdown = lines.joined(separator: "\n") + "\n> The end.\n"
+            for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+                let at = "\(label), shift \(shift)"
+                let pdf = try await exported(markdown, options: options)
+                XCTAssertGreaterThan(pdf.pageCount, 1, at)
+                assertTextHoldsEachOnce(at, pdf, groups: [box, paragraphs])
+                let printed = try printedPages(in: pdf, words: box)
+                XCTAssertEqual(box.filter { printed[$0]?.count != 1 }, [], "\(at): every code line printed once")
+                guard label == "Nord" else { continue }
+                // Where on each page the box's fill is: a column inside the
+                // box, right of its lines and of every paragraph line.
+                for index in 0..<pdf.pageCount {
+                    let page = try Grey(pdf, page: index)
+                    let ground = Int(page.bytes[8 * page.width + 8])
+                    let column = Int(560 * Grey.scale)
+                    var strips: [(bottom: CGFloat, top: CGFloat)] = []
+                    for row in 0..<page.height
+                    where abs(Int(page.bytes[(page.height - 1 - row) * page.width + column]) - ground) > 4 {
+                        let y = CGFloat(row) / Grey.scale
+                        if let last = strips.last, y - last.top <= 1 {
+                            strips[strips.count - 1].top = y
+                        } else {
+                            strips.append((y, y))
+                        }
+                    }
+                    let lineBounds = box.flatMap { word in
+                        pdf.findString(word, withOptions: []).compactMap { selection -> CGRect? in
+                            guard let found = selection.pages.first, pdf.index(for: found) == index else { return nil }
+                            return selection.bounds(for: found)
+                        }
+                    }
+                    for strip in strips {
+                        boxRowsSeen += 1
+                        XCTAssertTrue(lineBounds.contains { $0.midY >= strip.bottom && $0.midY <= strip.top },
+                                      "\(at), page \(index + 1): a strip of the box (\(strip)) without a line of it")
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(boxRowsSeen, 0, "the box's fill is read")
     }
 
     /// A page drawn in grey at `scale` pixels per point (US Letter).

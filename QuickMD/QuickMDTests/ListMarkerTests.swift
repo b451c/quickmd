@@ -558,11 +558,19 @@ final class ListMarkerTests: XCTestCase {
             }
             return String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters)
         }
+        // In a quote a tab counts from the SOURCE line (`expandingQuoteTabs`):
+        // after `> - ` a tab spans four columns, so `> -␣⇥a` and `> -␣␣⇥a`
+        // have five after the marker — the content's own indentation, as
+        // `> -␣␣␣␣␣a` (CommonMark; until the tab was counted from the body's
+        // margin they read as one space).
+        let fiveInAQuote: Set = ["- \ta", "-  \ta"]
         for (written, oneSpace) in cases {
             for markdown in written {
                 XCTAssertEqual(try rows("Intro\n\n" + markdown), try rows("Intro\n\n" + oneSpace), markdown.debugDescription)
                 XCTAssertEqual(try firstTextX(markdown), try firstTextX(oneSpace), markdown.debugDescription)
-                XCTAssertEqual(try quoted("> " + markdown), try quoted("> " + oneSpace), markdown.debugDescription)
+                XCTAssertEqual(try quoted("> " + markdown),
+                               try quoted("> " + (fiveInAQuote.contains(markdown) ? "-     a" : oneSpace)),
+                               markdown.debugDescription)
             }
         }
         // The content column is unchanged: `b` at it is the item's paragraph
@@ -703,14 +711,15 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("- a\n\n  b\n      ---"), ["• a", "b ---"])
         XCTAssertEqual(try rows("- a\n    ***"), try rows("- a\n  ***"), "two columns past the content: a rule")
         XCTAssertEqual(try rows("1. a\n\n    ***"), try rows("1. a\n\n   ***"), "one column past the content: a rule")
-        // In a quote: from its body (a quote draws a rule line as its text,
-        // on a line of its own); a lazy line from the margin.
+        // In a quote: from its body (a quote draws a rule line as the dash
+        // rule since 1.17, on a line of its own); a lazy line from the margin.
         XCTAssertEqual(try quoted("> c\n>     ***\n> d"), "c *** d")
         XCTAssertEqual(try quoted("> [!NOTE]\n> c\n>     ---"), "c ---")
         XCTAssertEqual(try quoted("> c\n    ***"), "c ***")
         XCTAssertEqual(try quoted("> - a\n>       ***"), "• a ***")
-        XCTAssertEqual(try quoted("> c\n>    ***"), "c\n   ***", "three columns: a line of its own, as before")
-        XCTAssertEqual(try quoted("> - a\n>     ***"), "• a\n    ***", "two columns past the item's content: as before")
+        XCTAssertEqual(try quoted("> c\n>    ***"), "c\n" + String(repeating: "─", count: 32), "three columns: a line of its own, as before")
+        XCTAssertEqual(try quoted("> - a\n>     ***"), "• a\n    " + String(repeating: "─", count: 32),
+                       "two columns past the item's content: as before")
         XCTAssertEqual(try quoted("> c\n>\n>     ***"), "c\n \n    ***", "no paragraph above: as before")
         // …and a rule line the body's item reaches stays that item's line,
         // drawn at its text (`ListNesting.read`), as two columns closer.
@@ -781,12 +790,15 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quoted("> [!NOTE]\n> c\n>     ~~~\n> d"), "c ~~~ d")
         XCTAssertEqual(try quoted("> c\n    ```"), "c ```")
         XCTAssertEqual(try quoted("> c\n>     ```\n>\n>\n> d"), "c ```\n \nd", "no fence keeps the blank lines")
-        XCTAssertEqual(try quoted("> 1. a\n>\n>     ```\n>     x\n>     ```"), "1. a\n \n    x",
+        // A fence one column past the quoted item's text: as before, the
+        // quote's code box (1.17), which stands at the item's text — its
+        // line "x", no indent characters.
+        XCTAssertEqual(try quoted("> 1. a\n>\n>     ```\n>     x\n>     ```"), "1. a\n \nx",
                        "a fence one column past the quoted item's text: as before")
         // …its code stays code: a list line in it is no item, its blank
         // lines are not one (the body's fence, read from the item's text).
         XCTAssertTrue(try quoted("> 1. a\n>\n>     ```\n>     - b\n>     ```").contains("- b"))
-        XCTAssertTrue(try quoted("> 1. a\n>\n>     ```\n>     x\n>\n>\n>     y\n>     ```").contains("\n \n \n"))
+        XCTAssertTrue(try quoted("> 1. a\n>\n>     ```\n>     x\n>\n>\n>     y\n>     ```").contains("x\n\n\ny"))
         // In a footnote: from the note's content.
         let note = try XCTUnwrap(textOf(try XCTUnwrap(parse("Text[^1]\n\n[^1]: note\n        ```\n        more").last)))
         XCTAssertTrue(String(note.characters).contains("1. note ``` more"), String(note.characters))
@@ -828,8 +840,9 @@ final class ListMarkerTests: XCTestCase {
                                  (">\t- a\n>\t  ***", ">   - a\n>     ***")] {
             XCTAssertEqual(try quotedBody(tabbed), try quotedBody(spaced), tabbed.debugDescription)
         }
-        XCTAssertEqual(try quotedBody("> a\n>\t***"), "a\n  ***", "the rule's line of its own")
-        XCTAssertEqual(try quotedBody("> - a\n>\t  ***"), "• a\n    ***", "the item's rule line")
+        // (A quote draws a rule line as the dash rule since 1.17.)
+        XCTAssertEqual(try quotedBody("> a\n>\t***"), "a\n" + String(repeating: "─", count: 32), "the rule's line of its own")
+        XCTAssertEqual(try quotedBody("> - a\n>\t  ***"), "• a\n    " + String(repeating: "─", count: 32), "the item's rule line")
         XCTAssertFalse(try lastBlockDefinesX(">\t```\n> [x]: http://e.com\n>\t```\n\n[x]"), "in the quote's code")
         XCTAssertFalse(try lastBlockDefinesX(">   ```\n> [x]: http://e.com\n>   ```\n\n[x]"))
         // After the closed fence a definition starts the quote's paragraph.
@@ -880,7 +893,8 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quotedBody("> - a\n    - - -"), "• a - - -")
         XCTAssertEqual(try quotedBody("> > - a\n>     ***"), "• a ***")
         XCTAssertEqual(try quotedBody("> c\n    ***"), "c ***")
-        XCTAssertEqual(try quotedBody("> - a\n>     ***"), "• a\n    ***", "with its marker: the item's rule line")
+        XCTAssertEqual(try quotedBody("> - a\n>     ***"), "• a\n    " + String(repeating: "─", count: 32),
+                       "with its marker: the item's rule line (the dash rule since 1.17)")
     }
 
     /// The definitions pre-pass reads a lazy line of a quote's paragraph as
@@ -898,6 +912,11 @@ final class ListMarkerTests: XCTestCase {
             XCTAssertFalse(try lastBlockDefinesX(markdown), lazy)
         }
         XCTAssertTrue(try lastBlockDefinesX("> - a\n    ```\n> c\n\n[x]: http://e.com\n\n[x]"))
+        // The lazy fence's shape is the item's text (GitHub "a ```"), never
+        // a fence the body opens under the item, nor one its item's end
+        // ends (`lazyQuoteLine`).
+        XCTAssertEqual(try quotedBody("> - a\n    ```\n> b"), "• a ``` b")
+        XCTAssertEqual(try quotedBody("> - a\n    ~~~~ js\n>   b"), "• a ~~~~ js b")
     }
 
     /// What the quote's indent checks cost (review: the body's items read

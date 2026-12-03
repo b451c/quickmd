@@ -1111,6 +1111,48 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
+    /// A quote's or an alert's code box is a `Text` of its own on paper
+    /// (`PrintedQuotedCodeBlock`), so it is a unit with no link
+    /// (`units(of:)` follows the print view): nothing in the code is ever
+    /// annotated — link syntax there is code —, and a link beside the box
+    /// whose words the code holds too is placed on its OWN words, the box
+    /// before it or after it, in a quote, an alert and under a quoted item.
+    /// A link on the line after a quoted rule, and one in the paragraph
+    /// after a rule, are placed on their words. Before (the merge a76afa3):
+    /// the box drew text no unit listed, so "docs" was found twice for one
+    /// unit and the link got no annotation.
+    func testALinkBesideAQuotesCodeIsOnItsOwnWords() async throws {
+        let cases: [(markdown: String, url: String, word: String, nth: Int)] = [
+            ("> ```\n> docs\n> ```\n> [docs](https://example.com/after)", "https://example.com/after", "docs", 1),
+            ("> [docs](https://example.com/before)\n> ```\n> docs\n> ```", "https://example.com/before", "docs", 0),
+            ("> [!NOTE]\n> ```sh\n> open docs\n> ```\n> open [docs](https://example.com/alert)",
+             "https://example.com/alert", "docs", 1),
+            ("> - [docs](https://example.com/item)\n>   ```\n>   docs\n>   ```", "https://example.com/item", "docs", 0),
+            ("> ```js\n> // see the guide\n> ```\n> see the [guide](https://example.com/guide)",
+             "https://example.com/guide", "guide", 1),
+            ("> ***\n> [rule](https://example.com/rule) after the rule", "https://example.com/rule", "rule", 0),
+            ("> text\n> ***\n> see [docs](https://example.com/rule2)", "https://example.com/rule2", "docs", 0),
+        ]
+        for item in cases {
+            let pdf = try await export(item.markdown)
+            let found = links(in: pdf)
+            XCTAssertEqual(found.map { $0.url?.absoluteString }, [item.url], item.markdown)
+            guard let link = found.first else { continue }
+            XCTAssertEqual(link.words, item.word, item.markdown)
+            let places = places(of: item.word, in: pdf)
+            XCTAssertGreaterThan(places.count, item.nth, item.markdown)
+            for (index, place) in places.enumerated() {
+                XCTAssertEqual(covers(link, place), index == item.nth, "\(item.markdown): occurrence \(index)")
+            }
+        }
+        // Link syntax inside a quote's code is code: no annotation.
+        for markdown in ["> ```\n> see [docs](https://example.com/code) and https://example.com/bare\n> ```",
+                         "> [!TIP]\n> ```md\n> [docs](https://example.com/code)\n> ```\n> plain text"] {
+            let pdf = try await export(markdown)
+            XCTAssertEqual(links(in: pdf).count, 0, markdown)
+        }
+    }
+
     // MARK: - CJK, compatibility forms, rare repeats
 
     /// PDFKit reads many CJK ideographs back as radicals (大 as ⼤ U+2F24, 文

@@ -463,7 +463,12 @@ final class HeadingsInItemsTests: XCTestCase {
         // As in release.
         XCTAssertEqual(code(parse("```\nx\n[r]: https://example.com\ny\n\n[z][r]")),
                        [":x\n[r]: https://example.com\ny\n\n[z][r]"])
-        XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["``` x y", "z"])
+        // A quote's fence is its code block since 1.17 (D49), and the
+        // definition without `>` ends the quote in both passes (R1): the
+        // code "x", then a new quote "y" (CommonMark); the definition is
+        // still taken. (The release, and this branch until R1, drew one
+        // quote, the definition's neighbours its code: "x\ny".)
+        XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["x", "y", "z"])
     }
 
     /// rev-t5a on f67c4fb, 2 — the lead's decision, a deliberate difference
@@ -574,13 +579,16 @@ final class HeadingsInItemsTests: XCTestCase {
     /// (`fences`), reports the same lines in the same way. Over this file's
     /// inputs and a generated mix of every block kind inside and after
     /// items at several indents, with lazy lines (`NestingMix`, a fixed
-    /// seed), the open items of the two nestings are the same at every
+    /// seed; since the merge of the quote branches also a quote's fenced
+    /// blocks and rules, `quotePieces`), the open items of the two nestings
+    /// are the same at every
     /// source line (`MarkdownBlockParser.NestingTrace`), with no exception:
     /// a definition among a definition list's lines too (rev-hi rounds
     /// three and four, `testTheRoundTwoExceptionAgreesAndDrawsAsRelease`).
     func testBothPassesOwnEveryLineAlike() {
         var checked = 0
-        for markdown in NestingMix.fixtures + NestingMix.documents(1_200) {
+        var quoteLines = 0
+        for markdown in NestingMix.fixtures + NestingMix.documents(1_200) + NestingMix.quoteDocuments(400) {
             let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
             // Both read every line from the first one past the front matter.
             XCTAssertEqual(trace.loop.count, trace.prePass.count, markdown)
@@ -588,9 +596,15 @@ final class HeadingsInItemsTests: XCTestCase {
                 return XCTFail("line \(disagreement.line): pre-pass \(disagreement.prePass), block loop "
                                + "\(disagreement.loop) in\n\(markdown)")
             }
+            if let line = NestingMix.firstQuoteGroupDisagreement(trace) {
+                return XCTFail("line \(line): the passes group it with the quote line before it differently in\n"
+                               + markdown)
+            }
             checked += trace.loop.count
+            quoteLines += trace.loopQuoteGroups.count
         }
         XCTAssertGreaterThan(checked, 10_000)
+        XCTAssertGreaterThan(quoteLines, 1_000, "quote lines compared")
     }
 
     /// The definition list's blocks of `markdown` as drawn (the footnote
@@ -1400,6 +1414,30 @@ private enum NestingMix {
         // The blank given back after a footnote among a list's lines is the
         // list's: no nesting hears it (the item line after the list).
         "  </details>\n      - a\n        Term\n        : d2\n        [^1]: n\n\n        : d3\n      - x\n   /u",
+        // A quote's fenced block and rule (1.17, the quote branches): closed,
+        // unclosed (a line without `>` ends the quote, never lazy code),
+        // after a quote's list line, in an alert, in an item, with a hard
+        // break before and after, a definition in the code.
+        "> ```\n> x\n> ```\nafter\n- b",
+        "> ```\n> x\nlazy\n- b\n  ```\n  y\ntop\n  ```",
+        "> - a\n> ```\n> x\n> ```\n- b\n  > ```\n  > - y",
+        "> [!NOTE]\n> ```js\n> x\n> ```\n> after\n\n- c\n  > [!TIP]\n  > ```\n  > z\nlazy",
+        "- a\n  > ```\n  > x\n  > ```\n  > ***\n  > - b\n- c\n  ```\n  y\ntop\n  ```",
+        "- a\n  > ```\n  > - x\n  > ```\nlazy\n  > ***\n- b",
+        "> ***\n> - a\n>   ***\n- b\n> ---\n> text\n> ---",
+        "- a\n  > text\n  > ---\n  > ```\n  > [r]: https://e.com\n  > ```\n\n[z][r]",
+        "> ```\n> code\n\n- after blank\n  ```\n  x\ntop\n  ```",
+        "1. a\n   > - b\n   >   ```\n   >   x\n   >   ```\n   >   c\n   > 2. y\n2. z\n   ```\n   w\ntop\n   ```",
+        "- a\n  > b  \n  > ```\n  > x  \n  > ```\n  > c\\\n  > d<br>\n  > ***\nlazy\n  ```\n  e\ntop\n  ```",
+        "> ~~~\n> ```\n> ~~~\n> ```\n- x\n  ~~~\n  y\ntop\n  ~~~",
+        "- a\n  > ```\n  > x\nlazy\n  > y\n- b",
+        // A definition without `>` in a quote's fence ends the quote (R1).
+        "> ```\n> x\n[r]: http://lz\n> [s]: http://s\n> y\n> ```\n\n[r] [s]",
+        "- i\n  > ```\n  > x\n[r]: http://lz\n  > y\n- j",
+        "- o\n  - i\n    > ```\n    > x\n  [r]: http://lz\n    > y\n  - j",
+        "- i\n  > ```\n  > x\n[^n]: N\n  > y\n- j\n\nc[^n]",
+        // A quoted item's fence ends where its item does (R3).
+        "> - a\n>   ```\n>   x\n> b\n- c\n  > - d\n  >   ```\n  > e\n  - f",
     ]
 
     static let pieces: [[String]] = [
@@ -1438,11 +1476,31 @@ private enum NestingMix {
         ["- [^1]: n", "  ==="],
         ["***"], ["text"], ["text", "^lazy"], ["text  ", "^after break"], ["    code"],
     ]
+    /// A quote's fenced blocks and rules (1.17), mixed with `pieces` by
+    /// `quoteDocuments`: closed and unclosed, after a quote's list line, in
+    /// an alert, a lazy line after one, hard breaks beside them.
+    static let quotePieces: [[String]] = [
+        ["> ```", "> code", "> ```"], ["> ```", "> code"], ["> ```", "> code", "^lazy"],
+        ["> - a", "> ```", "> x", "> ```"], ["> - a", ">   ```", ">   - x", ">   ```", ">   b", "> 2. y"],
+        ["> [!NOTE]", "> ```js", "> x", "> ```"], ["> [!NOTE]", "> ~~~", "> x"], ["> ***"], ["> - - -"],
+        ["> text", "> ***", "> - a"], ["> text", "> ---"], ["> - a", "> ---"], ["> a  ", "> ```", "> x", "> ```", "> b\\", "> c"],
+        ["> ```", "> [r]: https://e.com", "> ```"], ["> > ```", "> > x", "> ```"],
+    ]
     static let indents = [0, 0, 2, 2, 3, 4, 5, 6]
 
     /// The first `count` documents of the mix.
     static func documents(_ count: Int) -> [String] {
-        var state: UInt64 = 0x517c_c1b7_2722_0a95
+        documents(count, from: pieces, seed: 0x517c_c1b7_2722_0a95)
+    }
+
+    /// `count` documents of `pieces` and `quotePieces` (a seed of their own:
+    /// `documents` stays the mix it was).
+    static func quoteDocuments(_ count: Int) -> [String] {
+        documents(count, from: pieces + quotePieces + quotePieces, seed: 0x2545_f491_4f6c_dd1d)
+    }
+
+    private static func documents(_ count: Int, from pieces: [[String]], seed: UInt64) -> [String] {
+        var state: UInt64 = seed
         func next(_ bound: Int) -> Int {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int((state >> 33) % UInt64(bound))
@@ -1461,6 +1519,19 @@ private enum NestingMix {
     }
 
     /// The first source line where the two nestings' open items differ.
+    /// The first line both passes read into a quote group whose grouping
+    /// with the quote line before it (both passes read that one too)
+    /// differs: one pass ends the quote between them, the other does not.
+    static func firstQuoteGroupDisagreement(_ trace: MarkdownBlockParser.NestingTrace) -> Int? {
+        let lines = trace.prePassQuoteGroups.keys.filter { trace.loopQuoteGroups[$0] != nil }.sorted()
+        for (previous, line) in zip(lines, lines.dropFirst()) {
+            let prePass = trace.prePassQuoteGroups[line] == trace.prePassQuoteGroups[previous]
+            let loop = trace.loopQuoteGroups[line] == trace.loopQuoteGroups[previous]
+            if prePass != loop { return line }
+        }
+        return nil
+    }
+
     static func firstDisagreement(_ trace: MarkdownBlockParser.NestingTrace)
         -> (line: Int, prePass: [ListNesting.Owner], loop: [ListNesting.Owner])? {
         for line in trace.loop.keys.sorted() {

@@ -33,7 +33,79 @@ extension AttributeScopes {
         /// The note a footnote list line starts (`FootnoteNoteAttribute`,
         /// set by the parser on the note's "N. ").
         let footnoteNote: FootnoteNoteAttribute
+        /// The lines of a fenced block in a quote's or an alert's body
+        /// (`QuotedCodeAttribute`: the box they stand on, 1.17).
+        let quotedCode: QuotedCodeAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
+}
+
+// MARK: - The box of a fenced block inside a quote or an alert (1.17)
+
+/// On every character of a fenced block's lines in a quote's or an alert's
+/// body (`MarkdownRenderer.quotedCode`), their newlines included: the box
+/// they stand on. One box object per block, so two blocks one after the
+/// other are two runs.
+enum QuotedCodeAttribute: AttributedStringKey {
+    typealias Value = QuotedCodeBox
+    static let name = "qmdQuotedCode"
+}
+
+extension NSAttributedString.Key {
+    /// `QuotedCodeAttribute` in a text view's string.
+    static let quotedCode = NSAttributedString.Key(QuotedCodeAttribute.name)
+}
+
+/// How a quoted fenced block's box looks and where it stands, all at the
+/// string's zoom (`BlockLayout.QuotedCode`). The box is drawn, never laid
+/// out (`DocumentSelectionLayoutManager.drawQuotedCodeBoxes`); what it needs
+/// of the layout is in the string: the horizontal padding as the lines'
+/// paragraph indents, the vertical padding added by the ONE line rule
+/// (`TaskBoxLine`, through `padding(in:line:)`) to the box's first and last
+/// line fragments — so the view, its measuring stack and the measurer lay
+/// it out alike, also where the box opens or closes the text (where TextKit
+/// drops paragraph spacing).
+final class QuotedCodeBox: NSObject, @unchecked Sendable {
+    /// The box's fill (`theme.codeBackgroundColor`): resolved where it is
+    /// drawn, under the view's appearance.
+    let fill: NSColor
+    /// Where the box starts: 0 at the body's margin, the item's text x for a
+    /// block a list item of the body owns.
+    let leading: CGFloat
+    let verticalPadding: CGFloat
+    let cornerRadius: CGFloat
+    /// The fence's info string: the converter paints the code block's token
+    /// colours by it (`BlockTextConverter.paintingQuotedCode`).
+    let language: String
+
+    init(fill: NSColor, leading: CGFloat, verticalPadding: CGFloat, cornerRadius: CGFloat, language: String) {
+        self.fill = fill
+        self.leading = leading
+        self.verticalPadding = verticalPadding
+        self.cornerRadius = cornerRadius
+        self.language = language
+    }
+
+    /// What the line fragment of `line` (characters of `storage`) adds for a
+    /// box: its top padding when it is the box's first line, its bottom
+    /// padding when it is its last (both for a one-line box); nil for a
+    /// line of no box, or one inside it. A line that starts with a boxed
+    /// character is a line of that box (its lines are paragraphs of their
+    /// own); it opens the box when the character before it is not the
+    /// box's, and closes it when the character after it is not (the row's
+    /// separator after the block's last line has no box). Three attribute
+    /// lookups at most, so the cost per line does not grow with the box.
+    static func padding(in storage: NSAttributedString, line: NSRange) -> (top: CGFloat, bottom: CGFloat)? {
+        guard line.length > 0, line.location < storage.length,
+              let box = storage.attribute(.quotedCode, at: line.location, effectiveRange: nil) as? QuotedCodeBox
+        else { return nil }
+        func isBox(_ index: Int) -> Bool {
+            index >= 0 && index < storage.length
+                && (storage.attribute(.quotedCode, at: index, effectiveRange: nil) as? QuotedCodeBox) === box
+        }
+        let top = isBox(line.location - 1) ? 0 : box.verticalPadding
+        let bottom = isBox(NSMaxRange(line)) ? 0 : box.verticalPadding
+        return top == 0 && bottom == 0 ? nil : (top, bottom)
+    }
 }

@@ -1459,6 +1459,8 @@ final class PrintedListTests: XCTestCase {
                     }
                 case .formula:
                     EmptyView()
+                case .code(let code, let indent, _):
+                    PrintedQuotedCodeBlock(code: code, indent: indent, options: .standard())
                 }
             }
         }

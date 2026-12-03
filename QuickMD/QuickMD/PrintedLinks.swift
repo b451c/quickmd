@@ -420,11 +420,18 @@ enum PrintedLinks {
             // (`PrintedText.quoteRuns`); an alert's title first, a `Text` of
             // its own (a body `[Note](…)` is then the second "Note", by
             // reading order — not "Note" twice, left unplaced).
+            // A fenced block's code (1.17) is the `Text` of its printed code
+            // box (`PrintedQuotedCodeBlock`, no label): a unit with no link,
+            // so a link's words that its code holds too are told apart by
+            // reading order, never left unplaced or placed in the code.
             var title: [(AttributedString, Unit.Band?)] = []
             if case .alert(let kind, _) = block.content { title = [(AttributedString(kind.title), nil)] }
             strings = title + PrintedText.quoteRuns(renderer.printedQuotedBody(content)).compactMap { line in
-                if case .text(let text) = line { return (text, nil) }
-                return nil
+                switch line {
+                case .text(let text): return (text, nil)
+                case .code(let code, _, _): return (AttributedString(code), nil)
+                case .blank, .formula: return nil
+                }
             }
         case .table(let headers, let rows, _, let style):
             if style == .properties {

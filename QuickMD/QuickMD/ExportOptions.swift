@@ -413,7 +413,11 @@ struct PrintPalette {
 /// pages are what they were. What the window draws plain (a bare fence, a
 /// plain-text word: `colorsCodeTokens`) prints `Text(code)` exactly as
 /// before, and so does a diagram's fallback code (the window never shows it
-/// as a coloured code block).
+/// as a coloured code block). A fenced block in a quote's or an alert's body
+/// (1.17, `PrintedQuotedCodeBlock`) is a printed code block too, and takes
+/// its tokens the same way (D52: "every exported PDF has the window's syntax
+/// colours"; the window paints them with `BlockTextConverter
+/// .paintingQuotedCode`, from the same token list).
 enum PrintedCode {
 
     /// `code` with its tokens in `theme`'s roles (SwiftUI colours; nothing
@@ -457,10 +461,29 @@ enum PrintedCode {
     /// the end, the strings of a long document's code stood beside the
     /// page-bounded renderers: 7.8 MB per 3 000-line Swift block, about
     /// 36x its source (review rev-pc).
+    ///
+    /// A quote or an alert: the colours of each fenced block of its body, in
+    /// the body's order (`PrintedCodeInk.colours(ofBox:)`), read from the
+    /// body's lines (`MarkdownRenderer.quotedBodyLines`, the reading the
+    /// printed body's `.code` lines come from) — nil when none of them has
+    /// a token. A body with no fence pays one byte scan.
     static func ink(for block: MarkdownBlock, options: ExportOptions) -> PrintedCodeInk? {
-        guard case .codeBlock(let code, let language) = block.content,
-              let text = text(code, language: language, theme: options.theme) else { return nil }
-        return PrintedCodeInk(text)
+        switch block.content {
+        case .codeBlock(let code, let language):
+            return text(code, language: language, theme: options.theme).map { PrintedCodeInk($0) }
+        case .blockquote(let content, _), .alert(_, let content):
+            guard MarkdownRenderer.containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
+                    || MarkdownRenderer.containsRun(of: UInt8(ascii: "~"), count: 3, in: content) else { return nil }
+            var boxes: [AttributedString?] = []
+            for case .code(let lines, let language) in MarkdownRenderer.quotedBodyLines(content) {
+                let code = MarkdownRenderer.quotedCodeLines(lines).joined(separator: "\n")
+                boxes.append(text(code, language: language, theme: options.theme))
+            }
+            guard boxes.contains(where: { $0 != nil }) else { return nil }
+            return PrintedCodeInk(boxes: boxes)
+        default:
+            return nil
+        }
     }
 
     /// The code text of a printed code box (`PrintableCodeBlockView`): the
@@ -469,19 +492,35 @@ enum PrintedCode {
     /// tokens' own colours override.
     static func codeText(_ code: String, colours: AttributedString?, options: ExportOptions) -> some View {
         (colours.map { Text($0) } ?? Text(code))
-            .font(options.theme.fonts.swiftUI(size: 11, monospaced: true))
+            .font(options.theme.fonts.swiftUI(size: BlockLayout.PrintedCode.fontSize, monospaced: true))
             .foregroundColor(options.palette.codeText)
     }
 }
 
-/// One code block's printed ink (`PrintedCode.ink`): a class, so the block's
-/// view and its renderer share the one coloured string and it goes when the
+/// One block's printed ink (`PrintedCode.ink`): a class, so the block's
+/// view and its renderer share the coloured strings and they go when the
 /// renderer goes.
 final class PrintedCodeInk {
-    let text: AttributedString
+    /// The coloured code of each code box the block prints, in order: a
+    /// code block's one; each fenced block of a quote's or an alert's body
+    /// (nil: that one prints plain).
+    let boxes: [AttributedString?]
 
-    init(_ text: AttributedString) {
-        self.text = text
+    /// A code block's coloured code.
+    var text: AttributedString? { boxes.first ?? nil }
+
+    /// The colours of box `box` (`PrintedQuoteLine.code`'s), nil to print
+    /// it plain.
+    func colours(ofBox box: Int) -> AttributedString? {
+        boxes.indices.contains(box) ? boxes[box] : nil
+    }
+
+    convenience init(_ text: AttributedString) {
+        self.init(boxes: [text])
+    }
+
+    init(boxes: [AttributedString?]) {
+        self.boxes = boxes
         #if DEBUG
         PrintedCodeInk.made.record()
         PrintedCodeInk.alive.up()
