@@ -1465,7 +1465,8 @@ final class PrintedListTests: XCTestCase {
                     PrintedTextBlock(attributed: text, column: quoteWidth) { text, _ in
                         Text(MarkdownRenderer.printedLines(text))
                     }
-                    .padding(.top, BlockLayout.QuotedHeading.printedAbove)
+                    .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
+                    .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
                 }
             }
         }

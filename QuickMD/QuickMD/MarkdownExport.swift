@@ -833,13 +833,15 @@ struct PrintableBlockquoteView: View {
                     .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                     .foregroundColor(palette.quoteText)
                 case .heading(let text, let level):
-                    // A heading (1.17): its own look, its air above it.
+                    // A heading (1.17): its own look, the window's air
+                    // around it at print's size.
                     PrintedTextBlock(attributed: text, column: maxWidth) {
                         PrintableMath.text(from: $0, palette: palette, fontSize: renderer.headerFontSize(level: level),
                                            maxWidth: $1)
                     }
                     .foregroundColor(palette.text)
-                    .padding(.top, BlockLayout.QuotedHeading.printedAbove)
+                    .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
+                    .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
                 case .formula(let latex, let followsDisplay, let indent):
                     // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
@@ -903,14 +905,16 @@ struct PrintableAlertView: View {
                     .font(renderer.theme.fonts.swiftUI(size: 12))
                     .foregroundColor(palette.alertText)
                 case .heading(let text, let level):
-                    // A heading (1.17): its own look, its air above it.
+                    // A heading (1.17): its own look, the window's air
+                    // around it at print's size.
                     PrintedTextBlock(attributed: text,
                                      column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)) {
                         PrintableMath.text(from: $0, palette: palette, fontSize: renderer.headerFontSize(level: level),
                                            maxWidth: $1, ground: ground)
                     }
                     .foregroundColor(palette.alertText)
-                    .padding(.top, BlockLayout.QuotedHeading.printedAbove)
+                    .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
+                    .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
                 case .formula(let latex, let followsDisplay, let indent):
                     // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette,

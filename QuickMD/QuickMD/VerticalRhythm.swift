@@ -150,9 +150,19 @@ extension BlockLayout {
         /// Whole points, never negative.
         static func above(_ row: Row, after previous: Row?, fontScale: CGFloat) -> CGFloat {
             guard let previous, !row.joinsPrevious else { return 0 }
+            let (target, optical) = target(after: previous.role, for: row.role)
+            let air = optical ? previous.edges.inkBelow + row.edges.inkAbove
+                              : previous.edges.boxBelow + row.edges.boxAbove
+            return max(0, (target * unit(fontScale: fontScale) - air).rounded())
+        }
+
+        /// The gap a pair of blocks asks for, in units, and whether it is
+        /// measured optically (`above`; a quote's headings too,
+        /// `quotedHeading`): the ONE table of the document's pairs.
+        static func target(after previous: Role, for row: Role) -> (target: CGFloat, optical: Bool) {
             let target: CGFloat
             let optical: Bool
-            switch (previous.role, row.role) {
+            switch (previous, row) {
             case (.heading(let upper), .heading(let lower)) where lower > upper:
                 target = headingUnderHeading
                 optical = true
@@ -169,9 +179,31 @@ extension BlockLayout {
                 target = blockMargin
                 optical = false
             }
-            let air = optical ? previous.edges.inkBelow + row.edges.inkAbove
-                              : previous.edges.boxBelow + row.edges.boxAbove
-            return max(0, (target * unit(fontScale: fontScale) - air).rounded())
+            return (target, optical)
+        }
+
+        /// Inside a quote's or an alert's body (1.17) a heading keeps the
+        /// document's optical gaps — `target(after:for:)` for the pair of
+        /// lines around it, a box (a fenced or indented code block, a
+        /// display formula) by its edge — at the body's scale: `quoteScale`
+        /// of them. The body is a tighter column than the document: its
+        /// paragraph break is one blank line, about three quarters of the
+        /// document's (`headingBelow`, the same distance, optically). At
+        /// that scale the air under a heading is one such break and the air
+        /// over it the document's share more, by level. A rhythm number:
+        /// the owner's (board of 12-03).
+        static let quoteScale: CGFloat = 0.75
+
+        /// The paragraph spacing a heading of a quote's body takes on one
+        /// side (`MarkdownRenderer.spacingQuotedHeadings`): the pair's
+        /// target at `quoteScale`, less the `air` the two lines already
+        /// have between the upper one's last baseline (or box edge) and the
+        /// lower one's cap top (or box edge) — the blank lines between them
+        /// counted in it, so they never add to the gap: a function of the
+        /// pair, as every gap of the column (constraint 18). Whole points,
+        /// never negative.
+        static func quotedHeading(after previous: Role, for row: Role, air: CGFloat, fontScale: CGFloat) -> CGFloat {
+            max(0, (target(after: previous, for: row).target * quoteScale * unit(fontScale: fontScale) - air).rounded())
         }
 
         /// `above` for every row of a document, in order.

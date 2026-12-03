@@ -409,16 +409,53 @@ enum BlockLayout {
         static let air: CGFloat = 6
     }
 
-    /// A heading of a quote's or an alert's body (1.17,
-    /// `MarkdownRenderer.quotedHeading`): the air it keeps from the body's
-    /// lines above and below it (paragraph spacing; TextKit drops it at the
-    /// text's start and end, where the quote's own padding is).
+    /// A heading of a quote's or an alert's body on paper (1.17,
+    /// `PrintableBlockquoteView`, `PrintableAlertView`): the window's air
+    /// around it (its line's paragraph spacing, the pair's,
+    /// `MarkdownRenderer.spacingQuotedHeadings`, at print's 1.0 zoom) at
+    /// print's text size — 12 pt for the window's 14 — less the gap
+    /// print's stack keeps between the body's runs.
     enum QuotedHeading {
-        static let above: CGFloat = 10
-        static let below: CGFloat = 4
-        /// On paper (`PrintableBlockquoteView`, `PrintableAlertView`): over
-        /// print's stack gap between the body's runs (4 pt).
-        static let printedAbove: CGFloat = 6
+        /// Print's body text size over the window's.
+        static let printedScale: CGFloat = 12.0 / 14.0
+        /// `quoteBody`'s stack spacing between runs.
+        static let printedRunGap: CGFloat = 4
+
+        /// A blank line next to a quoted heading takes this height (and
+        /// none on paper): the heading's air is the pair's, whatever blank
+        /// `>` lines the source has around it
+        /// (`MarkdownRenderer.spacingQuotedHeadings`). Not 0, which
+        /// TextKit reads as "no limit".
+        static let collapsedLine: CGFloat = 0.01
+
+        /// `blank` (a blank line's text) at `collapsedLine`: its line box
+        /// that high, its space still in the text.
+        static func collapse(_ blank: AttributedString) -> AttributedString {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = collapsedLine
+            style.maximumLineHeight = collapsedLine
+            var result = blank
+            if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+                result.mergeAttributes(container, mergePolicy: .keepNew)
+            }
+            return result
+        }
+
+        /// Whether a blank line's text was collapsed (`collapse`).
+        static func isCollapsed(_ blank: AttributedString) -> Bool {
+            blank.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]?.maximumLineHeight
+                == collapsedLine
+        }
+
+        /// The padding above and below a printed heading whose window line
+        /// is `heading` (its paragraph style's spacing).
+        static func printedPadding(of heading: AttributedString) -> (top: CGFloat, bottom: CGFloat) {
+            let style = heading.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
+            func printed(_ air: CGFloat) -> CGFloat {
+                air > 0 ? max(0, (air * printedScale - printedRunGap).rounded()) : 0
+            }
+            return (printed(style?.paragraphSpacingBefore ?? 0), printed(style?.paragraphSpacing ?? 0))
+        }
     }
 
     // MARK: Code on paper

@@ -1058,6 +1058,116 @@ final class HeadingsInQuotesTests: XCTestCase {
             .contains("> ## Title[^n]") == true, "section copy: the source")
     }
 
+    /// The air around a quoted heading is the pair's (1.17,
+    /// `BlockLayout.Spacing.quotedHeading`): optical, the document's
+    /// targets at the body's scale (`quoteScale`) — from the last baseline
+    /// above to the heading's cap top (`headingAbove` by level, or
+    /// `headingUnderHeading` under a shallower heading) and from its last
+    /// baseline to the next line's cap top (`headingBelow`) — whether or
+    /// not blank `>` lines stand between them (they never add to it,
+    /// constraint 18), at every zoom. Until the board: 10 pt above, 4
+    /// below, plus every blank line.
+    func testAQuotedHeadingsAirIsThePairs() throws {
+        for scale in [CGFloat(1), 1.5] {
+            let unit = BlockLayout.Spacing.unit(fontScale: scale) * BlockLayout.Spacing.quoteScale
+            for level in 1...6 {
+                let hashes = String(repeating: "#", count: level)
+                for markdown in ["> a\n> \(hashes) H\n> b", "> a\n>\n> \(hashes) H\n>\n> b",
+                                 "> [!NOTE]\n> a\n>\n> \(hashes) H\n> b"] {
+                    let lines = try inks(markdown, fontScale: scale)
+                    let (a, h, b) = (try line("a", lines), try line("H", lines), try line("b", lines))
+                    XCTAssertEqual(h.capTop - a.baseline, BlockLayout.Spacing.headingAbove(level: level) * unit,
+                                   accuracy: 0.6, "\(markdown.debugDescription) at \(scale)")
+                    XCTAssertEqual(b.capTop - h.baseline, BlockLayout.Spacing.headingBelow * unit,
+                                   accuracy: 0.6, "\(markdown.debugDescription) at \(scale)")
+                }
+            }
+            for markdown in ["> ## A\n> ### B\n> c", "> ## A\n>\n> ### B\n> c"] {
+                let lines = try inks(markdown, fontScale: scale)
+                XCTAssertEqual(try line("B", lines).capTop - line("A", lines).baseline,
+                               BlockLayout.Spacing.headingUnderHeading * unit, accuracy: 0.6, markdown.debugDescription)
+            }
+            let same = try inks("> ### A\n>\n> ### B", fontScale: scale)
+            XCTAssertEqual(try line("B", same).capTop - line("A", same).baseline,
+                           BlockLayout.Spacing.headingAbove(level: 3) * unit, accuracy: 0.6)
+            // A box (a fenced block, indented code, a display formula), a
+            // list: the same distance with a blank line as without one.
+            for (tight, loose) in [("> ## H\n> ```\n> x\n> ```\n> ## K", "> ## H\n>\n> ```\n> x\n> ```\n>\n> ## K"),
+                                   ("> ## H\n> - x\n> ## K", "> ## H\n>\n> - x\n>\n> ## K"),
+                                   ("> x\n>\n>     y\n> ## K", "> x\n>\n>     y\n>\n> ## K")] {
+                let one = try inks(tight, fontScale: scale), two = try inks(loose, fontScale: scale)
+                for text in ["H", "x", "y", "K"] where one.contains(where: { $0.text == text }) {
+                    XCTAssertEqual(try line(text, one).baseline - line(one.first?.text ?? "", one).baseline,
+                                   try line(text, two).baseline - line(two.first?.text ?? "", two).baseline,
+                                   accuracy: 0.6, "\(text) in \(tight.debugDescription)")
+                }
+            }
+        }
+    }
+
+    /// On paper a quoted heading keeps the window's air at print's size
+    /// (`BlockLayout.QuotedHeading.printedPadding`: 12 pt text for 14, less
+    /// the stack's 4 pt), more above a higher level, and a blank line next
+    /// to it is printed as nothing (in the window it takes no height).
+    func testPrintKeepsAQuotedHeadingsAir() throws {
+        let renderer = MarkdownRenderer(theme: theme)
+        func heading(_ body: String) throws -> AttributedString {
+            for line in renderer.printedQuotedBody(body) {
+                if case .heading(let text, _) = line { return text }
+            }
+            throw XCTSkip("no heading in \(body.debugDescription)")
+        }
+        XCTAssertFalse(renderer.printedQuotedBody("a\n\n## H\n\nb").contains(.blank))
+        XCTAssertTrue(renderer.printedQuotedBody("a\n\nb").contains(.blank))
+        let h1 = BlockLayout.QuotedHeading.printedPadding(of: try heading("a\n\n# H\n\nb"))
+        let h3 = BlockLayout.QuotedHeading.printedPadding(of: try heading("a\n\n### H\n\nb"))
+        XCTAssertGreaterThan(h1.top, h3.top)
+        XCTAssertGreaterThan(h3.top, h3.bottom)
+        XCTAssertGreaterThan(h3.bottom, 0)
+        let style = try heading("a\n### H\nb").runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
+        let before = try XCTUnwrap(style?.paragraphSpacingBefore)
+        XCTAssertEqual(h3.top, (before * 12 / 14 - 4).rounded())
+        XCTAssertEqual(BlockLayout.QuotedHeading.printedPadding(of: try heading("## H\nb")).top, 0, "the body's first line")
+    }
+
+    /// The laid-out lines of `markdown`'s first quote or alert body (TextKit
+    /// 1, as its view lays it out), blank ones left out: each line's
+    /// baseline and its first character's cap top, in the text's y.
+    private func inks(_ markdown: String, fontScale: CGFloat) throws
+    -> [(text: String, baseline: CGFloat, capTop: CGFloat)] {
+        let scaled = MarkdownRenderer(theme: theme, fontScale: fontScale)
+        let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+        var body: String?
+        for block in blocks {
+            if case .blockquote(let quote, _) = block.content { body = quote; break }
+            if case .alert(_, let alert) = block.content { body = alert; break }
+        }
+        let string = BlockTextConverter.quotedBody(scaled.renderQuotedBody(try XCTUnwrap(body, markdown)),
+                                                   renderer: scaled,
+                                                   math: MathRendering(inlineImage: { _, _, size in
+                                                       NSImage(size: NSSize(width: 2 * size, height: size)) },
+                                                                       displayHeight: { _, _, _ in 40 }))
+        let view = DrawnLines.laidOut(string, width: 600)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let characters = string.string as NSString
+        var result: [(text: String, baseline: CGFloat, capTop: CGFloat)] = []
+        layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) {
+            rect, _, _, glyphs, _ in
+            let range = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            let text = characters.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            let baseline = rect.minY + layout.location(forGlyphAt: glyphs.location).y
+            let font = string.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+            result.append((text, baseline, baseline - (font?.capHeight ?? 0)))
+        }
+        return result
+    }
+
+    private func line(_ text: String, _ lines: [(text: String, baseline: CGFloat, capTop: CGFloat)]) throws
+    -> (text: String, baseline: CGFloat, capTop: CGFloat) {
+        try XCTUnwrap(lines.first { $0.text == text || $0.text.hasSuffix(" " + text) }, "\(text) in \(lines.map(\.text))")
+    }
+
     /// Indented code in a quote or an alert (1.17; until then its lines
     /// were the quote's text, "code" at the margin or "x code" joined): the
     /// document's rule on the body — four or more columns past the body's

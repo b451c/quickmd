@@ -1408,7 +1408,8 @@ struct MarkdownRenderer: Sendable {
         }
         let lists = hasItem ? QuotedBodyLists(body, renderer: self) : nil
         var headings = 0
-        return body.lines.enumerated().map { row, entry in
+        var rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]
+        rows = body.lines.enumerated().map { row, entry in
             switch entry.line {
             case .blank:
                 return (entry.line, AttributedString(" "), nil)
@@ -1444,15 +1445,113 @@ struct MarkdownRenderer: Sendable {
                 return (entry.line, heading, nil)
             }
         }
+        // Seam: the Spacing setting reads a row's kind here (a heading's
+        // line keeps the air below, not a Comfortable line).
+        if headings > 0 { spacingQuotedHeadings(&rows) }
+        return rows
+    }
+
+    /// Each heading line's air in a quote's or an alert's body (1.17): the
+    /// paragraph spacing above and below it that puts the pair it is in at
+    /// the rhythm's distance (`BlockLayout.Spacing.quotedHeading`) —
+    /// from the last baseline above (or a box's edge: a code block, a
+    /// display formula) to the heading's cap top, and from its last
+    /// baseline to the next line's cap top (or box edge). The air the
+    /// lines already have is TextKit's (`defaultLineHeight`,
+    /// `defaultBaselineOffset` of their fonts, the paragraph spacing they
+    /// carry). A blank `>` line between a heading and its neighbour is a
+    /// paragraph break of the source, not a line of the body: it takes no
+    /// height there (`BlockLayout.QuotedHeading.collapse`), so it changes
+    /// nothing — its space stays in the text (copy, selection) — and a
+    /// line of `<br>`s (`emptyLines`, drawn space) is counted as air. Two
+    /// headings in a row: the lower one's air above is the pair's, the
+    /// upper one keeps none below. None at the body's start or end (the
+    /// quote's padding).
+    private func spacingQuotedHeadings(
+        _ rows: inout [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]) {
+        typealias Role = BlockLayout.Spacing.Role
+        let metrics = NSLayoutManager()
+        let body = theme.fonts.appKit(size: scaled(14))
+        func descent(_ font: NSFont) -> CGFloat {
+            metrics.defaultLineHeight(for: font) - metrics.defaultBaselineOffset(for: font)
+        }
+        func overCap(_ font: NSFont) -> CGFloat { metrics.defaultBaselineOffset(for: font) - font.capHeight }
+        func style(_ row: Int) -> NSParagraphStyle? {
+            rows[row].text.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
+        }
+        /// From `row` on in `step`'s direction: the height of the empty
+        /// lines (`<br>`s) and the first line that is neither one nor a
+        /// blank line (nil: the body's end); the blank lines are collapsed.
+        func blanks(from row: Int, step: Int) -> (height: CGFloat, next: Int?) {
+            var height: CGFloat = 0
+            var index = row
+            while rows.indices.contains(index) {
+                switch rows[index].line {
+                case .blank:
+                    rows[index].text = BlockLayout.QuotedHeading.collapse(rows[index].text)
+                    height += BlockLayout.QuotedHeading.collapsedLine
+                case .emptyLines(let count): height += CGFloat(max(1, count)) * metrics.defaultLineHeight(for: body)
+                default: return (height, index)
+                }
+                index += step
+            }
+            return (height, nil)
+        }
+        /// A line's role and the air it has on the heading's side: under it
+        /// (`below`) or over it.
+        func neighbour(_ row: Int, below: Bool) -> (role: Role, air: CGFloat) {
+            switch rows[row].line {
+            case .heading(let level, _, _):
+                let font = headerAppKitFont(level: level)
+                return (.heading(level: level), below ? descent(font) : overCap(font))
+            case .code:
+                return (.box, scaled(BlockLayout.QuotedCode.air))
+            case .displayMath:
+                return (.box, BlockLayout.Math.verticalPadding)
+            default:
+                let own = below ? style(row)?.paragraphSpacing ?? 0 : style(row)?.paragraphSpacingBefore ?? 0
+                return (.text, (below ? descent(body) : overCap(body)) + own)
+            }
+        }
+        for row in rows.indices {
+            guard case .heading(let level, _, _) = rows[row].line else { continue }
+            let font = headerAppKitFont(level: level)
+            let role = Role.heading(level: level)
+            var above: CGFloat = 0
+            let up = blanks(from: row - 1, step: -1)
+            if let upper = up.next {
+                let previous = neighbour(upper, below: true)
+                above = BlockLayout.Spacing.quotedHeading(after: previous.role, for: role,
+                                                          air: previous.air + up.height + overCap(font),
+                                                          fontScale: fontScale)
+            }
+            var below: CGFloat = 0
+            let down = blanks(from: row + 1, step: 1)
+            if let lower = down.next {
+                let next = neighbour(lower, below: false)
+                if case .heading = next.role {
+                    below = 0
+                } else {
+                    below = BlockLayout.Spacing.quotedHeading(after: role, for: next.role,
+                                                              air: descent(font) + down.height + next.air,
+                                                              fontScale: fontScale)
+                }
+            }
+            let existing = style(row)
+            let spaced = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            spaced.paragraphSpacingBefore = above
+            spaced.paragraphSpacing = below
+            if let container = try? AttributeContainer([.paragraphStyle: spaced], including: \.appKit) {
+                rows[row].text.mergeAttributes(container, mergePolicy: .keepNew)
+            }
+        }
     }
 
     /// A heading of a quote's or an alert's body (`QuotedBodyLine.heading`)
     /// as its line: `title` (a heading's look, `renderHeader`, or a heading
-    /// row's marker and title, or a heading under an item) with the air it
-    /// keeps from the body's lines around it (`BlockLayout.QuotedHeading`;
-    /// paragraph spacing, which TextKit drops at the body's start and end).
-    /// The paragraph style is the documented AppKit exception, merged into
-    /// the one a row under an item carries (its indents). Its formulas are
+    /// row's marker and title, or a heading under an item); the air it
+    /// keeps from the body's lines around it is the pair's, set once the
+    /// body's lines are known (`spacingQuotedHeadings`). Its formulas are
     /// typeset at the heading's size, as a heading's (`level`;
     /// `FormulaTextSizeAttribute`: the body's text says 14).
     private func quotedHeading(_ title: AttributedString, level: Int) -> AttributedString {
@@ -1460,13 +1559,6 @@ struct MarkdownRenderer: Sendable {
         let size = headerFontSize(level: level)
         for run in title.runs where run[InlineFormulaAttribute.self] != nil {
             result[run.range][FormulaTextSizeAttribute.self] = size
-        }
-        let existing = result.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
-        let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
-        style.paragraphSpacingBefore = scaled(BlockLayout.QuotedHeading.above)
-        style.paragraphSpacing = scaled(BlockLayout.QuotedHeading.below)
-        if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
-            result.mergeAttributes(container, mergePolicy: .keepNew)
         }
         return result
     }
@@ -1498,7 +1590,8 @@ struct MarkdownRenderer: Sendable {
         /// A heading of the body (1.17): its line as the window draws it (a
         /// heading row with its marker, hanging; under an item at the item's
         /// text), a print run of its own (`PrintedText.quoteRuns`) with the
-        /// air above it (`BlockLayout.QuotedHeading.printedAbove`); `level`:
+        /// window's air around it at print's size
+        /// (`BlockLayout.QuotedHeading.printedPadding`); `level`:
         /// the size its formulas are typeset at.
         case heading(AttributedString, level: Int)
     }
@@ -1515,10 +1608,12 @@ struct MarkdownRenderer: Sendable {
         let rendered = quotedBodyRows(content)
         let lines = rendered.map(\.line)
         var boxes = 0
-        return rendered.enumerated().map { index, line in
+        return rendered.enumerated().compactMap { index, line in
             switch line.line {
             case .blank:
-                return .blank
+                // Next to a heading a blank line is no line (its air is the
+                // heading's, `spacingQuotedHeadings`).
+                return BlockLayout.QuotedHeading.isCollapsed(line.text) ? nil : .blank
             case .text, .emptyLines:
                 return .text(line.text)
             case .displayMath(let latex):
