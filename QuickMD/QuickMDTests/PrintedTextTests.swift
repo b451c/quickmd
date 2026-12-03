@@ -593,7 +593,7 @@ final class PrintedTextTests: XCTestCase {
 /// (`zq01` …): exported as Export as PDF does it (`PDFExportManager.prepare`
 /// + `generateMultiPagePDF`), and its view drawn again by the page loop's own
 /// path (`ExportOptions.printedBlock`, `ImageRenderer.render`,
-/// `PrintRhythm.drawSegment`) under list indents 0…78 pt by 2 and at four
+/// `PrintRhythm.drawSegment`) under list indents 0…78 pt by 1 and at four
 /// heights on the page (`offsets`). Every page is then drawn at 2 px per
 /// point, around the words only, and each tagged word must be on the page
 /// once (each copy of it), in its ROLE's ink — a theme or palette role of
@@ -631,9 +631,9 @@ final class PrintedTextTests: XCTestCase {
 /// colour (the placeholder's caption) fails in all three looks, at every
 /// offset. Whether a clip loses the colour on another macOS is not known;
 /// the scan (`PrintedTextTests.testNoPrintedViewClipsAShapeOverText`) holds
-/// the rule there. Cost (2026-12-03): about 25 s of CPU for the three
-/// looks, 25 rows, 3 000 drawings and 75 exports; the test process stayed
-/// under 80 MB resident.
+/// the rule there. Cost (2026-12-03, the Mac's load about 12 on 10
+/// cores): about 40 s of CPU for the three looks, 25 rows, 5 925 drawings
+/// and 75 exports; the test process stayed under 80 MB resident.
 @MainActor
 final class PrintedViewInkTests: XCTestCase {
 
@@ -753,15 +753,13 @@ final class PrintedViewInkTests: XCTestCase {
     /// - the header band's `.clipped()` moved from its ground onto the band
     ///   (K2 of the cells review) failed no row here, nor the every-indent
     ///   sweeps this one replaced: only the scan holds it.
-    /// So x every 2 points: every run two points wide or more is hit
-    /// wherever it starts, and so is every row above; of the one-point runs
-    /// those at 8, 42 and 76 are hit, those at 15 and 63 (coloured code) are
-    /// not — that row fails at its other runs. Each x at one of the four y
-    /// in turn, so the page loop's placement is drawn at whole and
-    /// fractional offsets too. Every point (twice the drawings) would hit
-    /// every run here.
-    static let offsets: [(x: CGFloat, y: CGFloat)] = stride(from: 0, through: 78, by: 2).enumerated().map {
-        (CGFloat($0.element), [0, 0.5, 31.25, 60][$0.offset % 4])
+    /// So x every point: the runs one point wide (plain code at 8, 42 and
+    /// 76, coloured code also at 15 and 63) are hit wherever they lie. A
+    /// 2 pt step would hit 8, 42 and 76 by parity only, and it missed 15 and
+    /// 63. Each x at one of the four y in turn, so the page loop's placement
+    /// is drawn at whole and fractional offsets too.
+    static let offsets: [(x: CGFloat, y: CGFloat)] = (0...78).map { x in
+        (CGFloat(x), [0, 0.5, 31.25, 60][x % 4])
     }
 
     /// How far (0…255, the largest channel) the nearest pixel of a word may
@@ -929,16 +927,22 @@ final class PrintedViewInkTests: XCTestCase {
             let maxY = min(height - 1, Int((rect.maxY - origin.y) * Self.scale))
             guard minX <= maxX, minY <= maxY else { return ([], 0, ([], 256), nil) }
             let (width, height) = (self.width, self.height)
-            // Plain integer arithmetic only: the test target is not optimized,
-            // and a variadic `max` or a generic `abs` per pixel cost several
-            // times the walk.
-            return bytes.withUnsafeBufferPointer { pixels in
+            // Plain integer arithmetic and `while` loops only: the test target
+            // is not optimized, and a variadic `max`, a generic `abs`, a range's
+            // iterator or an array's subscript per pixel cost several times the
+            // walk.
+            return bytes.withUnsafeBufferPointer { buffer in
+                guard let pixels = buffer.baseAddress else { return ([], 0, ([], 256), nil) }
                 func index(_ x: Int, _ y: Int) -> Int { ((height - 1 - y) * width + x) * 4 }
                 func pixel(_ at: Int) -> [Int] { [Int(pixels[at]), Int(pixels[at + 1]), Int(pixels[at + 2])] }
-                var counts = [Int](repeating: 0, count: 3 * 256)
+                let counts = UnsafeMutablePointer<Int>.allocate(capacity: 3 * 256)
+                counts.initialize(repeating: 0, count: 3 * 256)
+                defer { counts.deallocate() }
                 var ringSize = 0
                 let (left, right) = (max(0, minX - 2), min(width - 1, maxX + 2))
-                for y in max(0, minY - 2)...min(height - 1, maxY + 2) {
+                var y = max(0, minY - 2)
+                let top = min(height - 1, maxY + 2)
+                while y <= top {
                     // The bands above and below whole, beside the rect its sides.
                     let inside = y >= minY && y <= maxY
                     var x = left
@@ -951,24 +955,26 @@ final class PrintedViewInkTests: XCTestCase {
                         ringSize += 1
                         x += 1
                     }
+                    y += 1
                 }
-                var ground = [255, 255, 255]
-                if ringSize > 0 {
-                    for channel in 0..<3 {
-                        var seen = 0, value = 0
-                        while true {
-                            seen += counts[channel * 256 + value]
-                            if seen > ringSize / 2 { break }
-                            value += 1
-                        }
-                        ground[channel] = value
+                func median(_ channel: Int) -> Int {
+                    guard ringSize > 0 else { return 255 }
+                    var seen = 0, value = 0
+                    while true {
+                        seen += counts[channel * 256 + value]
+                        if seen > ringSize / 2 { return value }
+                        value += 1
                     }
                 }
+                let (groundRed, groundGreen, groundBlue) = (median(0), median(1), median(2))
+                let ground = [groundRed, groundGreen, groundBlue]
                 let (inkRed, inkGreen, inkBlue) = (ink[0], ink[1], ink[2])
                 var near = index(minX, minY), nearDistance = 256
-                rows: for y in minY...maxY {
+                y = minY
+                rows: while y <= maxY {
                     var at = index(minX, y)
-                    for _ in minX...maxX {
+                    let end = at + 4 * (maxX - minX + 1)
+                    while at < end {
                         let red = Int(pixels[at]), green = Int(pixels[at + 1]), blue = Int(pixels[at + 2])
                         var off = red - inkRed < 0 ? inkRed - red : red - inkRed
                         var channel = green - inkGreen < 0 ? inkGreen - green : green - inkGreen
@@ -979,9 +985,16 @@ final class PrintedViewInkTests: XCTestCase {
                         if off <= enough { break rows }
                         at += 4
                     }
+                    y += 1
                 }
-                let inkOut = (0..<3).map { abs(ink[$0] - ground[$0]) }.max() ?? 0
-                guard inkOut + strongerTolerance < ground.map({ max($0, 255 - $0) }).max() ?? 255 else {
+                func gap(_ a: Int, _ b: Int) -> Int { a < b ? b - a : a - b }
+                var inkOut = gap(inkRed, groundRed)
+                if gap(inkGreen, groundGreen) > inkOut { inkOut = gap(inkGreen, groundGreen) }
+                if gap(inkBlue, groundBlue) > inkOut { inkOut = gap(inkBlue, groundBlue) }
+                var reach = max(groundRed, 255 - groundRed)
+                if max(groundGreen, 255 - groundGreen) > reach { reach = max(groundGreen, 255 - groundGreen) }
+                if max(groundBlue, 255 - groundBlue) > reach { reach = max(groundBlue, 255 - groundBlue) }
+                guard inkOut + strongerTolerance < reach else {
                     return (ground, inkOut, (pixel(near), nearDistance), nil)
                 }
                 // The farthest pixel's distance is the largest of each
@@ -989,24 +1002,29 @@ final class PrintedViewInkTests: XCTestCase {
                 // read row by row by vDSP (one pass per pixel in this
                 // unoptimized target cost 20 s of the sweep).
                 let count = maxX - minX + 1
-                var floats = [Float](repeating: 0, count: 4 * count)
-                var lowest: [Float] = [255, 255, 255], highest: [Float] = [0, 0, 0]
-                for y in minY...maxY {
-                    floats.withUnsafeMutableBufferPointer { row in
-                        guard let base = pixels.baseAddress, let out = row.baseAddress else { return }
-                        vDSP_vfltu8(base + index(minX, y), 1, out, 1, vDSP_Length(4 * count))
-                        for channel in 0..<3 {
-                            var low: Float = 0, high: Float = 0
-                            vDSP_minv(out + channel, 4, &low, vDSP_Length(count))
-                            vDSP_maxv(out + channel, 4, &high, vDSP_Length(count))
-                            lowest[channel] = min(lowest[channel], low)
-                            highest[channel] = max(highest[channel], high)
-                        }
-                    }
+                let floats = UnsafeMutablePointer<Float>.allocate(capacity: 4 * count)
+                defer { floats.deallocate() }
+                var (lowRed, lowGreen, lowBlue): (Float, Float, Float) = (255, 255, 255)
+                var (highRed, highGreen, highBlue): (Float, Float, Float) = (0, 0, 0)
+                var low: Float = 0, high: Float = 0
+                y = minY
+                while y <= maxY {
+                    vDSP_vfltu8(pixels + index(minX, y), 1, floats, 1, vDSP_Length(4 * count))
+                    vDSP_minv(floats, 4, &low, vDSP_Length(count)); if low < lowRed { lowRed = low }
+                    vDSP_maxv(floats, 4, &high, vDSP_Length(count)); if high > highRed { highRed = high }
+                    vDSP_minv(floats + 1, 4, &low, vDSP_Length(count)); if low < lowGreen { lowGreen = low }
+                    vDSP_maxv(floats + 1, 4, &high, vDSP_Length(count)); if high > highGreen { highGreen = high }
+                    vDSP_minv(floats + 2, 4, &low, vDSP_Length(count)); if low < lowBlue { lowBlue = low }
+                    vDSP_maxv(floats + 2, 4, &high, vDSP_Length(count)); if high > highBlue { highBlue = high }
+                    y += 1
                 }
-                let farthest = (0..<3).map {
-                    max(ground[$0] - Int(lowest[$0]), Int(highest[$0]) - ground[$0])
-                }.max() ?? 0
+                var farthest = max(groundRed - Int(lowRed), Int(highRed) - groundRed)
+                if max(groundGreen - Int(lowGreen), Int(highGreen) - groundGreen) > farthest {
+                    farthest = max(groundGreen - Int(lowGreen), Int(highGreen) - groundGreen)
+                }
+                if max(groundBlue - Int(lowBlue), Int(highBlue) - groundBlue) > farthest {
+                    farthest = max(groundBlue - Int(lowBlue), Int(highBlue) - groundBlue)
+                }
                 return (ground, inkOut, (pixel(near), nearDistance), farthest)
             }
         }
