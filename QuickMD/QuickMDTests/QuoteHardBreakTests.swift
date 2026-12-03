@@ -1065,10 +1065,15 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// `headingUnderHeading` under a shallower heading) and from its last
     /// baseline to the next line's cap top (`headingBelow`) — whether or
     /// not blank `>` lines stand between them (they never add to it,
-    /// constraint 18), at every zoom. Until the board: 10 pt above, 4
-    /// below, plus every blank line.
+    /// constraint 18), at every zoom and in both spacings (Comfortable's
+    /// taller, raised body lines are counted in the air). Until the board:
+    /// 10 pt above, 4 below, plus every blank line.
     func testAQuotedHeadingsAirIsThePairs() throws {
-        for scale in [CGFloat(1), 1.5] {
+        for (scale, spacing) in [(CGFloat(1), BodySpacing.compact), (1.5, .compact), (1, .comfortable),
+                                 (1.25, .comfortable)] {
+            func inks(_ markdown: String, fontScale: CGFloat) throws -> [(text: String, baseline: CGFloat, capTop: CGFloat)] {
+                try self.inks(markdown, fontScale: fontScale, spacing: spacing)
+            }
             let unit = BlockLayout.Spacing.unit(fontScale: scale) * BlockLayout.Spacing.quoteScale
             for level in 1...6 {
                 let hashes = String(repeating: "#", count: level)
@@ -1157,8 +1162,9 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// The laid-out lines of `markdown`'s first quote or alert body (TextKit
     /// 1, as its view lays it out), blank ones left out: each line's
     /// baseline and its first character's cap top, in the text's y.
-    private func inks(_ markdown: String, fontScale: CGFloat) throws
+    private func inks(_ markdown: String, fontScale: CGFloat, spacing: BodySpacing = .compact) throws
     -> [(text: String, baseline: CGFloat, capTop: CGFloat)] {
+        let theme = self.theme.withSpacing(spacing)
         let scaled = MarkdownRenderer(theme: theme, fontScale: fontScale)
         let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
         var body: String?

@@ -1471,7 +1471,11 @@ struct MarkdownRenderer: Sendable {
     /// baseline to the next line's cap top (or box edge). The air the
     /// lines already have is TextKit's (`defaultLineHeight`,
     /// `defaultBaselineOffset` of their fonts, the paragraph spacing they
-    /// carry). A blank `>` line between a heading and its neighbour is a
+    /// carry) and, in Comfortable, their line's: a body line's box is
+    /// taller (`minimumLineHeight`, the extra above the glyphs) and its
+    /// glyphs raised by half the extra (`BodyLeading.baselineOffset`), so
+    /// the pair's distance is the same in both spacings; the heading's own
+    /// line is no body line (`.heading`). A blank `>` line between a heading and its neighbour is a
     /// paragraph break of the source, not a line of the body: it takes no
     /// height there (`BlockLayout.QuotedHeading.collapse`), so it changes
     /// nothing — its space stays in the text (copy, selection) — and a
@@ -1502,12 +1506,20 @@ struct MarkdownRenderer: Sendable {
                 case .blank:
                     rows[index].text = BlockLayout.QuotedHeading.collapse(rows[index].text)
                     height += BlockLayout.QuotedHeading.collapsedLine
-                case .emptyLines(let count): height += CGFloat(max(1, count)) * metrics.defaultLineHeight(for: body)
+                case .emptyLines(let count):
+                    let line = max(style(index)?.minimumLineHeight ?? 0, metrics.defaultLineHeight(for: body))
+                    height += CGFloat(max(1, count)) * line
                 default: return (height, index)
                 }
                 index += step
             }
             return (height, nil)
+        }
+        /// A body line's box and raise in its spacing (Compact: none).
+        func bodyLine(_ row: Int) -> (extra: CGFloat, raise: CGFloat) {
+            guard let leading, let height = style(row)?.minimumLineHeight, height > 0 else { return (0, 0) }
+            let extra = max(0, height - metrics.defaultLineHeight(for: body))
+            return (extra, CGFloat(leading.baselineOffset(forLineHeight: height) ?? 0))
         }
         /// A line's role and the air it has on the heading's side: under it
         /// (`below`) or over it.
@@ -1522,7 +1534,8 @@ struct MarkdownRenderer: Sendable {
                 return (.box, BlockLayout.Math.verticalPadding)
             default:
                 let own = below ? style(row)?.paragraphSpacing ?? 0 : style(row)?.paragraphSpacingBefore ?? 0
-                return (.text, (below ? descent(body) : overCap(body)) + own)
+                let line = bodyLine(row)
+                return (.text, (below ? descent(body) + line.raise : overCap(body) + line.extra - line.raise) + own)
             }
         }
         for row in rows.indices {

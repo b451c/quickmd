@@ -501,6 +501,67 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
+    /// Headings in quotes and alerts (1.17): a heading, an item's heading
+    /// row and a heading an item owns, between body lines.
+    private static let quotedHeadingsDocument = """
+        > A quote's text before its heading, long enough to wrap onto a second line at the narrow width.
+        >
+        > ## A heading in a quote
+        > The quote's text under the heading.
+
+        > [!NOTE]
+        > ### A heading in an alert
+        > The alert's text under it.
+
+        > - ## A quoted item that is a heading
+        > - A quoted item
+        >
+        >   #### A heading the item owns
+        >   The item's later text.
+        """
+
+    /// A heading in a quote or an alert is a heading (`BodyLeading.Kind
+    /// .heading`): it takes no Comfortable body line — its line box is the
+    /// same in both spacings at 100 % and 125 % (the lines around it are
+    /// taller in Comfortable: the air between them and the heading is the
+    /// pair's in both, `HeadingsInQuotesTests`), and a quote or an alert of
+    /// headings only is drawn exactly as in Compact.
+    func testAQuotedHeadingTakesNoComfortableLine() {
+        let titles = ["A heading in a quote", "A heading in an alert", "A quoted item that is a heading",
+                      "A heading the item owns"]
+        for zoom in [CGFloat(1), 1.25] {
+            func headingLines(_ spacing: BodySpacing) -> [String: CGFloat] {
+                var boxes: [String: CGFloat] = [:]
+                for (block, string) in shown(Self.quotedHeadingsDocument, spacing, zoom: zoom) {
+                    guard case .blockquote = block.content else {
+                        if case .alert = block.content {} else { continue }
+                        for line in lines(of: string, width: 700 * zoom) { boxes[line.text] = line.used.height }
+                        continue
+                    }
+                    for line in lines(of: string, width: 700 * zoom) { boxes[line.text] = line.used.height }
+                }
+                return boxes
+            }
+            let comfortable = headingLines(.comfortable), compact = headingLines(.compact)
+            for title in titles {
+                let key = comfortable.keys.first { $0.hasSuffix(title) }
+                XCTAssertNotNil(key, "\(title) @\(zoom)")
+                guard let key else { continue }
+                XCTAssertEqual(comfortable[key], compact[key], "\(title) @\(zoom)")
+            }
+            // The text under a heading does take the line (the control).
+            let text = "The quote's text under the heading."
+            XCTAssertGreaterThan(comfortable[text] ?? 0, compact[text] ?? .infinity, "@\(zoom)")
+            // Headings only: the very string Compact draws.
+            let only = "> # One\n>\n> ## Two\n\n> [!TIP]\n> ### Three\n\n> - ## Four\n> - ## Five"
+            let pairs = zip(shown(only, .comfortable, zoom: zoom), shown(only, .compact, zoom: zoom))
+            XCTAssertEqual(Array(pairs).count, 3)
+            for (new, old) in pairs {
+                XCTAssertEqual(new.string, old.string, "@\(zoom)")
+            }
+        }
+    }
+
     // MARK: - Measured == drawn
 
     /// The measurer and the view agree to the point for both values at
@@ -515,6 +576,7 @@ final class BodySpacingTests: XCTestCase {
         let markdown = Self.bodyDocument + "\n\n- An item with a quote under it\n\n  > A quote inside the item, long "
             + "enough to wrap onto a second line at the narrow width used here.\n\n" + Self.quotedBlocksDocument
             + "\n\nA list cut into rows:\n\n" + (1...35).map { "- cut item \($0)" }.joined(separator: "\n")
+            + "\n\n" + Self.quotedHeadingsDocument
         var alertChrome: [String: CGFloat] = [:]
         var alertsSeen = 0, quotesInItems = 0
         for spacing in BodySpacing.allCases {
