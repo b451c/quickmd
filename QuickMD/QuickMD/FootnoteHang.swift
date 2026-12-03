@@ -57,9 +57,24 @@ enum FootnoteHang {
     /// line of ASCII — ran left to right before as well. Print reads the
     /// direction from this style (`PrintedText.runsRightToLeft`) and hangs
     /// the note as it hangs an item.
+    ///
+    /// Each paragraph's TEXT reads in its own direction, as an item's does
+    /// (`TextDirectionAttribute`): the first from after the number, every
+    /// later one whole, a right-to-left embedding when its first strong
+    /// letter is right to left. The ↩ is part of the last paragraph's text:
+    /// it ends the note where its reading ends.
     static func apply(to note: inout AttributedString, prefixLength: Int = 0, prefixWidth: CGFloat, hang: CGFloat) {
         let characters = note.characters
         let laterStart = characters.firstIndex(of: "\n").map { characters.index(after: $0) } ?? note.endIndex
+        // The paragraphs' texts, read before anything is written.
+        var texts: [Range<AttributedString.Index>] = []
+        var start = characters.index(note.startIndex, offsetBy: prefixLength, limitedBy: note.endIndex)
+            ?? note.endIndex
+        while start < note.endIndex {
+            let end = characters[start...].firstIndex(of: "\n") ?? note.endIndex
+            texts.append(start..<end)
+            start = end < note.endIndex ? characters.index(after: end) : end
+        }
         // The count on the first paragraph, the range its style covers (set
         // below): it adds no run boundary.
         if prefixLength > 0,
@@ -85,6 +100,7 @@ enum FootnoteHang {
             }
             note[part.range].mergeAttributes(container, mergePolicy: .keepNew)
         }
+        for text in texts { TextDirection.embedRightToLeft(&note, text) }
     }
 
     /// The paragraph styles `range` of `note` already has, one part per

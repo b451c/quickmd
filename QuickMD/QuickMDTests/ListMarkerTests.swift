@@ -1419,11 +1419,21 @@ final class RightToLeftListItemTests: XCTestCase {
         return blocks.last(where: \.isFootnoteList).flatMap { measured.converted[$0.id] }
     }
 
+    /// A ↩ and its line: the arrow's x, the leftmost and the rightmost x of
+    /// the line's text (its paragraph's glyphs from the first letter on, the
+    /// arrow left out), and the rightmost x of the note's number when the
+    /// line holds it.
+    private struct Arrow {
+        let x: CGFloat
+        let textMinX: CGFloat
+        let textMaxX: CGFloat
+        let numberMaxX: CGFloat?
+    }
+
     /// Where a list's lines that start without a prefix (a note's later
-    /// paragraph) start, and per ↩: its x and the rightmost x of every
-    /// other glyph on its line.
+    /// paragraph) start, and every ↩ on its line.
     private func laterLinesAndArrows(of string: NSAttributedString, width: CGFloat)
-        -> (later: [CGFloat], arrows: [(x: CGFloat, others: CGFloat)]) {
+        -> (later: [CGFloat], arrows: [Arrow]) {
         let view = DrawnLines.laidOut(string, width: width)
         guard let layoutManager = view.layoutManager else { return ([], []) }
         let text = string.string as NSString
@@ -1437,7 +1447,7 @@ final class RightToLeftListItemTests: XCTestCase {
             return !CharacterSet.whitespacesAndNewlines.contains(scalar) && scalar.value != 0x2060
         }
         var later: [CGFloat] = []
-        var arrows: [(x: CGFloat, others: CGFloat)] = []
+        var arrows: [Arrow] = []
         var location = 0
         while location < text.length {
             let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
@@ -1449,12 +1459,17 @@ final class RightToLeftListItemTests: XCTestCase {
                 let characters = layoutManager.characterRange(forGlyphRange: line, actualGlyphRange: nil)
                 later.append((characters.location..<NSMaxRange(characters)).filter(isInk).map(x).min() ?? 0)
             }
+            let firstLetter = (paragraph.location..<NSMaxRange(paragraph)).first { index in
+                Unicode.Scalar(text.character(at: index)).map { CharacterSet.letters.contains($0) } ?? false
+            } ?? paragraph.location
             for index in paragraph.location..<NSMaxRange(paragraph) where text.character(at: index) == 0x21A9 {
                 var line = NSRange()
                 _ = layoutManager.lineFragmentRect(forGlyphAt: glyph(index), effectiveRange: &line)
                 let characters = layoutManager.characterRange(forGlyphRange: line, actualGlyphRange: nil)
-                let others = (characters.location..<NSMaxRange(characters)).filter { $0 != index && isInk($0) }
-                arrows.append((x(index), others.map(x).max() ?? 0))
+                let ink = (characters.location..<NSMaxRange(characters)).filter { $0 != index && isInk($0) }
+                let words = ink.filter { $0 >= firstLetter }.map(x), number = ink.filter { $0 < firstLetter }.map(x)
+                arrows.append(Arrow(x: x(index), textMinX: words.min() ?? 0, textMaxX: words.max() ?? 0,
+                                    numberMaxX: number.max()))
             }
         }
         return (later, arrows)
@@ -1463,10 +1478,12 @@ final class RightToLeftListItemTests: XCTestCase {
     /// A Hebrew and an Arabic NOTE are drawn as an English one, as an item
     /// is: the number at the same place, LEFT of the text; the text from the
     /// note's text column (the hang of the widest number); a wrapped line and
-    /// a later paragraph from that column too; the ↩ at the end of the last
-    /// line, right of everything on it, where the English note has it. Before,
-    /// a note starting in Hebrew or Arabic ran right to left: its number at
-    /// the line's right end, the ↩ at its left. Both spacings, 100 % and 125 %.
+    /// a later paragraph from that column too. The ↩ ends the last line where
+    /// its reading ends: right of an English text, LEFT of a Hebrew or an
+    /// Arabic one (its text runs right to left, `TextDirectionAttribute`),
+    /// never before the number. Before 1.17 a note starting in Hebrew or
+    /// Arabic ran right to left as a whole: its number at the line's right
+    /// end. Both spacings, 100 % and 125 %.
     func testAHebrewOrArabicNoteIsDrawnAsAnEnglishOne() throws {
         for spacing in BodySpacing.allCases {
             for zoom in [1.0, 1.25] as [CGFloat] {
@@ -1501,12 +1518,260 @@ final class RightToLeftListItemTests: XCTestCase {
                     }
                     XCTAssertEqual(rest.arrows.count, 10, label)
                     for (index, arrow) in rest.arrows.enumerated() {
-                        XCTAssertGreaterThan(arrow.x, arrow.others, "↩ \(index + 1) right of its line's text: \(label)")
+                        XCTAssertLessThan(arrow.x, arrow.textMinX, "↩ \(index + 1) left of its line's text: \(label)")
+                        XCTAssertGreaterThan(arrow.x, arrow.numberMaxX ?? -1, "↩ \(index + 1) after the number: \(label)")
                     }
                 }
                 for (index, arrow) in englishRest.arrows.enumerated() {
-                    XCTAssertGreaterThan(arrow.x, arrow.others, "↩ \(index + 1), English: \(spacing) @\(zoom)")
+                    XCTAssertGreaterThan(arrow.x, arrow.textMaxX, "↩ \(index + 1), English: \(spacing) @\(zoom)")
                 }
+            }
+        }
+    }
+
+    /// The paragraphs of `text` (its non-empty lines), as ranges.
+    private static func paragraphRanges(of text: NSString) -> [NSRange] {
+        var ranges: [NSRange] = []
+        var location = 0
+        while location < text.length {
+            let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
+            location = NSMaxRange(paragraph)
+            var content = paragraph
+            while content.length > 0, text.character(at: NSMaxRange(content) - 1) == 0x0A { content.length -= 1 }
+            if content.length > 0 { ranges.append(content) }
+        }
+        return ranges
+    }
+
+    /// Hebrew and Arabic texts for the reading-order pins: an item ending in
+    /// a full stop, an item with an English word in the middle, an item long
+    /// enough to wrap, and a note.
+    private static let readingTexts: [(name: String, plain: String, mixed: (first: String, latin: String, last: String),
+                                       long: String, note: String)] = [
+        ("Hebrew", "פריט ראשון ברשימה", ("פריט", "English", "באמצע"),
+         "זהו פריט ארוך מאוד שנמשך על פני כמה שורות כדי לראות איך השורות נשברות ואיפה כל שורה מתחילה ונגמרת",
+         "זוהי הערה קצרה"),
+        ("Arabic", "العنصر الأول في القائمة", ("عنصر", "English", "الوسط"),
+         "هذا عنصر طويل جدا يمتد على عدة أسطر لنرى كيف تنكسر الأسطر وأين يبدأ كل سطر وأين ينتهي",
+         "هذه حاشية قصيرة"),
+    ]
+
+    /// The glyphs of a laid-out string: each character's x (its glyph's
+    /// origin on its line) and the line it is on.
+    private struct Glyphs {
+        let text: NSString
+        let x: [CGFloat]
+        let line: [CGFloat]
+
+        init(_ string: NSAttributedString, width: CGFloat) {
+            let view = DrawnLines.laidOut(string, width: width)
+            text = string.string as NSString
+            guard let layoutManager = view.layoutManager else { x = []; line = []; return }
+            var xs: [CGFloat] = [], lines: [CGFloat] = []
+            for index in 0..<text.length {
+                let glyph = layoutManager.glyphIndexForCharacter(at: index)
+                let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                xs.append(layoutManager.location(forGlyphAt: glyph).x + fragment.minX)
+                lines.append(fragment.minY)
+            }
+            x = xs
+            line = lines
+        }
+
+        /// The characters of `range` that draw something (no space, no line end, no joiner).
+        func ink(_ range: NSRange) -> [Int] {
+            (range.location..<NSMaxRange(range)).filter { index in
+                guard let scalar = Unicode.Scalar(text.character(at: index)) else { return false }
+                return !CharacterSet.whitespacesAndNewlines.contains(scalar) && scalar.value != 0x2060
+            }
+        }
+
+        func x(of needle: String, after start: Int = 0) -> CGFloat {
+            let found = text.range(of: needle, range: NSRange(location: start, length: text.length - start))
+            return found.location == NSNotFound ? .nan : x[found.location]
+        }
+    }
+
+    /// The text after the marker reads in its own direction
+    /// (`TextDirectionAttribute`): a Hebrew or Arabic item's full stop at the
+    /// LEFT end of its words, where its sentence ends; an English word in it
+    /// in the right-to-left word order (its first word rightmost); a wrapped
+    /// item's first words on its first line, each line read from its right
+    /// end, every line starting at the text column with its LAST word (its
+    /// leftmost glyph there, the last line's full stop at the column); a
+    /// note's ↩ after its full stop, left of it, right of the number. The
+    /// marker left of everything, as option A put it. Both spacings, 100 %
+    /// and 125 %.
+    func testARightToLeftTextReadsInItsOwnOrderAfterTheMarker() throws {
+        for script in Self.readingTexts {
+            let markdown = """
+                - \(script.plain).
+                - \(script.mixed.first) \(script.mixed.latin) \(script.mixed.last).
+                - \(script.long).
+
+                Text[^1].
+
+                [^1]: \(script.note).
+                """
+            for spacing in BodySpacing.allCases {
+                for zoom in [1.0, 1.25] as [CGFloat] {
+                    let width = 320 * zoom
+                    let label = "\(script.name) \(spacing) @\(zoom)"
+                    let (blocks, measured) = rows(markdown, spacing, zoom: zoom, width: width)
+                    let list = try XCTUnwrap(blocks.first.flatMap { measured.converted[$0.id] }, label)
+                    let glyphs = Glyphs(list, width: width)
+                    let text = glyphs.text
+                    let paragraphs = Self.paragraphRanges(of: text)
+                    XCTAssertEqual(paragraphs.count, 3, label)
+                    // Each item: the marker, then its text's characters from the first letter on.
+                    for (index, paragraph) in paragraphs.enumerated() {
+                        let ink = glyphs.ink(paragraph)
+                        guard let marker = ink.first, let stop = ink.last, text.character(at: stop) == 0x2E else {
+                            XCTFail("item \(index) ends in a full stop: \(label)"); continue
+                        }
+                        let words = ink.dropFirst().dropLast()
+                        XCTAssertLessThan(glyphs.x[marker], glyphs.x[stop], "marker left of the text \(index): \(label)")
+                        let lastLine = words.filter { glyphs.line[$0] == glyphs.line[stop] }
+                        XCTAssertTrue(lastLine.allSatisfy { glyphs.x[stop] < glyphs.x[$0] },
+                                      "the full stop at the left end \(index): \(label)")
+                    }
+                    // The mixed item: right-to-left word order, the English word in its place.
+                    let mixed = paragraphs[1].location
+                    let first = glyphs.x(of: script.mixed.first, after: mixed)
+                    let latin = glyphs.x(of: script.mixed.latin, after: mixed)
+                    let last = glyphs.x(of: script.mixed.last, after: mixed)
+                    XCTAssertTrue(first > latin && latin > last, "\(first) > \(latin) > \(last): \(label)")
+                    // The wrapped item: line by line.
+                    let long = glyphs.ink(paragraphs[2]).dropFirst()
+                    let lines = Dictionary(grouping: long, by: { glyphs.line[$0] }).sorted { $0.key < $1.key }.map(\.value)
+                    XCTAssertGreaterThanOrEqual(lines.count, 2, "the item wraps: \(label)")
+                    let column = lines.first.map { $0.map { glyphs.x[$0] }.min() ?? 0 } ?? 0
+                    for (number, line) in lines.enumerated() {
+                        let xs = line.map { glyphs.x[$0] }
+                        XCTAssertEqual(glyphs.x[line.first!], xs.max(), "line \(number) starts at its right end: \(label)")
+                        XCTAssertEqual(glyphs.x[line.last!], xs.min(), "line \(number) ends at its left end: \(label)")
+                        XCTAssertEqual(xs.min() ?? 0, column, accuracy: 0.5, "line \(number) at the text column: \(label)")
+                    }
+                    // The note: number, ↩, full stop, words, left to right.
+                    let notes = try XCTUnwrap(blocks.last.flatMap { measured.converted[$0.id] }, label)
+                    let note = Glyphs(notes, width: width)
+                    let number = note.x(of: "1."), arrow = note.x(of: "\u{21A9}"), noteStop = note.x(of: ".\u{2060}")
+                    let noteWord = note.x(of: String(script.note.split(separator: " ").last!))
+                    XCTAssertTrue(number < arrow && arrow < noteStop && noteStop < noteWord,
+                                  "1. ↩ . words: \(number) \(arrow) \(noteStop) \(noteWord): \(label)")
+                }
+            }
+        }
+    }
+
+    /// Which text runs right to left — its FIRST STRONG letter decides
+    /// (`TextDirection.startsRightToLeft`): digits, punctuation, an emoji, a
+    /// code span and a formula are skipped; a link's text and emphasis are
+    /// text. Only the text after the marker carries the embedding, to the
+    /// paragraph's end; a text that starts left to right carries nothing.
+    func testOnlyATextWhoseFirstStrongLetterIsRightToLeftIsEmbedded() {
+        let renderer = MarkdownRenderer(theme: theme(.compact), fontScale: 1)
+        let cases: [(String, Bool)] = [
+            ("- שלום world", true), ("- world שלום", false), ("- `code` שלום", true), ("- `קוד` world", false),
+            ("- 123 שלום", true), ("- 😀 שלום", true), ("- 😀 hello", false), ("- **שלום** world", true),
+            ("- [שלום](https://example.com) world", true), ("- [world](https://example.com) שלום", false),
+            ("- $x$ שלום", true), ("1. مرحبا", true), ("- [ ] שלום", true), ("- hello", false),
+            ("- \u{200E}שלום", false), ("- \u{200F}hello", true),
+        ]
+        for (markdown, embedded) in cases {
+            let item = renderer.render(markdown)
+            let runs = item.runs.filter { $0[TextDirectionAttribute.self] != nil }
+            XCTAssertEqual(!runs.isEmpty, embedded, markdown)
+            guard embedded, let start = runs.first?.range.lowerBound else { continue }
+            let prefix = String(item.characters[item.startIndex..<start])
+            XCTAssertTrue(prefix.allSatisfy { !$0.isLetter }, "the marker and its space only: \(markdown) [\(prefix)]")
+            let end = item.characters.last == "\n" ? item.characters.index(before: item.endIndex) : item.endIndex
+            XCTAssertEqual(runs.last?.range.upperBound, end, "to the paragraph's end: \(markdown)")
+            XCTAssertTrue(runs.allSatisfy { $0[TextDirectionAttribute.self] == TextDirectionAttribute.rightToLeftEmbedding })
+        }
+        // A note: each paragraph by its own first letter.
+        let blocks = MarkdownBlockParser(theme: theme(.compact)).parse("Text[^1].\n\n[^1]: שלום עולם\n\n    English later.\n")
+        guard case .text(let list)? = blocks.last?.content else { return XCTFail("a footnote list") }
+        let string = String(list.characters)
+        for run in list.runs {
+            let text = String(list.characters[run.range])
+            if run[TextDirectionAttribute.self] != nil {
+                XCTAssertFalse(text.contains("English") || text.contains("1."), "only the Hebrew paragraph: \(text)")
+            } else {
+                XCTAssertFalse(text.contains("שלום"), "the Hebrew paragraph embedded: \(text)")
+            }
+        }
+        XCTAssertTrue(string.contains("English later."))
+    }
+
+    /// Select All and a drag through Hebrew and Arabic items highlight whole
+    /// lines: on every fully selected line the selection's rects are one
+    /// span over all of the line's text (`used`: TextKit's own extent of its
+    /// glyphs; the cut widening leaves these lines to AppKit,
+    /// `SelectionAcrossCutTests`). And a click on a word of such an item —
+    /// Hebrew or Arabic, the English word in it — selects that word.
+    func testARightToLeftItemIsSelectedByWholeLinesAndByWord() throws {
+        for (name, words) in Self.scripts.dropFirst() {
+            let width: CGFloat = 320
+            let (blocks, measured) = rows(Self.document(words), .compact, zoom: 1, width: width)
+            let string = try XCTUnwrap(blocks.first.flatMap { measured.converted[$0.id] }, name)
+            let view = DrawnLines.laidOut(string, width: width)
+            let layoutManager = try XCTUnwrap(view.layoutManager as? DocumentSelectionLayoutManager)
+            let text = string.string as NSString
+            let items = Self.paragraphRanges(of: text)
+            // Select All; a drag from the middle of the first item to the middle of the third.
+            let drag = NSRange(location: items[0].location + items[0].length / 2,
+                               length: items[2].location + items[2].length / 2 - items[0].location - items[0].length / 2)
+            let origin = view.textContainerOrigin
+            for (selection, label) in [(NSRange(location: 0, length: text.length), "Select All"), (drag, "a drag")] {
+                layoutManager.selectionCoveredRange = selection
+                // In the text container's coordinates, as the lines below.
+                let rects = layoutManager.selectionRects(in: view).map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }
+                let whole = selection.length == text.length ? items : [items[1]]
+                var lines = 0
+                for item in whole {
+                    let glyphs = layoutManager.glyphRange(forCharacterRange: item, actualCharacterRange: nil)
+                    layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in
+                        let spans = rects.filter { $0.minY < used.maxY - 1 && $0.maxY > used.minY + 1 }
+                            .map { ($0.minX, $0.maxX) }.sorted { $0.0 < $1.0 }
+                        var merged: [(CGFloat, CGFloat)] = []
+                        for span in spans {
+                            if let last = merged.last, span.0 <= last.1 + 0.5 {
+                                merged[merged.count - 1].1 = max(last.1, span.1)
+                            } else { merged.append(span) }
+                        }
+                        lines += 1
+                        XCTAssertEqual(merged.count, 1, "one span on the line: \(name) \(label) \(merged)")
+                        XCTAssertLessThanOrEqual(merged.first?.0 ?? .infinity, used.minX + 0.5, "\(name) \(label)")
+                        XCTAssertGreaterThanOrEqual(merged.first?.1 ?? -1, used.maxX - 0.5, "\(name) \(label)")
+                    }
+                }
+                XCTAssertGreaterThan(lines, whole.count, "a wrapped item among them: \(name) \(label)")
+            }
+            // A click on a word selects that word: pressed inside the glyph of
+            // its middle character.
+            let mixed = (name == "Hebrew" ? "- פריט עם English באמצע." : "- عنصر فيه English في الوسط.")
+            let mixedList = try XCTUnwrap(rows(mixed, .compact, zoom: 1, width: width).measured.converted.values.first)
+            let mixedView = DrawnLines.laidOut(mixedList, width: width)
+            let mixedText = mixedList.string as NSString
+            let mixedManager = try XCTUnwrap(mixedView.layoutManager)
+            var words: [NSRange] = []
+            mixedText.enumerateSubstrings(in: NSRange(location: 0, length: mixedText.length),
+                                          options: .byWords) { _, range, _, _ in words.append(range) }
+            XCTAssertEqual(words.count, mixed.split(separator: " ").count - 1, "\(name): the words")
+            for found in words {
+                let word = mixedText.substring(with: found)
+                let glyph = mixedManager.glyphIndexForCharacter(at: found.location + found.length / 2)
+                let fragment = mixedManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                let point = NSPoint(x: mixedManager.location(forGlyphAt: glyph).x + fragment.minX + 1.5,
+                                    y: fragment.midY).applying(.init(translationX: mixedView.textContainerOrigin.x,
+                                                                     y: mixedView.textContainerOrigin.y))
+                let index = mixedView.multiClickCharacterIndex(at: point,
+                                                               insertion: mixedView.characterIndexForInsertion(at: point),
+                                                               inTableCell: false)
+                let range = mixedView.selectionRange(forProposedRange: NSRange(location: index ?? 0, length: 0),
+                                                     granularity: .selectByWord)
+                XCTAssertEqual(mixedText.substring(with: range), word, "\(name): a click on \(word)")
             }
         }
     }

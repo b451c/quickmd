@@ -36,9 +36,92 @@ extension AttributeScopes {
         /// The lines of a fenced block in a quote's or an alert's body
         /// (`QuotedCodeAttribute`: the box they stand on, 1.17).
         let quotedCode: QuotedCodeAttribute
+        /// A hanging paragraph's text that runs right to left inside its
+        /// left-to-right paragraph (`TextDirectionAttribute`, 1.17).
+        let textDirection: TextDirectionAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
+}
+
+// MARK: - Right-to-left text after a left-to-right marker (1.17)
+
+/// On the TEXT of a hanging paragraph — an item's or a note's after its
+/// marker, a later paragraph's, a definition's — whose first strong letter
+/// is right to left (`TextDirection.startsRightToLeft`), from there to the
+/// paragraph's end: a right-to-left embedding, TextKit's own writing
+/// direction attribute (the key IS `NSAttributedString.Key.writingDirection`,
+/// so the text view and the measurer lay it out with no step of ours).
+///
+/// The paragraph stays left to right (`MarkdownRenderer.applyHangingIndent`,
+/// `FootnoteHang`): the marker, the hang, the nesting and the left-aligned
+/// lines are a left-to-right list's. Inside it the text reads as its own
+/// script does — a Hebrew or Arabic sentence's words right to left, its
+/// full stop at the LEFT end, an English word inside it in its place — as
+/// a right-to-left paragraph drew it before 1.17. Only the attribute: no
+/// character is added, so copy, search, the anchors and the plain text do
+/// not change. A text that starts with a left-to-right letter gets nothing.
+/// AppKit only: print draws the text with a `Text` of its own
+/// (`PrintedText.leftToRight`).
+enum TextDirectionAttribute: AttributedStringKey {
+    typealias Value = [Int]
+    static let name = NSAttributedString.Key.writingDirection.rawValue
+    /// `NSWritingDirection.rightToLeft` as an embedding (`NSWritingDirectionFormatType`).
+    static let rightToLeftEmbedding = [NSWritingDirection.rightToLeft.rawValue
+                                       | NSWritingDirectionFormatType.embedding.rawValue]
+}
+
+enum TextDirection {
+    /// Whether `range` of `text` starts right to left: its FIRST STRONG
+    /// letter, in one pass over its characters (no regex, nothing allocated
+    /// per character) — a Hebrew, Arabic… letter or a right-to-left mark
+    /// before any left-to-right letter or left-to-right mark
+    /// (`PrintedText.isStrongRightToLeft`, the bidi classes print reads).
+    /// Neutral, skipped: digits, punctuation, spaces, symbols and an emoji
+    /// (not letters), a footnote reference's superscript number, a
+    /// picture's object character, and two kinds of runs whole — a code span
+    /// (its chip: the background colour only code spans carry) and a formula
+    /// (its LaTeX source, which the view draws as a picture). A link's text
+    /// and emphasis are text like any other: their letters decide (the
+    /// Markdown markers are gone by now; one left standing, a `*`, is
+    /// punctuation).
+    ///
+    /// Every item of every list pays for this scan, so it is built on what
+    /// is cheap in an `AttributedString` (measured per item, 2026-12-04): a
+    /// text with no right-to-left letter at all — nearly every item of a
+    /// left-to-right document — is answered by one pass over a plain copy of
+    /// its characters (a `String`: its scalars cost a few instructions each,
+    /// an attributed string's several hundred); only a text with one reads
+    /// the runs, on `text` itself (a slice's runs cost several times the
+    /// whole string's), and stops at the first strong letter.
+    static func startsRightToLeft(_ text: AttributedString, in range: Range<AttributedString.Index>) -> Bool {
+        guard String(text.characters[range]).unicodeScalars.contains(where: PrintedText.isStrongRightToLeft) else {
+            return false
+        }
+        let scalars = text.unicodeScalars
+        for run in text.runs {
+            guard run.range.upperBound > range.lowerBound else { continue }
+            guard run.range.lowerBound < range.upperBound else { break }
+            if run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+                || run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil { continue }
+            var index = max(run.range.lowerBound, range.lowerBound)
+            let end = min(run.range.upperBound, range.upperBound)
+            while index < end {
+                let scalar = scalars[index]
+                if PrintedText.isStrongRightToLeft(scalar) { return true }
+                if scalar.value == 0x200E || PrintedText.isLeftToRightLetter(scalar) { return false }
+                index = scalars.index(after: index)
+            }
+        }
+        return false
+    }
+
+    /// `range` of `text` made a right-to-left embedding when it starts right
+    /// to left (`TextDirectionAttribute`); otherwise untouched.
+    static func embedRightToLeft(_ text: inout AttributedString, _ range: Range<AttributedString.Index>) {
+        guard !range.isEmpty, startsRightToLeft(text, in: range) else { return }
+        text[range][TextDirectionAttribute.self] = TextDirectionAttribute.rightToLeftEmbedding
+    }
 }
 
 // MARK: - The box of a fenced block inside a quote or an alert (1.17)

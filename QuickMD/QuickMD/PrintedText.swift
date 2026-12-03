@@ -318,18 +318,28 @@ enum PrintedText {
                                 prefix: prefix, text: leftToRight(text, style: style), wraps: wraps))
     }
 
-    /// `text` (a hanging paragraph's text, printed by a `Text` of its own) as
-    /// the window lays it out: a paragraph the renderer made LEFT TO RIGHT
-    /// (every item and every note since 1.17,
-    /// `MarkdownRenderer.applyHangingIndent`, `FootnoteHang.apply`) whose
-    /// text starts with a right-to-left letter gets a left-to-right mark in
-    /// front — alone, its `Text` would take the direction of that letter and
-    /// print the words in the other order (a Hebrew item's `zq01 … zq02`
-    /// came out `zq02 … zq01`). Any other text is returned as it is.
+    /// `text` (a hanging paragraph's text, printed by a `Text` of its own) in
+    /// the direction the window gives it. A paragraph the renderer made LEFT
+    /// TO RIGHT (every item and every note since 1.17,
+    /// `MarkdownRenderer.applyHangingIndent`, `FootnoteHang.apply`) carries
+    /// its text's direction: a right-to-left embedding where the text's
+    /// first strong letter is right to left (`TextDirectionAttribute`),
+    /// nothing otherwise. A `Text` takes its direction from its first strong
+    /// character, which is the same letter but for a run the window skips —
+    /// a code span, a formula (`TextDirection.startsRightToLeft`): only then
+    /// does the text get a mark in front, a right-to-left one where the
+    /// window embeds (`` `code` `` then Hebrew), a left-to-right one where it
+    /// does not (`` `קוד` `` then English). Left-aligned lines either way, as
+    /// `Text` aligns them in a left-to-right layout: every printed line
+    /// starts and ends where the window's does. Any other text is returned
+    /// as it is.
     private static func leftToRight(_ text: AttributedString, style: NSParagraphStyle) -> AttributedString {
-        guard style.baseWritingDirection == .leftToRight,
-              runsRightToLeft(text[text.startIndex..<text.endIndex], style: NSParagraphStyle()) else { return text }
-        var mark = AttributedString("\u{200E}")
+        guard style.baseWritingDirection == .leftToRight else { return text }
+        let embedded = text.runs.contains { $0[TextDirectionAttribute.self] != nil }
+        guard runsRightToLeft(text[text.startIndex..<text.endIndex], style: NSParagraphStyle()) != embedded else {
+            return text
+        }
+        var mark = AttributedString(embedded ? "\u{200F}" : "\u{200E}")
         if let run = text.runs.first { mark.setAttributes(run.attributes) }
         return mark + text
     }
@@ -410,11 +420,12 @@ enum PrintedText {
         }
     }
 
-    /// A left-to-right letter, as far as `runsRightToLeft` asks (a scalar
-    /// `isStrongRightToLeft` did not take): alphabetic, but no combining
-    /// mark — Hebrew points and Arabic harakat are alphabetic in Unicode yet
-    /// take their direction from the letter they sit on.
-    private static func isLeftToRightLetter(_ scalar: Unicode.Scalar) -> Bool {
+    /// A left-to-right letter, as far as `runsRightToLeft` and
+    /// `TextDirection.startsRightToLeft` ask (a scalar `isStrongRightToLeft`
+    /// did not take): alphabetic, but no combining mark — Hebrew points and
+    /// Arabic harakat are alphabetic in Unicode yet take their direction from
+    /// the letter they sit on.
+    static func isLeftToRightLetter(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.properties.generalCategory {
         case .nonspacingMark, .enclosingMark: return false
         default: return scalar.properties.isAlphabetic

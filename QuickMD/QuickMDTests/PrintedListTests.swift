@@ -266,12 +266,14 @@ final class PrintedListTests: XCTestCase {
 
     /// The window's TextKit 1 stack for `block` (the measurer's recipe:
     /// `lineFragmentPadding` 0, `TaskBoxLine.rule`), in the page's column
-    /// less the window's list inset.
+    /// less the window's list inset. Converted as the window converts it
+    /// (`\.documentText`): a right-to-left text's embedding
+    /// (`TextDirectionAttribute`) is not in the AppKit scope.
     static func windowLayout(_ block: MarkdownBlock) throws
         -> (NSLayoutManager, NSTextContainer, NSTextStorage, inset: CGFloat) {
         guard case .text(let attributed) = block.content else { preconditionFailure("a text block") }
         let inset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: column)
-        let storage = NSTextStorage(attributedString: try NSAttributedString(attributed, including: \.appKit))
+        let storage = NSTextStorage(attributedString: try NSAttributedString(attributed, including: \.documentText))
         let layoutManager = NSLayoutManager()
         layoutManager.delegate = TaskBoxLine.rule
         let container = NSTextContainer(size: NSSize(width: column - inset, height: .greatestFiniteMagnitude))
@@ -1104,8 +1106,9 @@ final class PrintedListTests: XCTestCase {
     /// window's 15 here). The rhythm measures it with its style. An Arabic or
     /// Hebrew LIST ITEM or NOTE is a left-to-right paragraph in the window
     /// since 1.17 (`MarkdownRenderer.applyHangingIndent`, as GitHub's list
-    /// item; `FootnoteHang` for a note): it hangs on paper too, its text
-    /// behind a left-to-right mark so its `Text` keeps the window's order,
+    /// item; `FootnoteHang` for a note) whose text is a right-to-left
+    /// embedding (`TextDirectionAttribute`): it hangs on paper too, its
+    /// `Text` takes that order from its first letter with no mark in front,
     /// and its lines start and end where the window's do. Bullets, a task,
     /// an ordered item, a nested item, Hebrew, and notes on the list print
     /// draws. The right-to-left path stays for an indented paragraph that
@@ -1131,8 +1134,11 @@ final class PrintedListTests: XCTestCase {
                     case .hanging(let hanging):
                         let text = String(hanging.text.characters)
                         if text.contains("هذه") || text.contains("זוהי") {
-                            // An item or a note: left to right, as the window lays it out.
-                            XCTAssertEqual(text.first, "\u{200E}", "\(label): a left-to-right mark first")
+                            // An item or a note: hung as the window lays it out, its
+                            // text embedded right to left there; its `Text` takes
+                            // that order itself, no mark in front.
+                            XCTAssertFalse(["\u{200E}", "\u{200F}"].contains(text.first), "\(label): no mark")
+                            XCTAssertTrue(hanging.text.runs.contains { $0[TextDirectionAttribute.self] != nil }, label)
                             hungRightToLeftText += 1
                         }
                         if text.hasPrefix("nnn") { leftToRight += 1 }
@@ -1204,6 +1210,42 @@ final class PrintedListTests: XCTestCase {
         let lines = PrintedText.windowLines(of: paragraph, width: Self.column)
         XCTAssertGreaterThan(lines.count, 1, "the paragraph wraps")
         XCTAssertTrue(lines.allSatisfy { $0.text.characters.first == "\u{200F}" }, "a right-to-left mark first")
+    }
+
+    /// Where a code span leads an item's text, the window's direction and
+    /// the one a `Text` takes from its first strong character part: the
+    /// window skips the code span (`TextDirection.startsRightToLeft`), the
+    /// `Text` does not. So print puts a mark in front exactly there — a
+    /// right-to-left one where the window embeds (`` `code` `` then Hebrew),
+    /// a left-to-right one where it does not (`` `קוד` `` then English) —
+    /// and every printed line starts and ends where the window's does.
+    @MainActor
+    func testAPrintedItemLedByACodeSpanTakesTheWindowsDirection() throws {
+        let cases: [(markdown: String, mark: Character, embedded: Bool)] = [
+            ("- `code` \(Self.hebrew)\n", "\u{200F}", true),
+            ("- `קוד` \(Self.words)\n", "\u{200E}", false),
+        ]
+        for (markdown, mark, embedded) in cases {
+            let label = String(markdown.prefix(10))
+            let blocks = PrintPreparation.printable(Self.parse(markdown))
+            let block = try XCTUnwrap(blocks.first, label)
+            guard case .text(let attributed) = block.content,
+                  case .hanging(let hanging)? = PrintedText.pieces(of: attributed)?.first else {
+                XCTFail("one hung item: \(label)"); continue
+            }
+            XCTAssertEqual(hanging.text.characters.first, mark, label)
+            XCTAssertEqual(hanging.text.runs.contains { $0[TextDirectionAttribute.self] != nil }, embedded, label)
+            let paper = try Self.printedInk(block)
+            let window = try Self.screenInk(block)
+            XCTAssertGreaterThan(window.count, 1, "\(label): the item wraps")
+            XCTAssertEqual(paper.count, window.count, "\(label): as many lines as the window")
+            for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+                XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
+                               "\(label) line \(index): where it starts")
+                XCTAssertEqual(printed.last?.upperBound ?? -1, drawn.last?.upperBound ?? -2, accuracy: 0.5,
+                               "\(label) line \(index): where it ends")
+            }
+        }
     }
 
     /// Only a strong right-to-left LETTER (or a right-to-left / Arabic letter
@@ -2024,11 +2066,36 @@ final class RightToLeftPrintedItemTests: XCTestCase {
         return words
     }
 
+    /// Every printed character but white space: its character and box —
+    /// the box of a selection of that one character (`characterBounds(at:)`
+    /// places a right-to-left run's characters in their logical order, as
+    /// if they ran left to right; a selection's bounds are where they are).
+    @MainActor
+    private func exportedCharacters(_ markdown: String) async throws -> [(character: Character, box: CGRect)] {
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        var characters: [(character: Character, box: CGRect)] = []
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index), let text = page.string as NSString? else { continue }
+            for offset in 0..<text.length {
+                guard let scalar = Unicode.Scalar(text.character(at: offset)),
+                      !CharacterSet.whitespacesAndNewlines.contains(scalar),
+                      let box = page.selection(for: NSRange(location: offset, length: 1))?.bounds(for: page),
+                      box.width > 0 else { continue }
+                characters.append((Character(scalar), box))
+            }
+        }
+        return characters
+    }
+
     /// A bullet, a numbered and a task item whose text starts in Hebrew, one
     /// in Arabic, and a Hebrew and an Arabic footnote: on the printed page the
-    /// marker (the note's number) is left of the text, the tagged words
-    /// follow in the window's left-to-right order (zq01 before zq02), and the
-    /// text starts where an English twin's does.
+    /// marker (the note's number) is left of the text; the text runs right
+    /// to left as the window embeds it — zq01 RIGHT of zq02, the full stop at
+    /// the LEFT end of the words — and starts (its full stop) where an
+    /// English twin's text starts. The lines' starts and ends against the
+    /// window's: `PrintedListTests.testARightToLeftItemOrNotePrintsAsTheWindowDrawsIt`.
     @MainActor
     func testARightToLeftItemOrNotePrintsItsMarkerLeftOfItsText() async throws {
         let item = { (marker: String, words: String) in "\(marker) \(words)\n" }
@@ -2039,29 +2106,37 @@ final class RightToLeftPrintedItemTests: XCTestCase {
         ]
         for (document, marker, first) in cases {
             let label = "\(marker) \(first)"
-            let words = try await exportedWords(document(marker, "\(first) zq01 עולם zq02"))
-            let twin = try await exportedWords(document(marker, "hello zq01 world zq02"))
+            let words = try await exportedWords(document(marker, "\(first) zq01 עולם zq02."))
+            let twin = try await exportedWords(document(marker, "hello zq01 world zq02."))
             func box(_ text: String, in words: [(text: String, page: Int, box: CGRect)]) -> CGRect? {
                 words.first { $0.text.contains(text) }?.box
             }
             guard let one = box("zq01", in: words), let two = box("zq02", in: words),
-                  let twinOne = box("zq01", in: twin) else { XCTFail("tags not printed: \(label)"); continue }
-            XCTAssertLessThan(one.minX, two.minX, "the window's word order: \(label)")
-            // A marker is a printed word with no letter: "•", "☐", "1." (which
-            // PDFKit reads back as ".1" on a line with Hebrew in it).
-            func isMarker(_ word: String) -> Bool {
-                word.unicodeScalars.allSatisfy { !CharacterSet.letters.contains($0) }
+                  let twinOne = box("zq01", in: twin), let twinTwo = box("zq02", in: twin) else {
+                XCTFail("tags not printed: \(label)"); continue
             }
-            let line = words.filter { abs($0.box.midY - one.midY) < one.height / 2 }
-            let text = line.filter { !isMarker($0.text) }
-            let markers = line.filter { isMarker($0.text) }
-            XCTAssertFalse(markers.isEmpty, "the marker printed: \(label) \(line.map(\.text))")
-            XCTAssertLessThan(markers.map(\.box.maxX).max() ?? .infinity, text.map(\.box.minX).min() ?? 0,
-                              "the marker left of the text: \(label)")
-            let twinLine = twin.filter { abs($0.box.midY - twinOne.midY) < twinOne.height / 2 }
-            let twinText = twinLine.filter { !isMarker($0.text) }
-            XCTAssertEqual(text.map(\.box.minX).min() ?? 0, twinText.map(\.box.minX).min() ?? 0, accuracy: 1,
-                           "the text column: \(label)")
+            XCTAssertGreaterThan(one.minX, two.minX, "right to left: zq01 right of zq02: \(label)")
+            XCTAssertLessThan(twinOne.minX, twinTwo.minX, "the English twin left to right: \(label)")
+            // The line's characters: the marker's, then the text's, the full
+            // stop the rightmost "." (an ordered marker's dot is further left).
+            let characters = try await exportedCharacters(document(marker, "\(first) zq01 עולם zq02."))
+            let twinCharacters = try await exportedCharacters(document(marker, "hello zq01 world zq02."))
+            func line(_ characters: [(character: Character, box: CGRect)], at y: CGFloat, height: CGFloat)
+                -> [(character: Character, box: CGRect)] {
+                characters.filter { abs($0.box.midY - y) < height / 2 }
+            }
+            let printed = line(characters, at: one.midY, height: one.height)
+            let letters = printed.filter { $0.character.isLetter }
+            guard let stop = printed.filter({ $0.character == "." }).max(by: { $0.box.minX < $1.box.minX }),
+                  let leftmostLetter = letters.map(\.box.minX).min() else {
+                XCTFail("the line printed: \(label)"); continue
+            }
+            XCTAssertLessThanOrEqual(stop.box.maxX, leftmostLetter + 0.5, "the full stop at the left end: \(label)")
+            let markers = printed.filter { !$0.character.isLetter && $0.box.maxX < stop.box.minX - 0.5 }
+            XCTAssertFalse(markers.isEmpty, "the marker printed, left of the text: \(label)")
+            let twinLine = line(twinCharacters, at: twinOne.midY, height: twinOne.height)
+            let twinStart = twinLine.filter { $0.character.isLetter }.map(\.box.minX).min() ?? -1
+            XCTAssertEqual(stop.box.minX, twinStart, accuracy: 1, "the text column: \(label)")
         }
     }
 }
