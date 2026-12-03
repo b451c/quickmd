@@ -90,6 +90,8 @@ enum PrintedFormula {
             image = placeholder.copy() as? NSImage ?? placeholder
             image.size = size
         }
+        var underline = underline
+        underline?.formulaSize = fontSize
         overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size, underline: underline))
         #if DEBUG
         work.placeholders.record()
@@ -297,11 +299,14 @@ enum PrintedFormula {
             let found = Self.match(order.map { formulas[$0].size }, found: page.placeholders).map {
                 (formula: formulas[order[$0.0]], rect: $0.1)
             }
-            // A link's underline: what text stands beside the formula on its line.
+            // A link's underline: what else is on the formula's line, text
+            // (the page's glyphs) and formulas.
             let glyphs = found.contains { $0.formula.underline != nil } ? page.glyphs : []
+            let all = found.map { (typeset: $0.formula.typeset, rect: $0.rect) }
             placed = found.map { formula, rect in
                 let underline = formula.underline.map { link in
-                    (rect: link.rect(under: rect, of: formula.typeset, glyphs: glyphs, height: page.size.height),
+                    (rect: link.rect(under: rect, of: formula.typeset, among: all, glyphs: glyphs,
+                                     height: page.size.height),
                      color: link.color.cgColor)
                 }
                 return Placed(typeset: formula.typeset, rect: rect, underline: underline)
@@ -392,14 +397,25 @@ enum PrintedFormula {
     ///   right before them ends at its edge, and one that ends the link's
     ///   run on its line ends 1 pt early, as words would; where it meets
     ///   the words' line it reaches `joinOverlap` into it;
-    /// - at the words' rows under every formula, a fraction included: one
-    ///   line along the link with no step (ruling of 2026-12-03). Here the
-    ///   page and the window differ on purpose: the window takes AppKit's
-    ///   rows only for a formula no deeper than the text's descender and
-    ///   otherwise drops to the bottom of the line (`drawLinkUnderline`) —
-    ///   at 14 pt that is ϕ(n) and y² too (descent 3.5 and 2.9 pt against
-    ///   the descender's 2.95), not only a fraction — and on paper that
-    ///   step is the defect the ruling removes.
+    /// - WHERE as the window, by the window's own rule
+    ///   (`FittingMathAttachment.underlineTakesTextRows`, one rule, two
+    ///   callers; the lead's ruling of 2026-12-03): at the words' rows when
+    ///   the formula, placed as the window places it (centred on the cap
+    ///   height, `bottomAboveBaseline`), reaches no deeper than the text's
+    ///   descender and its line holds the text's descent; else at the bottom
+    ///   of its printed line, as thick as the font's underline — the page
+    ///   places a formula by its own descent, so the decision takes the
+    ///   window's placement and the line takes the page's. At 14 pt ϕ(n) and
+    ///   y² keep the words' rows; a fraction or a sum with limits drops.
+    /// - The bottom of a printed line: the lowest ink on it (its formulas'
+    ///   boxes, its text's descender), and the underline on the whole-point
+    ///   row just under it — never over a formula's last row of ink (the
+    ///   window draws inside its line's last pixel row; on paper that row is
+    ///   the denominator's): `Text` ends such a line within a point of the
+    ///   formula's ink, so the line lies at most that far below it.
+    /// - A printed line is the text and formulas on the formula's baseline
+    ///   that run into one another with no gap wider than `reach` (a table
+    ///   row's cells are separate lines, as the window's cells are).
     struct LinkUnderline {
         /// The run's font (the words' underline metrics) and colour.
         let font: NSFont
@@ -408,6 +424,9 @@ enum PrintedFormula {
         /// its text (on its line or not: `rect` asks the page).
         let followsUnderlined: Bool
         let precedesUnderlined: Bool
+        /// The size the formula is typeset at (`PrintedFormula.inline`): the
+        /// window centres it on the cap height of the text font at that size.
+        var formulaSize: CGFloat?
 
         /// The run of underlined text `Text` stops short of its end, measured.
         static let runEndInset: CGFloat = 1
@@ -442,25 +461,49 @@ enum PrintedFormula {
         }
 
         /// The underline under `typeset` drawn in `rect` (the block's
-        /// coordinates, y up). `glyphs`: the block's characters on its scratch page,
-        /// to tell whether the underlined text beside the formula is on its
-        /// line (a link wrapped so that the formula starts or ends a line).
-        /// `height`: the block's — `Text` rounds from the block's top (y
-        /// down), so the rows are rounded there.
-        func rect(under rect: CGRect, of typeset: MathFormula.Typeset, glyphs: [CGRect],
+        /// coordinates, y up). `formulas`: every formula found on the block
+        /// (its typeset and rect), `glyphs`: the block's characters on its
+        /// scratch page — what else is on the formula's printed line (the
+        /// window's rule asks whether the line holds text, its bottom is the
+        /// lowest ink on it; a link wrapped so that the formula starts or
+        /// ends a line joins no words there). `height`: the block's — `Text`
+        /// rounds from the block's top (y down), so the rows are rounded there.
+        func rect(under rect: CGRect, of typeset: MathFormula.Typeset,
+                  among formulas: [(typeset: MathFormula.Typeset, rect: CGRect)], glyphs: [CGRect],
                   height: CGFloat) -> CGRect {
             let baseline = Self.baseline(of: typeset, in: rect)
             let thickness = max(1, ceil(font.underlineThickness - 0.001))
-            func rounded(_ y: CGFloat) -> CGFloat { height - (height - y).rounded() }
-            let top = rounded(baseline + font.underlinePosition + font.underlineThickness)
             let reach = font.pointSize * 0.6
             // A glyph box is its ink's (an "f" starts at the baseline).
-            func onLine(_ glyph: CGRect) -> Bool { glyph.minY < baseline + 1 && glyph.maxY > baseline }
-            let joinsBefore = followsUnderlined && glyphs.contains {
-                onLine($0) && $0.maxX > rect.minX - reach && $0.maxX <= rect.minX + 0.5
+            let text = glyphs.filter { $0.minY < baseline + 1 && $0.maxY > baseline }
+            let line = Self.line(of: rect, baseline: baseline, formulas: formulas, text: text, reach: reach)
+            // The window's decision, from the window's placement of the line's formulas.
+            let descender = -font.descender
+            let capHeight = font.capHeight * (formulaSize ?? font.pointSize) / max(font.pointSize, 1)
+            func windowDepth(_ formula: (typeset: MathFormula.Typeset, rect: CGRect)) -> CGFloat {
+                -FittingMathAttachment.bottomAboveBaseline(imageSize: formula.typeset.size,
+                                                           alignment: Self.alignment(of: formula.typeset),
+                                                           capHeight: capHeight, laidOut: formula.rect.size)
             }
-            let joinsAfter = precedesUnderlined && glyphs.contains {
-                onLine($0) && $0.minX >= rect.maxX - 0.5 && $0.minX < rect.maxX + reach
+            let lineDepth = max(line.hasText ? descender : 0, line.formulas.map(windowDepth).max() ?? 0)
+            guard FittingMathAttachment.underlineTakesTextRows(formulaDepth: windowDepth((typeset, rect)),
+                                                               lineDepth: lineDepth, descender: descender) else {
+                // The line's bottom: the row under its lowest ink.
+                let inks = line.formulas.map { formula in
+                    formula.rect.minY + Self.alignment(of: formula.typeset).minY * formula.rect.height
+                        / max(formula.typeset.size.height, 1)
+                }
+                let lowest = (inks + (line.hasText ? [baseline + font.descender] : [])).min() ?? rect.minY
+                let top = height - (height - lowest).rounded(.up)
+                return CGRect(x: rect.minX, y: top - thickness, width: rect.width, height: thickness)
+            }
+            func rounded(_ y: CGFloat) -> CGFloat { height - (height - y).rounded() }
+            let top = rounded(baseline + font.underlinePosition + font.underlineThickness)
+            let joinsBefore = followsUnderlined && text.contains {
+                $0.maxX > rect.minX - reach && $0.maxX <= rect.minX + 0.5
+            }
+            let joinsAfter = precedesUnderlined && text.contains {
+                $0.minX >= rect.maxX - 0.5 && $0.minX < rect.maxX + reach
             }
             // Where it meets the words' line it reaches half a point into it:
             // two edges meeting inside one pixel left it lighter (a seam at
@@ -470,6 +513,35 @@ enum PrintedFormula {
             let minX = joinsBefore ? rect.minX - Self.runEndInset - overlap : rect.minX
             let maxX = joinsAfter ? rect.maxX + overlap : rect.maxX - Self.runEndInset
             return CGRect(x: minX, y: top - thickness, width: max(0, maxX - minX), height: thickness)
+        }
+
+        /// The image's alignment box, as the window takes it (`FittingMathAttachment`).
+        private static func alignment(of typeset: MathFormula.Typeset) -> CGRect {
+            typeset.alignment.isEmpty ? CGRect(origin: .zero, size: typeset.size) : typeset.alignment
+        }
+
+        /// The printed line `rect` is on: the text (glyph boxes on its
+        /// baseline) and formulas (baselines within half a point) that run
+        /// into one another, left to right, with no gap wider than `reach`.
+        private static func line(of rect: CGRect, baseline: CGFloat,
+                                 formulas: [(typeset: MathFormula.Typeset, rect: CGRect)], text: [CGRect],
+                                 reach: CGFloat) -> (hasText: Bool, formulas: [(typeset: MathFormula.Typeset, rect: CGRect)]) {
+            var items = text.map { (box: $0, formula: nil as (typeset: MathFormula.Typeset, rect: CGRect)?) }
+            items += formulas.filter { abs(Self.baseline(of: $0.typeset, in: $0.rect) - baseline) < 0.5 }
+                .map { (box: $0.rect, formula: $0) }
+            items.sort { $0.box.minX < $1.box.minX }
+            var run: [(box: CGRect, formula: (typeset: MathFormula.Typeset, rect: CGRect)?)] = []
+            var end = -CGFloat.infinity
+            for item in items {
+                if item.box.minX > end + reach {
+                    if run.contains(where: { $0.formula?.rect == rect }) { break }
+                    run = []
+                }
+                run.append(item)
+                end = max(end, item.box.maxX)
+            }
+            guard run.contains(where: { $0.formula?.rect == rect }) else { return (false, []) }
+            return (run.contains { $0.formula == nil }, run.compactMap(\.formula))
         }
     }
 
