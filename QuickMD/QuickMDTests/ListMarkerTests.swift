@@ -749,6 +749,21 @@ final class ListMarkerTests: XCTestCase {
                        ["1. > q", "2. b"])
         XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody("1. a\n   2. b").characters)
                         .trimmingCharacters(in: .whitespaces), "1. a 2. b")
+        // What owns the lines after it is the nested item (markdown-it-py
+        // `<li><p>b</p><p>x</p></li>`), in the list nesting of both passes and
+        // in a quote, where a tab after `2.` places its text: x is item 2's
+        // paragraph at its text, never item 1's code.
+        XCTAssertEqual(try rows("1. > q\n   2. b\n\n       x"), ["1. > q | 2. b", "x"])
+        for markdown in ["> 1. > q\n>    2.\tb\n>\n>        x", "> 1. > q\n>    2. b\n>\n>        x"] {
+            let body = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                if case .blockquote(let body, _) = block.content { return body }
+                return nil
+            }.first)
+            let lines = String(MarkdownRenderer(theme: theme).renderQuotedBody(body).characters)
+                .components(separatedBy: "\n")
+            XCTAssertEqual(lines.first, "1. > q", markdown.debugDescription)
+            XCTAssertEqual(lines.last, "        x", markdown.debugDescription)
+        }
     }
 
     /// A line with a rule's shape (`***`, `---`, `___`, `- - -`) indented
