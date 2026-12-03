@@ -1434,7 +1434,7 @@ struct MarkdownRenderer: Sendable {
                     shown.text[QuotedHeadingAttribute.self] = headings
                     return (entry.line, shown.text, shown.column)
                 }
-                var heading = quotedHeading(renderHeader(title, level: level))
+                var heading = quotedHeading(renderHeader(title, level: level), level: level)
                 heading[QuotedHeadingAttribute.self] = headings
                 return (entry.line, heading, nil)
             }
@@ -1447,9 +1447,15 @@ struct MarkdownRenderer: Sendable {
     /// keeps from the body's lines around it (`BlockLayout.QuotedHeading`;
     /// paragraph spacing, which TextKit drops at the body's start and end).
     /// The paragraph style is the documented AppKit exception, merged into
-    /// the one a row under an item carries (its indents).
-    private func quotedHeading(_ title: AttributedString) -> AttributedString {
+    /// the one a row under an item carries (its indents). Its formulas are
+    /// typeset at the heading's size, as a heading's (`level`;
+    /// `FormulaTextSizeAttribute`: the body's text says 14).
+    private func quotedHeading(_ title: AttributedString, level: Int) -> AttributedString {
         var result = title
+        let size = headerFontSize(level: level)
+        for run in title.runs where run[InlineFormulaAttribute.self] != nil {
+            result[run.range][FormulaTextSizeAttribute.self] = size
+        }
         let existing = result.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
         let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
         style.paragraphSpacingBefore = scaled(BlockLayout.QuotedHeading.above)
@@ -1653,10 +1659,11 @@ struct MarkdownRenderer: Sendable {
             case .item:
                 return (renderer.quotedHeading(renderer.renderLine(
                     source, marker: layout.markers[row], parent: layout.parentColumn(atRow: row),
-                    layout: layout.itemLayout(atRow: row), level: layout.level(atRow: row), content: heading)), nil)
+                    layout: layout.itemLayout(atRow: row), level: layout.level(atRow: row), content: heading),
+                    level: level), nil)
             case .owned(let owner):
                 guard let column = layout.column(ofItem: owner) else { return nil }
-                return (renderer.quotedHeading(renderer.underItem(heading, column: column)), column)
+                return (renderer.quotedHeading(renderer.underItem(heading, column: column), level: level), column)
             case .text:
                 return nil
             }

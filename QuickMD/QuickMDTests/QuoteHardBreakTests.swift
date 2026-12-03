@@ -1000,6 +1000,64 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(font, renderer.renderHeader("Title", level: 1).runs.first?.font)
     }
 
+    /// What a quoted heading's title holds works as in a heading: a footnote
+    /// reference is numbered by first reference and its note listed, a link
+    /// is a link, a code span keeps its chip, an inline formula is typeset
+    /// at the heading's size (the same picture as in a heading of that
+    /// level; `FormulaTextSizeAttribute`) — and search finds the title as
+    /// shown, a copy (plain and RTF) reads it with the heading's font, while
+    /// Copy Markdown and section copy keep the source.
+    func testWhatAQuotedHeadingsTitleHolds() throws {
+        let markdown = "## Part\n\n> intro\n>\n> ## Title[^n] with [a link](https://example.com), `code` and $x^2$\n"
+            + "> after\n\n[^n]: The note."
+        let blocks = parse(markdown)
+        // A formula's picture as tall as the size it is typeset at.
+        let math = MathRendering(inlineImage: { _, _, size in NSImage(size: NSSize(width: 2 * size, height: size)) },
+                                 displayHeight: { _, _, _ in 40 })
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: math)
+        let quote = try XCTUnwrap(blocks.first { block in
+            if case .blockquote = block.content { return true }
+            return false
+        })
+        let shown = try XCTUnwrap(measured.converted[quote.id])
+        XCTAssertTrue(shown.string.contains("Title¹ with a link, code and "), shown.string)
+        XCTAssertTrue(blocks.contains { $0.isFootnoteList }, "the note is listed")
+        let text = shown.string as NSString
+        let link = text.range(of: "a link")
+        XCTAssertEqual(shown.attribute(.link, at: link.location, effectiveRange: nil) as? URL,
+                       URL(string: "https://example.com"))
+        // The formula: the picture a level-2 heading draws.
+        func formulaHeight(_ string: NSAttributedString) -> CGFloat? {
+            var height: CGFloat?
+            string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, stop in
+                if let attachment = value as? NSTextAttachment {
+                    height = attachment.image?.size.height ?? attachment.bounds.height
+                    stop.pointee = true
+                }
+            }
+            return height
+        }
+        let top = parse("## Title with $x^2$")
+        let topMeasured = BlockHeightMeasurer.measure(blocks: top, theme: theme, fontScale: 1, contentWidth: 700,
+                                                      math: math)
+        let headingFormula = try XCTUnwrap(formulaHeight(try XCTUnwrap(topMeasured.converted[top[0].id])))
+        XCTAssertEqual(try XCTUnwrap(formulaHeight(shown)), headingFormula, accuracy: 0.5, "at the heading's size")
+        // Search, copy, Copy Markdown, section copy.
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "Title", theme: theme).matchBlockIds,
+                       [quote.id])
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "## Title", theme: theme).matchBlockIds, [])
+        let copied = DocumentCopyBuilder.build([.text(shown)])
+        XCTAssertTrue(copied.plain.contains("\nTitle"), copied.plain)
+        XCTAssertFalse(copied.plain.contains("#"), copied.plain)
+        let at = (copied.rtf.string as NSString).range(of: "Title").location
+        let font = try XCTUnwrap(copied.rtf.attribute(.font, at: at, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(font.pointSize, renderer.headerFontSize(level: 2), accuracy: 0.01)
+        let part = try XCTUnwrap(ToCEntry.entries(of: blocks).first)
+        XCTAssertTrue(SectionExtractor.extractSection(from: markdown, entry: part, blocks: blocks)?
+            .contains("> ## Title[^n]") == true, "section copy: the source")
+    }
+
     /// No lazy line goes on after a quoted heading (it is no paragraph):
     /// `> # h⏎b` and `> a⏎> ===⏎lazy` end the quote (markdown-it-py
     /// `<blockquote><h1>h</h1></blockquote><p>b</p>`) — as the quote's
