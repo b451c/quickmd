@@ -1212,18 +1212,23 @@ final class PrintedListTests: XCTestCase {
         XCTAssertTrue(lines.allSatisfy { $0.text.characters.first == "\u{200F}" }, "a right-to-left mark first")
     }
 
-    /// Where a code span leads an item's text, the window's direction and
-    /// the one a `Text` takes from its first strong character part: the
-    /// window skips the code span (`TextDirection.startsRightToLeft`), the
-    /// `Text` does not. So print puts a mark in front exactly there — a
-    /// right-to-left one where the window embeds (`` `code` `` then Hebrew),
-    /// a left-to-right one where it does not (`` `קוד` `` then English) —
-    /// and every printed line starts and ends where the window's does.
+    /// Where a code span or a formula leads an item's text, the window's
+    /// direction and the one a `Text` takes from its first strong character
+    /// part: the window skips the code span or the formula
+    /// (`TextDirection.startsRightToLeft`), the `Text` reads the code's
+    /// letters (a formula's source is still text here; it becomes a picture
+    /// later, `PrintedFormula`). So print puts a mark in front exactly there
+    /// — a right-to-left one where the window embeds (`` `code` `` or `$w$`
+    /// then Hebrew), a left-to-right one where it does not (`` `קוד` `` then
+    /// English) — and every printed line starts and ends where the window's
+    /// does (the code spans; the window's formula is a picture of its own
+    /// size, so its lines are compared on the PDF board instead).
     @MainActor
     func testAPrintedItemLedByACodeSpanTakesTheWindowsDirection() throws {
         let cases: [(markdown: String, mark: Character, embedded: Bool)] = [
             ("- `code` \(Self.hebrew)\n", "\u{200F}", true),
             ("- `קוד` \(Self.words)\n", "\u{200E}", false),
+            ("- $w$ \(Self.hebrew)\n", "\u{200F}", true),
         ]
         for (markdown, mark, embedded) in cases {
             let label = String(markdown.prefix(10))
@@ -1235,6 +1240,7 @@ final class PrintedListTests: XCTestCase {
             }
             XCTAssertEqual(hanging.text.characters.first, mark, label)
             XCTAssertEqual(hanging.text.runs.contains { $0[TextDirectionAttribute.self] != nil }, embedded, label)
+            guard !markdown.contains("$") else { continue }
             let paper = try Self.printedInk(block)
             let window = try Self.screenInk(block)
             XCTAssertGreaterThan(window.count, 1, "\(label): the item wraps")

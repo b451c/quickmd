@@ -1916,6 +1916,7 @@ enum BlockTextConverter {
                 var textSize: CGFloat?
                 var ink: NSColor?
                 var line: LineLead?
+                var direction: [Int]?
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     let source = attributed[attrIndex..<end]
@@ -1924,8 +1925,19 @@ enum BlockTextConverter {
                     if let run = source.runs.first {
                         textSize = run[FormulaTextSizeAttribute.self]
                         ink = textInk(of: run)
+                        direction = run[TextDirectionAttribute.self]
                     }
                     attrIndex = end
+                }
+                // The formula stands in its text's direction: inside a
+                // right-to-left embedding (`TextDirectionAttribute`) it is
+                // read where it is written. Left out, a formula at the
+                // text's start or end stood on the paragraph's left-to-right
+                // level, outside the embedding — the first one at the left.
+                func inDirection(_ string: NSMutableAttributedString) {
+                    guard let direction else { return }
+                    string.addAttribute(.writingDirection, value: direction,
+                                        range: NSRange(location: 0, length: string.length))
                 }
                 let mathFontSize = givenSize ?? inlineFormulaSize(textSize: textSize, fontScale: fontScale)
 
@@ -1958,12 +1970,14 @@ enum BlockTextConverter {
                     // (`drawLinkUnderline`, from the view's layout manager).
                     link?.apply(to: embedded, colors: false)
                     line?.apply(to: embedded)
+                    inDirection(embedded)
                     result.append(embedded)
                 } else {
                     // Fallback: italic literal, same as the legacy pipeline
                     let fallback = NSMutableAttributedString(attributedString: inlineFallback(
                         latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
                     line?.apply(to: fallback)
+                    inDirection(fallback)
                     result.append(fallback)
                 }
             }

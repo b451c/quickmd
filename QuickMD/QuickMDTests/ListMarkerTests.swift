@@ -1664,6 +1664,56 @@ final class RightToLeftListItemTests: XCTestCase {
         }
     }
 
+    /// An inline formula in a right-to-left text stands where its reading
+    /// puts it, as a word does: one that starts the text at the text's RIGHT
+    /// end, one that ends it at its LEFT end (inside the marker), in an item
+    /// and in a note, typeset (an attachment) and as its LaTeX fallback. The
+    /// attachment that replaces the formula's run carries the run's
+    /// direction (`BlockHeightMeasurer.makeNSAttributedString`); without it
+    /// a formula at either end stood outside the embedding, on the
+    /// paragraph's left-to-right level: the first one at the left end.
+    func testAFormulaInARightToLeftTextStandsWhereItsReadingPutsIt() throws {
+        let typeset = MathRendering(inlineImage: { _, _, _ in NSImage(size: NSSize(width: 24, height: 12)) },
+                                    displayHeight: { _, _, _ in 40 })
+        let texts: [(name: String, first: String, last: String)] = [
+            ("Hebrew", "שלום zq01 עולם zq02", "שלום zq03 עולם"), ("Arabic", "مرحبا zq01 عالم zq02", "مرحبا zq03 عالم"),
+        ]
+        for (name, first, last) in texts {
+            for (math, kind) in [(typeset, "typeset"), (MathRendering.none, "fallback")] {
+                let documents = [("- $w$ \(first).\n", true), ("- \(last) $w$\n", false),
+                                 ("Text[^1].\n\n[^1]: $w$ \(first).\n", true)]
+                for (markdown, leads) in documents {
+                    let label = "\(name) \(kind): \(markdown.prefix(12))"
+                    let theme = theme(.compact)
+                    let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                               contentWidth: 320, math: math)
+                    let string = try XCTUnwrap(blocks.last.flatMap { measured.converted[$0.id] }, label)
+                    let glyphs = Glyphs(string, width: 320)
+                    let text = glyphs.text
+                    let formula = kind == "typeset" ? text.range(of: "\u{FFFC}").location : text.range(of: "w").location
+                    XCTAssertNotEqual(formula, NSNotFound, label)
+                    guard formula != NSNotFound else { continue }
+                    let paragraph = text.paragraphRange(for: NSRange(location: formula, length: 0))
+                    let ink = glyphs.ink(paragraph)
+                    let letters = ink.filter { index in
+                        index != formula && glyphs.line[index] == glyphs.line[formula]
+                            && Unicode.Scalar(text.character(at: index)).map { CharacterSet.letters.contains($0) } == true
+                    }
+                    let marker = ink.first { $0 < formula && !letters.contains($0) } ?? formula
+                    XCTAssertFalse(letters.isEmpty, label)
+                    let x = glyphs.x[formula], xs = letters.map { glyphs.x[$0] }
+                    if leads {
+                        XCTAssertGreaterThan(x, xs.max() ?? .infinity, "first in reading order, rightmost: \(label)")
+                    } else {
+                        XCTAssertLessThan(x, xs.min() ?? -1, "last in reading order, leftmost: \(label)")
+                        XCTAssertGreaterThan(x, glyphs.x[marker], "inside the marker: \(label)")
+                    }
+                }
+            }
+        }
+    }
+
     /// Which text runs right to left — its FIRST STRONG letter decides
     /// (`TextDirection.startsRightToLeft`): digits, punctuation, an emoji, a
     /// code span and a formula are skipped; a link's text and emphasis are
