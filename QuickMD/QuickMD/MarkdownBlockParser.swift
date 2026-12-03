@@ -2584,8 +2584,9 @@ struct MarkdownBlockParser: Sendable {
         let blank = CharacterSet.whitespacesAndNewlines
         guard let first = lines.firstIndex(where: isQuoteTextLine) else { return "" }
         let read = indentedRulesAsText(Array(lines[first...]))
-        let codeToTheEnd = endsInOpenFence(read.lines, fences: read.fences)
-        let body = keepingHardBreaks(read.lines, fences: read.fences, codeToTheEnd: codeToTheEnd)
+        let code = codeLines(read.lines, fences: read.fences)
+        let codeToTheEnd = code.last == true
+        let body = keepingHardBreaks(read.lines, fences: read.fences, code: code)
             .joined(separator: "\n").unicodeScalars
         // There is text: a scalar that is not white space.
         let keepsIndent = MarkdownRenderer.isListItem(lines[first]) || fenceOpening(markerLine(lines[first])) != nil
@@ -2639,15 +2640,26 @@ struct MarkdownBlockParser: Sendable {
     static var quoteBodiesBuiltForTesting = 0
     #endif
 
-    /// Whether a body's last line is a code line of a fence that never
-    /// closes (`fences`: the body's, `readingQuoteBody`): inside a fence,
-    /// and no closing line of the fence its opening line opened — read as
-    /// the renderer reads the block's end (`quotedCodeLine`).
-    static func endsInOpenFence(_ lines: [String], fences: QuoteBodyFences) -> Bool {
-        guard let last = lines.indices.last, fences.inside[last],
-              let opening = lines.indices.last(where: { fences.opens[$0] }), opening < last else { return false }
-        let fence = fenceOpening(markerLine(lines[opening])) ?? ("`", 3)
-        return !closesFence(markerLine(lines[last]), fence)
+    /// Which of a body's lines are code (`fences`: the body's,
+    /// `readingQuoteBody`): a line inside a fence that is not its closing
+    /// line — the last line of the fence's lines when it closes the fence
+    /// its opening line opened, read as the renderer reads the block's end
+    /// (`quotedCodeLine`). A fence that never closes, or that its item's end
+    /// ends, has code to its last line.
+    static func codeLines(_ lines: [String], fences: QuoteBodyFences) -> [Bool] {
+        var code = [Bool](repeating: false, count: lines.count)
+        guard fences.opens.contains(true) else { return code }
+        var open: Fence?
+        for index in lines.indices {
+            if fences.opens[index] {
+                open = fenceOpening(markerLine(lines[index])) ?? ("`", 3)
+                continue
+            }
+            guard fences.inside[index], let fence = open else { continue }
+            let lastOfBlock = index + 1 == lines.count || !fences.inside[index + 1]
+            code[index] = !(lastOfBlock && closesFence(markerLine(lines[index]), fence))
+        }
+        return code
     }
 
     /// Whether `scalars` end in an odd run of backslashes — an unescaped
@@ -2669,9 +2681,10 @@ struct MarkdownBlockParser: Sendable {
     /// and closing lines (`quoteBodyFences`) are read trimmed whatever they
     /// end in, as in 1.16; its code lines are code, kept VERBATIM (1.17,
     /// `QuotedBodyLine.code`): `> a␣␣` in a quote's code box is "a␣␣", as in
-    /// a code block and on GitHub (it was "a" until then). `codeToTheEnd`:
-    /// the body ends inside a fence that never closes (`endsInOpenFence`),
-    /// so its last line is code too, and `quoteBody` keeps it to its end.
+    /// a code block and on GitHub (it was "a" until then). `code`: which
+    /// lines are code (`codeLines`) — the last line of a fence that never
+    /// closes or that its item's end ends too, and a body that ends in code
+    /// is kept to its end (`quoteBody`).
     /// The join runs only for a body with a candidate (two trailing spaces).
     ///
     /// Read trimmed, a line ending in a backslash and white space (`a\␣`,
@@ -2683,7 +2696,7 @@ struct MarkdownBlockParser: Sendable {
     /// (`SetextUnderline`: `===`, `--`) gets nothing back: `> Title␣␣⏎> ===`
     /// is the text "Title ===", as in 1.16.
     private static func keepingHardBreaks(_ lines: [String], fences: QuoteBodyFences,
-                                          codeToTheEnd: Bool) -> [String] {
+                                          code: [Bool]) -> [String] {
         func trimmed(_ line: String) -> String {
             let scalars = line.unicodeScalars
             guard let last = scalars.lastIndex(where: { $0 != " " && $0 != "\t" }) else { return "" }
@@ -2692,10 +2705,8 @@ struct MarkdownBlockParser: Sendable {
         var bare = lines.map(trimmed)
         for index in bare.indices where bare[index].utf8.count < lines[index].utf8.count {
             if fences.inside[index] {
-                // A code line (another of the block's lines follows it; the
-                // last one may be its closing line, unless the fence never
-                // closes): as written.
-                if index + 1 < lines.count ? fences.inside[index + 1] : codeToTheEnd { bare[index] = lines[index] }
+                // A code line (not the block's closing line): as written.
+                if code[index] { bare[index] = lines[index] }
             } else if !fences.opens[index], endsInOddBackslashes(bare[index].unicodeScalars) {
                 bare[index] += " "
             }
@@ -2736,6 +2747,14 @@ struct MarkdownBlockParser: Sendable {
     /// A body's fenced blocks (`quoteBodyFences`).
     typealias QuoteBodyFences = (opens: [Bool], inside: [Bool])
 
+    /// Whether `line`, inside a fence of a quote body whose item has its
+    /// text at `column` (0: no item), stands left of that text with text of
+    /// its own: it ends the item, and the fence with it — both readers of a
+    /// body's fences ask (`readingQuoteBody`, `QuoteTip`).
+    static func isLeftOfItem(_ line: String, column: Int) -> Bool {
+        column > 0 && !MarkdownRenderer.isBlankLine(line) && indentColumns(line) < column
+    }
+
     /// The one reading of a quote's or an alert's body lines behind
     /// `quoteBodyFences` and `indentedRulesAsText`: the fences and, with
     /// `rulesAsText`, the rule shapes made text, each counting its indent
@@ -2762,9 +2781,12 @@ struct MarkdownBlockParser: Sendable {
                 || MarkdownRenderer.containsRun(of: UInt8(ascii: "~"), count: 3, in: $0)
         }
         guard mayHaveFence || rulesAsText else { return (result, (opens, inside)) }
+        // A fence two or more columns in may be an item's: it ends where its
+        // item ends, so the items are read for it too.
         let readsItems = lines.contains { line in
-            indentColumns(line) >= 4
-                && (MarkdownRenderer.isThematicBreak(line) || (mayHaveFence && fenceOpening(markerLine(line)) != nil))
+            let indent = indentColumns(line)
+            return indent >= 2 && ((mayHaveFence && fenceOpening(markerLine(line)) != nil)
+                                   || (indent >= 4 && MarkdownRenderer.isThematicBreak(line)))
         }
         guard mayHaveFence || readsItems else { return (result, (opens, inside)) }
         #if DEBUG
@@ -2772,21 +2794,38 @@ struct MarkdownBlockParser: Sendable {
         #endif
         var items = QuoteBodyItems()
         var fence: Fence?
+        // The text column of the item the open fence is in (0: the body's).
+        var fenceColumn = 0
         for (index, line) in lines.enumerated() {
             if let open = fence {
-                inside[index] = true
-                if closesFence(markerLine(line), open) { fence = nil }
-                continue
+                if closesFence(markerLine(line), open) {
+                    // Its closing line, a bare one left of its item too (the
+                    // top level's rule, `fenceEnds`).
+                    inside[index] = true
+                    fence = nil
+                    continue
+                }
+                if !Self.isLeftOfItem(line, column: fenceColumn) {
+                    inside[index] = true
+                    continue
+                }
+                // Left of the text of the item the fence is in: the item is
+                // over and so is its fence (CommonMark: no lazy line goes on
+                // with a fence), as at the top level; the line is read as
+                // any other.
+                fence = nil
             }
             guard readsItems else {
                 if let opening = fenceOpening(markerLine(line)) {
                     fence = opening
+                    fenceColumn = 0
                     opens[index] = true
                 }
                 continue
             }
             if let opening = fenceOpening(line, containerColumn: items.contentColumn(owning: line)) {
                 fence = opening
+                fenceColumn = items.contentColumn(owning: line)
                 opens[index] = true
                 items.block(startingAt: line)
                 continue
@@ -4386,6 +4425,9 @@ struct MarkdownBlockParser: Sendable {
     struct QuoteTip {
         private(set) var endsInParagraph = false
         private var fence: Fence?
+        /// The text column of the body's item the open fence is in (0: the
+        /// body's): a line left of it ends the fence (`isLeftOfItem`).
+        private var fenceColumn = 0
         private var inTable = false
         private var previousHadPipe = false
         /// The open paragraph holds link definitions only, so far: another
@@ -4463,10 +4505,19 @@ struct MarkdownBlockParser: Sendable {
             let afterDefinitions = onlyDefinitions
             onlyDefinitions = false
             if let open = fence {
-                // Inside the quote's fence: only its closing line matters.
-                if MarkdownBlockParser.closesFence(marker, open) { fence = nil }
-                endsInParagraph = false
-                return nil
+                // Inside the quote's fence: its closing line, or a line left
+                // of its item's text, which ends the item and the fence and
+                // is read as any other (`readingQuoteBody`).
+                if MarkdownBlockParser.closesFence(marker, open) {
+                    fence = nil
+                    endsInParagraph = false
+                    return nil
+                }
+                if !MarkdownBlockParser.isLeftOfItem(content, column: fenceColumn) {
+                    endsInParagraph = false
+                    return nil
+                }
+                fence = nil
             }
             // A comment block: no lazy line continues it, nor the line after
             // its `-->` (the HTML block ends with that line).
@@ -4501,6 +4552,8 @@ struct MarkdownBlockParser: Sendable {
             }
             if let opening = MarkdownBlockParser.fenceOpening(content, containerColumn: container()) {
                 fence = opening
+                // Asked again only for an opening line.
+                fenceColumn = container()
                 endsInParagraph = false
                 inTable = false
                 return

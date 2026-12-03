@@ -750,6 +750,71 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(linked, ["b", "y"])
     }
 
+    /// The quote or alert bodies of `markdown`, in order, as their lines.
+    private func bodies(_ markdown: String) -> [[MarkdownRenderer.QuotedBodyLine]] {
+        parse(markdown).compactMap { block in
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content): return MarkdownRenderer.quotedBodyLines(content)
+            default: return nil
+            }
+        }
+    }
+
+    /// The code an unclosed or item-ended fence holds at the top level.
+    private func topLevelCode(_ markdown: String) -> [String] {
+        parse(markdown).compactMap { block in
+            if case .codeBlock(let code, _) = block.content { return code }
+            return nil
+        }
+    }
+
+    /// A fence in a quote's list item ends where its item does (R3): a line
+    /// left of the item's text, with text of its own, ends the item, and
+    /// the fence with it (CommonMark: no lazy line goes on with a fence) —
+    /// the line is read as any other: text, a new item, a rule; a blank
+    /// line in between is the code's. The top level reads the same lines so
+    /// (its code is the reference here). Release 8521de0: the fence was the
+    /// quote's text. The branch until this fix: the fence ran on, "b" a line
+    /// of its code. A bare closing line left of the item still closes the
+    /// fence, as at the top level (a recorded deviation from CommonMark,
+    /// which would end the item there and open a new fence).
+    func testAQuotedItemsFenceEndsWhereItsItemEnds() {
+        typealias Line = MarkdownRenderer.QuotedBodyLine
+        let cases: [(String, [Line])] = [
+            ("- a\n  ```\n  x\nb", [.text("- a"), .code(lines: ["x"], language: ""), .text("b")]),
+            ("1. a\n   ```\n   x\nb", [.text("1. a"), .code(lines: ["x"], language: ""), .text("b")]),
+            ("- a\n  - b\n    ```\n    x\n  c",
+             [.text("- a"), .text("  - b"), .code(lines: ["x"], language: ""), .text("c")]),
+            ("- a\n  ```\n  x\n\nb", [.text("- a"), .code(lines: ["x", ""], language: ""), .text("b")]),
+            ("- a\n  ```\n  x\n- c", [.text("- a"), .code(lines: ["x"], language: ""), .text("- c")]),
+            ("- a\n  ```\n  x\n***", [.text("- a"), .code(lines: ["x"], language: ""), .rule(source: "***")]),
+            ("- a\n  ```\n  x  \nb", [.text("- a"), .code(lines: ["x  "], language: ""), .text("b")]),
+            ("- a\n  ```\n  x\n```", [.text("- a"), .code(lines: ["x"], language: "")]),
+        ]
+        for (source, expected) in cases {
+            for head in ["", "> [!NOTE]\n"] {
+                let quoted = head + source.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }
+                    .joined(separator: "\n")
+                let got = bodies(quoted).first?.map { line -> Line in
+                    if case .text(let text) = line { return .text(text.trimmingCharacters(in: .whitespaces)) }
+                    return line
+                }
+                XCTAssertEqual(got, expected.map { line -> Line in
+                    if case .text(let text) = line { return .text(text.trimmingCharacters(in: .whitespaces)) }
+                    return line
+                }, quoted.debugDescription)
+            }
+            let code = expected.compactMap { line -> String? in
+                if case .code(let lines, _) = line { return lines.joined(separator: "\n") }
+                return nil
+            }
+            XCTAssertEqual(topLevelCode(source), code, "\(source.debugDescription): the top level's code")
+        }
+        // A lazy line after the line that ended the fence goes on with its
+        // paragraph (it went on with nothing, the fence being open).
+        XCTAssertEqual(bodies("> - a\n>   ```\n>   x\n> b\nlazy").first?.last, .text("b lazy"))
+    }
+
     /// The same around a paragraph drawn as display formulas: a body with
     /// one is ONE join too, the formula paragraph standing in it
     /// (`joinedAroundBlocks`), so an item's later paragraph after a blank
