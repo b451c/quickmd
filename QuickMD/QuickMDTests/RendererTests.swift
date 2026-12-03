@@ -563,17 +563,129 @@ final class RendererTests: XCTestCase {
             ("- a\\\n  ![x](y.png)", ["• a", "image"]),
             ("a\\\n<img src=\"x.png\">\nb", ["a", "image", "b"]),
             ("a\\\n<picture><img src=\"x.png\"></picture>", ["a", "image"]),
-            ("a\\\n<br>\nb", ["a⏎b"]),
-            ("Term\n: def\\\n<br>\nmore", ["Term\n    def⏎more"]),
+            // A `<br>` line folds in: the backslash's break and its own.
+            ("a\\\n<br>\nb", ["a⏎⏎b"]),
+            ("Term\n: def\\\n<br>\nmore", ["Term\n    def⏎⏎more"]),
             ("a\\\n$$x$$", ["a", "formula"]),
+            // The ends of a quote and of a definition (rev-p4: "a\" here).
+            ("> a\\\n![x](y.png)", ["a", "image"]),
+            ("> [!NOTE]\n> a\\\n![x](y.png)", ["a", "image"]),
+            ("> a\\\nb\\\n![x](y.png)", ["a⏎b", "image"]),
+            ("Term\n: def\\\n  ![x](y.png)", ["Term\n    def", "image"]),
+            ("Term\n: def\\\n$$x$$", ["Term\n    def", "formula"]),
             // Literal: the paragraph ended, or the backslash is no break.
             ("a\\\n\n![s](s.png)", ["a\\", "image"]),
             ("a\\  \n![s](s.png)", ["a\\", "image"]),
             ("a\\\\\n![s](s.png)", ["a\\", "image"]),
             ("a\\\n- b", ["a\\", "• b"]),
+            ("> a\\\n# h", ["a\\", "h"]),
+            ("Term\n: def\\\n# h", ["Term\n    def\\", "h"]),
         ]
         for (markdown, expected) in cases {
             XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+    }
+
+    /// Every hard break is one drawn break (D50), a `<br>` line folded into
+    /// the paragraph above too: after a line that ends in a break already
+    /// (`a\`, `a␣␣`), after another `<br>` line, with two tags on its line,
+    /// two breaks — as CommonMark (markdown-it-py `a<br />⏎<br>⏎b`) and as a
+    /// quote's body draws the same lines; one tag after plain text is one
+    /// break as before, a literal backslash stays text. rev-p4: the fold
+    /// drew one break for each of them, the quote two.
+    func testEachLineBreakTagIsABreakOfItsOwn() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> String? {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.first.flatMap { measured.converted[$0.id]?.string }?
+                .replacingOccurrences(of: "\u{2028}", with: "⏎")
+        }
+        let cases: [(String, String)] = [
+            ("a\\\n<br>\nb", "a⏎⏎b"), ("a  \n<br>\nb", "a⏎⏎b"), ("a\n<br>\n<br>\nb", "a⏎⏎b"),
+            ("a\n<br><br>\nb", "a⏎⏎b"), ("a\n<br>\nb", "a⏎b"), ("a\\  \n<br>\nb", "a\\⏎⏎b"),
+            ("a\\\\\n<br>\nb", "a\\⏎b"),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+            let quote = markdown.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
+            XCTAssertEqual(drawn(quote), expected, quote.debugDescription)
+        }
+        XCTAssertEqual(drawn("- a\\\n  <br>\n  b"), "• a⏎⏎b")
+        XCTAssertEqual(drawn("1. a\\\n   <br>\n   b\n2. c"), "1. a⏎⏎b\n2. c")
+        XCTAssertEqual(drawn("Term\n: def\\\n<br>\nmore"), "Term\n    def⏎⏎more")
+    }
+
+    /// The same rule in every reader that ends a paragraph on its NEXT line,
+    /// generated: each container — the margin, an item and its lazy line, a
+    /// nested item, a quote and its lazy line, an alert and its lazy line, a
+    /// nested quote with its outer quote's line and without a marker, a
+    /// quoted item and its lazy line, a definition and its lazy line, a
+    /// footnote and its lazy line, the same in an item, a `<details>` body —
+    /// × each line QuickMD cuts off where CommonMark reads more of the
+    /// paragraph (`MarkdownBlockParser.cutsParagraph`: a picture, a linked
+    /// picture, `<img>`, `<br>`, `$$x$$`, a `$$` block): the backslash
+    /// ending the text is a break, never drawn. × each line that starts a
+    /// block in CommonMark too (a heading, a fence, a bullet, a rule): it
+    /// stays text. rev-p4 found a quote's lazy end and a definition's end
+    /// drawing "a\" before a cut (754ba4f); the sweep found the nested
+    /// quote's outer line, a footnote's lazy end, an `<img>` line and a
+    /// table's header at the margin under an item's text too.
+    func testEveryReaderDrawsABackslashBeforeOurCutAsABreak() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawsBackslash(_ markdown: String) -> Bool {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.contains { measured.converted[$0.id]?.string.contains("a\\") == true }
+        }
+        // A container: the document with `{X}` for the line after the text,
+        // and what goes before that line's own later lines.
+        let containers: [(template: String, prefix: String)] = [
+            ("a\\\n{X}", ""), ("- a\\\n  {X}", "  "), ("- a\\\n{X}", ""), ("1. a\\\n   {X}", "   "),
+            ("- x\n  - a\\\n    {X}", "    "),
+            ("> a\\\n> {X}", "> "), ("> a\\\n{X}", ""), ("> [!NOTE]\n> a\\\n> {X}", "> "), ("> [!NOTE]\n> a\\\n{X}", ""),
+            ("> > a\\\n> > {X}", "> > "), ("> > a\\\n> {X}", "> "), ("> > a\\\n{X}", ""),
+            ("> - a\\\n>   {X}", ">   "), ("> - a\\\n{X}", ""),
+            ("Term\n: a\\\n  {X}", "  "), ("Term\n: a\\\n{X}", ""),
+            ("x[^n]\n\n[^n]: a\\\n    {X}", "    "), ("x[^n]\n\n[^n]: a\\\n{X}", ""),
+            ("x[^n]\n\n- i\n\n  [^n]: a\\\n      {X}", "      "), ("x[^n]\n\n- i\n\n  [^n]: a\\\n{X}", ""),
+            ("<details>\n\na\\\n{X}\n\n</details>", ""),
+        ]
+        let cuts = ["![x](y.png)", "[![x](y.png)](https://e.com)", "<img src=\"x.png\">",
+                    "<a href=\"u\"><img src=\"x.png\"></a>", "<br>", "$$x$$", "$$\nx\n$$"]
+        let blockStarts = ["# h", "```\nc\n```", "- b", "***"]
+        for container in containers {
+            func document(_ next: String) -> String {
+                container.template.replacingOccurrences(
+                    of: "{X}", with: next.replacingOccurrences(of: "\n", with: "\n" + container.prefix))
+            }
+            for cut in cuts {
+                XCTAssertFalse(drawsBackslash(document(cut)), document(cut).debugDescription)
+            }
+            for start in blockStarts {
+                XCTAssertTrue(drawsBackslash(document(start)), document(start).debugDescription)
+            }
+        }
+        // A table's header at the margin under an item's text is a lazy line
+        // (no table in CommonMark: the item's text); at the item's text, or
+        // under a paragraph at the margin, it starts the table.
+        XCTAssertFalse(drawsBackslash("- a\\\n| p | q |\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("- a\\\n  | p | q |\n  |---|---|"))
+        XCTAssertTrue(drawsBackslash("a\\\n| p | q |\n|---|---|"))
+        // A definition's lines are lazy ones: a line no block starts on but
+        // no term either (a pipe row, a separator row) is more of its text;
+        // a table, and any item against the document (`2. b` too), are not.
+        XCTAssertFalse(drawsBackslash("Term\n: a\\\nx | y | z"))
+        XCTAssertFalse(drawsBackslash("Term\n: a\\\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("Term\n: a\\\n| p | q |\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("Term\n: a\\\n2. b"))
+        // A picture in a tag that starts an HTML block which may interrupt a
+        // paragraph (kind 6) ends it in CommonMark too: the backslash stays.
+        for template in ["a\\\n{X}", "- a\\\n{X}", "> a\\\n{X}", "Term\n: a\\\n{X}", "x[^n]\n\n[^n]: a\\\n{X}"] {
+            let markdown = template.replacingOccurrences(of: "{X}", with: "<p align=\"center\"><img src=\"x.png\"></p>")
+            XCTAssertTrue(drawsBackslash(markdown), markdown.debugDescription)
         }
     }
 

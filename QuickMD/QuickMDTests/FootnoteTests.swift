@@ -757,6 +757,37 @@ final class FootnoteTests: XCTestCase {
                        String(repeating: "─", count: 32) + "\n1. n")
     }
 
+    /// A hidden comment changes nothing around it: among a definition's
+    /// lines a line of nothing but a comment (one line or several) is read
+    /// through, so each document draws as its twin without the comment —
+    /// right under the definition a note, after a blank line indented code,
+    /// after a blank line and text at the margin that text's lazy line.
+    /// rev-p4: the comment counted as a line of text above, which made the
+    /// second and third shapes a note and the last one a note too. Under an
+    /// item the comment at the margin ends the list, as for every line after
+    /// it (`- a⏎<!-- c -->⏎  b` draws b outside the item; GitHub): the
+    /// footnote's line is top-level indented code there, as in the release.
+    func testAHiddenCommentAmongADefinitionsLinesChangesNothing() {
+        let note = ["Term\n    def", "y¹", String(repeating: "─", count: 32) + "\n1. n"]
+        let code = ["Term\n    def", "code: [^1]: n", "y[^1]"]
+        let twins: [(String, [String])] = [
+            ("Term\n:   def\n<!-- c -->\n    [^1]: n\n\ny[^1]", note),
+            ("Term\n:   def\n<!--\nc\n-->\n    [^1]: n\n\ny[^1]", note),
+            ("Term\n:   def\n\n<!-- c -->\n    [^1]: n\n\ny[^1]", code),
+            ("Term\n:   def\n\n<!--\nc\n-->\n    [^1]: n\n\ny[^1]", code),
+            ("Term\n:   def\n\n<!-- c -->\nx\n    [^1]: n\n\ny[^1]", ["Term\n    def", "x [^1]: n", "y[^1]"]),
+        ]
+        for (markdown, expected) in twins {
+            XCTAssertEqual(drawnBlocks(markdown).filter { !$0.isEmpty }, expected, markdown.debugDescription)
+            // The twin without the comment draws the same.
+            let without = markdown.replacingOccurrences(of: "<!-- c -->\n", with: "")
+                .replacingOccurrences(of: "<!--\nc\n-->\n", with: "")
+            XCTAssertEqual(drawnBlocks(without).filter { !$0.isEmpty }, expected, without.debugDescription)
+        }
+        XCTAssertEqual(drawnBlocks("- a\n<!-- c -->\n    [^1]: n\n\ny[^1]").filter { !$0.isEmpty },
+                       ["• a", "code: [^1]: n", "y[^1]"])
+    }
+
     /// The sweep behind the pin above: three definitions written one under
     /// another at every indent 0…8 under every container — the top level,
     /// an item, a nested item, an ordered item whose text is 4 columns in,
