@@ -348,7 +348,16 @@ struct FootnoteDefinitionBody {
             // the margin's count made the second the first one's text).
             guard !afterBlank, fence == nil, paragraphOpen, MarkdownBlockParser.startsNoBlock(line),
                   MarkdownBlockParser.footnoteDefinitionStart(line, containerColumn: contentColumn - 4) == nil,
-                  !MarkdownBlockParser.markerLine(line).hasPrefix(">") else { return .ended }
+                  !MarkdownBlockParser.markerLine(line).hasPrefix(">") else {
+                // Our cut where CommonMark goes on lazily (an `<img>`, `<br>`
+                // or `$$` line): the backslash ending the note is a break
+                // (`MarkdownBlockParser.breakBeforeCut`).
+                if !afterBlank, fence == nil, paragraphOpen, !onlyDefinitions, let last = lines.indices.last,
+                   MarkdownBlockParser.cutsParagraph(line, references: [:]) {
+                    MarkdownBlockParser.breakBeforeCut(&lines[last])
+                }
+                return .ended
+            }
             if onlyDefinitions, isLinkDefinition(line) { return .linkDefinition(line) }
             lines.append(line)
             onlyDefinitions = false

@@ -1220,7 +1220,13 @@ struct MarkdownBlockParser: Sendable {
             if nesting.htmlBlockEndedParagraph {
                 // An HTML block right under paragraph text (`- a⏎<div>`,
                 // `text⏎<pre>`) ends that paragraph (review I4): the text run
-                // ends before it, as the joining cannot tell.
+                // ends before it, as the joining cannot tell. An `<img>` line
+                // at the margin under an item's text is one too (a lone tag,
+                // as GitHub reads it there), but CommonMark goes on with the
+                // paragraph lazily: our picture, a break before it.
+                if cutsParagraph(lines, at: i, references: referenceDefinitions) {
+                    Self.breakBeforeCut(&textBuffer)
+                }
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
             }
             if let code {
@@ -1453,8 +1459,8 @@ struct MarkdownBlockParser: Sendable {
             if let html = htmlImageLine(lines, at: i) {
                 if html.images.isEmpty {
                     if html.lineBreakOnly, let last = textBuffer.indices.last, !Self.isBlank(textBuffer[last].line) {
-                        Self.breakBeforeCut(&textBuffer[last].line)
-                        textBuffer[last].line += "  "
+                        Self.foldLineBreaks(HTMLBlockSyntax.lineBreakCount(line[...]) ?? 1,
+                                            into: &textBuffer[last].line)
                     } else if html.lineBreakOnly,
                               let run = Self.standingLineBreaks(lines, at: i, sourceLine: { lineMap[$0] },
                                                                 allLines: allLines, firstContentLine: firstContentLine) {
@@ -1581,6 +1587,13 @@ struct MarkdownBlockParser: Sendable {
 
             // Table detection (`tableEnd`, the pre-pass's reading too).
             if let tableEnd = tableEnd(lines, at: i) {
+                // A header row left of the open paragraph's item text is a
+                // lazy line, which opens no table in CommonMark (`- a\⏎| p |
+                // q |⏎|---|---|` is the item's text there): our cut, so the
+                // backslash before it is a break (`breakBeforeCut`).
+                if Self.indentColumns(line) < nesting.openParagraphColumn {
+                    Self.breakBeforeCut(&textBuffer)
+                }
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
 
@@ -1736,7 +1749,15 @@ struct MarkdownBlockParser: Sendable {
                             guard tip.endsInParagraph,
                                   continuesQuoteLazily(lines[i], htmlImageLine: htmlImageLine(lines, at: i) != nil,
                                                        references: referenceDefinitions)
-                            else { break }
+                            else {
+                                // Our cut, CommonMark's lazy line: the
+                                // backslash ending the quote is a break.
+                                if tip.endsInParagraph, let last = groupLines.indices.last,
+                                   cutsParagraph(lines, at: i, references: referenceDefinitions) {
+                                    Self.breakBeforeCut(&groupLines[last])
+                                }
+                                break
+                            }
                             groupLines.append(Self.lazyQuoteLine(lines[i]))
                             traceGroupLine()
                             groupSourceLine = groupSourceLine ?? lineMap[i]
@@ -1776,7 +1797,14 @@ struct MarkdownBlockParser: Sendable {
                                   continuesQuoteLazily(content,
                                                        htmlImageLine: HTMLImageSyntax.scan(content[...]) != nil,
                                                        references: referenceDefinitions)
-                            else { break }
+                            else {
+                                // As at the markerless end above (`> > a\⏎> ![x](y.png)`).
+                                if nextLevel < groupLevel, tip.endsInParagraph, let last = groupLines.indices.last,
+                                   Self.cutsParagraph(content, references: referenceDefinitions) {
+                                    Self.breakBeforeCut(&groupLines[last])
+                                }
+                                break
+                            }
                             if definitionLines.contains(i) {
                                 tip.takeDefinition()
                             } else {
@@ -2846,24 +2874,80 @@ struct MarkdownBlockParser: Sendable {
     /// A cut QuickMD makes inside what CommonMark calls one paragraph: the
     /// next line is more of the paragraph there — inline content: a picture
     /// line, an `<img>` or `<br>` tag line, a `$$` line, a definition
-    /// list's term — but QuickMD draws it as a row of its own, or as the
-    /// break a `<br>` line folds into. A backslash ending the paragraph's
-    /// last line (`line`) was then a hard break before that line
+    /// list's term — but QuickMD draws it as a row of its own, or nothing
+    /// (a `<br>` line where a quote or a note ends). A backslash ending the
+    /// paragraph's last line (`line`) was then a hard break before that line
     /// (CommonMark 6.7), which the cut draws: no text, dropped. Every such
-    /// cut calls this, so none draws "a\" where the release drew "a" and
-    /// CommonMark a break (fix/parser-small review: since the join keeps a
-    /// paragraph-final backslash as text, these lines did). A blank line or
-    /// trailing white space ("a\␣␣": a literal backslash, then the spaces'
-    /// break) is left alone.
+    /// cut calls this (where a reader ends a paragraph on its next line:
+    /// `cutsParagraph`), so none draws "a\" where the release drew "a" and
+    /// CommonMark a break (fix/parser-small reviews: since the join keeps a
+    /// paragraph-final backslash as text, these lines did). A `<br>` line
+    /// folded into the text keeps the backslash's break as a break of its
+    /// own (`foldLineBreaks`). A blank line or trailing white space ("a\␣␣":
+    /// a literal backslash, then the spaces' break) is left alone.
     static func breakBeforeCut(_ line: inout String) {
         guard endsInOddBackslashes(line.unicodeScalars) else { return }
         line.removeLast()
+    }
+
+    /// A `<br>`-only line of `tags` tags under paragraph text, folded into
+    /// the line above (`last`; the block loop and a definition's lines):
+    /// one drawn break per tag, after the break that line may end in
+    /// already (`a\`, `a␣␣`) — `a\⏎<br>⏎b`, `a␣␣⏎<br>⏎b`, `a⏎<br>⏎<br>⏎b`
+    /// and `a⏎<br><br>⏎b` are two breaks, as in CommonMark and in a quote's
+    /// body, where the fold drew one (rev-p4; D50: a hard break is one drawn
+    /// break). The last break stays two trailing spaces, so the drawn rows
+    /// split there as before (review F1); each break before it is an inline
+    /// `<br>`, drawn as the quote's body draws it.
+    static func foldLineBreaks(_ tags: Int, into last: inout String) {
+        var breaks = tags
+        if endsInOddBackslashes(last.unicodeScalars) {
+            last.removeLast()
+            breaks += 1
+        } else if last.hasSuffix("  ") {
+            while last.last == " " || last.last == "\t" { last.removeLast() }
+            breaks += 1
+        }
+        // A literal backslash left at the end would escape the tag.
+        if breaks > 1, endsInOddBackslashes(last.unicodeScalars) { last += " " }
+        last += String(repeating: "<br>", count: breaks - 1) + "  "
     }
 
     /// `breakBeforeCut` on the last line of a paragraph's buffered lines.
     private static func breakBeforeCut(_ buffer: inout [(line: String, originalIndex: Int)]) {
         guard let last = buffer.indices.last else { return }
         breakBeforeCut(&buffer[last].line)
+    }
+
+    /// Whether `line` is one of the lines QuickMD cuts a paragraph off at
+    /// where CommonMark reads it as more of that paragraph, lazily too
+    /// (`breakBeforeCut`): a line of pictures (Markdown; `references` for
+    /// `![logo]`), an `<img>` or `<br>`-only line, a `$$` line. The block
+    /// loop's branches for these lines call the helper themselves; the
+    /// readers that end a paragraph on its NEXT line ask this — a quote's
+    /// lazy end (with or without its markers), a definition's end, a
+    /// footnote's lazy end, an item's paragraph an `<img>` line at the
+    /// margin ends (`ListNesting.htmlBlockEndedParagraph`). Every other
+    /// line such a reader stops at starts a block in CommonMark too (a
+    /// heading, a fence, a quote, a bullet or `1.`, a rule, a comment, a
+    /// `<div>`), so the backslash before it stays text (`> a\⏎# h`).
+    static func cutsParagraph(_ line: String, references: [String: String]) -> Bool {
+        if startsMathBlock(markerLine(line)) { return true }
+        if case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
+           !images.isEmpty || lineBreakOnly {
+            return true
+        }
+        return InlineSyntaxScanner.standaloneImages(in: line[...], references: references) != nil
+    }
+
+    /// `cutsParagraph` for a line in context: also an `<img` tag spread
+    /// over the lines below it (`htmlImageLine`).
+    private func cutsParagraph<Lines: RandomAccessCollection>(_ lines: Lines, at index: Int,
+                                                             references: [String: String]) -> Bool
+    where Lines.Element == String, Lines.Index == Int {
+        if Self.cutsParagraph(lines[index], references: references) { return true }
+        guard let html = htmlImageLine(lines, at: index) else { return false }
+        return !html.images.isEmpty || html.lineBreakOnly
     }
 
     private static func endsInOddBackslashes<S: BidirectionalCollection>(_ scalars: S) -> Bool
@@ -3614,8 +3698,7 @@ struct MarkdownBlockParser: Sendable {
             // `<br>`-only one is a hard break of the definition so far.
             if let isLineBreak = Self.wrapperOnlyLine(line) {
                 if isLineBreak, let last = current.indices.last {
-                    Self.breakBeforeCut(&current[last])
-                    current[last] += "  "
+                    Self.foldLineBreaks(HTMLBlockSyntax.lineBreakCount(line[...]) ?? 1, into: &current[last])
                 }
                 index += 1
                 continue
@@ -3623,7 +3706,22 @@ struct MarkdownBlockParser: Sendable {
 
             // Lazy continuation — but a new block start (fence, heading, table,
             // quote, list, image, math) ends the list instead.
-            guard isTermCandidate(in: lines, at: index, references: references, itemColumn: itemColumn) else { break }
+            guard isTermCandidate(in: lines, at: index, references: references, itemColumn: itemColumn) else {
+                // A line CommonMark reads as more of the definition's
+                // paragraph, as of an item's lazily: the backslash ending the
+                // definition is a break (`breakBeforeCut`). That is our cut
+                // (`cutsParagraph`) or a line no block starts on that is no
+                // term here (a pipe row, a separator row, `===`); a table's
+                // header row, any item (against the document, `2. b` too)
+                // and every other block start keep it text.
+                if let last = current.indices.last,
+                   cutsParagraph(lines, at: index, references: references)
+                    || (Self.startsNoBlock(line) && !Self.markerLine(line).hasPrefix(">")
+                        && !(index + 1 < end && Self.holdsTwoPipes(line) && isTableSeparator(lines[index + 1]))) {
+                    Self.breakBeforeCut(&current[last])
+                }
+                break
+            }
             current.append(line)
             index += 1
         }
