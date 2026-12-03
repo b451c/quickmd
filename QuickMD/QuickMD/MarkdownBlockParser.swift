@@ -2499,6 +2499,15 @@ struct MarkdownBlockParser: Sendable {
     /// marker takes its optional space from, stand for spaces (the columns
     /// such a tab has left after the space, CommonMark) — `>␣⇥cc main.c` is
     /// the code "⇥cc main.c" (a quoted Makefile), `>␣␣⇥z` is "␣⇥z".
+    ///
+    /// Outside code, the white space after a list marker the body line
+    /// starts with (`-`, `+`, `*`, or digits and `.`/`)`; a nested one on the
+    /// same line too) is expanded where it stands as well: it decides the
+    /// item's text column, which the body reads from its own margin, so a
+    /// raw tab there counted from the wrong column — `>␣-⇥a` is the item
+    /// "a" at body column 2 (the tab spans one column on the source line),
+    /// where the body counted four, and a fence two columns in was no
+    /// longer the item's.
     static func expandingQuoteTabs(_ line: String, codeLine: Bool = false) -> String {
         let bytes = line.utf8
         var end = bytes.startIndex
@@ -2512,6 +2521,18 @@ struct MarkdownBlockParser: Sendable {
             default: break scan
             }
             end = bytes.index(after: end)
+        }
+        if hasMarker, !codeLine {
+            // List markers and the white space after each.
+            while let marker = Self.listMarkerEnd(bytes, from: end) {
+                var next = marker
+                while next < bytes.endIndex, bytes[next] == UInt8(ascii: " ") || bytes[next] == UInt8(ascii: "\t") {
+                    if bytes[next] == UInt8(ascii: "\t") { hasTab = true }
+                    next = bytes.index(after: next)
+                }
+                guard next > marker else { break }
+                end = next
+            }
         }
         guard hasMarker, hasTab else { return line }
         var expanded = ""
@@ -2535,6 +2556,29 @@ struct MarkdownBlockParser: Sendable {
             }
         }
         return expanded + line[end...]
+    }
+
+    /// Where a list marker that starts at `start` ends (`-`, `+`, `*`, or
+    /// one to nine digits and `.` or `)`), nil when none starts there.
+    private static func listMarkerEnd(_ bytes: String.UTF8View, from start: String.UTF8View.Index)
+        -> String.UTF8View.Index? {
+        guard start < bytes.endIndex else { return nil }
+        switch bytes[start] {
+        case UInt8(ascii: "-"), UInt8(ascii: "+"), UInt8(ascii: "*"):
+            return bytes.index(after: start)
+        case UInt8(ascii: "0")...UInt8(ascii: "9"):
+            var index = start
+            var digits = 0
+            while index < bytes.endIndex, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(bytes[index]), digits < 10 {
+                index = bytes.index(after: index)
+                digits += 1
+            }
+            guard digits <= 9, index < bytes.endIndex,
+                  bytes[index] == UInt8(ascii: ".") || bytes[index] == UInt8(ascii: ")") else { return nil }
+            return bytes.index(after: index)
+        default:
+            return nil
+        }
     }
 
     /// A lazily continued quote line (no markers, or fewer than its

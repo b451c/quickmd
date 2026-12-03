@@ -898,6 +898,52 @@ final class QuoteListTests: XCTestCase {
         }
     }
 
+    /// A tab after a list marker in a quote stands for the columns it
+    /// spans on the SOURCE line, as a tab right after `>` does
+    /// (`expandingQuoteTabs`): `> -⇥a` is the item "a" two columns into
+    /// the body (the tab spans one column after `> -`), the body `- a`.
+    /// The body kept the raw tab and counted it from its own margin (four
+    /// columns), so the item's text stood two columns too far and a fence
+    /// at its real text column was no fence of the item's: `> -⇥a⏎>␣␣```⏎
+    /// >␣␣x⏎> b` drew the code "x", "b" (release 8521de0 too). The top
+    /// level reads the same lines, the `> ` replaced by two spaces (the
+    /// same source columns), alike.
+    func testATabAfterAQuotedListMarkerCountsFromTheSourceLine() throws {
+        func stored(_ markdown: String) throws -> String {
+            try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                switch block.content {
+                case .blockquote(let content, _), .alert(_, let content): return content
+                default: return nil
+                }
+            }.first, markdown.debugDescription)
+        }
+        // (body lines, the same body with the tabs as the spaces they span)
+        let cases: [([String], [String])] = [
+            (["-\ta", "  ```", "  x", "b"], ["- a", "  ```", "  x", "b"]),
+            (["1.\ta", "      ```", "      x", "b"], ["1.    a", "      ```", "      x", "b"]),
+            (["-\ta", "  -\tb", "      ```", "      x", "  c"], ["- a", "  -   b", "      ```", "      x", "  c"]),
+            (["*\ta", "  more", "", "  later"], ["* a", "  more", "", "  later"]),
+            (["2)\ta", "      ```", "      x"], ["2)    a", "      ```", "      x"]),
+        ]
+        for (body, spaced) in cases {
+            for head in ["", "> [!NOTE]\n"] {
+                let quoted = head + body.map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
+                let twin = head + spaced.map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
+                XCTAssertEqual(try stored(quoted), try stored(twin), quoted.debugDescription)
+                XCTAssertEqual(bodies(quoted), bodies(twin), quoted.debugDescription)
+            }
+            // The top level, the `> ` as two spaces: the same code.
+            let topLevel = body.map { $0.isEmpty ? "" : "  " + $0 }.joined(separator: "\n")
+            let quotedCode = bodies(body.map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")).first?
+                .compactMap { line -> String? in
+                    if case .code(let lines, _) = line { return lines.joined(separator: "\n") }
+                    return nil
+                }
+            XCTAssertEqual(quotedCode, topLevelCode(topLevel), topLevel.debugDescription)
+        }
+        XCTAssertEqual(bodies("> -\ta\n>   ```\n>   x\n> b").first?.last, .text("b"))
+    }
+
     /// The same around a paragraph drawn as display formulas: a body with
     /// one is ONE join too, the formula paragraph standing in it
     /// (`joinedAroundBlocks`), so an item's later paragraph after a blank

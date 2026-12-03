@@ -558,11 +558,19 @@ final class ListMarkerTests: XCTestCase {
             }
             return String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters)
         }
+        // In a quote a tab counts from the SOURCE line (`expandingQuoteTabs`):
+        // after `> - ` a tab spans four columns, so `> -␣⇥a` and `> -␣␣⇥a`
+        // have five after the marker — the content's own indentation, as
+        // `> -␣␣␣␣␣a` (CommonMark; until the tab was counted from the body's
+        // margin they read as one space).
+        let fiveInAQuote: Set = ["- \ta", "-  \ta"]
         for (written, oneSpace) in cases {
             for markdown in written {
                 XCTAssertEqual(try rows("Intro\n\n" + markdown), try rows("Intro\n\n" + oneSpace), markdown.debugDescription)
                 XCTAssertEqual(try firstTextX(markdown), try firstTextX(oneSpace), markdown.debugDescription)
-                XCTAssertEqual(try quoted("> " + markdown), try quoted("> " + oneSpace), markdown.debugDescription)
+                XCTAssertEqual(try quoted("> " + markdown),
+                               try quoted("> " + (fiveInAQuote.contains(markdown) ? "-     a" : oneSpace)),
+                               markdown.debugDescription)
             }
         }
         // The content column is unchanged: `b` at it is the item's paragraph
