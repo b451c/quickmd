@@ -4253,6 +4253,19 @@ struct MarkdownBlockParser: Sendable {
             self.next = start
         }
 
+        /// Whether `line`, right under a line of the definition (no blank
+        /// line between), starts a footnote definition counted from the
+        /// definition's text: a note of the definition, never indented code
+        /// counted from the margin (`Term⏎: def⏎␣␣␣␣[^a]: A⏎␣␣␣␣[^b]: B` is two
+        /// notes; the release made the second the first one's text). After a
+        /// blank line the reading stays the list's as text (5ae457c: such a
+        /// line is indented code there, as on GitHub).
+        private func startsNoteAtDefinitionText(_ line: String, at index: Int) -> Bool {
+            guard let text = definitionColumn, index > 0, !MarkdownRenderer.isBlankLine(allLines[index - 1])
+            else { return false }
+            return MarkdownBlockParser.footnoteDefinitionStart(line, containerColumn: text) != nil
+        }
+
         /// Line `position` of what the loop will get; past the document's
         /// end a fence line, which ends every list as the end does
         /// (`scanDefinitionList` reads no further).
@@ -4365,7 +4378,8 @@ struct MarkdownBlockParser: Sendable {
                    !(MarkdownRenderer.isBlankLine(line) || MarkdownBlockParser.indentColumns(line) >= columns) {
                     codeColumns = nil
                 }
-                if codeColumns == nil, !placement.continuesQuoteLazily(line), let code = nesting.readIndentedCode(line) {
+                if codeColumns == nil, !placement.continuesQuoteLazily(line), !startsNoteAtDefinitionText(line, at: index),
+                   let code = nesting.readIndentedCode(line) {
                     nesting.block(startingAt: line)
                     codeColumns = code.columns
                 }
@@ -4405,7 +4419,13 @@ struct MarkdownBlockParser: Sendable {
             if let definition = MarkdownBlockParser.footnoteDefinitionStart(
                 line, containerColumn: max(itemColumn, definitionColumn ?? 0)) {
                 nesting.block(startingAt: line)
-                let column = nesting.items.last?.contentColumn ?? 0
+                // The note's container: the definition's text when the line
+                // reaches it (its next aligned definition then starts a note
+                // of its own, `FootnoteDefinitionBody.take`), else the item's.
+                var column = nesting.items.last?.contentColumn ?? 0
+                if let text = definitionColumn, MarkdownBlockParser.indentColumns(line) >= text {
+                    column = max(column, text)
+                }
                 let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
                 footnote = FootnoteDefinitionBody(firstLine: String(definition.content) + String(trailing),
                                                   containerColumn: column)

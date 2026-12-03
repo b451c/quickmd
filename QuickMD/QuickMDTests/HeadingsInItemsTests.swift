@@ -1360,6 +1360,8 @@ final class HeadingsInItemsTests: XCTestCase {
 /// indent (a lazy line).
 private enum NestingMix {
     static let fixtures = [
+        // fix/parser-small review: aligned notes under items and a definition.
+        "x[^a][^b]\n\n- i\n  - j\n\n    [^a]: A\n    [^b]: B\n\nTerm\n: def\n    [^c]: C\n    [^d]: D\n\ny[^c][^d]",
         "- a\n\n  | x | y |\n  |---|---|\n  | 1 | 2 |\nlazy\n  ```\n  code\ntop text\n  more code\n  ```\n\n# Next section\n\nbody",
         "1. ```bash\n   # clone the repo\n   git clone x\n   ```\n2. next",
         "9. ```text / plaintext blocks\n   kept\n\n   kept too\n10. next item\n\n## After\n\n[x]: https://e.com\n\nsee [x]",
