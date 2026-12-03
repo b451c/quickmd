@@ -580,8 +580,10 @@ enum PrintedFormula {
         #endif
         guard MTDisplay.glyphOutlineCache == nil else { return try body() }
         MTDisplay.glyphOutlineCache = [:]
+        MTDisplay.glyphPictureCache = [:]
         defer {
             MTDisplay.glyphOutlineCache = nil
+            MTDisplay.glyphPictureCache = nil
             MTDisplay.glyphForms = nil
         }
         return try body()

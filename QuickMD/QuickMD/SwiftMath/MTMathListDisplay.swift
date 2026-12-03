@@ -124,7 +124,9 @@ public class MTDisplay:NSObject {
     /// The glyphs' outlines, each at `origin` + its position, in `color`
     /// (nil: the context's fill colour): placed as the glyph's form where the
     /// job has forms for `context` (`GlyphForms`), else filled as one path
-    /// (one fill per run, not one per glyph).
+    /// (one fill per run, not one per glyph). A glyph with no outline that
+    /// still draws (`drawsWithoutOutline`: a colour emoji in `\text{}`) is
+    /// drawn as its picture, where it is (`drawPictures`).
     private static func drawOutlines(_ font: CTFont, _ glyphs: UnsafePointer<CGGlyph>,
                                      _ positions: UnsafePointer<CGPoint>, _ count: Int, at origin: CGPoint,
                                      color: CGColor?, in context: CGContext) {
@@ -133,16 +135,99 @@ public class MTDisplay:NSObject {
             return
         }
         let outlines = CGMutablePath()
+        var asPictures: [Int] = []
         for index in 0..<count {
             let place = CGAffineTransform(translationX: origin.x + positions[index].x,
                                           y: origin.y + positions[index].y)
-            if let outline = outline(of: glyphs[index], in: font) { outlines.addPath(outline, transform: place) }
+            if let outline = outline(of: glyphs[index], in: font), !outline.isEmpty {
+                outlines.addPath(outline, transform: place)
+            } else if drawsWithoutOutline(glyphs[index], of: font) {
+                asPictures.append(index)
+            }
         }
         context.saveGState()
         if let color { context.setFillColor(color) }
         context.addPath(outlines)
         context.fillPath()
         context.restoreGState()
+        drawPictures(asPictures, of: glyphs, positions, at: origin, font: font, color: color, in: context)
+    }
+
+    /// Whether `glyph` draws something though it has no outline: a colour
+    /// glyph (Apple Color Emoji's are pictures) or a bitmap-only font's —
+    /// its box has room. A space has neither: nothing to draw.
+    static func drawsWithoutOutline(_ glyph: CGGlyph, of font: CTFont) -> Bool {
+        var glyph = glyph
+        var box = CGRect.zero
+        CTFontGetBoundingRectsForGlyphs(font, .default, &glyph, &box, 1)
+        return !box.isEmpty
+    }
+
+    /// The glyphs at `indices` — each with no outline but something to draw
+    /// (`drawsWithoutOutline`) — as pictures of themselves
+    /// (`picture(of:in:color:)`), each at `origin` + its position. Not as
+    /// text: Core Graphics writes a colour glyph drawn as text with its
+    /// character, so the emoji would join the page's text (a formula's
+    /// letters never do).
+    static func drawPictures(_ indices: [Int], of glyphs: UnsafePointer<CGGlyph>,
+                             _ positions: UnsafePointer<CGPoint>, at origin: CGPoint, font: CTFont, color: CGColor?,
+                             in context: CGContext) {
+        for index in indices {
+            guard let picture = picture(of: glyphs[index], in: font, color: color) else { continue }
+            context.draw(picture.image, in: picture.box.offsetBy(dx: origin.x + positions[index].x,
+                                                                 dy: origin.y + positions[index].y))
+        }
+    }
+
+    /// A glyph drawn as a picture: the image, and its box against the
+    /// glyph's origin (points).
+    struct GlyphPicture {
+        let image: CGImage
+        let box: CGRect
+    }
+
+    /// A glyph of a font at a size, in a colour (a bitmap-only font's glyph
+    /// takes the fill colour; a colour emoji ignores it).
+    struct GlyphPictureKey: Hashable {
+        let glyph: GlyphOutlineKey
+        let color: [CGFloat]
+    }
+
+    /// QuickMD (v1.17, print): the glyph pictures of one print job
+    /// (`PrintedFormula.job`; nil outside one): the same image drawn again is
+    /// one picture in the PDF.
+    static var glyphPictureCache: [GlyphPictureKey: GlyphPicture]?
+
+    /// `glyph` of `font` drawn as text in `color` into a bitmap of 4 pixels
+    /// per point (288 dpi: print quality, twice a Retina window; one 14 pt
+    /// emoji is about 11 KB of the PDF, at 8 pixels 31 KB); its box is the
+    /// glyph's with a point of air.
+    static func picture(of glyph: CGGlyph, in font: CTFont, color: CGColor?) -> GlyphPicture? {
+        let key = GlyphPictureKey(glyph: GlyphOutlineKey(font: CTFontCopyPostScriptName(font) as String,
+                                                         size: CTFontGetSize(font), glyph: glyph),
+                                  color: color?.components ?? [])
+        if let made = glyphPictureCache?[key] { return made }
+        var drawn = glyph
+        var box = CGRect.zero
+        CTFontGetBoundingRectsForGlyphs(font, .default, &drawn, &box, 1)
+        guard !box.isEmpty else { return nil }
+        box = box.insetBy(dx: -1, dy: -1)
+        let scale: CGFloat = 4
+        let width = Int((box.width * scale).rounded(.up)), height = Int((box.height * scale).rounded(.up))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        bitmap.scaleBy(x: scale, y: scale)
+        bitmap.translateBy(x: -box.minX, y: -box.minY)
+        if let color { bitmap.setFillColor(color) }
+        CTFontDrawGlyphs(font, [glyph], [CGPoint.zero], 1, bitmap)
+        guard let image = bitmap.makeImage() else { return nil }
+        let picture = GlyphPicture(image: image, box: CGRect(x: box.minX, y: box.minY,
+                                                             width: CGFloat(width) / scale,
+                                                             height: CGFloat(height) / scale))
+        glyphPictureCache?[key] = picture
+        return picture
     }
 
     /// QuickMD (v1.17, print): each glyph a formula prints — its outline in
@@ -182,8 +267,8 @@ public class MTDisplay:NSObject {
         private var styles: [Style: Int] = [:]
 
         /// The glyph's layer and where its origin lies against the glyph's
-        /// own (its outline's box, a point of air around it); no layer for a
-        /// glyph that draws nothing (a space).
+        /// own (its outline's box, a point of air around it); no layer when
+        /// Core Graphics made none (the glyph is then not drawn again).
         private struct Form {
             let layer: CGLayer?
             let offset: CGPoint
@@ -205,25 +290,28 @@ public class MTDisplay:NSObject {
                 number = styles.count
                 styles[style] = number
             }
+            var asPictures: [Int] = []
             for index in 0..<count {
                 let key = Key(style: number, glyph: glyphs[index])
                 let form: Form
                 if let made = forms[key] {
                     form = made
-                } else {
-                    form = make(glyphs[index], of: font, color: color)
+                } else if let outline = MTDisplay.outline(of: glyphs[index], in: font), !outline.isEmpty {
+                    form = make(outline, color: color)
                     forms[key] = form
+                } else {
+                    // No outline: never a form (a colour glyph is its picture).
+                    if MTDisplay.drawsWithoutOutline(glyphs[index], of: font) { asPictures.append(index) }
+                    continue
                 }
                 guard let layer = form.layer else { continue }
                 context.draw(layer, at: CGPoint(x: origin.x + positions[index].x + form.offset.x,
                                                 y: origin.y + positions[index].y + form.offset.y))
             }
+            MTDisplay.drawPictures(asPictures, of: glyphs, positions, at: origin, font: font, color: color, in: context)
         }
 
-        private func make(_ glyph: CGGlyph, of font: CTFont, color: CGColor) -> Form {
-            guard let outline = MTDisplay.outline(of: glyph, in: font), !outline.isEmpty else {
-                return Form(layer: nil, offset: .zero)
-            }
+        private func make(_ outline: CGPath, color: CGColor) -> Form {
             // A point of air: the form's box never touches the outline.
             let box = outline.boundingBoxOfPath.insetBy(dx: -1, dy: -1)
             guard let layer = CGLayer(context, size: box.size, auxiliaryInfo: nil),

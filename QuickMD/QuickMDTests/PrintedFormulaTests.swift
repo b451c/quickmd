@@ -1141,6 +1141,41 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertLessThan(perFormula, 1_500, "bytes per formula")
     }
 
+    /// A colour emoji in a formula (`\text{a😀b}`: Apple Color Emoji has no
+    /// outlines) prints as its picture, sharp, inside its formula — it
+    /// vanished as outlines ("a  b"); the window and 1.16 show it — and
+    /// never as text: the page's text holds no emoji. Printed twice it is
+    /// there twice, the second as the first. Standard and Nord.
+    func testAColourEmojiInAFormulaPrintsAsItsPicture() async throws {
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let ground = options.palette.formulaPage
+            let data = try await export("Emoji $\\text{a😀b}$ and again $\\text{a😀b}$ here.", options)
+            let page = try XCTUnwrap(try pages(data).first)
+            // The placeholders (clear); the emoji pictures are the others.
+            let found = PrintedPictures.pictures(on: page).filter(\.isClear).map(\.rect)
+            XCTAssertEqual(found.count, 2)
+            for rect in found {
+                let picture = try raster(page, rect, background: ground)
+                var warm = 0
+                for y in 0..<picture.height {
+                    for x in 0..<picture.width {
+                        let p = picture.pixel(x, y)
+                        if p.r > 0.75, p.g > 0.45, p.b < 0.35 { warm += 1 }
+                    }
+                }
+                XCTAssertGreaterThan(warm, 400, "the emoji's warm ink inside the formula at \(rect)")
+            }
+            // The second as the first.
+            XCTAssertLessThan(differing(try raster(page, found[0], background: ground),
+                                        try raster(page, found[1], background: ground)), 0.05,
+                              "the second emoji as the first")
+            let text = try XCTUnwrap(PDFDocument(data: data)?.string)
+            XCTAssertFalse(text.contains("😀"), "no emoji in the page's text")
+            XCTAssertTrue(text.contains("Emoji"), "the words are there")
+        }
+    }
+
     /// A formula SwiftUI drew that cannot be found on the scratch page (a
     /// placeholder 1 pt off its size, drawn twice, a view rebuilt during the
     /// batch) would print as its empty placeholder: the block stays not

@@ -1713,6 +1713,47 @@ final class MathEngineTests: XCTestCase {
         XCTAssertLessThan(difference.largest, 0.25, "each x in its colour (\(difference.pixels) pixels differ)")
     }
 
+    /// A glyph with no outline — a colour emoji in `\text{}` (Apple Color
+    /// Emoji's glyphs are pictures) — prints as its picture where the text
+    /// draws it: as outlines it vanished from a printed formula ("a  b").
+    /// Its warm pixels are there, as many as the text draws, with and
+    /// without the print job's forms, and the PDF holds no text.
+    func testAColourGlyphPrintsAsItsPicture() throws {
+        let typeset = try XCTUnwrap(MathFormula.typeset(#"\text{a😀b}"#, fontSize: 20, textColor: .black,
+                                                        background: .white, labelMode: .text, textAlignment: .left))
+        func warm(_ bitmap: NSBitmapImageRep) -> Int {
+            var count = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let colour = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if colour.redComponent > 0.75, colour.greenComponent > 0.45, colour.blueComponent < 0.35 {
+                        count += 1
+                    }
+                }
+            }
+            return count
+        }
+        func drawn(asPaths: Bool) -> NSBitmapImageRep {
+            Self.bitmap(typeset.size) {
+                guard let context = NSGraphicsContext.current?.cgContext else { return }
+                MathFormula.drawUpright(typeset.display, in: context, asPaths: asPaths)
+            }
+        }
+        let text = warm(drawn(asPaths: false)), outlines = warm(drawn(asPaths: true))
+        XCTAssertGreaterThan(text, 50, "the text draws the emoji")
+        XCTAssertEqual(Double(outlines), Double(text), accuracy: Double(text) * 0.2, "the outlines draw it too")
+        for forms in [false, true] {
+            let printed = try Self.printed(typeset, copies: 2, forms: forms)
+            let page = try XCTUnwrap(CGDataProvider(data: printed.data as CFData).flatMap { CGPDFDocument($0) }?
+                .page(at: 1))
+            let size = CGSize(width: typeset.size.width * 2, height: typeset.size.height)
+            let raster = Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) }
+            XCTAssertEqual(Double(warm(raster)), Double(text * 2), accuracy: Double(text) * 0.4,
+                           "in a PDF (forms: \(forms)): both emoji")
+            XCTAssertFalse(String(decoding: printed.data, as: UTF8.self).contains("/Font"), "no text (forms: \(forms))")
+        }
+    }
+
     /// Formulas shorter than half their font size: MathImage centred them as
     /// if they were that tall, which put them below their own image — at
     /// 14 pt `$\ldots$`, `$.$` and `$\_$` drew nothing, `$,$` lost its tail.
