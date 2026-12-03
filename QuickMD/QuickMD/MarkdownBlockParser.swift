@@ -4079,12 +4079,20 @@ struct MarkdownBlockParser: Sendable {
     /// paragraph "a [^n]: N b", `[^n]` undefined), indented code without
     /// one. Until fix/parser-small any indent was a definition. The one
     /// test of where a definition starts: the definitions pre-pass, its
-    /// list-region reader and the lazy-line rule both passes share
-    /// (`startsNoBlock`).
+    /// list-region reader, a quote line's definition
+    /// (`DefinitionPlacement.footnoteDefinitionText`) and the lazy-line rule
+    /// both passes share (`startsNoBlock`).
     static func footnoteDefinitionStart(_ line: String, containerColumn: Int)
         -> (id: Substring, content: Substring)? {
-        guard indentColumns(line) < containerColumn + 4 else { return nil }
+        guard startsWithinContainer(line, containerColumn: containerColumn) else { return nil }
         return footnoteDefinition(in: markerLine(line))
+    }
+
+    /// Whether a block may start on `line` in a container whose content
+    /// starts at `containerColumn`: within three columns of it (CommonMark;
+    /// four or more is indented code, or a paragraph's lazy text).
+    static func startsWithinContainer(_ line: String, containerColumn: Int) -> Bool {
+        indentColumns(line) < containerColumn + 4
     }
 
     static func footnoteDefinition(in trimmed: String) -> (id: Substring, content: Substring)? {
@@ -4673,6 +4681,10 @@ struct MarkdownBlockParser: Sendable {
             !endsInParagraph || items.openParagraphColumn > 0 || MarkdownRenderer.canInterruptParagraph(content)
         }
 
+        /// The text column of the quoted list item a group line whose text
+        /// is `content` belongs to, 0 for none (`ListNesting.contentColumn`).
+        func itemColumn(owning content: String) -> Int { items.contentColumn(owning: content) }
+
         /// A lazily continued line (no marker, or fewer markers than the
         /// group): paragraph text whatever it looks like — CommonMark never
         /// reads a lazy line as a table separator, a Setext underline or any
@@ -4958,6 +4970,15 @@ struct MarkdownBlockParser: Sendable {
             return MarkdownBlockParser.startsNoBlock(line)
         }
 
+        /// The column a definition on a quote line of `level` whose text is
+        /// `content` counts from: the quote's content (0), or the text of
+        /// the quoted list item the line is in; 0 for a line of another
+        /// group. A definition starts within three columns of it, as every
+        /// block start (`startsWithinContainer`).
+        private func containerColumn(level: Int, content: Substring) -> Int {
+            level == quoteLevel ? quote?.itemColumn(owning: String(content)) ?? 0 : 0
+        }
+
         func linkDefinitionText(_ marker: String) -> String? {
             guard marker.hasPrefix(">") else {
                 // A lazy line of a quote paragraph of definitions only: another.
@@ -4967,6 +4988,9 @@ struct MarkdownBlockParser: Sendable {
                 return paragraphOpen ? nil : marker
             }
             let (level, content) = Self.quoteMarkers(of: marker)
+            // `>␣␣␣␣␣[r]: url` is the quote's indented code, or lazy text.
+            guard MarkdownBlockParser.startsWithinContainer(
+                String(content), containerColumn: containerColumn(level: level, content: content)) else { return nil }
             let text = MarkdownBlockParser.markerLine(String(content))
             switch step(level: level, content: String(content)) {
             case .same:
@@ -4989,6 +5013,10 @@ struct MarkdownBlockParser: Sendable {
             guard marker.hasPrefix(">") else { return nil }
             let (level, content) = Self.quoteMarkers(of: marker)
             if let tip = quote, tip.inFence || tip.inComment, level >= quoteLevel { return nil }
+            // `>␣␣␣␣␣[^n]: N` is the quote's indented code, or lazy text.
+            guard MarkdownBlockParser.footnoteDefinitionStart(
+                String(content), containerColumn: containerColumn(level: level, content: content)) != nil
+            else { return nil }
             return MarkdownBlockParser.markerLine(String(content))
         }
 

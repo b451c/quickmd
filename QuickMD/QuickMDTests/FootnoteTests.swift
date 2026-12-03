@@ -726,7 +726,10 @@ final class FootnoteTests: XCTestCase {
     /// definition's own indented lines, indented code before it. Among a
     /// definition list's lines the container is the last definition's
     /// text (`: def` → column 2, `:   def` → 4): up to three columns past
-    /// it a note, as before; further in the definition's lazy text.
+    /// it a note, as before; further in the definition's lazy text. On a
+    /// quote line the container is the quote's content, or its item's text:
+    /// further in, the line reads as its indented-code twin does (and so
+    /// does a link definition there, which was taken at any indent too).
     func testAFootnoteDefinitionStartsWithinThreeColumnsOfItsContainer() {
         let theme = MarkdownTheme.cached(for: .light)
         func drawn(_ markdown: String) -> [String] {
@@ -761,6 +764,26 @@ final class FootnoteTests: XCTestCase {
         ]
         for (markdown, expected) in cases {
             XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+        let quoted: [(String, [String])] = [
+            ("> a\n>     [^n]: N\n\nc[^n]", ["a [^n]: N", "c[^n]"]),
+            (">    [^n]: N\n\nc[^n]", ["c¹", rule + "\n1. N"]),
+            ("> - a\n>     [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
+            ("> - a\n>   [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
+            (">    [r]: https://e.com\n\n[x][r]", ["x"]),
+        ]
+        for (markdown, expected) in quoted {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+        for twin in [">     code", "> x\n>\n>     code", "> - a\n>\n>       code", "> 1. a\n>\n>        code",
+                     "> [!NOTE]\n>     code"] {
+            let note = drawn(twin.replacingOccurrences(of: "code", with: "[^n]: N") + "\n\nc[^n]")
+            XCTAssertEqual(note.first?.replacingOccurrences(of: "[^n]: N", with: "code"), drawn(twin).first, twin)
+            XCTAssertEqual(note.last, "c[^n]", twin)
+            let link = drawn(twin.replacingOccurrences(of: "code", with: "[r]: https://e.com") + "\n\n[x][r]")
+            XCTAssertEqual(link.first?.replacingOccurrences(of: "[r]: https://e.com", with: "code"), drawn(twin).first,
+                           twin)
+            XCTAssertEqual(link.last, "[x][r]", twin)
         }
     }
 

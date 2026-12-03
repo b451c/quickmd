@@ -1441,6 +1441,7 @@ private enum NestingMix {
         "> a\n    [^n]: N\n> b\n- x\n\nc[^n]",
         "- i\n  > a\n      [^n]: N\n  > b\n- j\n\nc[^n]",
         "a\n    [^n]: N\nb\n- x\n  y\n      [^m]: M\n  z",
+        ">     [^n]: N\n> - a\n>\n>       [r]: https://e.com\n>   b\n- c\n\nd[^n][x][r]",
         // A quoted item's fence ends where its item does (R3).
         "> - a\n>   ```\n>   x\n> b\n- c\n  > - d\n  >   ```\n  > e\n  - f",
     ]
