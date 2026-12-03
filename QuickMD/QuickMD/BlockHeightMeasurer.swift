@@ -1444,13 +1444,259 @@ final class FittingMathAttachment: NSTextAttachment {
     /// bottom: Comfortable's raise is room below the glyphs, so there it
     /// clears a fraction's or a sum's lowest ink, which Compact's touches
     /// (owner's rule: never worse than Compact).
-    func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raise: CGFloat) {
+    ///   - lineBelow: the ink of the next line under the formula
+    ///     (`lineBelow(formulaAt:…)`), nil: no next line.
+    func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raise: CGFloat,
+                           lineBelow: () -> LineBelow? = { nil }) {
         guard let linkUnderline, frame.width > 0, !showsSource(laidOutAs: frame.size) else { return }
+        #if DEBUG
+        guard !Self.drawsNoLinkUnderlineForTesting else { return }
+        #endif
         if underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise) {
             Self.drawTextUnderline(linkUnderline, x: frame.minX, width: frame.width, baseline: baseline)
         } else {
-            Self.drawLineBottomUnderline(linkUnderline, x: frame.minX, width: frame.width, lineBottom: lineBottom)
+            drawLineBottomUnderline(linkUnderline, frame: frame, lineBottom: lineBottom, lineBelow: lineBelow)
         }
+    }
+
+    #if DEBUG
+    /// Tests and boards only: the line-bottom underline as it was drawn
+    /// before it kept off the formula's ink (dbda526): always at the line's
+    /// bottom, whole.
+    static var drawsLineBottomUnderlineWholeForTesting = false
+    /// Tests only: no formula's link underline at all (what else is drawn,
+    /// to tell the underline's pixels from the rest).
+    static var drawsNoLinkUnderlineForTesting = false
+    /// Tests: pictures of formulas read for their ink so far (a work
+    /// counter: once per placement, not per draw).
+    static var inkRastersMadeForTesting = 0
+    #endif
+
+    /// The underline of a formula reaching below the text (a fraction, a
+    /// sum with limits), which lies at its line's bottom — and covered the
+    /// formula's last 1–3 pixel rows where the line ends at the ink
+    /// (Compact; Comfortable's raise leaves room) — and an accented capital
+    /// of the next line reaching up into it. It covers no ink, in either
+    /// spacing, and moves nothing (drawing only):
+    /// 1. at the line's bottom, as thick as the text's underline, where that
+    ///    covers no ink: the formula's (`inkRows`: its picture as drawn) or
+    ///    the next line's (`lineBelow`: its glyphs' ink, formulas and chips
+    ///    under the formula, from the laid-out line);
+    /// 2. else, where it would cover the formula's ink, just under that ink
+    ///    — a device pixel of air — when the next line belongs to the
+    ///    formula's paragraph and is free of ink there down to a pixel under
+    ///    the underline (a paragraph's last line has no such line, and
+    ///    nothing is ever drawn below the text view's text);
+    /// 3. else at the line's bottom, interrupted where ink lies in its rows
+    ///    — a device pixel of air each side of the formula's, two of an
+    ///    accent's —, as a browser skips the ink of descenders.
+    /// Drawn below its own line (2), it is drawn again when only the next
+    /// line is redrawn (AppKit draws the line before: `drawLinkUnderlines`).
+    private func drawLineBottomUnderline(_ underline: LinkUnderline, frame: CGRect, lineBottom: CGFloat,
+                                         lineBelow: () -> LineBelow?) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let rows = DeviceRows(context, x: frame.minX)
+        let thickness = underline.font.underlineThickness
+        // The band at the line's bottom, as before: whole device pixels from
+        // the bottom edge up.
+        let bottom = rows.down(lineBottom).rounded()
+        let pixels = max(1, ceil(abs(rows.down(lineBottom) - rows.down(lineBottom - thickness)) - 0.001))
+        let left = context.convertToDeviceSpace(CGPoint(x: frame.minX, y: lineBottom)).x.rounded()
+        let right = max(left + 1, context.convertToDeviceSpace(CGPoint(x: frame.maxX, y: lineBottom)).x.rounded())
+        var band = (top: bottom - pixels, bottom: bottom)
+        var gaps: [Range<CGFloat>] = []
+        #if DEBUG
+        let whole = Self.drawsLineBottomUnderlineWholeForTesting
+        #else
+        let whole = false
+        #endif
+        if !whole, let ink = inkRows(frame: frame, rows: rows, context: context) {
+            let next = lineBelow()
+            // The next line's ink under the formula, in device columns and
+            // the row its top falls in — a glyph's a row higher: smoothing
+            // darkens a little past its outline (a formula's or a chip's box
+            // is its own bound).
+            let nextInk = (next?.ink ?? []).map { box in
+                (x: context.convertToDeviceSpace(CGPoint(x: box.x.lowerBound, y: box.top)).x.rounded(.down)
+                    ..< context.convertToDeviceSpace(CGPoint(x: box.x.upperBound, y: box.top)).x.rounded(.up),
+                 top: rows.down(box.top).rounded(.down) - (box.glyph == nil ? 0 : 1), glyph: box.glyph)
+            }.filter { $0.x.overlaps(left..<right) }
+            let own = ink.spans(rows: band.top..<band.bottom, in: left..<right)
+            // What of the next line reaches up into the band: a glyph's
+            // outline there (an accent, not the letter under it), else the
+            // box. The outline is read without the text's smoothing, which
+            // darkens the row above an accent's top: a row deeper, and a
+            // pixel more air each side than the formula's own ink.
+            let intruding = nextInk.filter { $0.top < band.bottom }.flatMap { box -> [Range<CGFloat>] in
+                guard let glyph = box.glyph else { return [box.x] }
+                return Self.outlineSpans(glyph, rows: band.top..<(band.bottom + 1), rowsOf: rows, context: context)
+                    .map { ($0.lowerBound - 1)..<($0.upperBound + 1) }
+            }
+            if !own.isEmpty, let next, next.takesUnderline, let lowest = ink.lowest(in: left..<right),
+               case let below = (top: lowest + 2, bottom: lowest + 2 + pixels),
+               below.bottom + 1 <= rows.down(next.bottom).rounded(.down),
+               nextInk.allSatisfy({ $0.top >= below.bottom + 1 }) {
+                band = below
+            } else {
+                gaps = (own + intruding).map { ($0.lowerBound - 1)..<($0.upperBound + 1) }
+            }
+        }
+        context.saveGState()
+        context.setFillColor(underline.color.cgColor)
+        var x = left
+        for gap in gaps.sorted(by: { $0.lowerBound < $1.lowerBound }) + [right..<right] {
+            if gap.lowerBound > x { context.fill(rows.userRect(x: x..<min(gap.lowerBound, right), rows: band)) }
+            x = max(x, gap.upperBound)
+        }
+        context.restoreGState()
+    }
+
+    /// The device columns `glyph`'s outline covers in the device rows `range`
+    /// (down), drawn at its origin as the text draws it — filled and
+    /// grown by half a device pixel all round, for the smoothing that
+    /// darkens a little past an outline; a pixel counts from 8 % on.
+    private static func outlineSpans(_ glyph: (font: CTFont, glyph: CGGlyph, origin: CGPoint), rows range: Range<CGFloat>,
+                                     rowsOf rows: DeviceRows, context: CGContext) -> [Range<CGFloat>] {
+        guard let path = CTFontCreatePathForGlyph(glyph.font, glyph.glyph, nil), !path.isEmpty else { return [] }
+        // The outline in the flipped drawing: y down from the baseline.
+        var place = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: glyph.origin.x, ty: glyph.origin.y)
+        guard let placed = path.copy(using: &place) else { return [] }
+        let box = placed.boundingBoxOfPath
+        let xs = [box.minX, box.maxX].map { context.convertToDeviceSpace(CGPoint(x: $0, y: box.midY)).x }
+        let x0 = xs.min()!.rounded(.down), x1 = xs.max()!.rounded(.up)
+        let width = Int(x1 - x0), height = Int(range.upperBound - range.lowerBound)
+        guard width > 0, height > 0, width * height <= 1_000_000,
+              let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue),
+              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        bitmap.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -rows.sign, tx: -x0,
+                                             ty: CGFloat(height) + range.lowerBound))
+        bitmap.concatenate(context.userSpaceToDeviceSpaceTransform)
+        let transform = context.userSpaceToDeviceSpaceTransform
+        bitmap.setLineWidth(1 / max(0.01, (transform.a * transform.a + transform.b * transform.b).squareRoot()))
+        bitmap.addPath(placed)
+        bitmap.drawPath(using: .fillStroke)
+        var spans: [Range<CGFloat>] = []
+        for row in 0..<height {
+            var start: Int?
+            for column in 0...width {
+                let inked = column < width && pixels[row * width + column] > 20
+                if inked, start == nil { start = column }
+                if !inked, let first = start {
+                    spans.append((x0 + CGFloat(first))..<(x0 + CGFloat(column)))
+                    start = nil
+                }
+            }
+        }
+        return spans
+    }
+
+    /// Device pixel rows of a drawing, counted DOWN the page whatever the
+    /// context's orientation: `down(y)` for a y of the flipped text drawing.
+    struct DeviceRows {
+        let context: CGContext
+        /// +1 when the device's y grows down the page, -1 when up.
+        let sign: CGFloat
+
+        init(_ context: CGContext, x: CGFloat) {
+            self.context = context
+            let lower = context.convertToDeviceSpace(CGPoint(x: x, y: 1)).y
+            let upper = context.convertToDeviceSpace(CGPoint(x: x, y: 0)).y
+            sign = upper < lower ? 1 : -1
+        }
+
+        func down(_ y: CGFloat) -> CGFloat { sign * context.convertToDeviceSpace(CGPoint(x: 0, y: y)).y }
+
+        /// The user-space rect of device columns `x` and rows `rows` (down).
+        func userRect(x: Range<CGFloat>, rows: (top: CGFloat, bottom: CGFloat)) -> CGRect {
+            let ys = [sign * rows.top, sign * rows.bottom]
+            let device = CGRect(x: x.lowerBound, y: ys.min()!, width: x.upperBound - x.lowerBound,
+                                height: abs(rows.bottom - rows.top))
+            return context.convertToUserSpace(device).standardized
+        }
+    }
+
+    /// A formula's ink as drawn: per device row (down), its spans of device
+    /// columns.
+    struct InkRows {
+        let rows: [Int: [Range<CGFloat>]]
+
+        /// The lowest row with ink among `columns`.
+        func lowest(in columns: Range<CGFloat>) -> CGFloat? {
+            rows.filter { $0.value.contains { $0.overlaps(columns) } }.keys.max().map { CGFloat($0) }
+        }
+
+        /// The ink spans among `columns` in the rows `rows` (down).
+        func spans(rows range: Range<CGFloat>, in columns: Range<CGFloat>) -> [Range<CGFloat>] {
+            var found: [Range<CGFloat>] = []
+            for row in Int(range.lowerBound.rounded(.down))..<Int(range.upperBound.rounded(.up)) {
+                found += (rows[row] ?? []).filter { $0.overlaps(columns) }
+            }
+            return found
+        }
+    }
+
+    /// The last raster of this formula's picture (`inkRows`): keyed by where
+    /// it falls on the device grid and its drawn size, so it is made once
+    /// per placement, not per draw.
+    private var inkRaster: (key: [CGFloat], rows: [Int: [Range<CGFloat>]])?
+
+    /// The formula's picture drawn as TextKit draws it into `frame` (its
+    /// `image(forBounds:)` into the box, respecting the flipped drawing) on
+    /// the device grid of `context`, read back: which device pixels carry
+    /// ink (alpha over 8 %). Rows and columns are the device's own, so the
+    /// underline's band is compared pixel for pixel.
+    private func inkRows(frame: CGRect, rows: DeviceRows, context: CGContext) -> InkRows? {
+        let corners = [CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.maxY)]
+            .map { context.convertToDeviceSpace($0) }
+        let x0 = min(corners[0].x, corners[1].x).rounded(.down), x1 = max(corners[0].x, corners[1].x).rounded(.up)
+        let downs = [rows.down(frame.minY), rows.down(frame.maxY)]
+        let d0 = downs.min()!.rounded(.down), d1 = downs.max()!.rounded(.up)
+        let width = Int(x1 - x0), height = Int(d1 - d0)
+        guard width > 0, height > 0, width * height <= 4_000_000 else { return nil }
+        let transform = context.userSpaceToDeviceSpaceTransform
+        // Where the picture falls inside its pixels, and how it is scaled:
+        // the same placement reads the same raster.
+        let key = [frame.width, frame.height, corners[0].x - x0, downs[0] - d0, transform.a, transform.b,
+                   transform.c, transform.d, rows.sign]
+        if let raster = inkRaster, raster.key == key {
+            return InkRows(rows: raster.rows.reduce(into: [:]) { result, row in
+                result[row.key + Int(d0)] = row.value.map { ($0.lowerBound + x0)..<($0.upperBound + x0) }
+            })
+        }
+        #if DEBUG
+        Self.inkRastersMadeForTesting += 1
+        #endif
+        guard let image = image(forBounds: CGRect(origin: .zero, size: frame.size), textContainer: nil,
+                                characterIndex: 0),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                     space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        // Device → bitmap: columns from x0; rows down from d0 are the
+        // bitmap's rows from its top (its y grows up).
+        bitmap.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -rows.sign, tx: -x0, ty: CGFloat(height) + d0))
+        bitmap.concatenate(transform)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: true)
+        image.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+        var found: [Int: [Range<CGFloat>]] = [:]
+        for row in 0..<height {
+            var start: Int?
+            for column in 0...width {
+                let inked = column < width && pixels[row * width * 4 + column * 4 + 3] > 20
+                if inked, start == nil { start = column }
+                if !inked, let first = start {
+                    found[row, default: []].append(CGFloat(first)..<CGFloat(column))
+                    start = nil
+                }
+            }
+        }
+        inkRaster = (key, found)
+        return InkRows(rows: found.reduce(into: [:]) { result, row in
+            result[row.key + Int(d0)] = row.value.map { ($0.lowerBound + x0)..<($0.upperBound + x0) }
+        })
     }
 
     /// Whether this linked formula, laid out at `frame` on a line with
@@ -1478,28 +1724,6 @@ final class FittingMathAttachment: NSTextAttachment {
         // a 26 pt heading's line keeps 5 of 5.48), so `floor` is "the line
         // holds the text's descent"; a formula alone on its line keeps none.
         formulaDepth <= descender && lineDepth >= floor(descender)
-    }
-
-    /// A line `underline.font.underlineThickness` thick (whole device
-    /// pixels, rounded up, as AppKit's) whose bottom is the line's bottom.
-    private static func drawLineBottomUnderline(_ underline: LinkUnderline, x: CGFloat, width: CGFloat,
-                                                lineBottom: CGFloat) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let thickness = underline.font.underlineThickness
-        // Orientation-agnostic: snap the bottom edge to a device pixel and
-        // grow whole pixels towards the line's inside.
-        let bottom = context.convertToDeviceSpace(CGPoint(x: x, y: lineBottom))
-        let top = context.convertToDeviceSpace(CGPoint(x: x, y: lineBottom - thickness))
-        let right = context.convertToDeviceSpace(CGPoint(x: x + width, y: lineBottom))
-        let pixels = max(1, ceil(abs(top.y - bottom.y) - 0.001))
-        let edge = bottom.y.rounded()
-        let inner = edge + (top.y < bottom.y ? -pixels : pixels)
-        let device = CGRect(x: bottom.x.rounded(), y: min(edge, inner),
-                            width: max(1, right.x.rounded() - bottom.x.rounded()), height: pixels)
-        context.saveGState()
-        context.setFillColor(underline.color.cgColor)
-        context.fill(context.convertToUserSpace(device).standardized)
-        context.restoreGState()
     }
 
     /// AppKit's underline of `width` points of text in `underline.font`,
@@ -1587,12 +1811,90 @@ final class FittingMathAttachment: NSTextAttachment {
     /// Every linked formula's underline among `glyphRange`, drawn by a
     /// layout manager after its glyphs (`DocumentSelectionLayoutManager`):
     /// `origin` is the text container's origin, as `drawGlyphs` gets it.
+    /// An underline that lies under its formula's ink in the top of the
+    /// next line (`drawLineBottomUnderline`) is drawn again when only that
+    /// line is redrawn: AppKit draws the line before a redrawn rect too
+    /// (measured: a rect of the next line alone draws from the formula's
+    /// line; pinned by `testAnUnderlineUnderTheInkSurvivesARedrawOfTheNextLine`).
     static func drawLinkUnderlines(of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange,
                                    at origin: NSPoint) {
-        enumerateLinkedFormulas(of: layoutManager, forGlyphRange: glyphRange,
-                                at: origin) { formula, frame, baseline, lineBottom, raise in
-            formula.drawLinkUnderline(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise)
+        enumerateLinkedFormulaGlyphs(of: layoutManager, forGlyphRange: glyphRange,
+                                     at: origin) { formula, frame, baseline, lineBottom, raise, glyph in
+            formula.drawLinkUnderline(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise) {
+                lineBelow(formulaAt: glyph, columns: frame.minX..<frame.maxX, of: layoutManager, at: origin)
+            }
         }
+    }
+
+    /// The line after the one a formula sits on, under the formula's
+    /// columns: the ink there (`ink`: x span and top, a y of the flipped
+    /// drawing), how far down it goes (`bottom`) and whether an underline may
+    /// lie in its top (`takesUnderline`: it belongs to the formula's
+    /// paragraph — a wrapped line or one after a hard break —, never another
+    /// paragraph, a cell, an item).
+    struct LineBelow {
+        /// `glyph`: a text glyph's font, glyph and origin (its baseline at
+        /// x), so the rows it reaches up into are read off its outline.
+        var ink: [(x: Range<CGFloat>, top: CGFloat, glyph: (font: CTFont, glyph: CGGlyph, origin: CGPoint)?)]
+        let bottom: CGFloat
+        let takesUnderline: Bool
+    }
+
+    /// The line after the one glyph `glyph` (a formula) sits on, under the
+    /// columns `columns` (a device pixel wider on each side) — nil when
+    /// there is none in this text. Its glyphs' own ink (the font's glyph
+    /// boxes where they are laid out: an accented capital's reaches above
+    /// its line), its formulas' boxes and its chips' rows
+    /// (`.backgroundColor`: the whole line). Read from the laid-out lines:
+    /// no layout, no text stack.
+    static func lineBelow(formulaAt glyph: Int, columns: Range<CGFloat>, of layoutManager: NSLayoutManager,
+                          at origin: NSPoint) -> LineBelow? {
+        guard let storage = layoutManager.textStorage else { return nil }
+        var line = NSRange()
+        layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line, withoutAdditionalLayout: true)
+        let next = NSMaxRange(line)
+        guard next < layoutManager.numberOfGlyphs else { return nil }
+        let text = storage.string as NSString
+        let paragraph = text.paragraphRange(for: NSRange(location: layoutManager.characterIndexForGlyph(at: glyph),
+                                                         length: 0))
+        var nextLine = NSRange()
+        let fragment = layoutManager.lineFragmentRect(forGlyphAt: next, effectiveRange: &nextLine,
+                                                      withoutAdditionalLayout: true)
+        var below = LineBelow(ink: [], bottom: origin.y + fragment.maxY,
+                              takesUnderline: NSLocationInRange(layoutManager.characterIndexForGlyph(at: next),
+                                                                paragraph))
+        let wide = (columns.lowerBound - 1)..<(columns.upperBound + 1)
+        for index in nextLine.location..<NSMaxRange(nextLine) {
+            let character = layoutManager.characterIndexForGlyph(at: index)
+            guard character < storage.length else { continue }
+            let location = layoutManager.location(forGlyphAt: index)
+            let x = origin.x + fragment.minX + location.x
+            if storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil,
+               let container = layoutManager.textContainer(forGlyphAt: index, effectiveRange: nil,
+                                                           withoutAdditionalLayout: true) {
+                let chip = layoutManager.boundingRect(forGlyphRange: NSRange(location: index, length: 1), in: container)
+                let span = (origin.x + chip.minX)..<(origin.x + chip.maxX)
+                if span.overlaps(wide) { below.ink.append((span, origin.y + fragment.minY, nil)) }
+                continue
+            }
+            if storage.attribute(.attachment, at: character, effectiveRange: nil) != nil {
+                // An attachment's location is its box's bottom-left corner.
+                let size = layoutManager.attachmentSize(forGlyphAt: index)
+                if size.width > 0, (x..<x + size.width).overlaps(wide) {
+                    below.ink.append((x..<x + size.width, origin.y + fragment.minY + location.y - size.height, nil))
+                }
+                continue
+            }
+            guard let font = storage.attribute(.font, at: character, effectiveRange: nil) as? NSFont else { continue }
+            var cgGlyph = layoutManager.cgGlyph(at: index)
+            var box = CGRect.zero
+            CTFontGetBoundingRectsForGlyphs(font, .horizontal, &cgGlyph, &box, 1)
+            let span = (x + box.minX)..<(x + box.maxX)
+            guard !box.isEmpty, span.overlaps(wide) else { continue }
+            below.ink.append((span, origin.y + fragment.minY + location.y - box.maxY,
+                              (font, cgGlyph, CGPoint(x: x, y: origin.y + fragment.minY + location.y))))
+        }
+        return below
     }
 
     /// Every linked formula among `glyphRange` as it is laid out: its box, its
@@ -1609,6 +1911,17 @@ final class FittingMathAttachment: NSTextAttachment {
     static func enumerateLinkedFormulas(of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange,
                                         at origin: NSPoint,
                                         _ body: (FittingMathAttachment, CGRect, CGFloat, CGFloat, CGFloat) -> Void) {
+        enumerateLinkedFormulaGlyphs(of: layoutManager, forGlyphRange: glyphRange, at: origin) {
+            formula, frame, baseline, lineBottom, raise, _ in
+            body(formula, frame, baseline, lineBottom, raise)
+        }
+    }
+
+    /// `enumerateLinkedFormulas`, with each formula's glyph.
+    private static func enumerateLinkedFormulaGlyphs(
+        of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange, at origin: NSPoint,
+        _ body: (FittingMathAttachment, CGRect, CGFloat, CGFloat, CGFloat, Int) -> Void
+    ) {
         guard let storage = layoutManager.textStorage, glyphRange.length > 0 else { return }
         let characters = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         storage.enumerateAttribute(.attachment, in: characters) { value, range, _ in
@@ -1630,7 +1943,7 @@ final class FittingMathAttachment: NSTextAttachment {
                 let frame = CGRect(x: origin.x + fragment.minX + location.x, y: bottom - size.height,
                                    width: size.width, height: size.height)
                 body(formula, frame, bottom + formula.bottomAboveBaseline(laidOut: size), origin.y + used.maxY,
-                     lineRaise(of: storage, at: index))
+                     lineRaise(of: storage, at: index), glyph)
             }
         }
     }
