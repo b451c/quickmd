@@ -102,10 +102,16 @@ struct ListNesting {
     /// plain paragraph, an empty item's first text and a definition's
     /// paragraph (`paragraphTakesItems`).
     private var paragraphItemLine: String? {
+        didSet { paragraphItemNextLine = nil }
+    }
+    /// The open paragraph's line after `paragraphItemLine`, once read: where
+    /// a link definition's destination may stand (`1. [x]:⏎   http://u`).
+    private var paragraphItemNextLine: String? {
         didSet { paragraphItemEndsBlock = nil }
     }
-    /// `MarkdownBlockParser.itemTextEndsBlock(paragraphItemLine)` once asked:
-    /// a list of 20 000 `2. b` lines under `1. a` asks it once, not per line.
+    /// `MarkdownBlockParser.itemTextEndsBlock(paragraphItemLine, next:)` once
+    /// asked: a list of 20 000 `2. b` lines under `1. a` asks it twice (before
+    /// and after its second line), not per line.
     private var paragraphItemEndsBlock: Bool?
     /// The source line the open paragraph started on (an item's: its item
     /// line).
@@ -252,7 +258,10 @@ struct ListNesting {
             }
             return nil
         }
-        if paragraphOpen { return paragraphOwner }
+        if paragraphOpen {
+            if paragraphItemLine != nil, paragraphItemNextLine == nil { paragraphItemNextLine = line }
+            return paragraphOwner
+        }
         close(deeperThan: indent)
         paragraphOpen = true
         plainParagraph = true
@@ -317,13 +326,15 @@ struct ListNesting {
     /// item to be the text of).
     var paragraphTakesItems: Bool {
         guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
-        return !(paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine))
+        return !(paragraphItemEndsBlock
+                 ?? MarkdownBlockParser.itemTextEndsBlock(itemLine, next: paragraphItemNextLine))
     }
 
     /// `paragraphTakesItems`, keeping the answer for the next line.
     private mutating func readParagraphTakesItems() -> Bool {
         guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
-        let endsBlock = paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine)
+        let endsBlock = paragraphItemEndsBlock
+            ?? MarkdownBlockParser.itemTextEndsBlock(itemLine, next: paragraphItemNextLine)
         paragraphItemEndsBlock = endsBlock
         return !endsBlock
     }

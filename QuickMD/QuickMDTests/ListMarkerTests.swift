@@ -724,8 +724,35 @@ final class ListMarkerTests: XCTestCase {
             ("1. [^n]: note\n   2. b", ["1. [^n]: note | 2. b"]),
             ("1. <!-- c -->\n   2. b", ["1. | 2. b"]),
             ("1. > q\n   more\n   2. b", ["1. > q more | 2. b"]),
+            // An HTML block of kinds 1 and 3-5 closed on its line (rev-p4
+            // re-check: joined since the rule), a closer of another kind-1
+            // tag included (CommonMark), and a link definition whose
+            // destination is on the next line, lazy or not (markdown-it-py).
+            ("1. <pre>x</pre>\n   2. b", ["1. <pre>x</pre> | 2. b"]),
+            ("1. <script>x</script>\n   2. b", ["1. <script>x</script> | 2. b"]),
+            ("1. <pre>x</style> y\n   2. b", ["1. <pre>x</style> y | 2. b"]),
+            ("1. <?php x ?>\n   2. b", ["1. <?php x ?> | 2. b"]),
+            ("1. <!DOCTYPE html>\n   2. b", ["1. <!DOCTYPE html> | 2. b"]),
+            ("1. <![CDATA[x]]>\n   2. b", ["1. <![CDATA[x]]> | 2. b"]),
+            ("1. [x]:\n   http://u\n   2. b", ["1. [x]: http://u | 2. b"]),
+            ("1. [x]:\nhttp://u\n   2. b", ["1. [x]: http://u | 2. b"]),
+            ("1. [x]:\n   http://u \"t\"\n   2. b", ["1. [x]: http://u \"t\" | 2. b"]),
         ]
         for (markdown, expected) in nested {
+            XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
+        }
+        // Left open, or no such block, the text goes on (markdown-it-py's
+        // `<li>` holds "… 2. b"): `[x]:` with no destination under it, one
+        // with more than a title after it, a tag that only begins like one.
+        let joined: [(String, [String])] = [
+            ("1. <pre>\n   2. b", ["1. <pre> 2. b"]),
+            ("1. <?php x\n   2. b", ["1. <?php x 2. b"]),
+            ("1. <![CDATA[x\n   2. b", ["1. <![CDATA[x 2. b"]),
+            ("1. <prex>x</pre>\n   2. b", ["1. <prex>x</pre> 2. b"]),
+            ("1. [x]:\n   2. b", ["1. [x]: 2. b"]),
+            ("1. [x]:\n   http://u t\n   2. b", ["1. [x]: http://u t 2. b"]),
+        ]
+        for (markdown, expected) in joined {
             XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
         }
         // The nested list counts from 2 and its item is item 1's child.
@@ -749,6 +776,16 @@ final class ListMarkerTests: XCTestCase {
         let drawn = String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters)
         XCTAssertEqual(drawn.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) },
                        ["1. > q", "2. b"])
+        for (markdown, first) in [("> 1. <pre>x</pre>\n>    2. b", "1. <pre>x</pre>"),
+                                  ("> 1. [x]:\n>    http://u\n>    2. b", "1. [x]: http://u")] {
+            let body = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                if case .blockquote(let body, _) = block.content { return body }
+                return nil
+            }.first)
+            let lines = String(MarkdownRenderer(theme: theme).renderQuotedBody(body).characters)
+                .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            XCTAssertEqual(lines, [first, "2. b"], markdown.debugDescription)
+        }
         XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody("1. a\n   2. b").characters)
                         .trimmingCharacters(in: .whitespaces), "1. a 2. b")
         // What owns the lines after it is the nested item (markdown-it-py
@@ -756,6 +793,8 @@ final class ListMarkerTests: XCTestCase {
         // in a quote, where a tab after `2.` places its text: x is item 2's
         // paragraph at its text, never item 1's code.
         XCTAssertEqual(try rows("1. > q\n   2. b\n\n       x"), ["1. > q | 2. b", "x"])
+        XCTAssertEqual(try rows("1. <pre>x</pre>\n   2. b\n\n       x"), ["1. <pre>x</pre> | 2. b", "x"])
+        XCTAssertEqual(try rows("1. [x]:\n   http://u\n   2. b\n\n       x"), ["1. [x]: http://u | 2. b", "x"])
         for markdown in ["> 1. > q\n>    2.\tb\n>\n>        x", "> 1. > q\n>    2. b\n>\n>        x"] {
             let body = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
                 if case .blockquote(let body, _) = block.content { return body }

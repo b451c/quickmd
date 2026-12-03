@@ -554,14 +554,23 @@ struct MarkdownRenderer: Sendable {
         // item it may not be interrupted by joins it
         // (`ListNesting.paragraphTakesItems`). Asked once per item line.
         var paragraphItemLine: String? {
+            didSet { paragraphItemNextLine = nil }
+        }
+        // The paragraph's line after it, once joined: a link definition's
+        // destination may stand there (`1. [x]:⏎   http://u`).
+        var paragraphItemNextLine: String? {
             didSet { paragraphItemEndsBlock = nil }
         }
         var paragraphItemEndsBlock: Bool?
         func itemTextEndsBlock() -> Bool {
             guard let itemLine = paragraphItemLine else { return false }
-            let endsBlock = paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine)
+            let endsBlock = paragraphItemEndsBlock
+                ?? MarkdownBlockParser.itemTextEndsBlock(itemLine, next: paragraphItemNextLine)
             paragraphItemEndsBlock = endsBlock
             return endsBlock
+        }
+        func joinedParagraphLine(_ line: String) {
+            if paragraphItemLine != nil, paragraphItemNextLine == nil { paragraphItemNextLine = line }
         }
         // The last joined line is an empty item and nothing came after it
         // yet: its content column.
@@ -702,8 +711,10 @@ struct MarkdownRenderer: Sendable {
                         && (inPlainParagraph || !itemTextEndsBlock())
                 if isText {
                     if openParagraph {
+                        joinedParagraphLine(line)
                         joined[joined.count - 1].line += " " + continuationText(text)
                     } else if inParagraph {
+                        joinedParagraphLine(line)
                         // After a hard break: the next line of the SAME
                         // paragraph, still text, its leading white space
                         // dropped (`paragraphLine`).
@@ -730,8 +741,10 @@ struct MarkdownRenderer: Sendable {
                     }
                 }
             } else if openParagraph {
+                joinedParagraphLine(line)
                 joined[joined.count - 1].line += " " + continuationText(text)
             } else if inParagraph {
+                joinedParagraphLine(line)
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).

@@ -2317,20 +2317,25 @@ struct MarkdownBlockParser: Sendable {
 
     /// Whether an item line's text is a block that ends on its own line in
     /// CommonMark — a quote, a rule, indented code (five or more columns
-    /// after the marker), a link or footnote definition, a comment — so no
-    /// paragraph is open under it: an item numbered other than 1 there
-    /// starts a nested list (`1. > q⏎   2. b`, GitHub and markdown-it-py;
-    /// rev-p4), though QuickMD draws that block as the item's text. Any other
-    /// text goes on into the next line: paragraph text, pictures and `$$`
-    /// (inline content of the item's text), an HTML block of kinds 1, 6
-    /// and 7 (`1. <img src="x.png">⏎   2. b` is one line of the item,
+    /// after the marker), a link or footnote definition, a comment, an HTML
+    /// block of kinds 1 or 3-5 closed on the line (`1. <pre>x</pre>`,
+    /// `<?php x ?>`, `<!DOCTYPE html>`, `<![CDATA[x]]>`; `oneLineHTMLBlock`)
+    /// — so no paragraph is open under it: an item numbered other than 1
+    /// there starts a nested list (`1. > q⏎   2. b`, GitHub and
+    /// markdown-it-py; rev-p4), though QuickMD draws that block as the
+    /// item's text. A link definition whose destination is on the paragraph's
+    /// next line (`1. [x]:⏎   http://u⏎   2. b`) ends there: `next` is that
+    /// line, once read (nil before). Any other text goes on into the next
+    /// line: paragraph text, pictures and `$$` (inline content of the item's
+    /// text), an HTML block of kinds 1, 3-5 left open, 6 and 7
+    /// (`1. <img src="x.png">⏎   2. b` is one line of the item,
     /// markdown-it-py), so `2. b` there is more of it (CommonMark: only a
     /// bullet or `1.` interrupts a paragraph). The one test of that rule's
     /// exception, asked by the list nesting of both passes
     /// (`ListNesting.paragraphTakesItems`), a quote's reading
     /// (`QuoteTip.readsAsItem`) and the soft-break join — only for an item
     /// that may not interrupt a paragraph, under the item's text.
-    static func itemTextEndsBlock(_ line: String) -> Bool {
+    static func itemTextEndsBlock(_ line: String, next: String? = nil) -> Bool {
         guard let innermost = MarkdownRenderer.itemMarkers(line).last, !innermost.isEmpty else { return false }
         // The text is drawn from one column after the marker only when it
         // stands five or more columns past it: indented code.
@@ -2338,9 +2343,38 @@ struct MarkdownBlockParser: Sendable {
         let text = String(line[innermost.textStart...])
         let marker = markerLine(text)
         if marker.hasPrefix(">") || MarkdownRenderer.isThematicBreak(text, containerColumn: 0) { return true }
-        if HTMLBlockSyntax.commentStart(in: text) != nil || footnoteDefinition(in: marker) != nil { return true }
-        return marker.hasPrefix("[")
-            && refLinkDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        if marker.hasPrefix("<") {
+            return HTMLBlockSyntax.commentStart(in: text) != nil || oneLineHTMLBlock(marker)
+        }
+        guard marker.hasPrefix("[") else { return false }
+        if footnoteDefinition(in: marker) != nil
+            || refLinkDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+            return true
+        }
+        guard let next, marker.hasSuffix("]:"),
+              bareLinkLabelRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker)) != nil
+        else { return false }
+        return continuesDefinition(next) && destinationAndTitle(markerLine(next)) != nil
+    }
+
+    /// Whether `marker` (a line's text from its first `<`) starts a
+    /// CommonMark HTML block of kind 1 (`<pre`, `<script`, `<style`,
+    /// `<textarea`) or 3-5 (`<?`, `<!` and a letter, `<![CDATA[`) that its
+    /// own line also ends: the line holds its end (any of `</pre>`,
+    /// `</script>`, `</style>`, `</textarea>`; `?>`; `>`; `]]>`). Comments
+    /// (kind 2) are `HTMLBlockSyntax.commentStart`'s.
+    static func oneLineHTMLBlock(_ marker: String) -> Bool {
+        if marker.hasPrefix("<?") { return marker.contains("?>") }
+        if marker.hasPrefix("<![CDATA[") { return marker.contains("]]>") }
+        if marker.hasPrefix("<!") {
+            guard let letter = marker.dropFirst(2).first, letter.isASCII, letter.isLetter else { return false }
+            return marker.contains(">")
+        }
+        let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
+        guard rawHTMLTags.contains(name) else { return false }
+        let after = marker.dropFirst(1 + name.count).first
+        guard after == nil || after == " " || after == "\t" || after == ">" else { return false }
+        return rawHTMLTags.contains { marker.range(of: "</\($0)>", options: .caseInsensitive) != nil }
     }
 
     /// An item line whose FIRST content opens a fence (`1. ```bash`,
