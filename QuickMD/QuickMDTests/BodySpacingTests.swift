@@ -908,22 +908,25 @@ final class BodySpacingTests: XCTestCase {
         let words = Array(repeating: "xxxx xxx", count: 14).joined(separator: " ")
         let withFormulas = Array(repeating: "xxxx $x$ xxx", count: 12).joined(separator: " ")
         let item = Array(repeating: "xxxx xxx", count: 8).joined(separator: " ")
-        let cases = ["[" + words + "](https://e.com)", "- [" + words + "](https://e.com)",
-                     "- [" + item + "](https://e.com)\n- [" + item + "](https://e.com)",
-                     "- [" + item + "](https://e.com)\n  - [" + item + "](https://e.com)\n- [" + item
-                        + "](https://e.com)",
-                     "[" + withFormulas + "](https://e.com)"]
+        let cases: [(name: String, markdown: String)] = [
+            ("a wrapped link", "[" + words + "](https://e.com)"),
+            ("a link in an item", "- [" + words + "](https://e.com)"),
+            ("two tight items", "- [" + item + "](https://e.com)\n- [" + item + "](https://e.com)"),
+            ("three items, one nested", "- [" + item + "](https://e.com)\n  - [" + item + "](https://e.com)\n- ["
+                + item + "](https://e.com)"),
+            ("a link with formulas", "[" + withFormulas + "](https://e.com)"),
+        ]
         for family in Self.installed(Self.pinnedFamilies) {
             for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
                 for scale in [1, 2] as [CGFloat] {
-                    for markdown in cases {
+                    for (name, markdown) in cases {
                         var gaps: [BodySpacing: [Int]] = [:]
                         for spacing in BodySpacing.allCases {
                             guard let (_, string) = shown(markdown, spacing, zoom: zoom, math: Self.textSizedFormulas,
                                                           bodyFamily: family).first else { return XCTFail() }
                             gaps[spacing] = Self.underlineGaps(string, width: 220 * zoom, scale: scale)
                         }
-                        let label = "\(family.isEmpty ? "system" : family) \(markdown.prefix(6)) @\(zoom) \(scale)x"
+                        let label = "\(family.isEmpty ? "system" : family) \(name) @\(zoom) \(scale)x"
                         XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
                         XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
                     }

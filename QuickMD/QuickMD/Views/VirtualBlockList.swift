@@ -2495,6 +2495,17 @@ final class SelectionController: NSObject {
         return selection.range(inRow: row, rowLength: view.selectionTextLength)
     }
 
+    /// Where the selection runs through a cut at `view`'s edges
+    /// (`SelectionRows.joins`): the line at the cut is highlighted as the
+    /// uncut text's.
+    func selectionJoins(for view: SelfSizingTextView) -> SelectionJoins {
+        guard let selection, let blockId = view.selectionBlockId,
+              let row = rowForBlockId[blockId] else { return [] }
+        return SelectionRows.joins(of: selection, row: row, blocks: blocks) { other in
+            other == row ? view.selectionTextLength : rowLength(other)
+        }
+    }
+
     /// Whether `row`'s cell shows the AppKit tint: the selection covers it and
     /// the row has no text view to draw the selection in — atomic rows
     /// (S-D3), and a text-kind row whose text view has not registered (yet).
@@ -2524,6 +2535,7 @@ final class SelectionController: NSObject {
     private func refreshTextViews() {
         for view in registry.allViews {
             view.selectionCoveredRange = coveredRange(for: view)
+            view.selectionJoins = selectionJoins(for: view)
         }
     }
 

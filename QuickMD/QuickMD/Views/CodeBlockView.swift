@@ -388,6 +388,16 @@ class SelfSizingTextView: DocumentCellTextView {
         }
     }
 
+    /// Where the selection runs on through a cut at this view's edges (set
+    /// by the controller with the covered range; `SelectionRows.joins`).
+    var selectionJoins: SelectionJoins = [] {
+        didSet {
+            guard selectionJoins != oldValue else { return }
+            (layoutManager as? DocumentSelectionLayoutManager)?.selectionJoins = selectionJoins
+            needsDisplay = true
+        }
+    }
+
 
     /// UTF-16 length of the displayed string — the row length the selection's
     /// offsets index into.
@@ -417,6 +427,7 @@ class SelfSizingTextView: DocumentCellTextView {
             }
         }
         selectionCoveredRange = selectionController?.coveredRange(for: self)
+        selectionJoins = selectionController?.selectionJoins(for: self) ?? []
     }
 
     /// Leave the document selection (the representable is being dismantled).
@@ -427,6 +438,7 @@ class SelfSizingTextView: DocumentCellTextView {
         selectionController = nil
         selectionBlockId = nil
         selectionCoveredRange = nil
+        selectionJoins = []
     }
 
     /// The table is the document's first responder while a controller is
