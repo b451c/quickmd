@@ -1473,7 +1473,7 @@ struct MarkdownRenderer: Sendable {
         }
         func overCap(_ font: NSFont) -> CGFloat { metrics.defaultBaselineOffset(for: font) - font.capHeight }
         func style(_ row: Int) -> NSParagraphStyle? {
-            rows[row].text.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
+            BlockLayout.QuotedHeading.paragraphStyle(of: rows[row].text)
         }
         /// From `row` on in `step`'s direction: the height of the empty
         /// lines (`<br>`s) and the first line that is neither one nor a

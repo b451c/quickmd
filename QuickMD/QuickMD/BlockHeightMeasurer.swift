@@ -443,14 +443,25 @@ enum BlockLayout {
 
         /// Whether a blank line's text was collapsed (`collapse`).
         static func isCollapsed(_ blank: AttributedString) -> Bool {
-            blank.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]?.maximumLineHeight
-                == collapsedLine
+            paragraphStyle(of: blank)?.maximumLineHeight == collapsedLine
+        }
+
+        /// The paragraph style `text` starts with, read through
+        /// `NSAttributedString` (its first character only): reading the
+        /// AppKit key off an `AttributedString` run warns that
+        /// `NSParagraphStyle` is not `Sendable`. A line of a quote's body
+        /// with a heading in it (rare; never on the plain path).
+        static func paragraphStyle(of text: AttributedString) -> NSParagraphStyle? {
+            guard let first = text.characters.indices.first else { return nil }
+            let head = AttributedString(text[first..<text.characters.index(after: first)])
+            return (try? NSAttributedString(head, including: \.appKit))?
+                .attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         }
 
         /// The padding above and below a printed heading whose window line
         /// is `heading` (its paragraph style's spacing).
         static func printedPadding(of heading: AttributedString) -> (top: CGFloat, bottom: CGFloat) {
-            let style = heading.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
+            let style = paragraphStyle(of: heading)
             func printed(_ air: CGFloat) -> CGFloat {
                 air > 0 ? max(0, (air * printedScale - printedRunGap).rounded()) : 0
             }
