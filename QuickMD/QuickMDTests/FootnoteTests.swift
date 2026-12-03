@@ -723,7 +723,10 @@ final class FootnoteTests: XCTestCase {
     /// passes disagreed: the lazy-line rule took the line as a block start,
     /// the pre-pass as no definition). Unchanged: 1-3 columns at the top
     /// level, a definition at a list item's text (indented under it), the
-    /// definition's own indented lines, indented code before it.
+    /// definition's own indented lines, indented code before it. Among a
+    /// definition list's lines the container is the last definition's
+    /// text (`: def` → column 2, `:   def` → 4): up to three columns past
+    /// it a note, as before; further in the definition's lazy text.
     func testAFootnoteDefinitionStartsWithinThreeColumnsOfItsContainer() {
         let theme = MarkdownTheme.cached(for: .light)
         func drawn(_ markdown: String) -> [String] {
@@ -750,6 +753,11 @@ final class FootnoteTests: XCTestCase {
             ("- a\n    [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
             ("- a\n\n      [^n]: N\n\nc[^n]", ["• a", "code: [^n]: N", "c[^n]"]),
             ("[^n]: first\n    more\n\nc[^n]", ["c¹", rule + "\n1. first more"]),
+            ("Term\n: def\n     [^n]: N\n\nc[^n]", ["Term\n    def", "c¹", rule + "\n1. N"]),
+            ("Term\n: def\n      [^n]: N\n\nc[^n]", ["Term\n    def [^n]: N", "c[^n]"]),
+            ("Term\n:   def\n      [^n]: N\n\nc[^n]", ["Term\n    def", "c¹", rule + "\n1. N"]),
+            ("- a\n  Term\n  : def\n       [^n]: N\n\nc[^n]", ["• a", "Term\n    def", "c¹", rule + "\n1. N"]),
+            ("- a\n  Term\n  : def\n        [^n]: N\n\nc[^n]", ["• a", "Term\n    def [^n]: N", "c[^n]"]),
         ]
         for (markdown, expected) in cases {
             XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)

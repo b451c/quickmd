@@ -458,7 +458,8 @@ struct MarkdownBlockParser: Sendable {
                         from: index + 1, allLines: allLines, nextMath: allNextMath,
                         closerFollows: { commentCloserFollows($0) }, nesting: textNesting, placement: placement,
                         verbatim: verbatim, commentOpensAt: commentOpensAt,
-                        containerLinesNotedUntil: containerLinesNotedUntil, last: lines.last)
+                        containerLinesNotedUntil: containerLinesNotedUntil, last: lines.last,
+                        definitionColumn: Self.definitionTextColumn(of: line, itemColumn: column))
                 }
                 definitionNesting.block(startingAt: line)
                 let itemColumn = definitionNesting.items.last?.contentColumn ?? 0
@@ -694,8 +695,11 @@ struct MarkdownBlockParser: Sendable {
             #endif
             // Footnote definitions must be checked BEFORE reference links
             // because [^id]: text also matches the reference link pattern [id]: url
+            // A definition list's reader decided its lines already (its
+            // definitions' text is the container there).
             if !inListRegion || (regionTake ?? -1) >= 0,
-               let footnote = Self.footnoteDefinitionStart(line, containerColumn: definitionNesting.contentColumn(owning: line)) {
+               let footnote = inListRegion ? Self.footnoteDefinition(in: trimmed)
+                : Self.footnoteDefinitionStart(line, containerColumn: definitionNesting.contentColumn(owning: line)) {
                 // Ids are normalised labels (`ReferenceLabel`): `[^Note]` finds
                 // `[^note]:`. Its text goes on in the lines that follow
                 // (`FootnoteDefinitionBody`), so the trailing white space the
@@ -2468,6 +2472,25 @@ struct MarkdownBlockParser: Sendable {
         return MarkdownRenderer.isBlankLine(text) ? nil : text
     }
 
+    /// The column a `: definition` line's text starts at (`definitionText`),
+    /// nil for any other line: the container of what is written under it —
+    /// a footnote definition among a definition list's lines starts within
+    /// three columns of it (`footnoteDefinitionStart`).
+    static func definitionTextColumn(of line: String, itemColumn: Int) -> Int? {
+        guard definitionText(of: line, itemColumn: { itemColumn }) != nil else { return nil }
+        var column = 0
+        var passedColon = false
+        for character in line {
+            switch character {
+            case " ": column += 1
+            case "\t": column += 4 - column % 4
+            case ":" where !passedColon: column += 1; passedColon = true
+            default: return column
+            }
+        }
+        return column
+    }
+
     /// CommonMark's white space around block markers: spaces and tabs, not
     /// every Unicode space separator (`isBlank`).
     static let spacesAndTabs = MarkdownRenderer.markerWhitespace
@@ -4189,6 +4212,9 @@ struct MarkdownBlockParser: Sendable {
         private var containerLinesNotedUntil: Int
         private var footnote: FootnoteDefinitionBody?
         private var footnoteLine = 0
+        /// The column the last `: definition` line's text starts at
+        /// (`definitionTextColumn`).
+        private var definitionColumn: Int?
         private var blanks: [Int] = []
         private var linkEnd = 0
         private var last: String?
@@ -4204,8 +4230,10 @@ struct MarkdownBlockParser: Sendable {
 
         init(from start: Int, allLines: [String], nextMath: [Int?], closerFollows: @escaping (Int) -> Bool,
              nesting: ListNesting, placement: DefinitionPlacement, verbatim: VerbatimRegions,
-             commentOpensAt: (line: Int, column: Int)?, containerLinesNotedUntil: Int, last: String?) {
+             commentOpensAt: (line: Int, column: Int)?, containerLinesNotedUntil: Int, last: String?,
+             definitionColumn: Int?) {
             self.allLines = allLines
+            self.definitionColumn = definitionColumn
             self.nextMath = nextMath
             self.closerFollows = closerFollows
             self.nesting = nesting
@@ -4359,8 +4387,15 @@ struct MarkdownBlockParser: Sendable {
                 placement.verbatim()
                 return true
             }
+            // Among a definition list's lines the container a footnote
+            // definition counts from is the last definition's text (or a list
+            // item's inside it, whichever is further in).
+            let itemColumn = nesting.contentColumn(owning: line)
+            if let column = MarkdownBlockParser.definitionTextColumn(of: line, itemColumn: itemColumn) {
+                definitionColumn = column
+            }
             if let definition = MarkdownBlockParser.footnoteDefinitionStart(
-                line, containerColumn: nesting.contentColumn(owning: line)) {
+                line, containerColumn: max(itemColumn, definitionColumn ?? 0)) {
                 nesting.block(startingAt: line)
                 let column = nesting.items.last?.contentColumn ?? 0
                 let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
