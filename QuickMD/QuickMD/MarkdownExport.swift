@@ -1064,8 +1064,13 @@ class PDFExportManager {
     /// (`PageNumbers`); with `options.outline` the PDF gets the headings as
     /// its outline (`PDFOutlinePlan`, `PDFOutlineWriter`), and
     /// `options.title` as its title. Neither moves a block: both read the
-    /// pagination, neither feeds it.
+    /// pagination, neither feeds it. Formulas print as outlines
+    /// (`PrintedFormula`), one print job: a glyph's outline is made once.
     static func generateMultiPagePDF(_ document: PrintableDocument, documentURL: URL? = nil) -> Data? {
+        PrintedFormula.job { generatePages(document, documentURL: documentURL) }
+    }
+
+    private static func generatePages(_ document: PrintableDocument, documentURL: URL?) -> Data? {
         // The 2000 px image tier serves this export's renders only.
         defer { ImageLoader.clearPrintCache() }
         guard !document.blocks.isEmpty else {
@@ -1089,6 +1094,8 @@ class PDFExportManager {
             logger.error("Failed to create PDF context")
             return nil
         }
+        // A formula's glyphs: each written once as a form, placed at every use.
+        PrintedFormula.printsGlyphForms(into: pdfContext)
 
         // The screen's vertical rhythm (`BlockLayout.Spacing`), from the edges
         // of the PRINTED views, at 1.0 zoom — print never follows the window's
@@ -1112,6 +1119,10 @@ class PDFExportManager {
         var tableBands: [MarkdownBlock.ID: (header: CGFloat?, rows: [CGFloat], tall: Set<Int>)] = [:]
         // By measured index; a table has none (measured by its bands).
         var renderers: [Int: ImageRenderer<AnyView>] = [:]
+        // Where a measured block's formulas landed (by measured index,
+        // only for a block with one: `PrintedFormula.Overlay`); they go with
+        // its renderer. A table's are found by each renderer that draws it.
+        var formulas: [Int: PrintedFormula.Overlay] = [:]
         var paginator = PrintRhythm.Paginator(pageHeight: contentHeight, capacity: blocks.count)
         var previousRow: BlockLayout.Spacing.Row?
         // `paginator.slices` before this one are drawn; so are the pages
@@ -1164,6 +1175,21 @@ class PDFExportManager {
             // standard look).
             options.beginPage(pdfContext, mediaBox: mediaBox)
 
+            // The formulas of this page's blocks that are not found yet
+            // (every block with one but a block taller than a page, found when
+            // it was measured): found now, its blocks drawn onto one scratch
+            // document (`PrintedFormula.locate`), before any of them is drawn.
+            var unfound: [(renderer: ImageRenderer<AnyView>, formulas: PrintedFormula.Overlay)] = []
+            for slice in paginator.slices[drawnSlices...] {
+                guard slice.page == drawnPages else { break }
+                if let blockFormulas = formulas[slice.block], !blockFormulas.isFound,
+                   !unfound.contains(where: { $0.formulas === blockFormulas }),
+                   let renderer = renderers[slice.block] {
+                    unfound.append((renderer, blockFormulas))
+                }
+            }
+            PrintedFormula.locate(unfound)
+
             // Draw each placed segment using the vector renderer
             while drawnSlices < paginator.slices.count, paginator.slices[drawnSlices].page == drawnPages {
                 let slice = paginator.slices[drawnSlices]
@@ -1206,18 +1232,22 @@ class PDFExportManager {
                         #if DEBUG
                         PrintedLayout.drawingRenderers.record()
                         #endif
-                        ImageRenderer(content: sliceView).render { size, renderInContext in
+                        // Its cells' formulas found on this render (`PrintedFormula.render`).
+                        PrintedFormula.render(ImageRenderer(content: sliceView), formulas: nil) {
+                            size, draw, bare, scratch in
                             drawnCount += 1
                             pdfContext.saveGState()
                             let bottom = pageHeight - margin - placed.yOffset - size.height
                             pdfContext.clip(to: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))
                             pdfContext.translateBy(x: margin, y: bottom)
-                            renderInContext(pdfContext)
+                            draw(pdfContext)
                             pdfContext.restoreGState()
                             // Its links: this page's rows (and its header band),
-                            // read from this page's own view (L3).
+                            // read from this page's own view (L3) — the page its
+                            // formulas were found on, when it has one.
                             if let rowLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: tableSlice) {
-                                writeLinks(PrintedLinks.locate(rowLinks, size: size, draw: renderInContext),
+                                writeLinks(scratch.map { PrintedLinks.locate(rowLinks, on: $0) }
+                                               ?? PrintedLinks.locate(rowLinks, size: size, draw: bare),
                                            offset: CGPoint(x: margin, y: bottom),
                                            clip: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))
                             }
@@ -1247,34 +1277,38 @@ class PDFExportManager {
                         PrintedLayout.drawingRenderers.record()
                         #endif
                         if let header = rowSlice.header {
-                            ImageRenderer(content: view(header)).render { size, renderInContext in
+                            PrintedFormula.render(ImageRenderer(content: view(header)), formulas: nil) {
+                                size, draw, bare, scratch in
                                 pdfContext.saveGState()
                                 let headY = pageHeight - margin - placed.yOffset - segment.head
                                 let headClip = CGRect(x: margin, y: headY, width: contentWidth, height: segment.head)
                                 pdfContext.clip(to: headClip)
                                 let origin = CGPoint(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
                                 pdfContext.translateBy(x: origin.x, y: origin.y)
-                                renderInContext(pdfContext)
+                                draw(pdfContext)
                                 pdfContext.restoreGState()
                                 // The header band's links, read from its own view.
                                 if let headerLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: header) {
-                                    writeLinks(PrintedLinks.locate(headerLinks, size: size, draw: renderInContext),
+                                    writeLinks(scratch.map { PrintedLinks.locate(headerLinks, on: $0) }
+                                                   ?? PrintedLinks.locate(headerLinks, size: size, draw: bare),
                                                offset: origin, clip: headClip)
                                 }
                             }
                         }
-                        ImageRenderer(content: view(rows)).render { size, renderInContext in
+                        PrintedFormula.render(ImageRenderer(content: view(rows)), formulas: nil) {
+                            size, draw, bare, scratch in
                             drawnCount += 1
                             let top = placed.yOffset + segment.head
                             PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
                                                     contentWidth: contentWidth, yOffset: top,
                                                     viewHeight: size.height, sliceOffset: rowSlice.offset,
                                                     sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false) {
-                                renderInContext($0)
+                                draw($0)
                             }
                             // The rows' links, read from this page's view of them.
                             if let rowLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: rows) {
-                                writeLinks(PrintedLinks.locate(rowLinks, size: size, draw: renderInContext),
+                                writeLinks(scratch.map { PrintedLinks.locate(rowLinks, on: $0) }
+                                               ?? PrintedLinks.locate(rowLinks, size: size, draw: bare),
                                            offset: CGPoint(x: margin, y: pageHeight - margin - top - size.height
                                                             + rowSlice.offset),
                                            clip: PrintRhythm.segmentClip(
@@ -1306,7 +1340,9 @@ class PDFExportManager {
                             block: segment.block, mermaidImages: mermaidImages, documentURL: documentURL,
                             options: options, tableSlice: wholeTable), width: contentWidth)))
                     }()
-                    renderer.render { size, renderInContext in
+                    // Its formulas drawn over it where its measure found
+                    // them (a table's: found on this render; `PrintedFormula.render`).
+                    PrintedFormula.render(renderer, formulas: formulas[slice.block]) { size, draw, bare, scratch in
                         drawnCount += 1
                         // The view's vector commands straight into the PDF page: a
                         // slice keeps its slice's clip (the cut is the page break,
@@ -1319,16 +1355,18 @@ class PDFExportManager {
                                                 viewHeight: size.height, sliceOffset: segment.sliceOffset,
                                                 sliceHeight: segment.sliceHeight,
                                                 inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(segment.block)) {
-                            renderInContext($0)
+                            draw($0)
                         }
                         // Its links: read from the same render drawn alone
-                        // (`PrintedLinks.locate`, once per block), annotated
-                        // where this slice shows them — its frame (a link is
-                        // text inside it; the descenders' allowance is ink,
-                        // never a link's room).
+                        // (`PrintedLinks.locate`, once per block — on the page
+                        // its formulas were found on, when it has one),
+                        // annotated where this slice shows them — its frame (a
+                        // link is text inside it; the descenders' allowance is
+                        // ink, never a link's room).
                         if let blockLinks = linkPlan?.blocks[segment.block.id] {
                             let links = located[slice.block]
-                                ?? PrintedLinks.locate(blockLinks, size: size, draw: renderInContext)
+                                ?? scratch.map { PrintedLinks.locate(blockLinks, on: $0) }
+                                ?? PrintedLinks.locate(blockLinks, size: size, draw: bare)
                             located[slice.block] = links
                             let top = placed.yOffset + segment.head
                             writeLinks(links, offset: CGPoint(x: margin, y: pageHeight - margin - top - size.height
@@ -1355,6 +1393,7 @@ class PDFExportManager {
             // drawn whole, and its renderer goes.
             let next = drawnSlices < paginator.slices.count ? paginator.slices[drawnSlices].block : Int.max
             renderers = renderers.filter { $0.key >= next }
+            formulas = formulas.filter { $0.key >= next }
             located = located.filter { $0.key >= next }
         }
 
@@ -1410,6 +1449,7 @@ class PDFExportManager {
                     size = measured.size
                     lineCuts = measured.lineCuts
                     renderers[measuredBlocks.count] = measured.renderer
+                    formulas[measuredBlocks.count] = measured.formulas
                     #if DEBUG
                     PrintedLayout.keptRenderers.saw(renderers.count)
                     #endif
@@ -1774,44 +1814,26 @@ struct ExportTarget {
 /// `ImageRenderer` (vector PDF, print) draws any `NSViewRepresentable` as a
 /// yellow "unsupported" placeholder, so the printable views must never host
 /// an AppKit view; and SwiftUI `Text` drops `NSTextAttachment`, so inline math
-/// cannot ride the attachment the on-screen `NSTextView` uses either. Both go
-/// through `MathFormula.render` (the screen's entry, with its colour rule) →
-/// SwiftUI `Image` instead: display math as a centred image block, inline
-/// math as `Text(Image)` runs interpolated into the paragraph, sitting on the
-/// text baseline. Print is black on white paper (`background`), so an
-/// author's white prints black (`MathColorRule`).
+/// cannot ride the attachment the on-screen `NSTextView` uses either. Both are
+/// typeset by `MathFormula` (the screen's entry, with its colour rule) and
+/// printed as OUTLINES (v1.17, `PrintedFormula`): display math as a centred
+/// image (`PrintedFormula.display`), inline math as `Text(Image)` runs
+/// interpolated into the paragraph, sitting on the text baseline — each image
+/// a transparent placeholder of the formula's size, the formula drawn over it
+/// by the page generator (`PrintedFormula.inline`, `.render`). Print is black
+/// on white paper (`background`), so an author's white prints black
+/// (`MathColorRule`).
 enum PrintableMath {
-    /// `color`: a formula that is link text prints in the link's colour
-    /// (v1.16, as on screen); the palette's formula ink otherwise.
-    static func inlineImage(_ latex: String, fontSize: CGFloat = 14, color: NSColor,
-                            background: NSColor) -> (image: NSImage, descent: CGFloat)? {
-        guard let rendered = MathFormula.render(latex, fontSize: fontSize, textColor: color, background: background,
-                                                labelMode: .text, textAlignment: .left),
-              // Nothing drawn: the italic literal, as on screen (`MathInk`).
-              MathInk.drawsSomething(latex, image: rendered.image) else { return nil }
-        return (rendered.image, rendered.descent)
-    }
-
-    /// The paragraph as SwiftUI `Text`, with every `$…$` segment replaced by its
-    /// rendered image (or an italic literal when it does not typeset). Same
-    /// segmentation as `BlockTextConverter.makeNSAttributedString`, so screen and
-    /// PDF agree on what is math. `fontSize`: the text around the formulas
-    /// (a heading passes its own, v1.15).
     /// The printed column (`PDFExportManager.contentWidth`: US Letter less
     /// two 40 pt margins), the widest any printed formula may be.
     static let columnWidth: CGFloat = 532
 
-    /// The screen's fit rule (`FittingMathAttachment`) on a printed formula
-    /// `maxWidth` may hold: as is, scaled down to fit, or — below half its
-    /// size — nil (the caller prints the source).
-    static func fitted(_ image: NSImage, maxWidth: CGFloat) -> NSImage? {
-        guard image.size.width > maxWidth else { return image }
-        guard !FittingMathAttachment.showsSource(width: image.size.width, availableWidth: maxWidth) else { return nil }
-        let scaled = image.copy() as? NSImage ?? image
-        scaled.size = NSSize(width: maxWidth, height: image.size.height * maxWidth / image.size.width)
-        return scaled
-    }
-
+    /// The paragraph as SwiftUI `Text`, with every `$…$` segment replaced by its
+    /// formula (`PrintedFormula.inline`: a placeholder the formula is drawn
+    /// over; or an italic literal when it does not typeset). Same
+    /// segmentation as `BlockTextConverter.makeNSAttributedString`, so screen and
+    /// PDF agree on what is math. `fontSize`: the text around the formulas
+    /// (a heading passes its own, v1.15).
     /// `maxWidth`: the printed width of the text the formulas sit in (a
     /// table cell's, a quote body's; the column by default). `palette`: the
     /// export's (`ExportOptions.palette`) — formula ink, and the side a
@@ -1861,14 +1883,13 @@ enum PrintableMath {
                     index = end
                 }
                 let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
-                if let rendered = inlineImage(latex, fontSize: fontSize,
-                                              color: (linkColor ?? textInk).map { palette.nsColor($0) }
-                                                  ?? palette.mathText,
-                                              background: ground),
-                   let image = fitted(rendered.image, maxWidth: maxWidth) {
-                    // Sit the image on the baseline: its own descent goes below.
-                    let descent = rendered.descent * image.size.height / rendered.image.size.height
-                    result = result + Text(Image(nsImage: image)).baselineOffset(-descent)
+                if let printed = PrintedFormula.inline(latex, fontSize: fontSize,
+                                                       color: (linkColor ?? textInk).map { palette.nsColor($0) }
+                                                           ?? palette.mathText,
+                                                       background: ground, maxWidth: maxWidth) {
+                    // Sit the placeholder on the baseline: its own descent
+                    // goes below. The formula is drawn over it as outlines.
+                    result = result + Text(Image(nsImage: printed.image)).baselineOffset(-printed.descent)
                 } else if let linkColor {
                     // The source, link-coloured and underlined like the
                     // screen's fallback (`inlineFallback(link:)`).
@@ -1961,11 +1982,10 @@ struct PrintableMathBlockView: View {
         Group {
             if let block = palette.displayFormula(latex, fontSize: fontSize, ink: ink.map { palette.nsColor($0) },
                                                   ground: ground, column: column) {
-                let image = MathFormula.rendered(block.layout).image, box = block.box
-                Image(nsImage: image)
-                    .resizable()
-                    .frame(width: box.width, height: image.size.height * box.width / max(image.size.width, 1))
-                    .frame(width: column, height: box.height)
+                // Release's image of it as a placeholder, at its layout's scale
+                // in its box, the formula drawn over it as outlines (`PrintedFormula`).
+                PrintedFormula.display(block.layout, size: PrintedFormula.blockSize(block.layout, box: block.box))
+                    .frame(width: column, height: block.box.height)
             } else {
                 Text(latex)
                     .font(.system(size: 13, design: .monospaced))
