@@ -130,12 +130,13 @@ enum ReferenceLinks {
         guard quoteBody else {
             return lines.map { inlinedLine($0, sources: sources) }.joined(separator: "\n")
         }
-        let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines, quoteBody: true)
+        let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines, quoteBody: true, fencesAreBlocks: true)
         let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
         // A fenced block's lines are code (`QuotedBodyLine.code`, 1.17): no
-        // reference in them is resolved, as in a code block. Each of its
-        // groups starts at its opening line or inside it (the join starts a
-        // group at an opening line and after a closing one).
+        // reference in them is resolved, as in a code block. The join reads
+        // the body as the renderer does, its fences blocks
+        // (`fencesAreBlocks`): a block's group starts at its opening line and
+        // holds its lines up to the next group, after its closing line.
         let fences = MarkdownBlockParser.quoteBodyFences(lines)
         var out: [String] = []
         for (index, group) in groups.enumerated() {

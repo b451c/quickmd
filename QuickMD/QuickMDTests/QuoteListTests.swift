@@ -699,6 +699,57 @@ final class QuoteListTests: XCTestCase {
                        accuracy: 0.01, "its first line as the item's later paragraph's")
     }
 
+    /// The body's list goes on around a quote's fenced block, as its
+    /// nesting reads the body (`QuotedBodyLists`, one pass over every line):
+    /// the lines after the block are joined in the same pass as the lines
+    /// before it (`fencesAreBlocks`). An item's code block and the paragraph
+    /// after it are the item's, and a `2. y` at the margin after that
+    /// paragraph is a new list — GitHub:
+    /// `<blockquote><ul><li><p>a</p><pre><code>x</code></pre><p>b</p></li></ul><ol start="2"><li>y</li></ol></blockquote>`.
+    /// Release 8521de0 alone drew "• a x b" and "2. y" (the fence was the
+    /// item's code span); the code-block branch alone (4495fee) joined the
+    /// lines after the block on their own, without the item, and drew
+    /// "b 2. y" as one paragraph. A hard break on "b" draws nothing there
+    /// (the next line starts a list); code that looks like a list changes
+    /// nothing around it; a reference after the block resolves as the
+    /// renderer draws it (`ReferenceLinks` joins the body the same way). In
+    /// a quote and an alert.
+    func testTheListGoesOnAroundAQuotesCodeBlock() throws {
+        for head in ["", "> [!NOTE]\n"] {
+            for (markdown, expected) in [
+                (head + "> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y", ["• a", "x", "b", "2. y"]),
+                (head + "> - a\n>   ```\n>   x\n>   ```\n>   b  \n> 2. y", ["• a", "x", "b", "2. y"]),
+                (head + "> - a\n>   ```\n>   - x\n>   2. z\n>   ```\n>   b\n> 2. y", ["• a", "- x\n2. z", "b", "2. y"]),
+                (head + "> 1. a\n>    ```\n>    x\n>    ```\n>    b\n> - y", ["1. a", "x", "b", "• y"]),
+            ] {
+                let body = try quoteBody(markdown)
+                let shownLines = lines(body).map { $0.trimmingCharacters(in: .whitespaces) }
+                XCTAssertEqual(shownLines, expected.flatMap { $0.components(separatedBy: "\n") }, markdown.debugDescription)
+                let text = body.string as NSString
+                // "b" is the item's later paragraph: at the item's text.
+                let item = try XCTUnwrap(body.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                let b = text.range(of: "b", options: .backwards, range: NSRange(location: 0, length: text.length))
+                let bStyle = body.attribute(.paragraphStyle, at: b.location, effectiveRange: nil) as? NSParagraphStyle
+                XCTAssertEqual(bStyle?.headIndent ?? -1, item.headIndent, accuracy: 0.01,
+                               "\(markdown.debugDescription): b at the item's text")
+                // "y" is an item of its own list, at the margin as "a" is.
+                let y = text.range(of: "y", options: .backwards, range: NSRange(location: 0, length: text.length))
+                let yStyle = body.attribute(.paragraphStyle, at: y.location, effectiveRange: nil) as? NSParagraphStyle
+                XCTAssertEqual(yStyle?.firstLineHeadIndent ?? -1, item.firstLineHeadIndent, accuracy: 0.01,
+                               "\(markdown.debugDescription): y an item")
+            }
+        }
+        // A reference after the block: inlined as drawn (the paragraph is
+        // the item's, the next list's line its own).
+        let reference = try quoteBody("> - a\n>   ```\n>   x\n>   ```\n>   [b][r]\n> 2. [y][r]\n\n[r]: https://example.com")
+        XCTAssertEqual(lines(reference).map { $0.trimmingCharacters(in: .whitespaces) }, ["• a", "x", "b", "2. y"])
+        var linked: [String] = []
+        reference.enumerateAttribute(.link, in: NSRange(location: 0, length: reference.length)) { value, range, _ in
+            if value != nil { linked.append((reference.string as NSString).substring(with: range)) }
+        }
+        XCTAssertEqual(linked, ["b", "y"])
+    }
+
     /// The definition pre-pass reads that fence as the block loop now draws
     /// it (`QuoteTip`, the quote branch's reader of a body's fences): a
     /// `[x]: /u` inside it is the fence's text, defining nothing, and one

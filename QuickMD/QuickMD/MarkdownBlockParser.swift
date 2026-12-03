@@ -2679,7 +2679,7 @@ struct MarkdownBlockParser: Sendable {
         // Since T5p a hard break the join takes continues its paragraph
         // (`hardBreakJoin`) rather than starting a joined line: the lines it
         // takes are told (`hardBreaksTaken`).
-        let taken = MarkdownRenderer.hardBreaksTaken(withBreaks, quoteBody: true)
+        let taken = MarkdownRenderer.hardBreaksTaken(withBreaks, quoteBody: true, fencesAreBlocks: true)
         var result = bare
         for index in candidates where taken.contains(index) {
             result[index] = lines[index]
