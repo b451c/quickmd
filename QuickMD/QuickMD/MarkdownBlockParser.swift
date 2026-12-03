@@ -2703,7 +2703,9 @@ struct MarkdownBlockParser: Sendable {
         if codeToTheEnd { return String(body[start...]) }
         var end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
         // A last line `a\␣` keeps the space it was given (`keepingHardBreaks`):
-        // without it the backslash would read as a break and vanish.
+        // the line was no break, and stays none wherever the body is cut or
+        // joined (a backslash at a paragraph's end is text anyway, the join's
+        // rule since fix/parser-small).
         if endsInOddBackslashes(body[...end]), body.index(after: end) < body.endIndex {
             end = body.index(after: end)
         }

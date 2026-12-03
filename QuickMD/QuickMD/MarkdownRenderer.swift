@@ -554,8 +554,15 @@ struct MarkdownRenderer: Sendable {
         let fences = quoteBody ? bodyFences ?? quoteBodyFenceEdges(lines) : (opens: [], closes: [])
         // `fencesAreBlocks`: inside a fenced block, after its opening line.
         var inBlock = false
+        // The last joined line ends in a backslash hard break: its backslash
+        // comes off only when the paragraph goes on after it (CommonMark: a
+        // backslash at a paragraph's end, or a block's last line, is a
+        // literal `\`).
+        var backslashBreak = false
 
         for (index, line) in lines.enumerated() {
+            let breaksAfterBackslash = backslashBreak
+            backslashBreak = false
             if inBlock {
                 // The block's code: no line of the join (`fencesAreBlocks`).
                 if fences.closes[index] { inBlock = false }
@@ -634,7 +641,17 @@ struct MarkdownRenderer: Sendable {
             let hardBreak = endsWithHardBreak(line)
             var text = line
             while text.last == " " || text.last == "\t" { text.removeLast() }
-            if hardBreak && text.hasSuffix("\\") { text.removeLast() }
+            // The break is the backslash itself (the line ends in it, no white
+            // space after): kept until a line of the paragraph follows. After
+            // white space it is a literal `\` before a two-space break.
+            let endsInBackslashBreak = hardBreak && line.hasSuffix("\\")
+            /// The joined line before goes on after its hard break: a
+            /// backslash break's backslash comes off.
+            func continueAfterBreak() {
+                if breaksAfterBackslash, joined[joined.count - 1].line.hasSuffix("\\") {
+                    joined[joined.count - 1].line.removeLast()
+                }
+            }
 
             if kind == .paragraph, let column = awaitingText, MarkdownBlockParser.indentColumns(line) >= column {
                 // The empty item's first text: on the marker's line, the
@@ -661,6 +678,7 @@ struct MarkdownRenderer: Sendable {
                         // After a hard break: the next line of the SAME
                         // paragraph, still text, its leading white space
                         // dropped (`paragraphLine`).
+                        continueAfterBreak()
                         joined[joined.count - 1].line += Self.hardBreakJoin
                             + paragraphLine(text, first: false, quoteBody: quoteBody)
                         tookHardBreak?(index - 1)
@@ -691,6 +709,7 @@ struct MarkdownRenderer: Sendable {
                 // it starts with (`paragraphLine`): the parser's cut may
                 // start a row with it, which `renderLine` reads (`␣␣␣␣# x`
                 // is no heading there).
+                continueAfterBreak()
                 joined[joined.count - 1].line += Self.hardBreakJoin
                     + paragraphLine(text, first: false, quoteBody: quoteBody)
                 tookHardBreak?(index - 1)
@@ -701,6 +720,7 @@ struct MarkdownRenderer: Sendable {
             }
             inParagraph = true
             openParagraph = !hardBreak
+            backslashBreak = endsInBackslashBreak
         }
 
         return joined

@@ -1,4 +1,5 @@
 import XCTest
+import PDFKit
 import SwiftUI
 import AppKit
 
@@ -533,6 +534,80 @@ final class RendererTests: XCTestCase {
         let out = renderer.render("one\\\ntwo")
         DrawnLines.assertBreaks(DrawnLines.of(out), ["one", "two"])
         XCTAssertFalse(String(out.characters).contains("\\"), "hard-break backslash must be consumed")
+    }
+
+    /// A backslash hard break needs a line of the SAME paragraph after it
+    /// (CommonMark): at a paragraph's end — before a blank line, a fence, a
+    /// heading, a rule, a list item, a table, a quote, an HTML block, at the
+    /// document's end — and on the last line of a list item, a quote, an
+    /// alert, a footnote and a definition it is a literal `\`, drawn as
+    /// written (markdown-it-py's CommonMark output for each, 2026-12-03).
+    /// QuickMD dropped it there, in 1.16 too. A heading's and a table
+    /// cell's `\` were text already; two trailing spaces at a paragraph's
+    /// end are still no text; `\\` is one literal backslash; after white
+    /// space a `\` is literal and two spaces after it break the line
+    /// (CommonMark's rules; markdown-it-py draws `a\␣␣⏎b` without the break).
+    func testABackslashAtTheEndOfABlockIsText() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.compactMap { measured.converted[$0.id]?.string }
+                .map { $0.replacingOccurrences(of: "\u{2028}", with: "⏎") }
+        }
+        for after in ["\n\nb", "\n```\nx\n```", "\n# h", "\n***", "\n- i", "\n| x | y |\n|---|---|\n| 1 | 2 |", "\n> q",
+                      "", "\n<div>x</div>"] {
+            XCTAssertEqual(drawn("a\\" + after).first, "a\\", after.debugDescription)
+        }
+        let cases: [(String, [String])] = [
+            ("- a\\\n- b", ["• a\\\n• b"]),
+            ("- a\\", ["• a\\"]),
+            ("1. a\\\n2. b", ["1. a\\\n2. b"]),
+            ("- a\\\n\n  b\\", ["• a\\", "    b\\"]),
+            ("> a\\", ["a\\"]),
+            ("> [!NOTE]\n> a\\", ["a\\"]),
+            ("> a\\\n> b\\", ["a⏎b\\"]),
+            ("Term\n: def\\", ["Term\n    def\\"]),
+            ("# a\\", ["a\\"]),
+            ("a\\\n---", ["a\\"]),
+            ("a\\\\", ["a\\"]),
+            ("a\\ ", ["a\\"]),
+            ("a \\", ["a \\"]),
+            ("a\\  \nb", ["a\\⏎b"]),
+            ("a\\\nb", ["a⏎b"]),
+            ("a\\\n\\", ["a⏎\\"]),
+            ("a\\\nb\\", ["a⏎b\\"]),
+            ("a  \n\nb", ["a", "b"]),
+            ("a  ", ["a"]),
+            // A quote's line over its fence, its rule, its dashes (a Setext
+            // heading in CommonMark, which a quote does not draw yet).
+            ("> a\\\n> ```\n> x\n> ```", ["a\\\nx"]),
+            ("> a\\\n> ---", ["a\\\n---"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+        XCTAssertEqual(drawn("> a\\\n> ***").first?.components(separatedBy: "\n").first, "a\\")
+        XCTAssertTrue(drawn("x[^1]\n\n[^1]: note\\").last?.contains("1. note\\") == true)
+        guard case .table(let headers, let rows, _, _) = MarkdownBlockParser(theme: theme)
+            .parse("| x\\ | y |\n|---|---|\n| 1\\ | 2 |").first?.content else { return XCTFail("a table") }
+        XCTAssertEqual(headers + rows.flatMap { $0 }, ["x\\", "y", "1\\", "2"])
+        // A copy and a search read the drawn text.
+        let blocks = MarkdownBlockParser(theme: theme).parse("a\\\n\nb")
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700, math: nil)
+        let first = try XCTUnwrap(measured.converted[blocks[0].id])
+        XCTAssertEqual(DocumentCopyBuilder.build([.text(first)]).plain, "a\\")
+    }
+
+    /// Print draws the same text: the backslash at a paragraph's end is on
+    /// the page.
+    @MainActor
+    func testABackslashAtAParagraphsEndPrints() async throws {
+        let document = await PDFExportManager.prepare(documentText: "end\\\n\nnext\n", options: .standard())
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let text = try XCTUnwrap(PDFDocument(data: data)?.string)
+        XCTAssertTrue(text.contains("end\\"), text)
     }
 
     func testEscapedTrailingBackslashIsNotHardBreak() {
