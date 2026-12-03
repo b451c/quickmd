@@ -187,7 +187,7 @@ final class ExportPanelTests: XCTestCase {
     /// standard look and Auto's light theme prepare alike, page numbers
     /// never need a new preparation.
     func testPreparesLikeComparesTheWholeTheme() {
-        XCTAssertEqual(Mirror(reflecting: theme("Nord")).children.count, 17,
+        XCTAssertEqual(Mirror(reflecting: theme("Nord")).children.count, 18,
                        "MarkdownTheme gained a stored value: compare it in drawsLike")
         XCTAssertTrue(ExportOptions.standard(fonts: .system).preparesLike(.standard(fonts: .system)))
         XCTAssertFalse(ExportOptions.standard(fonts: .system)

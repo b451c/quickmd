@@ -17,7 +17,8 @@ struct ExportOptions {
     /// The parse's and every printable view's theme: the run colours the
     /// renderer stamps (text, links, inline code, task boxes, footnotes,
     /// rules, front-matter keys) and the fonts. Zoom is never part of it:
-    /// print and PDF are always at 1.0 (constraints "Default zoom").
+    /// print and PDF are always at 1.0 (constraints "Default zoom"), and
+    /// neither is the window's line spacing: always compact (`init`).
     let theme: MarkdownTheme
     /// The colours the printable views and the page loop draw themselves.
     let palette: PrintPalette
@@ -36,6 +37,17 @@ struct ExportOptions {
 
     /// Mermaid's theme and the side every dynamic colour resolves on.
     var isDark: Bool { theme.isDark }
+
+    /// `theme` COMPACT whatever spacing it came with (Settings ▸ Spacing,
+    /// `BodySpacing`): print and PDF keep the pages of every release before
+    /// the setting — their `Text` draws neither the line height nor the
+    /// raised runs, and print measures hanging paragraphs with their style
+    /// (`PrintedText.measured`), so the window's would only move the cuts.
+    /// The ONE place that decides it: every look is built here.
+    init(theme: MarkdownTheme, palette: PrintPalette) {
+        self.theme = theme.withSpacing(.compact)
+        self.palette = palette
+    }
 
     /// What the block views are rendered under (`ImageRenderer` uses the
     /// DEFAULT environment, which is light whatever the app's appearance:
@@ -133,7 +145,7 @@ extension MarkdownTheme {
     /// a test counts them, so a new one cannot be missed). Not `Equatable`:
     /// SwiftUI compares the views' inputs, and the theme stays out of that.
     func drawsLike(_ other: MarkdownTheme) -> Bool {
-        name == other.name && isDark == other.isDark && fonts == other.fonts
+        name == other.name && isDark == other.isDark && fonts == other.fonts && spacing == other.spacing
             && textColor == other.textColor && secondaryTextColor == other.secondaryTextColor
             && linkColor == other.linkColor && blockquoteColor == other.blockquoteColor
             && backgroundColor == other.backgroundColor && codeBackgroundColor == other.codeBackgroundColor

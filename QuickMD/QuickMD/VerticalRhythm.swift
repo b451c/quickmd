@@ -33,8 +33,10 @@ extension BlockLayout {
     ///   block, a table) and the same air above it whatever precedes.
     ///
     /// A row carries its gap as space ABOVE its block (`BlockHeightTable
-    /// .spacingAbove`); the first row has none, and neither does a row that only
-    /// continues the one before it (`MarkdownBlock.joinsPrevious`).
+    /// .spacingAbove`); the first row has none. A row that only continues the
+    /// one before it (`MarkdownBlock.joinsPrevious`) gets what its first line
+    /// had above it in one uncut text (`Row.joinGap`): nothing, or
+    /// Comfortable's item gap — so a cut adds and takes away nothing.
     enum Spacing {
 
         /// Body text size at 1.0 zoom: `MarkdownRenderer`'s paragraph font.
@@ -140,6 +142,14 @@ extension BlockLayout {
             let edges: Edges
             /// `MarkdownBlock.joinsPrevious`.
             let joinsPrevious: Bool
+            /// The space the row's first line has above it inside one text
+            /// that TextKit drops where a text starts (a text's first
+            /// paragraph gets no `paragraphSpacingBefore`): Comfortable's
+            /// item gap when a text row starts with a list item line
+            /// (`BodyLeading.itemGap(above:)`), 0 otherwise — always 0 in
+            /// Compact and print. Used only when the row continues the one
+            /// before it (`above`).
+            var joinGap: CGFloat = 0
         }
 
         /// The space to put above `row`'s block when `previous` is the row
@@ -148,8 +158,21 @@ extension BlockLayout {
         /// The edges are subtracted from the target, so the reader sees the
         /// target whatever air the two blocks already have inside their rows.
         /// Whole points, never negative.
+        ///
+        /// A row that continues the one before it — a long list or paragraph
+        /// cut into rows (`MarkdownBlockParser.textChunkLineLimit`) — is one
+        /// block with it: it gets what its first line had above it in the
+        /// uncut text (`Row.joinGap`), so item N and item N+1 are as far apart
+        /// across a cut as inside a row. Every other pair keeps the rhythm's
+        /// own gap and nothing is added to it: an item after a code block, a
+        /// table, a picture, a quote or a formula under the item before it, an
+        /// item after an item's heading row, the items of a loose list — the
+        /// pair's block or heading gap is already the space between them
+        /// (larger than an item gap, the same in both spacings), and an item
+        /// gap separates two LINES of one text, which these are not.
         static func above(_ row: Row, after previous: Row?, fontScale: CGFloat) -> CGFloat {
-            guard let previous, !row.joinsPrevious else { return 0 }
+            guard let previous else { return 0 }
+            guard !row.joinsPrevious else { return row.joinGap }
             let target: CGFloat
             let optical: Bool
             switch (previous.role, row.role) {
@@ -581,12 +604,16 @@ enum PrintRhythm {
             boxAbove: pad, boxBelow: pad)
     }
 
-    /// The string as SwiftUI `Text` lays it out: no paragraph styles.
+    /// The string as SwiftUI `Text` lays it out: no paragraph styles, and no
+    /// AppKit baseline offset (the window's line spacing raises runs with
+    /// one, `BodyLeading`; `Text` draws none — and print parses compact,
+    /// `ExportOptions`, so none is there).
     private static func printed(_ attributed: AttributedString) -> NSAttributedString {
         let ns = NSMutableAttributedString(attributedString:
             (try? NSAttributedString(attributed, including: \.appKit))
                 ?? NSAttributedString(string: String(attributed.characters)))
         ns.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: ns.length))
+        ns.removeAttribute(.baselineOffset, range: NSRange(location: 0, length: ns.length))
         return ns
     }
 
