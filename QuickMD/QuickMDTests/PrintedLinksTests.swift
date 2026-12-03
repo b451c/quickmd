@@ -1209,6 +1209,256 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertLessThanOrEqual(result.work, result.bound, "per occurrence, not per scalar of it")
     }
 
+    // MARK: - Headings in list items (T5b) on paper
+
+    /// A list item can BE a heading (`- ## Title`, `1. # Title`: a heading
+    /// row, `MarkdownBlock.itemHeading`, its marker at the heading's size),
+    /// or hold one as a later block (`- a⏎⏎  ### h`, an owned heading). Print
+    /// draws a heading row as two `Text`s — the marker in its column, the
+    /// title at the row's text (`PrintedTextBlock`) — and the title is
+    /// exactly the unit `PrintedLinks.units` lists for a heading
+    /// (`renderHeader`): every link gets one annotation over its own words,
+    /// the marker none. Also in a nested item, as an item's later block,
+    /// and in a heading row that goes to the next page with the item after it.
+    func testALinkInAHeadingInAListItemIsAnnotatedOverItsWords() async throws {
+        let filler = (1...36).map { "Filler line \($0) to bring the next row to the page's end." }
+            .joined(separator: "\n\n")
+        let markdown = """
+            - ## [Title](https://example.com/t) and text
+            - next
+
+            1. # See [alpha](https://example.com/a) and [beta](https://example.com/b)
+            2. two
+
+            - item
+
+              ### Later [gamma](https://example.com/c) block
+
+            - outer
+              - #### Nested [delta](https://example.com/d) row
+
+            \(filler)
+
+            - ## Moved [epsilon](https://example.com/e) row
+            - the item after it
+            """
+        let pdf = try await export(markdown)
+        let found = links(in: pdf)
+        let expected: [(url: String, words: String)] = [("t", "Title"), ("a", "alpha"), ("b", "beta"),
+                                                        ("c", "gamma"), ("d", "delta"), ("e", "epsilon")]
+        XCTAssertEqual(found.map { $0.url?.absoluteString ?? "jump" }, expected.map { "https://example.com/" + $0.url },
+                       "one annotation per link, nothing else")
+        for (link, want) in zip(found, expected) {
+            XCTAssertEqual(link.words, want.words, "\(want.url): over its own words")
+            let place = try XCTUnwrap(places(of: want.words, in: pdf).first, want.words)
+            XCTAssertTrue(covers(link, place), "\(want.url): on the page and line its words are on")
+        }
+        // The moved row: on the page after the filler, with the item after it.
+        let moved = try XCTUnwrap(found.last)
+        let after = try line(of: "the item after it", in: pdf)
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        XCTAssertEqual(moved.page, after.page, "the row and its annotation went with the item after it")
+    }
+
+    /// A heading row whose title is one link taller than a page is cut
+    /// between its lines (`PrintedLineCuts`) like any block: its link is
+    /// annotated on every page it is drawn on, every line once, the marker
+    /// in none.
+    func testALinkedHeadingRowCutByAPageIsAnnotatedOnEachPage() async throws {
+        let text = (1...240).map { "w\($0)" }.joined(separator: " ")
+        let pdf = try await export("- # [\(text)](https://example.com/row)\n- next")
+        let found = links(in: pdf)
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        XCTAssertEqual(Set(found.map(\.page)), Set(0..<pdf.pageCount), "on every page the row is drawn on")
+        XCTAssertTrue(found.allSatisfy { $0.url?.absoluteString == "https://example.com/row" })
+        XCTAssertEqual(found.map(\.words).joined(separator: " "), text,
+                       "each line once: none lost at the cut, none on both pages, never the marker")
+    }
+
+    /// `[go](#title)` to a heading in a list item: the window's rule
+    /// (`MarkdownView.followAnchor`: `HeadingAnchors.target` over every
+    /// `.heading` block, an item's heading row and an owned heading
+    /// included, GitHub's ids counted over all of them) names the item's
+    /// heading block, and the PDF jumps to that block — the page and top its
+    /// bookmark opens at, the title's line right under it. Duplicated titles
+    /// count as in the window (`step`, `step-1`).
+    func testAnInDocumentLinkToAHeadingInAListItemJumpsToIt() async throws {
+        let filler = (1...40).map { "Filler line \($0) to push the steps down." }.joined(separator: "\n\n")
+        let markdown = """
+            # Start
+
+            Go to [the row](#install-step), [the later one](#later-heading), [the nested](#deep-step) \
+            and [the second step](#step-1).
+
+            \(filler)
+
+            1. ## Install step
+            2. two
+
+            - item
+
+              ### Later heading
+
+            - outer
+              - #### Deep step
+
+            ## Step
+
+            - ## Step
+            """
+        // The window's parse and rule.
+        let windowBlocks = MarkdownBlockParser(colorScheme: .light).parse(markdown)
+        let windowRenderer = MarkdownRenderer(theme: MarkdownTheme.cached(for: .light))
+        let anchors = HeadingAnchors.headings(of: windowBlocks, renderer: windowRenderer)
+        func windowTarget(_ fragment: String) -> String? {
+            guard case .heading(let id) = HeadingAnchors.target(forFragment: fragment, in: anchors),
+                  let block = windowBlocks.first(where: { $0.id == id }),
+                  case .heading(_, let title, _) = block.content else { return nil }
+            return "\(title)\(block.itemHeading != nil ? " (row)" : block.listIndent > 0 ? " (owned)" : "")"
+        }
+        XCTAssertEqual(["install-step", "later-heading", "deep-step", "step-1"].map(windowTarget),
+                       ["Install step (row)", "Later heading (owned)", "Deep step (row)", "Step (row)"],
+                       "the window names the item's heading")
+
+        let pdf = try await export(markdown)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.words), ["the row", "the later one", "the nested", "the second step"])
+        for (link, title) in zip(found, ["Install step", "Later heading", "Deep step", "Step"]) {
+            let jump = try XCTUnwrap(link.jump, link.words)
+            // The title's line: the LAST "Step" for the second step.
+            let lines = pdf.findString(title, withOptions: []).compactMap { selection -> (page: Int, rect: CGRect)? in
+                guard let page = selection.pages.first else { return nil }
+                return (pdf.index(for: page), selection.bounds(for: page))
+            }
+            let line = try XCTUnwrap(title == "Step" ? lines.last : lines.first, title)
+            XCTAssertEqual(jump.page, line.page, "\(link.words): the heading's page")
+            XCTAssertGreaterThanOrEqual(jump.y, line.rect.maxY - 0.5, "\(link.words): at or above its line")
+            XCTAssertLessThanOrEqual(jump.y, line.rect.maxY + PDFOutlineWriter.headroom + 0.5,
+                                     "\(link.words): the line at the top, as its bookmark opens")
+        }
+        // The bookmark of each item heading opens where its link jumps.
+        let marks = outline(pdf)
+        for (link, title) in zip(found, ["Install step", "Later heading", "Deep step"]) {
+            let jump = try XCTUnwrap(link.jump)
+            XCTAssertTrue(marks.contains("\(title) p\(jump.page) y\(Int(jump.y))"), "\(title): \(marks)")
+        }
+    }
+
+    /// What the PDF outline does with headings in list items, against the
+    /// window's Contents sidebar (`ToCEntry.entries`, the list the outline
+    /// is made from: `PDFOutlinePlan.headings`). Both list every one of
+    /// them, with the same titles and in the same order, and neither lets
+    /// one open a section: in the PDF such a heading is a LEAF under the
+    /// last heading that opens a section, and Contents indents it at least
+    /// one step under that heading (`outlineLevel`).
+    ///
+    /// Where they read differently (recorded for the owner, NOT decided
+    /// here): Contents is a flat list indented by `outlineLevel`, the PDF a
+    /// tree. (1) Two item headings in a row, the second deeper (`- ### a`
+    /// then `  - #### b` under `## S`): Contents indents b under a, so b
+    /// reads as a's child; the PDF puts both side by side under S. (2) An
+    /// item heading before any section (`- # Step⏎## Next`): Contents
+    /// indents Next under Step; the PDF has Step and Next side by side at
+    /// the top. (3) Under a level-6 heading (`###### Deep⏎- # Step`):
+    /// Contents puts Step level with Deep (the indent stops at 6); the PDF
+    /// puts Step under Deep.
+    func testThePDFOutlineListsHeadingsInListItemsAsLeaves() async throws {
+        func both(_ markdown: String) async throws -> (pdf: [String], contents: [String]) {
+            let blocks = MarkdownBlockParser(colorScheme: .light).parse(markdown)
+            let contents = ToCEntry.entries(of: blocks).map { "\($0.title) \($0.outlineLevel)" }
+            let pdf = try await export(markdown)
+            var tree: [String] = []
+            func walk(_ item: PDFOutline, depth: Int) {
+                for index in 0..<item.numberOfChildren {
+                    guard let child = item.child(at: index) else { continue }
+                    tree.append(String(repeating: "  ", count: depth) + (child.label ?? ""))
+                    walk(child, depth: depth + 1)
+                }
+            }
+            if let root = pdf.outlineRoot { walk(root, depth: 0) }
+            return (tree, contents)
+        }
+        // They agree: the item headings are leaves under the section.
+        let agree = try await both("# Top\n\n1. ## Step one\n2. two\n\n- item\n\n  ### Later\n\n## Next\n\nText.")
+        XCTAssertEqual(agree.pdf, ["Top", "  Step one", "  Later", "  Next"])
+        XCTAssertEqual(agree.contents, ["Top 1", "Step one 2", "Later 3", "Next 2"])
+        // (1) a deeper item heading after another.
+        let deeper = try await both("## S\n\n- ### a\n  - #### b\n\nText.")
+        XCTAssertEqual(deeper.pdf, ["S", "  a", "  b"], "the PDF: side by side under S")
+        XCTAssertEqual(deeper.contents, ["S 2", "a 3", "b 4"], "Contents: b indented under a")
+        // (2) before any section.
+        let first = try await both("- # Step\n\n## Next\n\nText.")
+        XCTAssertEqual(first.pdf, ["Step", "Next"], "the PDF: side by side")
+        XCTAssertEqual(first.contents, ["Step 1", "Next 2"], "Contents: Next indented under Step")
+        // (3) under a level-6 heading.
+        let deep = try await both("###### Deep\n\n- # Step\n\nText.")
+        XCTAssertEqual(deep.pdf, ["Deep", "  Step"], "the PDF: Step under Deep")
+        XCTAssertEqual(deep.contents, ["Deep 6", "Step 6"], "Contents: level with Deep")
+    }
+
+    /// A footnote reference and a formula in a heading row print as in a
+    /// plain heading: the reference numbered by first reference (the row's
+    /// comes first: ¹), annotated over its number and jumping to its note's
+    /// line; a `#fnref:1` link jumps back to that reference in the row; the
+    /// formula typeset at the heading's size — the same picture as in a
+    /// plain heading of that level — and, as link text, inside its link's
+    /// annotation.
+    func testAFootnoteAndAFormulaInAHeadingRowPrintAsInAHeading() async throws {
+        let filler = (1...40).map { "Filler line \($0) to push the notes down." }.joined(separator: "\n\n")
+        let markdown = """
+            - ## Row claim[^a] with $x^2$ inside
+            - next
+
+            ## Plain claim[^b] with $x^2$ inside
+
+            - ## Row [$h$ link](https://example.com/h) end
+
+            ## Plain [$h$ link](https://example.com/p) end
+
+            \(filler)
+
+            Back to [the row's reference](#fnref:1).
+
+            [^a]: Note alpha says where the row's claim comes from.
+            [^b]: Note beta says where the plain claim comes from.
+            """
+        let data = try await exportData(markdown, exportOptions())
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let found = links(in: pdf)
+        // The references: ¹ in the row, ² in the plain heading, each a jump
+        // to its note's line.
+        let alpha = try line(of: "Note alpha says", in: pdf), beta = try line(of: "Note beta says", in: pdf)
+        let references = found.filter { $0.url == nil && ["¹", "²"].contains($0.words) }
+        XCTAssertEqual(references.map(\.words), ["¹", "²"], "numbered by first reference, each over its number")
+        guard references.count == 2 else { return }
+        let rowLine = try line(of: "Row claim", in: pdf), plainLine = try line(of: "Plain claim", in: pdf)
+        XCTAssertTrue(PrintedLinks.sharesLine(references[0].rect, rowLine.rect), "¹ in the row")
+        XCTAssertTrue(PrintedLinks.sharesLine(references[1].rect, plainLine.rect), "² in the plain heading")
+        for (reference, note) in zip(references, [alpha, beta]) {
+            let jump = try XCTUnwrap(reference.jump, reference.words)
+            XCTAssertEqual(jump.page, note.page, "\(reference.words): the note's page")
+            XCTAssertGreaterThanOrEqual(jump.y, note.rect.maxY - 0.5)
+            XCTAssertLessThanOrEqual(jump.y, note.rect.maxY + PDFOutlineWriter.headroom + 0.5)
+        }
+        let back = try XCTUnwrap(found.first { $0.words == "the row's reference" })
+        XCTAssertEqual(back.jump?.page, references[0].page, "back to the row's reference")
+        XCTAssertGreaterThanOrEqual(back.jump?.y ?? 0, references[0].rect.maxY - 0.5)
+        XCTAssertLessThanOrEqual(back.jump?.y ?? 0, references[0].rect.maxY + PDFOutlineWriter.headroom + 3)
+        // The formulas: 4 pictures, the row's as big as the plain heading's.
+        let frames = try pictures(data)
+        XCTAssertEqual(frames.count, 4, "four formulas")
+        let rowFormula = try XCTUnwrap(frames.first { PrintedLinks.sharesLine($0, rowLine.rect) })
+        let plainFormula = try XCTUnwrap(frames.first { PrintedLinks.sharesLine($0, plainLine.rect) })
+        XCTAssertEqual(rowFormula.width, plainFormula.width, accuracy: 0.01, "at the heading's size")
+        XCTAssertEqual(rowFormula.height, plainFormula.height, accuracy: 0.01, "at the heading's size")
+        // A formula as link text: inside its annotation, row and plain alike.
+        for url in ["https://example.com/h", "https://example.com/p"] {
+            let link = try XCTUnwrap(found.first { $0.url?.absoluteString == url }, url)
+            XCTAssertEqual(link.words, "link", url)
+            XCTAssertEqual(covered(by: link, frames).count, 1, "\(url): its formula in its rect")
+        }
+    }
+
     // MARK: - Every printed kind
 
     /// Every kind of printed text draws its links and gets them: what

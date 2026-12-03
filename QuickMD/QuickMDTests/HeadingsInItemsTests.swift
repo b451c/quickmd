@@ -1132,6 +1132,168 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertGreaterThan(moved, 0, "a row that fitted alone went over with the item after it")
     }
 
+    /// A printed word: its text, page, line box (PDFKit's selection, PDF
+    /// points) and the size of its font.
+    private struct PrintedWord {
+        let text: String
+        let page: Int
+        let box: CGRect
+        let size: CGFloat
+    }
+
+    /// `markdown` exported in the standard look with the system fonts (no
+    /// setting read), its words, and page 1 rasterized at 4 px per point.
+    @MainActor
+    private func printed(_ markdown: String) async throws -> (words: [PrintedWord], ink: InkReader) {
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard(fonts: .system))
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+        let pattern = try NSRegularExpression(pattern: #"\S+"#)
+        var words: [PrintedWord] = []
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index), let text = page.string else { continue }
+            let attributed = page.attributedString
+            for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let box = page.selection(for: match.range)?.bounds(for: page), box.width > 0 else { continue }
+                let font = attributed?.attribute(.font, at: match.range.location, effectiveRange: nil) as? NSFont
+                words.append(PrintedWord(text: (text as NSString).substring(with: match.range), page: index, box: box,
+                                         size: font?.pointSize ?? 0))
+            }
+        }
+        return (words, try InkReader(try XCTUnwrap(pdf.page(at: 0))))
+    }
+
+    /// A PDF page drawn on white at 4 px per point: where the ink inside a
+    /// rect starts and ends, in PDF points (y up).
+    private struct InkReader {
+        static let scale: CGFloat = 4
+        let width: Int
+        let height: Int
+        let bytes: [UInt8]
+
+        init(_ page: PDFPage) throws {
+            let box = page.bounds(for: .mediaBox)
+            width = Int(box.width * Self.scale)
+            height = Int(box.height * Self.scale)
+            var data = [UInt8](repeating: 255, count: width * height * 4)
+            let (w, h) = (width, height)
+            let drawn = data.withUnsafeMutableBytes { raw -> Bool in
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let context = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                              bytesPerRow: w * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.scaleBy(x: Self.scale, y: Self.scale)
+                page.draw(with: .mediaBox, to: context)
+                return true
+            }
+            XCTAssertTrue(drawn)
+            bytes = data
+        }
+
+        /// The top and bottom of the dark ink inside `rect` (a word's box).
+        func extent(of rect: CGRect) -> (top: CGFloat, bottom: CGFloat)? {
+            var top: Int?, bottom: Int?
+            let columns = max(0, Int(rect.minX * Self.scale))...min(width - 1, Int(rect.maxX * Self.scale))
+            let rows = max(0, height - Int(rect.maxY * Self.scale))...min(height - 1, height - Int(rect.minY * Self.scale))
+            for row in rows {
+                for column in columns where bytes[(row * width + column) * 4 + 1] < 128 {
+                    if top == nil { top = row }
+                    bottom = row
+                    break
+                }
+            }
+            guard let top, let bottom else { return nil }
+            return (CGFloat(height - top) / Self.scale, CGFloat(height - bottom - 1) / Self.scale)
+        }
+    }
+
+    /// A printed heading row is the window's row, for a bullet, an ordered
+    /// item, a nested item and a wide marker, H1 to H4:
+    /// - the same text: the marker and the title the window draws
+    ///   (`renderHeading`), word for word;
+    /// - the marker at the heading's size, as the title (body text 14 pt);
+    /// - every wrapped line of the title at the row's text x — where the
+    ///   window's TextKit puts the title — never under the marker;
+    /// - the gaps around it as `VerticalRhythm` gives the pair, optically,
+    ///   read from the page's ink (4 px per point): the last line above
+    ///   ("nnnn": its baseline) to the title's cap top ("H") is
+    ///   `headingAbove(level)` units, the title's last baseline to the next
+    ///   item's cap top ("N") `headingBelow`, ±1 pt (gaps are whole points;
+    ///   the ink is read to a quarter point) — exactly as a plain heading of
+    ///   that level prints between the same lines, and as the window's rows
+    ///   realize it (`BlockHeightMeasurer`'s rhythm, the same pair at the
+    ///   printed column's width).
+    /// A heading that is an item's LATER block (owned, no marker) prints its
+    /// every line at the item's text, with the same gaps.
+    @MainActor
+    func testAPrintedHeadingRowIsTheWindowsRow() async throws {
+        let long = Array(repeating: "nnnn", count: 22).joined(separator: " ")
+        let cases: [(markdown: String, level: Int, marker: Bool)] = [
+            ("- intro nnnn\n- ## Hnnn \(long)\n- Nnnn after", 2, true),
+            ("1. intro nnnn\n2. # Hnnn \(long)\n3. Nnnn after", 1, true),
+            ("- outer\n  - intro nnnn\n  - ### Hnnn \(long)\n  - Nnnn after", 3, true),
+            ("9. intro nnnn\n10. #### Hnnn \(long)\n11. Nnnn after", 4, true),
+            ("- intro nnnn\n\n  ## Hnnn \(long)\n\n  Nnnn after", 2, false),
+            ("Intro nnnn\n\n## Hnnn \(long)\n\nNnnn after", 2, false),
+        ]
+        let unit = BlockLayout.Spacing.unit(fontScale: 1)
+        for (markdown, level, hasMarker) in cases {
+            let label = String(markdown.prefix(24))
+            let (words, ink) = try await printed(markdown)
+            let title = try XCTUnwrap(words.firstIndex { $0.text == "Hnnn" }, label)
+            let next = try XCTUnwrap(words.firstIndex { $0.text == "Nnnn" }, label)
+            let headingSize = MarkdownRenderer(theme: theme).headerFontSize(level: level)
+            // The next item's marker, when it is an item of the row's list.
+            let titleEnd = hasMarker ? next - 1 : next
+            let titleWords = Array(words[title..<titleEnd])
+            XCTAssertTrue(titleWords.allSatisfy { $0.size == headingSize }, "\(label): the title at \(headingSize) pt")
+            XCTAssertEqual(words[next].size, 14, "\(label): the next item's text")
+            let titleX = words[title].box.minX
+            if hasMarker {
+                // The window's row: its characters, its marker's and its title's x.
+                let (block, row) = try headingRow(markdown)
+                let marker = words[title - 1]
+                XCTAssertEqual(([marker] + titleWords).map(\.text),
+                               String(row.characters).split(separator: " ").map(String.init),
+                               "\(label): the window's characters")
+                XCTAssertEqual(marker.size, headingSize, "\(label): the marker at the heading's size")
+                let glyphs = try XCTUnwrap(block.itemHeading?.glyphs)
+                let window = try NSAttributedString(row, including: \.appKit)
+                XCTAssertEqual(titleX - PDFExportManager.margin, windowX(window, at: glyphs.count), accuracy: 0.75,
+                               "\(label): the title where the window starts it")
+                XCTAssertGreaterThan(titleX, marker.box.maxX, "\(label): the title right of its marker")
+            }
+            // Every line of the title at the title's x.
+            let lines = Dictionary(grouping: titleWords) { Int($0.box.minY.rounded()) }
+            XCTAssertGreaterThan(lines.count, 1, "\(label): the title wraps")
+            for (_, line) in lines {
+                let first = try XCTUnwrap(line.min { $0.box.minX < $1.box.minX })
+                XCTAssertEqual(first.box.minX, titleX, accuracy: 0.5, "\(label): a wrapped line under the title")
+            }
+            // The optical gaps, from the ink.
+            let lastAbove = try XCTUnwrap(ink.extent(of: words[title - (hasMarker ? 2 : 1)].box), label)
+            let cap = try XCTUnwrap(ink.extent(of: words[title].box), label)
+            let lastTitle = try XCTUnwrap(ink.extent(of: words[titleEnd - 1].box), label)
+            let nextCap = try XCTUnwrap(ink.extent(of: words[next].box), label)
+            XCTAssertEqual(lastAbove.bottom - cap.top, BlockLayout.Spacing.headingAbove(level: level) * unit,
+                           accuracy: 1, "\(label): above")
+            XCTAssertEqual(lastTitle.bottom - nextCap.top, BlockLayout.Spacing.headingBelow * unit, accuracy: 1,
+                           "\(label): below")
+            // The window's rows realize the same pair.
+            let blocks = parse(markdown)
+            let index = try XCTUnwrap(blocks.firstIndex { if case .heading = $0.content { return true }; return false })
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                       contentWidth: PrintedText.columnWidth, math: nil)
+            func realized(_ row: Int) -> CGFloat {
+                measured.rhythm[row - 1].edges.inkBelow + measured.table.spacingAbove[row]
+                    + measured.rhythm[row].edges.inkAbove
+            }
+            XCTAssertEqual(realized(index), BlockLayout.Spacing.headingAbove(level: level) * unit, accuracy: 0.5,
+                           "\(label): the window above")
+            XCTAssertEqual(realized(index + 1), BlockLayout.Spacing.headingBelow * unit, accuracy: 0.5,
+                           "\(label): the window below")
+        }
+    }
+
     // MARK: - Hard breaks (release's one drawn break, T5p)
 
     /// What block `index` draws, line by line (`DrawnLines`: the role of a
