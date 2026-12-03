@@ -1051,11 +1051,8 @@ struct MarkdownRenderer: Sendable {
     /// the item line's layout for them, when the caller has it already.
     /// `level`: an item line's depth in the nesting (nil: read from its
     /// indentation).
-    /// `content`: what an item line draws after its markers in place of
-    /// its text (a quote's heading row: the heading, `QuotedBodyLists`).
     private func renderLine(_ line: String, marker: OrderedMarker? = nil, parent: ListItemColumn? = nil,
-                            layout: ItemLineLayout? = nil, level: Int? = nil,
-                            content: AttributedString? = nil) -> AttributedString {
+                            layout: ItemLineLayout? = nil, level: Int? = nil) -> AttributedString {
         // A heading by the parser's one rule (`atxHeading`), as `classify`
         // reads it: closing hashes dropped, up to three columns in.
         if let heading = MarkdownBlockParser.atxHeading(line) {
@@ -1075,8 +1072,7 @@ struct MarkdownRenderer: Sendable {
         if !markers.isEmpty {
             let item = Self.drawnItem(line, markers: markers, level: level)
             return renderItemLine(item, layout: layout ?? itemLineLayout(line, markers: markers, ordered: marker,
-                                                                         drawn: item, parent: parent, level: level),
-                                  content: content)
+                                                                         drawn: item, parent: parent, level: level))
         }
 
         // Empty line
@@ -1755,16 +1751,20 @@ struct MarkdownRenderer: Sendable {
         /// nil for a heading of the body's own text.
         func renderHeading(row: Int, level: Int, title: String, source: String,
                            renderer: MarkdownRenderer) -> (text: AttributedString, column: ListItemColumn?)? {
-            let heading = renderer.renderHeader(title, level: level)
             switch roles[row] {
             case .item:
-                return (renderer.quotedHeading(renderer.renderLine(
-                    source, marker: layout.markers[row], parent: layout.parentColumn(atRow: row),
-                    layout: layout.itemLayout(atRow: row), level: layout.level(atRow: row), content: heading),
-                    level: level), nil)
+                // The item's heading row as the document draws one
+                // (`renderHeading(_:level:row:)`, D47): its marker in the
+                // heading's size and weight, the title after it.
+                let headingRow = renderer.itemHeadingRow(
+                    source, level: level, marker: layout.markers[row], parent: layout.parentColumn(atRow: row),
+                    layout: layout.itemLayout(atRow: row), listLevel: layout.level(atRow: row))
+                return (renderer.quotedHeading(renderer.renderHeading(title, level: level, row: headingRow),
+                                               level: level), nil)
             case .owned(let owner):
                 guard let column = layout.column(ofItem: owner) else { return nil }
-                return (renderer.quotedHeading(renderer.underItem(heading, column: column), level: level), column)
+                return (renderer.quotedHeading(renderer.underItem(renderer.renderHeader(title, level: level),
+                                                                  column: column), level: level), column)
             case .text:
                 return nil
             }
@@ -2669,8 +2669,7 @@ struct MarkdownRenderer: Sendable {
     /// under the innermost item's text. A task's box takes the checkbox
     /// colour when checked — a lone task's indent spaces with it, as before;
     /// markers before a nested box (`- - [x] t`) keep the text colour.
-    private func renderItemLine(_ item: DrawnItem, layout: ItemLineLayout,
-                                content override: AttributedString? = nil) -> AttributedString {
+    private func renderItemLine(_ item: DrawnItem, layout: ItemLineLayout) -> AttributedString {
         let glyphs = layout.glyphs
         let nested = glyphs.count > 1
         var attr = AttributedString(nested ? glyphs.joined() : glyphs[0])
@@ -2699,7 +2698,7 @@ struct MarkdownRenderer: Sendable {
             }
         }
         if let checked = item.task { tagTaskBox(&attr, box: checked ? "☑" : "☐") }
-        var content = override ?? renderInlineFormatting(item.text)
+        var content = renderInlineFormatting(item.text)
         if item.task == true {
             content.setDualStrikethrough()
             content.setDualForeground(theme.secondaryTextColor)

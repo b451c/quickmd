@@ -1105,6 +1105,30 @@ final class HeadingsInQuotesTests: XCTestCase {
         }
     }
 
+    /// A quoted item that is a heading draws its marker in the heading's
+    /// size and weight, as the document's heading row does (D47; until the
+    /// board it was the body's size, the title after it), its title at the
+    /// list's text x.
+    func testAQuotedHeadingRowsMarkerIsTheHeadingsSize() throws {
+        for (markdown, marker) in [("> - ## Title\n> - b", "•"), ("> 1. ## Title\n> 2. b", "1.")] {
+            let font = try font(of: marker, in: markdown)
+            XCTAssertEqual(font.pointSize, renderer.headerFontSize(level: 2), markdown.debugDescription)
+            XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.bold), markdown.debugDescription)
+            // The title starts at or after the list's text x ("b"'s).
+            let shown = DrawnLines.viewString(renderer.renderQuotedBody(try XCTUnwrap(contents(markdown).first)))
+            let view = DrawnLines.laidOut(shown)
+            let layout = try XCTUnwrap(view.layoutManager)
+            func x(of text: String) -> CGFloat {
+                let range = (shown.string as NSString).range(of: text, options: .backwards)
+                let glyph = layout.glyphIndexForCharacter(at: range.location)
+                return layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX
+                    + layout.location(forGlyphAt: glyph).x
+            }
+            XCTAssertGreaterThanOrEqual(x(of: "Title") + 0.5, x(of: "b"), markdown.debugDescription)
+            XCTAssertLessThan(x(of: "Title"), x(of: "b") + 12, markdown.debugDescription)
+        }
+    }
+
     /// On paper a quoted heading keeps the window's air at print's size
     /// (`BlockLayout.QuotedHeading.printedPadding`: 12 pt text for 14, less
     /// the stack's 4 pt), more above a higher level, and a blank line next
