@@ -676,6 +676,32 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertFalse(try lastBlockDefinesX("- a\n\n  b\n--\n[x]: http://e.com\n\n[x]"))
     }
 
+    /// Inside an item's OWN paragraph only a bullet or an item numbered 1
+    /// may start a nested list (CommonMark: it would interrupt the
+    /// paragraph; markdown-it-py `<li>a 2. b</li>`): `1. a⏎   2. b` is the
+    /// item "a 2. b", as `a⏎2. b` is a paragraph and an item's later
+    /// paragraph already read it; until the fix/parser-small review a nested
+    /// item "2. b". Left of the item's text it is the next item; a bullet
+    /// and `1.` still nest; an empty item stays text.
+    func testAnItemsOwnParagraphIsInterruptedOnlyByABulletOrOne() throws {
+        XCTAssertEqual(try rows("1. a\n   2. b"), ["1. a 2. b"])
+        XCTAssertEqual(try rows("- a\n  2. b"), ["• a 2. b"])
+        XCTAssertEqual(try rows("- a\n    2. b"), ["• a 2. b"])
+        XCTAssertEqual(try rows("- a\n  2) b"), ["• a 2) b"])
+        XCTAssertEqual(try rows("1. a\n   2. b\n   3. c"), ["1. a 2. b 3. c"])
+        XCTAssertEqual(try rows("1. a\n\n   b\n   2. c"), ["1. a", "b 2. c"])
+        XCTAssertEqual(try rows("- a\n  1."), ["• a 1."])
+        XCTAssertEqual(try rows("1. a\n2. b"), ["1. a | 2. b"])
+        XCTAssertEqual(try rows("- a\n  - b"), ["• a | • b"])
+        XCTAssertEqual(try rows("1. a\n   1. b"), ["1. a | 1. b"])
+        // The number after it counts on: the text is no item.
+        XCTAssertEqual(try rows("1. a\n   2. b\n2. c"), ["1. a 2. b | 2. c"])
+        // What owns the lines after it is item 1 (`ListNesting`): four
+        // columns past its text is its code (markdown-it-py `<pre><code>x`
+        // inside the `<li>`), never a paragraph of a nested item.
+        XCTAssertEqual(try rows("1. a\n   2. b\n\n       x"), ["1. a 2. b", "C>:x"])
+    }
+
     /// A line with a rule's shape (`***`, `---`, `___`, `- - -`) indented
     /// four or more columns past the column its container's content starts
     /// at is no rule (CommonMark: a thematic break is indented three columns

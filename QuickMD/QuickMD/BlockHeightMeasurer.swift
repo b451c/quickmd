@@ -1861,10 +1861,19 @@ enum BlockTextConverter {
                                        mathFontSize: CGFloat? = nil,
                                        ground: NSColor? = nil,
                                        math: MathRendering) -> NSAttributedString {
+        // Settings ▸ Spacing (nil when compact: the string is converted
+        // exactly as before the setting).
+        let leading = BodyLeading.make(spacing: theme.spacing, fontScale: fontScale, fonts: theme.fonts)
         guard hasInlineMath else {
-            guard let converted = try? NSAttributedString(attributed, including: \.documentText) else {
-                return NSAttributedString(string: String(attributed.characters))
+            guard let leading else {
+                guard let converted = try? NSAttributedString(attributed, including: \.documentText) else {
+                    return NSAttributedString(string: String(attributed.characters))
+                }
+                return paintingQuotedCode(converted, theme: theme)
             }
+            let converted = (try? NSMutableAttributedString(attributed, including: \.documentText))
+                ?? NSMutableAttributedString(string: String(attributed.characters))
+            raiseLines(converted, leading: leading)
             return paintingQuotedCode(converted, theme: theme)
         }
         if containsDisplayMath(attributed) {
@@ -1895,10 +1904,12 @@ enum BlockTextConverter {
                 var link: LinkLook?
                 var textSize: CGFloat?
                 var ink: NSColor?
+                var line: LineLead?
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     let source = attributed[attrIndex..<end]
                     link = LinkLook(of: source)
+                    line = leading.flatMap { _ in LineLead(of: source) }
                     if let run = source.runs.first {
                         textSize = run[FormulaTextSizeAttribute.self]
                         ink = textInk(of: run)
@@ -1935,15 +1946,70 @@ enum BlockTextConverter {
                     // an attachment, so the attachment draws it
                     // (`drawLinkUnderline`, from the view's layout manager).
                     link?.apply(to: embedded, colors: false)
+                    line?.apply(to: embedded)
                     result.append(embedded)
                 } else {
                     // Fallback: italic literal, same as the legacy pipeline
-                    result.append(inlineFallback(latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
+                    let fallback = NSMutableAttributedString(attributedString: inlineFallback(
+                        latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
+                    line?.apply(to: fallback)
+                    result.append(fallback)
                 }
             }
         }
 
+        if let leading { raiseLines(result, leading: leading) }
         return result
+    }
+
+    /// The raised half of the spacing's line (`BodyLeading`): every
+    /// paragraph whose style carries one of `leading`'s line heights (the
+    /// renderer set it on all the line's runs, deciding which lines follow)
+    /// gets that line's baseline offset on the same runs, so its glyphs sit
+    /// in the middle of the taller line box. Laid on the converted string,
+    /// where it is a handful of range calls per row, instead of on every run
+    /// of the AttributedString (see `BodyLeading`). Only with a leading:
+    /// compact never comes here.
+    static func raiseLines(_ string: NSMutableAttributedString, leading: BodyLeading) {
+        var raised: [(range: NSRange, offset: Double)] = []
+        string.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+            guard let style = value as? NSParagraphStyle,
+                  let offset = leading.baselineOffset(forLineHeight: style.minimumLineHeight) else { return }
+            if let last = raised.last, NSMaxRange(last.range) == range.location, last.offset == offset {
+                raised[raised.count - 1].range.length += range.length
+            } else {
+                raised.append((range, offset))
+            }
+        }
+        for line in raised { string.addAttribute(.baselineOffset, value: line.offset, range: line.range) }
+    }
+
+    /// The line a formula's text stands on (Settings ▸ Spacing,
+    /// `BodyLeading`): its run's paragraph style, carried onto the
+    /// attachment (or its source fallback) that replaces the formula's run,
+    /// so `raiseLines` raises the formula with its text, and a paragraph that
+    /// STARTS with a formula (TextKit reads a paragraph's style at its first
+    /// character) keeps its line height. Asked only with a leading: in
+    /// compact the converted string is the one it was before the setting.
+    struct LineLead {
+        let style: NSParagraphStyle
+
+        init?(of source: AttributedSubstring) {
+            guard let run = source.runs.first,
+                  // Through AppKit's dictionary: the typed key warns
+                  // (NSParagraphStyle is not Sendable).
+                  let appKit = try? NSAttributedString(AttributedString(source[run.range]), including: \.appKit),
+                  appKit.length > 0,
+                  let style = appKit.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
+                  // A line the spacing leads (a heading's never is).
+                  style.minimumLineHeight > 0
+            else { return nil }
+            self.style = style
+        }
+
+        func apply(to string: NSMutableAttributedString) {
+            string.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: string.length))
+        }
     }
 
     /// How an inline formula that does not typeset shows: its LaTeX as an
@@ -3934,10 +4000,11 @@ enum BlockHeightMeasurer {
             + 2 * BlockLayout.Document.mathOuterVerticalPadding
         // Stand-in for a paragraph deferred by `math: nil` — one body line, so a
         // pending row is at least the right order of magnitude on screen if it is
-        // ever shown before `measureMathRows` runs.
-        let pendingParagraphHeight = BlockLayout.singleLineHeight(
-            for: theme.fonts.appKit(size: 14 * fontScale))
+        // ever shown before `measureMathRows` runs: the spacing's line when it
+        // sets one (`BodyLeading`).
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
+        let pendingParagraphHeight = renderer.leading?.body?.height ?? BlockLayout.singleLineHeight(
+            for: theme.fonts.appKit(size: 14 * fontScale))
 
         // `makeNSAttributedString` takes an engine even for strings that have no
         // math in them; those calls never reach it (`hasInlineMath: false`, and
@@ -4136,7 +4203,7 @@ enum BlockHeightMeasurer {
                 heights.append(BlockLayout.Mermaid.rowHeight(diagram: diagram))
                 kinds.append(.reported)
             }
-            rhythm.append(textEdges.map { rhythmRow(block, edges: $0) }
+            rhythm.append(textEdges.map { rhythmRow(block, edges: $0, text: converted[block.id]) }
                           ?? boxRhythm(block, fontScale: fontScale, quoteInk: quoteInk))
         }
 
@@ -4157,16 +4224,25 @@ enum BlockHeightMeasurer {
 
     // MARK: - Rhythm inputs
 
-    /// A text or heading row's rhythm input, from its measured edges.
-    private static func rhythmRow(_ block: MarkdownBlock, edges: BlockLayout.Spacing.Edges)
-        -> BlockLayout.Spacing.Row {
+    /// A text or heading row's rhythm input, from its measured edges. A text
+    /// row that starts with a Comfortable item line carries the item gap its
+    /// string's first line drops (`Spacing.Row.joinGap`), read from `text`,
+    /// the string the view draws — so the view's space above the row is the
+    /// measurer's.
+    private static func rhythmRow(_ block: MarkdownBlock, edges: BlockLayout.Spacing.Edges,
+                                  text: NSAttributedString? = nil) -> BlockLayout.Spacing.Row {
         let role: BlockLayout.Spacing.Role
         if case .heading(let level, _, _) = block.content {
             role = .heading(level: level)
         } else {
             role = .text
         }
-        return BlockLayout.Spacing.Row(role: role, edges: edges, joinsPrevious: block.joinsPrevious)
+        var row = BlockLayout.Spacing.Row(role: role, edges: edges, joinsPrevious: block.joinsPrevious)
+        if role == .text, block.joinsPrevious, let text, text.length > 0 {
+            row.joinGap = BodyLeading.itemGap(above: text.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+                                              as? NSParagraphStyle)
+        }
+        return row
     }
 
     /// The rhythm input of a row whose edges its view fixes: the vertical
@@ -4300,7 +4376,7 @@ enum BlockHeightMeasurer {
                     let ink = textInk(text: existing, width: BlockLayout.ContainerSummary.textWidth(
                         of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                     heights[index] = ink.height
-                    rhythm[index] = rhythmRow(block, edges: .text(ink))
+                    rhythm[index] = rhythmRow(block, edges: .text(ink), text: existing)
                     continue
                 }
                 // Re-derive the flag rather than assuming it: the row is pending
@@ -4314,7 +4390,7 @@ enum BlockHeightMeasurer {
                 let ink = textInk(text: ns, width: BlockLayout.ContainerSummary.textWidth(
                     of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                 heights[index] = ink.height
-                rhythm[index] = rhythmRow(block, edges: .text(ink))
+                rhythm[index] = rhythmRow(block, edges: .text(ink), text: ns)
 
             case .blockquote(let content, let level):
                 // A body with formulas (v1.15) — as `measure` with a live engine.

@@ -536,6 +536,47 @@ final class RendererTests: XCTestCase {
         XCTAssertFalse(String(out.characters).contains("\\"), "hard-break backslash must be consumed")
     }
 
+    /// Where QuickMD cuts what CommonMark calls one paragraph — a picture
+    /// line, an `<img>` or `<picture>` line, a `<br>` line (folded into a
+    /// break), a `$$` line, in a definition too — a backslash ending the
+    /// line before the cut was CommonMark's hard break before that line,
+    /// which the cut draws: it is no text (`MarkdownBlockParser
+    /// .breakBeforeCut`, at every such cut). Since the backslash at a
+    /// paragraph's end became text (9a3045c) these drew "a\"; the release
+    /// drew "a", CommonMark a break. A blank line before the picture, white
+    /// space after the backslash, `\\`, and a line that interrupts the
+    /// paragraph (an item) keep it literal, as CommonMark.
+    func testABackslashBeforeALineQuickMDCutsOffIsABreak() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.map { block in
+                if case .image = block.content { return "image" }
+                if case .mathBlock = block.content { return "formula" }
+                return measured.converted[block.id]?.string.replacingOccurrences(of: "\u{2028}", with: "⏎") ?? "?"
+            }
+        }
+        let cases: [(String, [String])] = [
+            ("Screenshot:\\\n![shot](s.png)", ["Screenshot:", "image"]),
+            ("- a\\\n  ![x](y.png)", ["• a", "image"]),
+            ("a\\\n<img src=\"x.png\">\nb", ["a", "image", "b"]),
+            ("a\\\n<picture><img src=\"x.png\"></picture>", ["a", "image"]),
+            ("a\\\n<br>\nb", ["a⏎b"]),
+            ("Term\n: def\\\n<br>\nmore", ["Term\n    def⏎more"]),
+            ("a\\\n$$x$$", ["a", "formula"]),
+            // Literal: the paragraph ended, or the backslash is no break.
+            ("a\\\n\n![s](s.png)", ["a\\", "image"]),
+            ("a\\  \n![s](s.png)", ["a\\", "image"]),
+            ("a\\\\\n![s](s.png)", ["a\\", "image"]),
+            ("a\\\n- b", ["a\\", "• b"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+    }
+
     /// A backslash hard break needs a line of the SAME paragraph after it
     /// (CommonMark): at a paragraph's end — before a blank line, a fence, a
     /// heading, a rule, a list item, a table, a quote, an HTML block, at the

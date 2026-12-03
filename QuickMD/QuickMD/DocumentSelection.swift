@@ -267,7 +267,52 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                 in: container) { rect, _ in
             rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
         }
-        return rects
+        return Self.leavingOut(itemGaps(forGlyphRange: glyphs, originY: origin.y), of: rects)
+    }
+
+    /// The item gaps among the lines of `glyphs` (Settings ▸ Spacing ▸
+    /// Comfortable: the space above a list item, its `paragraphSpacingBefore`,
+    /// `BodyLeading`), as vertical spans moved by `originY`. AppKit's rects
+    /// of a selection that runs over several lines take each line's whole
+    /// fragment, that space included (24 pt for a 20 pt item line under a
+    /// 4 pt gap); the selection leaves it out, as it leaves
+    /// out the space between two blocks, so every selected line is its line
+    /// box with its glyphs in the middle. Only a line that carries an item
+    /// gap (`BodyLeading.itemGap(above:)`) is asked: compact text (a display
+    /// formula's own paragraph spacing too) keeps AppKit's rects.
+    private func itemGaps(forGlyphRange glyphs: NSRange, originY: CGFloat) -> [ClosedRange<CGFloat>] {
+        guard let storage = textStorage, glyphs.length > 0 else { return [] }
+        var gaps: [ClosedRange<CGFloat>] = []
+        enumerateLineFragments(forGlyphRange: glyphs) { fragment, used, _, line, _ in
+            guard used.minY > fragment.minY else { return }
+            let character = self.characterIndexForGlyph(at: line.location)
+            guard character < storage.length,
+                  BodyLeading.itemGap(above: storage.attribute(.paragraphStyle, at: character, effectiveRange: nil)
+                                      as? NSParagraphStyle) > 0 else { return }
+            gaps.append((fragment.minY + originY)...(used.minY + originY))
+        }
+        return gaps
+    }
+
+    /// `rects` with every part that lies in one of `gaps` cut out.
+    private static func leavingOut(_ gaps: [ClosedRange<CGFloat>], of rects: [NSRect]) -> [NSRect] {
+        guard !gaps.isEmpty else { return rects }
+        var pieces = rects
+        for gap in gaps {
+            pieces = pieces.flatMap { rect -> [NSRect] in
+                guard rect.minY < gap.upperBound, rect.maxY > gap.lowerBound else { return [rect] }
+                var kept: [NSRect] = []
+                if rect.minY < gap.lowerBound {
+                    kept.append(NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: gap.lowerBound - rect.minY))
+                }
+                if rect.maxY > gap.upperBound {
+                    kept.append(NSRect(x: rect.minX, y: gap.upperBound, width: rect.width,
+                                       height: rect.maxY - gap.upperBound))
+                }
+                return kept
+            }
+        }
+        return pieces
     }
 
     /// Paints the boxes of a quote's fenced blocks (`QuotedCodeBox`, 1.17)
@@ -625,6 +670,7 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdDisplayMathSource, range: full)
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
         result.removeAttribute(.quotedCode, range: full)
+        removeLineSpacing(from: result)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
         // A line of space is copied EMPTY: its stand-ins held it through
@@ -638,6 +684,36 @@ enum DocumentCopyBuilder {
         // The stand-ins are gone: `full` is longer than the text now.
         result.removeAttribute(.copiedLineLead, range: NSRange(location: 0, length: result.length))
         return DocumentCopyOutput(plain: plain, rtf: result)
+    }
+
+    /// The window's line spacing (Settings ▸ Spacing, `BodyLeading`) is the
+    /// window's, as its colours are: a copy carries neither the raised runs
+    /// (`baselineOffset`) nor a line's minimum height nor the space above a
+    /// list item, so text pasted into Pages or Mail sits on its own lines
+    /// there. Indents stay (they are the text's shape). A line whose style
+    /// held nothing else (a paragraph, a term, a quote's text) loses the
+    /// style, as Compact never had one: the RTF is Compact's, byte for byte
+    /// (no `\pard` and `\cf0` per paragraph). Compact sets none of them:
+    /// its copy is the one it always was.
+    ///
+    /// Only a line the spacing leads is touched: the one with a minimum line
+    /// height (nothing else in the app sets one; an item's gap sits on such
+    /// a line, `applyHangingIndent`). The space above a quote's code box and
+    /// a display formula is theirs, in both values, and stays.
+    private static func removeLineSpacing(from text: NSMutableAttributedString) {
+        let full = NSRange(location: 0, length: text.length)
+        text.removeAttribute(.baselineOffset, range: full)
+        text.enumerateAttribute(.paragraphStyle, in: full) { value, range, _ in
+            guard let style = value as? NSParagraphStyle, style.minimumLineHeight > 0,
+                  let plain = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+            plain.minimumLineHeight = 0
+            plain.paragraphSpacingBefore = 0
+            if plain.isEqual(NSParagraphStyle.default) {
+                text.removeAttribute(.paragraphStyle, range: range)
+            } else {
+                text.addAttribute(.paragraphStyle, value: plain, range: range)
+            }
+        }
     }
 
     /// `text` as plain text: every break (U+2028) a new line, and after a

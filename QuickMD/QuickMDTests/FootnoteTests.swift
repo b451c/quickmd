@@ -713,6 +713,109 @@ final class FootnoteTests: XCTestCase {
         }
     }
 
+    /// Definitions written one under another under a list item are each a
+    /// note, as at the top level: a line left of the open note's text is
+    /// that note's lazy text only when no definition starts on it, counted
+    /// from the note's own container (`FootnoteDefinitionBody.take`). Since
+    /// fix/parser-small counted it from the margin, the second of two
+    /// aligned definitions under an item was the first one's text
+    /// (`x¹[^b]`, one note "A [^b]: B"; the release and GitHub: `x¹²`).
+    func testAlignedFootnoteDefinitionsUnderAnItemAreEachANote() {
+        for markdown in ["x[^a][^b]\n\n- i\n  - j\n\n    [^a]: A\n    [^b]: B",
+                         "x[^a][^b]\n\n- i\n\n    [^a]: A\n    [^b]: B",
+                         "x[^a][^b]\n\n1.  i\n\n    [^a]: A\n    [^b]: B",
+                         "x[^a][^b]\n\n- i\n  [^a]: A\n    [^b]: B"] {
+            let shown = drawnBlocks(markdown)
+            XCTAssertEqual(shown.first, "x¹²", markdown.debugDescription)
+            XCTAssertEqual(shown.last, String(repeating: "─", count: 32) + "\n1. A\n2. B", markdown.debugDescription)
+        }
+        // The other readers of a line under an item's note or paragraph
+        // count from the item too (checked in the review: as the release).
+        let note = String(repeating: "─", count: 32) + "\n1. A"
+        for markdown in ["x[^a]\n\n- i\n  - j\n\n    para\n    [^a]: A",
+                         "x[^a]\n\n- i\n  - j\n\n    > q\n    [^a]: A",
+                         "x[^a]\n\n- i\n  - j\n\n    [y]:\n    [^a]: A\n\n[y]",
+                         "x[^a]\n\n> - i\n>   - j\n>\n>     para\n>     [^a]: A"] {
+            let shown = drawnBlocks(markdown)
+            XCTAssertEqual(shown.first, "x¹", markdown.debugDescription)
+            XCTAssertEqual(shown.last, note, markdown.debugDescription)
+        }
+        let lazy = drawnBlocks("x[^a][^b]\n\n- i\n  - j\n\n    [^a]: A\n    lazy\n    [^b]: B")
+        XCTAssertEqual(lazy.last, String(repeating: "─", count: 32) + "\n1. A lazy\n2. B")
+    }
+
+    /// A definition's text column counts only while the lines reach it: the
+    /// first line after a blank one left of it ends it, so an indented
+    /// footnote definition under a later paragraph is that paragraph's lazy
+    /// text (`x [^1]: n`, as without the list above), not a note.
+    func testADefinitionsColumnEndsWithItsLines() {
+        XCTAssertEqual(drawnBlocks("Term\n:   def\n\nx\n    [^1]: n\n\ny[^1]").dropFirst().first, "x [^1]: n")
+        XCTAssertEqual(drawnBlocks("Term\n: def\n\nx\n    [^1]: n\n\ny[^1]").dropFirst().first, "x [^1]: n")
+        XCTAssertEqual(drawnBlocks("x\n    [^1]: n\n\ny[^1]").first, "x [^1]: n", "without the list")
+        // Still the definition's while its lines reach it.
+        XCTAssertEqual(drawnBlocks("x[^1]\n\nTerm\n:   def\n    more\n    [^1]: n").last,
+                       String(repeating: "─", count: 32) + "\n1. n")
+    }
+
+    /// The sweep behind the pin above: three definitions written one under
+    /// another at every indent 0…8 under every container — the top level,
+    /// an item, a nested item, an ordered item whose text is 4 columns in,
+    /// a quote, a quote in an item, an alert, a definition list's
+    /// definition. Wherever the rule calls the first line a definition
+    /// (within three columns of the deepest container its indent reaches,
+    /// `startsWithinContainer`; generated here, not written by hand) all
+    /// three are notes, listed and numbered as the release (360b46b) lists
+    /// them: "x¹²³" and notes 1-3.
+    func testDefinitionsOneUnderAnotherAreEachANoteUnderEveryContainer() {
+        // name, the lines before the definitions, each definition line's
+        // prefix, and the content columns (after the prefix) from outer to
+        // inner a definition's indent may reach.
+        let containers: [(String, String, String, [Int])] = [
+            ("top level", "", "", [0]),
+            ("item", "- i\n\n", "", [0, 2]),
+            ("nested item", "- i\n  - j\n\n", "", [0, 2, 4]),
+            ("ordered item, text at 4", "1.  i\n\n", "", [0, 4]),
+            ("quote", "> q\n>\n", "> ", [0]),
+            ("quote in an item", "- i\n\n  > q\n  >\n", "  > ", [0]),
+            ("alert", "> [!NOTE]\n> a\n>\n", "> ", [0]),
+            // Right under the definition: after a blank line, its text
+            // indented 4+ is code (a recorded limit), not its paragraph. (The
+            // release lost the second and third note at 4 and 5 here too.)
+            ("definition list", "Term\n: def\n", "", [0, 2]),
+        ]
+        var checked = 0
+        for (name, head, prefix, columns) in containers {
+            for indent in 0...8 {
+                let owner = columns.last { $0 <= indent } ?? 0
+                guard MarkdownBlockParser.startsWithinContainer(String(repeating: " ", count: indent) + "[^a]: A",
+                                                                containerColumn: owner) else { continue }
+                let pad = prefix + String(repeating: " ", count: indent)
+                let markdown = "x[^a][^b][^c]\n\n" + head + pad + "[^a]: A\n" + pad + "[^b]: B\n" + pad + "[^c]: C"
+                let shown = drawnBlocks(markdown)
+                XCTAssertEqual(shown.first, "x¹²³", "\(name), indent \(indent): \(markdown.debugDescription)")
+                XCTAssertEqual(shown.last, String(repeating: "─", count: 32) + "\n1. A\n2. B\n3. C",
+                               "\(name), indent \(indent): \(markdown.debugDescription)")
+                checked += 1
+            }
+        }
+        XCTAssertGreaterThan(checked, 30)
+    }
+
+    /// Every block as drawn (the measurer's string), without the footnote
+    /// back links and word joiners, trimmed; a code block as "code: …".
+    private func drawnBlocks(_ markdown: String) -> [String] {
+        let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: nil)
+        return blocks.map { block in
+            if case .codeBlock(let code, _) = block.content { return "code: " + code }
+            return FootnoteLinks.removingBackLinks(measured.converted[block.id].map { AttributedString($0) }
+                ?? AttributedString()).characters.map(String.init).joined()
+                .replacingOccurrences(of: "\u{2060}", with: "")
+                .trimmingCharacters(in: .whitespaces)
+        }
+    }
+
     /// A footnote definition starts only within three columns of its
     /// container (GFM, as every block start): four or more columns in it is
     /// a paragraph's lazy text — `[^n]` then undefined, its reference as

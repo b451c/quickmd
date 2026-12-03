@@ -344,7 +344,13 @@ struct FootnoteDefinitionBody {
     mutating func take(_ line: String, afterBlank: Bool,
                        isLinkDefinition: (String) -> Bool) -> Step {
         guard MarkdownBlockParser.indentColumns(line) >= contentColumn else {
+            // A lazy line, unless a block starts on it — a footnote
+            // definition counted from the note's own container (an item's
+            // text, `contentColumn - 4`), not the margin: `- i⏎⏎␣␣␣␣[^a]: A⏎
+            // ␣␣␣␣[^b]: B` is two notes of the item (fix/parser-small review:
+            // the margin's count made the second the first one's text).
             guard !afterBlank, fence == nil, paragraphOpen, MarkdownBlockParser.startsNoBlock(line),
+                  MarkdownBlockParser.footnoteDefinitionStart(line, containerColumn: contentColumn - 4) == nil,
                   !MarkdownBlockParser.markerLine(line).hasPrefix(">") else { return .ended }
             if onlyDefinitions, isLinkDefinition(line) { return .linkDefinition(line) }
             lines.append(line)
