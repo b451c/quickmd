@@ -2319,7 +2319,8 @@ struct MarkdownBlockParser: Sendable {
     /// item's heading row (`1. a⏎   ---`; rev-t5a 1): no block starts on it
     /// (`startsNoBlock`: a fence, `$$`, a heading, a rule, a list item, an
     /// HTML block such as a comment, a footnote definition), it is no quote,
-    /// no link definition and no line of pictures only — the lines the top
+    /// no indented code (five or more columns after the marker), no link
+    /// definition and no line of pictures only — the lines the top
     /// level reads in their own branches before an underline is asked.
     /// `- <!-- c -->⏎  ---` is a comment and a rule, `- > q⏎  ===` a quote
     /// whose lazy text the underline is; `- [r]: https://e.com⏎  ===` is
@@ -2334,6 +2335,9 @@ struct MarkdownBlockParser: Sendable {
     static func itemTextIsParagraph(_ line: String) -> Bool {
         guard let innermost = MarkdownRenderer.itemMarkers(line).last else { return false }
         if innermost.isEmpty { return true }
+        // Five or more columns after the marker: indented code, no paragraph
+        // (`1.     code⏎   ---` is code and a rule; rev-p4).
+        guard innermost.textStart == innermost.contentStart else { return false }
         let text = String(line[innermost.textStart...])
         guard startsNoBlock(text), !markerLine(text).hasPrefix(">") else { return false }
         // The pre-pass asks this on every item line: the expression only

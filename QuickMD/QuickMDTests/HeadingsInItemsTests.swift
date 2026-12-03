@@ -309,6 +309,15 @@ final class HeadingsInItemsTests: XCTestCase {
         // `<p>q<br>===<br>[x]: https://e.com</p>`), and `[x]` stays unresolved.
         let quoted = parse("- > q\n  ===\n  [x]: https://e.com\n\n  see [x]")
         XCTAssertEqual(shown(quoted).last, "    see [x]")
+        // Indented code after the marker (five columns or more) is no
+        // paragraph either: `<ol><li><pre><code>code</code></pre><hr></li></ol>`
+        // (markdown-it-py; rev-p4: a heading row "code"). Its text as 1.16
+        // drew it, then the item's rule.
+        for markdown in ["1.     code\n   ---", "-     code\n  ===", "1.     code\n   ---\n   b"] {
+            XCTAssertEqual(headings(markdown), [], markdown)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).count, 0, markdown)
+        }
+        XCTAssertEqual(shown(parse("1.     code\n   ---")), ["1.     code", "    " + String(repeating: "─", count: 32)])
     }
 
     /// rev-t5a 1, its last part: an item line whose text is a DEFINITION —
