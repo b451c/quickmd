@@ -1177,6 +1177,65 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertEqual(Set(tallLinks), Set((1...200).map { "https://example.com/\($0)" }), "every link annotated")
     }
 
+    /// The kinds the release gained around formulas (a quote holding a code
+    /// box, a quoted item, a display formula in a footnote): every formula
+    /// found on its block's scratch page and drawn once, as outlines inside
+    /// its placeholder; the code box keeps its text; the link-text formula in
+    /// the quoted item stays inside its link, in the link's colour, and is
+    /// underlined as its words (the window's rows: it is shallow).
+    func testFormulasInAQuoteWithCodeAQuotedItemAndANotePrintAsOutlines() async throws {
+        let markdown = """
+            > Before $x^2 + y^2$ the code.
+            >
+            > ```swift
+            > let answer = 42
+            > ```
+            >
+            > After $\\sqrt{2}$ the code.
+
+            > - an item [see $x^2$ link](https://e.com/q) here
+
+            Claim[^1].
+
+            [^1]: A note with a display formula:
+
+                $$\\int_0^1 x\\,dx = \\frac{1}{2}$$
+            """
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let ground = options.palette.formulaPage
+            PrintedFormula.work.reset()
+            let data = try await export(markdown, options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            XCTAssertEqual(pdf.pageCount, 1)
+            let page = try XCTUnwrap(try pages(data).first)
+            let found = placeholders(page)
+            XCTAssertEqual(found.count, 4, "four formulas, four placeholders")
+            XCTAssertEqual(PrintedFormula.work.formulasPlaced.count, 4, "each found on its block's scratch page")
+            XCTAssertEqual(PrintedFormula.work.formulasDrawn.count, 4, "each drawn once")
+            for rect in found {
+                XCTAssertGreaterThan(ink(try raster(page, rect, background: ground), background: ground), 40,
+                                     "outlines inside the placeholder at \(rect)")
+            }
+            XCTAssertTrue(try XCTUnwrap(pdf.string).contains("let answer = 42"), "the code box keeps its text")
+            // The quoted item's link formula.
+            let pdfPage = try XCTUnwrap(pdf.page(at: 0))
+            let box = try XCTUnwrap(pdf.findString("see", withOptions: [.literal]).first).bounds(for: pdfPage)
+            let rect = try XCTUnwrap(found.filter { $0.minY < box.maxY && $0.maxY > box.minY }
+                .min { abs($0.midX - box.midX) < abs($1.midX - box.midX) })
+            let link = try XCTUnwrap(pdfPage.annotations.first { $0.url?.absoluteString == "https://e.com/q" })
+            XCTAssertTrue(link.bounds.insetBy(dx: -0.5, dy: -0.5).contains(rect), "the formula is in its link")
+            // In the colour its link's words take in a quote (measured on
+            // their ink, as the underline pin does).
+            let words = try XCTUnwrap(inkColour(try raster(page, box, background: ground), background: ground))
+            assertColour(inkColour(try raster(page, rect, background: ground), background: ground),
+                         is: NSColor(srgbRed: words.r, green: words.g, blue: words.b, alpha: 1),
+                         "in its words' colour")
+            try assertUnderlined(page, formula: rect, beside: box, before: true, after: true, options: options,
+                                 "the quoted item's link formula")
+        }
+    }
+
     /// A document without a formula does no formula work at all — no
     /// placeholder, no scratch page, no formula drawn, nothing typeset —
     /// prices and a lone dollar included, and its PDF is written alike twice.
