@@ -702,17 +702,16 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("1. a\n   2. b\n\n       x"), ["1. a 2. b", "C>:x"])
     }
 
-    /// That rule holds only where the item's text IS a paragraph
-    /// (`MarkdownBlockParser.itemTextIsParagraph`, asked by the join, the
-    /// list nesting in both passes and a quote's reading): an item holding a
-    /// quote, a rule, indented code, a link or footnote definition or a
-    /// comment holds a block no item interrupts, so `2. b` under it is a
-    /// nested list from 2 (markdown-it-py; GitHub; the release) — QuickMD
+    /// That rule holds only where a paragraph is open under the item line:
+    /// an item holding a quote, a rule, indented code, a link or footnote
+    /// definition or a comment holds a block that ends on its line
+    /// (`MarkdownBlockParser.itemTextEndsBlock`, asked by the join, the list
+    /// nesting in both passes and a quote's reading), so `2. b` under it is
+    /// a nested list from 2 (markdown-it-py; GitHub; the release) — QuickMD
     /// draws that block as the item's text. rev-p4: since the rule above
-    /// every such item joined `2. b` into its text ("1. > q 2. b"). A task
-    /// item's text is a paragraph (joined, as markdown-it-py's `<li>`); a
-    /// picture-only text is not one here (the block loop's own picture
-    /// line), so it nests as in the release where CommonMark joins.
+    /// every such item joined `2. b` into its text ("1. > q 2. b"). A task's
+    /// text, a picture, a formula and an HTML tag go on into the next line
+    /// (markdown-it-py's `<li>` holds "… 2. b"): joined, as since the rule.
     func testAnItemHoldingABlockNestsTheItemsUnderIt() throws {
         let nested: [(String, [String])] = [
             ("1. > q\n   2. b", ["1. > q | 2. b"]),
@@ -725,7 +724,6 @@ final class ListMarkerTests: XCTestCase {
             ("1. [^n]: note\n   2. b", ["1. [^n]: note | 2. b"]),
             ("1. <!-- c -->\n   2. b", ["1. | 2. b"]),
             ("1. > q\n   more\n   2. b", ["1. > q more | 2. b"]),
-            ("1. ![x](y.png)\n   2. b", ["1. [Image: x] | 2. b"]),
         ]
         for (markdown, expected) in nested {
             XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
@@ -734,8 +732,12 @@ final class ListMarkerTests: XCTestCase {
         let blocks = parse("1. > q\n   2. b\n   3. c")
         XCTAssertEqual(try rows("1. > q\n   2. b\n   3. c"), ["1. > q | 2. b | 3. c"])
         XCTAssertEqual(blocks.count, 1)
-        // A paragraph's text still takes it.
+        // A paragraph's text still takes it, and so does text that goes on.
         XCTAssertEqual(try rows("- [ ] t\n  2. b"), ["☐ t 2. b"])
+        XCTAssertEqual(try rows("1. ![x](y.png)\n   2. b"), ["1. [Image: x] 2. b"])
+        XCTAssertEqual(try rows("1. <img src=\"x.png\">\n   2. b"), ["1. <img src=\"x.png\"> 2. b"])
+        XCTAssertEqual(try rows("1. <details>\n   2. b"), ["1. <details> 2. b"])
+        XCTAssertEqual(try rows("1. $$\n   x\n   $$\n   2. b"), ["1. $$ x $$ 2. b"])
         XCTAssertEqual(try rows("1. a\n   - b\n     2. c"), ["1. a | • b 2. c"])
         XCTAssertEqual(try rows("1. a\n   - > q\n     2. c"), ["1. a | • > q | 2. c"])
         // In a quote's body, read by the quote (`QuoteTip.readsAsItem`) and

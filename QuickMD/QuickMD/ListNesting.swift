@@ -301,18 +301,18 @@ struct ListNesting {
 
     /// Whether an item that may not interrupt a paragraph (`2. b`), at the
     /// open paragraph's item text or right of it, is that paragraph's text
-    /// (`1. a⏎   2. b` is "a 2. b", CommonMark): only when the paragraph IS
-    /// one — a plain one, or an item's whose item line's text is paragraph
-    /// text (`MarkdownBlockParser.itemTextIsParagraph`, the one predicate
-    /// the soft-break join asks too). After `1. > q`, `1. ***`, `1.     code`,
-    /// `1. [x]: u`, `1. [^n]: n` or `1. <!-- c -->` the item holds a block,
-    /// which no item interrupts: `   2. b` is a nested list from 2 (GitHub,
-    /// markdown-it-py; rev-p4), though QuickMD draws that block as the
-    /// item's text. Asked only of such an item line; true when no paragraph
-    /// is open (nothing for the item to be the text of).
+    /// (`1. a⏎   2. b` is "a 2. b", CommonMark): not when the item line's
+    /// text is a block that ends on its line (`MarkdownBlockParser
+    /// .itemTextEndsBlock`, the one test the soft-break join and a quote's
+    /// reading ask too). After `1. > q`, `1. ***`, `1.     code`,
+    /// `1. [x]: u`, `1. [^n]: n` or `1. <!-- c -->` no paragraph is open:
+    /// `   2. b` is a nested list from 2 (GitHub, markdown-it-py; rev-p4),
+    /// though QuickMD draws that block as the item's text. Asked only of
+    /// such an item line; true when no paragraph is open (nothing for the
+    /// item to be the text of).
     var paragraphTakesItems: Bool {
         guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
-        return MarkdownBlockParser.itemTextIsParagraph(itemLine)
+        return !MarkdownBlockParser.itemTextEndsBlock(itemLine)
     }
 
     /// Whether `line` is an item that may not interrupt a paragraph (an

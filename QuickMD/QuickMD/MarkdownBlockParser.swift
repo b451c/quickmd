@@ -2290,9 +2290,7 @@ struct MarkdownBlockParser: Sendable {
     /// (`startsNoBlock`: a fence, `$$`, a heading, a rule, a list item, an
     /// HTML block such as a comment, a footnote definition), it is no quote,
     /// no link definition and no line of pictures only — the lines the top
-    /// level reads in their own branches before an underline is asked — and
-    /// no indented code (five or more columns after the marker: `1.     code
-    /// ⏎   ---` is code and a rule, markdown-it-py; rev-p4).
+    /// level reads in their own branches before an underline is asked.
     /// `- <!-- c -->⏎  ---` is a comment and a rule, `- > q⏎  ===` a quote
     /// whose lazy text the underline is; `- [r]: https://e.com⏎  ===` is
     /// GitHub's definition and then text (QuickMD takes no definition from a
@@ -2302,15 +2300,10 @@ struct MarkdownBlockParser: Sendable {
     /// by the block loop and the definitions pre-pass
     /// (`DefinitionPlacement.kept`), so a definition after such an underline
     /// is read the same in both; pictures are judged without the reference
-    /// definitions, which the pre-pass does not know yet. The same answer
-    /// decides whether an item numbered other than 1 under the line is its
-    /// paragraph's text (`ListNesting.paragraphTakesItems`).
+    /// definitions, which the pre-pass does not know yet.
     static func itemTextIsParagraph(_ line: String) -> Bool {
         guard let innermost = MarkdownRenderer.itemMarkers(line).last else { return false }
         if innermost.isEmpty { return true }
-        // The text is drawn from one column after the marker only when it
-        // stands five or more columns past it: indented code.
-        guard innermost.textStart == innermost.contentStart else { return false }
         let text = String(line[innermost.textStart...])
         guard startsNoBlock(text), !markerLine(text).hasPrefix(">") else { return false }
         // The pre-pass asks this on every item line: the expression only
@@ -2320,6 +2313,34 @@ struct MarkdownBlockParser: Sendable {
             return false
         }
         return InlineSyntaxScanner.standaloneImages(in: text[...], references: [:]) == nil
+    }
+
+    /// Whether an item line's text is a block that ends on its own line in
+    /// CommonMark — a quote, a rule, indented code (five or more columns
+    /// after the marker), a link or footnote definition, a comment — so no
+    /// paragraph is open under it: an item numbered other than 1 there
+    /// starts a nested list (`1. > q⏎   2. b`, GitHub and markdown-it-py;
+    /// rev-p4), though QuickMD draws that block as the item's text. Any other
+    /// text goes on into the next line: paragraph text, pictures and `$$`
+    /// (inline content of the item's text), an HTML block of kinds 1, 6
+    /// and 7 (`1. <img src="x.png">⏎   2. b` is one line of the item,
+    /// markdown-it-py), so `2. b` there is more of it (CommonMark: only a
+    /// bullet or `1.` interrupts a paragraph). The one test of that rule's
+    /// exception, asked by the list nesting of both passes
+    /// (`ListNesting.paragraphTakesItems`), a quote's reading
+    /// (`QuoteTip.readsAsItem`) and the soft-break join — only for an item
+    /// that may not interrupt a paragraph, under the item's text.
+    static func itemTextEndsBlock(_ line: String) -> Bool {
+        guard let innermost = MarkdownRenderer.itemMarkers(line).last, !innermost.isEmpty else { return false }
+        // The text is drawn from one column after the marker only when it
+        // stands five or more columns past it: indented code.
+        guard innermost.textStart == innermost.contentStart else { return true }
+        let text = String(line[innermost.textStart...])
+        let marker = markerLine(text)
+        if marker.hasPrefix(">") || MarkdownRenderer.isThematicBreak(text, containerColumn: 0) { return true }
+        if HTMLBlockSyntax.commentStart(in: text) != nil || footnoteDefinition(in: marker) != nil { return true }
+        return marker.hasPrefix("[")
+            && refLinkDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
     /// An item line whose FIRST content opens a fence (`1. ```bash`,
