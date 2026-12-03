@@ -69,7 +69,62 @@ struct AttachedViewRegistry<View: AnyObject> {
     var allViews: [View] { entries.values.joined().compactMap { $0.view } }
 }
 
+/// Where a row's part of the selection runs on into a row its text is cut
+/// from or into (`SelectionRows.joins`): there the line at the cut is
+/// highlighted as the uncut text would highlight it
+/// (`DocumentSelectionLayoutManager.selectionJoins`).
+struct SelectionJoins: OptionSet, Equatable {
+    let rawValue: Int
+    /// From the row before: the first line runs from the text's left edge.
+    static let fromPrevious = SelectionJoins(rawValue: 1)
+    /// Into the row after: the last line runs to the text's right edge.
+    static let intoNext = SelectionJoins(rawValue: 2)
+}
+
 enum SelectionRows {
+
+    /// A text row that continues the one before it: a long paragraph or list
+    /// cut into rows (`MarkdownBlock.joinsPrevious` on a `.text` row,
+    /// `MarkdownBlockParser.textChunkLineLimit` — between two joined lines,
+    /// or between two hard-broken lines of one paragraph). Not a nested
+    /// quote group (`joinsPrevious` on a quote row): a quote level of its
+    /// own, in a column of its own.
+    static func isCut(_ block: MarkdownBlock) -> Bool {
+        guard block.joinsPrevious, case .text = block.content else { return false }
+        return true
+    }
+
+    /// Where `selection` runs THROUGH a cut at `row`'s edges, as one text
+    /// view would draw the uncut text, whose line break at the cut is a
+    /// character (a row's end is before it, the next row's offset 0 after
+    /// it):
+    /// - into the next row (`.intoNext`) when the selection covers the end
+    ///   of `row` and that line break — it starts before `row`'s end and
+    ///   ends at the next row's start or later;
+    /// - from the previous row (`.fromPrevious`) when it covers characters
+    ///   on both sides — the previous row's end and `row`'s start.
+    /// A selection that ends at `row`'s end, or starts at the next row's
+    /// start, does not; nor does any boundary between two blocks. One that
+    /// STARTS at the upper row's end covers the line break too, but the rows
+    /// draw it as one from the next row's start (a recorded limit: the
+    /// upper row has no selected character to draw the break's rect from).
+    /// `length` answers a row's selectable string length. Asked only next to
+    /// a cut.
+    static func joins(of selection: DocumentSelection, row: Int, blocks: [MarkdownBlock],
+                      length: (Int) -> Int) -> SelectionJoins {
+        guard !selection.isEmpty, row >= 0, row < blocks.count else { return [] }
+        let (start, end) = selection.normalized
+        func coversEnd(of upper: Int) -> Bool { start < SelectionPoint(row: upper, offset: length(upper)) }
+        var joins: SelectionJoins = []
+        if row > 0, isCut(blocks[row]), coversEnd(of: row - 1), SelectionPoint(row: row, offset: 0) < end {
+            joins.insert(.fromPrevious)
+        }
+        if row + 1 < blocks.count, isCut(blocks[row + 1]), coversEnd(of: row),
+           SelectionPoint(row: row + 1, offset: 0) <= end {
+            joins.insert(.intoNext)
+        }
+        return joins
+    }
 
     /// Rows selected whole, with no text of their own to select (S-D3). A
     /// table is NOT one since v1.13 (TS-D5): it is one text view over its

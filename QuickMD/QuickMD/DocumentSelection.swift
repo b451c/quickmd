@@ -239,6 +239,11 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// The part of the text the document selection covers (set by the view).
     var selectionCoveredRange: NSRange?
 
+    /// Where the selection runs on through a cut at this text's start or end
+    /// into the row the text continues in (set by the view,
+    /// `SelectionRows.joins`).
+    var selectionJoins: SelectionJoins = []
+
     /// Emphasized in the key window, unemphasized otherwise — like a native
     /// selection.
     static func selectionColor(for view: NSView) -> NSColor {
@@ -267,7 +272,60 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                 in: container) { rect, _ in
             rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
         }
+        if !selectionJoins.isEmpty {
+            rects = runningThroughCuts(rects, covered: covered, part: part, length: storage.length, origin: origin)
+        }
         return Self.leavingOut(itemGaps(forGlyphRange: glyphs, originY: origin.y), of: rects)
+    }
+
+    /// `rects` where the selection runs on through a cut (`selectionJoins`:
+    /// this text is one row of a longer one, `SelectionRows.joins`): the
+    /// line at the cut as the uncut text has it — the last line to its
+    /// fragment's right edge (in the uncut text its line break is selected),
+    /// the first line from its fragment's left edge (the selection began on
+    /// an earlier line). Only when the selection covers that edge of the
+    /// text (and, for a limited call, its share does), and only on a line
+    /// that is all left-to-right: where a right-to-left run is on it, the
+    /// logical end of the line is not its right edge, and AppKit's rects —
+    /// the ones 1.16 drew — stay as they are (widened, unselected glyphs
+    /// were painted as selected).
+    private func runningThroughCuts(_ rects: [NSRect], covered: NSRange, part: NSRange, length: Int,
+                                    origin: NSPoint) -> [NSRect] {
+        guard numberOfGlyphs > 0 else { return rects }
+        var result = rects
+        func widen(lineOf glyph: Int, _ edge: (NSRect, NSRect) -> NSRect) {
+            var glyphs = NSRange()
+            let fragment = lineFragmentRect(forGlyphAt: glyph, effectiveRange: &glyphs)
+            guard isLeftToRight(glyphs) else { return }
+            let line = fragment.offsetBy(dx: origin.x, dy: origin.y)
+            result = result.map { rect in
+                rect.minY >= line.minY - 0.01 && rect.maxY <= line.maxY + 0.01 ? edge(rect, line) : rect
+            }
+        }
+        if selectionJoins.contains(.intoNext), NSMaxRange(covered) == length, NSMaxRange(part) == length {
+            widen(lineOf: numberOfGlyphs - 1) { rect, line in
+                NSRect(x: rect.minX, y: rect.minY, width: max(rect.width, line.maxX - rect.minX), height: rect.height)
+            }
+        }
+        if selectionJoins.contains(.fromPrevious), covered.location == 0, part.location == 0 {
+            widen(lineOf: 0) { rect, line in
+                NSRect(x: min(rect.minX, line.minX), y: rect.minY, width: rect.maxX - min(rect.minX, line.minX),
+                       height: rect.height)
+            }
+        }
+        return result
+    }
+
+    /// Whether every glyph in `glyphs` is laid out left to right at the
+    /// paragraph's base level (bidi level 0: a left-to-right paragraph, no
+    /// right-to-left run).
+    private func isLeftToRight(_ glyphs: NSRange) -> Bool {
+        guard glyphs.length > 0 else { return true }
+        var levels = [UInt8](repeating: 0, count: glyphs.length)
+        let count = levels.withUnsafeMutableBufferPointer { buffer in
+            getGlyphs(in: glyphs, glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: buffer.baseAddress)
+        }
+        return levels.prefix(count).allSatisfy { $0 == 0 }
     }
 
     /// The item gaps among the lines of `glyphs` (Settings ▸ Spacing ▸
@@ -352,11 +410,36 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     }
 
     /// Paints the selection under the text. Call from `drawBackground(in:)`.
+    /// Its rects are filled on whole device pixels (`onDevicePixels`).
     func drawSelection(in dirtyRect: NSRect, of textView: NSTextView) {
         let rects = selectionRects(in: textView).filter { $0.intersects(dirtyRect) }
         guard !rects.isEmpty else { return }
         Self.selectionColor(for: textView).setFill()
-        for rect in rects { rect.fill(using: .sourceOver) }
+        for rect in Self.onDevicePixels(rects) { rect.fill(using: .sourceOver) }
+    }
+
+    /// `rects` with their top and bottom edges moved to the nearest device
+    /// pixel row of the context being drawn into (the window's backing, a
+    /// cached bitmap). A text view can sit a fraction of a device pixel off
+    /// the grid (a scroll position, its place in the row), and then every
+    /// edge where two fills meet — two rects of one selection, the last
+    /// line of a row and the first of the row it continues in — is a
+    /// half-covered pixel row painted twice: a visible lighter hairline
+    /// (measured 2026-12-03 at 2x: 73 against a selection of 86 on a ground
+    /// of 31, the line between items 30 and 31 of a cut list). Snapped, two
+    /// edges at one place land on the same pixel row, inside one view or
+    /// across two, and no line of a selected run is lighter than the rest.
+    /// Left and right edges stay where AppKit puts them (no two fills meet
+    /// side by side).
+    static func onDevicePixels(_ rects: [NSRect]) -> [NSRect] {
+        guard let context = NSGraphicsContext.current?.cgContext else { return rects }
+        return rects.map { rect in
+            let device = context.convertToDeviceSpace(rect)
+            let top = device.minY.rounded(), bottom = device.maxY.rounded()
+            let snapped = context.convertToUserSpace(CGRect(x: device.minX, y: top, width: device.width,
+                                                           height: bottom - top))
+            return NSRect(x: rect.minX, y: snapped.minY, width: rect.width, height: snapped.height)
+        }
     }
 
     /// A footnote landing's mark (v1.17 T2d, `FootnoteLandingMarkPresenter`):
@@ -535,7 +618,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         // around the whole view, the selection rects as holes).
         context.saveGraphicsState()
         let outside = NSBezierPath(rect: textView.bounds.insetBy(dx: -1_000, dy: -1_000))
-        for rect in selected { outside.appendRect(rect) }
+        // The holes where the selection is drawn: on its device pixels.
+        for rect in Self.onDevicePixels(selected) { outside.appendRect(rect) }
         outside.windingRule = .evenOdd
         outside.addClip()
         super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
