@@ -1248,6 +1248,55 @@ final class SelectionAcrossCutTests: XCTestCase {
         XCTAssertEqual(joins((4, 0), (5, 3)), [none, none, none, none, none, none], "a nested quote group")
     }
 
+    /// A line at a cut with right-to-left text in it — a Hebrew list, an
+    /// English item that ends in a Hebrew phrase, a Hebrew paragraph of
+    /// hard-broken lines — keeps AppKit's rects, the ones 1.16 drew: the
+    /// rows' rects with the selection running through the cut equal their
+    /// rects without (widening such a line to an edge painted unselected
+    /// glyphs as selected). Select All, a selection through the cut, and
+    /// one that ends at the next row's start; both spacings, 100 % and 125 %.
+    @MainActor
+    func testARightToLeftLineAtACutKeepsAppKitsRects() {
+        let cases: [(name: String, markdown: String, rows: [Int])] = [
+            ("a Hebrew list", (1...35).map { "- פריט מספר \($0) ברשימה הארוכה" }.joined(separator: "\n"), [0, 1]),
+            ("an item ending in Hebrew", (1...35).map {
+                $0 == 30 ? "- item 30 ends in Hebrew שלום עולם" : "- item \($0) of the long list"
+            }.joined(separator: "\n"), [0]),
+            ("a Hebrew paragraph", (1...75).map { "שורה \($0) בפסקה ארוכה\\" }.joined(separator: "\n") + "\nסוף",
+             [0, 1, 2]),
+        ]
+        func point(_ row: Int, _ offset: Int) -> SelectionPoint { SelectionPoint(row: row, offset: offset) }
+        for (name, markdown, kept) in cases {
+            for spacing in BodySpacing.allCases {
+                for zoom in [1.0, 1.25] as [CGFloat] {
+                    let width = 500 * zoom
+                    let drawn = rows(markdown, spacing, zoom: zoom, width: width)
+                    let blocks = drawn.map(\.block), lengths = drawn.map(\.string.length)
+                    let label = "\(name) \(spacing) @\(zoom)"
+                    XCTAssertGreaterThanOrEqual(drawn.count, 2, label)
+                    guard drawn.count >= 2 else { continue }
+                    let selections = [
+                        DocumentSelection(anchor: point(0, 0), focus: point(drawn.count - 1, lengths[drawn.count - 1])),
+                        DocumentSelection(anchor: point(0, lengths[0] - 3), focus: point(1, 4)),
+                        DocumentSelection(anchor: point(0, 5), focus: point(1, 0)),
+                    ]
+                    var joined = 0
+                    for selection in selections {
+                        for row in kept where row < drawn.count {
+                            guard let covered = selection.range(inRow: row, rowLength: lengths[row]) else { continue }
+                            let joins = SelectionRows.joins(of: selection, row: row, blocks: blocks) { lengths[$0] }
+                            if !joins.isEmpty { joined += 1 }
+                            XCTAssertEqual(lineRects(drawn[row].string, width: width, covered: covered, joins: joins).rects,
+                                           lineRects(drawn[row].string, width: width, covered: covered, joins: []).rects,
+                                           "row \(row): \(label)")
+                        }
+                    }
+                    XCTAssertGreaterThan(joined, 0, "the selection runs through a cut: \(label)")
+                }
+            }
+        }
+    }
+
     /// A code chip and a search hit on the lines at a cut keep their rects
     /// (both are filled around their glyphs by `lineGlyphRects`): the uncut
     /// text's, with the selection running through the cut.
