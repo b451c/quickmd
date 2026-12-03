@@ -305,19 +305,18 @@ enum PrintedLineCuts {
         #if DEBUG
         scratches.record()
         #endif
-        let data = NSMutableData()
-        var box = CGRect(origin: .zero, size: size)
-        guard let consumer = CGDataConsumer(data: data),
-              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return [] }
-        context.beginPDFPage(nil)
-        draw(context)
-        context.endPDFPage()
-        context.closePDF()
-        guard let page = PDFDocument(data: data as Data)?.page(at: 0) else { return [] }
-        // Only the boxes: past a line break `characterBounds(at:)` does not
-        // index `page.string` (T3k), and no character is looked up here.
-        let glyphs = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }
-        return cuts(glyphs: glyphs, pictures: PrintedPictures.rects(in: data as Data), height: size.height)
+        guard let scratch = PrintedScratchPage(size: size, drawing: draw) else { return [] }
+        return cuts(on: scratch)
+    }
+
+    /// Where the block drawn on `scratch` may be cut, from its top: its
+    /// glyphs and its pictures are its ink — a formula's placeholder among
+    /// them, where release's picture of it was (`PrintedFormula`). A block
+    /// with formulas reads the scratch page drawn to find them
+    /// (`PrintedFormula.Overlay.locate`): one drawing for both.
+    static func cuts(on scratch: PrintedScratchPage) -> [PrintRhythm.LineCut] {
+        guard scratch.page != nil else { return [] }
+        return cuts(glyphs: scratch.glyphs, pictures: scratch.pictures, height: scratch.size.height)
     }
 
     /// The gaps no ink crosses (PDF space: y up, in a block `height` tall):
@@ -395,25 +394,180 @@ enum PrintedLineCuts {
     #endif
 }
 
+/// A printed block drawn ALONE, once, onto a page of its size — a one-page
+/// PDF, or one page of a printed page's scratch document (`Batch`) — origin
+/// at its bottom left, y up: what the export reads to learn where
+/// the block's ink lies (`PrintedLineCuts`), where its formulas'
+/// placeholders landed (`PrintedFormula.Overlay`) and where its links are
+/// (`PrintedLinks.locate`). A block with formulas is drawn here
+/// once for all three; one without keeps release's drawings (one for its
+/// cuts when it is taller than a page, one for its links).
+final class PrintedScratchPage {
+    let size: CGSize
+    /// The scratch document the page is in, and its number there (from 1).
+    private let document: Document
+    private let number: Int
+
+    /// The PDF the page is in: one block alone, or a printed page's blocks
+    /// (`Batch`), read once by PDFKit and once by Core Graphics.
+    private final class Document {
+        let data: Data
+        private(set) lazy var pdf: PDFDocument? = PDFDocument(data: data)
+        private(set) lazy var drawn: CGPDFDocument? = CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) }
+
+        init(data: Data) {
+            self.data = data
+        }
+    }
+
+    private init(document: Document, number: Int, size: CGSize) {
+        self.document = document
+        self.number = number
+        self.size = size
+    }
+
+    /// `draw` (a render closure) into a one-page PDF of `size`; nil when
+    /// no PDF context can be made.
+    convenience init?(size: CGSize, drawing draw: (CGContext) -> Void) {
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: size)
+        guard let consumer = CGDataConsumer(data: data),
+              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+        context.beginPDFPage(nil)
+        draw(context)
+        context.endPDFPage()
+        context.closePDF()
+        self.init(document: Document(data: data as Data), number: 1, size: size)
+    }
+
+    /// PDFKit's reading of the page (its characters, for cuts and links).
+    private(set) lazy var page: PDFPage? = document.pdf?.page(at: number - 1)
+
+    /// Every character's box on the page (cuts, a link's underline under a
+    /// formula). Only the boxes: past a line break `characterBounds(at:)`
+    /// does not index `page.string` (T3k), and no character is looked up.
+    private(set) lazy var glyphs: [CGRect] = page.map { read in
+        (0..<read.numberOfCharacters).map { read.characterBounds(at: $0) }
+    } ?? []
+
+    /// Core Graphics' page (its content stream, for pictures).
+    private(set) lazy var drawn: CGPDFPage? = document.drawn?.page(at: number)
+
+    /// Every picture the page paints, forms included (`PrintedPictures`),
+    /// in drawing order.
+    private(set) lazy var pictures: [CGRect] = classified?.map(\.rect) ?? drawn.map(PrintedPictures.rects(on:)) ?? []
+
+    /// The formulas' placeholders among them, in drawing order: the clear
+    /// pictures (`PrintedPictures.Picture.isClear`) — never a block's own
+    /// picture (an emoji, an image), whatever its size.
+    var placeholders: [CGRect] {
+        if classified == nil { classified = drawn.map(PrintedPictures.pictures(on:)) ?? [] }
+        return (classified ?? []).filter(\.isClear).map(\.rect)
+    }
+
+    /// The page's pictures told apart, read once a formula asks (a page
+    /// without formulas is read as before: `pictures`).
+    private var classified: [PrintedPictures.Picture]?
+
+    /// Blocks drawn onto ONE scratch document, a page each in its own size,
+    /// written and read once (`PrintedFormula.locate`: a printed page's
+    /// blocks with formulas): a scratch document's fixed costs — its
+    /// fonts and colour spaces written, the document read back — once per
+    /// printed page, not once per block.
+    final class Batch {
+        private let data = NSMutableData()
+        private let context: CGContext
+        private var sizes: [CGSize] = []
+
+        init?() {
+            var box = CGRect(x: 0, y: 0, width: 1, height: 1)
+            guard let consumer = CGDataConsumer(data: data),
+                  let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+            self.context = context
+        }
+
+        /// `draw` (a render closure) onto a page of its own, `size` big.
+        func add(size: CGSize, drawing draw: (CGContext) -> Void) {
+            var box = CGRect(origin: .zero, size: size)
+            let info = [kCGPDFContextMediaBox as String: NSData(bytes: &box, length: MemoryLayout<CGRect>.size)]
+            context.beginPDFPage(info as CFDictionary)
+            draw(context)
+            context.endPDFPage()
+            sizes.append(size)
+        }
+
+        /// The document written; its pages, in the order they were added.
+        func close() -> [PrintedScratchPage] {
+            context.closePDF()
+            let document = Document(data: data as Data)
+            return sizes.enumerated().map { number, size in
+                PrintedScratchPage(document: document, number: number + 1, size: size)
+            }
+        }
+    }
+}
+
 /// The pictures a one-page PDF paints, as rectangles on the page (PDF
 /// space): every image XObject, under the transform it is drawn with,
 /// inside forms too — a form names its pictures in its OWN resources (a
 /// quote's or an alert's text sits in one). An emoji and a formula's image
 /// are pictures here, never glyphs: `PrintedLineCuts` counts them as ink.
 enum PrintedPictures {
+    /// A picture and whether it is CLEAR: an image whose soft mask is all
+    /// zero, nothing of it shows — a formula's placeholder (`PrintedFormula`),
+    /// which SwiftUI rasterizes as a fully transparent image.
+    struct Picture {
+        let rect: CGRect
+        let isClear: Bool
+    }
+
     private final class Scan {
         var transforms: [CGAffineTransform] = [.identity]
-        var rects: [CGRect] = []
+        var pictures: [Picture] = []
         let table: CGPDFOperatorTableRef
+        /// Whether pictures are told apart (`isClear`); each image read once.
+        let classifies: Bool
+        var clear: [CGPDFStreamRef: Bool] = [:]
         var transform: CGAffineTransform { transforms.last ?? .identity }
-        init(table: CGPDFOperatorTableRef) { self.table = table }
+        init(table: CGPDFOperatorTableRef, classifies: Bool) {
+            self.table = table
+            self.classifies = classifies
+        }
+
+        func isClear(_ image: CGPDFStreamRef, _ dictionary: CGPDFDictionaryRef) -> Bool {
+            if let known = clear[image] { return known }
+            var mask: CGPDFStreamRef?
+            var format = CGPDFDataFormat.raw
+            var answer = false
+            if CGPDFDictionaryGetStream(dictionary, "SMask", &mask), let mask,
+               let samples = CGPDFStreamCopyData(mask, &format) as Data?, format == .raw {
+                answer = !samples.isEmpty && !samples.contains { $0 != 0 }
+            }
+            clear[image] = answer
+            return answer
+        }
     }
 
     static func rects(in data: Data) -> [CGRect] {
         guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider),
-              let page = document.page(at: 1), let table = CGPDFOperatorTableCreate() else { return [] }
+              let page = document.page(at: 1) else { return [] }
+        return rects(on: page)
+    }
+
+    /// The pictures `page` paints (`rects(in:)` for any page of a document).
+    static func rects(on page: CGPDFPage) -> [CGRect] {
+        scan(page, classifying: false).map(\.rect)
+    }
+
+    /// The pictures `page` paints, each told clear or not (`Picture`).
+    static func pictures(on page: CGPDFPage) -> [Picture] {
+        scan(page, classifying: true)
+    }
+
+    private static func scan(_ page: CGPDFPage, classifying: Bool) -> [Picture] {
+        guard let table = CGPDFOperatorTableCreate() else { return [] }
         defer { CGPDFOperatorTableRelease(table) }
-        let scan = Scan(table: table)
+        let scan = Scan(table: table, classifies: classifying)
         CGPDFOperatorTableSetCallback(table, "q") { _, info in
             guard let info else { return }
             let scan = Unmanaged<Scan>.fromOpaque(info).takeUnretainedValue()
@@ -446,7 +600,8 @@ enum PrintedPictures {
                   let dictionary = CGPDFStreamGetDictionary(stream),
                   CGPDFDictionaryGetName(dictionary, "Subtype", &subtype), let subtype else { return }
             if String(cString: subtype) == "Image" {
-                scan.rects.append(CGRect(x: 0, y: 0, width: 1, height: 1).applying(scan.transform))
+                scan.pictures.append(Picture(rect: CGRect(x: 0, y: 0, width: 1, height: 1).applying(scan.transform),
+                                             isClear: scan.classifies && scan.isClear(stream, dictionary)))
                 return
             }
             var array: CGPDFArrayRef?
@@ -472,7 +627,7 @@ enum PrintedPictures {
         CGPDFScannerScan(scanner)
         CGPDFScannerRelease(scanner)
         CGPDFContentStreamRelease(content)
-        return scan.rects
+        return scan.pictures
     }
 }
 
@@ -560,19 +715,42 @@ enum PrintedLayout {
     /// A renderer drawn again draws the very same thing: the PDFs of 57
     /// documents in two looks came out byte for byte as with a new renderer
     /// per drawing (dates and file id aside).
+    ///
+    /// `formulas`: the block's formulas (nil: it has none). Where they
+    /// land is found on a scratch page — the block's first drawing, its only
+    /// extra one, its links read there too (`Overlay.scratch`): for a block
+    /// taller than a page now, from this render, the page its cuts are read
+    /// from; for any other, with its printed page's blocks
+    /// (`PrintedFormula.locate`), just before that page is drawn.
     @MainActor static func measureKeepingRenderer(_ view: some View, cutsPast threshold: CGFloat)
-        -> (size: CGSize, lineCuts: [PrintRhythm.LineCut], renderer: ImageRenderer<AnyView>)? {
+        -> (size: CGSize, lineCuts: [PrintRhythm.LineCut], renderer: ImageRenderer<AnyView>,
+            formulas: PrintedFormula.Overlay?)? {
         #if DEBUG
         measured.record()
         if let failing = failingForTesting, measured.count == failing { return nil }
         #endif
         let renderer = ImageRenderer(content: AnyView(view))
         renderer.scale = 1
-        var result: (size: CGSize, lineCuts: [PrintRhythm.LineCut])?
-        renderer.render { laidOut, draw in
-            result = (laidOut, laidOut.height > threshold ? PrintedLineCuts.cuts(drawing: draw, size: laidOut) : [])
+        var result: (size: CGSize, lineCuts: [PrintRhythm.LineCut], formulas: PrintedFormula.Overlay?)?
+        PrintedFormula.Overlay.collecting {
+            renderer.render { laidOut, draw in
+                guard let formulas = PrintedFormula.Overlay.collected else {
+                    result = (laidOut, laidOut.height > threshold ? PrintedLineCuts.cuts(drawing: draw, size: laidOut) : [],
+                              nil)
+                    return
+                }
+                guard laidOut.height > threshold else {
+                    result = (laidOut, [], formulas)
+                    return
+                }
+                // Formulas that cannot be found would print as their empty
+                // placeholders: no size, so the export fails (as for any
+                // block), never a page without them.
+                guard let scratch = formulas.locate(size: laidOut, draw: draw) else { return }
+                result = (laidOut, PrintedLineCuts.cuts(on: scratch), formulas)
+            }
         }
-        return result.map { ($0.size, $0.lineCuts, renderer) }
+        return result.map { ($0.size, $0.lineCuts, renderer, $0.formulas) }
     }
 
     #if DEBUG

@@ -1591,6 +1591,212 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
+    /// Print draws a formula's glyphs as outlines (`drawUpright` `asPaths`,
+    /// v1.17: no math glyph in a PDF's text, no math font embedded). Every
+    /// glyph-drawing site of the engine — a run of text, a glyph, a glyph
+    /// construction, a stretched glyph — draws the same picture as outlines
+    /// as it draws as text, in its colours, and the screen's drawing is text
+    /// again after. Unsmoothed glyphs at their exact places, so a glyph's
+    /// text and its outline are the same pixels.
+    func testOutlinesDrawTheSamePictureAsText() {
+        for (latex, kind, has) in Self.glyphKinds {
+            guard let typeset = MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white)
+            else { XCTFail(latex); continue }
+            XCTAssertTrue(has(typeset.display), "\(kind): the formula has one")
+            func drawn(asPaths: Bool) -> NSBitmapImageRep {
+                Self.bitmap(typeset.size) {
+                    guard let context = NSGraphicsContext.current?.cgContext else { return }
+                    context.setAllowsFontSmoothing(false)
+                    context.setAllowsFontSubpixelQuantization(false)
+                    MathFormula.drawUpright(typeset.display, in: context, asPaths: asPaths)
+                }
+            }
+            let text = drawn(asPaths: false), outlines = drawn(asPaths: true)
+            XCTAssertFalse(MTDisplay.drawsGlyphsAsPaths, "\(kind): the screen draws text again")
+            XCTAssertNotNil(Self.inkBox(text), "\(kind): drawn")
+            let difference = Self.difference(text, outlines)
+            XCTAssertLessThan(difference.largest, 0.25, "\(kind): the same picture (\(difference.pixels) pixels differ)")
+        }
+    }
+
+    /// Formulas with each of the engine's glyph-drawing sites, and colours.
+    private static let glyphKinds: [(latex: String, kind: String, has: (MTDisplay) -> Bool)] = [
+        ("x + 2y = 3", "a run of text", { !MathEngineTests.all(MTCTLineDisplay.self, in: $0).isEmpty }),
+        (#"\sum_{k=0}^{n} k"#, "a glyph", { !MathEngineTests.all(MTGlyphDisplay.self, in: $0).isEmpty }),
+        (#"\left( \begin{matrix} a \\ b \\ c \\ d \\ e \end{matrix} \right)"#, "a glyph construction",
+         { !MathEngineTests.all(MTGlyphConstructionDisplay.self, in: $0).isEmpty }),
+        (#"\overbrace{a+b+c}^{n}"#, "a stretched glyph", { !MathEngineTests.all(MTStretchedGlyphDisplay.self, in: $0).isEmpty }),
+        (#"\color{#C00000}{x} + \sqrt[3]{y} = \frac{1}{2}"#, "colours, a root and a fraction", { _ in true }),
+    ]
+
+    /// `typeset` drawn as outlines `copies` times side by side into a PDF —
+    /// in a print job's glyph forms (`MTDisplay.GlyphForms`) when `forms` —
+    /// and how many forms were made.
+    private static func printed(_ typeset: MathFormula.Typeset, copies: Int = 1,
+                                forms: Bool) throws -> (data: Data, forms: Int) {
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: CGSize(width: typeset.size.width * CGFloat(copies),
+                                                      height: typeset.size.height))
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data))
+        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
+        MTDisplay.glyphOutlineCache = [:]
+        if forms { MTDisplay.glyphForms = MTDisplay.GlyphForms(context: context) }
+        defer {
+            MTDisplay.glyphOutlineCache = nil
+            MTDisplay.glyphForms = nil
+        }
+        context.beginPDFPage(nil)
+        for copy in 0..<copies {
+            context.saveGState()
+            context.translateBy(x: typeset.size.width * CGFloat(copy), y: 0)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            MathFormula.drawUpright(typeset.display, in: context, asPaths: true)
+            NSGraphicsContext.restoreGraphicsState()
+            context.restoreGState()
+        }
+        context.endPDFPage()
+        let made = MTDisplay.glyphForms?.count ?? 0
+        context.closePDF()
+        return (data as Data, made)
+    }
+
+    /// In a print job drawing into a PDF (`MTDisplay.GlyphForms`, v1.17), a
+    /// glyph of a colour drawn AGAIN is written once, as a form, and placed
+    /// at every later use; its first use is a path (a form costs more until
+    /// it repeats): a formula drawn once makes forms of the glyphs it repeats
+    /// only, drawn twice makes its glyphs forms, a third time no form more,
+    /// each written once; a colour of its own makes its own forms; the page
+    /// rasterizes to the outlines' own picture and holds no text. Without
+    /// forms, glyphs are paths, as before.
+    func testGlyphFormsDrawTheOutlinesPictureOncePerGlyph() throws {
+        for (latex, kind, _) in Self.glyphKinds {
+            let typeset = try XCTUnwrap(MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white))
+            let once = try Self.printed(typeset, forms: true)
+            let twice = try Self.printed(typeset, copies: 2, forms: true)
+            let thrice = try Self.printed(typeset, copies: 3, forms: true)
+            XCTAssertGreaterThan(twice.forms, 0, "\(kind): a glyph drawn again is a form")
+            XCTAssertLessThan(once.forms, twice.forms, "\(kind): a glyph's first use is a path")
+            XCTAssertEqual(thrice.forms, twice.forms, "\(kind): drawn a third time, no form more")
+            let written = PDFObjects.forms(in: twice.data)
+            XCTAssertGreaterThan(written, 0, "\(kind): forms in the PDF")
+            XCTAssertLessThanOrEqual(written, twice.forms, "\(kind): each form written once")
+            XCTAssertEqual(PDFObjects.forms(in: thrice.data), written, "\(kind): drawn a third time, written once")
+            XCTAssertEqual(PDFObjects.fontNames(in: twice.data), [], "\(kind): no font, no text")
+            // Each form's box is marked by fills of no area, painted with
+            // nothing: never ink a reader may paint as a dot (Ghostscript does).
+            let marks = PDFObjects.fillsOfNoArea(in: twice.data)
+            XCTAssertFalse(marks.isEmpty, "\(kind): the forms' boxes are marked")
+            XCTAssertEqual(marks.filter { $0 != 0 }.count, 0, "\(kind): every mark at alpha 0")
+            let paths = try Self.printed(typeset, copies: 2, forms: false)
+            XCTAssertEqual(paths.forms, 0, "\(kind): no forms unless asked")
+            XCTAssertEqual(PDFObjects.forms(in: paths.data), 0, "\(kind): paths, no form")
+            // Both PDFs rasterized alike: only the forms differ.
+            let size = CGSize(width: typeset.size.width * 2, height: typeset.size.height)
+            func raster(_ data: Data) throws -> NSBitmapImageRep {
+                let page = try XCTUnwrap(CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) }?.page(at: 1))
+                return Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) }
+            }
+            let viaForms = try raster(twice.data), viaPaths = try raster(paths.data)
+            XCTAssertNotNil(Self.inkBox(viaPaths), "\(kind): drawn")
+            let difference = Self.difference(viaForms, viaPaths)
+            XCTAssertLessThan(difference.largest, 0.25, "\(kind): the same picture (\(difference.pixels) pixels differ)")
+        }
+        // A colour of its own: the same glyph in two colours is two forms —
+        // two colours of ONE colour space too (a theme's ink and a link's),
+        // each drawn in its own colour.
+        let ink = NSColor(srgbRed: 0.1, green: 0.2, blue: 0.3, alpha: 1)
+        let one = try XCTUnwrap(MathFormula.typeset("x", fontSize: 20, textColor: ink, background: .white))
+        let two = try XCTUnwrap(MathFormula.typeset(#"x \color{#C00000}{x}"#, fontSize: 20, textColor: ink,
+                                                    background: .white))
+        XCTAssertEqual(try Self.printed(one, forms: true).forms, 0, "x once: a path")
+        XCTAssertEqual(try Self.printed(one, copies: 2, forms: true).forms, 1, "x again: one form")
+        XCTAssertEqual(try Self.printed(two, forms: true).forms, 0, "each x once in its colour: paths")
+        let twoColours = try Self.printed(two, copies: 2, forms: true)
+        XCTAssertEqual(twoColours.forms, 2, "x in the ink and x in red, again")
+        let size = CGSize(width: two.size.width * 2, height: two.size.height)
+        let page = try XCTUnwrap(CGDataProvider(data: twoColours.data as CFData).flatMap { CGPDFDocument($0) }?
+            .page(at: 1))
+        let drawn = Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) }
+        let paths = try XCTUnwrap(CGDataProvider(data: try Self.printed(two, copies: 2, forms: false).data as CFData)
+            .flatMap { CGPDFDocument($0) }?.page(at: 1))
+        let expected = Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(paths) }
+        let difference = Self.difference(drawn, expected)
+        XCTAssertLessThan(difference.largest, 0.25, "each x in its colour (\(difference.pixels) pixels differ)")
+    }
+
+    /// A glyph with no outline — a colour emoji in `\text{}` (Apple Color
+    /// Emoji's glyphs are pictures) — prints as its picture where the text
+    /// draws it: as outlines it vanished from a printed formula ("a  b").
+    /// Its colours (pixels that are not grey) are there, inside the
+    /// emoji's own box and nowhere else, as many as the text draws, with and
+    /// without the print job's forms, and the PDF holds no text.
+    func testAColourGlyphPrintsAsItsPicture() throws {
+        let typeset = try XCTUnwrap(MathFormula.typeset(#"\text{a😀b}"#, fontSize: 20, textColor: .black,
+                                                        background: .white, labelMode: .text, textAlignment: .left))
+        let span = try XCTUnwrap(TypesetLines.span(of: "😀", in: typeset), "the emoji's line")
+        // Coloured pixels of a 2x bitmap of `copies` formulas side by side:
+        // inside an emoji's box (a point of air around its advance), outside.
+        func coloured(_ bitmap: NSBitmapImageRep, copies: Int = 1) -> (inside: Int, outside: Int) {
+            var inside = 0, outside = 0
+            for y in 0..<bitmap.pixelsHigh { autoreleasepool {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let colour = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let channels = [colour.redComponent, colour.greenComponent, colour.blueComponent]
+                    guard channels.max()! - channels.min()! > 0.25 else { continue }
+                    let point = CGFloat(x) / 2
+                    let inBox = (0..<copies).contains { copy in
+                        let offset = typeset.size.width * CGFloat(copy)
+                        return point >= offset + span.lowerBound - 1 && point <= offset + span.upperBound + 1
+                    }
+                    if inBox { inside += 1 } else { outside += 1 }
+                }
+            } }
+            return (inside, outside)
+        }
+        func drawn(asPaths: Bool) -> NSBitmapImageRep {
+            Self.bitmap(typeset.size) {
+                guard let context = NSGraphicsContext.current?.cgContext else { return }
+                MathFormula.drawUpright(typeset.display, in: context, asPaths: asPaths)
+            }
+        }
+        let text = coloured(drawn(asPaths: false)), outlines = coloured(drawn(asPaths: true))
+        let box = Double((span.upperBound - span.lowerBound) * 2 * typeset.size.height * 2)
+        XCTAssertGreaterThan(Double(text.inside), box * 0.2, "the text draws the emoji's colours")
+        XCTAssertEqual(text.outside, 0, "the text: no colour where the letters are")
+        XCTAssertEqual(Double(outlines.inside), Double(text.inside), accuracy: Double(text.inside) * 0.2,
+                       "the outlines draw it too")
+        XCTAssertEqual(outlines.outside, 0, "the outlines: no colour where the letters are")
+        for forms in [false, true] {
+            let printed = try Self.printed(typeset, copies: 2, forms: forms)
+            let page = try XCTUnwrap(CGDataProvider(data: printed.data as CFData).flatMap { CGPDFDocument($0) }?
+                .page(at: 1))
+            let size = CGSize(width: typeset.size.width * 2, height: typeset.size.height)
+            let raster = coloured(Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) },
+                                  copies: 2)
+            XCTAssertEqual(Double(raster.inside), Double(text.inside * 2), accuracy: Double(text.inside) * 0.4,
+                           "in a PDF (forms: \(forms)): both emoji")
+            XCTAssertEqual(raster.outside, 0, "in a PDF (forms: \(forms)): no colour where the letters are")
+            XCTAssertEqual(PDFObjects.fontNames(in: printed.data), [], "no text (forms: \(forms))")
+        }
+    }
+
+    /// An invisible format character after an ASCII character (a
+    /// zero-width joiner, a word joiner, a zero-width non-joiner) is ONE
+    /// Swift `Character` with it, which no mapping knew: the letter was
+    /// dropped with the joiner, in the window and on paper
+    /// (`\text{a<ZWJ>b<ZWSP>c}` drew "bc"). The letter stays; the joiner
+    /// draws nothing; an emoji's joined sequence stays one character.
+    func testAFormatCharacterAfterALetterKeepsTheLetter() {
+        XCTAssertEqual(drawn("\\text{a\u{200D}b\u{200B}c}"), "abc")
+        XCTAssertEqual(drawn("a\u{200D}b"), "ab")
+        XCTAssertEqual(drawn("\\text{x\u{2060}y\u{200C}z}"), "xyz")
+        XCTAssertEqual(drawn("x^{a\u{200D}}"), "xa")
+        XCTAssertEqual(drawn("\\text{(\u{200D}1)}"), "(1)")
+        XCTAssertEqual(Self.nuclei(of: build("\\text{\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}}")),
+                       ["\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"], "an emoji's joined sequence stays whole")
+    }
+
     /// Formulas shorter than half their font size: MathImage centred them as
     /// if they were that tall, which put them below their own image — at
     /// 14 pt `$\ldots$`, `$.$` and `$\_$` drew nothing, `$,$` lost its tail.
