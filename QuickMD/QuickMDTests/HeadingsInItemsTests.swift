@@ -1436,6 +1436,11 @@ private enum NestingMix {
         "- i\n  > ```\n  > x\n[r]: http://lz\n  > y\n- j",
         "- o\n  - i\n    > ```\n    > x\n  [r]: http://lz\n    > y\n  - j",
         "- i\n  > ```\n  > x\n[^n]: N\n  > y\n- j\n\nc[^n]",
+        // A footnote definition four or more columns past its container is
+        // no block start: lazy text of the paragraph before it.
+        "> a\n    [^n]: N\n> b\n- x\n\nc[^n]",
+        "- i\n  > a\n      [^n]: N\n  > b\n- j\n\nc[^n]",
+        "a\n    [^n]: N\nb\n- x\n  y\n      [^m]: M\n  z",
         // A quoted item's fence ends where its item does (R3).
         "> - a\n>   ```\n>   x\n> b\n- c\n  > - d\n  >   ```\n  > e\n  - f",
     ]

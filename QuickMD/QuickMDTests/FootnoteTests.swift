@@ -713,6 +713,49 @@ final class FootnoteTests: XCTestCase {
         }
     }
 
+    /// A footnote definition starts only within three columns of its
+    /// container (GFM, as every block start): four or more columns in it is
+    /// a paragraph's lazy text — `[^n]` then undefined, its reference as
+    /// written — or indented code without a paragraph. Until fix/parser-
+    /// small any indent was a definition: `a⏎␣␣␣␣[^n]: N⏎b` drew "a" and the
+    /// note "N b" (the paragraph's next line taken as its text), and its
+    /// quote twin a quote "a", indented code "[^n]: N" and a quote "b" (the
+    /// passes disagreed: the lazy-line rule took the line as a block start,
+    /// the pre-pass as no definition). Unchanged: 1-3 columns at the top
+    /// level, a definition at a list item's text (indented under it), the
+    /// definition's own indented lines, indented code before it.
+    func testAFootnoteDefinitionStartsWithinThreeColumnsOfItsContainer() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.map { block in
+                if case .codeBlock(let code, _) = block.content { return "code: " + code }
+                return FootnoteLinks.removingBackLinks(measured.converted[block.id].map { AttributedString($0) }
+                    ?? AttributedString()).characters.map(String.init).joined()
+                    .replacingOccurrences(of: "\u{2060}", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+            }
+        }
+        let rule = String(repeating: "─", count: 32)
+        let cases: [(String, [String])] = [
+            ("a\n    [^n]: N\nb\n\nc[^n]", ["a [^n]: N b", "c[^n]"]),
+            ("> a\n    [^n]: N\n> b\n\nc[^n]", ["a [^n]: N b", "c[^n]"]),
+            ("x\n\n    [^n]: N\n\nc[^n]", ["x", "code: [^n]: N", "c[^n]"]),
+            ("\n    [^n]: N", ["code: [^n]: N"]),
+            ("   [^n]: N\n\nc[^n]", ["c¹", rule + "\n1. N"]),
+            ("a\n   [^n]: N\nb\n\nc[^n]", ["a", "c¹", rule + "\n1. N b"]),
+            ("- a\n\n  [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
+            ("- a\n    [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
+            ("- a\n\n      [^n]: N\n\nc[^n]", ["• a", "code: [^n]: N", "c[^n]"]),
+            ("[^n]: first\n    more\n\nc[^n]", ["c¹", rule + "\n1. first more"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+    }
+
     /// A note's text is ONE soft-break join with its formula paragraphs
     /// standing in it (`joinedAroundBlocks`, as a quote's body): the lines
     /// after a blank line read with the note's items as the same note

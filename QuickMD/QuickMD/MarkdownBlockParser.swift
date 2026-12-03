@@ -694,7 +694,8 @@ struct MarkdownBlockParser: Sendable {
             #endif
             // Footnote definitions must be checked BEFORE reference links
             // because [^id]: text also matches the reference link pattern [id]: url
-            if !inListRegion || (regionTake ?? -1) >= 0, let footnote = Self.footnoteDefinition(in: trimmed) {
+            if !inListRegion || (regionTake ?? -1) >= 0,
+               let footnote = Self.footnoteDefinitionStart(line, containerColumn: definitionNesting.contentColumn(owning: line)) {
                 // Ids are normalised labels (`ReferenceLabel`): `[^Note]` finds
                 // `[^note]:`. Its text goes on in the lines that follow
                 // (`FootnoteDefinitionBody`), so the trailing white space the
@@ -4022,6 +4023,22 @@ struct MarkdownBlockParser: Sendable {
     /// marker line (`quoteMarkerLine`); nil for any other line. The one
     /// test of the pre-pass, which takes such a line out, and of its
     /// reading of a definition list's lines (`DefinitionListReader`).
+    /// A footnote definition that STARTS on `line`: its marker within three
+    /// columns of the content of its container (`containerColumn`: the
+    /// text column of the list item the line is in, 0 at the top level).
+    /// Four or more columns in it is no block start, as no other block's
+    /// is (GFM): a paragraph's lazy text (`a⏎␣␣␣␣[^n]: N⏎b` is the
+    /// paragraph "a [^n]: N b", `[^n]` undefined), indented code without
+    /// one. Until fix/parser-small any indent was a definition. The one
+    /// test of where a definition starts: the definitions pre-pass, its
+    /// list-region reader and the lazy-line rule both passes share
+    /// (`startsNoBlock`).
+    static func footnoteDefinitionStart(_ line: String, containerColumn: Int)
+        -> (id: Substring, content: Substring)? {
+        guard indentColumns(line) < containerColumn + 4 else { return nil }
+        return footnoteDefinition(in: markerLine(line))
+    }
+
     static func footnoteDefinition(in trimmed: String) -> (id: Substring, content: Substring)? {
         guard let match = footnoteDefRegex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
               let idRange = Range(match.range(at: 1), in: trimmed),
@@ -4317,7 +4334,8 @@ struct MarkdownBlockParser: Sendable {
                 placement.verbatim()
                 return true
             }
-            if let definition = MarkdownBlockParser.footnoteDefinition(in: trimmed) {
+            if let definition = MarkdownBlockParser.footnoteDefinitionStart(
+                line, containerColumn: nesting.contentColumn(owning: line)) {
                 nesting.block(startingAt: line)
                 let column = nesting.items.last?.contentColumn ?? 0
                 let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
@@ -4767,10 +4785,9 @@ struct MarkdownBlockParser: Sendable {
         }
         if startsHTMLBlock(line, marker: marker) { return false }
         // A footnote definition starts a block (GFM): `> > a` then
-        // `> [^m]: note` is the outer quote's footnote, not lazy text.
-        if footnoteDefRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker)) != nil {
-            return false
-        }
+        // `> [^m]: note` is the outer quote's footnote, not lazy text — within
+        // three columns of its container only (`footnoteDefinitionStart`).
+        if footnoteDefinitionStart(line, containerColumn: contentColumn) != nil { return false }
         return true
     }
 
