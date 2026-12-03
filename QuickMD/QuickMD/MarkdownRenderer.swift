@@ -1773,8 +1773,9 @@ struct MarkdownRenderer: Sendable {
     /// The body is ONE soft-break join (`joinSoftBreaks`), its blocks — the
     /// fenced blocks and the formula paragraphs — standing in it
     /// (`joinedAroundBlocks`), so its items go on around them. A footnote's
-    /// text (`codeBlocks` false) is joined paragraph by paragraph
-    /// (`textLines`).
+    /// text (`codeBlocks` false) is one join too, its formula paragraphs
+    /// standing in it (until 1.17 it was joined paragraph by paragraph when
+    /// it held `$$`, each paragraph without the note's items).
     ///
     /// A fenced block of the body (1.17, `quoteBodyFences`: the one reader of
     /// a body's fences, read over the whole body) is ONE `.code` line with
@@ -1798,17 +1799,22 @@ struct MarkdownRenderer: Sendable {
         let raw = content.components(separatedBy: "\n")
         // Read only if a line asks (`isQuotedRule`).
         var columns = ParagraphColumns(raw)
-        // A footnote's text reads its fences and formulas its own way.
-        guard codeBlocks else { return (raw, standingLineBreaks(textLines(raw[...], columns: &columns))) }
+        let hasDollars = containsRun(of: UInt8(ascii: "$"), count: 2, in: content)
+        guard codeBlocks else {
+            // A footnote's text: its fences are its text's, read by the join;
+            // its formula paragraphs stand in the one join as a quote's do.
+            guard hasDollars else { return (raw, standingLineBreaks(textLines(raw, columns: &columns))) }
+            return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, &columns)))
+        }
         var fences: MarkdownBlockParser.QuoteBodyFences?
         if containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
             || containsRun(of: UInt8(ascii: "~"), count: 3, in: content) {
             let read = MarkdownBlockParser.quoteBodyFences(raw)
             if read.opens.contains(true) { fences = read }
         }
-        guard fences != nil || containsRun(of: UInt8(ascii: "$"), count: 2, in: content) else {
+        guard fences != nil || hasDollars else {
             // No block of its own: the body is its soft-break join.
-            return (raw, standingLineBreaks(textLines(raw[...], columns: &columns)))
+            return (raw, standingLineBreaks(textLines(raw, columns: &columns)))
         }
         let none = [Bool](repeating: false, count: raw.count)
         // A paragraph of `<br>` tags alone is read over the WHOLE body: a
@@ -1831,8 +1837,14 @@ struct MarkdownRenderer: Sendable {
     /// reading of a body with `$$`) alone made "b 2. y" one paragraph. A
     /// dashed line right after a block has no text above it
     /// (`isQuotedRule`): a rule.
-    private static func joinedAroundBlocks(_ raw: [String], _ fences: MarkdownBlockParser.QuoteBodyFences,
+    ///
+    /// `fences` nil: a footnote's text, whose fences are no blocks of its
+    /// own — the join reads them as it reads a body without blocks
+    /// (`textLines`), and only blank lines end a formula paragraph.
+    private static func joinedAroundBlocks(_ raw: [String], _ blockFences: MarkdownBlockParser.QuoteBodyFences?,
                                            _ columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
+        let none = [Bool](repeating: false, count: raw.count)
+        let fences = blockFences ?? (none, none)
         var standIns = [Bool](repeating: false, count: raw.count)
         var formulas: [(first: Int, latex: [String])] = []
         if raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) {
@@ -1853,7 +1865,8 @@ struct MarkdownRenderer: Sendable {
             }
             close(raw.count)
         }
-        let joined = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: fenceEdges(fences), fencesAreBlocks: true,
+        let joined = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: blockFences.map(fenceEdges),
+                                           fencesAreBlocks: blockFences != nil,
                                            standIns: formulas.isEmpty ? nil : standIns, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(joined.count + formulas.count)
@@ -1930,59 +1943,18 @@ struct MarkdownRenderer: Sendable {
         return false
     }
 
-    /// The shown lines of `lines` (body lines, indices as in the body):
-    /// joined, a paragraph made only of `$$…$$` formulas as its formulas.
-    /// `columns`: the whole body's, for `isQuotedRule`. Read for a body with
-    /// no block of its own (one join) and for a footnote's text, which is
-    /// joined paragraph by paragraph when it holds `$$`; a quote's body with
-    /// a block is read by `joinedAroundBlocks`.
-    private static func textLines(_ lines: ArraySlice<String>,
+    /// The shown lines of a body with no block of its own and no `$$` (a
+    /// quote's, an alert's or a footnote's): its one soft-break join, each
+    /// joined line's kind from `bodyLine`. `columns`: the body's, for
+    /// `isQuotedRule`. A body with a block or a formula is read by
+    /// `joinedAroundBlocks`.
+    private static func textLines(_ raw: [String],
                                   columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
-        let start = lines.startIndex
-        let raw = Array(lines)
-        func shown(_ joined: [(line: String, first: Int)], from offset: Int) -> [(line: QuotedBodyLine, first: Int)] {
-            joined.indices.map { index in
-                let line = joined[index].line
-                let previous = index > 0 ? (line: joined[index - 1].line, first: start + offset + joined[index - 1].first)
-                    : nil
-                return (bodyLine(line, under: previous, columns: &columns), start + offset + joined[index].first)
-            }
+        let joined = joinSoftBreaksIndexed(raw, quoteBody: true)
+        return joined.indices.map { index in
+            let previous = index > 0 ? joined[index - 1] : nil
+            return (bodyLine(joined[index].line, under: previous, columns: &columns), joined[index].first)
         }
-        guard raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) else {
-            return shown(joinSoftBreaksIndexed(raw, quoteBody: true), from: 0)
-        }
-        var result: [(line: QuotedBodyLine, first: Int)] = []
-        var paragraph: [String] = []
-        var paragraphStart = 0
-        // The fences of these lines, read over all of them: a fence its blank
-        // lines cut into several paragraphs here is still one (its closing
-        // line opens nothing, a line in it ends nothing), as without `$$`.
-        // (A body's own blocks are never here: `quotedBodyLinesIndexed` took
-        // them out; a footnote's fences are.)
-        let fences = quoteBodyFenceEdges(raw)
-        func flush() {
-            guard !paragraph.isEmpty else { return }
-            if let formulas = displayFormulas(paragraph) {
-                result.append(contentsOf: formulas.map { (.displayMath(latex: $0), start + paragraphStart) })
-            } else {
-                let lines = paragraphStart..<paragraphStart + paragraph.count
-                let edges = (opens: Array(fences.opens[lines]), closes: Array(fences.closes[lines]))
-                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph, quoteBody: true, bodyFences: edges),
-                                                from: paragraphStart))
-            }
-            paragraph = []
-        }
-        for (index, line) in raw.enumerated() {
-            if isBlankLine(line) {
-                flush()
-                result.append((.blank, start + index))
-            } else {
-                if paragraph.isEmpty { paragraphStart = index }
-                paragraph.append(line)
-            }
-        }
-        flush()
-        return result
     }
 
     /// Whether a line the body's soft-break join gave a line of its own is
