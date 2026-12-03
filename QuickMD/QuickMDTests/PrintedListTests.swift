@@ -1461,6 +1461,11 @@ final class PrintedListTests: XCTestCase {
                     EmptyView()
                 case .code(let code, let indent, _):
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: .standard())
+                case .heading(let text, _):
+                    PrintedTextBlock(attributed: text, column: quoteWidth) { text, _ in
+                        Text(MarkdownRenderer.printedLines(text))
+                    }
+                    .padding(.top, BlockLayout.QuotedHeading.printedAbove)
                 }
             }
         }

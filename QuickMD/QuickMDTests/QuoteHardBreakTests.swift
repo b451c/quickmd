@@ -686,6 +686,7 @@ final class QuoteHardBreakTests: XCTestCase {
             case .text(let text): return String(MarkdownRenderer.printedLines(text).characters)
             case .formula(let latex, _, _): return "<$$\(latex)$$>"
             case .code(let code, let indent, let box): return "<code \(box) \(indent > 0 ? "item" : "margin") \(code)>"
+            case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
             }
         }
         XCTAssertEqual(printed, ["Run:\(ls)then\(ls)go", "<code 0 margin echo \"a  b\"  \nls<br>>", "after\(ls)more", rule,
@@ -970,6 +971,33 @@ final class HeadingsInQuotesTests: XCTestCase {
                                                          line: line).target, 180)
         XCTAssertFalse(FootnoteAim.heading(0).marksLanding)
         XCTAssertTrue(FootnoteAim.note(1).marksLanding)
+    }
+
+    /// Print draws a quoted heading as a run of its own
+    /// (`PrintedQuoteLine.heading`, `PrintedText.quoteRuns`): the window's
+    /// line — its heading look, a heading row's marker, an owned heading at
+    /// its item's text — with the air above it, never joined to the text
+    /// lines around it.
+    func testPrintDrawsAQuotedHeadingAsARunOfItsOwn() {
+        func runs(_ content: String) -> [String] {
+            PrintedText.quoteRuns(renderer.printedQuotedBody(content)).map { line in
+                switch line {
+                case .blank: return "<blank>"
+                case .text(let text): return String(MarkdownRenderer.printedLines(text).characters)
+                case .heading(let text, let level): return "<h\(level) \(String(MarkdownRenderer.printedLines(text).characters))>"
+                case .formula: return "<formula>"
+                case .code: return "<code>"
+                }
+            }
+        }
+        XCTAssertEqual(runs("a\n# h\nb"), ["a", "<h1 h>", "b"])
+        XCTAssertEqual(runs("- a\n  ## h\n- ### r"), ["• a", "<h2     h>", "<h3 • r>"])
+        XCTAssertEqual(runs("x\ny\n==="), ["<h1 x y>"])
+        let heading = renderer.printedQuotedBody("# Title").first
+        guard case .heading(let text, 1)? = heading, let font = text.runs.first?.font else {
+            return XCTFail("a printed heading with its look")
+        }
+        XCTAssertEqual(font, renderer.renderHeader("Title", level: 1).runs.first?.font)
     }
 
     /// No lazy line goes on after a quoted heading (it is no paragraph):

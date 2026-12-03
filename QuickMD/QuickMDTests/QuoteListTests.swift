@@ -382,6 +382,7 @@ final class QuoteListTests: XCTestCase {
                 case .formula(let latex, let followsDisplay, let indent):
                     return "<$$\(latex)$$ \(followsDisplay)\(indent > 0 ? " under an item" : "")>"
                 case .code(let code, _, _): return "<code \(code)>"
+                case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
                 }
             }
         }

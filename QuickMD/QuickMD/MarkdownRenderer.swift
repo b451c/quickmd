@@ -1484,6 +1484,12 @@ struct MarkdownRenderer: Sendable {
         /// ink (`PrintedCodeInk.colours(ofBox:)`, D52: the window's syntax
         /// colours on paper, made once per block by the page generator).
         case code(String, indent: CGFloat, box: Int)
+        /// A heading of the body (1.17): its line as the window draws it (a
+        /// heading row with its marker, hanging; under an item at the item's
+        /// text), a print run of its own (`PrintedText.quoteRuns`) with the
+        /// air above it (`BlockLayout.QuotedHeading.printedAbove`); `level`:
+        /// the size its formulas are typeset at.
+        case heading(AttributedString, level: Int)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -1517,8 +1523,8 @@ struct MarkdownRenderer: Sendable {
                 // The window's rule line, printed as a rule outside a quote
                 // prints (its text; under an item, hung at the item's text).
                 return .text(line.text)
-            case .heading:
-                return .text(line.text)
+            case .heading(let level, _, _):
+                return .heading(line.text, level: level)
             }
         }
     }

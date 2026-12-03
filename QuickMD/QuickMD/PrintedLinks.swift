@@ -429,7 +429,7 @@ enum PrintedLinks {
             if case .alert(let kind, _) = block.content { title = [(AttributedString(kind.title), nil)] }
             strings = title + PrintedText.quoteRuns(renderer.printedQuotedBody(content)).compactMap { line in
                 switch line {
-                case .text(let text): return (text, nil)
+                case .text(let text), .heading(let text, _): return (text, nil)
                 case .code(let code, _, _): return (AttributedString(code), nil)
                 case .blank, .formula: return nil
                 }

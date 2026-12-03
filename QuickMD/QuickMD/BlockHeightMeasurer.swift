@@ -416,6 +416,9 @@ enum BlockLayout {
     enum QuotedHeading {
         static let above: CGFloat = 10
         static let below: CGFloat = 4
+        /// On paper (`PrintableBlockquoteView`, `PrintableAlertView`): over
+        /// print's stack gap between the body's runs (4 pt).
+        static let printedAbove: CGFloat = 6
     }
 
     // MARK: Code on paper
