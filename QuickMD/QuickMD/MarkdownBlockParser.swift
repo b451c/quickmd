@@ -4931,8 +4931,11 @@ struct MarkdownBlockParser: Sendable {
         if startsHTMLBlock(line, marker: marker) { return false }
         // A footnote definition starts a block (GFM): `> > a` then
         // `> [^m]: note` is the outer quote's footnote, not lazy text — within
-        // three columns of its container only (`footnoteDefinitionStart`).
-        if footnoteDefinitionStart(line, containerColumn: contentColumn) != nil { return false }
+        // three columns of its container only (`footnoteDefinitionStart`, on
+        // the line trimmed once above).
+        if startsWithinContainer(line, containerColumn: contentColumn), footnoteDefinition(in: marker) != nil {
+            return false
+        }
         return true
     }
 
