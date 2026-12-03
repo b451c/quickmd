@@ -901,7 +901,9 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(try quoteShape("> a\nb\n"), ["q1:a\nb"])
         XCTAssertEqual(try quoteShape("> line one\nline two\nline three\n\nAfter\n"),
                        ["q1:line one\nline two\nline three", "t:After"])
-        XCTAssertEqual(try quoteShape("> a\n===\n"), ["q1:a\n==="])
+        // A lazy `===` is kept escaped in the body (1.17: a quote's
+        // underline makes a heading, a lazy one never does), drawn "===".
+        XCTAssertEqual(try quoteShape("> a\n===\n"), ["q1:a\n\\==="])
         XCTAssertEqual(try quoteShape("> a\n    b\n"), ["q1:a\n    b"])
         XCTAssertEqual(try quoteShape("> a\n<span>x</span>\n").first, "q1:a\n<span>x</span>")
         XCTAssertEqual(try quoteShape("> a\nb\n> c\n"), ["q1:a\nb\nc"])
@@ -948,8 +950,8 @@ final class VerticalRhythmTests: XCTestCase {
     func testALazyLineIsNeverReadAsStructure() throws {
         XCTAssertEqual(try quoteShape("> a\n| x | y |\n|---|---|\n| 1 | 2 |\n"),
                        ["q1:a\n| x | y |\n|---|---|\n| 1 | 2 |"])
-        XCTAssertEqual(try quoteShape("> a\nb\n===\nc\n"), ["q1:a\nb\n===\nc"])
-        XCTAssertEqual(try quoteShape("> > a\n> ===\n> c\n"), ["q2:a\n===\nc"])
+        XCTAssertEqual(try quoteShape("> a\nb\n===\nc\n"), ["q1:a\nb\n\\===\nc"])
+        XCTAssertEqual(try quoteShape("> > a\n> ===\n> c\n"), ["q2:a\n\\===\nc"])
         XCTAssertEqual(try quoteShape("> > a\n> | x |\n> |---|\n> c\n"), ["q2:a\n| x |\n|---|\nc"])
         // Marked lines still are structure: a marked table, then an
         // unmarked row, ends the quote (GitHub too).
@@ -1282,7 +1284,7 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(try quoteShape("- a\nb\n---\n").count, 2)
         XCTAssertEqual(try quoteShape("Para\n- item\nb\n===\n"), ["t:Para", "t:• item b ==="])
         XCTAssertEqual(try quoteShape("1984. A year\nline\n===\n"), ["t:1984. A year line ==="])
-        XCTAssertEqual(try quoteShape("> a\nb\n===\n"), ["q1:a\nb\n==="])
+        XCTAssertEqual(try quoteShape("> a\nb\n===\n"), ["q1:a\nb\n\\==="])
 
         // The tint spans the paragraph and its underline; Section copy
         // starts at its first line; the anchor is the whole title's.
