@@ -1436,7 +1436,8 @@ final class FittingMathAttachment: NSTextAttachment {
     ///   - frame: the formula's laid-out box in the drawing coordinates
     ///     (flipped, as a text view draws).
     ///   - baseline: the line's baseline, same coordinates.
-    ///   - lineBottom: the bottom of the line's used rect, same coordinates.
+    ///   - lineBottom: the bottom of the line's used rect as Compact lays it
+    ///     out (`enumerateLinkedFormulas`), same coordinates.
     func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat) {
         guard let linkUnderline, frame.width > 0, !showsSource(laidOutAs: frame.size) else { return }
         if underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom) {
@@ -1589,6 +1590,13 @@ final class FittingMathAttachment: NSTextAttachment {
     /// coordinates, flipped; `origin`: the text container's) — what
     /// `drawLinkUnderline` decides from (tests ask `underlineTakesTextRows`
     /// with the same numbers). The source box is left out.
+    /// The line's bottom is Compact's in both spacings: Comfortable raises
+    /// every run of its line (`BodyLeading`, `raiseLines`), the formula
+    /// with them, but TextKit keeps the line's bottom where the unraised
+    /// descent ended — the raise is room below the glyphs, so a formula
+    /// reaching below the text was underlined that much lower (2–3 pt at
+    /// 100–125 %). Less the raise (`lineRaise`), its underline sits as far
+    /// below it as in Compact, and the rule decides as in Compact.
     static func enumerateLinkedFormulas(of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange,
                                         at origin: NSPoint,
                                         _ body: (FittingMathAttachment, CGRect, CGFloat, CGFloat) -> Void) {
@@ -1612,9 +1620,22 @@ final class FittingMathAttachment: NSTextAttachment {
                 let bottom = origin.y + fragment.minY + location.y
                 let frame = CGRect(x: origin.x + fragment.minX + location.x, y: bottom - size.height,
                                    width: size.width, height: size.height)
-                body(formula, frame, bottom + formula.bottomAboveBaseline(laidOut: size), origin.y + used.maxY)
+                body(formula, frame, bottom + formula.bottomAboveBaseline(laidOut: size),
+                     origin.y + used.maxY - lineRaise(of: storage, at: index))
             }
         }
+    }
+
+    /// How far Settings ▸ Spacing raised the line of the character at
+    /// `index` (`BodyLeading.raiseLines`): its `baselineOffset` on a line
+    /// the spacing leads — one with a minimum line height, which nothing
+    /// else sets — else 0 (Compact: a raise there is the text's own).
+    static func lineRaise(of string: NSAttributedString, at index: Int) -> CGFloat {
+        guard let style = string.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle,
+              style.minimumLineHeight > 0,
+              let raise = string.attribute(.baselineOffset, at: index, effectiveRange: nil) as? NSNumber
+        else { return 0 }
+        return CGFloat(raise.doubleValue)
     }
 }
 

@@ -901,8 +901,8 @@ final class BodySpacingTests: XCTestCase {
     /// is ours, from the drawn baseline: a pixel off the text's splits the
     /// band and loses the line here). Not pinned: formulas in Baskerville,
     /// Gill Sans and Hoefler Text, where Compact itself splits the underline
-    /// at some zooms; a formula reaching below the text, underlined at its
-    /// line's bottom by design (v1.16) in both looks.
+    /// at some zooms. A formula reaching below the text, underlined at its
+    /// line's bottom (v1.16): `testALinkedFormulasUnderlineSitsAsInCompact`.
     @MainActor
     func testALinkUnderlineSitsAsInCompact() {
         let words = Array(repeating: "xxxx xxx", count: 14).joined(separator: " ")
@@ -982,6 +982,96 @@ final class BodySpacingTests: XCTestCase {
             while y < coverage.count, coverage[y] > 0.85 { y += 1 }
         }
         return gaps
+    }
+
+    /// A linked formula's underline sits as far below the formula in
+    /// Comfortable as in Compact (it is ours, `drawLinkUnderline`, from the
+    /// shared rule `underlineTakesTextRows`): a formula inside the text's
+    /// height at the text's rows, one reaching below the text's descender at
+    /// its line's bottom — Compact's line bottom: Comfortable's raise is room
+    /// below the glyphs and put that underline 2–3 pt lower
+    /// (`FittingMathAttachment.lineRaise`). Each formula's free pixel rows
+    /// between its ink and its underline, and its branch, are the same in
+    /// both values, at 100 % and 125 %, on 1× and 2×, in the pinned body
+    /// fonts.
+    @MainActor
+    func testALinkedFormulasUnderlineSitsAsInCompact() {
+        // Ink in the box's top half: the free rows under it end at the underline.
+        func formulas(_ height: CGFloat) -> MathRendering {
+            MathRendering(inlineImage: { _, _, fontSize in
+                NSImage(size: NSSize(width: 2 * fontSize, height: height * fontSize), flipped: false) { rect in
+                    NSColor.black.setFill()
+                    NSRect(x: 0, y: rect.midY, width: rect.width, height: rect.height / 2).fill()
+                    return true
+                }
+            }, displayHeight: { _, _, _ in 40 })
+        }
+        let link = "[" + Array(repeating: "xxxx $x$ xxx", count: 12).joined(separator: " ") + "](https://e.com)"
+        for family in Self.installed(Self.pinnedFamilies) {
+            for (kind, height, textRows) in [("shallow", 0.45, true), ("deep", 2.0, false)] as [(String, CGFloat, Bool)] {
+                for zoom in [1.0, 1.25] as [CGFloat] {
+                    for scale in [1, 2] as [CGFloat] {
+                        let label = "\(family.isEmpty ? "system" : family) \(kind) @\(zoom) \(scale)x"
+                        var underlines: [BodySpacing: [Int?]] = [:]
+                        for spacing in BodySpacing.allCases {
+                            guard let (_, string) = shown(link, spacing, zoom: zoom, math: formulas(height),
+                                                          bodyFamily: family).first else { return XCTFail(label) }
+                            let found = Self.formulaUnderlines(string, width: 220 * zoom, scale: scale)
+                            XCTAssertEqual(found.count, 12, "\(label) \(spacing): every formula")
+                            XCTAssertTrue(found.allSatisfy { $0.gap != nil && $0.textRows == textRows },
+                                          "\(label) \(spacing): underlined, at the \(textRows ? "text's rows" : "line's bottom")")
+                            underlines[spacing] = found.map(\.gap)
+                        }
+                        XCTAssertEqual(underlines[.comfortable], underlines[.compact], label)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Per linked formula of `string` drawn at `scale` (white ground; its
+    /// ink ends at its box's middle): the free pixel rows between its ink
+    /// and its underline across the middle of its box (nil: none found), and
+    /// whether the rule puts the underline at the text's rows.
+    @MainActor
+    private static func formulaUnderlines(_ string: NSAttributedString, width: CGFloat,
+                                          scale: CGFloat) -> [(gap: Int?, textRows: Bool)] {
+        let view = DrawnLines.laidOut(string, width: width)
+        view.linkTextAttributes = [:]
+        view.drawsBackground = true
+        view.backgroundColor = .white
+        let height = ceil(view.layoutManager!.usedRect(for: view.textContainer!).height)
+        view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * scale),
+                                            pixelsHigh: Int(height * scale), bitsPerSample: 8, samplesPerPixel: 4,
+                                            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                            bytesPerRow: 0, bitsPerPixel: 0),
+              let pixels = bitmap.bitmapData else { return [] }
+        bitmap.size = NSSize(width: width, height: height)
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
+        let rowBytes = bitmap.bytesPerRow
+        var laidOut: [(frame: CGRect, textRows: Bool)] = []
+        let glyphs = NSRange(location: 0, length: view.layoutManager!.numberOfGlyphs)
+        FittingMathAttachment.enumerateLinkedFormulas(of: view.layoutManager!, forGlyphRange: glyphs,
+                                                      at: view.textContainerOrigin) { formula, frame, baseline, bottom in
+            laidOut.append((frame, formula.underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: bottom)))
+        }
+        return laidOut.map { frame, textRows in
+            let columns = Int((frame.minX + frame.width * 0.3) * scale)..<Int((frame.minX + frame.width * 0.7) * scale)
+            func ink(_ y: Int) -> Bool {
+                guard y >= 0, y < bitmap.pixelsHigh else { return false }
+                var dark = 0
+                for x in columns where Int(pixels[y * rowBytes + x * 4]) < 128 { dark += 1 }
+                return dark * 2 > columns.count
+            }
+            // From inside the ink (above the box's middle) down to its end,
+            // then to the next ink: the underline.
+            var y = Int(frame.midY * scale) - 2
+            while y < bitmap.pixelsHigh, ink(y) { y += 1 }
+            let below = y
+            while y < bitmap.pixelsHigh, !ink(y) { y += 1 }
+            return (y < bitmap.pixelsHigh ? y - below : nil, textRows)
+        }
     }
 
     // MARK: - Copy, print
