@@ -1864,18 +1864,22 @@ enum PrintableMath {
                 }
             case .math(let latex):
                 // A formula in link text takes the link's colour, as on
-                // screen (v1.16). The underline stays the screen's: SwiftUI
-                // `Text` draws none under an image.
+                // screen (v1.16), and the link's underline (v1.17): SwiftUI
+                // `Text` underlines no image, so the page draws it
+                // (`PrintedFormula.LinkUnderline`), as the window does.
                 var linkColor: Color?
                 var textSize: CGFloat?
                 // A note's formula: the note's ink (`FormulaTextInkAttribute`),
                 // as on screen; a link's colour still comes first.
                 var textInk: Color?
+                var underline: PrintedFormula.LinkUnderline?
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     if let run = attributed[index..<end].runs.first {
                         if run.link != nil {
                             linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                            underline = PrintedFormula.LinkUnderline(run: run, in: attributed, from: index, to: end,
+                                                                    palette: palette)
                         }
                         textSize = run[FormulaTextSizeAttribute.self]
                         textInk = BlockTextConverter.printedInk(of: run)
@@ -1883,7 +1887,7 @@ enum PrintableMath {
                     index = end
                 }
                 let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
-                if let printed = PrintedFormula.inline(latex, fontSize: fontSize,
+                if let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline,
                                                        color: (linkColor ?? textInk).map { palette.nsColor($0) }
                                                            ?? palette.mathText,
                                                        background: ground, maxWidth: maxWidth) {

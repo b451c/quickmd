@@ -315,11 +315,8 @@ enum PrintedLineCuts {
     /// with formulas reads the scratch page drawn to find them
     /// (`PrintedFormula.Overlay.locate`): one drawing for both.
     static func cuts(on scratch: PrintedScratchPage) -> [PrintRhythm.LineCut] {
-        guard let page = scratch.page else { return [] }
-        // Only the boxes: past a line break `characterBounds(at:)` does not
-        // index `page.string` (T3k), and no character is looked up here.
-        let glyphs = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }
-        return cuts(glyphs: glyphs, pictures: scratch.pictures, height: scratch.size.height)
+        guard scratch.page != nil else { return [] }
+        return cuts(glyphs: scratch.glyphs, pictures: scratch.pictures, height: scratch.size.height)
     }
 
     /// The gaps no ink crosses (PDF space: y up, in a block `height` tall):
@@ -445,6 +442,13 @@ final class PrintedScratchPage {
 
     /// PDFKit's reading of the page (its characters, for cuts and links).
     private(set) lazy var page: PDFPage? = document.pdf?.page(at: number - 1)
+
+    /// Every character's box on the page (cuts, a link's underline under a
+    /// formula). Only the boxes: past a line break `characterBounds(at:)`
+    /// does not index `page.string` (T3k), and no character is looked up.
+    private(set) lazy var glyphs: [CGRect] = page.map { read in
+        (0..<read.numberOfCharacters).map { read.characterBounds(at: $0) }
+    } ?? []
 
     /// Core Graphics' page (its content stream, for pictures).
     private(set) lazy var drawn: CGPDFPage? = document.drawn?.page(at: number)

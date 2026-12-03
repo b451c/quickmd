@@ -696,6 +696,212 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
+    /// A formula that is link text is underlined as the link's words are
+    /// (ruling A, 2026-12-03): SwiftUI `Text` underlines no image, so the
+    /// page draws the line under the formula (`PrintedFormula.LinkUnderline`).
+    /// Pinned on the printed ink, in the standard look, Auto (light) and
+    /// Nord: under the formula the underline takes exactly the rows of the
+    /// words' underline beside it (same position and thickness, measured
+    /// at 4 px/pt, never hard-coded), in their colour and no darker, and
+    /// joins them with no gap; where no linked word stands beside it on its
+    /// line it ends at the formula (first in the link, last, alone, at the
+    /// start of a wrapped line). In a heading, a table cell and a note; under
+    /// a fraction too (the words' rows: no step). A formula outside a link
+    /// gets none. Release printed a gap the formula's width.
+    func testAFormulaInLinkTextIsUnderlinedLikeItsWords() async throws {
+        let cases: [(word: String, before: Bool, after: Bool)] = [
+            ("onto", true, true), ("Euler", true, true), ("starts", false, true), ("ends", true, false),
+            ("more", false, false), ("ratio", true, true), ("cell", true, true), ("remark", true, true),
+        ]
+        let markdown = """
+            # Head [onto $x^2$ link](https://e.com/1)
+
+            Between: [Euler s $\\phi(n)$ function](https://e.com/2) here.
+
+            First: [$y^2$ starts it](https://e.com/3) here.
+
+            Last: [it ends with $z^2$](https://e.com/4) here.
+
+            Only: [$e^{i\\pi}$](https://e.com/5) and [more](https://e.com/6) here.
+
+            Deep: [the ratio $\\frac{a}{b}$ link](https://e.com/7) here.
+
+            Plain formula $w^2$ not in a link.
+
+            | [cell $c^2$ link](https://e.com/8) | b |
+            |---|---|
+            | x | y |
+
+            Claim[^1].
+
+            [^1]: A [remark $n^2$ link](https://e.com/9) here.
+            """
+        let auto = MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)
+        for (label, theme) in [("standard", nil as MarkdownTheme?), ("Auto light", auto), ("Nord", nord)] {
+            let options = options(theme)
+            let data = try await export(markdown, options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let pages = try pages(data)
+            for (word, before, after) in cases {
+                let selection = try XCTUnwrap(pdf.findString(word, withOptions: [.literal]).first, "\(label): \(word)")
+                let pdfPage = try XCTUnwrap(selection.pages.first)
+                let page = pages[pdf.index(for: pdfPage)]
+                let box = selection.bounds(for: pdfPage)
+                // The formula of that line: the placeholder beside the word.
+                let rect = try XCTUnwrap(placeholders(page).filter {
+                    $0.minY < box.maxY && $0.maxY > box.minY
+                }.min { abs($0.midX - box.midX) < abs($1.midX - box.midX) }, "\(label): \(word)'s formula")
+                try assertUnderlined(page, formula: rect, beside: box, before: before, after: after,
+                                     options: options, "\(label): \(word)")
+            }
+            // A formula outside a link: no line under it, of any colour.
+            let plain = try XCTUnwrap(pdf.findString("Plain", withOptions: [.literal]).first)
+            let plainPage = try XCTUnwrap(plain.pages.first)
+            let plainBox = plain.bounds(for: plainPage)
+            let page = pages[pdf.index(for: plainPage)]
+            let formula = try XCTUnwrap(placeholders(page).first { $0.minY < plainBox.maxY && $0.maxY > plainBox.minY })
+            let ground = options.palette.formulaPage
+            let under = try raster(page, underlineStrip(of: plainBox, from: formula.minX + 1, to: formula.maxX - 1),
+                                   background: ground)
+            XCTAssertEqual(underlineRows(under, of: ground, matching: false), [],
+                           "\(label): no underline under a formula outside a link")
+        }
+    }
+
+    /// A link wrapped so that its formula starts a line: the underline starts
+    /// at the formula (nothing of it before the line's start: in a quote that
+    /// would be the quote's inner margin) and joins the words after it on
+    /// that line; the words before it, on the line above, keep theirs.
+    func testALinkFormulaThatStartsAWrappedLineIsUnderlinedFromItsEdge() async throws {
+        for (theme, prefix) in [(nil, ""), (nord, ""), (nil, "> "), (nord, "> ")] as [(MarkdownTheme?, String)] {
+            let options = options(theme)
+            var found = false
+            for count in 0..<40 where !found {
+                let words = (0..<count).map { _ in "wwww" }.joined(separator: " ")
+                let data = try await export("\(prefix)Wrapped: \(words) [qq $\\sqrt{2}$ rrrr](https://e.com/w) end.",
+                                            options)
+                let pdf = try XCTUnwrap(PDFDocument(data: data))
+                let page = try XCTUnwrap(try pages(data).first)
+                let start = try XCTUnwrap(pdf.findString("Wrapped", withOptions: [.literal]).first)
+                    .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+                guard let rect = placeholders(page).first, abs(rect.minX - start.minX) < 1, rect.maxY < start.minY
+                else { continue }
+                found = true
+                let next = try XCTUnwrap(pdf.findString("rrrr", withOptions: [.literal]).first)
+                    .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+                try assertUnderlined(page, formula: rect, beside: next, before: false, after: true,
+                                     options: options, "a formula starting a line \(prefix)")
+            }
+            XCTAssertTrue(found, "a wrap that puts the formula first on its line \(prefix)")
+        }
+    }
+
+    /// The underline under `formula`, measured against the link's words in
+    /// `box` (same line): the same rows, in the words' colour and no darker;
+    /// joined with no gap to the underlined words `before` / `after` it, or
+    /// ending at the formula where there are none.
+    private func assertUnderlined(_ page: CGPDFPage, formula: CGRect, beside box: CGRect, before: Bool, after: Bool,
+                                  options: ExportOptions, _ label: String, file: StaticString = #filePath,
+                                  line: UInt = #line) throws {
+        let ground = options.palette.formulaPage
+        func band(_ x0: CGFloat, _ x1: CGFloat) throws -> Raster {
+            try raster(page, underlineStrip(of: box, from: x0, to: x1), background: ground)
+        }
+        // The words' underline: the rows of their ink's colour across them
+        // (a note's link takes the note's ink).
+        let ink = try XCTUnwrap(inkColour(try raster(page, box, background: ground), background: ground),
+                                "\(label): the words' ink", file: file, line: line)
+        let words = try band(box.minX + 1, box.maxX - 1)
+        let wordRows = underlineRows(words, of: ink, matching: true)
+        XCTAssertFalse(wordRows.isEmpty, "\(label): the words are underlined", file: file, line: line)
+        guard let colour = rowColour(words, rows: wordRows) else { return }
+        func off(_ p: (r: CGFloat, g: CGFloat, b: CGFloat)) -> CGFloat {
+            max(abs(p.r - colour.r), abs(p.g - colour.g), abs(p.b - colour.b))
+        }
+        let under = try band(formula.minX + 1, formula.maxX - 1.5)
+        XCTAssertEqual(underlineRows(under, of: colour, matching: true), wordRows,
+                       "\(label): the words' rows under the formula (no step, same thickness)", file: file, line: line)
+        // In the words' colour, never darker: every pixel of those rows.
+        let worst = wordRows.flatMap { row in (0..<under.width).map { off(under.pixel($0, row)) } }.max() ?? 1
+        if !(worst < 0.1) {
+            XCTFail("\(label): the line under the formula is off the words' colour by \(worst)", file: file, line: line)
+        }
+        // The joins, at 4 px/pt on the page's grid (as a viewer zoomed to
+        // 400 % draws it: an edge inside a pixel shows a seam): every pixel
+        // of the rows across a join in the words' colour (no gap, no darker
+        // overlap); where no word joins, nothing of the line past the
+        // formula's edge. The share of the rows in that colour, per column
+        // lying wholly inside `x0`...`x1`.
+        func columns(_ x0: CGFloat, _ x1: CGFloat) throws -> [CGFloat] {
+            let start = x0.rounded(.down)
+            let raster = try band(start, x1.rounded(.up))
+            return (0..<raster.width).filter { x in
+                start + CGFloat(x) / 4 >= x0 && start + CGFloat(x + 1) / 4 <= x1
+            }.map { x in
+                CGFloat(wordRows.filter { off(raster.pixel(x, $0)) < 0.1 }.count) / CGFloat(wordRows.count)
+            }
+        }
+        if before {
+            XCTAssertEqual(try columns(formula.minX - 3, formula.minX + 2).min() ?? 0, 1, accuracy: 0.01,
+                           "\(label): joined on the left", file: file, line: line)
+        } else {
+            XCTAssertEqual(try columns(formula.minX - 2.5, formula.minX - 0.25).max() ?? 1, 0, accuracy: 0.01,
+                           "\(label): nothing left of the formula", file: file, line: line)
+        }
+        if after {
+            XCTAssertEqual(try columns(formula.maxX - 3, formula.maxX + 3).min() ?? 0, 1, accuracy: 0.01,
+                           "\(label): joined on the right", file: file, line: line)
+        } else {
+            XCTAssertEqual(try columns(formula.maxX - 0.75, formula.maxX + 2).max() ?? 1, 0, accuracy: 0.01,
+                           "\(label): ends with the formula, as words end their line", file: file, line: line)
+        }
+    }
+
+    /// Where an underline of the words in `box` (a selection's box: the
+    /// line's, from the font's descender up; the baseline is a sixth of it
+    /// up) can be, `x0` to `x1` across: from 2 pt under the descender to
+    /// 0.3 of the box up (a third of the x-height over the baseline), on
+    /// whole points as `Text` puts its underline — under a formula only its
+    /// ink near the baseline, never a fraction's rule.
+    private func underlineStrip(of box: CGRect, from x0: CGFloat, to x1: CGFloat) -> CGRect {
+        let y0 = (box.minY - 2).rounded(.down), y1 = (box.minY + box.height * 0.3).rounded(.up)
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+    }
+
+    /// The rows of `raster` filled across nine tenths of their width: by
+    /// pixels `matching` `colour` (within 0.15), or — `matching` false — by
+    /// pixels a quarter off it (`colour` the ground: any line at all).
+    private func underlineRows(_ raster: Raster, of colour: NSColor, matching: Bool) -> [Int] {
+        let c = colour.usingColorSpace(.sRGB) ?? colour
+        return underlineRows(raster, of: (c.redComponent, c.greenComponent, c.blueComponent), matching: matching)
+    }
+
+    private func underlineRows(_ raster: Raster, of colour: (r: CGFloat, g: CGFloat, b: CGFloat),
+                               matching: Bool) -> [Int] {
+        (0..<raster.height).filter { y in
+            let hits = (0..<raster.width).filter { x in
+                let p = raster.pixel(x, y)
+                let off = max(abs(p.r - colour.r), abs(p.g - colour.g), abs(p.b - colour.b))
+                return matching ? off < 0.15 : off > 0.25
+            }.count
+            return hits * 10 >= raster.width * 9
+        }
+    }
+
+    /// The mean colour of `rows` of `raster`.
+    private func rowColour(_ raster: Raster, rows: [Int]) -> (r: CGFloat, g: CGFloat, b: CGFloat)? {
+        guard !rows.isEmpty, raster.width > 0 else { return nil }
+        var sum = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0))
+        for row in rows {
+            for x in 0..<raster.width {
+                let p = raster.pixel(x, row)
+                sum = (sum.r + p.r, sum.g + p.g, sum.b + p.b)
+            }
+        }
+        let n = CGFloat(rows.count * raster.width)
+        return (sum.r / n, sum.g / n, sum.b / n)
+    }
+
     /// Rows of `raster` that are `colour` (within a quarter) across nine
     /// tenths of their width: an underline.
     private func fullRows(_ raster: Raster, of colour: NSColor) -> Int {

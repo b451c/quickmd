@@ -73,8 +73,10 @@ enum PrintedFormula {
     /// would shrink below half (the source, `FittingMathAttachment`).
     /// Registered with the block being laid out (`Overlay.collecting`); laid
     /// out outside it (a table band's height) a placeholder no page draws.
-    static func inline(_ latex: String, fontSize: CGFloat, color: NSColor, background: NSColor,
-                       maxWidth: CGFloat) -> Inline? {
+    /// `underline`: the formula is link text — the page draws the link's
+    /// underline under it (`LinkUnderline`).
+    static func inline(_ latex: String, fontSize: CGFloat, underline: LinkUnderline? = nil, color: NSColor,
+                       background: NSColor, maxWidth: CGFloat) -> Inline? {
         guard let typeset = MathFormula.typeset(latex, fontSize: fontSize, textColor: color, background: background,
                                                 labelMode: .text, textAlignment: .left) else { return nil }
         let overlay = Overlay.forNextFormula()
@@ -88,7 +90,7 @@ enum PrintedFormula {
             image = placeholder.copy() as? NSImage ?? placeholder
             image.size = size
         }
-        overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size))
+        overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size, underline: underline))
         #if DEBUG
         work.placeholders.record()
         #endif
@@ -214,6 +216,16 @@ enum PrintedFormula {
         struct Formula {
             let typeset: MathFormula.Typeset
             let size: CGSize
+            /// Link text: the link's underline under it (`LinkUnderline`).
+            var underline: LinkUnderline? = nil
+        }
+
+        /// A formula found on the block: where it is drawn, and the
+        /// underline drawn under it when it is link text (`LinkUnderline.rect`).
+        private struct Placed {
+            let typeset: MathFormula.Typeset
+            let rect: CGRect
+            let underline: (rect: CGRect, color: CGColor)?
         }
 
         /// Whether a block is being laid out with its formulas collected
@@ -225,7 +237,7 @@ enum PrintedFormula {
         /// The registered formulas whose placeholder SwiftUI drew, in the
         /// order it drew them (each rasterizes once, when first drawn).
         fileprivate var drawn: [Int] = []
-        private var placed: [(typeset: MathFormula.Typeset, rect: CGRect)] = []
+        private var placed: [Placed] = []
         /// The page the block was first drawn on, to find its formulas; its
         /// links are found there too (`PrintedLinks.locate(_:on:)`).
         private(set) var scratch: PrintedScratchPage?
@@ -280,11 +292,19 @@ enum PrintedFormula {
         /// paired with the formulas in the order their placeholders reported
         /// themselves (`match`).
         func locate(on page: PrintedScratchPage) {
-            placed = []
             scratch = page
             let order = drawn.filter { formulas.indices.contains($0) }
-            for (position, rect) in Self.match(order.map { formulas[$0].size }, found: page.placeholders) {
-                placed.append((formulas[order[position]].typeset, rect))
+            let found = Self.match(order.map { formulas[$0].size }, found: page.placeholders).map {
+                (formula: formulas[order[$0.0]], rect: $0.1)
+            }
+            // A link's underline: what text stands beside the formula on its line.
+            let glyphs = found.contains { $0.formula.underline != nil } ? page.glyphs : []
+            placed = found.map { formula, rect in
+                let underline = formula.underline.map { link in
+                    (rect: link.rect(under: rect, of: formula.typeset, glyphs: glyphs, height: page.size.height),
+                     color: link.color.cgColor)
+                }
+                return Placed(typeset: formula.typeset, rect: rect, underline: underline)
             }
             #if DEBUG
             work.formulasPlaced.record(placed.count)
@@ -298,8 +318,14 @@ enum PrintedFormula {
         /// to the page's bytes.
         func draw(in context: CGContext) {
             let shown = context.boundingBoxOfClipPath
-            for (typeset, rect) in placed where rect.intersects(shown) {
-                Self.drawFormula(typeset, in: rect, context: context)
+            for formula in placed where formula.rect.union(formula.underline?.rect ?? formula.rect).intersects(shown) {
+                Self.drawFormula(formula.typeset, in: formula.rect, context: context)
+                if let underline = formula.underline {
+                    context.saveGState()
+                    context.setFillColor(underline.color)
+                    context.fill(underline.rect)
+                    context.restoreGState()
+                }
             }
         }
 
@@ -344,6 +370,106 @@ enum PrintedFormula {
                 next += 1
             }
             return result
+        }
+    }
+
+    // MARK: A link's underline under a formula
+
+    /// The underline under a formula that is link text (v1.17). SwiftUI
+    /// `Text` underlines a link's words but no image, so a formula left a gap
+    /// in its link's underline exactly its width; the window draws the
+    /// underline through (`FittingMathAttachment.drawLinkUnderline`), and so
+    /// does the page, over the placeholder, as `Text` draws the words':
+    /// - at the words' rows, from the run font's `underlinePosition` and
+    ///   `underlineThickness` as `Text` puts them on paper (measured on the
+    ///   printed ink of 12–32 pt regular, semibold and bold link text: the
+    ///   top at baseline + position + thickness rounded to a whole point,
+    ///   the thickness rounded up to whole points — 14 pt regular: 1 to 2 pt
+    ///   below the baseline, 1 pt thick);
+    /// - joined to the words: `Text` ends an underlined run's line 1 pt
+    ///   before the run ends (`runEndInset`, at every size), so a formula
+    ///   right after underlined words on its line starts 1 pt early, one
+    ///   right before them ends at its edge, and one that ends the link's
+    ///   run on its line ends 1 pt early, as words would; where it meets
+    ///   the words' line it reaches `joinOverlap` into it;
+    /// - at the words' rows under every formula, a fraction included: one
+    ///   line along the link with no step (ruling of 2026-12-03). Here the
+    ///   page and the window differ on purpose: the window takes AppKit's
+    ///   rows only for a formula no deeper than the text's descender and
+    ///   otherwise drops to the bottom of the line (`drawLinkUnderline`) —
+    ///   at 14 pt that is ϕ(n) and y² too (descent 3.5 and 2.9 pt against
+    ///   the descender's 2.95), not only a fraction — and on paper that
+    ///   step is the defect the ruling removes.
+    struct LinkUnderline {
+        /// The run's font (the words' underline metrics) and colour.
+        let font: NSFont
+        let color: NSColor
+        /// Whether underlined text stands right before / after the formula in
+        /// its text (on its line or not: `rect` asks the page).
+        let followsUnderlined: Bool
+        let precedesUnderlined: Bool
+
+        /// The run of underlined text `Text` stops short of its end, measured.
+        static let runEndInset: CGFloat = 1
+        /// How far the line reaches into the words' where it joins them.
+        static let joinOverlap: CGFloat = 0.5
+
+        /// The formula `start..<end` of `text`, in `run`, when that run is
+        /// underlined (a link's); nil otherwise — no underline is drawn.
+        init?(run: AttributedString.Runs.Run, in text: AttributedString, from start: AttributedString.Index,
+              to end: AttributedString.Index, palette: PrintPalette) {
+            // The font through AppKit's own conversion (as `PrintedText`
+            // reads a run's), not the attribute's subscript: `NSFont` is no
+            // `Sendable` value there.
+            guard run[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil,
+                  let color = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self],
+                  let appKit = try? NSAttributedString(AttributedString(text[run.range]), including: \.appKit),
+                  appKit.length > 0,
+                  let font = appKit.attribute(.font, at: 0, effectiveRange: nil) as? NSFont else { return nil }
+            self.font = font
+            self.color = palette.nsColor(color)
+            func underlined(_ range: Range<AttributedString.Index>) -> Bool {
+                text[range].runs.first?[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil
+            }
+            followsUnderlined = start > text.startIndex && underlined(text.characters.index(before: start)..<start)
+            precedesUnderlined = end < text.endIndex && underlined(end..<text.characters.index(after: end))
+        }
+
+        /// A formula's baseline in the rect it is drawn in (y up): its
+        /// descent lies below, scaled with it.
+        static func baseline(of typeset: MathFormula.Typeset, in rect: CGRect) -> CGFloat {
+            rect.minY + rect.height * typeset.descent / max(typeset.size.height, 1)
+        }
+
+        /// The underline under `typeset` drawn in `rect` (the block's
+        /// coordinates, y up). `glyphs`: the block's characters on its scratch page,
+        /// to tell whether the underlined text beside the formula is on its
+        /// line (a link wrapped so that the formula starts or ends a line).
+        /// `height`: the block's — `Text` rounds from the block's top (y
+        /// down), so the rows are rounded there.
+        func rect(under rect: CGRect, of typeset: MathFormula.Typeset, glyphs: [CGRect],
+                  height: CGFloat) -> CGRect {
+            let baseline = Self.baseline(of: typeset, in: rect)
+            let thickness = max(1, ceil(font.underlineThickness - 0.001))
+            func rounded(_ y: CGFloat) -> CGFloat { height - (height - y).rounded() }
+            let top = rounded(baseline + font.underlinePosition + font.underlineThickness)
+            let reach = font.pointSize * 0.6
+            // A glyph box is its ink's (an "f" starts at the baseline).
+            func onLine(_ glyph: CGRect) -> Bool { glyph.minY < baseline + 1 && glyph.maxY > baseline }
+            let joinsBefore = followsUnderlined && glyphs.contains {
+                onLine($0) && $0.maxX > rect.minX - reach && $0.maxX <= rect.minX + 0.5
+            }
+            let joinsAfter = precedesUnderlined && glyphs.contains {
+                onLine($0) && $0.minX >= rect.maxX - 0.5 && $0.minX < rect.maxX + reach
+            }
+            // Where it meets the words' line it reaches half a point into it:
+            // two edges meeting inside one pixel left it lighter (a seam at
+            // 400 %). An opaque line drawn twice is no darker; a translucent
+            // one would be, so that one only meets the words'.
+            let overlap: CGFloat = color.cgColor.alpha >= 1 ? Self.joinOverlap : 0
+            let minX = joinsBefore ? rect.minX - Self.runEndInset - overlap : rect.minX
+            let maxX = joinsAfter ? rect.maxX + overlap : rect.maxX - Self.runEndInset
+            return CGRect(x: minX, y: top - thickness, width: max(0, maxX - minX), height: thickness)
         }
     }
 
