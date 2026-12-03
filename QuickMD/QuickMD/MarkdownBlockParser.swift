@@ -1789,9 +1789,9 @@ struct MarkdownBlockParser: Sendable {
                         }
                         if definitionLines.contains(i) {
                             tip.takeDefinition()
-                        } else if tip.inFence {
-                            // A line of the quote's fence is code, as
-                            // written (`quotedCodeText`).
+                        } else if tip.inFence || tip.readsAsCode(String(nextScanner)) {
+                            // A line of the quote's fence, or of its indented
+                            // code, is code, as written (`quotedCodeText`).
                             takeGroupLine(Self.quotedCodeText(lines[i], level: groupLevel))
                         } else {
                             // Paragraph text keeps the tabs after a marker's
@@ -4776,6 +4776,20 @@ struct MarkdownBlockParser: Sendable {
         var inFence: Bool { fence != nil }
 
         /// Whether a group line whose text (after the markers) is `content`
+        /// is a line of the quote's indented code (1.17): it goes on with
+        /// the open block (blank, or that far in), or opens one. Its text is
+        /// then code, read as written (`quotedCodeText`). Asks only.
+        func readsAsCode(_ content: String) -> Bool {
+            guard fence == nil, !comment.isOpen else { return false }
+            if let columns = codeColumns {
+                return MarkdownRenderer.isBlankLine(content) || MarkdownBlockParser.indentColumns(content) >= columns
+            }
+            guard !endsInParagraph, MarkdownBlockParser.indentColumns(content) >= 4 else { return false }
+            var read = items
+            return read.indentedCodeColumns(content) != nil
+        }
+
+        /// Whether a group line whose text (after the markers) is `content`
         /// is read as a list item where it stands, as the soft-break join
         /// reads it (`MarkdownRenderer.joinSoftBreaksIndexed`): no paragraph
         /// is open, the open one is an item's (any item line ends it), or the
@@ -5258,7 +5272,7 @@ struct MarkdownBlockParser: Sendable {
                 var tip = quote ?? QuoteTip()
                 var comment: HTMLBlockSyntax.CommentBlockReader.Line?
                 var text = MarkdownBlockParser.quoteLineText(content, of: line)
-                if level == quoteLevel, quote?.inFence == true {
+                if level == quoteLevel, quote?.inFence == true || quote?.readsAsCode(String(content)) == true {
                     // A line of the quote's fence is code: its own tabs stay,
                     // as the quote branch keeps them (`expandingQuoteTabs`).
                     let code = MarkdownBlockParser.quoteMarkerLine(line, codeLine: true)

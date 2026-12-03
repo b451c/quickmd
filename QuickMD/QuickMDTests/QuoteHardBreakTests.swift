@@ -1089,6 +1089,10 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("> ```\n> x\n> ```\n>     code", [["code:x", "code:code"]]),
             (">     code\n> ```\n> x\n> ```", [["code:code", "code:x"]]),
             (">      two  \n>     \\x", [["code: two  /\\x"]]),
+            // Its tabs are its own (CommonMark `<pre><code>-⇥x</code></pre>`):
+            // never expanded as a list marker's.
+            ("> a\n>\n>     -\tx", [["text:a", "blank", "code:-\tx"]]),
+            (">\t\tcode", [["code:  code"]]),
             ("> [!NOTE]\n>     code", [["code:code"]]),
             ("> > x\n> >\n> >     code", [["text:x", "blank", "code:code"]]),
         ]
