@@ -1096,8 +1096,8 @@ final class PrintedFormulaTests: XCTestCase {
         }
         XCTAssertFalse(text.unicodeScalars.contains { (0x1D400...0x1D7FF).contains($0.value) }, "no math letter")
         XCTAssertTrue(text.contains("Prose with") && text.contains("Quoted"), "the prose is there")
-        let source = String(decoding: data, as: UTF8.self)
-        XCTAssertFalse(source.localizedCaseInsensitiveContains("Math-"), "no math font embedded")
+        XCTAssertFalse(PDFObjects.fontNames(in: data).contains { $0.localizedCaseInsensitiveContains("Math") },
+                       "no math font embedded")
         XCTAssertGreaterThanOrEqual(try pages(data).flatMap(placeholders).count, 6, "every formula a placeholder")
     }
 
@@ -1131,24 +1131,27 @@ final class PrintedFormulaTests: XCTestCase {
     /// copy, the first (glyph by glyph) and the others (its form), is the
     /// formula's own picture in its place.
     func testWhatAPageRepeatsIsWrittenOnce() async throws {
-        func forms(_ data: Data) -> Int {
-            String(decoding: data, as: UTF8.self).components(separatedBy: "/Subtype /Form").count - 1
-        }
+        let forms = PDFObjects.forms(in:)
         let none = try await export("A line here.", options())
         let one = try await export("A $x^2 + y^2$ here.", options())
-        let many = try await export((1...120).map { "Line \($0) has $x^2 + y^2$ here." }.joined(separator: "\n\n"),
-                                    options())
+        let copies = (1...120).map { "Line \($0) has $x^2 + y^2$ here." }.joined(separator: "\n\n")
+        let many = try await export(copies, options())
         let plain = try await export((1...120).map { "Line \($0) has here." }.joined(separator: "\n\n"), options())
         let glyphs = forms(one) - forms(none)
         XCTAssertLessThanOrEqual(glyphs, 1, "printed once: paths (a form only for the 2 it repeats)")
         XCTAssertEqual(forms(many) - forms(plain), glyphs + 1, "printed again: one form of its own, however many copies")
-        let perFormula = Double(many.count - plain.count) / 120
-        XCTAssertLessThan(perFormula, 300, "bytes per copy")
+        // What a copy costs, against the same document written as outlines
+        // only (every copy glyph by glyph): a placement, not its outlines.
+        PrintedFormula.printsNoFormsForTesting = true
+        let outlines = try await export(copies, options())
+        PrintedFormula.printsNoFormsForTesting = false
+        XCTAssertEqual(forms(outlines), forms(plain), "the outlines-only writing has no form")
+        XCTAssertLessThan(Double(many.count - plain.count), Double(outlines.count - plain.count) / 5,
+                          "a copy costs under a fifth of its outlines")
         // Its ink in sRGB, as the page's text: a grey of its own (the
         // palette's black, or a form's default) wrote a 3 KB profile.
         for (name, data) in [("one", one), ("many", many)] {
-            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("/Alternate /DeviceGray"),
-                           "\(name): no grey profile")
+            XCTAssertFalse(PDFObjects.iccComponents(in: data).contains(1), "\(name): no grey profile")
         }
         let typeset = try inline("x^2 + y^2")
         var drawn = 0
@@ -1177,16 +1180,26 @@ final class PrintedFormulaTests: XCTestCase {
             // The placeholders (clear); the emoji pictures are the others.
             let found = PrintedPictures.pictures(on: page).filter(\.isClear).map(\.rect)
             XCTAssertEqual(found.count, 2)
+            // Coloured (not grey) pixels: inside the emoji's own box only —
+            // the formula's letters and the page are grey in both looks.
+            let typeset = try inline("\\text{a😀b}")
+            let span = try XCTUnwrap(TypesetLines.span(of: "😀", in: typeset), "the emoji's line")
             for rect in found {
                 let picture = try raster(page, rect, background: ground)
-                var warm = 0
+                let scale = rect.width / typeset.size.width * 4
+                let box = Int(((span.lowerBound - 1) * scale).rounded(.down))...Int(((span.upperBound + 1) * scale)
+                    .rounded(.up))
+                var inside = 0, outside = 0
                 for y in 0..<picture.height {
                     for x in 0..<picture.width {
                         let p = picture.pixel(x, y)
-                        if p.r > 0.75, p.g > 0.45, p.b < 0.35 { warm += 1 }
+                        guard max(p.r, p.g, p.b) - min(p.r, p.g, p.b) > 0.25 else { continue }
+                        if box.contains(x) { inside += 1 } else { outside += 1 }
                     }
                 }
-                XCTAssertGreaterThan(warm, 400, "the emoji's warm ink inside the formula at \(rect)")
+                let area = Double((span.upperBound - span.lowerBound) * scale) * Double(picture.height)
+                XCTAssertGreaterThan(Double(inside), area * 0.2, "the emoji's colours in its box at \(rect)")
+                XCTAssertEqual(outside, 0, "no colour where the letters are, at \(rect)")
             }
             // The second, placed as the formula's form, as the first.
             XCTAssertLessThan(differing(try raster(page, found[0], background: ground),
@@ -1385,5 +1398,297 @@ private extension PDFDocument {
         (0..<pageCount).flatMap { index in
             (page(at: index)?.annotations ?? []).filter { $0.type == "Link" }.compactMap { $0.url?.absoluteString }
         }
+    }
+}
+
+/// Where a typeset formula's lines are (shared by the print tests and
+/// `MathEngineTests`).
+enum TypesetLines {
+    /// The x span (points, in the formula's image) of the first line that
+    /// holds `text`: its pen position and advance.
+    static func span(of text: String, in typeset: MathFormula.Typeset) -> ClosedRange<CGFloat>? {
+        func find(_ display: MTDisplay, at origin: CGPoint) -> ClosedRange<CGFloat>? {
+            let position = CGPoint(x: origin.x + display.position.x, y: origin.y + display.position.y)
+            if let line = display as? MTCTLineDisplay {
+                return (line.attributedString?.string ?? "").contains(text)
+                    ? position.x...(position.x + line.width) : nil
+            }
+            for child in MathFormula.children(of: display) {
+                if let found = find(child, at: position) { return found }
+            }
+            return nil
+        }
+        return find(typeset.display, at: .zero)
+    }
+}
+
+/// What a PDF holds, read through Core Graphics' own parser (`CGPDFDocument`,
+/// `CGPDFScanner`) — never the writer's spelling of it: a test pins roles,
+/// and how an OS's PDF writer spells an object, compresses a stream or
+/// names a resource is not one (constraint 28). Shared by the print tests
+/// and `MathEngineTests`.
+enum PDFObjects {
+    /// The document's pages and every form XObject they use — directly or
+    /// inside another form — each once, however many resources name it:
+    /// `(stream, its resources)`; a page's stream is nil (its content).
+    /// A page (`form` nil), or a form used on `page` (the first page that
+    /// uses it).
+    private typealias Content = (page: CGPDFPage, form: CGPDFStreamRef?, resources: CGPDFDictionaryRef?)
+
+    private static func contents(of document: CGPDFDocument) -> [Content] {
+        var result: [Content] = []
+        var seen = Set<CGPDFStreamRef>()
+        func forms(in resources: CGPDFDictionaryRef?, on page: CGPDFPage) {
+            var objects: CGPDFDictionaryRef?
+            guard let resources, CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return }
+            var found: [CGPDFStreamRef] = []
+            CGPDFDictionaryApplyBlock(objects, { _, value, _ in
+                var stream: CGPDFStreamRef?, subtype: UnsafePointer<CChar>?
+                if CGPDFObjectGetValue(value, .stream, &stream), let stream,
+                   let dictionary = CGPDFStreamGetDictionary(stream),
+                   CGPDFDictionaryGetName(dictionary, "Subtype", &subtype), let subtype,
+                   String(cString: subtype) == "Form" {
+                    found.append(stream)
+                }
+                return true
+            }, nil)
+            for stream in found where seen.insert(stream).inserted {
+                var own: CGPDFDictionaryRef?
+                if let dictionary = CGPDFStreamGetDictionary(stream) {
+                    _ = CGPDFDictionaryGetDictionary(dictionary, "Resources", &own)
+                }
+                result.append((page, stream, own))
+                forms(in: own, on: page)
+            }
+        }
+        for index in 0..<document.numberOfPages {
+            guard let page = document.page(at: index + 1), let dictionary = page.dictionary else { continue }
+            var resources: CGPDFDictionaryRef?
+            _ = CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
+            result.append((page, nil, resources))
+            forms(in: resources, on: page)
+        }
+        return result
+    }
+
+    private static func document(_ data: Data) -> CGPDFDocument? {
+        CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) }
+    }
+
+    /// How many form XObjects the pages use (each once).
+    static func forms(in data: Data) -> Int {
+        guard let document = document(data) else { return -1 }
+        return contents(of: document).filter { $0.form != nil }.count
+    }
+
+    /// The fonts the pages and their forms use (each resource once): what
+    /// text the PDF can hold.
+    static func fontNames(in data: Data) -> [String] {
+        guard let document = document(data) else { return [] }
+        var names: [String] = []
+        for content in contents(of: document) {
+            var fonts: CGPDFDictionaryRef?
+            guard let resources = content.resources, CGPDFDictionaryGetDictionary(resources, "Font", &fonts),
+                  let fonts else { continue }
+            CGPDFDictionaryApplyBlock(fonts, { key, value, _ in
+                var font: CGPDFDictionaryRef?, base: UnsafePointer<CChar>?
+                if CGPDFObjectGetValue(value, .dictionary, &font), let font,
+                   CGPDFDictionaryGetName(font, "BaseFont", &base), let base {
+                    names.append(String(cString: base))
+                } else {
+                    names.append(String(cString: key))
+                }
+                return true
+            }, nil)
+        }
+        return names
+    }
+
+    /// The number of components of every ICC-based colour space the pages
+    /// and their forms use — named in their resources, a form's group, an
+    /// image's own (1: a grey profile of its own).
+    static func iccComponents(in data: Data) -> [Int] {
+        guard let document = document(data) else { return [] }
+        var components: [Int] = []
+        func icc(_ array: CGPDFArrayRef) {
+            var name: UnsafePointer<CChar>?, stream: CGPDFStreamRef?, count: CGPDFInteger = 0
+            if CGPDFArrayGetName(array, 0, &name), let name, String(cString: name) == "ICCBased",
+               CGPDFArrayGetStream(array, 1, &stream), let stream,
+               let dictionary = CGPDFStreamGetDictionary(stream),
+               CGPDFDictionaryGetInteger(dictionary, "N", &count) {
+                components.append(count)
+            }
+        }
+        func space(in dictionary: CGPDFDictionaryRef, _ key: String) {
+            var array: CGPDFArrayRef?
+            if CGPDFDictionaryGetArray(dictionary, key, &array), let array { icc(array) }
+        }
+        for content in contents(of: document) {
+            if let form = content.form, let dictionary = CGPDFStreamGetDictionary(form) {
+                var group: CGPDFDictionaryRef?
+                if CGPDFDictionaryGetDictionary(dictionary, "Group", &group), let group { space(in: group, "CS") }
+            }
+            guard let resources = content.resources else { continue }
+            var spaces: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(resources, "ColorSpace", &spaces), let spaces {
+                CGPDFDictionaryApplyBlock(spaces, { _, value, _ in
+                    var array: CGPDFArrayRef?
+                    if CGPDFObjectGetValue(value, .array, &array), let array { icc(array) }
+                    return true
+                }, nil)
+            }
+            var objects: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects {
+                CGPDFDictionaryApplyBlock(objects, { _, value, _ in
+                    var stream: CGPDFStreamRef?
+                    if CGPDFObjectGetValue(value, .stream, &stream), let stream,
+                       let dictionary = CGPDFStreamGetDictionary(stream) { space(in: dictionary, "ColorSpace") }
+                    return true
+                }, nil)
+            }
+        }
+        return components
+    }
+
+    /// Every part of a path the pages and their forms FILL that has no area
+    /// (a subpath whose points are on one spot or one line — a mark, alone
+    /// or among a glyph's contours): the fill alpha it is painted at — the
+    /// `ca` of the graphics state in force, 1 when none is set. The PDF
+    /// rules let a reader paint such a part as device pixels (Ghostscript
+    /// does: a dot), so one that is not at alpha 0 is ink outside the glyphs.
+    static func fillsOfNoArea(in data: Data) -> [CGFloat] {
+        guard let document = document(data), let table = CGPDFOperatorTableCreate() else { return [] }
+        defer { CGPDFOperatorTableRelease(table) }
+        final class Scan {
+            var alpha: CGFloat = 1
+            var saved: [CGFloat] = []
+            /// The finished subpaths' boxes, and the one being drawn with
+            /// its segment count (a lone move paints nothing).
+            var subpaths: [CGRect] = []
+            var current: (box: CGRect, segments: Int)?
+            var fills: [CGFloat] = []
+            func move(_ point: CGPoint) {
+                finish()
+                current = (CGRect(origin: point, size: .zero), 0)
+            }
+            func segment(_ points: [CGPoint]) {
+                var drawn = current ?? (CGRect(origin: points[0], size: .zero), 0)
+                for point in points { drawn.box = drawn.box.union(CGRect(origin: point, size: .zero)) }
+                drawn.segments += 1
+                current = drawn
+            }
+            func finish() {
+                if let current, current.segments > 0 { subpaths.append(current.box) }
+                current = nil
+            }
+            func fill() {
+                finish()
+                fills += subpaths.filter { $0.width == 0 || $0.height == 0 }.map { _ in alpha }
+                subpaths = []
+            }
+            func discard() {
+                subpaths = []
+                current = nil
+            }
+        }
+        CGPDFOperatorTableSetCallback(table, "q") { _, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            scan.saved.append(scan.alpha)
+        }
+        CGPDFOperatorTableSetCallback(table, "Q") { _, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            if let last = scan.saved.popLast() { scan.alpha = last }
+        }
+        CGPDFOperatorTableSetCallback(table, "gs") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var name: UnsafePointer<CChar>?
+            guard CGPDFScannerPopName(scanner, &name), let name,
+                  let object = CGPDFContentStreamGetResource(CGPDFScannerGetContentStream(scanner), "ExtGState", name)
+            else { return }
+            var state: CGPDFDictionaryRef?, alpha: CGPDFReal = 1
+            if CGPDFObjectGetValue(object, .dictionary, &state), let state,
+               CGPDFDictionaryGetNumber(state, "ca", &alpha) {
+                scan.alpha = alpha
+            }
+        }
+        CGPDFOperatorTableSetCallback(table, "m") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var v = [CGPDFReal](repeating: 0, count: 2)
+            for i in (0..<2).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+            scan.move(CGPoint(x: v[0], y: v[1]))
+        }
+        CGPDFOperatorTableSetCallback(table, "l") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var v = [CGPDFReal](repeating: 0, count: 2)
+            for i in (0..<2).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+            scan.segment([CGPoint(x: v[0], y: v[1])])
+        }
+        for op in ["v", "y"] {
+            CGPDFOperatorTableSetCallback(table, op) { scanner, info in
+                let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+                var v = [CGPDFReal](repeating: 0, count: 4)
+                for i in (0..<4).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+                scan.segment([CGPoint(x: v[0], y: v[1]), CGPoint(x: v[2], y: v[3])])
+            }
+        }
+        CGPDFOperatorTableSetCallback(table, "c") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var v = [CGPDFReal](repeating: 0, count: 6)
+            for i in (0..<6).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+            scan.segment([CGPoint(x: v[0], y: v[1]), CGPoint(x: v[2], y: v[3]), CGPoint(x: v[4], y: v[5])])
+        }
+        CGPDFOperatorTableSetCallback(table, "h") { _, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            if let current = scan.current { scan.segment([current.box.origin]) }
+        }
+        CGPDFOperatorTableSetCallback(table, "re") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var v = [CGPDFReal](repeating: 0, count: 4)
+            for i in (0..<4).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+            scan.move(CGPoint(x: v[0], y: v[1]))
+            scan.segment([CGPoint(x: v[0] + v[2], y: v[1] + v[3])])
+            scan.finish()
+        }
+        for op in ["f", "F", "f*", "B", "B*", "b", "b*"] {
+            CGPDFOperatorTableSetCallback(table, op) { _, info in
+                Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue().fill()
+            }
+        }
+        for op in ["n", "S", "s"] {
+            CGPDFOperatorTableSetCallback(table, op) { _, info in
+                Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue().discard()
+            }
+        }
+        var fills: [CGFloat] = []
+        for content in contents(of: document) {
+            let pageStream = CGPDFContentStreamCreateWithPage(content.page)
+            defer { CGPDFContentStreamRelease(pageStream) }
+            let stream: CGPDFContentStreamRef
+            if let form = content.form {
+                guard let resources = content.resources else {
+                    fills += Self.noAreaFillsWithoutResources(form)
+                    continue
+                }
+                stream = CGPDFContentStreamCreateWithStream(form, resources, pageStream)
+            } else {
+                stream = CGPDFContentStreamRetain(pageStream)
+            }
+            let state = Scan()
+            let scanner = CGPDFScannerCreate(stream, table, Unmanaged.passUnretained(state).toOpaque())
+            CGPDFScannerScan(scanner)
+            CGPDFScannerRelease(scanner)
+            CGPDFContentStreamRelease(stream)
+            fills += state.fills
+        }
+        return fills
+    }
+
+    /// A form without resources (none of ours: every Core Graphics form
+    /// names its colour space): reported as one fill at alpha 1 when it has
+    /// content, so the check never passes by not reading it.
+    private static func noAreaFillsWithoutResources(_ form: CGPDFStreamRef) -> [CGFloat] {
+        var format = CGPDFDataFormat.raw
+        guard let data = CGPDFStreamCopyData(form, &format) as Data?, !data.isEmpty else { return [] }
+        return [1]
     }
 }

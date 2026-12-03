@@ -637,6 +637,9 @@ enum PrintedFormula {
     /// paths.
     static func printsGlyphForms(into context: CGContext) {
         guard MTDisplay.glyphOutlineCache != nil else { return }
+        #if DEBUG
+        if printsNoFormsForTesting { return }
+        #endif
         MTDisplay.glyphForms = MTDisplay.GlyphForms(context: context)
         formulaForms = FormulaForms(context: context)
     }
@@ -644,6 +647,12 @@ enum PrintedFormula {
     /// The print job's formula forms, for the PDF context its pages are
     /// drawn into (`printsGlyphForms(into:)`); nil outside a job.
     static var formulaForms: FormulaForms?
+
+    #if DEBUG
+    /// Tests only: an export writes every formula as its outlines, glyph by
+    /// glyph, as outside a job — what the forms are measured against.
+    static var printsNoFormsForTesting = false
+    #endif
 
     /// Each formula a document prints AGAIN — the same source, size, colours
     /// (`FormulaKey`) — drawn once as outlines into a layer of the pages' PDF
