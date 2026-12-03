@@ -11,8 +11,8 @@ import AppKit
 ///   Its strings are the release's, byte for byte (`BodyLeading.make`
 ///   returns nil);
 /// - `comfortable`: every line of body text 1.4 × the body size tall, to
-///   a whole point (20 pt at 14 pt), and 0.25 × the body size between list items
-///   (3.5 pt) — `BodyLeading`. The DEFAULT (owner, 2026-12-03): everyone
+///   a whole point (20 pt at 14 pt), and 0.25 × the body size between list items,
+///   to a whole point (4 pt) — `BodyLeading`. The DEFAULT (owner, 2026-12-03): everyone
 ///   who has not chosen reads Comfortable, after an update too — no
 ///   migration, no marker.
 ///
@@ -80,15 +80,20 @@ enum BodySpacing: String, CaseIterable, Sendable {
 ///   puts the extra ABOVE the glyphs;
 /// - every run of the line is raised by half the extra (`baselineOffset`),
 ///   so the glyphs sit in the middle of the taller line box.
-/// Both are WHOLE points (owner, 2026-12-03, variant W): text and its
-/// underline then move by the same whole number of points, so AppKit draws
+/// Both are WHOLE points (owner, 2026-12-03, variant W), and so is the item
+/// gap below (2026-12-03, rev-s2): text and its underline then move by the
+/// same whole number of points — wherever a line starts, after any number
+/// of items — so AppKit draws
 /// a link's underline as far below the glyphs as in Compact on every line,
 /// at every zoom, on 1× and 2× screens. Half-point line heights or raises
 /// put it a device pixel into the glyphs (AppKit rounds the underline its
 /// own way: 125 of 792 measured cases — 12 body fonts × 11 zoom steps ×
 /// 1×/2× × wrapped link, list item, formula — even with a measured
 /// correction; 12 with whole points, all where Compact itself splits a
-/// formula's underline). Never reintroduce half-point line heights. A
+/// formula's underline; a half-point item gap put every other item of a
+/// tight list of wrapped links on a half point, and at 125 % on a 1× screen
+/// its underlines a pixel into the glyphs). Never reintroduce half points
+/// in a line height, a raise or the item gap. A
 /// formula or a font taller than the line keeps its own height (no maximum
 /// is set), and a font whose own line is already as tall gets nothing.
 /// Not `lineHeightMultiple` (it multiplies a formula's line too), not
@@ -149,7 +154,7 @@ final class BodyLeading: @unchecked Sendable {
     let body: Line?
     /// The footnote list's notes: 12 pt × zoom.
     let footnote: Line?
-    /// Above every list item line (0: none).
+    /// Above every list item line (0: none); whole points.
     let itemGap: CGFloat
 
     private init(body: Line?, footnote: Line?, itemGap: CGFloat) {
@@ -173,7 +178,7 @@ final class BodyLeading: @unchecked Sendable {
         cacheLock.unlock()
         let made = BodyLeading(body: line(fontSize: 14 * fontScale, spacing: spacing, fonts: fonts),
                                footnote: line(fontSize: 12 * fontScale, spacing: spacing, fonts: fonts),
-                               itemGap: halfPoints(spacing.itemGapMultiple * 14 * fontScale))
+                               itemGap: (spacing.itemGapMultiple * 14 * fontScale).rounded())
         cacheLock.lock()
         if cache.count >= 64 { cache.removeAll() }
         cache[key] = made
@@ -213,10 +218,6 @@ final class BodyLeading: @unchecked Sendable {
         }
         return Line(height: height, baselineOffset: offset, plain: container(plain), rule: container(rule))
     }
-
-    /// To the nearest half point: the item gap only (it moves whole lines,
-    /// never a line's text against its underline).
-    static func halfPoints(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
 
     /// What a drawn line is, as far as the spacing goes.
     enum Kind {

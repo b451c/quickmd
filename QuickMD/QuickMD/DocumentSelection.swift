@@ -274,8 +274,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// Comfortable: the space above a list item, its `paragraphSpacingBefore`,
     /// `BodyLeading`), as vertical spans moved by `originY`. AppKit's rects
     /// of a selection that runs over several lines take each line's whole
-    /// fragment, that space included (measured: 23.5 pt for a 20 pt item
-    /// line under a 3.5 pt gap); the selection leaves it out, as it leaves
+    /// fragment, that space included (24 pt for a 20 pt item line under a
+    /// 4 pt gap); the selection leaves it out, as it leaves
     /// out the space between two blocks, so every selected line is its line
     /// box with its glyphs in the middle. Only a line whose style has a
     /// minimum height — a Comfortable body line — is asked: compact text (a

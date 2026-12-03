@@ -26,7 +26,9 @@ final class BodySpacingTests: XCTestCase {
         displayHeight: { _, _, _ in 40 }
     )
 
-    private static func halfPoints(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
+    /// The item gap, from the definition: 0.25 × the body size, to a whole
+    /// point (4 pt at 100 %).
+    private static func itemGap(zoom: CGFloat) -> CGFloat { (0.25 * 14 * zoom).rounded() }
 
     /// What a followed line at `size` must be, from the definition: its box,
     /// the font's own line and how far its glyphs are raised.
@@ -307,14 +309,14 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// The item gap: 0.25 × the body size (half points) above every list
+    /// The item gap: 0.25 × the body size (whole points) above every list
     /// item but a row's first — nested items, tasks and items in a quote
     /// too — never above a wrapped line, an item's later paragraph or a rule;
     /// and it is no part of the line box (`used`), which a selection, a code
     /// chip and a search hit fill.
     func testListItemsAreSeparatedByTheItemGapOnly() {
         for zoom in Self.zooms {
-            let gap = Self.halfPoints(0.25 * 14 * zoom)
+            let gap = Self.itemGap(zoom: zoom)
             for (block, string) in shown(Self.bodyDocument, .comfortable, zoom: zoom) {
                 let drawn = lines(of: string, width: 300 * zoom)
                 for (index, line) in drawn.enumerated() {
@@ -668,7 +670,7 @@ final class BodySpacingTests: XCTestCase {
     func testSelectionChipsAndSearchHitsFillTheLineBox() {
         for zoom in Self.zooms {
             let line = expected(size: 14 * zoom)
-            let gap = Self.halfPoints(0.25 * 14 * zoom)
+            let gap = Self.itemGap(zoom: zoom)
             // At the top level and in a quote (whose list is drawn as one).
             for markdown in ["- first `chip` item\n- second item", "> - first `chip` item\n> - second item"] {
                 guard let (_, string) = shown(markdown, .comfortable, zoom: zoom).first else {
@@ -714,12 +716,14 @@ final class BodySpacingTests: XCTestCase {
         return families.filter { $0.isEmpty || available.contains($0) }
     }
 
-    /// Comfortable's line height and raise are WHOLE points at every zoom
-    /// step of the app, in every pinned body font and for footnotes, from
-    /// the code's own numbers: text and its underline then move by the same
-    /// whole points, so AppKit draws the underline as in Compact (owner,
-    /// 2026-12-03, variant W). The item gap stays on half points: it moves
-    /// whole lines, never text against its underline.
+    /// Comfortable's line height, raise and item gap are WHOLE points at
+    /// every zoom step of the app, in every pinned body font and for
+    /// footnotes, from the code's own numbers: text and its underline then
+    /// move by the same whole points wherever a line starts, so AppKit draws
+    /// the underline as in Compact (owner, 2026-12-03, variant W; the item
+    /// gap since rev-s2: on half points it put every other item of a tight
+    /// list of wrapped links a pixel off at 125 % on a 1× screen). And in a
+    /// list, every item's line starts on a whole point.
     func testLinesAndRaisesAreWholePointsAtEveryZoom() {
         for family in Self.installed(Self.pinnedFamilies) {
             for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
@@ -732,7 +736,19 @@ final class BodySpacingTests: XCTestCase {
                     XCTAssertEqual(line.baselineOffset, line.baselineOffset.rounded(), "raise \(label)")
                     XCTAssertGreaterThan(line.baselineOffset, 0, label)
                 }
-                XCTAssertEqual(leading.itemGap, (0.25 * 14 * zoom * 2).rounded() / 2, label)
+                XCTAssertEqual(leading.itemGap, leading.itemGap.rounded(), "item gap \(label)")
+                XCTAssertEqual(leading.itemGap, Self.itemGap(zoom: zoom), label)
+            }
+        }
+        let items = (1...6).map { "- item \($0) " + String(repeating: "and more words ", count: $0) }
+            .joined(separator: "\n")
+        for zoom in [1.0, 1.25] as [CGFloat] {
+            guard let (_, string) = shown(items, .comfortable, zoom: zoom).first else { return XCTFail() }
+            let drawn = lines(of: string, width: 300 * zoom)
+            XCTAssertGreaterThan(drawn.count, 6)
+            for line in drawn {
+                XCTAssertEqual(line.used.minY, line.used.minY.rounded(), "\(line.text) @\(zoom)")
+                XCTAssertEqual(line.fragment.minY, line.fragment.minY.rounded(), "\(line.text) @\(zoom)")
             }
         }
     }
@@ -745,8 +761,12 @@ final class BodySpacingTests: XCTestCase {
     /// construction when the line and the raise are whole points (text and
     /// underline move together); the pin is there for the day a half-point
     /// line comes back (measured then: 125 of 792 cases a pixel off, even
-    /// with a correction). Cases: a wrapped link, a link in a list item, and
-    /// a link with formulas as tall as a lowercase letter (their underline
+    /// with a correction; a half-point item gap: every other item of a tight
+    /// list of wrapped links at 125 % on 1×). Cases: a wrapped link, a link
+    /// in a list item, tight items that are each a wrapped link (a list of
+    /// two, and one of three with a nested item: the second item starts
+    /// after the first one's gap), and a link with formulas as tall as a
+    /// lowercase letter (their underline
     /// is ours, from the drawn baseline: a pixel off the text's splits the
     /// band and loses the line here). Not pinned: formulas in Baskerville,
     /// Gill Sans and Hoefler Text, where Compact itself splits the underline
@@ -756,7 +776,11 @@ final class BodySpacingTests: XCTestCase {
     func testALinkUnderlineSitsAsInCompact() {
         let words = Array(repeating: "xxxx xxx", count: 14).joined(separator: " ")
         let withFormulas = Array(repeating: "xxxx $x$ xxx", count: 12).joined(separator: " ")
+        let item = Array(repeating: "xxxx xxx", count: 8).joined(separator: " ")
         let cases = ["[" + words + "](https://e.com)", "- [" + words + "](https://e.com)",
+                     "- [" + item + "](https://e.com)\n- [" + item + "](https://e.com)",
+                     "- [" + item + "](https://e.com)\n  - [" + item + "](https://e.com)\n- [" + item
+                        + "](https://e.com)",
                      "[" + withFormulas + "](https://e.com)"]
         for family in Self.installed(Self.pinnedFamilies) {
             for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
@@ -807,10 +831,15 @@ final class BodySpacingTests: XCTestCase {
         // The middle of the column: past a list item's marker and hang,
         // short of where a wrapped line may end.
         let columns = Int(width * scale * 0.3)..<Int(width * scale * 0.6)
+        // The red byte of each pixel, read in place (black ink on white: one
+        // channel is the coverage); `colorAt` per pixel made this pin a
+        // minute slower.
+        guard let pixels = bitmap.bitmapData, bitmap.samplesPerPixel == 4, bitmap.bitsPerSample == 8 else { return [] }
+        let rowBytes = bitmap.bytesPerRow
         let coverage: [Double] = (0..<bitmap.pixelsHigh).map { y in
-            columns.reduce(0.0) { sum, x in
-                sum + 1 - Double(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 1)
-            } / Double(columns.count)
+            var ink = 0
+            for x in columns { ink += 255 - Int(pixels[y * rowBytes + x * 4]) }
+            return Double(ink) / 255 / Double(columns.count)
         }
         var gaps: [Int] = []
         var y = 0
