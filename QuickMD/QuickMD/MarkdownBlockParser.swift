@@ -4733,11 +4733,15 @@ struct MarkdownBlockParser: Sendable {
         /// Whether a group line whose text (after the markers) is `content`
         /// is read as a list item where it stands, as the soft-break join
         /// reads it (`MarkdownRenderer.joinSoftBreaksIndexed`): no paragraph
-        /// is open, the open one is an item's (any item line ends it), or the
-        /// marker may interrupt a paragraph (CommonMark: a bullet or `1.`).
-        /// Otherwise its marker's shape is paragraph text (`> foo⏎> 2.⇥bar`).
+        /// is open, the marker may interrupt a paragraph (CommonMark: a
+        /// bullet or `1.`), or it stands left of the open paragraph's item's
+        /// text (the next item). Otherwise its marker's shape is paragraph
+        /// text — after a plain paragraph (`> foo⏎> 2.⇥bar`), an item's later
+        /// one (`> 1. a⏎>⏎>    foo⏎>    2.⇥bar`) and an item's own alike.
         func readsAsItem(_ content: String) -> Bool {
-            !endsInParagraph || items.openParagraphColumn > 0 || MarkdownRenderer.canInterruptParagraph(content)
+            guard endsInParagraph, !MarkdownRenderer.canInterruptParagraph(content) else { return true }
+            guard let marker = MarkdownRenderer.listMarker(content) else { return items.openParagraphColumn > 0 }
+            return marker.column < items.openParagraphColumn
         }
 
         /// The text column of the quoted list item a group line whose text

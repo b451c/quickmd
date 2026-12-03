@@ -669,8 +669,12 @@ struct MarkdownRenderer: Sendable {
                     // CommonMark: only a bullet or an ordered item numbered 1
                     // may interrupt a paragraph. `1984. A year` after
                     // paragraph text is more of that text — drawn, copied and
-                    // searched as such.
-                    : inPlainParagraph && !canInterruptParagraph(line)
+                    // searched as such — and so is `2. b` inside an item's
+                    // own paragraph (`1. a⏎   2. b` is "a 2. b": a nested
+                    // list would interrupt it; until the review a nested
+                    // item). Left of that item's text it is the next item.
+                    : (inPlainParagraph || (inParagraph && outer.column >= itemColumn))
+                        && !canInterruptParagraph(line)
                 if isText {
                     if openParagraph {
                         joined[joined.count - 1].line += " " + continuationText(text)

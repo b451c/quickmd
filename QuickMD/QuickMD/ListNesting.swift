@@ -203,9 +203,11 @@ struct ListNesting {
             isItem = outer.isEmpty
                 ? !MarkdownRenderer.emptyItemContinuesParagraph(indent: indent, inParagraph: paragraphOpen,
                                                                 ownerColumn: paragraphItemColumn)
-                // Only a bullet or an item numbered 1 may interrupt a plain
-                // paragraph — one the line is inside (`itemLeavesParagraph`).
-                : !(paragraphOpen && plainParagraph && indent >= paragraphItemColumn
+                // Only a bullet or an item numbered 1 may interrupt a
+                // paragraph the line is inside (`itemLeavesParagraph`) — a
+                // plain one or an item's own (`1. a⏎   2. b` is "a 2. b",
+                // CommonMark; the joining reads it so too).
+                : !(paragraphOpen && indent >= paragraphItemColumn
                     && !MarkdownRenderer.canInterruptParagraph(line))
         } else {
             isItem = false

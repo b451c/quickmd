@@ -976,6 +976,12 @@ final class QuoteListTests: XCTestCase {
         }
         XCTAssertEqual(lines(try quoteBody("> foo\n> 2.\tbar")), ["foo 2.\tbar"])
         XCTAssertEqual(try stored("> [!NOTE]\n> 2.\tbar"), "2.    bar")
+        // Inside an item's paragraph — a later one, or its own — `2.` is
+        // that paragraph's text too, its tab kept (fix/parser-small review:
+        // the later one's was expanded, the own one's an item).
+        XCTAssertTrue(try stored("> 1. a\n>\n>    foo\n>    2.\tbar").hasSuffix("2.\tbar"))
+        XCTAssertTrue(try stored("> 1. a\n>    2.\tb").hasSuffix("2.\tb"))
+        XCTAssertEqual(lines(try quoteBody("> 1. a\n>    2. b")), ["1. a 2. b"])
         XCTAssertEqual(parse("> > foo\n> 2.\tbar").compactMap { block -> String? in
             if case .blockquote(let content, _) = block.content { return content }
             return nil
