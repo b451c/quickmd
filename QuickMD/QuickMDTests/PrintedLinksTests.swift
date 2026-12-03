@@ -1219,11 +1219,17 @@ final class PrintedLinksTests: XCTestCase {
     /// exactly the unit `PrintedLinks.units` lists for a heading
     /// (`renderHeader`): every link gets one annotation over its own words,
     /// the marker none. Also in a nested item, as an item's later block,
-    /// and in a heading row that goes to the next page with the item after it.
+    /// and in a heading row that goes to the next page with the item after it
+    /// (a page end where the row fits alone, not with that item).
     func testALinkInAHeadingInAListItemIsAnnotatedOverItsWords() async throws {
-        let filler = (1...36).map { "Filler line \($0) to bring the next row to the page's end." }
-            .joined(separator: "\n\n")
-        let markdown = """
+        /// This test's document: `size` quarters of filler before the moved
+        /// row — `size / 4` paragraphs, the last `size % 4` × 12 words longer
+        /// (a line or two more: steps finer than the item after the row) and
+        /// ending in "fillend" — and the item after the row or not.
+        func document(_ size: Int, next: Bool) -> String {
+            var filler = (1...size / 4).map { "Filler line \($0) to bring the next row to the page's end." }
+            filler[filler.count - 1] += String(repeating: " more", count: size % 4 * 12) + " fillend."
+            return """
             - ## [Title](https://example.com/t) and text
             - next
 
@@ -1237,12 +1243,23 @@ final class PrintedLinksTests: XCTestCase {
             - outer
               - #### Nested [delta](https://example.com/d) row
 
-            \(filler)
+            \(filler.joined(separator: "\n\n"))
 
             - ## Moved [epsilon](https://example.com/e) row
-            - the item after it
-            """
-        let pdf = try await export(markdown)
+            """ + (next ? "\n- the item after it" : "")
+        }
+        // The least filler that sends the row to the fourth page (searched,
+        // not written down: where a page ends moves with the fonts' metrics).
+        var (least, most) = (80, 240)
+        while least < most {
+            let size = (least + most) / 2
+            if try line(of: "Moved", in: await export(document(size, next: true))).page >= 3 {
+                most = size
+            } else {
+                least = size + 1
+            }
+        }
+        let pdf = try await export(document(least, next: true))
         let found = links(in: pdf)
         let expected: [(url: String, words: String)] = [("t", "Title"), ("a", "alpha"), ("b", "beta"),
                                                         ("c", "gamma"), ("d", "delta"), ("e", "epsilon")]
@@ -1253,11 +1270,15 @@ final class PrintedLinksTests: XCTestCase {
             let place = try XCTUnwrap(places(of: want.words, in: pdf).first, want.words)
             XCTAssertTrue(covers(link, place), "\(want.url): on the page and line its words are on")
         }
-        // The moved row: on the page after the filler, with the item after it.
+        // The moved row: on the page after the filler's end, with the item
+        // after it — and without that item it stays on the filler's page.
         let moved = try XCTUnwrap(found.last)
-        let after = try line(of: "the item after it", in: pdf)
-        XCTAssertGreaterThan(pdf.pageCount, 1)
-        XCTAssertEqual(moved.page, after.page, "the row and its annotation went with the item after it")
+        let fillerEnd = try line(of: "fillend", in: pdf)
+        XCTAssertEqual(moved.page, fillerEnd.page + 1, "the row and its annotation went to the next page")
+        XCTAssertEqual(moved.page, try line(of: "the item after it", in: pdf).page, "with the item after it")
+        let alone = try await export(document(least, next: false))
+        XCTAssertEqual(try line(of: "Moved", in: alone).page, try line(of: "fillend", in: alone).page,
+                       "alone, the row fits on the filler's last page")
     }
 
     /// A heading row whose title is one link taller than a page is cut
