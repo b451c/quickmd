@@ -63,29 +63,6 @@ final class PrintedTextTests: XCTestCase {
         return try words(in: data, file: file, line: line)
     }
 
-    /// `view` drawn by ImageRenderer into a PDF page as the page loop draws a
-    /// block — the context translated to `origin` (the page's margin plus the
-    /// block's place) — every word's ink.
-    private func printedWords(_ view: some View, origin: CGPoint = .zero) throws -> [Word] {
-        let data = NSMutableData()
-        let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        var context: CGContext?
-        ImageRenderer(content: view).render { size, draw in
-            var box = CGRect(x: 0, y: 0, width: size.width + 2 * origin.x, height: size.height + 2 * origin.y)
-            guard let pdf = CGContext(consumer: consumer, mediaBox: &box, nil) else { return }
-            pdf.beginPDFPage(nil)
-            // The page loop clips every block to its own rect first.
-            pdf.clip(to: CGRect(origin: origin, size: size))
-            pdf.translateBy(x: origin.x, y: origin.y)
-            draw(pdf)
-            pdf.endPDFPage()
-            pdf.closePDF()
-            context = pdf
-        }
-        XCTAssertNotNil(context)
-        return try words(in: data as Data)
-    }
-
     private func words(in data: Data, file: StaticString = #filePath, line: UInt = #line) throws -> [Word] {
         let pdf = try XCTUnwrap(PDFDocument(data: data), file: file, line: line)
         var result: [Word] = []
@@ -194,30 +171,6 @@ final class PrintedTextTests: XCTestCase {
                       + wrong.prefix(6).joined(separator: "; "), file: file, line: line)
     }
 
-    /// The list indents a block is drawn at below: 0 to 77.5 pt in steps of
-    /// 2.5 — where a list item puts it, and every layout of its lines in
-    /// between (the fault hits some of these for a quote, an alert and a
-    /// code block; which ones depends on the lines, not on the level).
-    private static let indents = (0..<32).map { CGFloat($0) * 2.5 }
-
-    /// `markdown`'s first block drawn by its printable view at every list
-    /// indent (inside the printed column, as an item indents it): every
-    /// word tagged `tag` in the ink `reference`.
-    private func assertEveryIndent(_ markdown: String, tag: String, count: Int, reference: [Int]? = nil,
-                                   indents: [CGFloat] = PrintedTextTests.indents, options: ExportOptions = .standard(),
-                                   file: StaticString = #filePath, line: UInt = #line) async throws {
-        let document = await PDFExportManager.prepare(documentText: markdown, options: options)
-        let block = try XCTUnwrap(document.blocks.first, file: file, line: line)
-        for indent in indents {
-            let view = MarkdownPrintableBlockView(block: block, options: options)
-                .padding(.leading, indent)
-                .frame(width: PDFExportManager.contentWidth)
-                .fixedSize(horizontal: false, vertical: true)
-            let all = try printedWords(view, origin: CGPoint(x: 40, y: 40))
-            assertOneInk(all, tag: tag, count: count, reference: reference, indent: indent, file: file, line: line)
-        }
-    }
-
     // MARK: - The proven inputs
 
     /// (a) A quote under a list item (level 1 and 2) prints its text in the
@@ -241,8 +194,6 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(all, tag: "R2", count: 45, reference: margin)
         assertOneInk(all, tag: "N1", count: 45)
         assertOneInk(all, tag: "S1", count: 45)
-        // The same quote at every list indent.
-        try await assertEveryIndent("> " + words("QI", 45) + "\n", tag: "QI", count: 45, reference: margin)
     }
 
     /// (b) Every line of an alert (6 lines and more, at the margin and under
@@ -259,8 +210,6 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(all, tag: "A1", count: 60, reference: margin)
         assertOneInk(all, tag: "B1", count: 60, reference: margin)
         assertOneInk(all, tag: "B2", count: 60, reference: margin)
-        // The same alert at every list indent.
-        try await assertEveryIndent("> [!WARNING]\n> " + words("AI", 60) + "\n", tag: "AI", count: 60, reference: margin)
     }
 
     /// (c) A code line longer than the column: its wrapped part in the code
@@ -280,8 +229,6 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(all, tag: "CP", count: 60)
         let margin = try XCTUnwrap(all.first { $0.text.hasPrefix("CPw") }).ink
         assertOneInk(all, tag: "C2", count: 60, reference: margin)
-        // The same block at every list indent.
-        try await assertEveryIndent("```text\n" + words("CI", 60) + "\n```\n", tag: "CI", count: 60, reference: margin)
     }
 
     // MARK: - Every printable kind
@@ -326,55 +273,21 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(front, tag: "F0", count: n)
     }
 
-    /// (d, every indent) Each printable kind's view at every list indent
-    /// (`indents`): which layouts of its lines the fault hits depends on
-    /// the lines, so the list levels above reach only some of them.
-    func testNoPrintedViewLosesAWrappedLineAtAnyIndent() async throws {
-        let n = 30
-        let kinds: [(String, (String) -> String)] = [
-            ("P", { $0 }), ("Q", { "> \($0)" }), ("N", { "> > \($0)" }), ("A", { "> [!WARNING]\n> \($0)" }),
-            ("C", { "```text\n\($0)\n```" }), ("T", { "| Head | Body |\n|---|---|\n| x | \($0) |" }),
-            // A header that wraps at a fractional x (K2: the cells tests'
-            // header never did): the middle of three equal columns, and the
-            // fifth of six.
-            ("W", { "| A | \($0) | C |\n|---|---|---|\n| x | y | z |" }),
-            ("V", { "| A | B | C | D | \($0) | F |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |" }),
-            ("I", { "![\($0)](missing-picture.png)" }), ("H", { "## \($0)" }),
-        ]
-        for (letter, block) in kinds {
-            let tag = "\(letter)X"
-            try await assertEveryIndent(block(words(tag, n)) + "\n", tag: tag, count: letter == "I" ? 2 * n : n)
-        }
-    }
-
     // MARK: - The lead's clip check (v1.16.0 lost these in its default PDF)
 
-    /// The blocks of the lead's clip check — v1.16.0 printed a table's wrapped
-    /// cell BLANK in the default look (the clip layer around wrapped text,
-    /// as for quotes) and the scan of every clipped print view found the
-    /// grid table, the front-matter table, the quote box, the alerts and the
-    /// code block at risk — each drawn at every offset from 0 to 60 pt, in
-    /// the standard look and Auto light: every word printed, in the ink of
-    /// its block's first word (its text's fill colour kept in the vector
-    /// PDF). And the fixture itself exported in both looks.
-    func testTheClipCheckBlocksKeepTheirTextAtEveryOffset() async throws {
-        let n = 24
+    /// The lead's clip check — v1.16.0 printed a table's wrapped cell BLANK
+    /// in the default look (the clip layer around wrapped text, as for
+    /// quotes) and the scan of every clipped print view found the grid table,
+    /// the front-matter table, the quote box, the alerts and the code block
+    /// at risk — its fixture exported in the standard look and Auto light:
+    /// every word printed, in the ink of its block's first word. Each of its
+    /// views at every offset: `PrintedViewInkTests` (one row each).
+    func testTheClipCheckFixtureKeepsItsTextInBothLooks() async throws {
         let looks: [(String, ExportOptions)] = [
             ("standard", .standard()),
             ("Auto light", .documentTheme(MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light))),
         ]
-        let blocks: [(String, String)] = [
-            ("T", "| Name | Description |\n|---|---|\n| alpha | \(words("T", n)) |\n| beta | short |"),
-            ("F", "---\ntitle: \(words("F", n))\nauthor: Somebody\n---\n\nText."),
-            ("Q", "> \(words("Q", n))"),
-            ("A", "> [!NOTE]\n> \(words("A", n))"),
-            ("C", "```swift\nlet value = compute(1) // \(words("C", n))\n```"),
-        ]
-        let offsets = (0...60).map { CGFloat($0) }
-        for (look, options) in looks {
-            for (tag, markdown) in blocks {
-                try await assertEveryIndent(markdown + "\n", tag: tag, count: n, indents: offsets, options: options)
-            }
+        for (_, options) in looks {
             let fixture = """
                 ---
                 title: \(words("FM", 20))
