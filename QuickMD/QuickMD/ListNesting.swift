@@ -301,6 +301,16 @@ struct ListNesting {
         return (owner.line, reading.paragraphItemColumn)
     }
 
+    /// Whether `line` (on `sourceLine`, read next) is an item line — no
+    /// text of the open paragraph (`1. a⏎   2. b`), no rule: what the table
+    /// branch and the definitions pre-pass ask before reading a header row on
+    /// an item's line as that item's table (`MarkdownBlockParser
+    /// .markerTable`). Asks only: reads `line` on a copy.
+    func opensItem(_ line: String, sourceLine: Int) -> Bool {
+        var reading = self
+        return reading.text(line, sourceLine: sourceLine) == nil && reading.itemDepth != nil
+    }
+
     /// The open paragraph became a heading (an item's first paragraph over
     /// its underline, T5b): it is over, the item goes on.
     mutating func headingEndsParagraph() {

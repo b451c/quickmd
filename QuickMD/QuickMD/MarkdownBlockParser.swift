@@ -431,7 +431,15 @@ struct MarkdownBlockParser: Sendable {
                 return
             }
             if let end = tableEnd(allLines, at: index) {
-                definitionNesting.block(startingAt: line)
+                if let held = Self.markerTable(line), definitionNesting.opensItem(line, sourceLine: index) {
+                    // An item whose first content is the header row: the
+                    // item, then the table at its content column, as the
+                    // block loop reads it (`markerTable`).
+                    _ = definitionNesting.text(line, sourceLine: index)
+                    definitionNesting.block(startingAt: held.header)
+                } else {
+                    definitionNesting.block(startingAt: line)
+                }
                 tableBodyEnd = end
                 textAbove = nil
                 // A header row with `>` (`> | a | b |`) is the table's, which
@@ -1587,21 +1595,41 @@ struct MarkdownBlockParser: Sendable {
 
             // Table detection (`tableEnd`, the pre-pass's reading too).
             if let tableEnd = tableEnd(lines, at: i) {
-                // A header row left of the open paragraph's item text is a
-                // lazy line, which opens no table in CommonMark (`- a\⏎| p |
-                // q |⏎|---|---|` is the item's text there): our cut, so the
-                // backslash before it is a break (`breakBeforeCut`).
-                if Self.indentColumns(line) < nesting.openParagraphColumn {
-                    Self.breakBeforeCut(&textBuffer)
+                var header = line
+                if let held = Self.markerTable(line), nesting.opensItem(line, sourceLine: sourceLine) {
+                    // An item whose first content is the header row (`1. | a |
+                    // b |`; rev-p4 re-check: the marker was lost, and `2. b`
+                    // under it was no item of it): read as the item line it is
+                    // — its row the marker alone (`markerOnly`), as for a
+                    // fence on it — then the table at its content column, as
+                    // `1.⏎   | a | b |` is drawn (GitHub: the item holds it).
+                    if nesting.itemLeavesParagraph(line) {
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                    }
+                    _ = nesting.text(line, sourceLine: sourceLine)
+                    if let depth = nesting.itemDepth { itemLevels[sourceLine] = depth }
+                    if let parent = nesting.itemParent { itemParents[sourceLine] = parent }
+                    textBuffer.append((line: line, originalIndex: sourceLine))
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows,
+                                    markerOnly: sourceLine)
+                    header = held.header
+                } else {
+                    // A header row left of the open paragraph's item text is a
+                    // lazy line, which opens no table in CommonMark (`- a\⏎| p |
+                    // q |⏎|---|---|` is the item's text there): our cut, so the
+                    // backslash before it is a break (`breakBeforeCut`).
+                    if Self.indentColumns(line) < nesting.openParagraphColumn {
+                        Self.breakBeforeCut(&textBuffer)
+                    }
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 }
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
-                turnOwner = (nesting.block(startingAt: line), blocks.count)
+                turnOwner = (nesting.block(startingAt: header), blocks.count)
 
                 var alignments = parseTableAlignments(lines[i + 1])
                 // The separator row is authoritative for column count: a header row
                 // of entirely empty cells (`| | |`, a headerless table) parses to zero
                 // cells, which would otherwise collapse the whole table to nothing.
-                var headers = parseTableRow(line)
+                var headers = parseTableRow(header)
                 let columnCount = max(headers.count, alignments.count)
                 // The body rows: after the header and the separator.
                 var rows = lines[(i + 2)..<tableEnd].map(parseTableRow)
@@ -2395,6 +2423,25 @@ struct MarkdownBlockParser: Sendable {
         guard let first = text.first, first == "`" || first == "~", fenceOpening(String(text)) != nil else {
             return nil
         }
+        return (String(line[..<innermost.textStart]),
+                String(repeating: " ", count: innermost.contentColumn) + text)
+    }
+
+    /// An item line whose FIRST content is a table's header row (`1. | a |
+    /// b |` over `   |---|---|`): read, as `markerFence` reads a fence, as
+    /// the item with no text (`marker`) followed by the header row at the
+    /// item's content column (`header`) — the shape `1.⏎   | a | b |⏎
+    /// |---|---|` has. Asked only where a table starts on the line
+    /// (`tableEnd`), by the table branch and the definitions pre-pass, which
+    /// read it so only when their nesting reads the line as an item
+    /// (`ListNesting.opensItem`); else the whole line is the header, as
+    /// before. Nil for an empty item and for five or more spaces after the
+    /// marker (indented code).
+    static func markerTable(_ line: String) -> (marker: String, header: String)? {
+        guard let innermost = MarkdownRenderer.itemMarkers(line).last, !innermost.isEmpty,
+              innermost.textStart == innermost.contentStart else { return nil }
+        let text = line[innermost.textStart...]
+        guard holdsTwoPipes(String(text)) else { return nil }
         return (String(line[..<innermost.textStart]),
                 String(repeating: " ", count: innermost.contentColumn) + text)
     }
@@ -3832,8 +3879,8 @@ struct MarkdownBlockParser: Sendable {
     /// hold a code block or a picture) keeps one text edge.
     ///
     /// `markerOnly`: the source line of the run's last line, an item whose
-    /// fence takes its text (`markerFence`): joined and cut as the item it
-    /// is, drawn as its marker alone.
+    /// fence or table takes its text (`markerFence`, `markerTable`): joined
+    /// and cut as the item it is, drawn as its marker alone.
     private func flushTextBuffer(_ buffer: inout [(line: String, originalIndex: Int)], to blocks: inout [MarkdownBlock],
                                  index: inout Int, pending: inout [PendingTextRow], markerOnly: Int? = nil) {
         guard !buffer.isEmpty else { return }
@@ -3860,8 +3907,8 @@ struct MarkdownBlockParser: Sendable {
         // The item line drawn as its marker alone, after the cut is decided.
         var shownMarker: (position: Int, marker: String)?
         if let markerOnly, let last = joined.last, buffer[last.first].originalIndex == markerOnly,
-           let fenced = Self.markerFence(last.line) {
-            shownMarker = (joined.count - 1, fenced.marker)
+           let marker = Self.markerFence(last.line)?.marker ?? Self.markerTable(last.line)?.marker {
+            shownMarker = (joined.count - 1, marker)
         }
 
         var row: [String] = []

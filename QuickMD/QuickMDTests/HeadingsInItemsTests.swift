@@ -391,6 +391,52 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(parse("- ```getLength()``` x")), ["• getLength() x"])
     }
 
+    /// A table whose header row is ON an item's marker line is the table the
+    /// item holds (`<ol><li><table>…</table><ol start="2"><li>b</li></ol></li></ol>`,
+    /// markdown-it-py), read as `1.⏎   | a | b |⏎   |---|---|` is: the marker
+    /// alone on its row, then the table with the item's cells, and what the
+    /// item holds after it nests (`markerTable`). rev-p4 re-check: the
+    /// header took the whole line, so the marker was lost (a cell "1." in
+    /// the table) and `2. b` under it was a list at the margin; the release
+    /// drew it so too. A line that is paragraph text (`x⏎2. | a | b |`) and
+    /// one with indented code after the marker are read as before.
+    func testATableOnTheMarkerLineIsTheItemsTable() throws {
+        func tables(_ blocks: [MarkdownBlock]) -> [[String]] {
+            blocks.compactMap { block in
+                guard case .table(let headers, let rows, _, _) = block.content else { return nil }
+                return ([headers] + rows).map { $0.joined(separator: "|") }
+            }
+        }
+        let pairs = [
+            ("1. | a | b |\n   |---|---|\n   2. b", "1.\n   | a | b |\n   |---|---|\n   2. b"),
+            ("- | a | b |\n  |---|---|\n  | 1 | 2 |\n- c", "-\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- c"),
+            ("1. a\n2. | a | b |\n   |---|---|\n3. c", "1. a\n2.\n   | a | b |\n   |---|---|\n3. c"),
+            ("1. | a | b |\n   |---|---|\n   2. b\n\n       x", "1.\n   | a | b |\n   |---|---|\n   2. b\n\n       x"),
+            // The definitions pre-pass reads the item too: a note or a link
+            // definition the item holds after its table is one.
+            ("1. | a | b |\n   |---|---|\n\n    [^1]: note\n\nx[^1]",
+             "1.\n   | a | b |\n   |---|---|\n\n    [^1]: note\n\nx[^1]"),
+            ("1. | a | b |\n   |---|---|\n\n    [x]: http://u\n\n[a][x]",
+             "1.\n   | a | b |\n   |---|---|\n\n    [x]: http://u\n\n[a][x]"),
+        ]
+        for (onMarker, alone) in pairs {
+            let blocks = parse(onMarker)
+            XCTAssertEqual(shown(blocks), shown(parse(alone)), onMarker.debugDescription)
+            XCTAssertEqual(tables(blocks), tables(parse(alone)), onMarker.debugDescription)
+        }
+        XCTAssertEqual(shown(parse(pairs[0].0)), ["1. ", nil, "    2. b"])
+        XCTAssertEqual(tables(parse(pairs[0].0)), [["a|b"]])
+        XCTAssertEqual(shown(parse(pairs[5].0)).last, "a")
+        // Nested (`- x⏎  -` would be an underline: no twin to compare with).
+        let nested = parse("- x\n  - | a | b |\n    |---|---|\n  - y")
+        XCTAssertEqual(shown(nested), ["• x\n    • ", nil, "    • y"])
+        XCTAssertEqual(tables(nested), [["a|b"]])
+        // As before: paragraph text, and indented code after the marker.
+        XCTAssertEqual(shown(parse("x\n2. | a | b |\n|---|---|")), ["x", nil])
+        XCTAssertEqual(tables(parse("1.     | a | b |\n   |---|---|")).count, 1)
+        XCTAssertEqual(shown(parse("1.     | a | b |\n   |---|---|")), [nil])
+    }
+
     /// A fence on a marker line that is never closed ends where its item
     /// ends — the first line, not blank, that the item does not reach
     /// (GitHub: `<ol start="9"><li><pre><code class="language-text"></code></pre></li><li>next item</li></ol><h2>After</h2>…`)
