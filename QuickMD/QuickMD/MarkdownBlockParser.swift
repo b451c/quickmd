@@ -1773,7 +1773,9 @@ struct MarkdownBlockParser: Sendable {
                                 tip.takeDefinition()
                             } else {
                                 // Read trimmed above, kept with its hard break.
-                                groupLines.append(Self.lazyQuoteLine(Self.quoteLineText(nextScanner, of: lines[i])))
+                                // Paragraph text: no item's tabs expanded.
+                                let text = Self.quoteParagraphText(lines[i], level: nextLevel, expanded: nextScanner)
+                                groupLines.append(Self.lazyQuoteLine(Self.quoteLineText(text, of: lines[i])))
                                 traceGroupLine()
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
                                 tip.takeLazy()
@@ -1788,7 +1790,15 @@ struct MarkdownBlockParser: Sendable {
                             // written (`quotedCodeText`).
                             takeGroupLine(Self.quotedCodeText(lines[i], level: groupLevel))
                         } else {
-                            takeGroupLine(Self.quoteLineText(nextScanner, of: lines[i]))
+                            // Paragraph text keeps the tabs after a marker's
+                            // shape; the line right after an alert's marker
+                            // starts its body, no paragraph open.
+                            var text = nextScanner
+                            if lines[i].utf8.contains(UInt8(ascii: "\t")), !tip.readsAsItem(String(nextScanner)),
+                               Self.alertMarker(in: groupLines, level: groupLevel)?.at != groupLines.count - 1 {
+                                text = Self.quoteParagraphText(lines[i], level: groupLevel, expanded: nextScanner)
+                            }
+                            takeGroupLine(Self.quoteLineText(text, of: lines[i]))
                         }
                         i += 1
                     }
@@ -2478,8 +2488,18 @@ struct MarkdownBlockParser: Sendable {
     /// markers and the text after them reads — the quote branch and the
     /// definitions pre-pass alike. `codeLine`: the line is inside the
     /// quote's fence, so its text is code and keeps its own tabs.
-    static func quoteMarkerLine(_ line: String, codeLine: Bool = false) -> String {
-        markerLine(expandingQuoteTabs(line, codeLine: codeLine))
+    static func quoteMarkerLine(_ line: String, codeLine: Bool = false, listMarkers: Bool = true) -> String {
+        markerLine(expandingQuoteTabs(line, codeLine: codeLine, listMarkers: listMarkers))
+    }
+
+    /// A group line's text after the group's `level` markers where the line
+    /// is paragraph text, no list item (`QuoteTip.readsAsItem` false): its
+    /// tabs after a list marker's shape as written — they place no item's
+    /// text (`> foo⏎> 2.⇥bar` is "foo 2.⇥bar"); `expanded`, the text read
+    /// with them expanded, for any other line.
+    static func quoteParagraphText(_ line: String, level: Int, expanded: Substring) -> Substring {
+        guard line.utf8.contains(UInt8(ascii: "\t")) else { return expanded }
+        return DefinitionPlacement.quoteContent(of: quoteMarkerLine(line, listMarkers: false), level: level)
     }
 
     /// `line` with every tab among its quote markers — the spaces and tabs
@@ -2508,8 +2528,9 @@ struct MarkdownBlockParser: Sendable {
     /// raw tab there counted from the wrong column — `>␣-⇥a` is the item
     /// "a" at body column 2 (the tab spans one column on the source line),
     /// where the body counted four, and a fence two columns in was no
-    /// longer the item's.
-    static func expandingQuoteTabs(_ line: String, codeLine: Bool = false) -> String {
+    /// longer the item's. `listMarkers` false: a line that is paragraph text
+    /// where it stands (`quoteParagraphText`) keeps those tabs.
+    static func expandingQuoteTabs(_ line: String, codeLine: Bool = false, listMarkers: Bool = true) -> String {
         let bytes = line.utf8
         var end = bytes.startIndex
         var hasMarker = false
@@ -2523,7 +2544,7 @@ struct MarkdownBlockParser: Sendable {
             }
             end = bytes.index(after: end)
         }
-        if hasMarker, !codeLine {
+        if hasMarker, !codeLine, listMarkers {
             // List markers and the white space after each.
             while let marker = Self.listMarkerEnd(bytes, from: end) {
                 var next = marker
@@ -2968,6 +2989,10 @@ struct MarkdownBlockParser: Sendable {
         func contentColumn(owning line: String) -> Int {
             reading ? nesting.contentColumn(owning: line) : 0
         }
+
+        /// `ListNesting.openParagraphColumn`: the text column of the item
+        /// whose paragraph is open, 0 for a paragraph of no item.
+        var openParagraphColumn: Int { reading ? nesting.openParagraphColumn : 0 }
 
         /// `ListNesting.read(_:sourceLine:)`.
         mutating func read(_ line: String) {
@@ -4602,6 +4627,16 @@ struct MarkdownBlockParser: Sendable {
 
         /// Inside the quote's fence.
         var inFence: Bool { fence != nil }
+
+        /// Whether a group line whose text (after the markers) is `content`
+        /// is read as a list item where it stands, as the soft-break join
+        /// reads it (`MarkdownRenderer.joinSoftBreaksIndexed`): no paragraph
+        /// is open, the open one is an item's (any item line ends it), or the
+        /// marker may interrupt a paragraph (CommonMark: a bullet or `1.`).
+        /// Otherwise its marker's shape is paragraph text (`> foo⏎> 2.⇥bar`).
+        func readsAsItem(_ content: String) -> Bool {
+            !endsInParagraph || items.openParagraphColumn > 0 || MarkdownRenderer.canInterruptParagraph(content)
+        }
 
         /// A lazily continued line (no marker, or fewer markers than the
         /// group): paragraph text whatever it looks like — CommonMark never
