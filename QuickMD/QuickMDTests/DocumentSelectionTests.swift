@@ -1310,9 +1310,25 @@ final class SelectionAcrossCutTests: XCTestCase {
     }
 
     /// Paints the document selection as `SelfSizingTextView` does (that class
-    /// is not compiled into this target).
+    /// is not compiled into this target), a table as `TableTextView` does
+    /// (`drawTable`) once `table` is set, and keeps the transform from its
+    /// coordinates to the device's pixels it was last drawn through (AppKit's
+    /// bitmap contexts count device rows top down, as a bitmap's rows run).
     private final class SelectionPaintingView: NSTextView {
+        var table: (layout: TableTextLayout, background: NSColor, rules: NSColor)?
+        private(set) var deviceTransform = CGAffineTransform.identity
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let table else { return super.draw(dirtyRect) }
+            drawTable(in: dirtyRect, background: table.background, layout: table.layout, ruleColor: table.rules) {
+                super.draw(dirtyRect)
+            }
+        }
+
         override func drawBackground(in rect: NSRect) {
+            if let context = NSGraphicsContext.current?.cgContext {
+                deviceTransform = context.userSpaceToDeviceSpaceTransform
+            }
             super.drawBackground(in: rect)
             (layoutManager as? DocumentSelectionLayoutManager)?.drawSelection(in: rect, of: self)
         }
@@ -1412,9 +1428,9 @@ final class SelectionAcrossCutTests: XCTestCase {
 
     /// The two rows of a 35-item list at a cut (strings and the space the
     /// rhythm puts between them), at `zoom` in `spacing`.
-    private func cutRows(_ spacing: BodySpacing, zoom: CGFloat, width: CGFloat)
+    private func cutRows(_ spacing: BodySpacing, zoom: CGFloat, width: CGFloat,
+                         markdown: String = (1...35).map { "- item \($0) of the long list" }.joined(separator: "\n"))
         -> (upper: NSAttributedString, lower: NSAttributedString, gap: CGFloat)? {
-        let markdown = (1...35).map { "- item \($0) of the long list" }.joined(separator: "\n")
         let theme = theme(spacing)
         let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
         let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
@@ -1603,6 +1619,22 @@ final class SelectionAcrossCutTests: XCTestCase {
         return rep
     }
 
+    /// `views` as subviews of a flipped ground, `offset` points down, drawn by
+    /// `cacheDisplay` — which puts a subview on half points.
+    private func drawnAsSubviews(_ views: [PlacedView], width: CGFloat, offset: CGFloat,
+                                 scale: CGFloat) -> NSBitmapImageRep {
+        let ground = FlippedGround(frame: .zero)
+        for placed in views {
+            placed.view.frame.origin = NSPoint(x: 0, y: placed.place + offset)
+            ground.addSubview(placed.view)
+        }
+        ground.frame = NSRect(x: 0, y: 0, width: width, height: groundHeight(views, offset: offset))
+        let rep = bitmap(ground.frame.size, scale: scale)
+        ground.cacheDisplay(in: ground.bounds, to: rep)
+        for placed in views { placed.view.removeFromSuperview() }
+        return rep
+    }
+
     /// `views` drawn into one bitmap as a window draws them when the fraction
     /// is in the drawing transform — a scroll position, the backing's scale —
     /// not in a frame: the context flipped like the list and moved `offset`
@@ -1631,6 +1663,15 @@ final class SelectionAcrossCutTests: XCTestCase {
         return rep
     }
 
+    /// A pixel's premultiplied RGBA bytes (`y` from the top); clear outside.
+    private func bytes(_ rep: NSBitmapImageRep, _ x: Int, _ y: Int) -> [UInt8] {
+        guard let data = rep.bitmapData, x >= 0, y >= 0, x < rep.pixelsWide, y < rep.pixelsHigh else {
+            return [0, 0, 0, 0]
+        }
+        let pixel = data + y * rep.bytesPerRow + x * rep.bitsPerPixel / 8
+        return [pixel[0], pixel[1], pixel[2], pixel[3]]
+    }
+
     /// The run of `testASelectedRunIsDrawnOnWholeDevicePixelsWhereverItsRowsSit`
     /// with the fraction in the drawing transform, where a window has it,
     /// instead of in the rows' frames: `cacheDisplay` puts a subview on half
@@ -1651,6 +1692,180 @@ final class SelectionAcrossCutTests: XCTestCase {
                         }
                         assertSelectionOnWholePixelRows(rep, column: Int(width * 0.6 * scale), oneRun: spacing == .compact,
                                                         "\(spacing) @\(zoom) \(Int(scale))x offset \(offset) in the transform")
+                    }
+                }
+            }
+        }
+    }
+
+    /// A selected chip's own fill (`fillOutsideSelection`) shows on no pixel
+    /// row off its box as the selection's holes are snapped: its top and
+    /// bottom are its line's, so they land where the hole's land. Before,
+    /// AppKit filled to the whole row an edge cut into and the hole rounded
+    /// the other way: a row of the chip's colour over the selection along the
+    /// chip's top (½, ¾ pt off the grid) or bottom (¼ pt). Chips in items 1,
+    /// 15, 30 and 31 of a list cut between 30 and 31, under Select All and
+    /// under a selection starting inside item 15's chip — whose unselected
+    /// part shows on exactly its box's rows. 1× and 2×, the fraction in a
+    /// frame and in the drawing transform, both spacings at 100 % and 125 %.
+    @MainActor
+    func testASelectedChipsFillLiesOnItsBoxsPixelRows() {
+        let markdown = (1...35).map { number -> String in
+            switch number {
+            case 1: return "- `a chip` opens item 1"
+            case 15: return "- item 15 has `a chip` inside"
+            case 30: return "- item 30 ends with `a chip`"
+            case 31: return "- `a chip` starts item 31"
+            default: return "- item \(number) of the long list"
+            }
+        }.joined(separator: "\n")
+        func isRed(_ pixel: [UInt8]) -> Bool { Int(pixel[0]) - Int(pixel[1]) > 12 }
+        for spacing in BodySpacing.allCases {
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                let width = 500 * zoom
+                guard let rows = cutRows(spacing, zoom: zoom, width: width, markdown: markdown) else {
+                    XCTFail("\(spacing)"); continue
+                }
+                let upper = rows.upper.string as NSString
+                let first = upper.range(of: "a chip")
+                let item15 = upper.range(of: "a chip", range: NSRange(location: NSMaxRange(first),
+                                                                      length: upper.length - NSMaxRange(first)))
+                for start in [0, item15.location + 2] {
+                    for scale in [1, 2] as [CGFloat] {
+                        for offset in [0, 0.25, 0.5, 0.75] as [CGFloat] {
+                            for throughTransform in [false, true] {
+                                let label = "\(spacing) @\(zoom) \(Int(scale))x offset \(offset)"
+                                    + (throughTransform ? " in the transform" : " in a frame")
+                                    + (start > 0 ? ", selected from inside item 15's chip" : ", Select All")
+                                // Fresh views per drawing: once `cacheDisplay` has drawn a view
+                                // it draws it again through its layer, whose pixels land
+                                // elsewhere than the transform it records.
+                                let views = cutViews(rows, width: width, upperStart: start, redChips: true)
+                                XCTAssertEqual(views.map(\.chips.count), [3, 1], "chips per row: \(label)")
+                                let rep = throughTransform
+                                    ? drawnThroughTransform(views, width: width, offset: offset, scale: scale) {
+                                        $0.draw($0.bounds)
+                                    }
+                                    : drawnAsSubviews(views, width: width, offset: offset, scale: scale)
+                                for placed in views {
+                                    guard let layoutManager = placed.view.layoutManager,
+                                          let container = placed.view.textContainer else { continue }
+                                    let origin = placed.view.textContainerOrigin
+                                    let transform = placed.view.deviceTransform
+                                    let covered = (placed.view.layoutManager as? DocumentSelectionLayoutManager)?
+                                        .selectionCoveredRange ?? NSRange()
+                                    // A chip the selection leaves alone is AppKit's to the pixel.
+                                    for chip in placed.chips where NSIntersectionRange(chip, covered).length > 0 {
+                                        let glyphs = layoutManager.glyphRange(forCharacterRange: chip,
+                                                                              actualCharacterRange: nil)
+                                        var fills: [NSRect] = []
+                                        layoutManager.enumerateEnclosingRects(
+                                            forGlyphRange: glyphs,
+                                            withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                            in: container) { rect, _ in fills.append(rect) }
+                                        guard fills.count == 1 else { XCTFail("one line: \(label)"); continue }
+                                        let device = fills[0].offsetBy(dx: origin.x, dy: origin.y).applying(transform)
+                                        let box = Int(device.minY.rounded())..<Int(device.maxY.rounded())
+                                        // The space of "a chip": a column of its fill clear of glyphs.
+                                        let space = layoutManager.boundingRect(
+                                            forGlyphRange: NSRange(location: glyphs.location + 1, length: 1), in: container)
+                                        let x = Int(NSPoint(x: space.midX + origin.x, y: 0).applying(transform).x)
+                                        let reds = (box.lowerBound - 4..<box.upperBound + 4).filter { isRed(bytes(rep, x, $0)) }
+                                        XCTAssertTrue(reds.allSatisfy(box.contains),
+                                                      "chip rows \(reds) off its box \(box): \(label)")
+                                        if start > 0, placed.place == 0, chip == item15 {
+                                            XCTAssertEqual(reds, Array(box), "the unselected part of the chip: \(label)")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A selected table's header band — a cell's own background, clipped by
+    /// the selection as a chip is — is the unselected band outside the
+    /// selection's pixel rows: its edges, which no hole shares (the holes are
+    /// the cells' text lines, inside the padding), stay AppKit's. Snapped
+    /// like a chip's, the band lost or gained a pixel row along the table's
+    /// whole width when the table was selected. Inside a selected header
+    /// line the selection shows as in a body cell's: the band never over it.
+    /// Drawn as `TableTextView` draws (`drawTable`), 1× and 2×, the fraction
+    /// in a frame and in the drawing transform, 100 % and 125 %.
+    @MainActor
+    func testASelectedTablesHeaderBandKeepsItsPixelRows() throws {
+        let markdown = "| Name | Role | Since |\n|------|------|-------|\n| Ada | Engineer | 2019 |\n| Grace | Admiral | 1943 |\n"
+        let theme = MarkdownTheme.cached(for: .light)
+        for zoom in [1.0, 1.25] as [CGFloat] {
+            var built: TableText?
+            for block in MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown) {
+                if case .table(let headers, let rows, let alignments, let style) = block.content {
+                    built = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                                   theme: theme, fontScale: zoom)
+                }
+            }
+            let table = try XCTUnwrap(built)
+            let width = 420 * zoom
+            let all = NSRange(location: 0, length: table.string.length)
+            /// A fresh view per drawing (see the chip test), Select All or nothing.
+            func tableView(selected: Bool) -> SelectionPaintingView {
+                let view = SelectionPaintingView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+                view.appearance = NSAppearance(named: .aqua)
+                view.configureForSelfSizing()
+                view.installDocumentSelectionLayoutManager()
+                view.textStorage?.setAttributedString(table.string)
+                view.table = (table.layout, NSColor(theme.backgroundColor), table.ruleColor)
+                if let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager,
+                   let container = view.textContainer {
+                    layoutManager.ensureLayout(for: container)
+                    view.frame.size.height = TableTextBuilder.tableHeight(layoutManager: layoutManager, container: container)
+                    layoutManager.selectionCoveredRange = selected ? all : nil
+                }
+                return view
+            }
+            // A header line's selection rect and a body line's (the second
+            // column's: "Role", "Engineer"), sampled 2 pt inside their right end.
+            let probe = tableView(selected: true)
+            let lines = (probe.layoutManager as? DocumentSelectionLayoutManager)?.selectionRects(in: probe)
+                .sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) } ?? []
+            guard lines.count >= 6 else { return XCTFail("a selected line per cell: \(lines)") }
+            let (header, body) = (lines[1], lines[4])
+            for scale in [1, 2] as [CGFloat] {
+                for offset in [0, 0.25, 0.5, 0.75] as [CGFloat] {
+                    for throughTransform in [false, true] {
+                        let label = "@\(zoom) \(Int(scale))x offset \(offset)"
+                            + (throughTransform ? " in the transform" : " in a frame")
+                        func drawn(_ view: SelectionPaintingView) -> NSBitmapImageRep {
+                            let placed = [PlacedView(view: view, place: 0, chips: [])]
+                            return throughTransform
+                                ? drawnThroughTransform(placed, width: width, offset: offset, scale: scale) {
+                                    $0.draw($0.bounds)
+                                }
+                                : drawnAsSubviews(placed, width: width, offset: offset, scale: scale)
+                        }
+                        let selectedTable = tableView(selected: true)
+                        let plain = drawn(tableView(selected: false)), selected = drawn(selectedTable)
+                        let transform = selectedTable.deviceTransform
+                        var selectionRows = IndexSet()
+                        for rect in lines {
+                            let device = rect.applying(transform)
+                            selectionRows.insert(integersIn: Int(device.minY.rounded(.down))..<Int(device.maxY.rounded(.up)))
+                        }
+                        guard let before = plain.bitmapData, let after = selected.bitmapData,
+                              plain.bytesPerRow == selected.bytesPerRow else { return XCTFail(label) }
+                        let changed = (0..<plain.pixelsHigh).filter { y in
+                            !selectionRows.contains(y)
+                                && memcmp(before + y * plain.bytesPerRow, after + y * plain.bytesPerRow, plain.bytesPerRow) != 0
+                        }
+                        XCTAssertEqual(changed, [], "pixel rows a selection changed outside its own: \(label)")
+                        func sample(_ line: NSRect) -> [UInt8] {
+                            let point = NSPoint(x: line.maxX - 2, y: line.midY).applying(transform)
+                            return bytes(selected, Int(point.x), Int(point.y))
+                        }
+                        XCTAssertEqual(sample(header), sample(body), "a selected header line: \(label)")
                     }
                 }
             }

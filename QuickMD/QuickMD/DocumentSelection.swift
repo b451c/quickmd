@@ -446,6 +446,30 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         }
     }
 
+    /// `fill` with each top or bottom edge that lies on an edge of one of
+    /// `holes` moved to the pixel row `onDevicePixels` moves that hole's edge
+    /// to; its other edges stay where they are.
+    ///
+    /// Why (`fillOutsideSelection`): a chip's top and bottom are its line's,
+    /// and so its hole's. The holes are snapped; AppKit fills a background to
+    /// the whole pixel row its edge cuts into. Where the two disagreed, that
+    /// row showed the chip's colour over the selection — a line along the
+    /// top (½, ¾ of a pixel off the grid) or the bottom (¼) of every selected
+    /// chip (measured 2026-12-03 at 1× and, offset in the drawing transform,
+    /// at 2×). An edge no hole shares — a table cell's band, whose holes are
+    /// its text lines inside the padding — stays AppKit's: snapped, a selected
+    /// header band lost or gained a pixel row against the unselected one
+    /// (measured: up to the table's whole width at ¼, ½, ¾).
+    static func onHolePixelRows(_ fill: NSRect, holes: [NSRect]) -> NSRect {
+        func onAHoleEdge(_ y: CGFloat) -> Bool {
+            holes.contains { abs($0.minY - y) < 0.001 || abs($0.maxY - y) < 0.001 }
+        }
+        let top = onAHoleEdge(fill.minY), bottom = onAHoleEdge(fill.maxY)
+        guard top || bottom, let snapped = onDevicePixels([fill]).first else { return fill }
+        let minY = top ? snapped.minY : fill.minY, maxY = bottom ? snapped.maxY : fill.maxY
+        return NSRect(x: fill.minX, y: minY, width: fill.width, height: max(0, maxY - minY))
+    }
+
     /// A footnote landing's mark (v1.17 T2d, `FootnoteLandingMarkPresenter`):
     /// the characters and the fill, whose alpha is the fade's. Nil: none.
     var landingMark: (range: NSRange, color: NSColor)?
@@ -626,7 +650,14 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         for rect in Self.onDevicePixels(selected) { outside.appendRect(rect) }
         outside.windingRule = .evenOdd
         outside.addClip()
-        super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+        // An edge the fill shares with a hole on the hole's pixel row
+        // (`onHolePixelRows`). Only here, where the selection clips: an
+        // unselected fill stays AppKit's to the pixel.
+        let fills = (0..<rectCount).map { Self.onHolePixelRows(rectArray[$0], holes: selected) }
+        fills.withUnsafeBufferPointer { buffer in
+            guard let first = buffer.baseAddress else { return }
+            super.fillBackgroundRectArray(first, count: buffer.count, forCharacterRange: charRange, color: color)
+        }
         context.restoreGraphicsState()
     }
 }
