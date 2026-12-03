@@ -409,6 +409,15 @@ enum BlockLayout {
         static let air: CGFloat = 6
     }
 
+    /// A heading of a quote's or an alert's body (1.17,
+    /// `MarkdownRenderer.quotedHeading`): the air it keeps from the body's
+    /// lines above and below it (paragraph spacing; TextKit drops it at the
+    /// text's start and end, where the quote's own padding is).
+    enum QuotedHeading {
+        static let above: CGFloat = 10
+        static let below: CGFloat = 4
+    }
+
     // MARK: Code on paper
 
     /// A code block on paper (`PrintableCodeBlockView`) — and a quote's or

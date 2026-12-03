@@ -581,9 +581,9 @@ final class RendererTests: XCTestCase {
             ("a  \n\nb", ["a", "b"]),
             ("a  ", ["a"]),
             // A quote's line over its fence, its rule, its dashes (a Setext
-            // heading in CommonMark, which a quote does not draw yet).
+            // heading, "a\\", since 1.17).
             ("> a\\\n> ```\n> x\n> ```", ["a\\\nx"]),
-            ("> a\\\n> ---", ["a\\\n---"]),
+            ("> a\\\n> ---", ["a\\"]),
         ]
         for (markdown, expected) in cases {
             XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)

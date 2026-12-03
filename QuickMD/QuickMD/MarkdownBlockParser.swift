@@ -2065,8 +2065,9 @@ struct MarkdownBlockParser: Sendable {
                 var content = AttributedString()
                 for (lineIndex, line) in FootnoteDefinitionBody.shownLines(of: def.content).enumerated() {
                     switch line {
-                    case .text(let text), .rule(source: let text):
-                        // (`shownLines` gives a note's rule line as text.)
+                    case .text(let text), .rule(source: let text), .heading(_, _, source: let text):
+                        // (`shownLines` gives a note's rule line as text; it
+                        // reads no heading.)
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.renderInline(text))
                     case .displayMath(let latex):
@@ -2643,6 +2644,13 @@ struct MarkdownBlockParser: Sendable {
     /// The quote branch and the definitions pre-pass both keep this.
     static func lazyQuoteLine(_ line: String) -> String {
         if let text = MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) { return text }
+        // A Setext underline's shape (`===`, `--`, `-`): never an underline
+        // as a lazy line (CommonMark: `> a⏎===` is "a ==="), so the body
+        // never reads it as one under its paragraph (`bodyLine`).
+        if SetextUnderline(line) != nil {
+            let indent = line.prefix { $0 == " " || $0 == "\t" }
+            return String(indent) + "\\" + String(line.dropFirst(indent.count))
+        }
         guard MarkdownRenderer.containsRun(of: UInt8(ascii: "`"), count: 3, in: line)
                 || MarkdownRenderer.containsRun(of: UInt8(ascii: "~"), count: 3, in: line),
               fenceOpening(markerLine(line)) != nil else { return line }
@@ -4794,7 +4802,19 @@ struct MarkdownBlockParser: Sendable {
                 endsInParagraph = false
                 return
             }
-            if endsInParagraph, !afterDefinitions, SetextUnderline(content)?.underlines(ownerColumn: 0) == true {
+            // The underline must reach the item the paragraph is in (`> - a⏎>
+            // ===` is more of the item's text), as the body reads it
+            // (`MarkdownRenderer.joinSoftBreaksIndexed`).
+            if endsInParagraph, !afterDefinitions,
+               SetextUnderline(content)?.underlines(ownerColumn: items.openParagraphColumn) == true {
+                endsInParagraph = false
+                return
+            }
+            // An item whose content is an ATX heading (a heading row): no
+            // paragraph after it.
+            if let innermost = MarkdownRenderer.itemMarkers(content).last,
+               MarkdownBlockParser.atxHeading(String(content[innermost.contentStart...])) != nil,
+               !endsInParagraph || MarkdownRenderer.canInterruptParagraph(content) {
                 endsInParagraph = false
                 return
             }

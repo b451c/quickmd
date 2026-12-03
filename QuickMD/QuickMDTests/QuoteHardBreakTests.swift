@@ -250,16 +250,19 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["a\\ "])
     }
 
-    /// Setext headings are not drawn in a quote (nor ATX ones: `> # Title`
-    /// is its text), so `> Title⏎> ===` is the text "Title ===" as in 1.16:
-    /// the line over a line shaped like an underline (`SetextUnderline`)
-    /// gets no trailing white space back, so `> Title␣␣⏎> ===` stays that
-    /// text too, and `--`, `=`, a three-dash rule likewise.
+    /// A Setext heading in a quote (1.17; until then `> Title⏎> ===` was
+    /// the text "Title ===", `HeadingsInQuotesTests`): the line over a line
+    /// shaped like an underline (`SetextUnderline`) gets no trailing white
+    /// space back, and two spaces there are no break — the heading is
+    /// "Title" with `===`, `--`, `=`, a three-dash rule and an indented
+    /// `==` alike (CommonMark: `<h1>Title</h1>`).
     func testTheLineOverAnUnderlineGetsNothingBack() throws {
-        for (markdown, shown) in [("> Title  \n> ===", "Title ==="), ("> Title\n> ===", "Title ==="),
-                                  ("> Title  \n> --", "Title --"), ("> Title  \n> =", "Title ="),
-                                  ("> Title  \n> ---", "Title\n---"), ("> Title   \n>   ==  ", "Title ==")] {
-            XCTAssertEqual(bodies(markdown), [shown], markdown.debugDescription)
+        for markdown in ["> Title  \n> ===", "> Title\n> ===", "> Title  \n> --", "> Title  \n> =", "> Title  \n> ---",
+                         "> Title   \n>   ==  "] {
+            XCTAssertEqual(bodies(markdown), ["Title"], markdown.debugDescription)
+            guard case .heading(_, "Title", _)? = MarkdownRenderer.quotedBodyLines(try content(markdown)).first else {
+                return XCTFail("\(markdown.debugDescription): a heading")
+            }
         }
         XCTAssertEqual(try content("> Title  \n> ==="), "Title\n===")
     }
@@ -300,16 +303,17 @@ final class QuoteHardBreakTests: XCTestCase {
     /// "let a = 1␣␣" (until then one code span, "swift let a = 1 ").
     /// So no shown line ends in white space it did not end in before (a
     /// blank line is drawn as one space). A rule line is drawn as the dash
-    /// rule since 1.17 (`QuoteListTests.testARuleInAQuoteIsDrawnAsARule`).
+    /// rule since 1.17 (`QuoteListTests.testARuleInAQuoteIsDrawnAsARule`),
+    /// a heading line as its title (`HeadingsInQuotesTests`).
     func testTrailingWhiteSpaceStaysOnlyWhereItBreaksALine() throws {
         let rule = String(repeating: "─", count: 32)
         let cases: [(markdown: String, stored: String, shown: String)] = [
-            ("> # h  \n> text", "# h\ntext", "# h\ntext"),
+            ("> # h  \n> text", "# h\ntext", "h\ntext"),
             ("> ---  \n> text", "---\ntext", rule + "\ntext"),
             ("> ***   \n> text", "***\ntext", rule + "\ntext"),
-            ("> [!NOTE]\n> # h  \n> text", "# h\ntext", "# h\ntext"),
+            ("> [!NOTE]\n> # h  \n> text", "# h\ntext", "h\ntext"),
             ("> > ---  \n> > text", "---\ntext", rule + "\ntext"),
-            ("> # h  ", "# h", "# h"),
+            ("> # h  ", "# h", "h"),
             ("> text  \n>\n> more", "text\n\nmore", "text\n \nmore"),
             ("> text  \n> - item", "text\n- item", "text\n• item"),
             // The break shown as its `<br>` twin shows it (T5p).
@@ -596,40 +600,41 @@ final class QuoteHardBreakTests: XCTestCase {
     }
 
     /// `> a\⏎> ---`: the dashes are a Setext underline right under a line
-    /// of text — GitHub's heading `<h2>a\</h2>`, which a quote does not
-    /// draw (headings in quotes are a later task) — so they stay their
-    /// text, "---" on a line of their own, never a rule. The line over them
-    /// shows "a\\": the backslash is the paragraph's last character, text
-    /// (CommonMark; dropped there from 1.16 until fix/parser-small). The
-    /// release's rule for the line over an underline: it gets no trailing
-    /// white space back (`keepingHardBreaks`), so two spaces never break
-    /// it — `> a␣␣⏎> ---` is "a", "---" and `> a␣␣⏎> ===` the one line
-    /// "a ===" — while a backslash is no white space and is the break the
-    /// join takes over `===` ("a", "===": one paragraph, as in 1.16, where
-    /// only a backslash broke a quote's line). Release alone, branch alone
-    /// and now alike. Under a quoted item the dashes left of its text are
-    /// a rule (the item is over, a Setext underline is never lazy), at its
-    /// text they are its text.
+    /// of text — GitHub's heading `<h2>a\</h2>`, drawn since 1.17
+    /// (`HeadingsInQuotesTests`; until then the text "a\" over "---"): its
+    /// title keeps the backslash, the paragraph's last character (a
+    /// backslash break needs a line of the paragraph after it,
+    /// fix/parser-small). Two spaces before the underline are no break and
+    /// no text (`> a␣␣⏎> ---` is "a"); `===` alike (`> a\⏎> ===` the h1
+    /// "a\" — until 1.17 the join took the backslash's break over `===`,
+    /// "a", "==="). A paragraph with a hard break over dashes is one heading
+    /// whose title reads as the document's Setext title does (the break a
+    /// space, `setextTitle`). Under a quoted item the dashes left of its
+    /// text are a rule (the item is over, a Setext underline is never
+    /// lazy); at its text they make the item's heading row.
     func testALineEndingInABackslashOverDashesInAQuote() throws {
         for head in ["", "> [!NOTE]\n"] {
             let markdown = head + "> a\\\n> ---"
-            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(markdown)), [.text("a\\"), .text("---")],
-                           markdown.debugDescription)
-            let lines = try drawn(markdown)
-            XCTAssertEqual(lines.map(\.text), ["a\\", "---"], markdown.debugDescription)
-            XCTAssertEqual(Set(lines.map(\.paragraph)).count, 2, "\(markdown.debugDescription): two paragraphs")
-            XCTAssertEqual(try drawn(head + "> a  \n> ---").map(\.text), ["a", "---"])
-            DrawnLines.assertBreaks(try drawn(head + "> a\\\n> ==="), ["a", "==="], head + "backslash over ===")
-            XCTAssertEqual(try drawn(head + "> a  \n> ===").map(\.text), ["a ==="])
+            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(markdown)),
+                           [.heading(level: 2, title: "a\\", source: "a\\")], markdown.debugDescription)
+            XCTAssertEqual(try drawn(markdown).map(\.text), ["a\\"], markdown.debugDescription)
+            XCTAssertEqual(try drawn(head + "> a  \n> ---").map(\.text), ["a"])
+            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(head + "> a\\\n> ===")),
+                           [.heading(level: 1, title: "a\\", source: "a\\")])
+            XCTAssertEqual(try drawn(head + "> a  \n> ===").map(\.text), ["a"])
             let two = try drawn(head + "> a\\\n> b\n> ---")
-            DrawnLines.assertBreaks(Array(two.prefix(2)), ["a", "b"], head + "a paragraph over the dashes")
-            XCTAssertEqual(two.last?.text, "---")
-            XCTAssertNotEqual(two.last?.paragraph, two.first?.paragraph)
+            XCTAssertEqual(two.map(\.text), ["a b"], head + "a paragraph over the dashes")
+            guard case .heading(let level, let title, _)? = parse("a\\\nb\n---").first?.content else {
+                return XCTFail("the document's Setext heading")
+            }
+            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(head + "> a\\\n> b\n> ---")),
+                           [.heading(level: level, title: title, source: "a" + MarkdownRenderer.hardBreakJoin + "b")],
+                           "as the document's")
 
             let left = try drawn(head + "> - a\\\n> ---")
             XCTAssertEqual(left.map(\.text), ["• a\\", Self.dashRule], head + "left of the item's text")
             let inside = try drawn(head + "> - a\\\n>   ---")
-            XCTAssertEqual(inside.map(\.text), ["• a\\", "---"], head + "at the item's text")
+            XCTAssertEqual(inside.map(\.text), ["• a\\"], head + "at the item's text: its heading row")
         }
     }
 
@@ -686,5 +691,214 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(printed, ["Run:\(ls)then\(ls)go", "<code 0 margin echo \"a  b\"  \nls<br>>", "after\(ls)more", rule,
                                  "• item\(ls)    more", "<code 1 item x  >", "    tail\(ls)    end", "<blank>",
                                  "last\(ls)line"])
+    }
+}
+
+/// Headings inside quotes and alerts (1.17): an ATX heading (`> # h`) or a
+/// Setext one (`> a⏎> ===`) of a quote's or an alert's body is a heading —
+/// GitHub draws it and gives it an id; until 1.17 QuickMD showed its
+/// characters, "# h" or "a ===". The body line's kind is decided in ONE
+/// place (`MarkdownRenderer.bodyLine`, `QuotedBodyLine.heading`), with the
+/// rules of a heading a list item owns (`HeadingsInItemsTests`): at the
+/// body's text or a quoted item's, and as the item itself (`> - ## h`, a
+/// heading row). Expected structures from markdown-it-py (CommonMark,
+/// 2026-12-03), quoted at each test.
+final class HeadingsInQuotesTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+    private lazy var renderer = MarkdownRenderer(theme: theme)
+
+    private func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(markdown)
+    }
+
+    /// The bodies of `markdown`'s quotes and alerts.
+    private func contents(_ markdown: String) -> [String] {
+        parse(markdown).compactMap { block in
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content): return content
+            default: return nil
+            }
+        }
+    }
+
+    /// Each body line of `markdown`'s quotes and alerts, by kind: "h2:title"
+    /// for a heading ("h2:title@- source" when it is an item's first line),
+    /// "text:…", "rule", "code:…", "blank".
+    private func kinds(_ markdown: String) -> [[String]] {
+        contents(markdown).map { content in
+            MarkdownRenderer.quotedBodyLines(content).map { line in
+                switch line {
+                case .blank: return "blank"
+                case .text(let text): return "text:" + text
+                case .rule: return "rule"
+                case .code(let lines, _): return "code:" + lines.joined(separator: "/")
+                case .displayMath(let latex): return "math:" + latex
+                case .emptyLines(let count): return "empty:\(count)"
+                case .heading(let level, let title, let source):
+                    return "h\(level):" + title + (MarkdownRenderer.isListItem(source) ? "@" + source : "")
+                }
+            }
+        }
+    }
+
+    /// The drawn lines of `markdown`'s first quote or alert.
+    private func drawn(_ markdown: String) throws -> [DrawnLines.Line] {
+        DrawnLines.of(renderer.renderQuotedBody(try XCTUnwrap(contents(markdown).first, markdown)))
+    }
+
+    /// The font of the first character of drawn line `text` in `markdown`'s
+    /// first quote or alert.
+    private func font(of text: String, in markdown: String) throws -> NSFont {
+        let shown = DrawnLines.viewString(renderer.renderQuotedBody(try XCTUnwrap(contents(markdown).first)))
+        let range = (shown.string as NSString).range(of: text)
+        XCTAssertNotEqual(range.location, NSNotFound, "\(text) in \(markdown.debugDescription)")
+        return try XCTUnwrap(shown.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)
+    }
+
+    /// `> # h` … `> ###### h`, one to three spaces before the marks,
+    /// closing hashes, an empty heading, a nested quote, an alert's body, a
+    /// heading interrupting the quote's paragraph (markdown-it-py:
+    /// `<blockquote><h1>h</h1></blockquote>`, `<h6>`, `<h1></h1>`,
+    /// `<p>a</p><h1>h</h1><p>b</p>`). Seven `#`s and `#h` are text.
+    func testAnATXHeadingInAQuoteIsAHeading() throws {
+        let cases: [(String, [[String]])] = [
+            ("> # h", [["h1:h"]]),
+            ("> ###### h", [["h6:h"]]),
+            (">    # h", [["h1:h"]]),
+            ("> # h #", [["h1:h"]]),
+            ("> ## h ##  ", [["h2:h"]]),
+            ("> #", [["h1:"]]),
+            ("> > # h", [["h1:h"]]),
+            ("> [!NOTE]\n> # h", [["h1:h"]]),
+            ("> a\n> # h\n> b", [["text:a", "h1:h", "text:b"]]),
+            ("> ####### h", [["text:####### h"]]),
+            ("> #h", [["text:#h"]]),
+            ("> # *h* `c`", [["h1:*h* `c`"]]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+        }
+        for level in 1...6 {
+            let markdown = "> a\n> \(String(repeating: "#", count: level)) Title\n> b"
+            let font = try font(of: "Title", in: markdown)
+            XCTAssertEqual(font.pointSize, renderer.headerFontSize(level: level), accuracy: 0.01, markdown)
+            XCTAssertTrue(NSFontManager.shared.traits(of: font).contains(.boldFontMask), markdown)
+            XCTAssertEqual(try drawn(markdown).map(\.text), ["a", "Title", "b"], markdown)
+        }
+        XCTAssertEqual(try font(of: "b", in: "> # h\n> b").pointSize, try font(of: "b", in: "> a\n> b").pointSize,
+                       "the text after it is the body's")
+    }
+
+    /// A heading in a quoted list item: at the item's text (`> - a⏎>   ##
+    /// h`, `<li>a<h2>h</h2></li>`), drawn at that text's x, and the list
+    /// counts on past it (`> 1. a⏎>    ## h⏎> 2. b`: one list, "2."); as the
+    /// item itself (`> - ## h`, `<li><h2>h</h2></li>`): a heading row, its
+    /// marker drawn, as `- ## h` outside a quote.
+    func testAHeadingInAQuotedItem() throws {
+        XCTAssertEqual(kinds("> - a\n>   ## h"), [["text:- a", "h2:h"]])
+        let owned = try drawn("> - a\n>   ## h")
+        XCTAssertEqual(owned.map(\.text), ["• a", "h"])
+        let item = try drawn("> - a\n>\n>   b")
+        XCTAssertEqual(owned.last?.x ?? 0, item.last?.x ?? -1, accuracy: 0.5, "at the item's text")
+        XCTAssertEqual(try drawn("> 1. a\n>    ## h\n> 2. b").map(\.text), ["1. a", "h", "2. b"])
+        XCTAssertEqual(try drawn("> - ## h").map(\.text), ["• h"])
+        XCTAssertEqual(try font(of: "h", in: "> - ## h").pointSize, renderer.headerFontSize(level: 2), accuracy: 0.01)
+        XCTAssertEqual(try drawn("> 1. ## h\n> 2. b").map(\.text), ["1. h", "2. b"])
+        // Four columns past the item's text: its paragraph's text; up to
+        // three, its heading (the join reads the line's item).
+        XCTAssertEqual(kinds("> - a\n>       ## h"), [["text:- a ## h"]])
+        XCTAssertEqual(kinds("> - a\n>     ## h"), [["text:- a", "h2:h"]])
+        XCTAssertEqual(kinds("> 10. a\n>       ## h"), [["text:10. a", "h2:h"]])
+        // A heading row is no paragraph: the next line starts afresh.
+        XCTAssertEqual(kinds("> - ## h\n> b"), [["h2:h@- ## h", "text:b"]])
+        XCTAssertEqual(kinds("> - ## h\n>   b"), [["h2:h@- ## h", "text:b"]])
+        XCTAssertEqual(try drawn("> - ## h\n>   b").last?.x ?? 0, item.last?.x ?? -1, accuracy: 0.5, "the item's")
+    }
+
+    /// Which lines the quote holds follows the headings (CommonMark): no
+    /// lazy line after a heading row (`> - ## h⏎b`: the quote ends, `<p>b</p>`
+    /// after it); `===` left of a quoted item's text is more of the item's
+    /// text, so a lazy line after it goes on with the item (`> - a⏎>
+    /// ===⏎lazy`: `<li>a === lazy</li>`) — the grouping both passes share
+    /// (`QuoteTip`) reads them as the body draws them.
+    func testTheQuoteEndsWhereItsHeadingsSayItDoes() {
+        XCTAssertEqual(kinds("> - ## h\nb"), [["h2:h@- ## h"]])
+        XCTAssertEqual(parse("> - ## h\nb").count, 2)
+        XCTAssertEqual(kinds("> - a\n> ===\nlazy"), [["text:- a === lazy"]])
+        XCTAssertEqual(parse("> - a\n> ===\nlazy").count, 1)
+    }
+
+    /// Setext headings (markdown-it-py): `> a⏎> ===` `<h1>a</h1>`, `> a⏎>
+    /// ---` `<h2>a</h2>`, `> a\⏎> ---` `<h2>a\</h2>` (a backslash at the
+    /// title's end is text), `> a⏎> b⏎> ===` `<h1>a b</h1>`, `> a␣␣⏎> ===`
+    /// `<h1>a</h1>`. A lazy line is never an underline: `> a⏎===` is `<p>a
+    /// ===</p>`. Under an ATX heading `===` is a paragraph. Four columns in
+    /// it is text (`> a⏎>␣␣␣␣␣---`: `<p>a ---</p>`).
+    func testASetextHeadingInAQuote() throws {
+        let cases: [(String, [[String]])] = [
+            ("> a\n> ===", [["h1:a"]]),
+            ("> a\n> ---", [["h2:a"]]),
+            ("> a\\\n> ---", [["h2:a\\"]]),
+            ("> a\\\n> ===", [["h1:a\\"]]),
+            ("> a\n> b\n> ===", [["h1:a\nb"]]),
+            ("> a  \n> ===", [["h1:a"]]),
+            ("> # h\n> ===", [["h1:h", "text:==="]]),
+            ("> [!NOTE]\n> a\n> ---", [["h2:a"]]),
+            ("> > a\n> > ===", [["h1:a"]]),
+            ("> x\n>\n> a\n> ===\n> b", [["text:x", "blank", "h1:a", "text:b"]]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+        }
+        XCTAssertEqual(try drawn("> a\n> b\n> ===").map(\.text), ["a b"])
+        for text in ["> a\n===", "> a\n>     ---", "> a\n--"] {
+            XCTAssertEqual(kinds(text).first?.count, 1, text.debugDescription)
+            XCTAssertEqual(try drawn(text).map(\.text), [text.dropFirst(2).replacingOccurrences(of: "\n>", with: "")
+                .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "    ", with: "")], text.debugDescription)
+            XCTAssertEqual(try font(of: "a", in: text).pointSize, try font(of: "a", in: "> a").pointSize, text.debugDescription)
+        }
+        XCTAssertEqual(try font(of: "a", in: "> a\n> ---").pointSize, renderer.headerFontSize(level: 2), accuracy: 0.01)
+    }
+
+    /// Dashes in a quote with a list (markdown-it-py): left of an item's
+    /// text a rule (`> - a⏎> ---`: `<ul><li>a</li></ul><hr />`; `> - a⏎>⏎>
+    /// ␣␣b⏎> ---`: the item's two paragraphs, then `<hr />`); at the item's
+    /// text under its first line a heading row (`> - a⏎>   ---`:
+    /// `<li><h2>a</h2></li>`, `===` alike), under its later paragraph that
+    /// paragraph as its heading (`<li><p>a</p><h2>b</h2></li>`); under a
+    /// paragraph after the list a heading of the body (`> - a⏎>⏎> b⏎> ---`:
+    /// `<h2>b</h2>`). `===` left of the item's text goes on with it (`> -
+    /// a⏎> ===`: `<li>a ===</li>`).
+    func testDashesInAQuotedList() throws {
+        let cases: [(String, [[String]])] = [
+            ("> - a\n> ---", [["text:- a", "rule"]]),
+            ("> - a\n>\n>   b\n> ---", [["text:- a", "blank", "text:b", "rule"]]),
+            ("> - a\n>\n>   b\n>   ---", [["text:- a", "blank", "h2:b"]]),
+            ("> - a\n>\n> b\n> ---", [["text:- a", "blank", "h2:b"]]),
+            ("> - a\n> ===", [["text:- a ==="]]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+        }
+        XCTAssertEqual(try drawn("> - a\n>   ---").map(\.text), ["• a"])
+        XCTAssertEqual(try font(of: "a", in: "> - a\n>   ---").pointSize, renderer.headerFontSize(level: 2),
+                       accuracy: 0.01)
+        XCTAssertEqual(try font(of: "a", in: "> - a\n>   ===").pointSize, renderer.headerFontSize(level: 1),
+                       accuracy: 0.01)
+        let owned = try drawn("> - a\n>\n>   b\n>   ---")
+        XCTAssertEqual(owned.map(\.text), ["• a", "b"])
+        let twin = try drawn("> - a\n>\n>   b")
+        XCTAssertEqual(owned.last?.x ?? 0, twin.last?.x ?? -1, accuracy: 0.5)
+    }
+
+    /// No lazy line goes on after a quoted heading (it is no paragraph):
+    /// `> # h⏎b` and `> a⏎> ===⏎lazy` end the quote (markdown-it-py
+    /// `<blockquote><h1>h</h1></blockquote><p>b</p>`) — as the quote's
+    /// grouping already read them (`QuoteTip`).
+    func testNoLazyLineGoesOnFromAQuotedHeading() {
+        XCTAssertEqual(kinds("> # h\nb"), [["h1:h"]])
+        XCTAssertEqual(kinds("> a\n> ===\nlazy"), [["h1:a"]])
+        XCTAssertEqual(parse("> a\n> ===\nlazy").count, 2)
     }
 }

@@ -526,10 +526,23 @@ struct MarkdownRenderer: Sendable {
     /// formulas (`joinedAroundBlocks`): no line of the join, but read by the
     /// nesting as any line, as `QuotedBodyLists` reads them — so the body's
     /// items go on around them.
+    ///
+    /// `headingLine`: a quote's or an alert's body, whose headings are drawn
+    /// (1.17, `bodyLine`): told the index of each line that is one, as the
+    /// join reads it with its items (`ListNesting`, the document's rules) —
+    /// an ATX heading up to three columns past the text of the item the line
+    /// is in (`> - a⏎>     ## h`), an item whose content is one (`> - ##
+    /// h`: a heading row, no paragraph after it), and a Setext underline
+    /// under the open paragraph that reaches the paragraph's item
+    /// (`SetextUnderline.underlines`: `> - a⏎>   ---` underlines, `> - a⏎>
+    /// ===` is more of the item's text). Each such line is a line of its own
+    /// and ends the paragraph. Nil (a footnote's text, a paragraph outside a
+    /// quote): no heading is read here.
     static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool,
                                       bodyFences: (opens: [Bool], closes: [Bool])? = nil,
                                       fencesAreBlocks: Bool = false,
                                       standIns: [Bool]? = nil,
+                                      headingLine: ((Int) -> Void)? = nil,
                                       tookHardBreak: ((Int) -> Void)?)
         -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
@@ -578,9 +591,36 @@ struct MarkdownRenderer: Sendable {
                 inParagraph = false
                 inPlainParagraph = false
             }
-            let kind = classify(line)
+            var kind = classify(line)
+            if let headingLine, kind == .paragraph, Self.startsWithHash(line),
+               MarkdownBlockParser.atxHeading(line, contentColumn: nesting.contentColumn(owning: line)) != nil {
+                // An ATX heading at the text of the item the line is in.
+                kind = .structural
+                headingLine(index)
+            } else if let headingLine, kind == .structural, Self.startsWithHash(line),
+                      MarkdownBlockParser.atxHeading(line) != nil {
+                headingLine(index)
+            }
             let markers = kind == .listItem ? itemMarkers(line) : []
             let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
+            if let headingLine, inParagraph, emptyItemColumn == nil, !(quoteBody && fences.opens[index]),
+               standIns?[index] != true, let underline = MarkdownBlockParser.SetextUnderline(line),
+               underline.underlines(ownerColumn: nesting.openParagraphColumn) {
+                // A Setext underline under the open paragraph: a line of its
+                // own, the paragraph's heading (`bodyLine`) — an item's first
+                // paragraph its heading row, the item goes on.
+                if inPlainParagraph {
+                    nesting.block(startingAt: line)
+                } else {
+                    nesting.headingEndsParagraph()
+                }
+                headingLine(index)
+                joined.append((line, index))
+                openParagraph = false
+                inPlainParagraph = false
+                inParagraph = false
+                continue
+            }
             if quoteBody, fences.opens[index] {
                 // A fence opening is no paragraph continuation (CommonMark:
                 // it interrupts a paragraph, and short of an item's text
@@ -690,6 +730,14 @@ struct MarkdownRenderer: Sendable {
                     inPlainParagraph = false
                     let innermost = markers.last ?? outer
                     itemColumn = innermost.contentColumn
+                    if let headingLine, MarkdownBlockParser.atxHeading(String(line[innermost.contentStart...])) != nil {
+                        // A heading row: no paragraph, no lazy line after it.
+                        nesting.headingEndsParagraph()
+                        headingLine(index)
+                        inParagraph = false
+                        openParagraph = false
+                        continue
+                    }
                     if innermost.isEmpty {
                         // No paragraph: no lazy line, and trailing spaces on
                         // the marker are no hard break.
@@ -933,6 +981,12 @@ struct MarkdownRenderer: Sendable {
         return count >= 3
     }
 
+    /// Whether `line`'s first character after its indent is `#` (a byte
+    /// scan): only such a line may be an ATX heading.
+    private static func startsWithHash(_ line: String) -> Bool {
+        line.utf8.first { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") } == UInt8(ascii: "#")
+    }
+
     /// Must mirror the dispatch in `renderLine`, or a structural line could
     /// get glued into the paragraph before it. An ATX heading by the
     /// parser's one rule (`MarkdownBlockParser.atxHeading`: up to three
@@ -992,8 +1046,11 @@ struct MarkdownRenderer: Sendable {
     /// the item line's layout for them, when the caller has it already.
     /// `level`: an item line's depth in the nesting (nil: read from its
     /// indentation).
+    /// `content`: what an item line draws after its markers in place of
+    /// its text (a quote's heading row: the heading, `QuotedBodyLists`).
     private func renderLine(_ line: String, marker: OrderedMarker? = nil, parent: ListItemColumn? = nil,
-                            layout: ItemLineLayout? = nil, level: Int? = nil) -> AttributedString {
+                            layout: ItemLineLayout? = nil, level: Int? = nil,
+                            content: AttributedString? = nil) -> AttributedString {
         // A heading by the parser's one rule (`atxHeading`), as `classify`
         // reads it: closing hashes dropped, up to three columns in.
         if let heading = MarkdownBlockParser.atxHeading(line) {
@@ -1013,7 +1070,8 @@ struct MarkdownRenderer: Sendable {
         if !markers.isEmpty {
             let item = Self.drawnItem(line, markers: markers, level: level)
             return renderItemLine(item, layout: layout ?? itemLineLayout(line, markers: markers, ordered: marker,
-                                                                         drawn: item, parent: parent, level: level))
+                                                                         drawn: item, parent: parent, level: level),
+                                  content: content)
         }
 
         // Empty line
@@ -1338,8 +1396,10 @@ struct MarkdownRenderer: Sendable {
         -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
         let body = Self.quotedBodyLinesIndexed(content)
         let hasItem = body.lines.contains { entry in
-            if case .text(let text) = entry.line { return Self.isListItem(text) }
-            return false
+            switch entry.line {
+            case .text(let text), .heading(_, _, let text): return Self.isListItem(text)
+            default: return false
+            }
         }
         let lists = hasItem ? QuotedBodyLists(body, renderer: self) : nil
         return body.lines.enumerated().map { row, entry in
@@ -1363,8 +1423,35 @@ struct MarkdownRenderer: Sendable {
                 // as outside a quote (`renderItemRule`); else the body's.
                 let column = lists?.column(ofRow: row)
                 return (entry.line, column.map { renderItemRule(column: $0) } ?? renderHorizontalRule(), column)
+            case .heading(let level, let title, let source):
+                // A heading row with its item's marker, a heading an item of
+                // the body owns at the item's text, else at the body's.
+                if let lists, let shown = lists.renderHeading(row: row, level: level, title: title, source: source,
+                                                              renderer: self) {
+                    return (entry.line, shown.text, shown.column)
+                }
+                return (entry.line, quotedHeading(renderHeader(title, level: level)), nil)
             }
         }
+    }
+
+    /// A heading of a quote's or an alert's body (`QuotedBodyLine.heading`)
+    /// as its line: `title` (a heading's look, `renderHeader`, or a heading
+    /// row's marker and title, or a heading under an item) with the air it
+    /// keeps from the body's lines around it (`BlockLayout.QuotedHeading`;
+    /// paragraph spacing, which TextKit drops at the body's start and end).
+    /// The paragraph style is the documented AppKit exception, merged into
+    /// the one a row under an item carries (its indents).
+    private func quotedHeading(_ title: AttributedString) -> AttributedString {
+        var result = title
+        let existing = result.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
+        let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        style.paragraphSpacingBefore = scaled(BlockLayout.QuotedHeading.above)
+        style.paragraphSpacing = scaled(BlockLayout.QuotedHeading.below)
+        if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+            result.mergeAttributes(container, mergePolicy: .keepNew)
+        }
+        return result
     }
 
     /// One line a printed quote or alert body draws (`printedQuotedBody`).
@@ -1423,6 +1510,8 @@ struct MarkdownRenderer: Sendable {
             case .rule:
                 // The window's rule line, printed as a rule outside a quote
                 // prints (its text; under an item, hung at the item's text).
+                return .text(line.text)
+            case .heading:
                 return .text(line.text)
             }
         }
@@ -1491,6 +1580,20 @@ struct MarkdownRenderer: Sendable {
                     lines.append(source)
                     lineOwners.append(owners[entry.first])
                     roles.append(owners[entry.first].map(Role.owned) ?? .text)
+                case .heading(_, _, let source) where MarkdownRenderer.isListItem(source):
+                    // A heading row: the item line it stands on, counted.
+                    lines.append(source)
+                    lineOwners.append(nil)
+                    itemRows[entry.first] = row
+                    level = depths[entry.first].map(MarkdownRenderer.listLevel(depth:))
+                    if let parent = parents[entry.first] { nestedItemRows.append((row, parent)) }
+                    roles.append(.item)
+                case .heading:
+                    // A heading stands in for its block, owned as the
+                    // document's heading is (an item goes on past it).
+                    lines.append(MarkdownBlockParser.blockStandIn)
+                    lineOwners.append(owners[entry.first])
+                    roles.append(owners[entry.first].map(Role.owned) ?? .text)
                 case .text(let text):
                     if MarkdownRenderer.isListItem(text) {
                         lines.append(text)
@@ -1524,6 +1627,26 @@ struct MarkdownRenderer: Sendable {
                 return renderer.renderItemParagraph(text, column: column)
             case .text:
                 return renderer.renderInline(text)
+            }
+        }
+
+        /// Heading line `row` (`QuotedBodyLine.heading`) as drawn, with the
+        /// column of the item that owns it: a heading row's marker and title
+        /// (`source` its item line), an owned heading at its item's text;
+        /// nil for a heading of the body's own text.
+        func renderHeading(row: Int, level: Int, title: String, source: String,
+                           renderer: MarkdownRenderer) -> (text: AttributedString, column: ListItemColumn?)? {
+            let heading = renderer.renderHeader(title, level: level)
+            switch roles[row] {
+            case .item:
+                return (renderer.quotedHeading(renderer.renderLine(
+                    source, marker: layout.markers[row], parent: layout.parentColumn(atRow: row),
+                    layout: layout.itemLayout(atRow: row), level: layout.level(atRow: row), content: heading)), nil)
+            case .owned(let owner):
+                guard let column = layout.column(ofItem: owner) else { return nil }
+                return (renderer.quotedHeading(renderer.underItem(heading, column: column)), column)
+            case .text:
+                return nil
             }
         }
 
@@ -1779,6 +1902,14 @@ struct MarkdownRenderer: Sendable {
         /// — in the body's text column, or under an item of the body in the
         /// item's (`renderItemRule`). `source`: its line as written.
         case rule(source: String)
+        /// A heading of the body (1.17; until then its characters showed,
+        /// "# h" or "a ==="): `level` and `title` as a heading block's
+        /// (`MarkdownBlock.Content.heading`: an ATX title without its marks,
+        /// a Setext title's lines joined by "\n", `setextTitle`). `source`:
+        /// the joined line it stands on — an item line when the heading is
+        /// the item's first content (`> - ## h`, `> - a⏎>   ---`: a heading
+        /// row, drawn with the item's marker).
+        case heading(level: Int, title: String, source: String)
     }
 
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
@@ -1829,8 +1960,10 @@ struct MarkdownRenderer: Sendable {
         guard codeBlocks else {
             // A footnote's text: its fences are its text's, read by the join;
             // its formula paragraphs stand in the one join as a quote's do.
-            guard hasDollars else { return (raw, standingLineBreaks(textLines(raw, columns: &columns))) }
-            return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, &columns)))
+            guard hasDollars else {
+                return (raw, standingLineBreaks(textLines(raw, headings: false, columns: &columns)))
+            }
+            return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, headings: false, &columns)))
         }
         var fences: MarkdownBlockParser.QuoteBodyFences?
         if containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
@@ -1840,12 +1973,12 @@ struct MarkdownRenderer: Sendable {
         }
         guard fences != nil || hasDollars else {
             // No block of its own: the body is its soft-break join.
-            return (raw, standingLineBreaks(textLines(raw, columns: &columns)))
+            return (raw, standingLineBreaks(textLines(raw, headings: true, columns: &columns)))
         }
         let none = [Bool](repeating: false, count: raw.count)
         // A paragraph of `<br>` tags alone is read over the WHOLE body: a
         // fenced block next to it is no blank line (B8, as at the top level).
-        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none), &columns)))
+        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none), headings: true, &columns)))
     }
 
     /// The shown lines of a body with a block of its own — a fenced block
@@ -1868,6 +2001,7 @@ struct MarkdownRenderer: Sendable {
     /// own — the join reads them as it reads a body without blocks
     /// (`textLines`), and only blank lines end a formula paragraph.
     private static func joinedAroundBlocks(_ raw: [String], _ blockFences: MarkdownBlockParser.QuoteBodyFences?,
+                                           headings: Bool,
                                            _ columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
         let none = [Bool](repeating: false, count: raw.count)
         let fences = blockFences ?? (none, none)
@@ -1891,9 +2025,11 @@ struct MarkdownRenderer: Sendable {
             }
             close(raw.count)
         }
+        var headingLines = Set<Int>()
         let joined = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: blockFences.map(fenceEdges),
                                            fencesAreBlocks: blockFences != nil,
-                                           standIns: formulas.isEmpty ? nil : standIns, tookHardBreak: nil)
+                                           standIns: formulas.isEmpty ? nil : standIns,
+                                           headingLine: headings ? { headingLines.insert($0) } : nil, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(joined.count + formulas.count)
         var previous: (line: String, first: Int)?
@@ -1916,7 +2052,8 @@ struct MarkdownRenderer: Sendable {
                 previous = nil
                 continue
             }
-            result.append((bodyLine(entry.line, under: previous, columns: &columns), entry.first))
+            bodyLine(entry, under: previous, raw: raw, headingLines: headings ? headingLines : nil, columns: &columns,
+                     into: &result)
             previous = entry
         }
         placeFormulas(before: raw.count)
@@ -1927,15 +2064,72 @@ struct MarkdownRenderer: Sendable {
     /// quote's or an alert's joined line gets its kind (both readings of a
     /// body, `textLines` and `joinedAroundBlocks`, ask here; a fenced block
     /// and a display formula are decided before the join): a blank line, a
-    /// rule (`isQuotedRule`), else text. A new kind of body line read from
-    /// the joined text (a heading in a quote) is added here. `previous`: the
-    /// join's line before it and the body line it starts on, nil at the
-    /// body's start and right after a fenced block or a formula paragraph.
-    private static func bodyLine(_ line: String, under previous: (line: String, first: Int)?,
-                                 columns: inout ParagraphColumns) -> QuotedBodyLine {
-        if isBlankLine(line) { return .blank }
-        if isQuotedRule(line, under: previous, columns: &columns) { return .rule(source: line) }
-        return .text(line)
+    /// heading, a rule, else text — appended to `result`. `entry`: the joined
+    /// line and the body line it starts on; `previous`: the join's line
+    /// before it, nil at the body's start and right after a fenced block or
+    /// a formula paragraph.
+    ///
+    /// `headingLines` (a quote's or an alert's body, 1.17): the lines the
+    /// join read as headings (`joinSoftBreaksIndexed(headingLine:)`) — an
+    /// ATX heading (`atxHeading`, closing hashes dropped), an item whose
+    /// content is one (a heading row), or a Setext underline, which makes
+    /// the paragraph above it a heading (`setextHeading`: no line of its
+    /// own). Every other dashed line there is a rule. Nil (a footnote's
+    /// text): no heading; a dashed line is a rule unless it underlines a
+    /// line of text (`isQuotedRule`), which stays its text.
+    private static func bodyLine(_ entry: (line: String, first: Int), under previous: (line: String, first: Int)?,
+                                 raw: [String], headingLines: Set<Int>?, columns: inout ParagraphColumns,
+                                 into result: inout [(line: QuotedBodyLine, first: Int)]) {
+        let line = entry.line
+        if isBlankLine(line) {
+            result.append((.blank, entry.first))
+            return
+        }
+        guard let headingLines else {
+            let isRule = isQuotedRule(line, under: previous, columns: &columns)
+            result.append((isRule ? .rule(source: line) : .text(line), entry.first))
+            return
+        }
+        if headingLines.contains(entry.first) {
+            if let underline = MarkdownBlockParser.SetextUnderline(line) {
+                if let paragraph = result.last, case .text(let source) = paragraph.line {
+                    result[result.count - 1] = (setextHeading(level: underline.level, source: source,
+                                                              lines: raw[paragraph.first..<entry.first]),
+                                                paragraph.first)
+                    return
+                }
+            } else if let heading = atxHeading(ofBodyLine: line) {
+                result.append((.heading(level: heading.level, title: heading.title, source: line), entry.first))
+                return
+            }
+        }
+        result.append((isThematicBreak(line) ? .rule(source: line) : .text(line), entry.first))
+    }
+
+    /// The ATX heading a body line the join read as one stands for: the
+    /// line's own (its indent is the join's to judge), or an item's content
+    /// (a heading row).
+    private static func atxHeading(ofBodyLine line: String) -> (level: Int, title: String)? {
+        if let innermost = itemMarkers(line).last {
+            return MarkdownBlockParser.atxHeading(String(line[innermost.contentStart...]))
+        }
+        return MarkdownBlockParser.atxHeading(MarkdownBlockParser.markerLine(line))
+    }
+
+    /// The heading a Setext underline makes of the paragraph above it in a
+    /// body: `source`, the paragraph's joined line (an item line for an
+    /// item's first paragraph: a heading row), and `lines`, its body lines.
+    /// The title is a Setext heading block's (`setextTitle`: the lines
+    /// trimmed and joined by "\n", a hard break's backslash dropped, the
+    /// last line's kept — `> a\⏎> ---` is "a\"), an item line's marker
+    /// left out.
+    private static func setextHeading(level: Int, source: String, lines: ArraySlice<String>) -> QuotedBodyLine {
+        var lines = Array(lines)
+        if let first = lines.first, let innermost = itemMarkers(first).last {
+            lines[0] = String(first[innermost.contentStart...])
+            if isBlankLine(lines[0]), lines.count > 1 { lines.removeFirst() }
+        }
+        return .heading(level: level, title: MarkdownBlockParser.setextTitle(lines), source: source)
     }
 
     /// Whether `text` holds `count` `byte`s in a row (```` ``` ````, `~~~`,
@@ -1974,13 +2168,19 @@ struct MarkdownRenderer: Sendable {
     /// joined line's kind from `bodyLine`. `columns`: the body's, for
     /// `isQuotedRule`. A body with a block or a formula is read by
     /// `joinedAroundBlocks`.
-    private static func textLines(_ raw: [String],
+    private static func textLines(_ raw: [String], headings: Bool,
                                   columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
-        let joined = joinSoftBreaksIndexed(raw, quoteBody: true)
-        return joined.indices.map { index in
-            let previous = index > 0 ? joined[index - 1] : nil
-            return (bodyLine(joined[index].line, under: previous, columns: &columns), joined[index].first)
+        var headingLines = Set<Int>()
+        let joined = joinSoftBreaksIndexed(raw, quoteBody: true,
+                                           headingLine: headings ? { headingLines.insert($0) } : nil,
+                                           tookHardBreak: nil)
+        var result: [(line: QuotedBodyLine, first: Int)] = []
+        result.reserveCapacity(joined.count)
+        for index in joined.indices {
+            bodyLine(joined[index], under: index > 0 ? joined[index - 1] : nil, raw: raw,
+                     headingLines: headings ? headingLines : nil, columns: &columns, into: &result)
         }
+        return result
     }
 
     /// Whether a line the body's soft-break join gave a line of its own is
@@ -2335,7 +2535,8 @@ struct MarkdownRenderer: Sendable {
     /// under the innermost item's text. A task's box takes the checkbox
     /// colour when checked — a lone task's indent spaces with it, as before;
     /// markers before a nested box (`- - [x] t`) keep the text colour.
-    private func renderItemLine(_ item: DrawnItem, layout: ItemLineLayout) -> AttributedString {
+    private func renderItemLine(_ item: DrawnItem, layout: ItemLineLayout,
+                                content override: AttributedString? = nil) -> AttributedString {
         let glyphs = layout.glyphs
         let nested = glyphs.count > 1
         var attr = AttributedString(nested ? glyphs.joined() : glyphs[0])
@@ -2364,7 +2565,7 @@ struct MarkdownRenderer: Sendable {
             }
         }
         if let checked = item.task { tagTaskBox(&attr, box: checked ? "☑" : "☐") }
-        var content = renderInlineFormatting(item.text)
+        var content = override ?? renderInlineFormatting(item.text)
         if item.task == true {
             content.setDualStrikethrough()
             content.setDualForeground(theme.secondaryTextColor)

@@ -1436,6 +1436,10 @@ private enum NestingMix {
         "- i\n  > ```\n  > x\n[r]: http://lz\n  > y\n- j",
         "- o\n  - i\n    > ```\n    > x\n  [r]: http://lz\n    > y\n  - j",
         "- i\n  > ```\n  > x\n[^n]: N\n  > y\n- j\n\nc[^n]",
+        // Headings in quotes (1.17): no lazy line after one, `===` left of
+        // a quoted item's text is its text, a definition after a heading.
+        "> # h\nb\n> - ## h\nc\n> - a\n> ===\nlazy\n\n> a\n> ---\n[r]: u\n> x\n> ===\n> [s]: v\n> y",
+        "> [!NOTE]\n> - a\n>   ---\nz\n> 1. a\n>     ## h\n> 2. b\n\n> > a\n> > ===\n> lazy",
         // A footnote definition four or more columns past its container is
         // no block start: lazy text of the paragraph before it.
         "> a\n    [^n]: N\n> b\n- x\n\nc[^n]",

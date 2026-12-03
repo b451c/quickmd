@@ -314,10 +314,11 @@ final class QuoteListTests: XCTestCase {
 
     /// A quote without a list line is the string it always was: every line
     /// inline Markdown (the pre-1.17 rule, written out here as the oracle)
-    /// — but a fenced block and a rule line, which 1.17 draws as code and
-    /// as a rule (`testARuleInAQuoteIsDrawnAsARule`).
+    /// — but a fenced block, a rule line and a heading, which 1.17 draws as
+    /// code, as a rule (`testARuleInAQuoteIsDrawnAsARule`) and as a heading
+    /// (`HeadingsInQuotesTests`).
     func testAQuoteWithoutAListLineIsUnchanged() throws {
-        for markdown in ["> plain text\n> on two lines\n>\n> # not a heading\n>\n> --- x",
+        for markdown in ["> plain text\n> on two lines\n>\n> #not a heading\n>\n> --- x",
                          "> **bold** and `code`  \n> after a hard break", "> [!WARNING]\n> careful\n>\n> really",
                          "> ```\n> code\n> ```", "> 1984\\. A year", "> $$x^2$$"] {
             XCTAssertEqual(signature(try quoteBody(markdown)), signature(literal(markdown)), markdown.debugDescription)
@@ -352,7 +353,7 @@ final class QuoteListTests: XCTestCase {
             case .code(let lines, let language):
                 // A fenced block (1.17): its lines, as the renderer draws them.
                 result.append(renderer.quotedCode(lines, language: language))
-            case .rule(let source):
+            case .rule(let source), .heading(_, _, let source):
                 // As 1.16 drew it: its characters.
                 result.append(renderer.renderInline(source))
             }
@@ -1873,9 +1874,9 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// `> a⏎> ---` is a Setext heading on GitHub (`<blockquote><h2>a</h2></blockquote>`;
-    /// under an item, `> - a⏎>   ---`, `<li><h2>a</h2></li>`), which a
-    /// quote does not draw: the dashes stay the text they were in 1.16 ("a",
-    /// then "---"), never a rule (`isQuotedRule`). Under an item line the
+    /// under an item, `> - a⏎>   ---`, `<li><h2>a</h2></li>`), drawn since
+    /// 1.17 (`HeadingsInQuotesTests`; until then the dashes stayed the text
+    /// they were in 1.16, "a", then "---"), never a rule. Under an item line the
     /// underline counts from the item's text: left of it the item ends and
     /// the line is a rule at the body's margin — GitHub `> - a⏎> ---` →
     /// `<blockquote><ul><li>a</li></ul><hr></blockquote>`, and so after an
@@ -1883,18 +1884,18 @@ final class QuoteListTests: XCTestCase {
     /// underline is never an item's lazy line; review of c6e109c). Not
     /// right under a line of text (after a blank line, a heading, at the
     /// body's start) the dashes are a rule.
-    func testASetextUnderlineInAQuoteStaysItsText() throws {
+    func testASetextUnderlineInAQuoteMakesAHeading() throws {
         for markdown in ["> a\n> ---", "> a\n> ------   ", "> [!NOTE]\n> a\n> ---", "> a  \n> ---"] {
             let body = try quoteBody(markdown)
             XCTAssertFalse(body.string.contains("─"), markdown.debugDescription)
-            XCTAssertEqual(signature(body), signature(literal(markdown)), markdown.debugDescription)
+            XCTAssertEqual(lines(body), ["a"], markdown.debugDescription)
         }
         // Inside the item (at its text or up to three columns past it): the
-        // item's paragraph line it was.
-        XCTAssertEqual(lines(try quoteBody("> - a\n>   ---")), ["• a", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> - a\n>     ---")), ["• a", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> 1. a\n>    ---")), ["1. a", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> [!TIP]\n> - a\n>   ---")), ["• a", "    ---"])
+        // item's heading row.
+        XCTAssertEqual(lines(try quoteBody("> - a\n>   ---")), ["• a"])
+        XCTAssertEqual(lines(try quoteBody("> - a\n>     ---")), ["• a"])
+        XCTAssertEqual(lines(try quoteBody("> 1. a\n>    ---")), ["1. a"])
+        XCTAssertEqual(lines(try quoteBody("> [!TIP]\n> - a\n>   ---")), ["• a"])
         // Left of the item's text: the list ends, a rule at the body's margin.
         let margin = Self.dashRule
         for (markdown, shown) in [("> - a\n> ---", ["• a", margin]),
@@ -1916,10 +1917,10 @@ final class QuoteListTests: XCTestCase {
             XCTAssertEqual(ruleStyle(body)?.headIndent ?? -1, 0, "at the body's margin: \(markdown.debugDescription)")
         }
         // …and at that item's text (or up to three columns past it) the
-        // dashes underline it: the paragraph's text they were.
-        XCTAssertEqual(lines(try quoteBody("> - a\n>\n>   b\n>   ---")), ["• a", " ", "    b", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> 1. a\n>\n>    b\n>      ---")), ["1. a", " ", "    b", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> - x\n>\n> a\n> ---")), ["• x", " ", "a", "---"], "a paragraph after the list")
+        // dashes underline it: the paragraph is the item's heading.
+        XCTAssertEqual(lines(try quoteBody("> - a\n>\n>   b\n>   ---")), ["• a", " ", "    b"])
+        XCTAssertEqual(lines(try quoteBody("> 1. a\n>\n>    b\n>      ---")), ["1. a", " ", "    b"])
+        XCTAssertEqual(lines(try quoteBody("> - x\n>\n> a\n> ---")), ["• x", " ", "a"], "a paragraph after the list")
         // Under a nested item's later paragraph, at the outer item's text:
         // the outer item's rule.
         let nested = try quoteBody("> - a\n>   - b\n>\n>     c\n>   ---")
@@ -1930,11 +1931,12 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// What deciding a later paragraph's underline costs (work, not the
-    /// clock): the item a paragraph is in is read (`ParagraphColumns`) only
-    /// for a dashed line right under a paragraph line that is no item line,
-    /// in a body with an item line, and then once per body — never for a
-    /// quote with lists, rules and text but no such line, nor for `> a⏎>
-    /// ---` in a body without an item.
+    /// clock): since 1.17 a quote's or an alert's body decides its
+    /// underlines in its join, with the items the join reads anyway
+    /// (`joinSoftBreaksIndexed(headingLine:)`), so the item a paragraph is
+    /// in is never read a second time for it (`ParagraphColumns`: once per
+    /// body for a dashed line under a later paragraph until then) — a
+    /// footnote's text, which draws no heading, still reads it there.
     func testAQuoteReadsItsParagraphsItemOnlyForADashedLineUnderText() {
         let saved = MarkdownRenderer.paragraphColumnBodiesReadForTesting
         defer { MarkdownRenderer.paragraphColumnBodiesReadForTesting = saved }
@@ -1946,7 +1948,9 @@ final class QuoteListTests: XCTestCase {
         }
         XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 0)
         _ = renderer.renderQuotedBody("- a\n\n  b\n---\n\n- c\n\n  d\n---")
-        XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 1, "once for the body")
+        XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 0, "a quote's body: in its join")
+        _ = MarkdownRenderer.quotedBodyLines("- a\n\n  b\n---\n\n- c\n\n  d\n---", codeBlocks: false)
+        XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 1, "a footnote's text: once")
     }
 
     /// Which lines are rules is the body's reading's (release 86be69d,
@@ -2053,7 +2057,8 @@ final class QuoteListTests: XCTestCase {
     /// An exported PDF (the one-pass page generator) prints every quoted
     /// rule as the dash rule — at the body's margin, under an item, in an
     /// alert — and none of the source's characters, in the standard look
-    /// and a dark theme; `> a⏎> ---` prints the text it shows.
+    /// and a dark theme; `> a⏎> ---` prints the heading it shows (1.17;
+    /// until then its text, "a" and "---").
     @MainActor
     func testAnExportedPDFPrintsTheQuotedRules() async throws {
         let markdown = """
@@ -2098,7 +2103,7 @@ final class QuoteListTests: XCTestCase {
             for source in ["___", "***", "* * *"] {
                 XCTAssertFalse(text.contains(source), source)
             }
-            XCTAssertTrue(lines.contains("---"), "the Setext line's text")
+            XCTAssertFalse(lines.contains("---"), "the Setext underline is its heading's")
         }
     }
 

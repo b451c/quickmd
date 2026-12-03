@@ -266,7 +266,10 @@ struct FootnoteNumbering {
         guard quoteHasReference else { return }
         let body = MarkdownBlockParser.quoteBodyDrawn(open.lines, level: open.level)
         for line in MarkdownRenderer.quotedBodyLines(body) {
-            if case .text(let text) = line { add(text) }
+            switch line {
+            case .text(let text), .heading(_, let text, _): add(text)
+            default: break
+            }
         }
     }
 
