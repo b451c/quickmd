@@ -85,8 +85,9 @@ final class BodySpacingTests: XCTestCase {
 
     /// Every text-kind row of `markdown` in `spacing` at `zoom`, as the views
     /// show it (`BlockTextConverter`): its block and string.
-    private func shown(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat)
+    private func shown(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat, math: MathRendering? = nil)
         -> [(block: MarkdownBlock, string: NSAttributedString)] {
+        let math = math ?? self.math
         let theme = theme(spacing)
         let renderer = MarkdownRenderer(theme: theme, fontScale: zoom)
         return MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown).compactMap { block in
@@ -152,18 +153,21 @@ final class BodySpacingTests: XCTestCase {
 
     // MARK: - Compact is the release
 
-    /// Compact is the default: a missing or unknown stored value, every
-    /// theme as it is made, and its strings — every block kind, every
-    /// attribute — are the ones a theme without the setting draws (the
-    /// release's: the probe dump of 35 documents compared byte for byte at
-    /// 8521de0). No compact string holds a minimum line height, an item gap
-    /// or a raised run.
-    func testCompactIsTheDefaultAndDrawsWhatItAlwaysDrew() throws {
+    /// The SETTING defaults to Comfortable (owner, 2026-12-03): a missing
+    /// key and garbage read as Comfortable, "compact" as Compact. A theme as
+    /// it is made stays compact (print, tests, every theme built directly),
+    /// and Compact's strings — every block kind, every attribute — are the
+    /// ones a theme without the setting draws (the release's: the probe dump
+    /// of 36 documents compared byte for byte at 8521de0). No compact string
+    /// holds a minimum line height, an item gap or a raised run.
+    func testComfortableIsTheDefaultAndCompactDrawsWhatItAlwaysDrew() throws {
         let suite = try TemporaryDefaults("BodySpacing")
         defer { suite.remove() }
-        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .compact, "a missing key")
+        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .comfortable, "a missing key")
         suite.defaults.set("roomy", forKey: BodySpacing.defaultsKey)
-        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .compact, "garbage")
+        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .comfortable, "garbage")
+        suite.defaults.set(BodySpacing.compact.rawValue, forKey: BodySpacing.defaultsKey)
+        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .compact, "chosen")
         suite.defaults.set(BodySpacing.comfortable.rawValue, forKey: BodySpacing.defaultsKey)
         XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .comfortable)
         XCTAssertEqual(MarkdownTheme.cached(for: .light).spacing, .compact)
@@ -529,32 +533,47 @@ final class BodySpacingTests: XCTestCase {
     /// Compact, and the underline is one solid row band (AppKit places it
     /// on whole points while the glyphs move by the half-point raise —
     /// without `DocumentSelectionLayoutManager.drawUnderline`'s shift it sat
-    /// in the glyphs' bottom row at 2×, 1.5 pt raise: no free row, blended).
-    /// Not at 1× for 125 %: there a whole-point raise on a half-point line
-    /// pitch (24.5 pt) puts every other line's underline in its glyphs'
-    /// bottom pixel row — AppKit's own drawing, no shift involved; a known
-    /// limit of half-point lines on 1× screens, reported with the setting.
+    /// in the glyphs' bottom row at 2×, 1.5 pt raise: no free row, blended;
+    /// at 1× and 125 %, a 2 pt raise on a 24.5 pt pitch, on every other
+    /// line). At every zoom step of the app, at 1× and 2×: a wrapped link,
+    /// a link in a list item, and a link with a formula on every line, one
+    /// that sits within the text as `$x$` does (its underline is ours, from
+    /// the drawn baseline: a pixel off the text's splits the band and loses
+    /// the line here; a formula reaching below the text is underlined at its
+    /// line's bottom by design, v1.16, in both looks).
     @MainActor
     func testALinkUnderlineKeepsItsPlaceUnderRaisedText() {
-        let markdown = "[" + Array(repeating: "xxxx xxx", count: 14).joined(separator: " ") + "](https://e.com)"
-        for zoom in Self.zooms + [1.25, 1.5] {
-            for scale in (zoom == 1.25 ? [2] : [1, 2]) as [CGFloat] {
-                var gaps: [BodySpacing: [Int]] = [:]
-                for spacing in BodySpacing.allCases {
-                    guard let (_, string) = shown(markdown, spacing, zoom: zoom).first else { return XCTFail() }
-                    gaps[spacing] = Self.underlineGaps(string, width: 220 * zoom, scale: scale)
+        let words = Array(repeating: "xxxx xxx", count: 14).joined(separator: " ")
+        let withFormulas = Array(repeating: "xxxx $x$ xxx", count: 12).joined(separator: " ")
+        let cases = ["[" + words + "](https://e.com)", "- [" + words + "](https://e.com)",
+                     "[" + withFormulas + "](https://e.com)"]
+        for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
+            for scale in [1, 2] as [CGFloat] {
+                for markdown in cases {
+                    var gaps: [BodySpacing: [Int]] = [:]
+                    for spacing in BodySpacing.allCases {
+                        guard let (_, string) = shown(markdown, spacing, zoom: zoom, math: Self.textSizedFormulas).first
+                        else { return XCTFail() }
+                        gaps[spacing] = Self.underlineGaps(string, width: 220 * zoom, scale: scale)
+                    }
+                    let label = "\(markdown.prefix(6)) @\(zoom) \(scale)x"
+                    XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
+                    XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
                 }
-                let label = "@\(zoom) \(scale)x"
-                XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
-                XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
             }
         }
     }
 
+    /// A formula as tall as a lowercase letter: inside its text's line.
+    private static let textSizedFormulas = MathRendering(
+        inlineImage: { _, _, fontSize in NSImage(size: NSSize(width: 2 * fontSize, height: 0.45 * fontSize)) },
+        displayHeight: { _, _, _ in 40 }
+    )
+
     /// Per underline of `string` drawn at `scale` (black text, white
     /// ground): the free pixel rows between it and the glyphs above. An
-    /// underline row is one at least 85 % covered across the left half of
-    /// the column (the text: 'x' only, no descenders).
+    /// underline row is one at least 85 % covered across the middle of the
+    /// column (the text: 'x' only, no descenders).
     @MainActor
     private static func underlineGaps(_ string: NSAttributedString, width: CGFloat, scale: CGFloat) -> [Int] {
         let plain = NSMutableAttributedString(attributedString: string)
@@ -572,11 +591,13 @@ final class BodySpacingTests: XCTestCase {
                                             bytesPerRow: 0, bitsPerPixel: 0) else { return [] }
         bitmap.size = NSSize(width: width, height: height)
         NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
-        let columns = Int(width * scale / 2)
+        // The middle of the column: past a list item's marker and hang,
+        // short of where a wrapped line may end.
+        let columns = Int(width * scale * 0.3)..<Int(width * scale * 0.6)
         let coverage: [Double] = (0..<bitmap.pixelsHigh).map { y in
-            (0..<columns).reduce(0.0) { sum, x in
+            columns.reduce(0.0) { sum, x in
                 sum + 1 - Double(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 1)
-            } / Double(columns)
+            } / Double(columns.count)
         }
         var gaps: [Int] = []
         var y = 0
@@ -702,15 +723,26 @@ final class BodySpacingTests: XCTestCase {
         let base = MarkdownTheme.cached(for: .light)
         XCTAssertFalse(base.drawsLike(base.withSpacing(.comfortable)), "a spacing-only difference is another look")
         XCTAssertTrue(base.drawsLike(base.withSpacing(.compact)))
+        // Nothing stored: the default, Comfortable.
         let before = rendered()
-        suite.defaults.set(BodySpacing.comfortable.rawValue, forKey: BodySpacing.defaultsKey)
+        XCTAssertEqual(before.strings, Self.rendered(.comfortable, math: math).strings)
+        suite.defaults.set(BodySpacing.compact.rawValue, forKey: BodySpacing.defaultsKey)
         let after = rendered()
         XCTAssertNotEqual(before.strings, after.strings)
-        XCTAssertGreaterThan(after.heights.reduce(0, +), before.heights.reduce(0, +))
-        suite.defaults.set(BodySpacing.compact.rawValue, forKey: BodySpacing.defaultsKey)
+        XCTAssertLessThan(after.heights.reduce(0, +), before.heights.reduce(0, +))
+        suite.defaults.removeObject(forKey: BodySpacing.defaultsKey)
         let back = rendered()
         XCTAssertEqual(back.strings, before.strings)
         XCTAssertEqual(back.heights, before.heights)
+    }
+
+    /// The body document's text strings in `spacing`, as a window parses.
+    private static func rendered(_ spacing: BodySpacing, math: MathRendering) -> (strings: [AttributedString], heights: [CGFloat]) {
+        let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(bodyDocument)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 500, math: math)
+        return (blocks.compactMap { if case .text(let a) = $0.content { return a } else { return nil } },
+                measured.table.heights)
     }
 
     /// The cost stays linear: a comfortable parse and measure of 8× the text
