@@ -621,10 +621,10 @@ final class QuoteListTests: XCTestCase {
             }
             XCTAssertEqual(printed, expected, "\(markdown.debugDescription): print")
         }
-        // A body with `$$` is joined paragraph by paragraph: its fence is
-        // still read over the whole body, so a closing line after a blank
-        // line in the fence opens nothing — the lines break where they do
-        // without `$$`.
+        // A body with `$$` (once joined paragraph by paragraph, now one
+        // join like any other): its fence is read over the whole body, so a
+        // closing line after a blank line in the fence opens nothing — the
+        // lines break where they do without `$$`.
         let dollars = "> - nnn a\n> ```sh\n> echo $$\n>\n> kill $$\n> ```"
         XCTAssertEqual(lines(try quoteBody(dollars)),
                        lines(try quoteBody(dollars.replacingOccurrences(of: "$$", with: "x")))
@@ -748,6 +748,60 @@ final class QuoteListTests: XCTestCase {
             if value != nil { linked.append((reference.string as NSString).substring(with: range)) }
         }
         XCTAssertEqual(linked, ["b", "y"])
+    }
+
+    /// The same around a paragraph drawn as display formulas: a body with
+    /// one is ONE join too, the formula paragraph standing in it
+    /// (`joinedAroundBlocks`), so an item's later paragraph after a blank
+    /// line is the item's and a `2. y` after it a new list, whether the
+    /// formula comes before, after or under an item, and beside a fenced
+    /// block. GitHub: `<li><p>a</p><p>b</p></li></ul><ol start="2"><li>y`
+    /// beside the formula. Release 8521de0 and the branch alone joined such
+    /// a body paragraph by paragraph (or part by part), each without the
+    /// body's items, and drew "b 2. y" as one paragraph; without the
+    /// formula they drew the list, as now.
+    func testTheListGoesOnAroundAQuotesFormula() throws {
+        func shownLines(_ markdown: String) throws -> [String] {
+            let content = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                switch block.content {
+                case .blockquote(let content, _), .alert(_, let content): return content
+                default: return nil
+                }
+            }.first, markdown.debugDescription)
+            return MarkdownRenderer(theme: theme).renderedQuotedBodyLines(content).map { line -> String in
+                switch line.line {
+                case .displayMath(let latex): return "$$\(latex)$$"
+                case .blank: return ""
+                default: return String(line.text.characters).trimmingCharacters(in: .whitespaces)
+                }
+            }
+        }
+        for head in ["", "> [!NOTE]\n"] {
+            for (markdown, expected, withoutFormula) in [
+                ("> - a\n>\n>   b\n> 2. y\n>\n> $$x$$", ["• a", "", "b", "2. y", "", "$$x$$"],
+                 "> - a\n>\n>   b\n> 2. y"),
+                ("> $$x$$\n>\n> - a\n>\n>   b\n> 2. y", ["$$x$$", "", "• a", "", "b", "2. y"],
+                 "> - a\n>\n>   b\n> 2. y"),
+                ("> - a\n>\n>   $$x$$\n>\n>   b\n> 2. y", ["• a", "", "$$x$$", "", "b", "2. y"], nil),
+                ("> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y\n>\n> $$z$$", ["• a", "x", "b", "2. y", "", "$$z$$"],
+                 "> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y"),
+                // A formula that shares its paragraph with text stays text.
+                ("> - a\n>\n>   b\n>   $$x$$\n> 2. y", ["• a", "", "b $$x$$", "2. y"], nil),
+            ] as [(String, [String], String?)] {
+                XCTAssertEqual(try shownLines(head + markdown), expected, (head + markdown).debugDescription)
+                if let withoutFormula {
+                    let rest = expected.drop { $0.hasPrefix("$$") || $0.isEmpty }
+                    let kept = Array(rest.reversed().drop { $0.hasPrefix("$$") || $0.isEmpty }.reversed())
+                    XCTAssertEqual(try shownLines(head + withoutFormula), kept, (head + withoutFormula).debugDescription)
+                }
+            }
+        }
+        // Drawn: the item's later paragraph and the new list are lines of
+        // their own beside the formula, in the window's string too.
+        let drawn = lines(try quoteBody("> - a\n>\n>   b\n> 2. y\n>\n> $$x$$")).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        XCTAssertTrue(drawn.contains("b") && drawn.contains("2. y"), "\(drawn)")
     }
 
     /// The definition pre-pass reads that fence as the block loop now draws
