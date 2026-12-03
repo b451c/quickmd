@@ -1221,18 +1221,39 @@ final class PrintedFormulaTests: XCTestCase {
     /// batch) would print as its empty placeholder: the block stays not
     /// found and the export fails (the user gets "Failed to generate PDF"),
     /// never a page with a hole. Seam: every scratch page loses its last
-    /// placeholder (`dropsAPlaceholderForTesting`).
+    /// placeholder (`dropsAPlaceholderFromPageForTesting`).
     func testAFormulaNotFoundFailsTheExport() async throws {
         let document = await PrintPreparation.prepare(documentText: "A $x^2$ and $y^2$ here.\n\nMore $z$.",
                                                       options: options()) { _ in DiagramPictures.Collected() }
         XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document), "found: printed")
-        PrintedFormula.Overlay.dropsAPlaceholderForTesting = true
-        defer { PrintedFormula.Overlay.dropsAPlaceholderForTesting = false }
+        PrintedFormula.Overlay.dropsAPlaceholderFromPageForTesting = 1
+        defer { PrintedFormula.Overlay.dropsAPlaceholderFromPageForTesting = nil }
         XCTAssertNil(PDFExportManager.generateMultiPagePDF(document), "one not found: the export fails")
         let tall = await PrintPreparation.prepare(
             documentText: (1...200).map { "Line \($0) with $y_{\($0)}$." }.joined(separator: " "), options: options()
         ) { _ in DiagramPictures.Collected() }
         XCTAssertNil(PDFExportManager.generateMultiPagePDF(tall), "a block taller than a page too")
+    }
+
+    /// A table's header band drawn alone over a slice inside a row taller
+    /// than a page is a drawing of its own: a formula in it that is not found
+    /// fails the export as a block's does — never pages that lost their
+    /// header. Seam: from the second scratch page on (the first is the first
+    /// page's table, header included; the row has no formula, so every later
+    /// one is a header band drawn alone) each loses its last placeholder.
+    func testAHeaderBandWithAFormulaNotFoundFailsTheExport() async throws {
+        let row = (0..<1400).map { "word\($0)" }.joined(separator: " ")
+        let markdown = "Intro.\n\n| Head $\\alpha^2$ | Other |\n|---|---|\n| tall | \(row) |\n"
+        let document = await PrintPreparation.prepare(documentText: markdown, options: options()) { _ in
+            DiagramPictures.Collected()
+        }
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document), "found: printed")
+        let pages = try text(data)
+        XCTAssertGreaterThan(pages.count, 3, "the row runs over several pages")
+        XCTAssertEqual(pages.filter { $0.contains("Head") }.count, pages.count, "the header on every page")
+        PrintedFormula.Overlay.dropsAPlaceholderFromPageForTesting = 2
+        defer { PrintedFormula.Overlay.dropsAPlaceholderFromPageForTesting = nil }
+        XCTAssertNil(PDFExportManager.generateMultiPagePDF(document), "a header band's formula not found: the export fails")
     }
 
     /// A block's formulas and its links are found on ONE scratch drawing —

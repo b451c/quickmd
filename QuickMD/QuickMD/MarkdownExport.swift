@@ -1154,8 +1154,10 @@ class PDFExportManager {
         // before `drawnPages`.
         var drawnSlices = 0
         var drawnPages = 0
-        // Every placed segment is drawn: a renderer that hands no drawing
-        // fails the export, never a page with a block missing (K4).
+        // Every placed segment is drawn, and every header band drawn alone
+        // over one: a renderer that hands no drawing (or a formula not found
+        // in it) fails the export, never a page with a block or a table's
+        // header missing (K4).
         var placedCount = 0
         var drawnCount = 0
         // Links that work in the PDF (Export as PDF only): what each block
@@ -1302,8 +1304,12 @@ class PDFExportManager {
                         PrintedLayout.drawingRenderers.record()
                         #endif
                         if let header = rowSlice.header {
+                            // A drawing of its own, counted as one: its formula
+                            // not found fails the export as a block's does.
+                            placedCount += 1
                             PrintedFormula.render(ImageRenderer(content: view(header)), formulas: nil) {
                                 size, draw, bare, scratch in
+                                drawnCount += 1
                                 pdfContext.saveGState()
                                 let headY = pageHeight - margin - placed.yOffset - segment.head
                                 let headClip = CGRect(x: margin, y: headY, width: contentWidth, height: segment.head)
@@ -1544,7 +1550,7 @@ class PDFExportManager {
         PDFOutlineWriter.write(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin)
         pdfContext.closePDF()
         guard drawnCount == placedCount else {
-            logger.error("Drew \(drawnCount) of \(placedCount) blocks: the export stops")
+            logger.error("Drew \(drawnCount) of \(placedCount) block drawings: the export stops")
             return nil
         }
         return pdfData as Data

@@ -304,9 +304,14 @@ enum PrintedFormula {
         var isFound: Bool { scratch != nil }
 
         #if DEBUG
-        /// Tests only: every scratch page loses its last placeholder, so a
-        /// formula drawn is not found (`locate(on:)`'s guard).
-        static var dropsAPlaceholderForTesting = false
+        /// Tests only: from the scratch page read this many times since it was
+        /// set (1-based; 1 = every page), each page loses its last
+        /// placeholder, so a formula drawn there is not found (`locate(on:)`'s
+        /// guard). Nil: none.
+        static var dropsAPlaceholderFromPageForTesting: Int? {
+            didSet { pagesReadForTesting = 0 }
+        }
+        private static var pagesReadForTesting = 0
         #endif
 
         /// Where each formula landed: `draw` (the render callback's) into a
@@ -341,8 +346,9 @@ enum PrintedFormula {
             var reported = Set<Int>()
             let order = drawn.filter { formulas.indices.contains($0) && reported.insert($0).inserted }
             #if DEBUG
-            let placeholders = Self.dropsAPlaceholderForTesting ? Array(page.placeholders.dropLast())
-                : page.placeholders
+            Self.pagesReadForTesting += 1
+            let drops = Self.dropsAPlaceholderFromPageForTesting.map { Self.pagesReadForTesting >= $0 } ?? false
+            let placeholders = drops ? Array(page.placeholders.dropLast()) : page.placeholders
             #else
             let placeholders = page.placeholders
             #endif
