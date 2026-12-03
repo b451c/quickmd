@@ -44,17 +44,138 @@ struct ToCEntry: Identifiable, Sendable {
             .replacingOccurrences(of: MarkdownRenderer.lineBreak, with: " ")
     }
 
-    /// The headings of `blocks`, in document order.
+    /// The headings of `blocks`, in document order — a quote's or an
+    /// alert's among them (`QuotedHeadings`, 1.17): listed as a heading a
+    /// list item owns is, a leaf under the section that holds it, no
+    /// section of its own.
     static func entries(of blocks: [MarkdownBlock]) -> [ToCEntry] {
         var sectionLevel = 0
-        return blocks.compactMap { block in
-            guard case .heading(let level, let title, let sourceLine) = block.content else { return nil }
-            let opensSection = block.sectionLevel != nil
-            if opensSection { sectionLevel = level }
-            return ToCEntry(id: block.id, level: level, title: MarkdownRenderer.shownHeadingTitle(title),
-                            sourceLine: sourceLine, opensSection: opensSection,
-                            outlineLevel: opensSection ? level : min(max(level, sectionLevel + 1), 6))
+        var entries: [ToCEntry] = []
+        for block in blocks {
+            switch block.content {
+            case .heading(let level, let title, let sourceLine):
+                let opensSection = block.sectionLevel != nil
+                if opensSection { sectionLevel = level }
+                entries.append(ToCEntry(id: block.id, level: level, title: MarkdownRenderer.shownHeadingTitle(title),
+                                        sourceLine: sourceLine, opensSection: opensSection,
+                                        outlineLevel: opensSection ? level : min(max(level, sectionLevel + 1), 6)))
+            case .blockquote, .alert:
+                for heading in QuotedHeadings.of(block) {
+                    entries.append(ToCEntry(id: heading.id, level: heading.level,
+                                            title: MarkdownRenderer.shownHeadingTitle(heading.title),
+                                            sourceLine: heading.sourceLine, opensSection: false,
+                                            outlineLevel: min(max(heading.level, sectionLevel + 1), 6)))
+                }
+            default:
+                break
+            }
         }
+        return entries
+    }
+}
+
+// MARK: - Headings in quotes
+
+/// The headings of quotes' and alerts' bodies (1.17,
+/// `MarkdownRenderer.QuotedBodyLine.heading`): GitHub draws them and gives
+/// them ids, so they are listed in Contents and in the PDF outline and a
+/// link goes to them — but they open no section (fold, section copy and
+/// section ranges read `.heading` blocks only), as a heading a list item
+/// owns. Each is a line inside ONE row, the quote's: named by the quote's
+/// block id and its place among the body's headings (`id(block:index:)`),
+/// reached as a line inside its block (`FootnoteAim.heading`) and marked
+/// in the body's string (`QuotedHeadingAttribute`).
+enum QuotedHeadings {
+    struct Heading: Equatable {
+        /// `id(block:index:)`.
+        let id: String
+        /// Its place among the body's headings, from 0.
+        let index: Int
+        let level: Int
+        /// As a heading block's (`QuotedBodyLine.heading`).
+        let title: String
+        /// The document line its title starts on.
+        let sourceLine: Int
+        /// The share of the body's lines before it: where it is in its row
+        /// before the row's view can say (`FootnoteAim.contentTop`).
+        let share: CGFloat
+    }
+
+    /// The id of heading `index` of the quote or alert `block` (a block id
+    /// holds no `/`).
+    static func id(block: String, index: Int) -> String { "\(block)/heading-\(index)" }
+
+    /// The quote's block id and the heading's index of a quoted heading's
+    /// id; nil for any other id.
+    static func split(_ id: String) -> (block: String, index: Int)? {
+        guard let slash = id.lastIndex(of: "/") else { return nil }
+        let tail = id[id.index(after: slash)...]
+        guard tail.hasPrefix("heading-"), let index = Int(tail.dropFirst("heading-".count)) else { return nil }
+        return (String(id[..<slash]), index)
+    }
+
+    /// The headings of `block`'s body, in order; none for a block that is no
+    /// quote or alert, or whose body cannot hold one (`mayHoldHeading`: a
+    /// byte scan, so a quote without one is never read for them).
+    static func of(_ block: MarkdownBlock) -> [Heading] {
+        let content: String
+        var lead = 0
+        switch block.content {
+        case .blockquote(let body, _): content = body
+        case .alert(_, let body):
+            content = body
+            lead = 1   // the `[!NOTE]` line
+        default: return []
+        }
+        guard mayHoldHeading(content) else { return [] }
+        let body = MarkdownRenderer.quotedBodyLinesIndexed(content)
+        var headings: [Heading] = []
+        for entry in body.lines {
+            guard case .heading(let level, let title, _) = entry.line else { continue }
+            headings.append(Heading(id: id(block: block.id, index: headings.count), index: headings.count,
+                                    level: level, title: title, sourceLine: block.sourceLine + lead + entry.first,
+                                    share: CGFloat(entry.first) / CGFloat(max(body.raw.count, 1))))
+        }
+        return headings
+    }
+
+    /// Where heading `index` starts in a quote's or an alert's string as its
+    /// text view holds it (`QuotedHeadingAttribute`); nil when it is not
+    /// there.
+    static func start(of index: Int, in text: NSAttributedString) -> Int? {
+        var found: Int?
+        text.enumerateAttribute(.quotedHeading, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            if value as? Int == index {
+                found = range.location
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    /// Whether `content` may hold a heading: a `#` somewhere, or a line of
+    /// nothing but `=` or `-` and white space (an underline's shape). One
+    /// pass over its bytes.
+    static func mayHoldHeading(_ content: String) -> Bool {
+        var onlyMarks = true
+        var hasMark = false
+        for byte in content.utf8 {
+            switch byte {
+            case UInt8(ascii: "#"):
+                return true
+            case UInt8(ascii: "\n"):
+                if onlyMarks && hasMark { return true }
+                onlyMarks = true
+                hasMark = false
+            case UInt8(ascii: "="), UInt8(ascii: "-"):
+                hasMark = true
+            case UInt8(ascii: " "), UInt8(ascii: "\t"):
+                break
+            default:
+                onlyMarks = false
+            }
+        }
+        return onlyMarks && hasMark
     }
 }
 
@@ -151,10 +272,22 @@ enum HeadingAnchors {
     /// (`MarkdownRenderer.headingAnchorText`).
     static func headings(of blocks: [MarkdownBlock],
                          renderer: MarkdownRenderer) -> [(id: String, text: String)] {
-        blocks.compactMap { block in
-            guard case .heading(_, let title, _) = block.content else { return nil }
-            return (block.id, renderer.headingAnchorText(title))
+        var headings: [(id: String, text: String)] = []
+        for block in blocks {
+            switch block.content {
+            case .heading(_, let title, _):
+                headings.append((block.id, renderer.headingAnchorText(title)))
+            case .blockquote, .alert:
+                // A quote's or an alert's headings, in place (1.17): GitHub
+                // counts them among the document's ids.
+                for heading in QuotedHeadings.of(block) {
+                    headings.append((heading.id, renderer.headingAnchorText(heading.title)))
+                }
+            default:
+                break
+            }
         }
+        return headings
     }
 
     /// The heading a link fragment points at: GitHub's id exactly, else the

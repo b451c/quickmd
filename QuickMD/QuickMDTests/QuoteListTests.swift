@@ -2049,7 +2049,7 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: Self.dashRule, theme: theme).matchBlockIds.count, 1,
                        "as a rule at the margin is found")
         let contents = ToCEntry.entries(of: blocks)
-        XCTAssertEqual(contents.map(\.title), ["Part", "Next"])
+        XCTAssertEqual(contents.map(\.title), ["Part", "a", "Next"], "`> a⏎> ---` is a heading since 1.17")
         XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: contents[0], blocks: blocks),
                        "## Part\n\n> iota\n>\n> ___\n>\n> kappa\n\n> a\n> ---")
     }

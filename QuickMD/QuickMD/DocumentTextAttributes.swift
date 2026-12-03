@@ -36,6 +36,9 @@ extension AttributeScopes {
         /// The lines of a fenced block in a quote's or an alert's body
         /// (`QuotedCodeAttribute`: the box they stand on, 1.17).
         let quotedCode: QuotedCodeAttribute
+        /// A heading of a quote's or an alert's body (1.17,
+        /// `QuotedHeadingAttribute`): its place among the body's headings.
+        let quotedHeading: QuotedHeadingAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
@@ -55,6 +58,17 @@ enum QuotedCodeAttribute: AttributedStringKey {
 extension NSAttributedString.Key {
     /// `QuotedCodeAttribute` in a text view's string.
     static let quotedCode = NSAttributedString.Key(QuotedCodeAttribute.name)
+    /// `QuotedHeadingAttribute` in a text view's string.
+    static let quotedHeading = NSAttributedString.Key(QuotedHeadingAttribute.name)
+}
+
+/// On the characters of a heading in a quote's or an alert's body (1.17,
+/// `MarkdownRenderer.quotedBodyRows`): its place among the body's headings,
+/// from 0 — where a link or a Contents click to it lands in the quote's row
+/// (`QuotedHeadings`, `FootnoteAim.heading`). Draws and lays out nothing.
+enum QuotedHeadingAttribute: AttributedStringKey {
+    typealias Value = Int
+    static let name = "qmdQuotedHeading"
 }
 
 /// How a quoted fenced block's box looks and where it stands, all at the

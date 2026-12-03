@@ -1667,6 +1667,13 @@ struct MarkdownView: View {
             }
             guard isSideBySide else { return }
         }
+        // A heading inside a quote or an alert (1.17): a line of the quote's
+        // row, its line brought to the top (`FootnoteAim.heading`).
+        if let quoted = QuotedHeadings.split(targetId) {
+            if isJump { recordJump(to: quoted.block, aim: .heading(quoted.index)) }
+            requestScroll(to: quoted.block, anchor: .footnote(.heading(quoted.index)), animated: animated)
+            return
+        }
         if isJump { recordJump(to: targetId) }
         requestScroll(to: targetId, anchor: .top, animated: animated)
     }

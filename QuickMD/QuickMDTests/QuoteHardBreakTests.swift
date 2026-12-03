@@ -892,6 +892,86 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(owned.last?.x ?? 0, twin.last?.x ?? -1, accuracy: 0.5)
     }
 
+    /// A quoted heading is listed in Contents, in document order, as a
+    /// heading a list item owns is: a leaf under the section that holds its
+    /// quote (`outlineLevel`), no section of its own (no copy button, no
+    /// section to copy), its line the line its title starts on — in a
+    /// quote, an alert (after its marker line), a nested quote, a Setext
+    /// heading's first title line. Its id names the quote's row and its
+    /// place there (`QuotedHeadings.id`).
+    func testAQuotedHeadingIsListedInContents() throws {
+        let markdown = "# Top\n\n> ## Quoted\n> text\n\n## Next\n\n> [!NOTE]\n> # In alert\n\n> > ### Deep\n\n"
+            + "> x\n>\n> Set\n> ext\n> ===\n\n- item\n\n  > #### In item"
+        let blocks = parse(markdown)
+        let entries = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(entries.map(\.title), ["Top", "Quoted", "Next", "In alert", "Deep", "Set ext", "In item"])
+        XCTAssertEqual(entries.map(\.level), [1, 2, 2, 1, 3, 1, 4])
+        XCTAssertEqual(entries.map(\.opensSection), [true, false, true, false, false, false, false])
+        XCTAssertEqual(entries.map(\.outlineLevel), [1, 2, 2, 3, 3, 3, 4])
+        let lines = markdown.components(separatedBy: "\n")
+        XCTAssertEqual(entries.map { lines[$0.sourceLine] },
+                       ["# Top", "> ## Quoted", "## Next", "> # In alert", "> > ### Deep", "> Set", "  > #### In item"])
+        let quoted = try XCTUnwrap(QuotedHeadings.split(entries[1].id))
+        XCTAssertEqual(quoted.index, 0)
+        XCTAssertEqual(blocks.first { $0.id == quoted.block }.map { block -> Bool in
+            if case .blockquote = block.content { return true }
+            return false
+        }, true)
+        XCTAssertNil(QuotedHeadings.split(entries[0].id), "a heading block's id is its own")
+        XCTAssertNil(SectionExtractor.extractSection(from: markdown, entry: entries[1], blocks: blocks))
+        XCTAssertEqual(SectionBounds.sections(of: blocks).count, 2, "Top and Next only")
+        // A quote without a heading is never read for one (a byte scan).
+        XCTAssertFalse(QuotedHeadings.mayHoldHeading("plain\n- item\n\ntext"))
+        XCTAssertTrue(QuotedHeadings.mayHoldHeading("a\n==="))
+        XCTAssertTrue(QuotedHeadings.mayHoldHeading("- ## h"))
+    }
+
+    /// In-document links reach a quoted heading by GitHub's id, counted in
+    /// document order with the document's other headings (`Intro`, a
+    /// quoted `Intro`, `Intro` are `intro`, `intro-1`, `intro-2`), from its
+    /// rendered title (`headingAnchorText`: `**Bold** title` is
+    /// `bold-title`, a Setext title's line break dropped).
+    func testALinkReachesAQuotedHeading() throws {
+        let markdown = "# Intro\n\n> # Intro\n\n# Intro\n\n> [!TIP]\n> ## **Bold** title\n\n> Alpha\n> Beta\n> ---"
+        let blocks = parse(markdown)
+        let headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
+        XCTAssertEqual(HeadingAnchors.ids(for: headings.map(\.text)), ["intro", "intro-1", "intro-2", "bold-title",
+                                                                       "alphabeta"])
+        for (fragment, index) in [("intro-1", 1), ("bold-title", 3), ("alphabeta", 4)] {
+            guard case .heading(let id) = HeadingAnchors.target(forFragment: fragment, in: headings) else {
+                return XCTFail(fragment)
+            }
+            XCTAssertEqual(id, headings[index].id, fragment)
+            XCTAssertNotNil(QuotedHeadings.split(id), fragment)
+        }
+    }
+
+    /// Where a jump to a quoted heading lands: its line in the quote's row,
+    /// found in the string the row's text view holds (the converter keeps
+    /// `QuotedHeadingAttribute`), at the top of the content area as a
+    /// heading lands, no landing mark.
+    func testAJumpFindsAQuotedHeadingsLine() throws {
+        let markdown = "> intro\n>\n> # One\n> text\n>\n> - a\n>   ## Two\n> - ### Three"
+        let blocks = parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: nil)
+        let shown = try XCTUnwrap(measured.converted[blocks[0].id])
+        let text = shown.string as NSString
+        for (index, title) in ["One", "Two", "Three"].enumerated() {
+            let start = try XCTUnwrap(QuotedHeadings.start(of: index, in: shown), title)
+            XCTAssertEqual(text.substring(from: start).trimmingCharacters(in: .whitespaces).hasPrefix(
+                index == 2 ? "• Three" : title), true, title)
+        }
+        XCTAssertNil(QuotedHeadings.start(of: 3, in: shown))
+        XCTAssertEqual(QuotedHeadings.of(blocks[0]).map(\.title), ["One", "Two", "Three"])
+        let row = NSRect(x: 0, y: 100, width: 700, height: 300)
+        let line = NSRect(x: 0, y: 180, width: 700, height: 20)
+        XCTAssertEqual(FootnoteAim.heading(0).contentTop(rowRect: row, spacingAbove: 0, visibleHeight: 500,
+                                                         line: line).target, 180)
+        XCTAssertFalse(FootnoteAim.heading(0).marksLanding)
+        XCTAssertTrue(FootnoteAim.note(1).marksLanding)
+    }
+
     /// No lazy line goes on after a quoted heading (it is no paragraph):
     /// `> # h⏎b` and `> a⏎> ===⏎lazy` end the quote (markdown-it-py
     /// `<blockquote><h1>h</h1></blockquote><p>b</p>`) — as the quote's

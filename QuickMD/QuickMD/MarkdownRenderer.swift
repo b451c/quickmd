@@ -1402,6 +1402,7 @@ struct MarkdownRenderer: Sendable {
             }
         }
         let lists = hasItem ? QuotedBodyLists(body, renderer: self) : nil
+        var headings = 0
         return body.lines.enumerated().map { row, entry in
             switch entry.line {
             case .blank:
@@ -1425,12 +1426,17 @@ struct MarkdownRenderer: Sendable {
                 return (entry.line, column.map { renderItemRule(column: $0) } ?? renderHorizontalRule(), column)
             case .heading(let level, let title, let source):
                 // A heading row with its item's marker, a heading an item of
-                // the body owns at the item's text, else at the body's.
-                if let lists, let shown = lists.renderHeading(row: row, level: level, title: title, source: source,
+                // the body owns at the item's text, else at the body's —
+                // marked with its place (`QuotedHeadingAttribute`).
+                defer { headings += 1 }
+                if let lists, var shown = lists.renderHeading(row: row, level: level, title: title, source: source,
                                                               renderer: self) {
+                    shown.text[QuotedHeadingAttribute.self] = headings
                     return (entry.line, shown.text, shown.column)
                 }
-                return (entry.line, quotedHeading(renderHeader(title, level: level)), nil)
+                var heading = quotedHeading(renderHeader(title, level: level))
+                heading[QuotedHeadingAttribute.self] = headings
+                return (entry.line, heading, nil)
             }
         }
     }

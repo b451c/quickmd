@@ -114,6 +114,7 @@ enum PrintedLinks {
                 switch aim {
                 case .note(let number): return anchors.notes.contains(number) ? .note(number) : nil
                 case .reference(let number): return anchors.notes.contains(number) ? .reference(number) : nil
+                case .heading: return nil   // never a fragment's
                 }
             }
             switch HeadingAnchors.target(forFragment: fragment, in: anchors.headings) {
