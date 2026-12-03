@@ -120,7 +120,43 @@ public struct MTMathListBuilder {
         assert(self.hasCharacters, "Retrieving character at index \(self.currentCharIndex) beyond length \(self.string.count)")
         let ch = string[currentCharIndex]
         currentCharIndex = string.index(after: currentCharIndex)
-        return Self.withoutFormatCharacters(ch)
+        return Self.normalized(ch)
+    }
+
+    /// QuickMD (v1.17): `ch` as the engine reads it — without the invisible
+    /// format characters after an ASCII character (`withoutFormatCharacters`)
+    /// and the marks that change no letter's look after a letter
+    /// (`withoutIgnorableMarks`), then canonically composed (NFC): "=" +
+    /// U+0338 is "≠", "e" + U+0301 is "é", as the precomposed characters
+    /// are read. A letter with a mark that has no precomposed form (x +
+    /// U+0302) stays one character with its marks:
+    /// `MTMathAtomFactory.atom(forMarkedCharacter:inTextMode:)`. Only the
+    /// character read changes; the string never does (constraint 29).
+    static func normalized(_ ch: Character) -> Character {
+        let bare = withoutIgnorableMarks(withoutFormatCharacters(ch))
+        guard bare.unicodeScalars.count > 1 else { return bare }
+        let composed = String(bare).precomposedStringWithCanonicalMapping
+        return composed.count == 1 ? Character(composed) : bare
+    }
+
+    /// QuickMD (v1.17): `ch` without the variation selectors (U+FE00–FE0F,
+    /// U+E0100–E01EF) and the combining grapheme joiner (U+034F) that follow
+    /// a letter: they change no letter's look, and "a" + U+FE0E was one
+    /// character no mapping knew — the letter was dropped. An emoji keeps
+    /// its presentation (Ⓜ️).
+    static func withoutIgnorableMarks(_ ch: Character) -> Character {
+        let scalars = ch.unicodeScalars
+        guard scalars.count > 1, let first = scalars.first, first.properties.isAlphabetic,
+              !first.properties.isEmoji else { return ch }
+        let ignorable: (Unicode.Scalar) -> Bool = {
+            (0xFE00...0xFE0F).contains($0.value) || (0xE0100...0xE01EF).contains($0.value) || $0.value == 0x034F
+        }
+        let kept = scalars.filter { !ignorable($0) }
+        guard kept.count < scalars.count else { return ch }
+        var bare = String.UnicodeScalarView()
+        bare.append(contentsOf: kept)
+        let string = String(bare)
+        return string.count == 1 ? Character(string) : ch
     }
 
     /// QuickMD (v1.17): `ch` without the invisible format characters (a
@@ -579,6 +615,9 @@ public struct MTMathListBuilder {
                 atom = MTMathAtomFactory.atom(forLatexSymbol: " ")
             } else {
                 atom = MTMathAtomFactory.atom(forCharacter: char)
+                    // A letter with combining marks (x + U+0302): its accent,
+                    // or the text font's cluster in text (QuickMD, v1.17).
+                    ?? MTMathAtomFactory.atom(forMarkedCharacter: char, inTextMode: spacesAllowed)
                 if atom == nil {
                     // Not an ASCII math character. Unicode symbols map to their commands in math mode
                     // (× is \times, ≤ is \leq, α is \alpha) and any other visible character (Chinese,

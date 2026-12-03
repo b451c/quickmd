@@ -1797,6 +1797,73 @@ final class MathEngineTests: XCTestCase {
                        ["\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"], "an emoji's joined sequence stays whole")
     }
 
+    /// A letter followed by a combining mark with no precomposed form (x +
+    /// U+0302) was ONE character no mapping knew: dropped with its mark, in
+    /// the window and on paper (`x̂+1` drew "+1", `v⃗=w` "=w"); "=" + U+0338
+    /// lost the relation ("a b"), a variation selector or U+034F after a
+    /// letter lost the letter, a keycap vanished. Read canonically composed
+    /// (NFC) first, in math one mark the engine has an accent for is that
+    /// accent — the same list as the command typed — for all thirteen it
+    /// has, precomposed or not (ẋ); i and j go dotless as for "î"; any other
+    /// mark, or two, keep the letter and every mark as one character (the
+    /// engine's nested accents misplace the outer one); a script's cluster
+    /// (ệ, कि) stays whole as before; `\text{}` hands the cluster whole to
+    /// the font; typesetting never changes the list (constraint 29).
+    func testALetterWithACombiningMarkKeepsTheLetterAndItsMark() {
+        // Each atom's type and its nucleus scalar by scalar (Swift compares
+        // strings by canonical equivalence: "=" + U+0338 equals "≠"), into
+        // accents.
+        func shape(_ list: MTMathList?) -> [String] {
+            (list?.atoms ?? []).flatMap { atom -> [String] in
+                ["\(atom.type) " + atom.nucleus.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: "+")]
+                    + ((atom as? MTAccent).map { shape($0.innerList) } ?? [])
+            }
+        }
+        func same(_ typed: String, as command: String, file: StaticString = #filePath, line: UInt = #line) {
+            guard let list = build(typed, file: file, line: line), let expected = build(command, file: file, line: line)
+            else { return }
+            XCTAssertEqual(shape(list), shape(expected),
+                           "\(typed.unicodeScalars.map { String($0.value, radix: 16) }) as \(command)", file: file, line: line)
+            XCTAssertEqual(drawn(typed, file: file, line: line), drawn(command, file: file, line: line),
+                           "drawn as \(command)", file: file, line: line)
+        }
+        same("x\u{0302}+1", as: "\\hat{x}+1")
+        same("v\u{20D7}=w", as: "\\vec{v}=w")
+        same("x\u{0307}=1", as: "\\dot{x}=1")
+        same("\u{1E8B}=1", as: "\\dot{x}=1")
+        for (mark, name) in [(0x0300, "grave"), (0x0301, "acute"), (0x0302, "hat"), (0x0303, "tilde"), (0x0304, "bar"),
+                             (0x0306, "breve"), (0x0307, "dot"), (0x0308, "ddot"), (0x030A, "mathring"),
+                             (0x030C, "check"), (0x20D7, "vec"), (0x20D6, "overleftarrow"),
+                             (0x20E1, "overleftrightarrow")] {
+            same("y" + String(UnicodeScalar(mark)!), as: "\\\(name){y}")
+        }
+        same("\u{03B1}\u{0302}", as: "\\hat{\\alpha}")
+        same("a=\u{0338}b", as: "a\\neq b")
+        same("a\u{2260}b", as: "a\\neq b")
+        same("a\u{2209}b", as: "a\\notin b")
+        same("e\u{0301}+1", as: "\u{00E9}+1")
+        same("i\u{20D7}", as: "\\vec{\u{0131}}")
+        for ignorable in ["\u{FE0E}", "\u{FE0F}", "\u{034F}"] {
+            same("a\(ignorable)b", as: "ab")
+        }
+        // Kept whole: another mark, two marks, a keycap, a script's cluster.
+        XCTAssertEqual(Self.nuclei(of: build("x\u{0330}+1")), ["x\u{0330}", "+", "1"])
+        XCTAssertEqual(Self.nuclei(of: build("x\u{0302}\u{0307}")), ["x\u{0302}\u{0307}"])
+        XCTAssertEqual(Self.nuclei(of: build("1\u{FE0F}\u{20E3}+1")), ["1\u{FE0F}\u{20E3}", "+", "1"])
+        XCTAssertEqual(Self.nuclei(of: build("\u{1EC7}")), ["\u{1EC7}"])
+        XCTAssertEqual(Self.nuclei(of: build("\\text{x\u{0302}y}")), ["x\u{0302}", "y"])
+        XCTAssertEqual(Self.nuclei(of: build("\\text{\u{0915}\u{093F}}")), ["\u{0915}\u{093F}"])
+        XCTAssertTrue(drawn("\\text{x\u{0302}y}").contains("x\u{0302}y"), "the text font draws x̂ whole")
+        // Typesetting leaves the list as it was.
+        for latex in ["x\u{0302}+1", "i\u{20D7}", "x\u{0302}\u{0307}", "\\text{x\u{0302}y}"] {
+            guard let list = build(latex) else { continue }
+            let before = MTMathListBuilder.mathListToString(list)
+            _ = MTTypesetter.createLineForMathList(list, font: font, style: .display)
+            _ = MTTypesetter.createLineForMathList(list, font: font, style: .text)
+            XCTAssertEqual(MTMathListBuilder.mathListToString(list), before, "\(latex): the list unchanged")
+        }
+    }
+
     /// Formulas shorter than half their font size: MathImage centred them as
     /// if they were that tall, which put them below their own image — at
     /// 14 pt `$\ldots$`, `$.$` and `$\_$` drew nothing, `$,$` lost its tail.

@@ -831,6 +831,56 @@ public class MTMathAtomFactory {
         }
     }
 
+    /** QuickMD (v1.17): a letter with combining marks — typed so (x + U+0302, v + U+20D7: no
+     precomposed form) or precomposed (ẋ, ā) — which no mapping knew when its first scalar is ASCII:
+     it was dropped with its marks, in the window and on paper (`x̂+1` drew "+1"). Read through its
+     canonical decomposition; nil when that is not a base followed by marks only.
+     - An emoji with its emoji presentation or a keycap (1️⃣): one ordinary atom, as any emoji.
+     - In text (`\text{}`): one ordinary atom, the cluster whole — the text font draws its marks.
+     - In math, ONE mark the engine has an accent for (`accents`: grave, acute, hat, tilde, bar,
+       breve, dot, ddot, check, mathring, vec, overleftarrow, overleftrightarrow): the base's own
+       atom under that accent; an i or j is dotless, as `atom(fromAccentedCharacter:)` does.
+     - Any other mark, or two or more (x + U+0302 + U+0307): one ordinary atom, the cluster whole —
+       the fallback font draws the letter with every mark, as a script's vowel sign or a CJK
+       character. Never the base letter dropped, never a mark: the engine's nested accents
+       (`\dot{\hat{x}}`) put the outer one beside the letter, not over it.
+     A precomposed character this does not typeset as an accent (≠ is = + U+0338, ∉, ệ) is left
+     to `atom(forUnicodeCharacter:inTextMode:)`, as before: ≠ stays `\neq`.
+     */
+    public static func atom(forMarkedCharacter ch: Character, inTextMode: Bool) -> MTMathAtom? {
+        let scalars = Array(String(ch).decomposedStringWithCanonicalMapping.unicodeScalars)
+        let isMark: (Unicode.Scalar) -> Bool = {
+            [.nonspacingMark, .spacingMark, .enclosingMark].contains($0.properties.generalCategory)
+        }
+        guard scalars.count > 1, let base = scalars.first, !isMark(base),
+              scalars.dropFirst().allSatisfy(isMark) else { return nil }
+        let precomposed = ch.unicodeScalars.count == 1
+        let marks = scalars.dropFirst()
+        let whole = MTMathAtom(type: .ordinary, value: String(ch))
+        if inTextMode || (base.properties.isEmoji && marks.contains { $0.value == 0xFE0F || $0.value == 0x20E3 }) {
+            return whole
+        }
+        let names = marks.compactMap { accentValueToName[String($0)] }
+        guard names.count == 1, marks.count == 1 else { return precomposed ? nil : whole }
+        let baseCharacter = Character(base)
+        let result: MTMathAtom
+        if baseCharacter == "i" {
+            result = MTMathAtom(type: .ordinary, value: String(dotlessI))
+        } else if baseCharacter == "j" {
+            result = MTMathAtom(type: .ordinary, value: String(dotlessJ))
+        } else if let own = atom(forCharacter: baseCharacter)
+                    ?? atom(forUnicodeCharacter: baseCharacter, inTextMode: false) {
+            result = own
+        } else {
+            return precomposed ? nil : whole
+        }
+        guard let accent = accent(withName: names[0]) else { return precomposed ? nil : whole }
+        let list = MTMathList()
+        list.add(result)
+        accent.innerList = list
+        return accent
+    }
+
     /** Gets an atom for a non-ASCII character that `atom(forCharacter:)` does not map, so that
      such characters are rendered instead of being silently dropped.
      In math mode a character that is the output of a supported command becomes that command's
