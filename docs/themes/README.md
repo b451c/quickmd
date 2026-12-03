@@ -47,9 +47,9 @@ The two font fields are optional (QuickMD 1.8+) — omit them to use the system 
 | `name` | Display label in the picker. Must be unique across your custom themes. |
 | `isDark` | Mermaid diagrams sync their theme to this flag (light vs dark variant). |
 | `textColor` | Body paragraph text. |
-| `secondaryTextColor` | Captions, front matter field names, muted UI labels. |
+| `secondaryTextColor` | Footnotes, done task items, image captions and placeholders, the code block's language label, front matter field names, horizontal rules, a heading's fold arrow. |
 | `linkColor` | Inline and reference links. |
-| `blockquoteColor` | Blockquote body text. |
+| `blockquoteColor` | Blockquote bars. The quote's text uses `textColor`. |
 | `backgroundColor` | Document background. |
 | `codeBackgroundColor` | Inline `code` and fenced code block background. |
 | `headerBackgroundColor` | Table header row background. |
@@ -63,6 +63,8 @@ The two font fields are optional (QuickMD 1.8+) — omit them to use the system 
 | `bodyFontFamily` | *(optional)* Font family for body text — paragraphs, headings, lists, tables, quotes, alerts. Overrides the global choice in Settings → Fonts. |
 | `codeFontFamily` | *(optional)* Font family for code — fenced blocks and inline code. Overrides Settings → Fonts. |
 
+QuickMD moves a colour that cannot be read on its ground just far enough to read; the hue stays.
+
 ## Examples
 
 This folder ships two starter themes you can download and modify:
@@ -74,5 +76,5 @@ This folder ships two starter themes you can download and modify:
 
 - **Live reload:** save the JSON file and the picker updates immediately.
 - **Validation errors** are shown inline at the bottom of the picker — fix and save.
-- **Fonts:** use the family name as shown in Font Book (e.g. `"Georgia"`, `"JetBrains Mono"`, `"Fira Code"`). A family that isn't installed on the Mac is reported in the picker and the theme falls back to the system font (or the Settings → Fonts choice) for that role — the theme still loads. Font size and ⌘+/⌘− zoom are unaffected; only the family changes. Print/PDF export uses the Settings fonts, not the theme's (export always renders with the light Auto palette).
+- **Fonts:** use the family name as shown in Font Book (e.g. `"Georgia"`, `"JetBrains Mono"`, `"Fira Code"`). A family that isn't installed on the Mac is reported in the picker and the theme falls back to the system font (or the Settings → Fonts choice) for that role — the theme still loads. Font size and ⌘+/⌘− zoom are unaffected; only the family changes. Print and Export as PDF use the Settings fonts and the light Auto palette; tick "Use the current theme" in the Export as PDF panel to export with the theme's colours and fonts.
 - **App Sandbox** automatically grants access to `~/Library/Containers/<bundle-id>/Data/`. The Import button uses an open panel, which grants read access to the chosen file regardless of location.

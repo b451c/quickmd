@@ -32,6 +32,21 @@ final class FootnoteTests: XCTestCase {
         return Array(shown.components(separatedBy: "\n").dropFirst())
     }
 
+    /// The footnote list's drawn lines, its rule left out, read without the
+    /// back links as `notes` reads them.
+    private func listed(_ blocks: [MarkdownBlock]) -> [DrawnLines.Line] {
+        guard let last = blocks.last, case .text(let list) = last.content, text(last)?.hasPrefix("─") == true
+        else { return [] }
+        return DrawnLines.of(FootnoteLinks.removingBackLinks(list)).filter { !$0.text.hasPrefix("─") }
+    }
+
+    /// Where `text` starts in the footnote list: a note's text column, right
+    /// of its number.
+    private func textColumn(_ blocks: [MarkdownBlock], _ text: String) -> CGFloat? {
+        guard let last = blocks.last, case .text(let list) = last.content else { return nil }
+        return DrawnLines.x(of: text, in: FootnoteLinks.removingBackLinks(list))
+    }
+
     /// The texts of the document's own blocks (no footnote list).
     private func bodyTexts(_ blocks: [MarkdownBlock]) -> [String] {
         blocks.compactMap(text).filter { !$0.hasPrefix("─") }
@@ -243,9 +258,10 @@ final class FootnoteTests: XCTestCase {
 
         // An empty `[^a]:` takes an indented first line (GitHub `indented first`).
         XCTAssertEqual(notes(parse("Text[^a].\n\n[^a]:\n    indented first\n")), ["1. indented first"])
-        // A hard break stays a line break (GitHub `line one<br>`).
-        XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: line one  \n  hard break before\n")),
-                       ["1. line one", "hard break before"])
+        // A hard break stays a line break (GitHub `line one<br>`): the
+        // note's next line, at the note's text (the hang, D46).
+        let broken = parse("P[^a]\n\n[^a]: line one  \n  hard break before\n")
+        DrawnLines.assertBreaks(listed(broken), ["1. line one", "hard break before"], column: textColumn(broken, "line one"))
         // A code span may run over the soft break (GitHub `<code>code span</code>`).
         XCTAssertEqual(notes(parse("P[^a]\n\n[^a]: one `code\nspan` two\n")), ["1. one code span two"])
     }
@@ -385,7 +401,37 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(notes(open), ["1. note", "code"])
 
         let code = parse("R[^1]\n\n[^1]: note\n    ```\n    x[^b] *code*\n      indented\n    ```\n\n[^b]: B\n")
-        XCTAssertEqual(notes(code), ["1. note", "x[^b] *code*", "\u{00A0}\u{00A0}indented"])
+        // Each code line a drawn line of its own (one paragraph, as hard
+        // breaks), the indentation kept.
+        let drawn = listed(code)
+        XCTAssertEqual(drawn.map(\.text), ["1. note", "x[^b] *code*", "indented"])
+        XCTAssertNotEqual(drawn[0].paragraph, drawn[1].paragraph)
+        XCTAssertEqual(drawn[1].paragraph, drawn[2].paragraph, "\(drawn)")
+        XCTAssertGreaterThan(drawn[2].x, drawn[1].x, "the indentation kept: \(drawn)")
+    }
+
+    /// An ATX line is read by ONE rule wherever it stands
+    /// (`MarkdownBlockParser.atxHeading`, rev-t5a 4): one to three columns
+    /// in, hashes alone too. In a note (`<p>note<br>## h<br>lazy</p>`: eight
+    /// columns are the note's text; `<p>note</p><h2></h2>` then `<p>lazy</p>`:
+    /// an empty heading ends the note's paragraph), in the joining the
+    /// numbering reads (`` `x⏎  ## h [^a]` `` is a paragraph and a heading,
+    /// `<h2>h <sup>2</sup>`</h2>`, so the reference in the heading counts),
+    /// and in the renderer's own pair, the joining and the line drawing
+    /// (`para⏎  ## h`: two lines, the second a heading).
+    func testEveryReaderOfAnATXLineReadsTheParsersRule() throws {
+        XCTAssertEqual(notes(parse("R[^a]\n\n[^a]: note\n        ## h\nlazy")), ["1. note ## h lazy"])
+        let empty = parse("R[^a]\n\n[^a]: note\n    ##\nlazy")
+        XCTAssertEqual(notes(empty)?.first, "1. note")
+        XCTAssertTrue(bodyTexts(empty).contains("lazy"), "\(bodyTexts(empty))")
+        XCTAssertEqual(notes(parse("Ref[^b]\n\n`x\n  ## h [^a]`\n\n[^a]: A\n[^b]: B")), ["1. B", "2. A"])
+
+        let renderer = MarkdownRenderer(theme: theme)
+        let drawn = try NSAttributedString(renderer.render("para\n  ## h ##"), including: \.appKit)
+        XCTAssertEqual(drawn.string.trimmingCharacters(in: .newlines), "para\nh")
+        let title = (drawn.string as NSString).range(of: "h", options: .backwards).location
+        let font = try XCTUnwrap(drawn.attribute(.font, at: title, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(font.pointSize, renderer.headerFontSize(level: 2))
     }
 
     /// R2: a definition inside a list item counts its 4 columns from the
@@ -665,6 +711,32 @@ final class FootnoteTests: XCTestCase {
         for (markdown, expected) in cases {
             XCTAssertEqual(try shownNotes(markdown), expected, markdown)
         }
+    }
+
+    /// A hard break in a note is its paragraph's line break (T5p, the `<br>`
+    /// atom U+2028): a `$$` line after one, or a formula a hard break
+    /// follows, shares its paragraph with text, so it is an inline formula
+    /// on a drawn line of that paragraph, never a display formula of its
+    /// own — the same rule however many lines the paragraph draws. Only a
+    /// paragraph of formulas alone is display (`quotedBodyLines`). The same
+    /// in a quote.
+    func testAHardBreakBesideANotesFormulaKeepsItInline() throws {
+        let br = "\u{2028}"
+        let cases: [(String, [String])] = [
+            ("T[^1]\n\n[^1]: line one  \n    $$x^2$$\n", ["1. line one\(br)$$x^2$$ {inline}"]),
+            ("T[^1]\n\n[^1]: line one\\\n    $$x^2$$\n", ["1. line one\(br)$$x^2$$ {inline}"]),
+            ("T[^1]\n\n[^1]: Note\n\n    $$x^2$$  \n    more\n", ["1. Note", "$$x^2$$\(br)more {inline}"]),
+            ("T[^1]\n\n[^1]: one  \n    two\n\n    $$x^2$$\n", ["1. one\(br)two", "display: x^2"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(try shownNotes(markdown), expected, markdown)
+        }
+        guard case .blockquote(let quote, _)? = parse("> a  \n> $$x^2$$").first?.content else { return XCTFail("a quote") }
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(quote), [.text("a\n$$x^2$$")])
+        let shown = MarkdownRenderer(theme: theme).renderQuotedBody(quote)
+        XCTAssertTrue(shown.runs.contains { $0[InlineFormulaAttribute.self] != nil })
+        XCTAssertFalse(shown.runs.contains { $0[DisplayMathAttribute.self] != nil })
+        XCTAssertEqual(String(shown.characters).trimmingCharacters(in: .newlines), "a\(br)$$x^2$$")
     }
 
     /// A note's formulas carry the note's size, 12 x zoom

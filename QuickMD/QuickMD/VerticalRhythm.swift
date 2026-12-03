@@ -506,8 +506,9 @@ enum PrintRhythm {
     ///
     /// Text and headings print through SwiftUI `Text`, which ignores paragraph
     /// styles, so their ink is measured without them — except a text block's
-    /// hanging paragraphs (list items, definitions), which print hang as in
-    /// the window: they keep theirs (`PrintedText.measured`). Every box (code, quote,
+    /// hanging paragraphs (list items, definitions) and an item's heading row
+    /// (`MarkdownBlock.itemHeading`), which print hang as in the window: they
+    /// keep theirs (`PrintedText.measured`). Every box (code, quote,
     /// alert, table, image, diagram) prints its background or its picture from
     /// its frame's edge; a display formula has its vertical padding.
     /// Front matter (either form) is the parser's call: `isFrontMatter`.
@@ -535,8 +536,11 @@ enum PrintRhythm {
             edges = .text(BlockHeightMeasurer.textInk(text: PrintedText.measured(attributed), width: width))
         case .heading(let level, let title, _):
             role = .heading(level: level)
-            edges = .text(BlockHeightMeasurer.textInk(text: printed(renderer.renderHeader(title, level: level)),
-                                                      width: width))
+            // An item's heading row prints hanging, as its list does
+            // (`PrintedText`): measured with its hang kept.
+            let heading = renderer.renderHeading(title, level: level, row: block.itemHeading)
+            edges = .text(BlockHeightMeasurer.textInk(
+                text: block.itemHeading != nil ? PrintedText.measured(heading) : printed(heading), width: width))
         case .mathBlock:
             role = .box
             edges = .box(top: BlockLayout.Math.verticalPadding, bottom: BlockLayout.Math.verticalPadding)

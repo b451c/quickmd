@@ -103,13 +103,15 @@ enum ReferenceLinks {
     /// are ONE logical line there, so a code span or a link may span lines.
     /// Each soft-break group is scanned as that joined line; a group the scan
     /// leaves alone keeps its original lines, a changed one becomes its joined
-    /// line (plus "  " when it ended in a hard break), which the renderer's
-    /// join reproduces exactly. Otherwise (a table cell: one line, no soft
-    /// breaks) every line is scanned as is. A task item's box (`- [x] done`)
-    /// is not scanned: the box is decided on the line before its references,
-    /// as the document's items decide it (`MarkdownRenderer.taskTextStart`),
-    /// so `[x]: url` never turns a quote's box into a link. A paragraph made
-    /// only of `$$…$$` formulas — display formulas, read on these raw lines
+    /// line (plus "  " when it ended in a hard break; each hard break inside
+    /// it, `MarkdownRenderer.hardBreakJoin`, written back as `  ⏎`), which
+    /// the renderer's join reproduces exactly. Otherwise (a table cell: one
+    /// line, no soft breaks) every line is scanned as is. A task item's box
+    /// (`- [x] done`) is not scanned: the box is decided on the line before
+    /// its references, as the document's items decide it
+    /// (`MarkdownRenderer.taskTextStart`), so `[x]: url` never turns a
+    /// quote's box into a link. A paragraph made only of `$$…$$` formulas —
+    /// display formulas, read on these raw lines
     /// (`MarkdownRenderer.displayFormulaLines`, `quotedBodyLines`) — is kept
     /// as written: a formula cites nothing and links nothing, in a quote as
     /// at the top level (v1.17, T5c; until then `x[^b]` in one became the
@@ -157,7 +159,9 @@ enum ReferenceLinks {
             if rewritten == line {
                 out.append(contentsOf: lines[group.first..<end])
             } else {
-                out.append(rewritten + (MarkdownRenderer.endsWithHardBreak(lines[end - 1]) ? "  " : ""))
+                let breaks = rewritten.replacingOccurrences(of: MarkdownRenderer.hardBreakJoin,
+                                                            with: "  " + MarkdownRenderer.hardBreakJoin)
+                out.append(breaks + (MarkdownRenderer.endsWithHardBreak(lines[end - 1]) ? "  " : ""))
             }
         }
         return out.joined(separator: "\n")

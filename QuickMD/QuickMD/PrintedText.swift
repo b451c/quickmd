@@ -380,8 +380,9 @@ enum PrintedText {
     /// marks. Nothing else in those blocks decides (rev-t2 on 32e5edd): not
     /// their combining marks (NSM: a Hebrew point, an Arabic haraka), digits
     /// (AN, EN), signs and punctuation, nor U+FEFF (BN), at the end of the
-    /// presentation forms.
-    private static func isStrongRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
+    /// presentation forms. (Also `PrintedLinks`: a printed unit holding one
+    /// keeps no link.)
+    static func isStrongRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x200F, 0x061C: return true                                      // RLM, ALM
         case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF,

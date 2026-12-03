@@ -40,8 +40,12 @@ struct ParsedDocument: Sendable {
 /// the original and the highlight covers both lines. Only a query WITH a
 /// space can match across a break, so only then is the text scanned for one,
 /// and only a text that has one is copied (`lineBreaksAsSpaces`) — every
-/// other search costs what it did. A new paragraph ("\n": a hard break, list
-/// items, table cells) is not a break of this kind and stays no space.
+/// other search costs what it did. A query of nothing but white space never
+/// takes a break for a space: such a match would draw nothing, and " "
+/// counts the spaces the document draws (a break counts as a space only in
+/// a match that also holds visible text). A hard break is this same break
+/// (T5p). A new paragraph ("\n": list items, table cells) is not a break of
+/// this kind and stays no space.
 func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     guard !term.isEmpty else { return [] }
     let original = string as NSString
@@ -52,7 +56,8 @@ func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     var needle = (lengthPreserved ? term.lowercased() : term) as NSString
     let options: NSString.CompareOptions = lengthPreserved ? [] : .caseInsensitive
     let lineBreak = MarkdownRenderer.lineBreak
-    if term.utf8.contains(UInt8(ascii: " ")), let spaced = lineBreaksAsSpaces(lengthPreserved ? lowered : string) {
+    if term.utf8.contains(UInt8(ascii: " ")), term.contains(where: { !$0.isWhitespace }),
+       let spaced = lineBreaksAsSpaces(lengthPreserved ? lowered : string) {
         haystack = spaced as NSString
         needle = needle.replacingOccurrences(of: lineBreak, with: " ") as NSString
     }
@@ -115,6 +120,13 @@ enum SearchHighlight {
     static let focused = NSColor.systemOrange
     /// Every other match.
     static let other = NSColor.systemYellow.withAlphaComponent(0.55)
+    /// The text of every match, focused or not, whatever its own colour:
+    /// dark on the marks, as Safari and the system's find bar draw it. The
+    /// marks are light in every look, so a dark theme's light text read on
+    /// them at 1.15–3.72 : 1 (audit of 2026-11-27: Auto dark's link 1.15,
+    /// Solarized Dark's body 1.16); black reads at 5.6 : 1 or more on a match
+    /// over every built-in page and 9 : 1 on the focused one.
+    static let ink = NSColor.black
 }
 
 /// Search highlighting for NSTextView-hosted blocks (code + text + headings +
@@ -124,18 +136,14 @@ enum SearchHighlight {
 /// the BlockHeightCache note in TextBlockView.swift). Lives here, not with the
 /// views, so the tests (which do not compile the views) can run it.
 ///
-/// `focusedText`: the part of the FOCUSED match inside `ranges` is drawn in
-/// `color` (a temporary foreground, removed on the next call). A front-matter
-/// key is secondary-colour text, which on the orange focus read poorly; the
-/// properties table passes its key cells and the theme's text colour, so a
-/// focused key reads like a focused value.
-func applyNSSearchHighlight(in textView: NSTextView, term: String, focusedOccurrence: Int?,
-                            focusedText: (color: NSColor, ranges: [NSRange])? = nil) {
+/// Every match's text is drawn in `SearchHighlight.ink` (a temporary
+/// foreground, removed on the next call): body text, a link, a code token,
+/// a heading, a front-matter key alike.
+func applyNSSearchHighlight(in textView: NSTextView, term: String, focusedOccurrence: Int?) {
     guard let layoutManager = textView.layoutManager,
           let storage = textView.textStorage else { return }
     let fullRange = NSRange(location: 0, length: storage.length)
     layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
-    // Unconditionally: a reused view may have shown a properties table before.
     layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: fullRange)
 
     let yellow = SearchHighlight.other
@@ -147,14 +155,8 @@ func applyNSSearchHighlight(in textView: NSTextView, term: String, focusedOccurr
             let focused = focusedOccurrence == occurrenceIndex
             layoutManager.addTemporaryAttribute(.backgroundColor, value: focused ? orange : yellow,
                                                 forCharacterRange: safeRange)
-            if focused, let focusedText {
-                for range in focusedText.ranges {
-                    let part = NSIntersectionRange(safeRange, range)
-                    guard part.length > 0 else { continue }
-                    layoutManager.addTemporaryAttribute(.foregroundColor, value: focusedText.color,
-                                                        forCharacterRange: part)
-                }
-            }
+            layoutManager.addTemporaryAttribute(.foregroundColor, value: SearchHighlight.ink,
+                                                forCharacterRange: safeRange)
         }
     }
 }
@@ -394,7 +396,7 @@ enum DocumentSearch {
             // The measurer keeps the title it measured; without it, rendered
             // here exactly as `HeadingBlockView` renders it.
             if let shown = converted[block.id] { return shown.string }
-            return shownWithFormulas(renderer.renderHeader(title, level: level)) {
+            return shownWithFormulas(renderer.renderHeading(title, level: level, row: block.itemHeading)) {
                 BlockTextConverter.headingTitle($0, level: level, renderer: renderer, math: searchMathPlaceholder)
             }
         case .table, .codeBlock, .image, .imageRow, .svgImage, .mathBlock, .mermaidDiagram:

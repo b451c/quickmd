@@ -504,13 +504,11 @@ final class RendererTests: XCTestCase {
     /// A hard break inside a definition keeps two lines — both still indented.
     func testDefinitionBodyKeepsHardBreaks() throws {
         let attr = definitionList([.init(terms: ["Term"], definitions: ["first part  \nsecond line"])])
-        XCTAssertEqual(String(attr.characters), "Term\n    first part\n    second line\n")
-        let ns = try NSAttributedString(attr, including: \.appKit)
-        let secondLine = try XCTUnwrap(String(attr.characters).range(of: "second"))
-        let index = String(attr.characters).distance(from: String(attr.characters).startIndex,
-                                                    to: secondLine.lowerBound)
-        let style = ns.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
-        XCTAssertEqual(style?.firstLineHeadIndent ?? 0, 24, accuracy: 0.01)
+        let lines = DrawnLines.of(attr)
+        XCTAssertEqual(lines.first?.text, "Term")
+        // The definition's next line, at its text — indented from the term.
+        DrawnLines.assertBreaks(Array(lines.dropFirst()), ["first part", "second line"])
+        XCTAssertGreaterThan(try XCTUnwrap(lines.last).x, try XCTUnwrap(lines.first).x + 24)
     }
 
     // MARK: - Soft line breaks
@@ -528,14 +526,13 @@ final class RendererTests: XCTestCase {
     }
 
     func testTrailingDoubleSpaceIsHardBreak() {
-        let out = String(renderer.render("one  \ntwo").characters)
-        XCTAssertTrue(out.contains("one\ntwo"))
+        DrawnLines.assertBreaks(DrawnLines.of(renderer.render("one  \ntwo")), ["one", "two"])
     }
 
     func testTrailingBackslashIsHardBreak() {
-        let out = String(renderer.render("one\\\ntwo").characters)
-        XCTAssertTrue(out.contains("one\ntwo"))
-        XCTAssertFalse(out.contains("\\"), "hard-break backslash must be consumed")
+        let out = renderer.render("one\\\ntwo")
+        DrawnLines.assertBreaks(DrawnLines.of(out), ["one", "two"])
+        XCTAssertFalse(String(out.characters).contains("\\"), "hard-break backslash must be consumed")
     }
 
     func testEscapedTrailingBackslashIsNotHardBreak() {
@@ -1083,6 +1080,480 @@ final class RendererTests: XCTestCase {
             XCTAssertEqual(plain.lines, coloured.lines)
             XCTAssertEqual(plain.glyphs, coloured.glyphs)
             XCTAssertEqual(plain.used, coloured.used)
+        }
+    }
+
+    // MARK: - Strings and comments: whichever starts first (1.17)
+
+    /// Each UTF-16 unit of `code` as the window colours it in the light
+    /// theme: `s` string, `c` comment, `n` number, `k` keyword, `t` type
+    /// name, `.` the code colour.
+    private func roles(_ code: String, _ language: String) -> String {
+        let theme = MarkdownTheme.cached(for: .light)
+        return Self.letters(BlockTextConverter.highlightedCode(code, language: language, theme: theme, fontScale: 1),
+                            theme: theme)
+    }
+
+    private static func letters(_ shown: NSAttributedString, theme: MarkdownTheme) -> String {
+        let roles: [(NSColor, Character)] = [(NSColor(theme.stringColor), "s"), (NSColor(theme.commentColor), "c"),
+                                             (NSColor(theme.numberColor), "n"), (NSColor(theme.keywordColor), "k"),
+                                             (NSColor(theme.typeColor), "t")]
+        XCTAssertEqual(Set(roles.map(\.0)).count, roles.count, "the light theme tells the roles apart")
+        var letters = [Character](repeating: ".", count: shown.length)
+        shown.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+            guard let colour = value as? NSColor, let letter = roles.first(where: { $0.0 == colour })?.1 else { return }
+            for index in range.lowerBound..<NSMaxRange(range) { letters[index] = letter }
+        }
+        return String(letters)
+    }
+
+    /// The highlighter before 1.17, as the reference for what the rule does
+    /// not reach: every string first, a comment dropped where it overlaps
+    /// one, then numbers, keywords and type names where neither is.
+    private static func rolesBefore(_ code: String) -> String {
+        let theme = MarkdownTheme.cached(for: .light)
+        let shown = BlockTextConverter.plainCode(code, theme: theme, fontScale: 1).mutableCopy() as! NSMutableAttributedString
+        let full = NSRange(location: 0, length: (code as NSString).length)
+        var colored = IndexSet()
+        for (pattern, colour) in [
+            (#"\"[^\"]*\"|'[^']*'"#, theme.stringColor), (#"(//.*|#.*|--.*)"#, theme.commentColor),
+            (#"\b\d+\.?\d*\b"#, theme.numberColor),
+            (#"\b(func|function|def|class|struct|enum|let|var|const|if|else|for|while|return|import|from|pub|fn|async|await|try|catch|throw|new|self|this|nil|null|true|false|None|True|False)\b"#, theme.keywordColor),
+            (#"\b[A-Z][a-zA-Z0-9]*\b"#, theme.typeColor),
+        ] {
+            for match in try! NSRegularExpression(pattern: pattern).matches(in: code, range: full) {
+                guard let range = Range(match.range), !range.isEmpty, !colored.intersects(integersIn: range) else { continue }
+                shown.addAttribute(.foregroundColor, value: NSColor(colour), range: match.range)
+                colored.insert(integersIn: range)
+            }
+        }
+        return letters(shown, theme: theme)
+    }
+
+    /// Every unit of `piece` (its first occurrence in `code`) has `role`.
+    private func assertRole(_ code: String, _ language: String, _ piece: String, _ role: Character,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let range = (code as NSString).range(of: piece)
+        guard range.location != NSNotFound else { return XCTFail("\(piece) not in \(code)", file: file, line: line) }
+        let shown = Array(roles(code, language))[range.lowerBound..<NSMaxRange(range)]
+        XCTAssertEqual(String(shown), String(repeating: role, count: range.length),
+                       "```\(language): \(piece) in \(code)", file: file, line: line)
+    }
+
+    /// A comment that holds a quoted string is drawn as a comment, whole:
+    /// it starts before the string, so it wins and runs to its end — it
+    /// lost its colour before (the string won and the comment was dropped).
+    /// A string before it on the line stays a string.
+    func testACommentHoldingAQuoteIsAComment() {
+        let cases: [(language: String, code: String, comment: String, string: String?)] = [
+            ("swift", "let a = 1 // the \"Port\" table", "// the \"Port\" table", nil),
+            ("swift", "// Step 35: read the tide table for \"Port 35\"", "// Step 35: read the tide table for \"Port 35\"", nil),
+            ("js", "f() // it's 'here'", "// it's 'here'", nil),
+            ("python", "print(\"a#b\")  # note \"q\"", "# note \"q\"", "\"a#b\""),
+            ("console", "$ tides --port \"Brest\"   # two \"days\"", "# two \"days\"", "\"Brest\""),
+            ("sql", "select 'a' -- the \"x\" column", "-- the \"x\" column", "'a'"),
+            ("ruby", "x = 'a' # it's", "# it's", "'a'"),
+        ]
+        for (language, code, comment, string) in cases {
+            assertRole(code, language, comment, "c")
+            if let string { assertRole(code, language, string, "s") }
+        }
+    }
+
+    /// An apostrophe in a comment (`// don't`) opens no string: before, it
+    /// opened one that ran to the next apostrophe, a line further, and the
+    /// code there took the string colour.
+    func testAnApostropheInACommentOpensNoString() {
+        let code = "// don't stop\nlet s = 'x' + \"y\""
+        assertRole(code, "js", "// don't stop", "c")
+        assertRole(code, "js", "let", "k")
+        assertRole(code, "js", "'x'", "s")
+        assertRole(code, "js", "\"y\"", "s")
+        let python = "# it's here\nname = 'Brest'  # the port's name"
+        assertRole(python, "python", "# it's here", "c")
+        assertRole(python, "python", "'Brest'", "s")
+        assertRole(python, "python", "# the port's name", "c")
+    }
+
+    /// A string holding `//`, `#`, `/*` or `--` stays a string (it starts
+    /// first), and a comment after it on the line is a comment — before, the
+    /// comment pattern started inside the string and was dropped with it.
+    func testAStringHoldingACommentOpenerIsAString() {
+        let swift = "let u = \"http://x#y/*z--w\" // note"
+        assertRole(swift, "swift", "\"http://x#y/*z--w\"", "s")
+        assertRole(swift, "swift", "// note", "c")
+        let python = "u = 'a # b -- c // d'  # e"
+        assertRole(python, "python", "'a # b -- c // d'", "s")
+        assertRole(python, "python", "# e", "c")
+        let c = "printf(\"/* not a comment */\"); /* one */"
+        assertRole(c, "c", "\"/* not a comment */\"", "s")
+        assertRole(c, "c", "/* one */", "c")
+        let sql = "select '--x' -- y"
+        assertRole(sql, "sql", "'--x'", "s")
+        assertRole(sql, "sql", "-- y", "c")
+        let shell = "echo \"${x#y}\""
+        assertRole(shell, "console", "\"${x#y}\"", "s")
+        XCTAssertFalse(roles(shell, "console").contains("c"))
+    }
+
+    /// `/* … */` in a language that has it: a comment over lines, quotes
+    /// and apostrophes inside it, the code after it coloured as code.
+    func testABlockCommentHoldingQuotesSpansLines() {
+        let swift = "/* the \"Port\"\n   it's here */ let x = 1"
+        assertRole(swift, "swift", "/* the \"Port\"\n   it's here */", "c")
+        assertRole(swift, "swift", "let", "k")
+        assertRole(swift, "swift", "1", "n")
+        assertRole("a { color: red; } /* \"x\" */", "css", "/* \"x\" */", "c")
+        let powershell = "<# it's\n \"here\" #> $a = \"x\""
+        assertRole(powershell, "powershell", "<# it's\n \"here\" #>", "c")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+    }
+
+    /// No `c` in `piece` (its first occurrence in `code`).
+    private func assertNoComment(_ code: String, _ language: String, _ piece: String,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let range = (code as NSString).range(of: piece)
+        guard range.location != NSNotFound else { return XCTFail("\(piece) not in \(code)", file: file, line: line) }
+        let shown = String(Array(roles(code, language))[range.lowerBound..<NSMaxRange(range)])
+        XCTAssertFalse(shown.contains("c"), "```\(language): \(piece) in \(code): \(shown)", file: file, line: line)
+    }
+
+    /// An opener the language has, in a place where it is no comment, opens
+    /// none: the line's strings keep their colour (review rev-pc: each of
+    /// these swallowed the rest of its line, a false `/*` the rest of the
+    /// block). Where 947cadb (strings first) drew them right, they draw as
+    /// it did (the 1.16 highlighter as reference); the others are better.
+    func testAnOpenerWhereItIsNoCommentOpensNone() {
+        let asBefore: [(String, String)] = [
+            ("bash", "if [ $# -lt 1 ]; then echo \"usage: $0 <file>\"; exit 1; fi"),
+            ("bash", "n=${#files[@]}; echo \"$n files\""),
+            ("bash", "base=${path##*/}; echo \"$base\""),
+            ("bash", "echo ${x#prefix} \"done\""),
+            ("console", "$ curl https://x.io/#/a -H \"Accept: json\""),
+            ("console", "# apt install foo \"bar\""),
+            ("perl", "my $n = $#list; print \"n=$n\\n\";"),
+            ("perl", "s#/+#/#g; print \"ok\";"),
+            ("php", "#[Route('/blog', name: 'blog_list')]"),
+            ("ts", "const re = /^https?:\\/\\//; const s = \"x\";"),
+            ("tsx", "<a href=\"http://x\">see http://x</a>; const s = \"y\";"),
+            ("scss", "url(http://x.com/a.png); content: \"y\";"),
+            ("js", "p = p.replace(/\\/*$/, \"\");\nlet q = 1 // real\nlet r = \"z\""),
+        ]
+        for (language, code) in asBefore {
+            XCTAssertEqual(roles(code, language), Self.rolesBefore(code), "```\(language): \(code)")
+        }
+        let powershell = "<# it's #> $a = \"x\""
+        assertRole(powershell, "powershell", "<# it's #>", "c")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+        assertNoComment(powershell, "powershell", "$a = ")
+        let fetch = "fetch(`https://api.example.com/${id}`, { method: \"POST\" })"
+        assertRole(fetch, "js", "`https://api.example.com/${id}`", "s")
+        assertRole(fetch, "js", "\"POST\"", "s")
+        XCTAssertFalse(roles(fetch, "js").contains("c"))
+        let go = "regexp.MustCompile(`https?://\\S+`); s := \"x\""
+        assertRole(go, "go", "`https?://\\S+`", "s")
+        assertRole(go, "go", "\"x\"", "s")
+        XCTAssertFalse(roles(go, "go").contains("c"))
+        assertRole("x = '''it's # not a comment'''", "python", "'''it's # not a comment'''", "s")
+        let haskell = "x --> y  -- \"c\""
+        assertRole(haskell, "haskell", "-- \"c\"", "c")
+        assertNoComment(haskell, "haskell", "x --> y  ")
+        let kotlin = "\"${a + \"//\"}\"; val n = 1"
+        assertRole(kotlin, "kotlin", "\"${a + \"//\"}\"", "s")
+        assertRole(kotlin, "kotlin", "1", "n")
+        XCTAssertFalse(roles(kotlin, "kotlin").contains("c"))
+    }
+
+    /// Only the language's own openers are comments: a `//` in YAML or
+    /// Python, a `#` in Swift or C, a `--` in a shell or C opens none (the
+    /// generic comment painted them grey up to the line's end, or dropped
+    /// the language's real comment after them). `#if DEBUG` in Swift is
+    /// code, as on GitHub (the lead's call on the review).
+    func testOnlyTheLanguagesOwnOpenersAreComments() {
+        let yaml = "url: http://x.io  # the \"main\" one"
+        assertRole(yaml, "yaml", "# the \"main\" one", "c")
+        assertNoComment(yaml, "yaml", "url: http://x.io  ")
+        let python = "mid = (lo + hi) // 2  # the \"mid\""
+        assertRole(python, "python", "# the \"mid\"", "c")
+        assertNoComment(python, "python", "(lo + hi) // 2  ")
+        assertRole(python, "python", "2", "n")
+        let swift = "#if DEBUG // note"
+        assertRole(swift, "swift", "// note", "c")
+        assertNoComment(swift, "swift", "#if DEBUG ")
+        let shell = "ls --all  # list"
+        assertRole(shell, "console", "# list", "c")
+        assertNoComment(shell, "console", "ls --all  ")
+        let c = "i--; // count down"
+        assertRole(c, "c", "// count down", "c")
+        assertNoComment(c, "c", "i--; ")
+    }
+
+    /// An opener with no closing after it costs at most its own line: a
+    /// `/*` (or PowerShell's `<#`) whose closing is nowhere after it in the
+    /// block opens nothing, so such a stray opener never greys the rest of
+    /// the block. (A false opener that does find a closing runs to it; the
+    /// walk knows those only by where they stand: regex literals, below.)
+    func testAFalseOpenerCostsAtMostItsLine() {
+        let swift = "let a = 1 /* never closed\nlet b = \"x\"\nlet c = 2"
+        XCTAssertFalse(roles(swift, "swift").contains("c"))
+        assertRole(swift, "swift", "\"x\"", "s")
+        assertRole(swift, "swift", "2", "n")
+        let powershell = "<# never closed\n$a = \"x\""
+        assertRole(powershell, "powershell", "# never closed", "c")
+        assertNoComment(powershell, "powershell", "$a = \"x\"")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+    }
+
+    /// A `/*` inside a JavaScript regex literal opens nothing (review
+    /// rev-t10: it ran to a later doc comment's `*/`, and the lines between
+    /// lost their colours). The regex line and the lines after it draw as
+    /// 947cadb drew them; the doc comment is a comment.
+    func testARegexLiteralHoldingACommentOpenerOpensNone() {
+        let code = "const re = /[/*]/g;\nfunction f() { return \"x\"; }\n/** Doc */"
+        let docStart = (code as NSString).range(of: "/** Doc */").location
+        for language in ["js", "ts"] {
+            XCTAssertEqual(String(roles(code, language).prefix(docStart)), String(Self.rolesBefore(code).prefix(docStart)),
+                           "```\(language): the lines before the doc comment")
+            assertNoComment(code, language, "const re = /[/*]/g;")
+            assertRole(code, language, "\"x\"", "s")
+            assertRole(code, language, "/** Doc */", "c")
+        }
+        // Where a `/` begins a regex: after `=`, `(`, `=>`, at the block's
+        // start; never after a name, `)` or `<` (a JSX tag).
+        let quote = "x = /\"/; y = \"q\""
+        assertRole(quote, "js", "\"q\"", "s")
+        assertNoComment(quote, "js", "x = /\"/; ")
+        let arrow = "list.filter(s => /^[/*]/.test(s)) // c\nlet n = 1 /* d */ / 2"
+        assertNoComment(arrow, "js", "list.filter(s => /^[/*]/.test(s)) ")
+        assertRole(arrow, "js", "// c", "c")
+        assertNoComment(arrow, "js", "let n = 1 ")
+        assertRole(arrow, "js", "/* d */", "c")
+        let jsx = "<Input value={v} /> {/* c */}\n<p>x</p> {\"a\"}"
+        assertRole(jsx, "jsx", "/* c */", "c")
+        assertRole(jsx, "jsx", "\"a\"", "s")
+        let postfix = "let h = a++ / 2 // half\nlet k = i-- / 2 // more"
+        assertRole(postfix, "js", "// half", "c")
+        assertRole(postfix, "js", "// more", "c")
+        // Each regex reads as one: its quote or slashes open nothing.
+        for code in ["return /'/", "a: /\"/", "f(s => /'/)", "/[//]/ // c", "/=/ // c"] {
+            XCTAssertFalse(roles(code, "js").contains("s"), "```js: \(code)")
+        }
+        assertRole("/[//]/ // c", "js", "// c", "c")
+        assertNoComment("/[//]/ // c", "js", "/[//]/ ")
+        assertRole("b = a /= 2 // c", "js", "// c", "c")
+    }
+
+    /// A line that starts with `/` continues the line before it, as
+    /// JavaScript reads it (no semicolon is inserted before a `/`; review
+    /// rev-t10: dprint puts the operator first on the next line, and
+    /// `/ count /` was read as a regex): after an operand it divides, after
+    /// `;` or an operator it begins a regex, and blank lines and comments
+    /// between do not count.
+    func testALineStartingWithASlashContinuesTheLineBefore() {
+        let dprint = "const total = price\n  / count // per item\nx = {}\n/ 2 // c"
+        for language in ["js", "ts"] {
+            assertRole(dprint, language, "// per item", "c")
+            assertNoComment(dprint, language, "  / count ")
+            assertRole(dprint, language, "// c", "c")
+        }
+        let regex = "let a = 1;\n// the pattern\n\n/\"/.test(s) \"q\"\n/** Doc */"
+        assertNoComment(regex, "js", "/\"/.test(s) ")
+        assertRole(regex, "js", "\"q\"", "s")
+        assertRole(regex, "js", "/** Doc */", "c")
+    }
+
+    /// A `/*` inside a `[…]` that opens right after a `/` (or `/^`) opens
+    /// nothing: that class belongs to a regex the walk does not step over
+    /// (after `)` in JavaScript, Swift's regex literal), and its `/*` ran to
+    /// a later `*/` (review rev-t10; right at 947cadb, which had no `/* */`).
+    /// Brackets elsewhere hold real comments.
+    func testAClassRightAfterASlashHoldsNoBlockComment() {
+        for (language, code) in [("js", "if (ok) /[/*]/.test(s)\nlet t = \"x\" /* real */"),
+                                 ("js", "if (ok) /^[/*]/.test(s)\nlet t = \"x\" /* real */"),
+                                 ("swift", "let r = /[/*]/\nlet t = \"x\" /* real */")] {
+            assertNoComment(code, language, "[/*]/")
+            assertRole(code, language, "\"x\"", "s")
+            assertRole(code, language, "/* real */", "c")
+        }
+        let c = "a[0] = b; /* c */ x[1] /* d */\nint y = z/2; /* e */"
+        assertRole(c, "c", "/* c */", "c")
+        assertRole(c, "c", "/* d */", "c")
+        assertRole(c, "c", "/* e */", "c")
+        // A `\` escapes the next unit: `\\]` closes the class, `\]` does not.
+        assertRole("if (ok) /[\\\\]/.test(s) /* c */", "js", "/* c */", "c")
+        assertRole("let r = /[\\\\]/ /* c */", "swift", "/* c */", "c")
+        let escaped = "if (ok) /[\\]/*]/.test(s) /* c */"
+        assertNoComment(escaped, "js", "[\\]/*]/.test(s) ")
+        assertRole(escaped, "js", "/* c */", "c")
+    }
+
+    /// A `<<` inside shell arithmetic is a shift and opens no heredoc, even
+    /// when a later line is its right operand alone (review rev-t10: the
+    /// lines between lost their comments).
+    func testAShiftInArithmeticOpensNoHeredoc() {
+        let code = "echo $(( a << b ))\n# c1\nb\n(( x = a << y ))\n# c2\ny\ncat <<EOF\n# body\nEOF"
+        assertRole(code, "bash", "# c1", "c")
+        assertRole(code, "bash", "# c2", "c")
+        assertNoComment(code, "bash", "# body")
+    }
+
+    /// `#` is a line comment again in a ```sql block (MySQL's) and in
+    /// AppleScript (review rev-t10: the comment table had dropped it). In
+    /// a generic sql block it is one where it begins the line or stands
+    /// alone after white space; touching a word it stays code (a T-SQL
+    /// temporary table, PostgreSQL's `#>`).
+    func testAHashCommentInSQLAndAppleScriptIsAComment() {
+        let sql = "# mysql note\nselect * from #temp where a #> b; # trailing"
+        assertRole(sql, "sql", "# mysql note", "c")
+        assertRole(sql, "sql", "# trailing", "c")
+        assertNoComment(sql, "sql", "select * from #temp where a #> b; ")
+        let applescript = "# note\nset x to \"a\" # more"
+        assertRole(applescript, "applescript", "# note", "c")
+        assertRole(applescript, "applescript", "\"a\"", "s")
+        assertRole(applescript, "applescript", "# more", "c")
+    }
+
+    /// A label before `//` is no URL scheme (review rev-t10: `default:`
+    /// read as one, and the comment after it lost its colour): a URL has
+    /// its next character right after `://`, never a blank or the line's
+    /// end. `/*` after a `:` is no URL either. A real URL stays uncoloured.
+    func testALabelBeforeACommentIsNoURLScheme() {
+        let c = "switch (x) {\ndefault:// fall\ncase X:/* two */ break;\n}\nhttp://x\nchar *u = \"https://a/b\";"
+        assertRole(c, "c", "// fall", "c")
+        assertRole(c, "c", "/* two */", "c")
+        assertNoComment(c, "c", "http://x")
+        assertRole(c, "c", "\"https://a/b\"", "s")
+        assertNoComment(c, "c", "char *u = \"https://a/b\";")
+    }
+
+    /// Make reads `#` as a comment anywhere unless written `\#` (review
+    /// rev-t10: `-O2#c` lost its comment); a recipe line (a tab first) is
+    /// the shell's, where `a#b` holds none.
+    func testAHashAnywhereInAMakefileLineIsAComment() {
+        let make = "CFLAGS = -O2#c\nFOO = a\\#b # d\nall:\n\techo a#b # e"
+        assertRole(make, "make", "#c", "c")
+        assertNoComment(make, "make", "CFLAGS = -O2")
+        assertNoComment(make, "make", "FOO = a\\#b ")
+        assertRole(make, "make", "# d", "c")
+        assertNoComment(make, "make", "\techo a#b ")
+        assertRole(make, "make", "# e", "c")
+    }
+
+    /// A shell here-document's body opens no comment and its strings are
+    /// strings, as 947cadb drew them (review rev-t10: `# Title "x"` was one
+    /// comment): every opener form, the body ending at the terminator line,
+    /// two bodies of one line in order. A `<<` whose terminator line never
+    /// comes opens nothing, so the rest of the block is read as without it.
+    func testAHeredocBodyOpensNoComment() {
+        for opener in ["<<EOF", "<<-EOF", "<<'EOF'", "<<\"EOF\"", "<< EOF"] {
+            let tabs = opener.hasPrefix("<<-") ? "\t" : ""
+            let code = "cat \(opener)\n\(tabs)# Title \"x\"\n\(tabs)EOF\necho a # c"
+            assertNoComment(code, "bash", "# Title \"x\"")
+            assertRole(code, "bash", "\"x\"", "s")
+            assertRole(code, "bash", "# c", "c")
+        }
+        // B's body starts after A's terminator: the `B` inside A's body is
+        // A's text, not B's terminator.
+        let two = "cat <<A <<'B'\n# a\nB\nA\n# b \"y\"\nB\n# after"
+        assertNoComment(two, "sh", "# a\nB\nA\n# b \"y\"\nB\n")
+        assertRole(two, "sh", "\"y\"", "s")
+        assertRole(two, "sh", "# after", "c")
+        // The body's strings end inside it: an apostrophe there does not
+        // reach the code after the terminator.
+        let apostrophe = "cat <<EOF\ndon't\nEOF\necho 'x' # c"
+        assertNoComment(apostrophe, "bash", "don't\nEOF\n")
+        assertRole(apostrophe, "bash", "'x'", "s")
+        assertRole(apostrophe, "bash", "# c", "c")
+        // No terminator line: nothing changes.
+        let open = "cat <<EOF\n# no end\necho $((1 << 2)) # c"
+        assertRole(open, "bash", "# no end", "c")
+        assertRole(open, "bash", "# c", "c")
+    }
+
+    /// A `#` inside a word opens no comment in a shell, inside `$( … )`
+    /// too: `$((2#101))` is a number in base 2 (it was a doubtful opener,
+    /// kept as a comment to the line's end). A `#` after white space
+    /// there keeps the old handling.
+    func testAHashInsideAWordInCommandSubstitutionOpensNone() {
+        assertNoComment("echo $((2#101))", "bash", "echo $((2#101))")
+        assertNoComment("x=$(echo a#b)", "bash", "x=$(echo a#b)")
+        assertRole("x=$(date # now)", "bash", "# now)", "c")
+    }
+
+    /// What the rule does not reach is drawn as before (the 1.16
+    /// highlighter as reference): a language the table does not know, a
+    /// comment form a language does not have with a string on its line
+    /// (`/* */` in Python, `#` in Swift), a shell's `#` inside `$( … )` (the
+    /// old handling: a string after it wins) and inside `${x#y}`.
+    func testWhatTheRuleDoesNotReachIsAsBefore() {
+        let samples: [(String, String)] = [
+            ("foobar", "x = 1 // a \"b\"\ny = 'it' # it's\n/* \"z\" */ w"),
+            ("python", "/* \"a\" */ x = 2"),
+            ("swift", "#warning(\"x\")"),
+            ("console", "x=$(date # now)"),
+            ("console", "x=$(date # now) \"s\""),
+            ("console", "echo \"${x#y}\""),
+            ("console", "echo ${x#y} \"done\""),
+            ("json", Self.colourBait), ("foobar", Self.colourBait),
+        ]
+        for (language, code) in samples {
+            XCTAssertEqual(roles(code, language), Self.rolesBefore(code), "```\(language): \(code)")
+        }
+    }
+
+    /// The table of comment forms: the language is the info string's first
+    /// word, case-insensitive, as for plain text; a word it does not know
+    /// has none.
+    func testTheCommentFormsFollowTheInfoStringsFirstWord() {
+        XCTAssertTrue(CodeCommentStyle.of(language: "Swift title=a").isSuperset(of: [.slashes, .block]))
+        XCTAssertTrue(CodeCommentStyle.of(language: "PYTHON").contains(.hash))
+        XCTAssertFalse(CodeCommentStyle.of(language: "PYTHON").contains(.slashes))
+        XCTAssertTrue(CodeCommentStyle.of(language: "sql").isSuperset(of: [.dashes, .block]))
+        XCTAssertTrue(CodeCommentStyle.of(language: "console").isSuperset(of: [.hash, .hashShell, .prompt]))
+        XCTAssertEqual(CodeCommentStyle.of(language: "foobar"), [])
+        XCTAssertEqual(CodeCommentStyle.of(language: ""), [])
+    }
+
+    /// The scan stays linear on the inputs that could make it search again
+    /// and again (rev-pc): runs of one quote, of slashes, 12 500 `/*` with
+    /// no `*/`, an unclosed `/*` over 48 000 lines, 48 000 short Python
+    /// lines, a session's prompts, a shell's `$( # …`, unclosed `"${`; and
+    /// (rev-t10) regex literals holding `/*` before one late `*/`, a line of
+    /// regex classes that never close, many here-documents, one without its
+    /// terminator, many stray `<<` with distinct words, a long Make recipe
+    /// line of `#`, operator-first lines, line-start `/` after comments,
+    /// arithmetic shifts before their operand's line, a line of `/[/*`.
+    func testTheScanIsLinear() {
+        let inputs: [(String, String, Int, (Int) -> String)] = [
+            ("all \"", "swift", 12_500, { String(repeating: "\"", count: $0) }),
+            ("all '", "python", 12_500, { String(repeating: "'", count: $0) }),
+            ("all /", "swift", 12_500, { String(repeating: "/", count: $0) }),
+            ("all / unknown", "foobar", 12_500, { String(repeating: "/", count: $0) }),
+            ("/* x", "swift", 1_563, { String(repeating: "/* x ", count: $0) }),
+            ("unclosed /*", "swift", 6_000, { "/* open\n" + String(repeating: "let x = 1\n", count: $0) }),
+            ("python lines", "python", 6_000, { String(repeating: "x = 'a'  # c \"q\"\n", count: $0) }),
+            ("prompts", "console", 6_000, { String(repeating: "# ls # \"a\" # b\n", count: $0) }),
+            ("$( #", "bash", 12_500, { "x=$(" + String(repeating: "a # ", count: $0) + ")" }),
+            ("unclosed ${", "kotlin", 12_500, { String(repeating: "\"${a ", count: $0) }),
+            ("closed ${", "kotlin", 6_000, { String(repeating: "\"${a + \"b\"}\" ", count: $0) }),
+            // rev-t10: regex literals, here-documents, Make's recipe lines.
+            ("regexes holding /*", "js", 3_000, { String(repeating: "x = /[/*]/g;\n", count: $0) + "/* late */" }),
+            ("unclosed regex classes", "js", 12_500, { "= " + String(repeating: "/[ ", count: $0) }),
+            ("heredocs", "bash", 2_000, { String(repeating: "cat <<EOF\n# t \"x\"\nEOF\n", count: $0) }),
+            ("unterminated heredoc", "bash", 6_000, { "cat <<EOF\n" + String(repeating: "# t \"x\"\n", count: $0) }),
+            ("stray <<", "bash", 2_000, { n in (0..<n).map { "echo $((a << b\($0))) # c\n" }.joined() }),
+            ("recipe #", "make", 12_500, { "\t" + String(repeating: "a#", count: $0) }),
+            ("operator-first lines", "js", 3_000, { String(repeating: "const t = price\n  / count // c\n", count: $0) }),
+            ("/ after comments", "js", 3_000, { String(repeating: "x = 1; // note\n\n/\"/.test(s) /* c */\n", count: $0) }),
+            ("shifts", "bash", 3_000, { String(repeating: "echo $(( a << b ))\n", count: $0) + "b\n" }),
+            ("slash classes", "swift", 12_500, { String(repeating: "x /[/* ", count: $0) }),
+        ]
+        for (name, language, small, make) in inputs {
+            let cost = CostScaling.compare(small: small, limit: 24) { n in
+                let code = make(n)
+                return { _ = CodeStringsAndComments.scan(code, language: language) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(name): \(cost.description)")
         }
     }
 

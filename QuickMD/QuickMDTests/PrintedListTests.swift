@@ -756,7 +756,9 @@ final class PrintedListTests: XCTestCase {
                 }
             }
         }
-        XCTAssertGreaterThan(hanging, 25)
+        // Since T5p the line after the item's hard break is in the item's
+        // paragraph, no hanging paragraph of its own: one fewer than 26.
+        XCTAssertGreaterThan(hanging, 24)
     }
 
     // MARK: - Formulas and owned blocks
@@ -1622,9 +1624,11 @@ final class PrintedListTests: XCTestCase {
     /// blank lines, a setext-looking line, a formula, every such quote and
     /// alert of the README and the CHANGELOG (not by pixels:
     /// `testProsePrintsAsBefore`). The lines a hard break separates are one
-    /// run since 1.17 (`testAQuotesHardBreakLinesHaveItsTextsLinePitch`):
-    /// those quotes are left out here, and checked to be joined. One with a
-    /// list line joins its list's lines and the text lines next to them.
+    /// run since 1.17 (`testAQuotesHardBreakLinesHaveItsTextsLinePitch`);
+    /// since T5p the break is the `<br>` atom inside its line, so such a
+    /// quote has no two text lines in a row: it is checked here with the
+    /// others and prints as a `<br>` quote does. One with a list line joins
+    /// its list's lines and the text lines next to them.
     @MainActor
     func testAQuoteWithoutAListOrAHardBreakPrintsAsBefore() throws {
         let renderer = MarkdownRenderer(colorScheme: .light)
@@ -1668,7 +1672,7 @@ final class PrintedListTests: XCTestCase {
             }
         }
         XCTAssertGreaterThanOrEqual(quotes, 9, "the fixtures' quotes and alerts")
-        XCTAssertGreaterThanOrEqual(hardBreaks, 1, "a quote with a hard break, left out")
+        XCTAssertEqual(hardBreaks, 0, "a hard break is inside its line (T5p): no two text lines in a row")
         let mixed = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(
             "> nnn first\n>\n> nnn para\n> - nnn a\n> - nnn b\n> nnn\n>\n> nnn last").first))
         XCTAssertEqual(PrintedText.quoteRuns(mixed).map { line -> String in
@@ -1682,7 +1686,9 @@ final class PrintedListTests: XCTestCase {
     /// apart on paper, as in the window, which draws the body as one string
     /// — not print's 4 pt stack gap further down (every shown line was a
     /// `Text` of its own). They are one run (`quoteRuns`: every run of
-    /// consecutive text lines); a blank line still gives the paragraph gap.
+    /// consecutive text lines; since T5p the break is the `<br>` atom inside
+    /// its line, so the run is that one line), and the break still starts a
+    /// line of its own on paper; a blank line still gives the paragraph gap.
     @MainActor
     func testAQuotesHardBreakLinesHaveItsTextsLinePitch() throws {
         let renderer = MarkdownRenderer(colorScheme: .light)
@@ -1693,12 +1699,15 @@ final class PrintedListTests: XCTestCase {
                          "> nnn \(Self.words)\u{20}\u{20}\n> nnn after a wrapped line", "> nnn<br>nnn\u{20}\u{20}\n> nnn",
                          "> [!NOTE]\n> nnn\u{20}\u{20}\n> nnn"] {
             let lines = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(markdown).first))
-            XCTAssertGreaterThanOrEqual(lines.count, 2, "\(markdown.debugDescription): a hard break")
             XCTAssertEqual(PrintedText.quoteRuns(lines).count, 1, "\(markdown.debugDescription): one run")
             let quote = try Self.printedQuoteHeight(markdown, renderer: renderer)
+            XCTAssertGreaterThanOrEqual(quote.lines, 2, "\(markdown.debugDescription): a hard break, a new line")
             XCTAssertEqual(quote.height, CGFloat(quote.lines) * pitch, accuracy: 0.26,
                            "\(markdown.debugDescription): \(quote.lines) lines")
         }
+        // Two breaks, three lines: a lost second break would still pass the
+        // checks above.
+        XCTAssertEqual(try Self.printedQuoteHeight("> nnn a\\\n> nnn b\\\n> nnn c", renderer: renderer).lines, 3)
         // A blank line between: the paragraph gap, as between two paragraphs.
         let spaced = "> nnn\u{20}\u{20}\n> nnn\n>\n> nnn"
         XCTAssertEqual(PrintedText.quoteRuns(renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(spaced).first)))
@@ -1828,7 +1837,10 @@ final class PrintedListTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
         }
-        XCTAssertEqual(count(#"PrintedTextBlock\("#), 3, "a text block, a quote's body, an alert's body")
+        XCTAssertEqual(count(#"PrintedTextBlock\("#), 4,
+                       "a text block, a quote's body, an alert's body, an item's heading row")
+        XCTAssertEqual(count(#"if block\.itemHeading != nil \{\s*(//.*\s*)*PrintedTextBlock\(attributed: renderer\.renderHeading\(title, level: level, row: block\.itemHeading\),\s*column: PrintableMath\.columnWidth - listIndent\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, fontSize: renderer\.headerFontSize\(level: level\),\s*maxWidth: \$1\)\s*\}"#),
+                       1, "an item's heading row: hanging in the column its item leaves, at the heading's size")
         XCTAssertEqual(count(#"PrintedTextBlock\(attributed: attributedString, column: PrintableMath\.columnWidth - listIndent\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1\)\s*\}"#),
                        1, "a text block: in the column its item leaves, each piece at its own width")
         XCTAssertEqual(count(#"ForEach\(Array\(PrintedText\.quoteRuns\(renderer\.printedQuotedBody\(content\)\)\.enumerated\(\)\)"#),
@@ -1909,5 +1921,48 @@ final class HangingPrefixRunTests: XCTestCase {
         }
         XCTAssertEqual(prefixes.count, 2, "both items hang")
         XCTAssertTrue(prefixes.allSatisfy { $0.contains("•") }, "each prefix holds its marker: \(prefixes)")
+    }
+
+    /// The count's UNIT is Characters — the renderer counts an item's
+    /// markers so (`renderItemLine`: `characters.count`), and print reads it
+    /// so (`PrintedText.layout`: `characters.index(_:offsetBy:)`). A prefix
+    /// holding a character of several scalars (an emoji with a skin tone:
+    /// 1 Character, 2 scalars, 4 UTF-16 units) is cut after it and its
+    /// space; a count read in scalars or UTF-16 units cuts inside it.
+    func testTheCountIsInCharacters() throws {
+        let prefix = "\u{1F44D}\u{1F3FD} "
+        XCTAssertEqual(prefix.count, 2)
+        XCTAssertEqual(prefix.unicodeScalars.count, 3)
+        XCTAssertEqual(prefix.utf16.count, 5)
+        var paragraph = AttributedString(prefix + "nnn text")
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = 4
+        style.headIndent = 40
+        paragraph.mergeAttributes(try AttributeContainer([.paragraphStyle: style], including: \.appKit),
+                                  mergePolicy: .keepNew)
+        paragraph[paragraph.startIndex..<paragraph.endIndex][HangingPrefixLengthAttribute.self] = prefix.count
+        let pieces = try XCTUnwrap(PrintedText.pieces(of: paragraph))
+        guard case .hanging(let hanging)? = pieces.first else { return XCTFail("it hangs: \(pieces)") }
+        XCTAssertEqual(String(hanging.prefix.characters), prefix, "the whole emoji and its space")
+        XCTAssertEqual(String(hanging.text.characters), "nnn text")
+    }
+
+    /// The renderer's side of the unit: an item whose text starts with a
+    /// combining mark (U+0301 after the marker's space: the space and the
+    /// mark are ONE Character). The count, taken from the markers alone,
+    /// reaches past the mark, as the window lays it out (the mark sits on
+    /// the space); print's prefix and text together are the item, nothing
+    /// lost or doubled, and the text starts at its first letter. A count in
+    /// scalars or UTF-16 units would start the text with a lone mark.
+    func testATextThatStartsWithACombiningMark() throws {
+        let blocks = MarkdownBlockParser(theme: theme).parse("- \u{0301}x item")
+        guard case .text(let attributed)? = blocks.first?.content else { return XCTFail("a text block") }
+        let pieces = try XCTUnwrap(PrintedText.pieces(of: attributed), "\(String(attributed.characters).unicodeScalars.map { String($0.value, radix: 16) })")
+        guard case .hanging(let hanging)? = pieces.first else { return XCTFail("it hangs: \(pieces)") }
+        let prefix = String(hanging.prefix.characters)
+        let text = String(hanging.text.characters)
+        XCTAssertEqual(text, "x item", "prefix: \(prefix.unicodeScalars.map { String($0.value, radix: 16) })")
+        XCTAssertEqual(prefix.unicodeScalars.last, "\u{0301}", "the mark stays on the space, as in the window")
+        XCTAssertEqual(prefix + text, String(attributed.characters))
     }
 }

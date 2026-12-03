@@ -127,11 +127,11 @@ final class SearchTests: XCTestCase {
         return textView
     }
 
-    /// A front-matter key is secondary-colour text; the FOCUSED match on a key
-    /// is drawn in the theme's text colour (on the orange focus the secondary
-    /// colour read poorly), exactly what a focused value shows. Unfocused key
-    /// matches and value matches keep their colours; the next call clears it.
-    func testFocusedMatchOnAPropertiesKeyUsesTheTextColour() throws {
+    /// Every match's text, focused or not, is drawn in the marks' ink — a
+    /// front-matter key (secondary colour) and a value alike (the ink
+    /// replaces 1.17's text-colour focus, which read at 1.65 : 1 on Nord);
+    /// text outside a match keeps its colour; the next call clears the ink.
+    func testEveryMatchOnAPropertiesTableIsDrawnInTheMarksInk() throws {
         let table = onlyTable("---\nauthor: Ann\nnote: by author\n---\n")
         XCTAssertEqual(table.style, .properties)
         let built = build(table)
@@ -139,27 +139,66 @@ final class SearchTests: XCTestCase {
         let layoutManager = try XCTUnwrap(textView.layoutManager)
         let keys = built.layout.firstColumnRanges
         XCTAssertEqual(keys.map { (built.string.string as NSString).substring(with: $0) }, ["author", "note"])
-        let textColor = NSColor(theme.textColor)
         func temporaryForeground(at index: Int) -> NSColor? {
             layoutManager.temporaryAttribute(.foregroundColor, atCharacterIndex: index, effectiveRange: nil) as? NSColor
         }
         let valueMatch = (built.string.string as NSString).range(of: "author", options: .backwards)
+        let outside = (built.string.string as NSString).range(of: "Ann")
+        for focused in [0, 1] {
+            applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: focused)
+            for index in [keys[0].location, NSMaxRange(keys[0]) - 1, valueMatch.location, NSMaxRange(valueMatch) - 1] {
+                XCTAssertEqual(temporaryForeground(at: index), SearchHighlight.ink, "focused \(focused), at \(index)")
+            }
+            XCTAssertNil(temporaryForeground(at: outside.location), "text outside a match keeps its colour")
+            XCTAssertNil(temporaryForeground(at: keys[1].location), "a key without a match keeps its colour")
+        }
+        applyNSSearchHighlight(in: textView, term: "", focusedOccurrence: nil)
+        XCTAssertNil(temporaryForeground(at: keys[0].location), "cleared with the marks")
+    }
 
-        applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: 0,
-                               focusedText: (textColor, keys))
-        XCTAssertEqual(temporaryForeground(at: keys[0].location), textColor, "focused key match")
-        XCTAssertEqual(temporaryForeground(at: NSMaxRange(keys[0]) - 1), textColor)
-        XCTAssertNil(temporaryForeground(at: valueMatch.location), "unfocused value match untouched")
-
-        applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: 1,
-                               focusedText: (textColor, keys))
-        XCTAssertNil(temporaryForeground(at: keys[0].location), "an unfocused key keeps its secondary colour")
-        XCTAssertNil(temporaryForeground(at: valueMatch.location), "a value already has the text colour")
-
-        applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: 0,
-                               focusedText: (textColor, keys))
-        applyNSSearchHighlight(in: textView, term: "author", focusedOccurrence: 0)
-        XCTAssertNil(temporaryForeground(at: keys[0].location), "cleared for a view reused by a grid table")
+    /// Text on a match reads in every built-in look (WCAG AA, each palette
+    /// on its own side), whatever drew it: body text, a link, a secondary
+    /// run (a footnote), a heading, inline code and a code block's tokens
+    /// all take the ink, and the ink reads on both marks over the page.
+    func testTextOnAMatchReadsInEveryBuiltInLook() throws {
+        for name in ThemeName.allBuiltIn {
+            for scheme in [ColorScheme.light, .dark] where name == ThemeName.auto || scheme == .light {
+                let theme = MarkdownTheme.theme(named: name, colorScheme: scheme)
+                let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+                var runs = renderer.renderHeader("Find in a heading", level: 2)
+                runs.append(AttributedString("\n"))
+                runs.append(renderer.renderInline("Find in text, [find in a link](https://example.com), `find in code`"))
+                var note = AttributedString("\nFind in a footnote")
+                note.setDualForeground(theme.secondaryTextColor)
+                runs.append(note)
+                runs.append(AttributedString("\n"))
+                let string = NSMutableAttributedString(
+                    attributedString: try NSAttributedString(runs, including: \.appKit))
+                string.append(BlockTextConverter.highlightedCode("let find = \"find\" // find", language: "swift",
+                                                                 theme: theme, fontScale: 1))
+                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 200))
+                textView.textStorage?.setAttributedString(string)
+                let layoutManager = try XCTUnwrap(textView.layoutManager)
+                applyNSSearchHighlight(in: textView, term: "find", focusedOccurrence: 0)
+                let matches = searchMatchRanges(in: string.string, term: "find")
+                XCTAssertEqual(matches.count, 8, "heading, text, link, code span, footnote, three in the code line")
+                for match in matches {
+                    for index in match.location..<NSMaxRange(match) {
+                        XCTAssertEqual(layoutManager.temporaryAttribute(.foregroundColor, atCharacterIndex: index,
+                                                                        effectiveRange: nil) as? NSColor,
+                                       SearchHighlight.ink, "\(name) \(scheme): at \(index)")
+                    }
+                }
+                NSAppearance(named: theme.isDark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                    let page = MathGround.page(theme)
+                    for (mark, what) in [(SearchHighlight.other, "a match"), (SearchHighlight.focused, "the focused match")] {
+                        XCTAssertGreaterThanOrEqual(MathColorRule.contrast(SearchHighlight.ink,
+                                                                           on: MathGround.composite(mark, over: page)) ?? 0,
+                                                    MathColorRule.minimumContrast, "\(theme.name) \(scheme): \(what)")
+                    }
+                }
+            }
+        }
     }
 
     /// The temporary background runs `applyNSSearchHighlight` left, in order.
@@ -622,6 +661,65 @@ final class SearchTests: XCTestCase {
     /// Counts and ⌘G order stay right: matches across a break and on one
     /// line are separate occurrences in reading order, and each focused
     /// occurrence paints the k-th highlight of its block.
+    /// T5p (review nit a): a HARD break — two trailing spaces, a trailing
+    /// backslash, a line of nothing but `<br>` inside the paragraph — is the
+    /// same line break as an inline `<br>`, so "findme acrossbreak" finds a
+    /// phrase across it in every text kind that has one (before: 0 results,
+    /// the break was a new paragraph). Roles only: one match, its highlight
+    /// from "findme" to "acrossbreak" on both drawn lines.
+    func testAPhraseAcrossAHardBreakIsFoundInEveryTextKind() throws {
+        // (fixture, the prefix a continuation line of that kind carries)
+        let kinds: [(String, String)] = [
+            ("Some findme{B}acrossbreak text", ""),
+            ("**Some findme{B}acrossbreak** text", ""),
+            ("> Some findme{B}acrossbreak text", "> "),
+            ("> [!NOTE]\n> Some findme{B}acrossbreak text", "> "),
+            ("- Some findme{B}acrossbreak text", "  "),
+            ("- [x] Some findme{B}acrossbreak text", "  "),
+            ("1. Some findme{B}acrossbreak text", "   "),
+            ("Term\n: Some findme{B}acrossbreak text", "  "),
+            ("Note[^1]\n\n[^1]: Some findme{B}acrossbreak text", "    "),
+        ]
+        for (kind, prefix) in kinds {
+            for hardBreak in ["  \n" + prefix, "\\\n" + prefix, "\n" + prefix + "<br>\n" + prefix] {
+                let markdown = kind.replacingOccurrences(of: "{B}", with: hardBreak)
+                let label = markdown.replacingOccurrences(of: "\n", with: "⏎")
+                let blocks = parse(markdown)
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                           contentWidth: 600, math: typesettingMath)
+                for converted in [[:], measured.converted] {
+                    func count(_ term: String) -> Int {
+                        DocumentSearch.computeMatches(in: blocks, term: term, converted: converted).matchBlockIds.count
+                    }
+                    for term in ["findme acrossbreak", "FINDME ACROSSBREAK", "me acr", "some findme acrossbreak"] {
+                        XCTAssertEqual(count(term), 1, "\(term): \(label)")
+                    }
+                    XCTAssertEqual(count("findmeacrossbreak"), 0, "no space, no match: \(label)")
+                    XCTAssertEqual(count("findme  acrossbreak"), 0, "the break is ONE space: \(label)")
+                }
+
+                let block = try XCTUnwrap(blocks.first { shownString(of: $0)?.string.contains("acrossbreak") == true },
+                                          label)
+                let shown = try XCTUnwrap(shownString(of: block))
+                let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+                textView.textStorage?.setAttributedString(shown)
+                applyNSSearchHighlight(in: textView, term: "findme acrossbreak", focusedOccurrence: 0)
+                let painted = highlights(in: textView)
+                XCTAssertEqual(painted.count, 1, label)
+                let range = try XCTUnwrap(painted.first, label).range
+                let covered = (shown.string as NSString).substring(with: range)
+                XCTAssertTrue(covered.hasPrefix("findme") && covered.hasSuffix("acrossbreak"), "\(covered): \(label)")
+                let layoutManager = try XCTUnwrap(textView.layoutManager)
+                layoutManager.ensureLayout(for: try XCTUnwrap(textView.textContainer))
+                var lines = 0
+                layoutManager.enumerateLineFragments(
+                    forGlyphRange: layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                ) { _, _, _, _, _ in lines += 1 }
+                XCTAssertEqual(lines, 2, "highlighted on both lines: \(label)")
+            }
+        }
+    }
+
     func testMatchesAcrossALineBreakKeepTheirReadingOrder() throws {
         let markdown = "one two, one<br>two, one two\n\n- one<br>two\n\n| one<br>two | one two |\n|---|---|\n| x | y |"
         let blocks = parse(markdown)
@@ -660,6 +758,24 @@ final class SearchTests: XCTestCase {
     /// space; ranges stay the original's, also where lowercasing changes the
     /// length ("İ": the case-insensitive search on the original); a query
     /// holding the break itself still finds it.
+    /// A query of nothing but white space never matches a break: " " counts
+    /// the spaces the document draws, as before 1.17, and ⌘G never stops on
+    /// a match that draws nothing (the review: " " went 8 -> 15). A break
+    /// counts as a space only in a match that also holds visible text.
+    func testAQueryOfSpacesAloneNeverMatchesABreak() {
+        let lineBreak = MarkdownRenderer.lineBreak
+        let text = "a b\(lineBreak)c  d\(lineBreak)\(lineBreak)e"
+        XCTAssertEqual(searchMatchRanges(in: text, term: " "),
+                       [NSRange(location: 1, length: 1), NSRange(location: 5, length: 1), NSRange(location: 6, length: 1)])
+        XCTAssertEqual(searchMatchRanges(in: text, term: "  "), [NSRange(location: 5, length: 2)])
+        XCTAssertEqual(searchMatchRanges(in: text, term: "b c"), [NSRange(location: 2, length: 3)])
+        let blocks = parse("one two<br>three\n\n- four<br>five six\n\n| a<br>b | c d |\n|---|---|\n| x | y |")
+        let spaces = blocks.compactMap { shownString(of: $0)?.string }
+            .map { $0.filter { $0 == " " }.count }.reduce(0, +)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: " ").matchBlockIds.count, spaces)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "two three").matchBlockIds.count, 1)
+    }
+
     func testTheMatcherTakesALineBreakForASpace() {
         let lineBreak = MarkdownRenderer.lineBreak
         XCTAssertEqual(searchMatchRanges(in: "a\(lineBreak)b", term: "A B"), [NSRange(location: 0, length: 3)])

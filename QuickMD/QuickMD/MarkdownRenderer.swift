@@ -179,9 +179,6 @@ struct MarkdownRenderer: Sendable {
         entitiesLiteral ? text : HTMLEntities.decode(text)
     }
 
-    // Static precompiled regex for parsing (avoid recompilation per line)
-    private static let headerRegex = try! NSRegularExpression(pattern: MarkdownTheme.headerPattern)
-
     init(theme: MarkdownTheme, fontScale: CGFloat = 1.0, referenceDefinitions: [String: String] = [:], footnoteDefinitions: [(id: String, content: String)] = []) {
         self.theme = theme
         self.fontScale = fontScale
@@ -457,8 +454,10 @@ struct MarkdownRenderer: Sendable {
     /// follow it (lazy continuation), so wrapped item text stays inside the
     /// item and gets its hanging indent instead of dropping to the left
     /// margin as a bogus paragraph. A hard break — two or more trailing
-    /// spaces, or a trailing backslash — still ends the visual line, and
-    /// headers, rules, and blanks always keep their own line.
+    /// spaces, or a trailing backslash — ends the visual line INSIDE the
+    /// paragraph: the next line joins with `hardBreakJoin`, which the inline
+    /// pass draws as the `<br>` atom. Headers, rules, and blanks always keep
+    /// their own line.
     static func joinSoftBreaks(_ lines: [String]) -> [String] {
         joinSoftBreaksIndexed(lines).map(\.line)
     }
@@ -491,6 +490,29 @@ struct MarkdownRenderer: Sendable {
     /// like an opening one; read from `lines` when nil.
     static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false,
                                       bodyFences: (opens: [Bool], closes: [Bool])? = nil)
+        -> [(line: String, first: Int)] {
+        joinSoftBreaksIndexed(lines, quoteBody: quoteBody, bodyFences: bodyFences, tookHardBreak: nil)
+    }
+
+    /// The lines whose hard break the join takes: each line the join
+    /// continues after a hard break, by `hardBreakJoin`, with the line after
+    /// it. A hard break it does not take (the last line of a paragraph, an
+    /// item before a nested one, an empty item's marker, the line right
+    /// before a quote's fenced block, which starts a line of its own) draws
+    /// nothing — how a quote's body decides which lines keep their trailing
+    /// white space (`MarkdownBlockParser.keepingHardBreaks`).
+    static func hardBreaksTaken(_ lines: [String], quoteBody: Bool = false) -> Set<Int> {
+        var taken = Set<Int>()
+        _ = joinSoftBreaksIndexed(lines, quoteBody: quoteBody, bodyFences: nil, tookHardBreak: { taken.insert($0) })
+        return taken
+    }
+
+    /// `tookHardBreak`: told, in order, the index of each line whose hard
+    /// break joined the next line to it (`hardBreaksTaken`; the parser's
+    /// row cut, `MarkdownBlockParser.flushTextBuffer`).
+    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool,
+                                      bodyFences: (opens: [Bool], closes: [Bool])? = nil,
+                                      tookHardBreak: ((Int) -> Void)?)
         -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
@@ -589,9 +611,14 @@ struct MarkdownRenderer: Sendable {
                 if isText {
                     if openParagraph {
                         joined[joined.count - 1].line += " " + continuationText(text)
+                    } else if inParagraph {
+                        // After a hard break: the next line of the SAME
+                        // paragraph, still text, its leading white space
+                        // dropped (`paragraphLine`).
+                        joined[joined.count - 1].line += Self.hardBreakJoin
+                            + paragraphLine(text, first: false, quoteBody: quoteBody)
+                        tookHardBreak?(index - 1)
                     } else {
-                        // After a hard break: its own visual line, still text,
-                        // its leading white space dropped (`paragraphLine`).
                         joined.append((paragraphLine(text, first: false, quoteBody: quoteBody), index))
                     }
                 } else {
@@ -610,13 +637,21 @@ struct MarkdownRenderer: Sendable {
                 }
             } else if openParagraph {
                 joined[joined.count - 1].line += " " + continuationText(text)
-            } else {
-                // A paragraph's leading white space is not its text.
-                joined.append((paragraphLine(text, first: !inParagraph, quoteBody: quoteBody), index))
+            } else if inParagraph {
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).
-                if !inParagraph { inPlainParagraph = true }
+                // Its leading white space is no text, and it is text whatever
+                // it starts with (`paragraphLine`): the parser's cut may
+                // start a row with it, which `renderLine` reads (`␣␣␣␣# x`
+                // is no heading there).
+                joined[joined.count - 1].line += Self.hardBreakJoin
+                    + paragraphLine(text, first: false, quoteBody: quoteBody)
+                tookHardBreak?(index - 1)
+            } else {
+                // A paragraph's leading white space is not its text.
+                joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
+                inPlainParagraph = true
             }
             inParagraph = true
             openParagraph = !hardBreak
@@ -669,6 +704,17 @@ struct MarkdownRenderer: Sendable {
     /// on GitHub; the patterns in `MarkdownTheme` say `[ \t]` for the same
     /// reason. `MarkdownBlockParser.markerLine` trims with it too.
     static let markerWhitespace = CharacterSet(charactersIn: " \t")
+
+    /// What a hard break becomes in its paragraph's joined line: the line
+    /// ending itself, the one character no source line holds. The inline pass
+    /// draws it as the `<br>` atom (`lineBreak`, U+2028), so a hard break and
+    /// a `<br>` are ONE line break — drawn, measured, printed, copied and
+    /// searched alike, inside one paragraph at the text column (T5p). Being a
+    /// line ending, CommonMark's other readers of it hold too: a code span
+    /// over it reads a space (`codeSpan`), a formula never spans it
+    /// (`InlineMathSegmenter`), emphasis takes it for white space. Not the
+    /// `<br>` tag: inside a code span that would be drawn as written.
+    static let hardBreakJoin = "\n"
 
     /// A paragraph line as it is drawn: without the spaces and tabs it was
     /// written with, which are no text (CommonMark strips them; GitHub draws
@@ -822,21 +868,17 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// Must mirror the dispatch in `renderLine`, or a structural line could
-    /// get glued into the paragraph before it. No regular expression unless
-    /// the line starts with `#` (it is asked about every line).
+    /// get glued into the paragraph before it. An ATX heading by the
+    /// parser's one rule (`MarkdownBlockParser.atxHeading`: up to three
+    /// columns in, `##` alone too; a byte scan, it is asked about every line),
+    /// so the joining the footnote numbering reads ends a paragraph where the
+    /// block loop does (`` `x⏎  ## h [^a]` ``: the reference counts).
     private static func classify(_ line: String) -> LineKind {
         if isBlankLine(line) { return .structural }
-        if isATXHeading(line) { return .structural }
+        if MarkdownBlockParser.atxHeading(line) != nil { return .structural }
         if isThematicBreak(line) { return .structural }
         if ListMarker.read(line) != nil { return .listItem }
         return .paragraph
-    }
-
-    /// `headerRegex` on `line`, asked only when the line starts with `#`
-    /// (the pattern has no leading white space).
-    private static func isATXHeading(_ line: String) -> Bool {
-        guard line.utf8.first == UInt8(ascii: "#") else { return false }
-        return headerRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
     }
 
     /// The item marker `line` starts with (`ListMarker.read`), nil for a
@@ -886,14 +928,10 @@ struct MarkdownRenderer: Sendable {
     /// indentation).
     private func renderLine(_ line: String, marker: OrderedMarker? = nil, parent: ListItemColumn? = nil,
                             layout: ItemLineLayout? = nil, level: Int? = nil) -> AttributedString {
-        // Header - extract hash count from regex group, not space position
-        if line.utf8.first == UInt8(ascii: "#"),
-           let match = Self.headerRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-           let hashRange = Range(match.range(at: 1), in: line),
-           let contentRange = Range(match.range(at: 2), in: line) {
-            let level = line[hashRange].count  // Count actual # characters
-            let content = String(line[contentRange]).trimmingCharacters(in: .whitespaces)
-            return renderHeader(content, level: min(max(level, 1), 6))
+        // A heading by the parser's one rule (`atxHeading`), as `classify`
+        // reads it: closing hashes dropped, up to three columns in.
+        if let heading = MarkdownBlockParser.atxHeading(line) {
+            return renderHeader(heading.title, level: heading.level)
         }
 
         // Horizontal rule — before any list reading (`- - -`).
@@ -1244,6 +1282,8 @@ struct MarkdownRenderer: Sendable {
                 return (entry.line, AttributedString(" "), nil)
             case .text(let text):
                 return (entry.line, lists?.render(row: row, text, renderer: self) ?? renderInline(text), nil)
+            case .emptyLines(let count):
+                return (entry.line, emptyLines(count), nil)
             case .displayMath(let latex):
                 guard let column = lists?.column(ofRow: row) else { return (entry.line, displayMathLine(latex), nil) }
                 return (entry.line, displayMathLine(latex, under: column), column)
@@ -1299,7 +1339,7 @@ struct MarkdownRenderer: Sendable {
             switch line.line {
             case .blank:
                 return .blank
-            case .text:
+            case .text, .emptyLines:
                 return .text(line.text)
             case .displayMath(let latex):
                 // An item's later paragraph prints at its characters (`underItem`).
@@ -1364,10 +1404,12 @@ struct MarkdownRenderer: Sendable {
                     lines.append("")
                     lineOwners.append(nil)
                     roles.append(.text)
-                case .displayMath, .code:
-                    // A formula or a fenced block (`entry.first`: its opening
-                    // line) stands in for a block; under the item that owns
-                    // it, it is drawn in the item's column.
+                case .displayMath, .code, .emptyLines:
+                    // A display formula, a fenced block (`entry.first`: its
+                    // opening line) or a line of space stands in for its
+                    // block or paragraph, owned as the document's (B8,
+                    // `MarkdownBlockParser`); under the item that owns it, a
+                    // formula or a fenced block is drawn in its column.
                     lines.append(MarkdownBlockParser.blockStandIn)
                     lineOwners.append(owners[entry.first])
                     roles.append(owners[entry.first].map(Role.owned) ?? .text)
@@ -1377,6 +1419,7 @@ struct MarkdownRenderer: Sendable {
                     // draws it in its column.
                     lines.append(source)
                     lineOwners.append(owners[entry.first])
+                    roles.append(owners[entry.first].map(Role.owned) ?? .text)
                     roles.append(owners[entry.first].map(Role.owned) ?? .text)
                 case .text(let text):
                     if MarkdownRenderer.isListItem(text) {
@@ -1636,6 +1679,10 @@ struct MarkdownRenderer: Sendable {
         case blank
         /// Inline Markdown, soft breaks already joined (`joinSoftBreaks`).
         case text(String)
+        /// A paragraph of nothing but `count` `<br>` tags standing alone
+        /// between blank lines: `count` empty lines (`emptyLines`), as at
+        /// the top level (B8, `MarkdownBlockParser.standingLineBreaks`).
+        case emptyLines(Int)
         /// A display formula: its LaTeX, line breaks as written.
         case displayMath(latex: String)
         /// A fenced block of the body (1.17): its lines VERBATIM — the
@@ -1693,10 +1740,12 @@ struct MarkdownRenderer: Sendable {
         var columns = ParagraphColumns(raw)
         guard codeBlocks, containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
                 || containsRun(of: UInt8(ascii: "~"), count: 3, in: content) else {
-            return (raw, textLines(raw[...], columns: &columns))
+            return (raw, standingLineBreaks(textLines(raw[...], columns: &columns)))
         }
         let fences = MarkdownBlockParser.quoteBodyFences(raw)
-        guard fences.opens.contains(true) else { return (raw, textLines(raw[...], columns: &columns)) }
+        guard fences.opens.contains(true) else {
+            return (raw, standingLineBreaks(textLines(raw[...], columns: &columns)))
+        }
         var result: [(line: QuotedBodyLine, first: Int)] = []
         // The lines before each block, and after the last, are text.
         var textStart = 0
@@ -1714,7 +1763,9 @@ struct MarkdownRenderer: Sendable {
             textStart = index
         }
         if textStart < raw.count { result += textLines(raw[textStart...], columns: &columns) }
-        return (raw, result)
+        // A paragraph of `<br>` tags alone is read over the WHOLE body: a
+        // fenced block next to it is no blank line (B8, as at the top level).
+        return (raw, standingLineBreaks(result))
     }
 
     /// Whether `text` holds `count` `byte`s in a row (```` ``` ````, `~~~`,
@@ -1901,6 +1952,23 @@ struct MarkdownRenderer: Sendable {
             fences.inside[index] && (index + 1 == lines.count || !fences.inside[index + 1])
         }
         return (fences.opens, closes)
+    }
+
+    /// `lines` with every paragraph of nothing but `<br>` tags
+    /// (`HTMLBlockSyntax.lineBreakCount`; consecutive tag lines are one
+    /// joined line by now) that has a blank line or the body's edge on both
+    /// sides as `.emptyLines`: one empty line per tag (B8's rule, inside a
+    /// quote or an alert).
+    private static func standingLineBreaks(_ lines: [(line: QuotedBodyLine, first: Int)])
+        -> [(line: QuotedBodyLine, first: Int)] {
+        var result = lines
+        for (index, entry) in lines.enumerated() {
+            guard case .text(let text) = entry.line, let count = HTMLBlockSyntax.lineBreakCount(text[...]),
+                  index == 0 || lines[index - 1].line == .blank,
+                  index == lines.count - 1 || lines[index + 1].line == .blank else { continue }
+            result[index].line = .emptyLines(count)
+        }
+        return result
     }
 
     /// The indices of `raw` (a quote or alert body's lines) that
@@ -2177,6 +2245,87 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
+    /// What an item's heading row draws besides its title (1.17, T5b): the
+    /// item's marker as its list lays it out, every x measured once, by the
+    /// parser (`itemHeadingRow`). Kept on the block
+    /// (`MarkdownBlock.itemHeading`) as these values, never as the drawn
+    /// string: the row is drawn when a view asks (`renderHeading`), as every
+    /// heading is — kept drawn, a document of heading rows parsed 17 %
+    /// slower and held 90 % more memory; measured at each draw, every
+    /// re-measure (a window resize) paid the marker's width again (rev-t5a 5).
+    struct ItemHeadingRow: Equatable, Sendable {
+        /// The marker glyphs as the list draws them, the spaces placing them
+        /// first (`ItemLineLayout.glyphs`, joined).
+        let glyphs: String
+        /// The first line's lead (`ItemLineLayout.starts[0]`) and the kern
+        /// on the last space before the marker (`leadKern`).
+        let lead: CGFloat
+        let leadKern: CGFloat
+        /// Where the title starts: right after the heading-sized marker and
+        /// its space, never left of the list's text x
+        /// (`ItemLineLayout.textXs`, last) — the kern on the marker's last
+        /// character (`markerKern`) moves it there.
+        let textX: CGFloat
+        let markerKern: CGFloat
+    }
+
+    /// The row an item whose first content is a heading of `level` draws
+    /// (`1. # Title`, `- ## h`, `1. a⏎   ---`; decision O10), laid out with
+    /// its list (`MarkdownBlockParser.renderPendingRows`: `marker`,
+    /// `parent`, `layout` and `listLevel` as for the item line `line`). Nil
+    /// for a line without markers.
+    func itemHeadingRow(_ line: String, level: Int, marker: OrderedMarker?, parent: ListItemColumn?,
+                        layout: ItemLineLayout?, listLevel: Int?) -> ItemHeadingRow? {
+        let markers = Self.itemMarkers(line)
+        guard !markers.isEmpty else { return nil }
+        let layout = layout ?? itemLineLayout(line, markers: markers, ordered: marker,
+                                              drawn: Self.drawnItem(line, markers: markers, level: listLevel),
+                                              parent: parent, level: listLevel)
+        let joined = layout.glyphs.joined()
+        let spaces = String(joined.prefix(while: { $0 == " " }))
+        let glyphs = joined.dropFirst(spaces.count)
+        let natural = layout.starts[0] + width(of: spaces) + layout.leadKern
+            + (String(glyphs) as NSString).size(withAttributes: [.font: headerAppKitFont(level: level)]).width
+        let textX = max(layout.textXs[layout.textXs.count - 1], natural)
+        return ItemHeadingRow(glyphs: joined, lead: layout.starts[0], leadKern: layout.leadKern, textX: textX,
+                              markerKern: textX - natural > 0.01 ? textX - natural : 0)
+    }
+
+    /// A heading as drawn: a plain one (`renderHeader`), or an item's
+    /// heading row (`row`) — ONE line of its list drawn as the heading. The
+    /// item's marker stands where an item line's marker does, in the
+    /// heading's size and weight (its indent spaces keep the body size: they
+    /// place the marker, as on any item line); then the title as the heading
+    /// draws it, right after the marker and its space — never left of the
+    /// item's text x (the other items' text; a bold marker at a heading size
+    /// reaches past it in the bundled faces, so that is a guard); wrapped
+    /// title lines stand under its first. Every view of a heading asks this:
+    /// its row, the measurer, print, search and copy.
+    func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
+        guard let row else { return renderHeader(title, level: level) }
+        let spaces = String(row.glyphs.prefix(while: { $0 == " " }))
+        let glyphs = String(row.glyphs.dropFirst(spaces.count))
+        var attr = AttributedString(spaces)
+        attr.setDualFont(size: scaled(14), fonts: theme.fonts)
+        if row.leadKern > 0.01, let last = attr.characters.indices.last {
+            attr.setDualKern(row.leadKern, in: last..<attr.endIndex)
+        }
+        var marks = AttributedString(glyphs)
+        marks.setDualFont(size: headerFontSize(level: level), bold: true, fonts: theme.fonts)
+        marks.setDualForeground(theme.textColor)
+        if row.markerKern > 0, let last = marks.characters.indices.last {
+            marks.setDualKern(row.markerKern, in: last..<marks.endIndex)
+        }
+        attr.append(marks)
+        attr.append(renderHeader(title, level: level))
+        // The marker and the spaces placing it are what only the first line
+        // carries: counted, so print hangs the row as its list
+        // (`PrintedText`: the marker in its column, the title at `textX`).
+        applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX,
+                           prefixLength: row.glyphs.count)
+        return attr
+    }
+
     /// Tags the task box in `markers` (an item line's markers, its box last)
     /// for `TaskBoxLine`: the box keeps TextKit's own glyph and font, and its
     /// line is laid out as tall as a plain item's (T5h; the fallback font
@@ -2423,7 +2572,7 @@ struct MarkdownRenderer: Sendable {
             for definition in group.definitions {
                 // Soft breaks join like a paragraph's (CommonMark), so a
                 // definition's lazy continuation lines read as one flow; a hard
-                // break still starts a new — equally indented — line.
+                // break is a line break inside it, at the same indent.
                 for line in Self.joinSoftBreaks(definition.components(separatedBy: "\n")) {
                     result.append(renderDefinitionBody(line))
                     result.append(AttributedString("\n"))
@@ -2441,7 +2590,7 @@ struct MarkdownRenderer: Sendable {
         boldLook(renderInlineFormatting(text), size: scaled(14), recolors: false)
     }
 
-    /// One visual line of a definition body: the plain-text indent, the inline
+    /// One paragraph of a definition body: the plain-text indent, the inline
     /// content, and the hanging indent for the NSTextView pipeline.
     private func renderDefinitionBody(_ text: String) -> AttributedString {
         var attr = bodyCharacters(Self.definitionPrintIndent)
@@ -2640,6 +2789,15 @@ struct MarkdownRenderer: Sendable {
                     remaining = rest
                     continue
                 }
+            case UInt8(ascii: "\n") where !commentSpacesKept:
+                // A hard break inside the paragraph (`hardBreakJoin`): the
+                // `<br>` atom, by the tag's own rule just above (T5p). A
+                // heading's id text keeps a Setext title's "\n" as text.
+                parse.dropTrailingSpaces()
+                let rest = text[utf8.index(after: remaining.startIndex)...].drop(while: { $0 == " " || $0 == "\t" })
+                if !rest.isEmpty { parse.appendLineBreak(lineBreakAtom()) }
+                remaining = rest
+                continue
             case UInt8(ascii: "h"), UInt8(ascii: "w"):
                 if let (attr, rest) = tryParseAutolink(remaining, in: text, scan: parse.autolinks) {
                     parse.append(.atom(attr, .body))
@@ -2683,7 +2841,7 @@ struct MarkdownRenderer: Sendable {
         switch byte {
         case UInt8(ascii: "\\"), UInt8(ascii: "`"), UInt8(ascii: "*"), UInt8(ascii: "_"), UInt8(ascii: "~"),
              UInt8(ascii: "!"), UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: "<"),
-             UInt8(ascii: "h"), UInt8(ascii: "w"):
+             UInt8(ascii: "h"), UInt8(ascii: "w"), UInt8(ascii: "\n"):
             return true
         default:
             return false
@@ -3141,8 +3299,8 @@ struct MarkdownRenderer: Sendable {
     /// What an inline `<br>` draws (T5n): U+2028 LINE SEPARATOR, a new line
     /// inside the SAME paragraph — an item's next line keeps the item's text
     /// column, a table cell stays one paragraph (as a front-matter list's
-    /// items, `FrontMatter.itemLineSeparator`), and the line is exactly as
-    /// tall as after a hard break. Copy writes it as a new line
+    /// items, `FrontMatter.itemLineSeparator`). A hard break is this same
+    /// atom (`hardBreakJoin`, T5p). Copy writes it as a new line
     /// (`DocumentCopyBuilder`); the Contents sidebar as a space.
     static let lineBreak = "\u{2028}"
 
@@ -3153,10 +3311,10 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
-    /// `string` in the body font and text colour: the indent characters
-    /// a line after a hard break starts with (`underItem`,
+    /// `string` in the body font and text colour: the indent characters an
+    /// item's paragraph or a definition body starts with (`underItem`,
     /// `renderDefinitionBody`) and the same characters print writes after a
-    /// break (`markBreaks`) — ONE recipe, so the two lines print alike.
+    /// break in it (`markBreaks`) — ONE recipe, so the two lines print alike.
     private func bodyCharacters(_ string: String) -> AttributedString {
         var attr = AttributedString(string)
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
@@ -3172,29 +3330,37 @@ struct MarkdownRenderer: Sendable {
     /// while TextKit lays out one more line after it, and a line without a
     /// character is no line in print at all.
     func emptyLines(_ count: Int) -> AttributedString {
-        bodyCharacters(Array(repeating: " ", count: max(1, count)).joined(separator: Self.lineBreak))
+        var lines = bodyCharacters(Array(repeating: " ", count: max(1, count)).joined(separator: Self.lineBreak))
+        lines[EmptyLineAttribute.self] = true
+        return lines
     }
 
     /// Marks every break in `content` (an item's or a definition's text)
-    /// with `lead`: the characters a line after a HARD break starts with
-    /// there, as that line has them (`bodyCharacters` of
+    /// with `lead`: the indent characters that text's first line starts
+    /// with there (`bodyCharacters` of
     /// `indentSpaces(level + 1)` for an item, of `definitionPrintIndent` for
     /// a definition) — never in the run the break sits in (N1: bold, strike
     /// or a link would ride along). On screen the paragraph style puts the
     /// line at the text column and the mark draws nothing; print, whose
     /// `Text` has no hanging indent, writes the characters after the break
-    /// (`printedLines`), so the line starts where a hard break's would (B1).
+    /// (`printedLines`), so the line starts at the text in print too (B1).
+    /// Copy writes the same characters after the new line it writes for the
+    /// break (`CopiedLineLeadAttribute`, `DocumentCopyBuilder`): the line
+    /// after a hard break pastes under the item's text, as it did when a
+    /// hard break was a new paragraph that started with them (before T5p).
     private static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
+        let copied = String(lead.characters)
         var index = content.startIndex
         while let found = content[index...].range(of: lineBreak) {
             content[found][PrintedLineLeadAttribute.self] = lead
+            content[found][CopiedLineLeadAttribute.self] = copied
             index = found.upperBound
         }
     }
 
     /// `attributed` as print writes it (`PrintableMath.text`): after every
     /// break `markBreaks` marked, the characters it carries, as they are: a
-    /// hard break's way to the text column in print, where nothing hangs.
+    /// break's way to the text column in print, where nothing hangs.
     /// Everything else as it is.
     static func printedLines(_ attributed: AttributedString) -> AttributedString {
         let marked = attributed.runs[PrintedLineLeadAttribute.self]
@@ -3497,12 +3663,41 @@ enum FootnoteNumberAttribute: AttributedStringKey {
     static let name = "qmdFootnoteNumber"
 }
 
+/// On the characters of a line of space (`MarkdownRenderer.emptyLines`, a
+/// standing `<br>`): they hold the line, they are no text. Copy writes the
+/// line EMPTY (`DocumentCopyBuilder`); a text view receives it through
+/// `AttributeScopes.DocumentTextAttributes`.
+enum EmptyLineAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "qmdEmptyLine"
+}
+
+extension NSAttributedString.Key {
+    /// `EmptyLineAttribute` in an installed string.
+    static let emptyLine = NSAttributedString.Key(EmptyLineAttribute.name)
+}
+
 /// On a break inside a list item or a definition: the characters a printed
 /// line after it starts with (`MarkdownRenderer.markBreaks`,
 /// `printedLines`). Outside the AppKit scope: a text view never sees it.
 enum PrintedLineLeadAttribute: AttributedStringKey {
     typealias Value = AttributedString
     static let name = "qmdPrintedLineLead"
+}
+
+/// The same break's lead as plain characters, for copy: plain text writes
+/// them after the new line it writes for the break
+/// (`DocumentCopyBuilder.plainText`), so a copied item's line after a hard
+/// break starts under the item's text. A text view receives it through
+/// `AttributeScopes.DocumentTextAttributes`; it draws nothing.
+enum CopiedLineLeadAttribute: AttributedStringKey {
+    typealias Value = String
+    static let name = "qmdCopiedLineLead"
+}
+
+extension NSAttributedString.Key {
+    /// `CopiedLineLeadAttribute` in an installed string.
+    static let copiedLineLead = NSAttributedString.Key(CopiedLineLeadAttribute.name)
 }
 
 /// How many characters at the start of a hanging paragraph its FIRST line

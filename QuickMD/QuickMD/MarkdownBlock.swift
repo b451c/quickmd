@@ -43,6 +43,73 @@ enum AlertKind: String, Sendable, CaseIterable {
         case .caution: return Color(hex: isDark ? "F85149" : "CF222E")
         }
     }
+
+    /// The title row's colour (icon and word), drawn on `tint` — the alert's
+    /// tint over its page (`MathGround.alert`, `PrintPalette.formulaAlert`):
+    /// the accent where it reads there at 4.5 : 1, else the accent with only
+    /// its lightness moved that far (`ReadableRoles.floored`). GitHub's
+    /// accents are made for GitHub's pages (Nord's note read at 3.72 : 1,
+    /// its caution at 3.52). The bar and the tint stay the accent.
+    ///
+    /// Resolved once per accent and tint (`AlertTitleColors`), never per
+    /// draw: a SwiftUI body asks on every update, print for every alert it
+    /// lays out.
+    func titleColor(isDark: Bool, on tint: NSColor) -> NSColor {
+        AlertTitleColors.shared.color(of: NSColor(accentColor(isDark: isDark)), on: tint)
+    }
+}
+
+/// The alert titles' colours, each resolved the first time a kind is drawn on
+/// a tint and kept: the floor (`ReadableRoles.floored`) is paid once per
+/// theme, never per draw. Keyed by the two colours' sRGB components, so a
+/// theme change (another page, another tint) resolves anew; at most five
+/// accents per tint, a handful of tints per theme. The views and print use
+/// `shared`; a test counting resolutions makes a cache of its own, which
+/// no earlier draw has filled.
+final class AlertTitleColors: @unchecked Sendable {
+    static let shared = AlertTitleColors()
+
+    private struct Key: Hashable {
+        let accent: [CGFloat]
+        let tint: [CGFloat]
+    }
+
+    private let lock = NSLock()
+    private var resolved: [Key: NSColor] = [:]
+    #if DEBUG
+    private var resolutions = 0
+    #endif
+
+    func color(of accent: NSColor, on tint: NSColor) -> NSColor {
+        guard let a = accent.usingColorSpace(.sRGB), let t = tint.usingColorSpace(.sRGB) else {
+            return ReadableRoles.floored(accent, on: [tint])
+        }
+        let key = Key(accent: [a.redComponent, a.greenComponent, a.blueComponent, a.alphaComponent],
+                      tint: [t.redComponent, t.greenComponent, t.blueComponent, t.alphaComponent])
+        lock.lock()
+        if let known = resolved[key] {
+            lock.unlock()
+            return known
+        }
+        lock.unlock()
+        let made = ReadableRoles.floored(accent, on: [tint])
+        lock.lock()
+        resolved[key] = made
+        #if DEBUG
+        resolutions += 1
+        #endif
+        lock.unlock()
+        return made
+    }
+
+    #if DEBUG
+    /// Tests: titles this cache resolved so far (a work counter).
+    var resolutionsForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return resolutions
+    }
+    #endif
 }
 
 // MARK: - Image Width (HTML `<img width>`)
@@ -200,10 +267,20 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// it knows which row that is. A folded section never takes it
     /// (`HeadingFolds`): the last section of a document ends before it.
     let isFootnoteList: Bool
+    /// A `.heading` that is a list item's FIRST content (`- ## h`,
+    /// `1. # Title`, `1. a⏎   ---`; 1.17, T5b): the item's marker as its
+    /// list lays it out (`MarkdownRenderer.ItemHeadingRow`, by
+    /// `MarkdownBlockParser.renderPendingRows`) — four values, not the drawn
+    /// row: every view of the heading (its row, the measurer, print, search
+    /// and copy) draws it when asked (`MarkdownRenderer.renderHeading`), as
+    /// it draws every heading. Contents and the heading's id read the title
+    /// alone. nil for every other block.
+    let itemHeading: MarkdownRenderer.ItemHeadingRow?
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
          isFrontMatter: Bool = false, substitutesFormula: Bool = false, listIndent: CGFloat = 0,
-         container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false) {
+         container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false,
+         itemHeading: MarkdownRenderer.ItemHeadingRow? = nil) {
         self.id = id
         self.content = content
         self.sourceLine = sourceLine
@@ -214,13 +291,24 @@ struct MarkdownBlock: Identifiable, Sendable {
         self.container = container
         self.opensContainer = opensContainer
         self.isFootnoteList = isFootnoteList
+        self.itemHeading = itemHeading
     }
 
     /// This block drawn under a list item whose text starts `indent` points in.
     func withListIndent(_ indent: CGFloat) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: indent,
-                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading)
+    }
+
+    /// This block as a list item's heading row, its marker laid out as
+    /// `row` (`itemHeading`).
+    func withItemHeading(_ row: MarkdownRenderer.ItemHeadingRow) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: row)
     }
 
     /// This row as the header of `container` (the same container, now
@@ -228,14 +316,16 @@ struct MarkdownBlock: Identifiable, Sendable {
     func opening(_ container: HTMLContainer) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      container: self.container, opensContainer: container, isFootnoteList: isFootnoteList)
+                      container: self.container, opensContainer: container, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading)
     }
 
     /// This block inside the container `id` (its innermost one).
     func inContainer(_ id: Int) -> MarkdownBlock {
         MarkdownBlock(id: self.id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      container: id, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
+                      container: id, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading)
     }
 
     /// This block with another content, everything else kept — a formula
@@ -245,7 +335,8 @@ struct MarkdownBlock: Identifiable, Sendable {
     func replacingContent(_ content: BlockContent, substitutesFormula: Bool) -> MarkdownBlock {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
-                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList)
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading)
     }
 
     /// The level of the document section this block opens — what a folded
@@ -255,11 +346,10 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// every other block, and for a heading a list item owns: that heading
     /// is the item's content, not the document's outline, so it neither
     /// opens a fold nor ends one. Owned blocks are drawn at the item's text
-    /// (`listIndent` > 0); no heading is owned today (a `## h` under an item
-    /// is still read as text), and once the parser reads such headings with
-    /// their item's indent, this rule needs no change.
+    /// (`listIndent` > 0, 1.17: `- a⏎⏎  ## h`); a heading that is an item's
+    /// first content is the item's row (`itemHeading`: `- ## h`).
     var sectionLevel: Int? {
-        guard case .heading(let level, _, _) = content, listIndent == 0 else { return nil }
+        guard case .heading(let level, _, _) = content, listIndent == 0, itemHeading == nil else { return nil }
         return level
     }
 

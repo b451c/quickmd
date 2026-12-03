@@ -140,11 +140,28 @@ final class SourceEditorController: NSObject, NSTextViewDelegate, NSTextStorageD
                   columnFontScale: shownFontScale)
         }
 
-        /// The colours of the block tint (`paintTint`).
+        /// The colours of the block tint (`paintTint`) and the page they are judged on.
         func hasSameTintColors(as other: Style) -> Bool {
             theme.keywordColor == other.theme.keywordColor
                 && theme.secondaryTextColor == other.theme.secondaryTextColor
                 && theme.blockquoteColor == other.theme.blockquoteColor
+                && theme.backgroundColor == other.theme.backgroundColor
+        }
+
+        /// The block tint's colours: headings in the keyword colour, verbatim
+        /// text (code, math, front matter) in the secondary colour, quotes
+        /// in the quote colour — each readable on the editor's page at
+        /// 4.5 : 1 (`ReadableRoles.floored`, hue kept): it is the text the
+        /// reader edits. The quote colour as written draws the rendered
+        /// quote's bars, which are left as they are (Auto light's grey read
+        /// at 3.12 : 1 as text).
+        var tintColors: [SourceTint.Kind: NSColor] {
+            let page = [MathGround.page(theme)]
+            return [
+                .heading: ReadableRoles.floored(NSColor(theme.keywordColor), on: page),
+                .verbatim: ReadableRoles.floored(NSColor(theme.secondaryTextColor), on: page),
+                .quote: ReadableRoles.floored(NSColor(theme.blockquoteColor), on: page),
+            ]
         }
     }
 
@@ -275,6 +292,9 @@ final class SourceEditorController: NSObject, NSTextViewDelegate, NSTextStorageD
     /// The spans on screen and the generation they describe — kept so a
     /// theme change re-colours them without parsing again.
     private var appliedTint: (generation: Int, spans: [SourceTint.Span])?
+    /// The tint's colours for the current style, readable on the editor's
+    /// page (`Style.tintColors`): resolved once per theme change.
+    private(set) var tintColors: [SourceTint.Kind: NSColor] = [:]
     /// How many parse results were applied (tests: a stale one never is).
     private(set) var tintApplyCount = 0
     /// Test seam: runs on the tint queue right before a parse starts, so a
@@ -404,7 +424,10 @@ final class SourceEditorController: NSObject, NSTextViewDelegate, NSTextStorageD
         let colorChanged = style.map { $0.theme.textColor != newStyle.theme.textColor } ?? true
         let tintChanged = style.map { !$0.hasSameTintColors(as: newStyle) } ?? true
         style = newStyle
-        if tintChanged { repaintTint() }
+        if tintChanged {
+            tintColors = newStyle.tintColors
+            repaintTint()
+        }
 
         let theme = newStyle.theme
         let appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
@@ -1002,17 +1025,12 @@ final class SourceEditorController: NSObject, NSTextViewDelegate, NSTextStorageD
     /// Replaces the whole tint with `spans`. Colour only — a font change
     /// would change line heights, and the tint arrives after layout.
     private func paintTint(_ spans: [SourceTint.Span]) {
-        guard let style else { return }
+        guard style != nil else { return }
         let length = textStorage.length
         layoutManager.removeTemporaryAttribute(.foregroundColor,
                                                forCharacterRange: NSRange(location: 0, length: length))
-        let colors: [SourceTint.Kind: NSColor] = [
-            .heading: NSColor(style.theme.keywordColor),
-            .verbatim: NSColor(style.theme.secondaryTextColor),
-            .quote: NSColor(style.theme.blockquoteColor),
-        ]
         for span in spans where NSMaxRange(span.range) <= length {
-            guard let color = colors[span.kind] else { continue }
+            guard let color = tintColors[span.kind] else { continue }
             layoutManager.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: span.range)
         }
     }

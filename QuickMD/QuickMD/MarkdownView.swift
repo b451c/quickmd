@@ -1995,6 +1995,8 @@ struct MarkdownView: View {
                         }
                     },
                     isReadingMode: isReadingMode,
+                    opensSection: block.sectionLevel != nil,
+                    itemHeading: block.itemHeading,
                     // A chevron only where the section holds something.
                     fold: containers.canFold(blockId: block.id)
                         ? HeadingBlockView.Fold(isFolded: containers.isFolded(blockId: block.id),
@@ -2184,8 +2186,8 @@ struct MarkdownView: View {
             // document no longer converts every heading again.
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
-            return BlockTextConverter.headingTitle(renderer.renderHeader(title, level: level), level: level,
-                                                   renderer: renderer, math: .swiftMath)
+            return BlockTextConverter.headingTitle(renderer.renderHeading(title, level: level, row: block.itemHeading),
+                                                   level: level, renderer: renderer, math: .swiftMath)
         case .table:
             return selectableTable(for: block, installedVersion: installedVersion)?.string
         case .image, .imageRow, .svgImage, .mathBlock, .mermaidDiagram:

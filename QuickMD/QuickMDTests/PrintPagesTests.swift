@@ -160,6 +160,34 @@ final class PrintPagesTests: XCTestCase {
         XCTAssertEqual(headings.map(\.level), [1, 2, 3, 2])
     }
 
+    private func owned(_ id: String, _ level: Int) -> Heading {
+        Heading(id: id, level: level, title: id, opensSection: false)
+    }
+
+    /// rev-t5a 3: a heading a list item owns (`1. # Step`) is never a parent:
+    /// a leaf under the section that holds its list — the last heading that
+    /// opens one — and the next heading nests as if it were not there:
+    /// `# Top⏎1. # Step⏎## Next` is Top(Step Next), not Top Step(Next).
+    /// Contents lists it so too (`ToCEntry.outlineLevel`).
+    func testAnOwnedHeadingIsALeafUnderTheSectionThatHoldsItsList() {
+        let renderer = MarkdownRenderer(theme: MarkdownTheme.cached(for: .light))
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light)).parse("# Top\n1. # Step\n## Next")
+        let headings = PDFOutlinePlan.headings(of: blocks, renderer: renderer)
+        XCTAssertEqual(headings.map(\.opensSection), [true, false, true])
+        let ids = headings.map(\.id)
+        XCTAssertEqual(shape(PDFOutlinePlan.plan(headings: headings, measuredIDs: ids, slices: flat(ids))),
+                       "Top(Step Next)")
+
+        func plan(_ headings: [Heading]) -> String {
+            let ids = headings.map(\.id)
+            return shape(PDFOutlinePlan.plan(headings: headings, measuredIDs: ids, slices: flat(ids)))
+        }
+        XCTAssertEqual(plan([heading("t", 1), owned("s", 1), heading("d", 3)]), "t(s d)")
+        XCTAssertEqual(plan([heading("t", 1), heading("u", 2), owned("s", 1), heading("v", 3)]), "t(u(s v))")
+        XCTAssertEqual(plan([owned("s", 2), heading("n", 2)]), "s n")
+        XCTAssertEqual(plan([heading("t", 2), owned("s", 4), owned("r", 1), heading("n", 1)]), "t(s r) n")
+    }
+
     // MARK: The writer
 
     /// A two-page PDF with selectable text in two fonts, as the generator
@@ -341,9 +369,18 @@ final class PrintPagesTests: XCTestCase {
     /// margin, centred, in the options' body font role at the number's size
     /// and in its colour (`PageNumbers.color`) on the page's side.
     func testThePageNumberIsDrawnInItsColour() throws {
-        // Nord: its secondary role is too faint, the number takes the text
-        // role — a number drawn in the plain secondary role shows here.
-        let theme = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        // Nord with a secondary role as faint as its code box (as Nord's own
+        // was before 1.17: 1.69 : 1): the number takes the text role — a
+        // number drawn in the plain secondary role shows here.
+        let nord = MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+        let theme = MarkdownTheme(name: "Faint Nord", isDark: true, textColor: nord.textColor,
+                                  secondaryTextColor: nord.codeBackgroundColor, linkColor: nord.linkColor,
+                                  blockquoteColor: nord.blockquoteColor, backgroundColor: nord.backgroundColor,
+                                  codeBackgroundColor: nord.codeBackgroundColor,
+                                  headerBackgroundColor: nord.headerBackgroundColor, borderColor: nord.borderColor,
+                                  keywordColor: nord.keywordColor, stringColor: nord.stringColor,
+                                  commentColor: nord.commentColor, numberColor: nord.numberColor,
+                                  typeColor: nord.typeColor, checkboxColor: nord.checkboxColor)
             .resolvingFonts(defaults: .system)
         let options = ExportOptions.documentTheme(theme)
         XCTAssertEqual(PageNumbers.color(options: options), options.palette.nsColor(options.palette.text))
@@ -421,11 +458,13 @@ final class PrintPagesTests: XCTestCase {
                 check(.documentTheme(MarkdownTheme.theme(named: name, colorScheme: scheme)), "\(name) \(scheme)")
             }
         }
+        // Nord's and Dracula's secondary roles read since 1.17 (1.69 and
+        // 3.03 : 1 before): their numbers are in it.
         let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
-        XCTAssertEqual(PageNumbers.color(options: nord), nord.palette.nsColor(nord.palette.text), "Nord: 1.69 : 1")
+        XCTAssertEqual(PageNumbers.color(options: nord), nord.palette.nsColor(nord.palette.secondaryText), "Nord")
         let dracula = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.dracula, colorScheme: .dark))
-        XCTAssertEqual(PageNumbers.color(options: dracula), dracula.palette.nsColor(dracula.palette.text),
-                       "Dracula: 3.03 : 1")
+        XCTAssertEqual(PageNumbers.color(options: dracula), dracula.palette.nsColor(dracula.palette.secondaryText),
+                       "Dracula")
         let faint = MarkdownTheme(name: "Faint", isDark: false, textColor: .black,
                                   secondaryTextColor: Color(white: 0.96), linkColor: .blue, blockquoteColor: .gray,
                                   backgroundColor: .white, codeBackgroundColor: Color(white: 0.95),
@@ -433,19 +472,20 @@ final class PrintPagesTests: XCTestCase {
                                   keywordColor: .purple, stringColor: .brown, commentColor: .gray,
                                   numberColor: .green, typeColor: .blue, checkboxColor: .green)
         check(.documentTheme(faint), "custom")
-        // The default print palette (Export's standard look): its grey reads
-        // at 3.98 : 1 only, so the number is in the text role.
+        // The default print palette (Export's standard look): since 1.17 its
+        // secondary text is the theme's (#666, 5.74 : 1; 1.16's #808080 read
+        // at 3.98), so the number is in the secondary role, as the rule says.
         let standard = ExportOptions.standard()
         check(standard, "the default print palette")
-        XCTAssertLessThan(PageNumbers.contrast(standard.palette.nsColor(standard.palette.secondaryText),
-                                               on: standard.palette.nsColor(standard.palette.page)),
-                          PageNumbers.minimumContrast, "its grey is under the bar")
-        XCTAssertEqual(PageNumbers.color(options: standard), standard.palette.nsColor(standard.palette.text),
-                       "so the default number takes the text role")
+        XCTAssertGreaterThanOrEqual(PageNumbers.contrast(standard.palette.nsColor(standard.palette.secondaryText),
+                                                         on: standard.palette.nsColor(standard.palette.page)),
+                                    PageNumbers.minimumContrast, "its grey reads")
+        XCTAssertEqual(PageNumbers.color(options: standard), standard.palette.nsColor(standard.palette.secondaryText),
+                       "so the default number takes the secondary role")
         XCTAssertEqual(PageNumbers.contrast(.black, on: .white), 21, accuracy: 0.01, "the ratio itself")
-        // The one theme whose own body text reads under 4.5 : 1 on its page
-        // (4.13 : 1): its number is its text, as the rule says.
-        XCTAssertEqual(underTheBar, ["\(ThemeName.solarizedLight) light", "\(ThemeName.solarizedLight) dark"])
+        // No built-in theme's body text reads under 4.5 : 1 on its page since
+        // 1.17 (Solarized Light's read at 4.13 : 1 before, `ReadableRoles`).
+        XCTAssertEqual(underTheBar, [])
     }
 
     // MARK: The options

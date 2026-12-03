@@ -33,13 +33,17 @@ enum PDFOutlinePlan {
         let level: Int
         /// `ToCEntry.shownTitle`: what Contents shows.
         let title: String
+        /// `ToCEntry.opensSection`: false for a heading a list item owns
+        /// (1.17, T5b), which is a leaf of the outline (`plan`).
+        var opensSection = true
     }
 
     /// The export's headings, as the Contents sidebar lists them
     /// (`ToCEntry.entries`, `shownTitle` through the export's own renderer).
     static func headings(of blocks: [MarkdownBlock], renderer: MarkdownRenderer) -> [Heading] {
         ToCEntry.entries(of: blocks).map { entry in
-            Heading(id: entry.id, level: entry.level, title: entry.shownTitle(renderer: renderer))
+            Heading(id: entry.id, level: entry.level, title: entry.shownTitle(renderer: renderer),
+                    opensSection: entry.opensSection)
         }
     }
 
@@ -53,7 +57,12 @@ enum PDFOutlinePlan {
     /// Nesting: a heading goes under the nearest heading before it with a
     /// SHALLOWER level; none → the root. So a skipped level (H1 → H3) hangs
     /// under the H1, a document that starts at H2 has its H2s at the root,
-    /// and an H1 after H2s is a root of its own.
+    /// and an H1 after H2s is a root of its own. A heading a list item owns
+    /// (`opensSection` false) is never a parent: a leaf under the section
+    /// that holds its list (the last heading that opens one, whatever its
+    /// own level), and the next heading nests as if it were not there —
+    /// `# Top⏎1. # Step⏎## Next` is Top(Step Next) (rev-t5a 3; Contents:
+    /// `ToCEntry.outlineLevel`).
     static func plan(headings: [Heading], measuredIDs: [String], slices: [PrintRhythm.Slice]) -> [Node] {
         var measuredIndex: [String: Int] = [:]
         for (index, id) in measuredIDs.enumerated() where measuredIndex[id] == nil {
@@ -65,18 +74,21 @@ enum PDFOutlinePlan {
             top[slice.block] = (slice.page, slice.y)
         }
 
-        let placed: [Node] = headings.compactMap { heading in
+        let placed: [(node: Node, isLeaf: Bool)] = headings.compactMap { heading in
             guard let index = measuredIndex[heading.id], let place = top[index] else { return nil }
-            return Node(title: heading.title, level: heading.level, page: place.page, y: place.y)
+            return (Node(title: heading.title, level: heading.level, page: place.page, y: place.y),
+                    !heading.opensSection)
         }
         // Each node takes the nodes after it that are deeper than it, up to
-        // the next one at its level or shallower.
+        // the next one at its level or shallower. A leaf counts as deeper
+        // than every heading (the open node takes it) and takes nothing.
         func nodes(from index: inout Int, deeperThan level: Int) -> [Node] {
             var result: [Node] = []
-            while index < placed.count, placed[index].level > level {
-                var node = placed[index]
+            while index < placed.count, placed[index].isLeaf || placed[index].node.level > level {
+                var node = placed[index].node
+                let isLeaf = placed[index].isLeaf
                 index += 1
-                node.children = nodes(from: &index, deeperThan: node.level)
+                if !isLeaf { node.children = nodes(from: &index, deeperThan: node.level) }
                 result.append(node)
             }
             return result
@@ -109,7 +121,14 @@ enum PDFOutlineWriter {
     /// The top of the page area a bookmark opens at, in PDF points (origin
     /// bottom left): the block's top plus `headroom`, never above the page.
     static func destinationTop(of node: PDFOutlinePlan.Node, pageHeight: CGFloat, topMargin: CGFloat) -> CGFloat {
-        min(pageHeight, pageHeight - topMargin - node.y + headroom)
+        destinationTop(blockTop: node.y, pageHeight: pageHeight, topMargin: topMargin)
+    }
+
+    /// The same for a block whose top is `blockTop` points below the top of
+    /// the page's content area (`PrintRhythm.Slice.y`): an in-document link
+    /// opens its heading where the heading's bookmark does (`PrintedLinkPlan`).
+    static func destinationTop(blockTop: CGFloat, pageHeight: CGFloat, topMargin: CGFloat) -> CGFloat {
+        min(pageHeight, pageHeight - topMargin - blockTop + headroom)
     }
 
     /// `nodes` as CoreGraphics' outline dictionary. Each bookmark opens its

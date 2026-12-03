@@ -417,9 +417,11 @@ struct PrintableTableView: View, TableAlignmentProvider {
 /// A code block in print/PDF: the options' code font, the code text and box
 /// in the palette's code roles, every number `BlockLayout.PrintedCode`'s —
 /// the same view prints a quote's fenced block, without a label
-/// (`PrintedQuotedCodeBlock`). No token colours yet (constraints
-/// "Plain-text code blocks": if print gains them, through `highlightedCode`
-/// with `options.theme` — the theme is here for that). The code keeps its
+/// (`PrintedQuotedCodeBlock`). Its tokens are coloured as on screen (v1.17,
+/// T3e): `ink` is the block's printed ink (`PrintedCode.ink`, or
+/// `PrintedCode.quotedInk` for a quote's block), made just before the block
+/// is measured and held as long as its renderer; nil — a plain block, a
+/// diagram's fallback — prints the code as before. The code keeps its
 /// ideal height (`fixedSize`): inside a quote's stack SwiftUI shortened it
 /// by a fraction of a point in one layout, and a `Text` a fraction short
 /// drops its last line behind an ellipsis (`PrintCutTests`); a block of
@@ -429,6 +431,7 @@ struct PrintableCodeBlockView: View {
     let code: String
     let language: String
     let options: ExportOptions
+    var ink: PrintedCodeInk? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -441,9 +444,7 @@ struct PrintableCodeBlockView: View {
                     .padding(.bottom, 2)
             }
 
-            Text(code)
-                .font(options.theme.fonts.swiftUI(size: Metrics.fontSize, monospaced: true))
-                .foregroundColor(options.palette.codeText)
+            PrintedCode.codeText(code, colours: ink?.text, options: options)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, Metrics.horizontalPadding)
                 .padding(.vertical, language.isEmpty ? Metrics.verticalPadding : Metrics.verticalPaddingUnderLanguage)
@@ -592,6 +593,9 @@ struct MarkdownPrintableBlockView: View {
     var documentURL: URL? = nil
     /// The look: the theme the blocks were parsed in and its palette.
     let options: ExportOptions
+    /// A code block's printed ink (`PrintedCode.ink`, made for this block
+    /// just before it is measured): nil prints its code as before.
+    var codeInk: PrintedCodeInk? = nil
     /// A page's slice of a long grid table: its rows only (`PrintRhythm.tableSlice`).
     var tableSlice: PrintRhythm.TableSlice? = nil
     private var theme: MarkdownTheme { options.theme }
@@ -648,7 +652,7 @@ struct MarkdownPrintableBlockView: View {
                 if let table = Self.printedTable(block, options: options, slice: tableSlice) { table }
 
             case .codeBlock(let code, let language):
-                PrintableCodeBlockView(code: code, language: language, options: options)
+                PrintableCodeBlockView(code: code, language: language, options: options, ink: codeInk)
 
             case .image(let url, let alt, let width, _):
                 PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL,
@@ -667,9 +671,21 @@ struct MarkdownPrintableBlockView: View {
             case .heading(let level, let title, _):
                 // Formulas typeset at the heading's size, as on screen (v1.15).
                 let renderer = renderer
-                PrintableMath.text(from: renderer.renderHeader(title, level: level), palette: palette,
-                                   fontSize: renderer.headerFontSize(level: level))
+                if block.itemHeading != nil {
+                    // An item's heading row hangs as its list does
+                    // (`PrintedText`): its marker in the list's marker
+                    // column, every line of its title at the row's text.
+                    PrintedTextBlock(attributed: renderer.renderHeading(title, level: level, row: block.itemHeading),
+                                     column: PrintableMath.columnWidth - listIndent) {
+                        PrintableMath.text(from: $0, palette: palette, fontSize: renderer.headerFontSize(level: level),
+                                           maxWidth: $1)
+                    }
                     .foregroundColor(palette.text)
+                } else {
+                    PrintableMath.text(from: renderer.renderHeading(title, level: level, row: nil),
+                                       palette: palette, fontSize: renderer.headerFontSize(level: level))
+                        .foregroundColor(palette.text)
+                }
 
             case .mathBlock(let latex):
                 PrintableMathBlockView(latex: latex, palette: palette, column: PrintableMath.columnWidth - listIndent)
@@ -850,7 +866,7 @@ struct PrintableAlertView: View {
                 Text(kind.title)
                     .font(renderer.theme.fonts.swiftUI(size: 12, weight: .semibold))
             }
-            .foregroundColor(accent)
+            .foregroundColor(options.palette.alertTitle(kind))
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
             // (display formulas and, 1.17, list lines too: every drawn line
@@ -1121,6 +1137,36 @@ class PDFExportManager {
         // fails the export, never a page with a block missing (K4).
         var placedCount = 0
         var drawnCount = 0
+        // Links that work in the PDF (Export as PDF only): what each block
+        // that draws one draws, found before any page is drawn
+        // (`PrintedLinkPlan`: a jump may go back to a page already drawn).
+        let linkPlan = options.links
+            ? PrintedLinkPlan(blocks: blocks, renderer: printRenderer, documentURL: documentURL)
+            : nil
+        // A block's links and destinations, located on its first drawn slice
+        // (by measured index); they go with its renderer.
+        var located: [Int: PrintedLinks.Located] = [:]
+        // The destinations written so far (each once).
+        var writtenDestinations: Set<String> = []
+        /// Writes the links a slice's render shows: `links` (located once
+        /// per block, or per page of a long table) moved by `offset`, cut to
+        /// `clip`; the destinations it shows too.
+        func writeLinks(_ links: PrintedLinks.Located, offset: CGPoint, clip: CGRect) {
+            PrintedLinks.annotate(links.links, in: pdfContext, offset: offset, clip: clip)
+            PrintedLinks.writeSpots(links.spots, in: pdfContext, offset: offset, clip: clip, pageHeight: pageHeight,
+                                    written: &writtenDestinations)
+        }
+        /// The destinations a block writes that it did not find (`spots`: a
+        /// note or a first reference it could not place; any on a long
+        /// table's pages): at its top, on its first slice — a jump lands.
+        func writeBlockTopDestinations(slice: PrintRhythm.Slice, at top: CGPoint, spots: [PrintedLinks.Spot] = []) {
+            guard slice.offset == 0,
+                  let names = linkPlan?.blocks[measuredBlocks[slice.block].block.id]?.destinations else { return }
+            for name in names.subtracting(spots.map(\.name)).subtracting(writtenDestinations).sorted() {
+                writtenDestinations.insert(name)
+                pdfContext.addDestination(name as CFString, at: top)
+            }
+        }
 
         /// Draws the next page: its slices, then its number. `pagesAtLeast`:
         /// what the document is known to have — all of it at its end, and a
@@ -1142,6 +1188,13 @@ class PDFExportManager {
                 let segment = BlockSegment(block: measured.block, size: measured.size, sliceOffset: slice.offset,
                                            sliceHeight: slice.height, head: slice.head)
                 let placed = PlacedSegment(segment: segment, yOffset: slice.y)
+                // A block a jump goes to: its named destination, written with
+                // the page its top is on (where its bookmark opens).
+                let blockTop = CGPoint(x: 0, y: PDFOutlineWriter.destinationTop(
+                    blockTop: placed.yOffset, pageHeight: pageHeight, topMargin: margin))
+                if slice.offset == 0, linkPlan?.jumpTargets.contains(segment.block.id) == true {
+                    pdfContext.addDestination(PrintedLinks.destinationName(segment.block.id) as CFString, at: blockTop)
+                }
                 // Each segment's renders in an autorelease pool of their own
                 // (see the measuring below): drained before the next segment.
                 autoreleasepool {
@@ -1176,7 +1229,15 @@ class PDFExportManager {
                             pdfContext.translateBy(x: margin, y: bottom)
                             renderInContext(pdfContext)
                             pdfContext.restoreGState()
+                            // Its links: this page's rows (and its header band),
+                            // read from this page's own view (L3).
+                            if let rowLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: tableSlice) {
+                                writeLinks(PrintedLinks.locate(rowLinks, size: size, draw: renderInContext),
+                                           offset: CGPoint(x: margin, y: bottom),
+                                           clip: CGRect(x: margin, y: bottom, width: contentWidth, height: size.height))
+                            }
                         }
+                        writeBlockTopDestinations(slice: slice, at: blockTop)
                         return
                     }
                     // A slice that starts or ends inside a row taller than a page
@@ -1204,22 +1265,40 @@ class PDFExportManager {
                             ImageRenderer(content: view(header)).render { size, renderInContext in
                                 pdfContext.saveGState()
                                 let headY = pageHeight - margin - placed.yOffset - segment.head
-                                pdfContext.clip(to: CGRect(x: margin, y: headY, width: contentWidth,
-                                                           height: segment.head))
-                                pdfContext.translateBy(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
+                                let headClip = CGRect(x: margin, y: headY, width: contentWidth, height: segment.head)
+                                pdfContext.clip(to: headClip)
+                                let origin = CGPoint(x: margin, y: pageHeight - margin - placed.yOffset - size.height)
+                                pdfContext.translateBy(x: origin.x, y: origin.y)
                                 renderInContext(pdfContext)
                                 pdfContext.restoreGState()
+                                // The header band's links, read from its own view.
+                                if let headerLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: header) {
+                                    writeLinks(PrintedLinks.locate(headerLinks, size: size, draw: renderInContext),
+                                               offset: origin, clip: headClip)
+                                }
                             }
                         }
                         ImageRenderer(content: view(rows)).render { size, renderInContext in
                             drawnCount += 1
+                            let top = placed.yOffset + segment.head
                             PrintRhythm.drawSegment(in: pdfContext, pageHeight: pageHeight, margin: margin,
-                                                    contentWidth: contentWidth, yOffset: placed.yOffset + segment.head,
+                                                    contentWidth: contentWidth, yOffset: top,
                                                     viewHeight: size.height, sliceOffset: rowSlice.offset,
                                                     sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false) {
                                 renderInContext($0)
                             }
+                            // The rows' links, read from this page's view of them.
+                            if let rowLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: rows) {
+                                writeLinks(PrintedLinks.locate(rowLinks, size: size, draw: renderInContext),
+                                           offset: CGPoint(x: margin, y: pageHeight - margin - top - size.height
+                                                            + rowSlice.offset),
+                                           clip: PrintRhythm.segmentClip(
+                                            pageHeight: pageHeight, margin: margin, contentWidth: contentWidth,
+                                            yOffset: top, viewHeight: size.height, sliceOffset: rowSlice.offset,
+                                            sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false))
+                            }
                         }
+                        writeBlockTopDestinations(slice: slice, at: blockTop)
                         return
                     }
                     // Any other block, or slice of one: drawn by the renderer
@@ -1257,6 +1336,24 @@ class PDFExportManager {
                                                 inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(segment.block)) {
                             renderInContext($0)
                         }
+                        // Its links: read from the same render drawn alone
+                        // (`PrintedLinks.locate`, once per block), annotated
+                        // where this slice shows them — its frame (a link is
+                        // text inside it; the descenders' allowance is ink,
+                        // never a link's room).
+                        if let blockLinks = linkPlan?.blocks[segment.block.id] {
+                            let links = located[slice.block]
+                                ?? PrintedLinks.locate(blockLinks, size: size, draw: renderInContext)
+                            located[slice.block] = links
+                            let top = placed.yOffset + segment.head
+                            writeLinks(links, offset: CGPoint(x: margin, y: pageHeight - margin - top - size.height
+                                                                + segment.sliceOffset),
+                                       clip: PrintRhythm.segmentClip(
+                                        pageHeight: pageHeight, margin: margin, contentWidth: contentWidth,
+                                        yOffset: top, viewHeight: size.height, sliceOffset: segment.sliceOffset,
+                                        sliceHeight: segment.sliceHeight, inkMayLeaveFrame: false))
+                            writeBlockTopDestinations(slice: slice, at: blockTop, spots: links.spots)
+                        }
                     }
                 }
             }
@@ -1273,6 +1370,7 @@ class PDFExportManager {
             // drawn whole, and its renderer goes.
             let next = drawnSlices < paginator.slices.count ? paginator.slices[drawnSlices].block : Int.max
             renderers = renderers.filter { $0.key >= next }
+            located = located.filter { $0.key >= next }
         }
 
         // Measure each block's size in points: laid out, nothing drawn
@@ -1311,8 +1409,14 @@ class PDFExportManager {
                                   height: PrintRhythm.tableHeight(header: tableBands.header, rows: tableBands.rows,
                                                                   rule: PrintedTableBox.rule))
                 } else {
+                    // A code block's printed ink (T3e) is made now, for this
+                    // block alone, and held by its view: it lives as long as
+                    // the renderer that measures and draws the block, which
+                    // goes with the block's last page — never the whole
+                    // document's coloured strings at once.
                     let blockView = options.printedBlock(MarkdownPrintableBlockView(
-                        block: block, mermaidImages: mermaidImages, documentURL: documentURL, options: options),
+                        block: block, mermaidImages: mermaidImages, documentURL: documentURL, options: options,
+                        codeInk: PrintedCode.ink(for: block, options: options)),
                                                          width: contentWidth)
                     guard let measured = PrintedLayout.measureKeepingRenderer(blockView, cutsPast: contentHeight) else {
                         logger.error("Failed to measure a block: the export stops")

@@ -1991,7 +1991,8 @@ enum BlockTextConverter {
     ///
     /// Inline math is found LINE BY LINE with the paragraphs' segmenter
     /// (`makeNSAttributedString`, `InlineMathSegmenter` — one `$` rule
-    /// everywhere): a quote's lines are its paragraphs and hard breaks, and a
+    /// everywhere): a quote's lines are its paragraphs (a hard break is a
+    /// line break inside one, which no formula spans either), and a
     /// formula never spans two of them (a `$` at the end of one paragraph
     /// must not pair with one in the next). A line carrying
     /// `DisplayMathAttribute` is one display formula: centred, typeset at
@@ -2308,6 +2309,47 @@ enum BlockTextConverter {
         return !plainTextLanguages.contains(word.lowercased())
     }
 
+    /// The tokens the generic highlighter colours in `code` (strings,
+    /// comments, numbers, keywords, type names), by ROLE, without
+    /// overlaps, in the order they were found; none for a plain-text
+    /// language (`colorsCodeTokens`). The window's colours
+    /// (`highlightedCode`, and a fenced block's in a quote or an alert:
+    /// `paintingQuotedCode`) and print's (`PrintedCode`, v1.17 T3e) are all
+    /// made from this list, so they cannot disagree on a token.
+    static func codeTokens(_ code: String, language: String) -> [CodeToken] {
+        guard colorsCodeTokens(language: language) else { return [] }
+        let fullRange = NSRange(location: 0, length: (code as NSString).length)
+        var tokens: [CodeToken] = []
+
+        // IndexSet keeps overlap checks O(log n) per match; the previous
+        // array-of-ranges scan was quadratic on match-heavy blocks.
+        var colored = IndexSet()
+
+        func find(_ regex: NSRegularExpression, _ role: CodeTokenRole) {
+            for match in regex.matches(in: code, range: fullRange) {
+                guard let range = Range(match.range), !range.isEmpty else { continue }
+                guard !colored.intersects(integersIn: range) else { continue }
+                tokens.append(CodeToken(range: match.range, role: role))
+                colored.insert(integersIn: range)
+            }
+        }
+
+        // Strings and comments first, decided together
+        // (`CodeStringsAndComments`: whichever starts first wins; they never
+        // overlap), then the other tokens where neither is.
+        let spans = CodeStringsAndComments.scan(code, language: language)
+        for (ranges, role) in [(spans.strings, CodeTokenRole.string), (spans.comments, .comment)] {
+            for range in ranges {
+                tokens.append(CodeToken(range: range, role: role))
+                colored.insert(integersIn: Range(range)!)
+            }
+        }
+        find(CodeHighlightRegex.number, .number)
+        find(CodeHighlightRegex.keyword, .keyword)
+        find(CodeHighlightRegex.type, .type)
+        return tokens
+    }
+
     /// `plainCode` with the generic token colours (strings, comments, numbers,
     /// keywords, type names) — what `CodeBlockView` installs once its
     /// background task has built it. Colours only: the characters and fonts
@@ -2316,57 +2358,9 @@ enum BlockTextConverter {
     static func highlightedCode(_ code: String, language: String,
                                 theme: MarkdownTheme, fontScale: CGFloat) -> NSAttributedString {
         let plain = plainCode(code, theme: theme, fontScale: fontScale)
-        guard colorsCodeTokens(language: language) else { return plain }
         let result = NSMutableAttributedString(attributedString: plain)
         guard paintCodeTokens(of: code, at: 0, language: language, in: result, theme: theme) else { return plain }
         return result
-    }
-
-    /// What a token of the generic highlighter is; its colour is the theme's.
-    enum CodeTokenRole {
-        case string, comment, number, keyword, type
-
-        func color(in theme: MarkdownTheme) -> Color {
-            switch self {
-            case .string: return theme.stringColor
-            case .comment: return theme.commentColor
-            case .number: return theme.numberColor
-            case .keyword: return theme.keywordColor
-            case .type: return theme.typeColor
-            }
-        }
-    }
-
-    /// The tokens of the ONE highlighter in `code` — a code block's
-    /// (`highlightedCode`) and a fenced block's in a quote or an alert
-    /// (`paintingQuotedCode`): every coloured range (UTF-16, none
-    /// overlapping) with its role, in no particular order. None for a
-    /// plain-text language (`colorsCodeTokens`).
-    static func codeTokens(_ code: String, language: String) -> [(range: NSRange, role: CodeTokenRole)] {
-        guard colorsCodeTokens(language: language) else { return [] }
-        let fullRange = NSRange(location: 0, length: (code as NSString).length)
-        var tokens: [(range: NSRange, role: CodeTokenRole)] = []
-
-        // IndexSet keeps overlap checks O(log n) per match; the previous
-        // array-of-ranges scan was quadratic on match-heavy blocks.
-        var colored = IndexSet()
-
-        func apply(regex: NSRegularExpression, role: CodeTokenRole) {
-            for match in regex.matches(in: code, range: fullRange) {
-                guard let range = Range(match.range), !range.isEmpty else { continue }
-                guard !colored.intersects(integersIn: range) else { continue }
-                tokens.append((match.range, role))
-                colored.insert(integersIn: range)
-            }
-        }
-
-        // Same priority as v1.4: strings > comments > others
-        apply(regex: CodeHighlightRegex.string, role: .string)
-        apply(regex: CodeHighlightRegex.comment, role: .comment)
-        apply(regex: CodeHighlightRegex.number, role: .number)
-        apply(regex: CodeHighlightRegex.keyword, role: .keyword)
-        apply(regex: CodeHighlightRegex.type, role: .type)
-        return tokens
     }
 
     /// Paints `code`'s token colours on `string`, the code standing at
@@ -2394,11 +2388,11 @@ enum BlockTextConverter {
     /// Painted HERE, on the converted string, and not by the renderer: token
     /// runs built in an `AttributedString` (both scopes) more than doubled a
     /// quote-heavy document's parse. Colours only, so the measured height,
-    /// search and copy are the renderer's string's; print draws no token
-    /// colours. Called by `makeNSAttributedString`'s conversion without
-    /// formulas, the one a box's lines always take: a body is converted line
-    /// by line (`makeMathString`) and a code line holds no formula, so the
-    /// view's string and the measurer's are painted alike.
+    /// search and copy are the renderer's string's. Called by
+    /// `makeNSAttributedString`'s conversion without formulas, the one a
+    /// box's lines always take: a body is converted line by line
+    /// (`makeMathString`) and a code line holds no formula, so the view's
+    /// string and the measurer's are painted alike.
     static func paintingQuotedCode(_ ns: NSAttributedString, theme: MarkdownTheme) -> NSAttributedString {
         guard ns.length > 0 else { return ns }
         var boxes: [(range: NSRange, box: QuotedCodeBox)] = []
@@ -2420,15 +2414,835 @@ enum BlockTextConverter {
     }
 }
 
+/// What a code token is, for its colour: the theme slot it takes
+/// (`MarkdownTheme.stringColor` …), on screen and on paper.
+enum CodeTokenRole: CaseIterable, Sendable {
+    case string, comment, number, keyword, type
+
+    func color(in theme: MarkdownTheme) -> Color {
+        switch self {
+        case .string: return theme.stringColor
+        case .comment: return theme.commentColor
+        case .number: return theme.numberColor
+        case .keyword: return theme.keywordColor
+        case .type: return theme.typeColor
+        }
+    }
+}
+
+/// One coloured token of a code block (`BlockTextConverter.codeTokens`):
+/// where it is in the code (UTF-16, as NSString counts) and its role.
+struct CodeToken: Equatable, Sendable {
+    let range: NSRange
+    let role: CodeTokenRole
+}
+
 // MARK: - Static Regex Patterns (compiled once, reused)
 // File-scope (not members of a View) so they are not swept into a View's
 // implicit @MainActor isolation — the highlight runs on a background task.
 private enum CodeHighlightRegex {
+    /// The generic line comment: from the line's first `//`, `#` or `--` to
+    /// its end, for a language not in `CodeCommentStyle`'s table
+    /// (`CodeStringsAndComments`).
     static let comment = try! NSRegularExpression(pattern: #"(//.*|#.*|--.*)"#)
-    static let string = try! NSRegularExpression(pattern: #"\"[^\"]*\"|'[^']*'"#)
     static let number = try! NSRegularExpression(pattern: #"\b\d+\.?\d*\b"#)
     static let keyword = try! NSRegularExpression(pattern: #"\b(func|function|def|class|struct|enum|let|var|const|if|else|for|while|return|import|from|pub|fn|async|await|try|catch|throw|new|self|this|nil|null|true|false|None|True|False)\b"#)
     static let type = try! NSRegularExpression(pattern: #"\b[A-Z][a-zA-Z0-9]*\b"#)
+}
+
+// MARK: - Strings and comments
+
+/// The comment and string forms a code block's language has (v1.17), for
+/// `CodeStringsAndComments`: which openers are REAL comments in it, and
+/// where (`#` right after `$` in a shell is not one), and which strings it
+/// has beyond the generic `"…"` and `'…'`. A language not in the table has
+/// none of them: its strings and comments are the highlighter's old ones,
+/// unchanged. The language is the info string's first word,
+/// case-insensitive (`colorsCodeTokens`); the names are Linguist's
+/// languages and aliases as writers put them on fences.
+struct CodeCommentStyle: OptionSet, Sendable {
+    let rawValue: Int
+
+    // The comment forms.
+    /// `//` to the end of the line.
+    static let slashes = CodeCommentStyle(rawValue: 1 << 0)
+    /// `#` to the end of the line.
+    static let hash = CodeCommentStyle(rawValue: 1 << 1)
+    /// `--` to the end of the line.
+    static let dashes = CodeCommentStyle(rawValue: 1 << 2)
+    /// `/*` to the next `*/`, over lines.
+    static let block = CodeCommentStyle(rawValue: 1 << 3)
+    /// PowerShell's `<#` to the next `#>`, over lines.
+    static let angleBlock = CodeCommentStyle(rawValue: 1 << 4)
+
+    // Where `#` and `--` open one (none of these: anywhere outside a string).
+    /// `#` only at a line's start or after white space (YAML, Make,
+    /// Dockerfile, INI: `url: http://x#top` holds none).
+    static let hashAfterSpace = CodeCommentStyle(rawValue: 1 << 5)
+    /// A shell's `#`: at a line's start, after white space or after `;`,
+    /// `|`, `&` or `(` — never right after `$` or `{` or inside a word
+    /// (`$#`, `${#a}`, `${a#b}`, `${p##*/}`, `x.io/#/a`, `$((2#101))`); one
+    /// that could open a comment inside `$( … )` on its line gets the old
+    /// handling (a string after it wins).
+    static let hashShell = CodeCommentStyle(rawValue: 1 << 6)
+    /// A shell session: a `#` that begins a line is the root prompt, so it
+    /// gets the old handling.
+    static let prompt = CodeCommentStyle(rawValue: 1 << 7)
+    /// Perl's `#`: at a line's start, after white space or after `;`, `{`,
+    /// `}`, `(`, `)` or `,` — never after `$` (`$#list`) or as a delimiter
+    /// (`s#a#b#g`).
+    static let hashPerl = CodeCommentStyle(rawValue: 1 << 8)
+    /// PHP: `#[` begins an attribute, not a comment.
+    static let hashAttribute = CodeCommentStyle(rawValue: 1 << 9)
+    /// Haskell's family: `--` inside a longer operator (`-->`, `|--`) opens
+    /// nothing.
+    static let dashOperators = CodeCommentStyle(rawValue: 1 << 10)
+    /// A generic ```sql block's `#`: MySQL's comment where it begins the
+    /// line or stands alone after white space (`select 1 # note`). Touching
+    /// a word it is code in the other dialects: a T-SQL temporary table
+    /// (`from #t`), PostgreSQL's `#>` / `#>>`, `a#b`.
+    static let hashSQL = CodeCommentStyle(rawValue: 1 << 14)
+    /// Make's `#`: a comment anywhere (`CFLAGS = -O2#c`) unless written
+    /// `\#`. A recipe line (a tab first) is the shell's, so there only at
+    /// the line's start or after white space, as before.
+    static let hashMake = CodeCommentStyle(rawValue: 1 << 15)
+
+    // Strings beyond `"…"` and `'…'`.
+    /// A pair of backticks (JavaScript's templates, Go's raw strings).
+    static let backticks = CodeCommentStyle(rawValue: 1 << 11)
+    /// `"""…"""` and `'''…'''` are one string.
+    static let tripleQuotes = CodeCommentStyle(rawValue: 1 << 12)
+    /// `${…}` inside `"…"` belongs to the string, quotes inside it included
+    /// (`"${a + "//"}"`), when it closes on its line.
+    static let interpolation = CodeCommentStyle(rawValue: 1 << 13)
+
+    // Text that holds openers and quotes as plain characters.
+    /// JavaScript's regex literal (`/[/*]/g`, `/"/`): a `/` where an
+    /// expression begins, to its closing `/` on the line. Nothing inside it
+    /// opens a string or a comment — its `/*` used to run to the next `*/`
+    /// in the block, lines further. It takes no colour of its own.
+    static let regexLiterals = CodeCommentStyle(rawValue: 1 << 16)
+    /// A shell's here-document (`<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"`):
+    /// its body, from the next line to the terminator line, opens no
+    /// comment (`# Title` there is text the command reads), and a string in
+    /// it ends inside it. One whose terminator line never comes opens
+    /// nothing.
+    static let heredocs = CodeCommentStyle(rawValue: 1 << 17)
+
+    static func of(language: String) -> CodeCommentStyle {
+        guard let word = language.split(whereSeparator: { $0 == " " || $0 == "\t" }).first else { return [] }
+        return byLanguage[word.lowercased()] ?? []
+    }
+
+    private static let byLanguage: [String: CodeCommentStyle] = {
+        var table: [String: CodeCommentStyle] = [:]
+        func add(_ names: [String], _ style: CodeCommentStyle) {
+            for name in names { table[name] = style }
+        }
+        // The C family: `//` and `/* */`.
+        add(["c", "h", "cpp", "c++", "cc", "cxx", "hpp", "hxx", "objc", "objective-c", "objectivec", "obj-c",
+             "objective-c++", "objc++", "m", "mm", "java", "rust", "rs", "csharp", "cs", "c#", "jsonc", "json5",
+             "d", "solidity", "sol", "proto", "protobuf", "glsl", "hlsl", "wgsl", "verilog", "systemverilog", "sv",
+             "cuda", "cu", "metal", "qml", "vala", "haxe", "hx", "apex", "arduino", "ino", "scss", "less", "sass"],
+            [.slashes, .block])
+        add(["javascript", "js", "jsx", "mjs", "cjs", "typescript", "ts", "tsx", "mts", "cts"],
+            [.slashes, .block, .backticks, .regexLiterals])
+        add(["go", "golang"], [.slashes, .block, .backticks])
+        add(["swift"], [.slashes, .block, .tripleQuotes])
+        add(["kotlin", "kt", "kts", "scala", "dart", "groovy", "gradle"],
+            [.slashes, .block, .tripleQuotes, .interpolation])
+        add(["zig"], [.slashes])
+        add(["css"], [.block])
+        add(["php"], [.slashes, .hash, .block, .hashAttribute])
+        add(["hcl", "terraform", "tf"], [.slashes, .hash, .block])
+        // `#` to the end of the line.
+        add(["ruby", "rb", "r", "nim", "coffeescript", "coffee", "crystal", "cr", "tcl", "awk", "gdscript",
+             "graphql", "gql", "nix", "starlark", "bzl", "bazel", "raku", "cmake"], [.hash])
+        add(["python", "py", "python3", "py3", "julia", "jl", "elixir", "ex", "exs", "toml"], [.hash, .tripleQuotes])
+        add(["bash", "sh", "shell", "shellscript", "zsh", "fish", "ksh"], [.hash, .hashShell, .interpolation, .heredocs])
+        add(["console", "shell-session", "sh-session", "shellsession"],
+            [.hash, .hashShell, .prompt, .interpolation])
+        add(["perl", "pl"], [.hash, .hashPerl])
+        add(["yaml", "yml", "dockerfile", "docker", "containerfile", "ini", "conf",
+             "properties", "gitignore", "dotenv", "env", "editorconfig"], [.hash, .hashAfterSpace])
+        add(["make", "makefile", "mk"], [.hash, .hashMake])
+        add(["powershell", "ps1", "pwsh"], [.hash, .angleBlock])
+        // `--` to the end of the line (SQL with `/* */` too, MySQL with `#`,
+        // and a generic ```sql block with MySQL's `#` where no dialect reads
+        // it as code; AppleScript with `#` too).
+        add(["sql"], [.dashes, .block, .hash, .hashSQL])
+        add(["postgresql", "postgres", "psql", "pgsql", "plsql", "plpgsql", "tsql", "sqlite", "mssql"],
+            [.dashes, .block])
+        add(["mysql"], [.dashes, .block, .hash])
+        add(["lua", "ada", "vhdl", "eiffel"], [.dashes])
+        add(["applescript"], [.dashes, .hash])
+        add(["haskell", "hs", "elm", "purescript", "idris", "agda"], [.dashes, .dashOperators])
+        return table
+    }()
+}
+
+/// A code block's strings and comments for the generic highlighter (v1.17):
+/// whichever starts first wins and runs to its own end. A string holding
+/// `//`, `#`, `/*` or `--` stays a string (`"http://x"`); a comment holding
+/// a quote stays a comment, and an apostrophe in it (`// don't`) opens no
+/// string. Before, every string was taken first, and a comment overlapping
+/// one was dropped whole: a comment quoting a name lost its colour, and an
+/// apostrophe in a comment opened a string that ran to the next apostrophe,
+/// lines further.
+///
+/// A language in `CodeCommentStyle`'s table: one walk, left to right. A
+/// quote with its match after it opens a string to that match (no escapes,
+/// over lines: the old string; triple quotes, backticks and `${…}` where
+/// the language has them). One of the language's own comment openers, in
+/// a place where it opens one, opens a comment to the line's end (`/*` to
+/// the next `*/`, `<#` to `#>`); nothing inside either opens anything. An
+/// opener in a doubtful place (a shell's `#` inside `$( … )`, a session's
+/// root prompt) gets the old handling: a comment to the line's end unless
+/// a string or a comment of the walk overlaps it. An opener in a place
+/// where it is no comment (`$#`, `\/\/`, `http://x`, `#[`, `-->`) and an
+/// opener the language does not have open nothing (`#if DEBUG` in Swift is
+/// code, as on GitHub). Text that holds openers as characters is known by
+/// where it stands: a JavaScript regex literal is stepped over (its `/*`
+/// and quotes open nothing), and a shell here-document's body opens no
+/// comment (its strings are strings, ending inside it).
+///
+/// An opener whose closing is nowhere after it in the block — a `/*` or
+/// `<#` alone, a here-document whose terminator line never comes — opens
+/// nothing, so a stray one costs at most its own line. One that does find
+/// a closing is taken as real and runs to it: the walk cannot tell a false
+/// `/*` by its closing, only by where it stands (the regex literal above).
+///
+/// Any other language: the walk takes the strings alone and the generic
+/// line comment (`//`, `#` or `--` to the line's end) follows as before,
+/// dropped where it overlaps a string — exactly the old highlighter.
+///
+/// Linear: every search starts where the walk is and the walk resumes after
+/// what it found; a quote, triple quote, `*/` or `#>` not found after one
+/// place is not searched for again; a regex literal that does not close
+/// fails once per line; here-document terminators are looked up in an
+/// index of the block's lines made once; the line's end and start are
+/// cached per line.
+enum CodeStringsAndComments {
+    static func scan(_ code: String, language: String) -> (strings: [NSRange], comments: [NSRange]) {
+        let style = CodeCommentStyle.of(language: language)
+        var walk = Walk(units: Array(code.utf16), style: style)
+        walk.run()
+        if style.isEmpty {
+            var generic = IndexSet()
+            for match in CodeHighlightRegex.comment.matches(in: code, range: NSRange(location: 0, length: walk.units.count)) {
+                guard let range = Range(match.range), !range.isEmpty,
+                      !walk.stringSet.intersects(integersIn: range) else { continue }
+                generic.insert(integersIn: range)
+            }
+            walk.comments.formUnion(generic)
+        } else {
+            walk.keepDoubtfulComments()
+        }
+        return (walk.strings, walk.comments.rangeView.map { NSRange($0) })
+    }
+
+    /// Where an opener stands, for whether it opens a comment.
+    private enum Opening { case comment, doubtful, nothing }
+
+    private struct Walk {
+        let units: [UInt16]
+        let style: CodeCommentStyle
+        var strings: [NSRange] = []
+        var stringSet = IndexSet()
+        var comments = IndexSet()
+        /// Openers in a doubtful place, at most one per line (a later one
+        /// on the line is inside the first one's comment).
+        private var doubtful: [Int] = []
+        private var doubtfulLineEnd = -1
+        private var unmatched: Set<UInt16> = []
+        private var unmatchedTriple: Set<UInt16> = []
+        private var noBlockClose = false
+        private var noAngleClose = false
+        private var interpolationOffBefore = 0
+        /// A shell's open `$(` on the line that ends at `shellLineEnd`.
+        private var shellDepth = 0
+        private var shellLineEnd = -1
+        /// A shell's open `((` (arithmetic) on the line that ends at
+        /// `arithmeticLineEnd`: a `<<` there is a shift.
+        private var arithmeticDepth = 0
+        private var arithmeticLineEnd = -1
+        /// The line (by its end) on which a `[` right after a `/` is still
+        /// open (`slashClass`), and the unit a `\` in it escapes.
+        private var slashClassLineEnd = -1
+        private var slashClassEscaped = -1
+        /// The line (by its end) on which a regex literal did not close:
+        /// no later one on that line is tried.
+        private var regexFailedLineEnd = -1
+        /// Here-document bodies found so far, in order, and the first one
+        /// that does not end before the walk.
+        private var heredocBodies: [Range<Int>] = []
+        private var heredocCursor = 0
+        /// The opener line (by its end) of the last body found, and where
+        /// the next body of that line starts (`cat <<A <<B`: B's after A's).
+        private var heredocLineEnd = -1
+        private var heredocNextStart = 0
+        private var terminators: HeredocTerminators?
+        private var cachedFrom = -1
+        private var cachedEnd = -1
+        private var cachedStartLineEnd = -1
+        private var cachedStart = 0
+
+        private static let doubleQuote: UInt16 = 0x22, singleQuote: UInt16 = 0x27, backtick: UInt16 = 0x60
+        private static let slash: UInt16 = 0x2F, star: UInt16 = 0x2A, hash: UInt16 = 0x23, dash: UInt16 = 0x2D
+        private static let backslash: UInt16 = 0x5C, colon: UInt16 = 0x3A, dollar: UInt16 = 0x24
+        private static let openParen: UInt16 = 0x28, closeParen: UInt16 = 0x29
+        private static let openBrace: UInt16 = 0x7B, closeBrace: UInt16 = 0x7D, openBracket: UInt16 = 0x5B
+        private static let closeBracket: UInt16 = 0x5D
+        private static let less: UInt16 = 0x3C, greater: UInt16 = 0x3E, tab: UInt16 = 0x09
+
+        init(units: [UInt16], style: CodeCommentStyle) {
+            self.units = units
+            self.style = style
+        }
+
+        mutating func run() {
+            var index = 0
+            while index < units.count {
+                if let end = string(at: index) {
+                    strings.append(NSRange(location: index, length: end - index))
+                    stringSet.insert(integersIn: index..<end)
+                    index = end
+                    continue
+                }
+                if !style.isEmpty, let end = comment(at: index) {
+                    comments.insert(integersIn: index..<end)
+                    index = end
+                    continue
+                }
+                if style.contains(.regexLiterals), let end = regexLiteral(at: index) {
+                    index = end
+                    continue
+                }
+                if style.contains(.heredocs), units[index] == Self.less, !inHeredocBody(index) {
+                    noteHeredoc(at: index)
+                }
+                if style.contains(.block) { trackSlashClass(at: index) }
+                if style.contains(.hashShell) { trackShellParens(at: index) }
+                index += 1
+            }
+        }
+
+        /// The old handling for the doubtful openers: a comment to the
+        /// line's end where no string and no comment of the walk overlaps it.
+        mutating func keepDoubtfulComments() {
+            var kept = IndexSet()
+            for start in doubtful {
+                let range = start..<lineEnd(from: start)
+                guard !range.isEmpty, !stringSet.intersects(integersIn: range),
+                      !comments.intersects(integersIn: range) else { continue }
+                kept.insert(integersIn: range)
+            }
+            comments.formUnion(kept)
+        }
+
+        // MARK: Strings
+
+        /// The end (past its closing quote) of the string opening at `index`.
+        private mutating func string(at index: Int) -> Int? {
+            let unit = units[index]
+            guard unit == Self.doubleQuote || unit == Self.singleQuote
+                    || (unit == Self.backtick && style.contains(.backticks)) else { return nil }
+            if style.contains(.tripleQuotes), unit != Self.backtick, index + 2 < units.count,
+               units[index + 1] == unit, units[index + 2] == unit, !unmatchedTriple.contains(unit) {
+                if let close = findTriple(unit, from: index + 3) { return close + 3 }
+                unmatchedTriple.insert(unit)
+            }
+            if unit == Self.doubleQuote, style.contains(.interpolation), index >= interpolationOffBefore,
+               let end = interpolatedString(from: index) {
+                return end
+            }
+            if let body = heredocBody(containing: index) {
+                // Ends inside the body or is none. Not remembered as
+                // unmatched: a match after the body still closes a quote
+                // there; and none in the rest of the body means no later
+                // quote of this kind in it searches again.
+                var at = index + 1
+                while at < body.upperBound, units[at] != unit { at += 1 }
+                return at < body.upperBound ? at + 1 : nil
+            }
+            guard !unmatched.contains(unit) else { return nil }
+            if let close = find(unit, from: index + 1) { return close + 1 }
+            unmatched.insert(unit)
+            return nil
+        }
+
+        /// A `"…"` holding `${…}` that closes on its line, quotes inside it
+        /// included; nil without `${` (the plain string decides) or when it
+        /// does not close on the line (then nothing more on that line tries).
+        private mutating func interpolatedString(from start: Int) -> Int? {
+            let end = lineEnd(from: start)
+            var at = start + 1
+            var interpolated = false
+            while at < end {
+                let unit = units[at]
+                if unit == Self.doubleQuote { return interpolated ? at + 1 : nil }
+                if unit == Self.dollar, at + 1 < end, units[at + 1] == Self.openBrace {
+                    interpolated = true
+                    var depth = 1
+                    at += 2
+                    while at < end, depth > 0 {
+                        let inner = units[at]
+                        if inner == Self.openBrace {
+                            depth += 1
+                        } else if inner == Self.closeBrace {
+                            depth -= 1
+                        } else if inner == Self.doubleQuote || inner == Self.singleQuote {
+                            var close = at + 1
+                            while close < end, units[close] != inner { close += 1 }
+                            guard close < end else { break }
+                            at = close
+                        }
+                        at += 1
+                    }
+                    if depth > 0 { break }
+                    continue
+                }
+                at += 1
+            }
+            interpolationOffBefore = end
+            return nil
+        }
+
+        // MARK: Comments
+
+        /// The end of the comment opening at `index`, if one does.
+        private mutating func comment(at index: Int) -> Int? {
+            let unit = units[index]
+            let next: UInt16 = index + 1 < units.count ? units[index + 1] : 0
+            if style.contains(.heredocs), inHeredocBody(index) { return nil }
+            switch unit {
+            case Self.slash where next == Self.slash && style.contains(.slashes):
+                return escapedOrURL(index) ? nil : lineEnd(from: index)
+            case Self.slash where next == Self.star && style.contains(.block):
+                guard !escapedOrURL(index), !noBlockClose, !insideSlashClass(index) else { return nil }
+                if let close = findPair(Self.star, Self.slash, from: index + 2) { return close + 2 }
+                noBlockClose = true
+                return nil
+            case Self.less where next == Self.hash && style.contains(.angleBlock) && !noAngleClose:
+                if let close = findPair(Self.hash, Self.greater, from: index + 2) { return close + 2 }
+                noAngleClose = true
+                return nil
+            case Self.hash where style.contains(.hash):
+                switch hashOpening(at: index, next: next) {
+                case .comment: return lineEnd(from: index)
+                case .doubtful: noteDoubtful(index)
+                case .nothing: break
+                }
+                return nil
+            case Self.dash where next == Self.dash && style.contains(.dashes):
+                if style.contains(.dashOperators), insideOperator(index) { return nil }
+                return lineEnd(from: index)
+            default:
+                return nil
+            }
+        }
+
+        private mutating func hashOpening(at index: Int, next: UInt16) -> Opening {
+            let previous: UInt16? = index > 0 ? units[index - 1] : nil
+            let lineStart = previous.map(Self.isTerminator) ?? true
+            let afterBlank = previous.map(Self.isBlank) ?? false
+            if style.contains(.hashAttribute), next == Self.openBracket { return .nothing }
+            if style.contains(.prompt), firstOnLine(index) { return .doubtful }
+            if style.contains(.hashShell) {
+                // Inside a word first: `$((2#101))` and `$(echo a#b)` hold no
+                // comment however deep in `$( … )` they stand.
+                let separator = previous.map { [0x3B, 0x7C, 0x26, 0x28].contains($0) } ?? false   // ; | & (
+                guard lineStart || afterBlank || separator else { return .nothing }
+                if shellDepth > 0, lineEnd(from: index) == shellLineEnd { return .doubtful }
+                return .comment
+            }
+            if style.contains(.hashSQL) {
+                let alone = next == 0 || Self.isBlank(next) || Self.isTerminator(next)
+                return firstOnLine(index) || (afterBlank && alone) ? .comment : .nothing
+            }
+            if style.contains(.hashMake) {
+                if previous == Self.backslash { return .nothing }
+                guard units[startOfLine(index)] == Self.tab else { return .comment }
+                return lineStart || afterBlank ? .comment : .nothing
+            }
+            if style.contains(.hashPerl) {
+                let separator = previous.map { [0x3B, 0x7B, 0x7D, 0x28, 0x29, 0x2C].contains($0) } ?? false
+                return lineStart || afterBlank || separator ? .comment : .nothing
+            }
+            if style.contains(.hashAfterSpace) { return lineStart || afterBlank ? .comment : .nothing }
+            return .comment
+        }
+
+        private mutating func noteDoubtful(_ index: Int) {
+            guard index >= doubtfulLineEnd else { return }
+            doubtful.append(index)
+            doubtfulLineEnd = lineEnd(from: index)
+        }
+
+        /// `/` right after `\` (an escaped slash in a regex), or the `//` of
+        /// a URL outside a string: right after a scheme's `:` and followed by
+        /// the URL's next character (`https://x`). A URL never has a blank or
+        /// the line's end right after `://`, so `default:// fall` is a label
+        /// and a comment; and `/*` after a `:` (`case X:/* c */`) is no URL.
+        private func escapedOrURL(_ index: Int) -> Bool {
+            if index > 0, units[index - 1] == Self.backslash { return true }
+            guard index >= 2, units[index - 1] == Self.colon,
+                  index + 2 < units.count, units[index + 1] == Self.slash,
+                  !Self.isBlank(units[index + 2]), !Self.isTerminator(units[index + 2]) else { return false }
+            var at = index - 2
+            while at >= 0, Self.isSchemeCharacter(units[at]) { at -= 1 }
+            let first = at + 1
+            guard first < index - 1, Self.isLetter(units[first]) else { return false }
+            return at < 0 || !(Self.isLetter(units[at]) || Self.isDigit(units[at]) || units[at] == 0x5F)
+        }
+
+        /// Haskell's lexing: dashes touching another symbol make an operator.
+        private func insideOperator(_ index: Int) -> Bool {
+            if index > 0, Self.isOperatorSymbol(units[index - 1]) || units[index - 1] == Self.dash { return true }
+            var at = index
+            while at < units.count, units[at] == Self.dash { at += 1 }
+            return at < units.count && Self.isOperatorSymbol(units[at])
+        }
+
+        private mutating func trackShellParens(at index: Int) {
+            let unit = units[index]
+            let next: UInt16 = index + 1 < units.count ? units[index + 1] : 0
+            if unit == Self.dollar, next == Self.openParen {
+                let end = lineEnd(from: index)
+                if end != shellLineEnd { shellDepth = 0; shellLineEnd = end }
+                shellDepth += 1
+            } else if unit == Self.closeParen, shellDepth > 0, lineEnd(from: index) == shellLineEnd {
+                shellDepth -= 1
+            }
+            // Arithmetic, `$(( … ))` or `(( … ))`, on its line.
+            if unit == Self.openParen, next == Self.openParen, index == 0 || units[index - 1] != Self.openParen {
+                let end = lineEnd(from: index)
+                if end != arithmeticLineEnd { arithmeticDepth = 0; arithmeticLineEnd = end }
+                arithmeticDepth += 1
+            } else if unit == Self.closeParen, next == Self.closeParen, arithmeticDepth > 0,
+                      lineEnd(from: index) == arithmeticLineEnd {
+                arithmeticDepth -= 1
+            }
+        }
+
+        // MARK: Regex literals
+
+        /// The end (past its flags) of the JavaScript regex literal at
+        /// `index`: a `/` where an expression begins (`regexMayStart`), to
+        /// the next `/` on its line that is neither escaped nor inside a
+        /// `[…]` class (`/[/*]/g`). Nil when it does not close on its line;
+        /// then no later `/` on that line is tried, so a line is scanned for
+        /// a closing at most once (`= /[/[/[…` would scan its rest again from
+        /// every `/`).
+        private mutating func regexLiteral(at index: Int) -> Int? {
+            guard units[index] == Self.slash, index + 1 < units.count,
+                  units[index + 1] != Self.slash, units[index + 1] != Self.star,
+                  regexMayStart(before: index) else { return nil }
+            let end = lineEnd(from: index)
+            guard end != regexFailedLineEnd else { return nil }
+            var at = index + 1
+            var inClass = false
+            while at < end {
+                let unit = units[at]
+                if unit == Self.backslash {
+                    at += 2
+                    continue
+                }
+                if inClass {
+                    if unit == Self.closeBracket { inClass = false }
+                } else if unit == Self.openBracket {
+                    inClass = true
+                } else if unit == Self.slash {
+                    at += 1
+                    while at < end, Self.isLetter(units[at]) { at += 1 }
+                    return at
+                }
+                at += 1
+            }
+            regexFailedLineEnd = end
+            return nil
+        }
+
+        /// Whether a `/` at `index` begins an expression (a regex) rather
+        /// than divides, by the token before it: at the block's start, after
+        /// an operator or an opening `(` `[` `{` `,` `;` `:`, or after a
+        /// keyword that takes an expression (`return /a/`). Never after a
+        /// name, a number, a quote, `)` `]` `}` or `++` / `--` (`a++ / 2 // c`
+        /// divides, and its comment stays one), and never after `<`: JSX's
+        /// `</a>` and `<A b={c} />` are tags, and reading their `/` as a regex
+        /// would hide a string or a `{/* comment */}` later on the line.
+        /// The token may stand on an earlier line, past blank lines and
+        /// comments: JavaScript inserts no semicolon before a `/`, so a line
+        /// that starts with one continues the line before it (`price` then
+        /// `/ count // per item` divides; `x = 1;` then `/re/.test(s)` is a
+        /// regex).
+        private func regexMayStart(before index: Int) -> Bool {
+            var at = index - 1
+            while at >= 0, Self.isBlank(units[at]) || Self.isTerminator(units[at]) || comments.contains(at) {
+                at -= 1
+            }
+            guard at >= 0 else { return true }
+            let previous = units[at]
+            // `a++ / 2`, `i-- / 2`: a postfix operator ends an operand.
+            if previous == 0x2B || previous == Self.dash { return !(at > 0 && units[at - 1] == previous) }
+            // ( , = : [ ! & | ? { ; * % ~ ^ >
+            if [0x28, 0x2C, 0x3D, 0x3A, 0x5B, 0x21, 0x26, 0x7C, 0x3F, 0x7B, 0x3B, 0x2A, 0x25, 0x7E, 0x5E,
+                0x3E].contains(previous) {
+                return true
+            }
+            guard Self.isWordCharacter(previous) else { return false }
+            var start = at
+            while start > 0, at - start + 1 < Self.longestRegexKeyword, Self.isWordCharacter(units[start - 1]) {
+                start -= 1
+            }
+            if start > 0, Self.isWordCharacter(units[start - 1]) { return false }
+            guard at > start else { return false }   // no keyword has one letter
+            return Self.regexKeywords.contains(Array(units[start...at]))
+        }
+
+        /// A `[` right after a `/` (or `/^`) opens a regex's class
+        /// (`/[/*]/`): code of these languages hardly ever has `/[` (an
+        /// Objective-C `y/[obj count]` is the one exception, and loses only a
+        /// `/*` inside its brackets). It stays open to its `]` on the line,
+        /// and a `/*` inside it opens
+        /// nothing — a regex the walk does not step over (after `)`:
+        /// `if (ok) /[/*]/.test(s)`; Swift's `/[/*]/`) cannot reach a later
+        /// `*/` from its class.
+        private mutating func trackSlashClass(at index: Int) {
+            // The unit after a `\` in the class is escaped (`\]` stays in
+            // it, `\\]` closes it), as in `regexLiteral`.
+            guard index != slashClassEscaped else { return }
+            let unit = units[index]
+            if unit == Self.openBracket, index > 0,
+               units[index - 1] == Self.slash || (index > 1 && units[index - 1] == 0x5E && units[index - 2] == Self.slash) {
+                slashClassLineEnd = lineEnd(from: index)
+            } else if unit == Self.backslash, insideSlashClass(index) {
+                slashClassEscaped = index + 1
+            } else if unit == Self.closeBracket {
+                slashClassLineEnd = -1
+            }
+        }
+
+        private mutating func insideSlashClass(_ index: Int) -> Bool {
+            slashClassLineEnd >= 0 && lineEnd(from: index) == slashClassLineEnd
+        }
+
+        private static let regexKeywords: Set<[UInt16]> = Set(
+            ["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
+             "yield", "await"].map { Array($0.utf16) })
+        private static let longestRegexKeyword = 10   // "instanceof"
+
+        // MARK: Here-documents
+
+        /// Records the body of a here-document whose `<<` (not `<<<`) is at
+        /// `index`: from the line after the opener's — after the previous
+        /// body of that line for a second one (`cat <<A <<B`) — to its
+        /// terminator line, the delimiter alone on a line (after tabs for
+        /// `<<-`). Nothing inside arithmetic on its line (`$(( a << b ))`,
+        /// `(( x <<= 1 ))` shift, even when a later line is `b`), and
+        /// nothing when the delimiter is no word or its terminator line
+        /// never comes: any other stray `<<` costs nothing.
+        private mutating func noteHeredoc(at index: Int) {
+            guard index + 2 < units.count, units[index + 1] == Self.less, units[index + 2] != Self.less,
+                  index == 0 || units[index - 1] != Self.less else { return }
+            let end = lineEnd(from: index)
+            guard arithmeticDepth == 0 || end != arithmeticLineEnd else { return }
+            var at = index + 2
+            let stripsTabs = at < end && units[at] == Self.dash
+            if stripsTabs { at += 1 }
+            while at < end, Self.isBlank(units[at]) { at += 1 }
+            guard let delimiter = heredocDelimiter(from: at, to: end) else { return }
+            let bodyStart = end == heredocLineEnd ? heredocNextStart : end + 1
+            guard bodyStart < units.count else { return }
+            if terminators == nil { terminators = HeredocTerminators(units) }
+            guard let bodyEnd = terminators?.terminatorEnd(delimiter, stripsTabs: stripsTabs, from: bodyStart)
+            else { return }
+            heredocBodies.append(bodyStart..<bodyEnd)
+            heredocLineEnd = end
+            heredocNextStart = bodyEnd + 1
+        }
+
+        /// The delimiter word at `start` with its quotes removed (`'EOF'`,
+        /// `"EOF"`, `\EOF` → `EOF`), up to a blank or one of `; & | ( ) < >`;
+        /// nil when empty, when a quote does not close, or when longer than
+        /// any line `HeredocTerminators` keeps. Reads at most that many units.
+        private func heredocDelimiter(from start: Int, to end: Int) -> [UInt16]? {
+            let longest = HeredocTerminators.longest
+            var word: [UInt16] = []
+            var at = start
+            while at < end, word.count <= longest {
+                let unit = units[at]
+                if Self.isBlank(unit) || [0x3B, 0x26, 0x7C, 0x28, 0x29, 0x3C, 0x3E].contains(unit) { break }
+                if unit == Self.singleQuote || unit == Self.doubleQuote {
+                    var close = at + 1
+                    while close < end, close - at <= longest + 1, units[close] != unit { close += 1 }
+                    guard close < end, units[close] == unit else { return nil }
+                    word.append(contentsOf: units[(at + 1)..<close])
+                    at = close + 1
+                } else if unit == Self.backslash, at + 1 < end {
+                    word.append(units[at + 1])
+                    at += 2
+                } else {
+                    word.append(unit)
+                    at += 1
+                }
+            }
+            return word.isEmpty || word.count > longest ? nil : word
+        }
+
+        /// The here-document body holding `index`, if one does. Asked in
+        /// walk order, so the cursor only moves forward.
+        private mutating func heredocBody(containing index: Int) -> Range<Int>? {
+            while heredocCursor < heredocBodies.count, heredocBodies[heredocCursor].upperBound <= index {
+                heredocCursor += 1
+            }
+            guard heredocCursor < heredocBodies.count, heredocBodies[heredocCursor].contains(index) else { return nil }
+            return heredocBodies[heredocCursor]
+        }
+
+        private mutating func inHeredocBody(_ index: Int) -> Bool { heredocBody(containing: index) != nil }
+
+        /// The block's lines by their text, made once per scan at the first
+        /// `<<`, so finding a terminator line is a lookup: a search from
+        /// every `<<` would run to the end of the block for each one that
+        /// has none (a run of `x << y` shifts).
+        private struct HeredocTerminators {
+            /// A longer line is no delimiter anyone writes; it is not kept.
+            static let longest = 64
+            private var starts: [Int] = []
+            private var ends: [Int] = []
+            /// Line numbers by the line's text: lines without leading tabs,
+            /// and lines with them by their text after the tabs.
+            private var exact: [[UInt16]: [Int]] = [:]
+            private var tabbed: [[UInt16]: [Int]] = [:]
+
+            init(_ units: [UInt16]) {
+                var start = 0
+                var at = 0
+                while true {
+                    guard at == units.count || Walk.isTerminator(units[at]) else {
+                        at += 1
+                        continue
+                    }
+                    let line = starts.count
+                    starts.append(start)
+                    ends.append(at)
+                    var text = start
+                    while text < at, units[text] == Walk.tab { text += 1 }
+                    if text < at, at - text <= Self.longest {
+                        let key = Array(units[text..<at])
+                        if text == start { exact[key, default: []].append(line) } else { tabbed[key, default: []].append(line) }
+                    }
+                    guard at < units.count else { break }
+                    at += 1
+                    start = at
+                }
+            }
+
+            /// The end of the first line starting at or after `from` that is
+            /// `delimiter` alone — after leading tabs too when `stripsTabs`.
+            func terminatorEnd(_ delimiter: [UInt16], stripsTabs: Bool, from: Int) -> Int? {
+                var line = firstLine(in: exact[delimiter], from: from)
+                if stripsTabs, let tabbedLine = firstLine(in: tabbed[delimiter], from: from) {
+                    line = min(line ?? tabbedLine, tabbedLine)
+                }
+                return line.map { ends[$0] }
+            }
+
+            private func firstLine(in lines: [Int]?, from: Int) -> Int? {
+                guard let lines else { return nil }
+                var low = 0, high = lines.count
+                while low < high {
+                    let mid = (low + high) / 2
+                    if starts[lines[mid]] < from { low = mid + 1 } else { high = mid }
+                }
+                return low < lines.count ? lines[low] : nil
+            }
+        }
+
+        // MARK: Searches
+
+        private func find(_ unit: UInt16, from index: Int) -> Int? {
+            var at = index
+            while at < units.count { if units[at] == unit { return at }; at += 1 }
+            return nil
+        }
+
+        private func findPair(_ first: UInt16, _ second: UInt16, from index: Int) -> Int? {
+            var at = index
+            while at + 1 < units.count {
+                if units[at] == first, units[at + 1] == second { return at }
+                at += 1
+            }
+            return nil
+        }
+
+        private func findTriple(_ unit: UInt16, from index: Int) -> Int? {
+            var at = index
+            while at + 2 < units.count {
+                if units[at] == unit, units[at + 1] == unit, units[at + 2] == unit { return at }
+                at += 1
+            }
+            return nil
+        }
+
+        /// Whether only blanks stand between the line's start and `index`.
+        private func firstOnLine(_ index: Int) -> Bool {
+            var at = index - 1
+            while at >= 0, Self.isBlank(units[at]) { at -= 1 }
+            return at < 0 || Self.isTerminator(units[at])
+        }
+
+        /// The line's end from `index` (its terminator, or the end), cached:
+        /// the walk asks for it again at every opener of a line.
+        private mutating func lineEnd(from index: Int) -> Int {
+            if cachedFrom >= 0, index >= cachedFrom, index <= cachedEnd { return cachedEnd }
+            var at = index
+            while at < units.count, !Self.isTerminator(units[at]) { at += 1 }
+            cachedFrom = index
+            cachedEnd = at
+            return at
+        }
+
+        /// The line's start from `index`, cached per line like its end: a
+        /// recipe line of a Makefile is asked for it at every `#`.
+        private mutating func startOfLine(_ index: Int) -> Int {
+            let end = lineEnd(from: index)
+            if end == cachedStartLineEnd { return cachedStart }
+            var at = index
+            while at > 0, !Self.isTerminator(units[at - 1]) { at -= 1 }
+            cachedStartLineEnd = end
+            cachedStart = at
+            return at
+        }
+
+        // MARK: Characters
+
+        /// What ends a line comment: ICU's line terminators, the characters
+        /// `.` does not match in the generic pattern.
+        private static func isTerminator(_ unit: UInt16) -> Bool {
+            unit == 0x0A || unit == 0x0D || unit == 0x0B || unit == 0x0C || unit == 0x85
+                || unit == 0x2028 || unit == 0x2029
+        }
+
+        private static func isBlank(_ unit: UInt16) -> Bool { unit == 0x20 || unit == 0x09 }
+        private static func isLetter(_ unit: UInt16) -> Bool { (0x41...0x5A).contains(unit) || (0x61...0x7A).contains(unit) }
+        private static func isDigit(_ unit: UInt16) -> Bool { (0x30...0x39).contains(unit) }
+        /// A character of a JavaScript name (`$` and `_` included; any
+        /// non-ASCII one but a line terminator counts, as a name is all it
+        /// can be outside a string).
+        private static func isWordCharacter(_ unit: UInt16) -> Bool {
+            isLetter(unit) || isDigit(unit) || unit == 0x5F || unit == 0x24 || (unit >= 0x80 && !isTerminator(unit))
+        }
+        private static func isSchemeCharacter(_ unit: UInt16) -> Bool {
+            isLetter(unit) || isDigit(unit) || unit == 0x2B || unit == 0x2E || unit == 0x2D   // + . -
+        }
+        private static func isOperatorSymbol(_ unit: UInt16) -> Bool {
+            // ! # $ % & * + . / < = > ? @ \ ^ | ~ :
+            [0x21, 0x23, 0x24, 0x25, 0x26, 0x2A, 0x2B, 0x2E, 0x2F, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x5C, 0x5E, 0x7C,
+             0x7E, 0x3A].contains(unit)
+        }
+    }
 }
 
 // MARK: - Read-only NSTextView configuration
@@ -3169,7 +3983,7 @@ enum BlockHeightMeasurer {
                 // A title with formulas needs the engine (v1.15): without it,
                 // the row gets the title's height with the formulas' source
                 // as an estimate (the row reports anyway) and no string.
-                let attributed = renderer.renderHeader(title, level: level)
+                let attributed = renderer.renderHeading(title, level: level, row: block.itemHeading)
                 let deferred = math == nil && BlockTextConverter.needsMath(attributed)
                 let heading = headingRow(attributed, level: level, renderer: renderer,
                                          contentWidth: column, math: engine)
@@ -3465,8 +4279,8 @@ enum BlockHeightMeasurer {
                     + exactHeight(text: ns, width: BlockLayout.Alert.bodyWidth(contentWidth: column))
 
             case .heading(let level, let title, _):
-                let heading = headingRow(renderer.renderHeader(title, level: level), level: level,
-                                         renderer: renderer, contentWidth: column, math: math,
+                let heading = headingRow(renderer.renderHeading(title, level: level, row: block.itemHeading),
+                                         level: level, renderer: renderer, contentWidth: column, math: math,
                                          built: reusing[block.id])
                 converted[block.id] = heading.string
                 heights[index] = heading.height

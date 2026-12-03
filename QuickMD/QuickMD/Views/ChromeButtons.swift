@@ -36,6 +36,14 @@ struct HeadingBlockView: View {
     /// Reading Mode: no copy button; the title keeps its reserved strip
     /// (`Metrics.titleTrailingPadding`), so nothing re-wraps.
     var isReadingMode: Bool = false
+    /// The heading opens a section (`MarkdownBlock.sectionLevel`): a
+    /// heading a list item owns (1.17, T5b) opens none, so it has no copy
+    /// button — it would copy nothing. Its strip stays, as in Reading Mode.
+    var opensSection: Bool = true
+    /// A list item's heading row (`MarkdownBlock.itemHeading`: `1. # Title`,
+    /// its marker in the heading's style): drawn with the title
+    /// (`MarkdownRenderer.renderHeading`).
+    var itemHeading: MarkdownRenderer.ItemHeadingRow? = nil
     /// Folding (v1.17): nil for a heading whose section holds nothing (no
     /// chevron at all).
     var fold: Fold? = nil
@@ -58,7 +66,7 @@ struct HeadingBlockView: View {
         // The same string the selection copies: `MarkdownView.selectableText`
         // converts this exact `renderHeader` output through the same converter.
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
-        let headingAttr = renderer.renderHeader(title, level: level)
+        let headingAttr = renderer.renderHeading(title, level: level, row: itemHeading)
         let headerFont = renderer.headerAppKitFont(level: level)
         // The title's first baseline from the fonts it is set in (a code
         // span is smaller, 13/14) and its formulas — the same call the
@@ -69,7 +77,7 @@ struct HeadingBlockView: View {
         // The fold chevron and hint, on the first line's capitals.
         let foldCentreY = Metrics.Fold.centreY(titleTopInset: geometry.titleTopInset,
                                                titleFirstBaseline: firstBaseline, capHeight: headerFont.capHeight)
-        let showsCopyButton = Metrics.showsCopyButton(isReadingMode: isReadingMode)
+        let showsCopyButton = opensSection && Metrics.showsCopyButton(isReadingMode: isReadingMode)
         // What the chevron is called: the heading's text as its view shows
         // it, formulas left out (as a `<details>` control speaks its caption).
         let spokenTitle = fold == nil ? "" : DocumentContainers.spokenCaption(
@@ -83,7 +91,7 @@ struct HeadingBlockView: View {
             contentVersion: contentVersion,
             searchTerm: searchText,
             focusedOccurrence: focusedOccurrence,
-            cacheScope: "\(level)|\(title)",
+            cacheScope: itemHeading.map { "\(level)|\(title)|\($0.glyphs)|\($0.lead)|\($0.textX)" } ?? "\(level)|\(title)",
             // Formulas typeset at the heading's size (v1.15) — the
             // conversion `BlockTextConverter.headingTitle` gives the
             // measurer and the selection.
