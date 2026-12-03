@@ -4411,8 +4411,15 @@ struct MarkdownBlockParser: Sendable {
             }
             // Among a definition list's lines the container a footnote
             // definition counts from is the last definition's text (or a list
-            // item's inside it, whichever is further in).
+            // item's inside it, whichever is further in) — while the lines
+            // still reach it: the first line after a blank one left of it is
+            // no longer the definition's (`Term⏎:   def⏎⏎x⏎␣␣␣␣[^1]: n` is
+            // "x [^1]: n", lazy text; until the review the column stayed).
             let itemColumn = nesting.contentColumn(owning: line)
+            if let column = definitionColumn, index > 0, MarkdownRenderer.isBlankLine(allLines[index - 1]),
+               !MarkdownRenderer.isBlankLine(line), MarkdownBlockParser.indentColumns(line) < column {
+                definitionColumn = nil
+            }
             if let column = MarkdownBlockParser.definitionTextColumn(of: line, itemColumn: itemColumn) {
                 definitionColumn = column
             }

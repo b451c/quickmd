@@ -744,6 +744,19 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(lazy.last, String(repeating: "─", count: 32) + "\n1. A lazy\n2. B")
     }
 
+    /// A definition's text column counts only while the lines reach it: the
+    /// first line after a blank one left of it ends it, so an indented
+    /// footnote definition under a later paragraph is that paragraph's lazy
+    /// text (`x [^1]: n`, as without the list above), not a note.
+    func testADefinitionsColumnEndsWithItsLines() {
+        XCTAssertEqual(drawnBlocks("Term\n:   def\n\nx\n    [^1]: n\n\ny[^1]").dropFirst().first, "x [^1]: n")
+        XCTAssertEqual(drawnBlocks("Term\n: def\n\nx\n    [^1]: n\n\ny[^1]").dropFirst().first, "x [^1]: n")
+        XCTAssertEqual(drawnBlocks("x\n    [^1]: n\n\ny[^1]").first, "x [^1]: n", "without the list")
+        // Still the definition's while its lines reach it.
+        XCTAssertEqual(drawnBlocks("x[^1]\n\nTerm\n:   def\n    more\n    [^1]: n").last,
+                       String(repeating: "─", count: 32) + "\n1. n")
+    }
+
     /// The sweep behind the pin above: three definitions written one under
     /// another at every indent 0…8 under every container — the top level,
     /// an item, a nested item, an ordered item whose text is 4 columns in,
