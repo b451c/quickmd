@@ -1394,15 +1394,180 @@ final class RightToLeftListItemTests: XCTestCase {
         }
     }
 
-    /// Measured = drawn for the rows of those items, in every script, both
-    /// spacings, 100 % and 125 %: the direction is in the string the view
-    /// and the measurer both lay out.
-    func testTheMeasurerAgreesWithTheViewForRightToLeftItems() {
+    /// Ten notes in `words`' script, every one cited (so each ends with its
+    /// ↩): two-digit numbers (the hang of the widest number), one note long
+    /// enough to wrap, one with a later paragraph.
+    private static func notes(_ words: [String]) -> String {
+        let long = Array(repeating: words[1], count: 24).joined(separator: " ")
+        let definitions = (1...10).map { number -> String in
+            switch number {
+            case 2: return "[^2]: \(long)"
+            case 3: return "[^3]: \(words[4]) \(words[5])\n\n    \(words[6]) \(words[7])"
+            default: return "[^\(number)]: \(words[number % words.count]) \(words[2])"
+            }
+        }
+        return "Text" + (1...10).map { "[^\($0)]" }.joined() + ".\n\n" + definitions.joined(separator: "\n") + "\n"
+    }
+
+    /// The footnote list of `markdown` as the view draws it, at `width`.
+    private func drawnList(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat, width: CGFloat,
+                           math: MathRendering = .none) -> NSAttributedString? {
+        let theme = theme(spacing)
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                   contentWidth: width, math: math)
+        return blocks.last(where: \.isFootnoteList).flatMap { measured.converted[$0.id] }
+    }
+
+    /// Where a list's lines that start without a prefix (a note's later
+    /// paragraph) start, and per ↩: its x and the rightmost x of every
+    /// other glyph on its line.
+    private func laterLinesAndArrows(of string: NSAttributedString, width: CGFloat)
+        -> (later: [CGFloat], arrows: [(x: CGFloat, others: CGFloat)]) {
+        let view = DrawnLines.laidOut(string, width: width)
+        guard let layoutManager = view.layoutManager else { return ([], []) }
+        let text = string.string as NSString
+        func glyph(_ character: Int) -> Int { layoutManager.glyphIndexForCharacter(at: character) }
+        func x(_ character: Int) -> CGFloat {
+            layoutManager.location(forGlyphAt: glyph(character)).x
+                + layoutManager.lineFragmentRect(forGlyphAt: glyph(character), effectiveRange: nil).minX
+        }
+        func isInk(_ character: Int) -> Bool {
+            guard let scalar = Unicode.Scalar(text.character(at: character)) else { return false }
+            return !CharacterSet.whitespacesAndNewlines.contains(scalar) && scalar.value != 0x2060
+        }
+        var later: [CGFloat] = []
+        var arrows: [(x: CGFloat, others: CGFloat)] = []
+        var location = 0
+        while location < text.length {
+            let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
+            location = NSMaxRange(paragraph)
+            if let first = (paragraph.location..<NSMaxRange(paragraph)).first(where: isInk),
+               let scalar = Unicode.Scalar(text.character(at: first)), CharacterSet.letters.contains(scalar) {
+                var line = NSRange()
+                _ = layoutManager.lineFragmentRect(forGlyphAt: glyph(first), effectiveRange: &line)
+                let characters = layoutManager.characterRange(forGlyphRange: line, actualGlyphRange: nil)
+                later.append((characters.location..<NSMaxRange(characters)).filter(isInk).map(x).min() ?? 0)
+            }
+            for index in paragraph.location..<NSMaxRange(paragraph) where text.character(at: index) == 0x21A9 {
+                var line = NSRange()
+                _ = layoutManager.lineFragmentRect(forGlyphAt: glyph(index), effectiveRange: &line)
+                let characters = layoutManager.characterRange(forGlyphRange: line, actualGlyphRange: nil)
+                let others = (characters.location..<NSMaxRange(characters)).filter { $0 != index && isInk($0) }
+                arrows.append((x(index), others.map(x).max() ?? 0))
+            }
+        }
+        return (later, arrows)
+    }
+
+    /// A Hebrew and an Arabic NOTE are drawn as an English one, as an item
+    /// is: the number at the same place, LEFT of the text; the text from the
+    /// note's text column (the hang of the widest number); a wrapped line and
+    /// a later paragraph from that column too; the ↩ at the end of the last
+    /// line, right of everything on it, where the English note has it. Before,
+    /// a note starting in Hebrew or Arabic ran right to left: its number at
+    /// the line's right end, the ↩ at its left. Both spacings, 100 % and 125 %.
+    func testAHebrewOrArabicNoteIsDrawnAsAnEnglishOne() throws {
+        for spacing in BodySpacing.allCases {
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                let width = 320 * zoom
+                let english = try XCTUnwrap(drawnList(Self.notes(Self.scripts[0].words), spacing, zoom: zoom, width: width))
+                let englishNotes = items(of: english, width: width)
+                let englishRest = laterLinesAndArrows(of: english, width: width)
+                XCTAssertEqual(englishNotes.count, 10, "every note found: \(spacing) @\(zoom)")
+                XCTAssertEqual(englishNotes.filter { !$0.wrapXs.isEmpty }.count, 1, "one note wraps")
+                XCTAssertEqual(englishRest.later.count, 1, "one later paragraph")
+                XCTAssertEqual(englishRest.arrows.count, 10, "a ↩ per note")
+                for (name, words) in Self.scripts.dropFirst() {
+                    let label = "\(name) \(spacing) @\(zoom)"
+                    let list = try XCTUnwrap(drawnList(Self.notes(words), spacing, zoom: zoom, width: width), label)
+                    let drawn = items(of: list, width: width)
+                    XCTAssertEqual(drawn.count, englishNotes.count, label)
+                    for (index, (note, twin)) in zip(drawn, englishNotes).enumerated() {
+                        XCTAssertEqual(note.markerX, twin.markerX, accuracy: 0.5, "number of note \(index + 1): \(label)")
+                        XCTAssertEqual(note.textX, twin.textX, accuracy: 0.5, "text of note \(index + 1): \(label)")
+                        XCTAssertLessThan(note.markerMaxX, note.textX, "number left of the text \(index + 1): \(label)")
+                        XCTAssertEqual(note.wrapXs.isEmpty, twin.wrapXs.isEmpty, "note \(index + 1) wraps: \(label)")
+                        for x in note.wrapXs {
+                            XCTAssertEqual(x, twin.textX, accuracy: 0.5, "wrapped line at the column \(index + 1): \(label)")
+                        }
+                    }
+                    let column = englishNotes.map(\.textX)
+                    XCTAssertLessThanOrEqual((column.max() ?? 0) - (column.min() ?? 0), 0.5, "one text column: \(label)")
+                    let rest = laterLinesAndArrows(of: list, width: width)
+                    XCTAssertEqual(rest.later.count, 1, label)
+                    for (x, twin) in zip(rest.later, englishRest.later) {
+                        XCTAssertEqual(x, twin, accuracy: 0.5, "the later paragraph at the column: \(label)")
+                    }
+                    XCTAssertEqual(rest.arrows.count, 10, label)
+                    for (index, arrow) in rest.arrows.enumerated() {
+                        XCTAssertGreaterThan(arrow.x, arrow.others, "↩ \(index + 1) right of its line's text: \(label)")
+                    }
+                }
+                for (index, arrow) in englishRest.arrows.enumerated() {
+                    XCTAssertGreaterThan(arrow.x, arrow.others, "↩ \(index + 1), English: \(spacing) @\(zoom)")
+                }
+            }
+        }
+    }
+
+    /// What a note draws besides its text is drawn as before — a display
+    /// formula's line and a code block's lines (a note draws its code as
+    /// plain lines) have no right-to-left letter, so they ran left to right
+    /// before too: in a Hebrew note they stand where the English twin's do,
+    /// the code line at the note's text column, and the formula's line keeps
+    /// its alignment.
+    func testANotesFormulaAndCodeLinesAreDrawnAsBefore() throws {
+        let math = MathRendering(inlineImage: { _, _, _ in NSImage(size: NSSize(width: 24, height: 12)) },
+                                 displayHeight: { _, _, _ in 40 })
+        func note(_ first: String, _ second: String) -> String {
+            "Text[^1].\n\n[^1]: \(first) \(second)\n\n    $$x^2$$\n\n    ```\n    let value = 1\n    ```\n"
+        }
+        for spacing in BodySpacing.allCases {
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                let width = 320 * zoom
+                var drawn: [[(text: String, x: CGFloat, alignment: NSTextAlignment)]] = []
+                var column: CGFloat?
+                for words in [Self.scripts[0].words, Self.scripts[1].words] {
+                    let list = try XCTUnwrap(drawnList(note(words[0], words[1]), spacing, zoom: zoom, width: width,
+                                                       math: math))
+                    // The note's text column: where the English note's text starts.
+                    if column == nil { column = DrawnLines.x(of: words[0], in: list, width: width) }
+                    var lines: [(text: String, x: CGFloat, alignment: NSTextAlignment)] = []
+                    for line in DrawnLines.of(list, width: width)
+                    where line.text.contains("\u{FFFC}") || line.text.contains("let value") {
+                        let style = list.attribute(.paragraphStyle, at: line.paragraph, effectiveRange: nil)
+                            as? NSParagraphStyle
+                        lines.append((line.text, line.x, style?.alignment ?? .natural))
+                    }
+                    drawn.append(lines)
+                }
+                let label = "\(spacing) @\(zoom)"
+                XCTAssertEqual(drawn[0].count, 2, "the formula's line and the code line: \(label) \(drawn[0])")
+                XCTAssertEqual(drawn[1].map(\.text), drawn[0].map(\.text), label)
+                for (hebrew, english) in zip(drawn[1], drawn[0]) {
+                    XCTAssertEqual(hebrew.x, english.x, accuracy: 0.5, "\(english.text): \(label)")
+                    XCTAssertEqual(hebrew.alignment, english.alignment, "\(english.text): \(label)")
+                }
+                let code = drawn.flatMap { $0 }.filter { $0.text.contains("let value") }
+                XCTAssertEqual(code.count, 2, label)
+                for line in code {
+                    XCTAssertEqual(line.x, column ?? -1, accuracy: 0.5, "the code line at the note's column: \(label)")
+                }
+            }
+        }
+    }
+
+    /// Measured = drawn for the rows of those items and notes, in every
+    /// script, both spacings, 100 % and 125 %: the direction is in the
+    /// string the view and the measurer both lay out.
+    func testTheMeasurerAgreesWithTheViewForRightToLeftItemsAndNotes() {
         for (name, words) in Self.scripts {
             for spacing in BodySpacing.allCases {
                 for zoom in [1.0, 1.25] as [CGFloat] {
                     let width = 320 * zoom
-                    let (blocks, measured) = rows(Self.document(words), spacing, zoom: zoom, width: width)
+                    let (blocks, measured) = rows(Self.document(words) + "\n\n" + Self.notes(words), spacing,
+                                                  zoom: zoom, width: width)
                     var checked = 0
                     for (index, block) in blocks.enumerated() {
                         guard let string = measured.converted[block.id] else { continue }

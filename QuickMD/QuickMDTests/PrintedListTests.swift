@@ -1101,14 +1101,16 @@ final class PrintedListTests: XCTestCase {
     /// the others: printed line by line as the window breaks it, every line
     /// starts and ends where the window's does (one flat `Text`, as print
     /// drew it before 1.17, wraps in the whole column: 13 lines for the
-    /// window's 15 here). The rhythm measures it with its style; the
-    /// left-to-right items and notes around it still hang. An Arabic or
-    /// Hebrew LIST ITEM is a left-to-right paragraph in the window since
-    /// 1.17 (`MarkdownRenderer.applyHangingIndent`, as GitHub's list item):
-    /// it hangs on paper too, its text behind a left-to-right mark so its
-    /// `Text` keeps the window's order, and its lines start and end where the
-    /// window's do. Bullets, a task, an ordered item, a nested item, Hebrew,
-    /// and notes on the list print draws.
+    /// window's 15 here). The rhythm measures it with its style. An Arabic or
+    /// Hebrew LIST ITEM or NOTE is a left-to-right paragraph in the window
+    /// since 1.17 (`MarkdownRenderer.applyHangingIndent`, as GitHub's list
+    /// item; `FootnoteHang` for a note): it hangs on paper too, its text
+    /// behind a left-to-right mark so its `Text` keeps the window's order,
+    /// and its lines start and end where the window's do. Bullets, a task,
+    /// an ordered item, a nested item, Hebrew, and notes on the list print
+    /// draws. The right-to-left path stays for an indented paragraph that
+    /// keeps the natural direction (a code line of a quote's box that starts
+    /// in Arabic): an Arabic paragraph with such a style, by lines.
     @MainActor
     func testARightToLeftItemOrNotePrintsAsTheWindowDrawsIt() throws {
         let documents = [
@@ -1121,15 +1123,15 @@ final class PrintedListTests: XCTestCase {
                 guard case .text(let attributed) = block.content else { continue }
                 let before = rightToLeft, hungBefore = hungRightToLeftText
                 let label = String(markdown.prefix(12))
-                // The pieces: a right-to-left paragraph is never hung; it is
-                // drawn line by line as the window breaks it.
+                // The pieces: every item and note hangs; nothing of these
+                // documents takes the right-to-left path (drawn by lines).
                 var drawnByLines = 0
                 for piece in PrintedText.pieces(of: attributed) ?? [] {
                     switch piece {
                     case .hanging(let hanging):
                         let text = String(hanging.text.characters)
                         if text.contains("هذه") || text.contains("זוהי") {
-                            // An item: left to right, as the window lays it out.
+                            // An item or a note: left to right, as the window lays it out.
                             XCTAssertEqual(text.first, "\u{200E}", "\(label): a left-to-right mark first")
                             hungRightToLeftText += 1
                         }
@@ -1164,8 +1166,8 @@ final class PrintedListTests: XCTestCase {
                         guard location < string.length else { break }
                     }
                 }
-                XCTAssertEqual(drawnByLines + hungRightToLeftText - hungBefore, rightToLeft - before,
-                               "\(label): every right-to-left note by lines, every item hung")
+                XCTAssertEqual(drawnByLines, 0, "\(label): no item or note by lines")
+                XCTAssertEqual(hungRightToLeftText - hungBefore, rightToLeft - before, "\(label): every one hung")
                 // The ink of the lists and the notes (the citing paragraph
                 // is plain prose): every line starts and ends where the
                 // window's does.
@@ -1182,8 +1184,26 @@ final class PrintedListTests: XCTestCase {
             }
         }
         XCTAssertEqual(rightToLeft, 6, "six right-to-left paragraphs: three items, an ordered item, two notes")
-        XCTAssertEqual(hungRightToLeftText, 4, "the three items and the ordered item hang, left to right")
+        XCTAssertEqual(hungRightToLeftText, 6, "the three items, the ordered item and the two notes hang")
         XCTAssertGreaterThanOrEqual(leftToRight, 4, "the left-to-right items and notes still hang")
+        // The right-to-left path: an indented Arabic paragraph whose style
+        // keeps the natural direction is never hung; each window line is
+        // printed behind a right-to-left mark.
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = 12
+        style.headIndent = 12
+        var indented = AttributedString(Self.arabic + "\n")
+        indented.mergeAttributes(try AttributeContainer([.paragraphStyle: style], including: \.appKit))
+        let pieces = try XCTUnwrap(PrintedText.pieces(of: indented), "an indented right-to-left paragraph")
+        let byLines = pieces.compactMap { piece -> AttributedString? in
+            if case .rightToLeft(let paragraph) = piece { return paragraph } else { return nil }
+        }
+        guard byLines.count == 1, let paragraph = byLines.first else {
+            return XCTFail("one right-to-left piece: \(pieces)")
+        }
+        let lines = PrintedText.windowLines(of: paragraph, width: Self.column)
+        XCTAssertGreaterThan(lines.count, 1, "the paragraph wraps")
+        XCTAssertTrue(lines.allSatisfy { $0.text.characters.first == "\u{200F}" }, "a right-to-left mark first")
     }
 
     /// Only a strong right-to-left LETTER (or a right-to-left / Arabic letter
@@ -2004,17 +2024,23 @@ final class RightToLeftPrintedItemTests: XCTestCase {
         return words
     }
 
-    /// A bullet, a numbered and a task item whose text starts in Hebrew, and
-    /// one in Arabic: on the printed page the marker is left of the text, the
-    /// tagged words follow in the window's left-to-right order (zq01 before
-    /// zq02), and the text starts where an English twin's does.
+    /// A bullet, a numbered and a task item whose text starts in Hebrew, one
+    /// in Arabic, and a Hebrew and an Arabic footnote: on the printed page the
+    /// marker (the note's number) is left of the text, the tagged words
+    /// follow in the window's left-to-right order (zq01 before zq02), and the
+    /// text starts where an English twin's does.
     @MainActor
-    func testARightToLeftItemPrintsItsMarkerLeftOfItsText() async throws {
-        let cases: [(marker: String, first: String)] = [("-", "שלום"), ("1.", "שלום"), ("- [ ]", "שלום"), ("-", "مرحبا")]
-        for (marker, first) in cases {
+    func testARightToLeftItemOrNotePrintsItsMarkerLeftOfItsText() async throws {
+        let item = { (marker: String, words: String) in "\(marker) \(words)\n" }
+        let note = { (_: String, words: String) in "Cited[^1].\n\n[^1]: \(words)\n" }
+        let cases: [(document: (String, String) -> String, marker: String, first: String)] = [
+            (item, "-", "שלום"), (item, "1.", "שלום"), (item, "- [ ]", "שלום"), (item, "-", "مرحبا"),
+            (note, "note", "שלום"), (note, "note", "مرحبا"),
+        ]
+        for (document, marker, first) in cases {
             let label = "\(marker) \(first)"
-            let words = try await exportedWords("\(marker) \(first) zq01 עולם zq02\n")
-            let twin = try await exportedWords("\(marker) hello zq01 world zq02\n")
+            let words = try await exportedWords(document(marker, "\(first) zq01 עולם zq02"))
+            let twin = try await exportedWords(document(marker, "hello zq01 world zq02"))
             func box(_ text: String, in words: [(text: String, page: Int, box: CGRect)]) -> CGRect? {
                 words.first { $0.text.contains(text) }?.box
             }

@@ -286,9 +286,12 @@ enum PrintedText {
     /// Anything else is `.plain`: it prints as it always did. A paragraph
     /// with an indent style that runs RIGHT TO LEFT (`runsRightToLeft`) is
     /// never split: the [prefix column][text] split lays it out from the left
-    /// edge, while the window puts an Arabic note's "1." at the line's right
-    /// end (rev-t2 on f5f794e) and takes its indents off the line's right
-    /// side; it prints line by line as the window lays it out (`windowLines`).
+    /// edge, while the window takes its indents off the line's right side
+    /// (rev-t2 on f5f794e: an Arabic note's "1." at the line's right end,
+    /// before notes and items ran left to right in 1.17); it prints line by
+    /// line as the window lays it out (`windowLines`). Since then only a
+    /// paragraph that keeps the natural direction takes it (a code line of a
+    /// quote's box that starts in Arabic).
     /// Either shape keeps the style's line break mode: a clipped paragraph
     /// (a rule) is one line on paper as in the window (`Hanging.wraps`).
     private static func layout(_ paragraph: AttributedSubstring, style: NSParagraphStyle?) -> Layout {
@@ -317,7 +320,8 @@ enum PrintedText {
 
     /// `text` (a hanging paragraph's text, printed by a `Text` of its own) as
     /// the window lays it out: a paragraph the renderer made LEFT TO RIGHT
-    /// (every item since 1.17, `MarkdownRenderer.applyHangingIndent`) whose
+    /// (every item and every note since 1.17,
+    /// `MarkdownRenderer.applyHangingIndent`, `FootnoteHang.apply`) whose
     /// text starts with a right-to-left letter gets a left-to-right mark in
     /// front — alone, its `Text` would take the direction of that letter and
     /// print the words in the other order (a Hebrew item's `zq01 … zq02`

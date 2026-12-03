@@ -818,6 +818,9 @@ final class PrintedViewInkTests: XCTestCase {
             ink: { $0.palette.codeText }, count: 40, coloured: true),
         Row(name: "footnote list", markdown: { "Cited[^1].\n\n[^1]: \($0)" },
             ink: { $0.theme.secondaryTextColor }),
+        // 1.17: a note whose text starts in Hebrew prints left to right, as an item.
+        Row(name: "a Hebrew footnote", markdown: { "Cited[^1].\n\n[^1]: שלום \($0)" },
+            ink: { $0.theme.secondaryTextColor }),
         Row(name: "definition list", markdown: { "Term\n: \($0)" }, ink: text),
         Row(name: "image placeholder", markdown: { "![\($0)](missing-picture.png)" },
             ink: { $0.palette.secondaryText }, copies: 2),

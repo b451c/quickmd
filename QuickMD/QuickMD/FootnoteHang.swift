@@ -41,9 +41,22 @@ enum FootnoteHang {
     /// never replaced, so a line that hangs by itself (a list item's marker
     /// hang or a code line's indent, if notes ever draw them as such; today
     /// they are plain lines) keeps its shape at the note's text edge. Only
-    /// the two head indents change; a style a line already has (a centred
-    /// display formula's) keeps everything else and is copied, never changed
-    /// in place.
+    /// the two head indents and the direction change; a style a line already
+    /// has (a display formula's) keeps everything else and is copied, never
+    /// changed in place.
+    ///
+    /// Every line of a note runs LEFT TO RIGHT, as a list item does
+    /// (`MarkdownRenderer.applyHangingIndent`, 1.17): with the natural
+    /// direction a note that started in Hebrew or Arabic took right to left
+    /// from its first letter, and put its number at the line's RIGHT end and
+    /// its text off the right side, while the items of the same document
+    /// hang from the left. Now, in every script, the number stays in its
+    /// column, the text and every later line at the hang, the ↩ at the end
+    /// of the last line; a right-to-left run inside a line still reads right
+    /// to left. A line with no strong letter — a display formula, a code
+    /// line of ASCII — ran left to right before as well. Print reads the
+    /// direction from this style (`PrintedText.runsRightToLeft`) and hangs
+    /// the note as it hangs an item.
     static func apply(to note: inout AttributedString, prefixLength: Int = 0, prefixWidth: CGFloat, hang: CGFloat) {
         let characters = note.characters
         let laterStart = characters.firstIndex(of: "\n").map { characters.index(after: $0) } ?? note.endIndex
@@ -66,6 +79,7 @@ enum FootnoteHang {
             let style = (part.existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
             style.firstLineHeadIndent += part.firstLine
             style.headIndent += hang
+            style.baseWritingDirection = .leftToRight
             guard let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) else {
                 continue
             }
