@@ -2387,6 +2387,17 @@ struct MarkdownBlockParser: Sendable {
         return continuesDefinition(next) && destinationAndTitle(markerLine(next)) != nil
     }
 
+    /// Whether an item line's text (from `textStart`) is a link label alone,
+    /// `[…]:` — a definition whose destination may stand on the paragraph's
+    /// next line (`itemTextEndsBlock(_:next:)`). Byte checks at both ends:
+    /// the list nesting asks it of every item line it opens.
+    static func itemTextIsLabelAlone(_ line: String, textStart: String.Index) -> Bool {
+        let text = line.utf8[textStart...]
+        guard text.first == UInt8(ascii: "[") else { return false }
+        var end = text.reversed().drop(while: { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }).makeIterator()
+        return end.next() == UInt8(ascii: ":") && end.next() == UInt8(ascii: "]")
+    }
+
     /// Whether `marker` (a line's text from its first `<`) starts a
     /// CommonMark HTML block of kind 1 (`<pre`, `<script`, `<style`,
     /// `<textarea`) or 3-5 (`<?`, `<!` and a letter, `<![CDATA[`) that its

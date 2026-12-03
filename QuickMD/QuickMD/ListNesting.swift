@@ -102,17 +102,21 @@ struct ListNesting {
     /// plain paragraph, an empty item's first text and a definition's
     /// paragraph (`paragraphTakesItems`).
     private var paragraphItemLine: String? {
-        didSet { paragraphItemNextLine = nil }
+        didSet {
+            paragraphItemEndsBlock = nil
+            paragraphItemAwaitsDestination = false
+        }
     }
-    /// The open paragraph's line after `paragraphItemLine`, once read: where
-    /// a link definition's destination may stand (`1. [x]:⏎   http://u`).
-    private var paragraphItemNextLine: String? {
-        didSet { paragraphItemEndsBlock = nil }
-    }
-    /// `MarkdownBlockParser.itemTextEndsBlock(paragraphItemLine, next:)` once
-    /// asked: a list of 20 000 `2. b` lines under `1. a` asks it twice (before
-    /// and after its second line), not per line.
+    /// `MarkdownBlockParser.itemTextEndsBlock(paragraphItemLine)` once asked:
+    /// a list of 20 000 `2. b` lines under `1. a` asks it once, not per line.
     private var paragraphItemEndsBlock: Bool?
+    /// The open paragraph's item text is a link label alone (`1. [x]:`) and
+    /// its next line is still to come: that line may hold the definition's
+    /// destination (`1. [x]:⏎   http://u`), so the answer above is taken
+    /// again with it (`itemTextEndsBlock(_:next:)`). A flag, not the line:
+    /// this struct is copied per line read, a stored string costs every
+    /// copy (+1 % on a long definition list).
+    private var paragraphItemAwaitsDestination = false
     /// The source line the open paragraph started on (an item's: its item
     /// line).
     private var paragraphStart = 0
@@ -254,12 +258,17 @@ struct ListNesting {
                 paragraphOwner = owner
                 paragraphItemColumn = innermost.contentColumn
                 paragraphItemLine = line
+                paragraphItemAwaitsDestination = MarkdownBlockParser.itemTextIsLabelAlone(
+                    line, textStart: innermost.textStart)
                 paragraphStart = sourceLine
             }
             return nil
         }
         if paragraphOpen {
-            if paragraphItemLine != nil, paragraphItemNextLine == nil { paragraphItemNextLine = line }
+            if paragraphItemAwaitsDestination, let itemLine = paragraphItemLine {
+                paragraphItemAwaitsDestination = false
+                paragraphItemEndsBlock = MarkdownBlockParser.itemTextEndsBlock(itemLine, next: line)
+            }
             return paragraphOwner
         }
         close(deeperThan: indent)
@@ -336,15 +345,13 @@ struct ListNesting {
     /// item to be the text of).
     var paragraphTakesItems: Bool {
         guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
-        return !(paragraphItemEndsBlock
-                 ?? MarkdownBlockParser.itemTextEndsBlock(itemLine, next: paragraphItemNextLine))
+        return !(paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine))
     }
 
     /// `paragraphTakesItems`, keeping the answer for the next line.
     private mutating func readParagraphTakesItems() -> Bool {
         guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
-        let endsBlock = paragraphItemEndsBlock
-            ?? MarkdownBlockParser.itemTextEndsBlock(itemLine, next: paragraphItemNextLine)
+        let endsBlock = paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine)
         paragraphItemEndsBlock = endsBlock
         return !endsBlock
     }
