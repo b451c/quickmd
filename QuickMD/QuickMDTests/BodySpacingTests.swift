@@ -1,0 +1,1180 @@
+import XCTest
+import SwiftUI
+import AppKit
+
+// MARK: - Body spacing (Settings ▸ Fonts ▸ Spacing, #67, D37)
+
+/// The spacing setting: Compact (the default) draws every string exactly as
+/// before the setting; Comfortable gives every line of BODY text 1.4 × its
+/// size and 0.25 × the body size between list items (`BodySpacing`,
+/// `BodyLeading`), and nothing else. Checked as a text view lays the strings
+/// out (`DrawnLines.laidOut`: `configureForSelfSizing`, the document
+/// selection's layout manager), at three zoom steps; expected numbers are
+/// worked out here from the definition (1.4 × size and half the extra, both
+/// to whole points) and TextKit's own plain line for the font — never font
+/// metrics written down (they differ between macOS versions).
+final class BodySpacingTests: XCTestCase {
+
+    private static let zooms: [CGFloat] = [0.7, 1.0, 2.0]
+
+    private func theme(_ spacing: BodySpacing, dark: Bool = false) -> MarkdownTheme {
+        MarkdownTheme.cached(for: dark ? .dark : .light).withSpacing(spacing)
+    }
+
+    private let math = MathRendering(
+        inlineImage: { _, _, _ in NSImage(size: NSSize(width: 24, height: 12)) },
+        displayHeight: { _, _, _ in 40 }
+    )
+
+    /// The item gap, from the definition: 0.25 × the body size, to a whole
+    /// point (4 pt at 100 %).
+    private static func itemGap(zoom: CGFloat) -> CGFloat { (0.25 * 14 * zoom).rounded() }
+
+    /// What a followed line at `size` must be, from the definition: its box,
+    /// the font's own line and how far its glyphs are raised.
+    private struct Expected {
+        let height: CGFloat
+        let natural: CGFloat
+        let offset: CGFloat
+        /// Where a line's baseline moves from the top of its box.
+        var baselineShift: CGFloat { height - natural - offset }
+    }
+
+    private func expected(size: CGFloat) -> Expected {
+        let font = NSFont.systemFont(ofSize: size)
+        let natural = NSLayoutManager().defaultLineHeight(for: font)
+        let height = (1.4 * size).rounded()
+        return Expected(height: height, natural: natural, offset: ((height - natural) / 2).rounded())
+    }
+
+    /// One drawn line: its line fragment, its used rect (the line box, the
+    /// item gap left out), its baseline (from the used rect's top), text,
+    /// and the largest leading of the fonts drawn on it (a glyph SF lacks
+    /// comes from a fallback with a leading of its own: the rule's "─" from
+    /// Helvetica Neue, 0.392 pt at 14 pt, which TextKit adds below the line
+    /// in both looks).
+    private struct Line {
+        let text: String
+        let fragment: CGRect
+        let used: CGRect
+        let baseline: CGFloat
+        let startsParagraph: Bool
+        let fontLeading: CGFloat
+        /// The line the fonts drawn on it make by themselves: the tallest
+        /// default line height plus the largest leading (TextKit's line with
+        /// no paragraph style; a line break's own font left out).
+        let fontLine: CGFloat
+        var gap: CGFloat { used.minY - fragment.minY }
+    }
+
+    private func lines(of string: NSAttributedString, width: CGFloat) -> [Line] {
+        let view = DrawnLines.laidOut(string, width: width)
+        guard let layoutManager = view.layoutManager, let storage = view.textStorage else { return [] }
+        let characters = string.string as NSString
+        var result: [Line] = []
+        layoutManager.enumerateLineFragments(
+            forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)
+        ) { rect, used, _, glyphs, _ in
+            let range = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            let text = characters.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseline = rect.minY + layoutManager.location(forGlyphAt: glyphs.location).y - used.minY
+            let starts = range.location == 0 || [0x0A, 0x2029].contains(characters.character(at: range.location - 1))
+            var fontLeading: CGFloat = 0, fontHeight: CGFloat = 0
+            storage.enumerateAttribute(.font, in: range) { value, run, _ in
+                // A line's ending break is not drawn: its font does not count.
+                let drawn = characters.substring(with: run).trimmingCharacters(in: .newlines)
+                guard let font = value as? NSFont, !drawn.isEmpty else { return }
+                fontLeading = max(fontLeading, font.leading)
+                fontHeight = max(fontHeight, layoutManager.defaultLineHeight(for: font))
+            }
+            result.append(Line(text: text, fragment: rect, used: used, baseline: baseline, startsParagraph: starts,
+                               fontLeading: fontLeading, fontLine: fontHeight + fontLeading))
+        }
+        return result
+    }
+
+    /// Every text-kind row of `markdown` in `spacing` at `zoom`, as the views
+    /// show it (`BlockTextConverter`): its block and string.
+    private func shown(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat, math: MathRendering? = nil,
+                       bodyFamily: String = "")
+        -> [(block: MarkdownBlock, string: NSAttributedString)] {
+        let math = math ?? self.math
+        let theme = theme(spacing).resolvingFonts(defaults: DocumentFonts(body: bodyFamily, code: ""))
+        let renderer = MarkdownRenderer(theme: theme, fontScale: zoom)
+        return MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown).compactMap { block in
+            switch block.content {
+            case .text(let attributed):
+                return (block, BlockTextConverter.makeNSAttributedString(
+                    from: attributed, hasInlineMath: BlockTextConverter.containsInlineMath(attributed),
+                    theme: theme, fontScale: zoom, math: math))
+            case .blockquote(let content, _), .alert(_, let content):
+                return (block, BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
+                                                             math: math))
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// Every kind of BODY line, each wrapping at the test's width.
+    private static let bodyDocument = """
+        A paragraph with `a code chip`, **bold** text and a [link](https://e.com), long enough to wrap \
+        onto a second line and a third at the width used here.
+        A line after a hard break,\\
+        and the line after it, long enough to wrap onto a line of its own as well.
+
+        - The first item, long enough to wrap onto a second line at the narrow width used here.
+        - [ ] An unchecked task
+        - [x] A checked task
+        - A third item
+          - A nested item, long enough to wrap onto a second line at the narrow width used here.
+
+        1. One
+
+           A later paragraph of the item, long enough to wrap at the narrow width used here.
+
+           ---
+        2. Two
+
+        ---
+
+        > A quote's text, long enough to wrap onto a second line at the narrow width used here.
+        > - A quoted item
+        > - Another quoted item, long enough to wrap onto a second line at this width.
+
+        > [!NOTE]
+        > An alert's text, long enough to wrap onto a second line at the narrow width used here.
+
+        Term
+        : The definition, long enough to wrap onto a second line at the narrow width used here.
+
+        <details>
+        <summary>A summary caption, long enough to wrap onto a second line at this width</summary>
+
+        The body of the details.
+        </details>
+
+        <br>
+        <br>
+
+        A note[^1].
+
+        [^1]: The note's text, long enough to wrap onto a second line at the narrow width used here.
+        """
+
+    /// What a quote, an alert and a quoted item can hold since 1.17: a code
+    /// box, a rule and a display formula between lines of text, and a note
+    /// with a display formula and list lines in its body.
+    private static let quotedBlocksDocument = """
+        > A quote's text before its code, long enough to wrap onto a second line at the narrow width.
+        > ```swift
+        > let answer = 42
+        >   // an indented comment line
+        > ```
+        > The quote's text after its code, long enough to wrap onto a second line at the narrow width.
+
+        > Text above a quoted rule, long enough to wrap onto a second line at the narrow width used here.
+        > ***
+        > Text below the quoted rule.
+
+        > - A quoted item that owns a code box, long enough to wrap onto a second line at this width.
+        >
+        >   ```
+        >   code under the item
+        >   ```
+        > - The next quoted item
+
+        > [!TIP]
+        > An alert's text above its code, long enough to wrap onto a second line at the narrow width.
+        > ```
+        > alert code
+        > ```
+
+        > A quote's text above a formula, long enough to wrap onto a second line at the narrow width.
+        >
+        > $$x^2 + y^2$$
+        >
+        > The quote's text below it.
+
+        A second note[^2].
+
+        [^2]: A note with a formula and list lines, long enough to wrap onto a second line here.
+
+            $$a + b$$
+
+            - a list line in the note
+            - another list line
+        """
+
+    // MARK: - Compact is the release
+
+    /// The SETTING defaults to Comfortable (owner, 2026-12-03): a missing
+    /// key and garbage read as Comfortable, "compact" as Compact. A theme as
+    /// it is made stays compact (print, tests, every theme built directly),
+    /// and Compact's strings — every block kind, every attribute — are the
+    /// ones a theme without the setting draws (the release's: the probe dump
+    /// of 36 documents compared byte for byte at 8521de0). No compact string
+    /// holds a minimum line height, an item gap or a raised run.
+    func testComfortableIsTheDefaultAndCompactDrawsWhatItAlwaysDrew() throws {
+        let suite = try TemporaryDefaults("BodySpacing")
+        defer { suite.remove() }
+        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .comfortable, "a missing key")
+        suite.defaults.set("roomy", forKey: BodySpacing.defaultsKey)
+        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .comfortable, "garbage")
+        suite.defaults.set(BodySpacing.compact.rawValue, forKey: BodySpacing.defaultsKey)
+        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .compact, "chosen")
+        suite.defaults.set(BodySpacing.comfortable.rawValue, forKey: BodySpacing.defaultsKey)
+        XCTAssertEqual(BodySpacing.stored(in: suite.defaults), .comfortable)
+        XCTAssertEqual(MarkdownTheme.cached(for: .light).spacing, .compact)
+        XCTAssertNil(MarkdownRenderer(theme: MarkdownTheme.cached(for: .light)).leading)
+
+        // Every text kind, laid out: each line is exactly the line its fonts
+        // make (the tallest default line height plus the largest leading —
+        // numbers from the fonts, not from the renderer), nothing above an
+        // item, nothing raised, no minimum height, no space before. (The
+        // release's strings themselves are the probe dump's to compare.)
+        for zoom in Self.zooms {
+            let compact = shown(Self.bodyDocument, .compact, zoom: zoom)
+            XCTAssertGreaterThanOrEqual(compact.count, 12)
+            for (block, string) in compact {
+                let full = NSRange(location: 0, length: string.length)
+                string.enumerateAttributes(in: full) { attributes, range, _ in
+                    XCTAssertNil(attributes[.baselineOffset], "no raised run @\(zoom) \(range)")
+                    if let style = attributes[.paragraphStyle] as? NSParagraphStyle {
+                        XCTAssertEqual(style.minimumLineHeight, 0, "no line height @\(zoom)")
+                        XCTAssertEqual(style.paragraphSpacingBefore, 0, "no space before @\(zoom)")
+                    }
+                }
+                for line in lines(of: string, width: 300 * zoom) where !line.text.isEmpty {
+                    XCTAssertEqual(line.gap, 0, "\(line.text) in \(block.content) @\(zoom)")
+                    // A task box's fallback font adds nothing (`TaskBoxLine`);
+                    // a rule's dashes come from a fallback font whose line,
+                    // mixed with the item's spaces, is not the larger of the
+                    // two (TextKit mixes ascents and descents).
+                    guard !["☐", "☑"].contains(where: { line.text.hasPrefix($0) }),
+                          !line.text.allSatisfy({ $0 == "─" }) else { continue }
+                    XCTAssertEqual(line.used.height, line.fontLine, accuracy: 0.001,
+                                   "\(line.text) in \(block.content) @\(zoom)")
+                }
+            }
+        }
+    }
+
+    // MARK: - Comfortable: which lines, how tall, where the glyphs sit
+
+    /// Every kind of body line at three zoom steps: the line box is 1.4 ×
+    /// the body size (whole points) — plus a fallback font's own leading,
+    /// which TextKit adds below the line in both looks (a rule) — the glyphs
+    /// are raised by half the extra (whole points), so every line's baseline
+    /// moves down by the extra less the offset and the glyphs sit in the
+    /// middle of the box (within the rounding to a whole point), and the text
+    /// wraps exactly as compact (the same lines). The footnote list follows
+    /// at its own 12 pt.
+    func testEveryBodyLineTakesTheComfortableLineAtEveryZoom() {
+        for zoom in Self.zooms {
+            let body = expected(size: 14 * zoom), note = expected(size: 12 * zoom)
+            let width = 300 * zoom
+            let compact = shown(Self.bodyDocument, .compact, zoom: zoom)
+            let comfortable = shown(Self.bodyDocument, .comfortable, zoom: zoom)
+            XCTAssertEqual(compact.count, comfortable.count)
+            XCTAssertGreaterThanOrEqual(comfortable.count, 12, "every kind is a row")
+            for ((block, before), (_, after)) in zip(compact, comfortable) {
+                let isNotes = block.isFootnoteList
+                let line = isNotes ? note : body
+                let old = lines(of: before, width: width), new = lines(of: after, width: width)
+                let label = "\(block.content) @\(zoom)"
+                XCTAssertEqual(new.map(\.text), old.map(\.text), "the same lines: \(label)")
+                // A row of `<br>` lines of space: every line is a body line.
+                let spaceOnly = after.string.unicodeScalars.allSatisfy {
+                    CharacterSet.whitespacesAndNewlines.contains($0) || $0 == "\u{2028}"
+                }
+                for (was, now) in zip(old, new) where !now.text.isEmpty || spaceOnly {
+                    // A task box's fallback font adds nothing (`TaskBoxLine`).
+                    let isTask = ["☐", "☑"].contains { now.text.hasPrefix($0) }
+                    XCTAssertEqual(now.used.height, line.height + (isTask ? 0 : now.fontLeading), accuracy: 0.001,
+                                   "\(now.text) \(label)")
+                    guard now.fontLeading == 0 else { continue }
+                    let extra = line.height - was.used.height
+                    XCTAssertEqual(now.baseline - was.baseline, extra - line.offset,
+                                   accuracy: 0.01, "raised by half the extra: \(now.text) \(label)")
+                    XCTAssertLessThanOrEqual(abs(2 * (now.baseline - was.baseline) - extra), 1 + 0.01,
+                                             "the glyphs in the middle of the box: \(now.text) \(label)")
+                }
+            }
+            // The definition, rounded to whole points: 20 / +2 at 14 pt.
+            XCTAssertEqual(body.height, (19.6 * zoom).rounded())
+            XCTAssertLessThanOrEqual(abs(body.offset - (body.height - body.natural) / 2), 0.5)
+            XCTAssertEqual(MarkdownRenderer(theme: theme(.comfortable), fontScale: zoom).leading?.body?.height,
+                           body.height)
+        }
+    }
+
+    /// The item gap: 0.25 × the body size (whole points) above every list
+    /// item but a row's first — nested items, tasks and items in a quote
+    /// too — never above a wrapped line, an item's later paragraph or a rule;
+    /// and it is no part of the line box (`used`), which a selection, a code
+    /// chip and a search hit fill.
+    func testListItemsAreSeparatedByTheItemGapOnly() {
+        for zoom in Self.zooms {
+            let gap = Self.itemGap(zoom: zoom)
+            for (block, string) in shown(Self.bodyDocument, .comfortable, zoom: zoom) {
+                let drawn = lines(of: string, width: 300 * zoom)
+                for (index, line) in drawn.enumerated() {
+                    // A note's "1." is no list item: notes have no gap.
+                    let isItem = !block.isFootnoteList
+                        && ["•", "☐", "☑", "1.", "2."].contains { line.text.hasPrefix($0) }
+                    let expectedGap: CGFloat = isItem && line.startsParagraph && index > 0 ? gap : 0
+                    XCTAssertEqual(line.gap, expectedGap, "\(line.text) in \(block.content) @\(zoom)")
+                }
+            }
+            // Compact: none anywhere.
+            for (_, string) in shown(Self.bodyDocument, .compact, zoom: zoom) {
+                XCTAssertTrue(lines(of: string, width: 300 * zoom).allSatisfy { $0.gap == 0 })
+            }
+        }
+    }
+
+    /// What a quote, an alert and a quoted item hold since 1.17 takes the
+    /// kind it is (`BodyLeading.follows`): a code box is code — no line, no
+    /// raise, its characters' attributes and its laid-out box exactly
+    /// Compact's; a rule is a rule (the body line, raised, still one clipped
+    /// line); a display formula takes no line; the text around them, an
+    /// item's lines included, takes the Comfortable line.
+    @MainActor
+    func testAQuotesCodeRuleAndFormulaTakeTheirKind() {
+        let texts = ["A quote's text before", "The quote's text after", "Text above a quoted rule",
+                     "Text below the quoted rule", "A quoted item that owns", "The next quoted item",
+                     "An alert's text above", "A quote's text above a formula", "The quote's text below"]
+        for zoom in Self.zooms {
+            let line = expected(size: 14 * zoom)
+            let quoted: (BodySpacing) -> [NSAttributedString] = { spacing in
+                self.shown(Self.quotedBlocksDocument, spacing, zoom: zoom).compactMap { block, string in
+                    switch block.content {
+                    case .blockquote, .alert: return string
+                    default: return nil
+                    }
+                }
+            }
+            let comfortable = quoted(.comfortable), compact = quoted(.compact)
+            XCTAssertEqual(comfortable.count, 5, "@\(zoom)")
+            var boxes = 0, rules = 0, formulas = 0, textLines = 0
+            for (new, old) in zip(comfortable, compact) {
+                XCTAssertEqual(new.string, old.string)
+                let full = NSRange(location: 0, length: new.length)
+                let text = new.string as NSString
+                // Code: every attribute Compact's (the box compared by what it draws).
+                new.enumerateAttribute(.quotedCode, in: full) { value, range, _ in
+                    guard let box = value as? QuotedCodeBox else { return }
+                    boxes += 1
+                    var oldRange = NSRange()
+                    let oldBox = old.attribute(.quotedCode, at: range.location, longestEffectiveRange: &oldRange,
+                                               in: full) as? QuotedCodeBox
+                    XCTAssertEqual(oldRange, range, "@\(zoom)")
+                    XCTAssertEqual(oldBox?.leading, box.leading)
+                    XCTAssertEqual(oldBox?.verticalPadding, box.verticalPadding)
+                    XCTAssertEqual(oldBox?.language, box.language)
+                    let code = [new, old].map { string -> NSAttributedString in
+                        let piece = NSMutableAttributedString(attributedString: string.attributedSubstring(from: range))
+                        piece.removeAttribute(.quotedCode, range: NSRange(location: 0, length: piece.length))
+                        return piece
+                    }
+                    XCTAssertEqual(code[0], code[1], "the code is Compact's: \(text.substring(with: range)) @\(zoom)")
+                }
+                // The laid-out boxes: Compact's sizes, wherever the taller text puts them.
+                let laid = [new, old].map { string in
+                    let view = DrawnLines.laidOut(string, width: 300 * zoom)
+                    return (view.layoutManager as? DocumentSelectionLayoutManager)?
+                        .quotedCodeBoxRects(origin: .zero).map(\.rect.size) ?? []
+                }
+                XCTAssertEqual(laid[0], laid[1], "the boxes are Compact's @\(zoom)")
+                // A rule: the body line, raised, one clipped line.
+                let rule = text.range(of: "─")
+                if rule.location != NSNotFound {
+                    rules += 1
+                    let style = new.attribute(.paragraphStyle, at: rule.location, effectiveRange: nil) as? NSParagraphStyle
+                    XCTAssertEqual(style?.minimumLineHeight, line.height, "@\(zoom)")
+                    XCTAssertEqual(style?.lineBreakMode, MarkdownRenderer.ruleParagraphStyle.lineBreakMode)
+                    XCTAssertEqual(new.attribute(.baselineOffset, at: rule.location, effectiveRange: nil) as? Double,
+                                   line.offset, "@\(zoom)")
+                    XCTAssertNil(old.attribute(.baselineOffset, at: rule.location, effectiveRange: nil))
+                }
+                // A display formula: no line, no raise.
+                new.enumerateAttribute(.qmdDisplayMathSource, in: full) { value, range, _ in
+                    guard value != nil else { return }
+                    formulas += 1
+                    let style = new.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+                    XCTAssertEqual(style?.minimumLineHeight ?? 0, 0, "@\(zoom)")
+                    XCTAssertNil(new.attribute(.baselineOffset, at: range.location, effectiveRange: nil), "@\(zoom)")
+                }
+                // The text around them: the Comfortable line, raised.
+                for phrase in texts {
+                    let found = text.range(of: phrase)
+                    guard found.location != NSNotFound else { continue }
+                    textLines += 1
+                    let style = new.attribute(.paragraphStyle, at: found.location, effectiveRange: nil) as? NSParagraphStyle
+                    XCTAssertEqual(style?.minimumLineHeight, line.height, "\(phrase) @\(zoom)")
+                    XCTAssertEqual(new.attribute(.baselineOffset, at: found.location, effectiveRange: nil) as? Double,
+                                   line.offset, "\(phrase) @\(zoom)")
+                }
+            }
+            XCTAssertEqual(boxes, 3, "the quote's, the item's and the alert's box @\(zoom)")
+            XCTAssertEqual(rules, 1, "@\(zoom)")
+            XCTAssertEqual(formulas, 1, "@\(zoom)")
+            XCTAssertEqual(textLines, texts.count, "@\(zoom)")
+        }
+    }
+
+    /// What is not body text does not follow: headings (an item's heading
+    /// row too), code, table cells, display formulas and a quote's blank
+    /// line draw exactly the compact strings.
+    func testHeadingsCodeTablesAndFormulasKeepTheirLines() {
+        let markdown = "# A heading\n\n- ## A heading item\n\n```swift\nlet x = 1\n```\n\n| a | b |\n|---|---|\n| c | d |\n\n"
+            + "> text\n>\n> $$x^2$$\n"
+        for zoom in Self.zooms {
+            let compact = theme(.compact), comfortable = theme(.comfortable)
+            let blocksA = MarkdownBlockParser(theme: compact, fontScale: zoom).parse(markdown)
+            let blocksB = MarkdownBlockParser(theme: comfortable, fontScale: zoom).parse(markdown)
+            XCTAssertEqual(blocksA.count, blocksB.count)
+            let rendererA = MarkdownRenderer(theme: compact, fontScale: zoom)
+            let rendererB = MarkdownRenderer(theme: comfortable, fontScale: zoom)
+            for (a, b) in zip(blocksA, blocksB) {
+                switch (a.content, b.content) {
+                case (.heading(let level, let title, _), .heading):
+                    XCTAssertEqual(rendererA.renderHeading(title, level: level, row: a.itemHeading),
+                                   rendererB.renderHeading(title, level: level, row: b.itemHeading), "heading @\(zoom)")
+                case (.codeBlock(let code, _), .codeBlock):
+                    XCTAssertEqual(BlockTextConverter.plainCode(code, theme: compact, fontScale: zoom),
+                                   BlockTextConverter.plainCode(code, theme: comfortable, fontScale: zoom))
+                case (.table(let headers, let rows, let alignments, let style), .table):
+                    // A table's text blocks are objects compared by identity:
+                    // compared here are the characters and every line attribute.
+                    let before = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments,
+                                                        style: style, theme: compact, fontScale: zoom, math: .none).string
+                    let after = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments,
+                                                       style: style, theme: comfortable, fontScale: zoom, math: .none).string
+                    XCTAssertEqual(before.string, after.string)
+                    after.enumerateAttributes(in: NSRange(location: 0, length: after.length)) { attributes, range, _ in
+                        XCTAssertNil(attributes[.baselineOffset], "a cell is not raised @\(zoom)")
+                        let style = attributes[.paragraphStyle] as? NSParagraphStyle
+                        let twin = before.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+                            as? NSParagraphStyle
+                        XCTAssertEqual(style?.minimumLineHeight, twin?.minimumLineHeight, "@\(zoom)")
+                        XCTAssertEqual(style?.paragraphSpacingBefore, twin?.paragraphSpacingBefore, "@\(zoom)")
+                        XCTAssertEqual(style?.minimumLineHeight, 0, "@\(zoom)")
+                    }
+                case (.blockquote(let content, _), .blockquote):
+                    let before = lines(of: BlockTextConverter.quotedBody(rendererA.renderQuotedBody(content),
+                                                                         renderer: rendererA, math: math), width: 400)
+                    let after = lines(of: BlockTextConverter.quotedBody(rendererB.renderQuotedBody(content),
+                                                                        renderer: rendererB, math: math), width: 400)
+                    XCTAssertEqual(before.count, 3)
+                    XCTAssertEqual(after.count, 3)
+                    // The text follows; the blank line and the formula's line keep theirs.
+                    XCTAssertEqual(after[0].used.height, expected(size: 14 * zoom).height)
+                    XCTAssertEqual(after[1].fragment, before[1].fragment.offsetBy(dx: 0, dy: after[0].used.height
+                                                                                  - before[0].used.height))
+                    XCTAssertEqual(after[2].fragment.height, before[2].fragment.height, "the display formula's line")
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    /// A task box keeps its line (T5h) at the taller line too: unchecked,
+    /// checked and plain items are as tall as each other at every zoom, the
+    /// box's fallback font adding nothing (`TaskBoxLine` measures its probes
+    /// at the line's minimum height).
+    func testATaskBoxKeepsTheComfortableLine() {
+        for zoom in Self.zooms {
+            for spacing in BodySpacing.allCases {
+                let markdown = "- plain item\n- [ ] open task\n- [x] done task\n- last"
+                guard let (_, string) = shown(markdown, spacing, zoom: zoom).first else { return XCTFail() }
+                let drawn = lines(of: string, width: 600)
+                XCTAssertEqual(drawn.count, 4)
+                // To a thousandth: TextKit's sums differ in the last bit.
+                func rounded(_ values: [CGFloat]) -> Set<CGFloat> { Set(values.map { ($0 * 1_000).rounded() }) }
+                XCTAssertEqual(rounded(drawn.map(\.used.height)).count, 1, "\(spacing) @\(zoom): \(drawn.map(\.used.height))")
+                XCTAssertEqual(rounded(drawn.dropFirst().map(\.fragment.height)).count, 1, "\(spacing) @\(zoom)")
+                XCTAssertEqual(rounded(drawn.map(\.baseline)).count, 1, "one baseline in every box \(spacing) @\(zoom)")
+            }
+        }
+    }
+
+    // MARK: - Measured == drawn
+
+    /// The measurer and the view agree to the point for both values at
+    /// three zoom steps and two widths: every text and quote row's height —
+    /// a quote inside a list item too — is what its string takes in a text
+    /// view (the display container, as `BlockHeightMeasurerTests`), and an
+    /// alert's row is its string's height plus the same chrome in both
+    /// values; the rows a long list is cut into too. Negative control: the comfortable string laid out WITHOUT its
+    /// line heights differs on every row that has a line — the check sees a
+    /// wrong height.
+    func testTheMeasurerAgreesWithTheViewForBothValues() {
+        let markdown = Self.bodyDocument + "\n\n- An item with a quote under it\n\n  > A quote inside the item, long "
+            + "enough to wrap onto a second line at the narrow width used here.\n\n" + Self.quotedBlocksDocument
+            + "\n\nA list cut into rows:\n\n" + (1...35).map { "- cut item \($0)" }.joined(separator: "\n")
+        var alertChrome: [String: CGFloat] = [:]
+        var alertsSeen = 0, quotesInItems = 0
+        for spacing in BodySpacing.allCases {
+            let theme = theme(spacing)
+            for zoom in Self.zooms {
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                XCTAssertTrue(blocks.contains { $0.joinsPrevious }, "the rows around a cut too @\(zoom)")
+                for width in [300 * zoom, 700 * zoom] {
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                               contentWidth: width, math: math)
+                    var controlsSeen = 0
+                    for (index, block) in blocks.enumerated() {
+                        guard let string = measured.converted[block.id] else { continue }
+                        let label = "\(spacing) @\(zoom) \(width) \(block.content)"
+                        // The column the row's view is laid out in, as the measurer's.
+                        let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: width)
+                        let column = width - listInset
+                        let textWidth: CGFloat
+                        let chrome: CGFloat
+                        switch block.content {
+                        case .text:
+                            textWidth = BlockLayout.ContainerSummary.textWidth(
+                                of: block, textWidth: BlockLayout.clampedWidth(column), contentWidth: column,
+                                fontScale: zoom)
+                            chrome = 0
+                        case .blockquote(_, let level):
+                            textWidth = BlockLayout.Quote.bodyWidth(contentWidth: column, level: level,
+                                                                    listInset: listInset)
+                            chrome = 2 * BlockLayout.Quote.verticalPadding
+                            if listInset > 0 { quotesInItems += 1 }
+                        case .alert:
+                            let body = Self.drawnHeight(string, width: BlockLayout.Alert.bodyWidth(contentWidth: column))
+                            let key = "\(zoom) \(width) \(index)"
+                            if spacing == .compact {
+                                alertChrome[key] = measured.table.heights[index] - body
+                            } else {
+                                XCTAssertEqual(measured.table.heights[index] - body, alertChrome[key], label)
+                                alertsSeen += 1
+                            }
+                            continue
+                        default:
+                            continue
+                        }
+                        let drawn = Self.drawnHeight(string, width: textWidth)
+                        XCTAssertEqual(measured.table.heights[index], drawn + chrome, label)
+                        guard spacing == .comfortable else { continue }
+                        let stripped = NSMutableAttributedString(attributedString: string)
+                        stripped.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: stripped.length)) {
+                            value, range, _ in
+                            guard let style = value as? NSParagraphStyle, style.minimumLineHeight > 0,
+                                  let plain = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+                            plain.minimumLineHeight = 0
+                            stripped.addAttribute(.paragraphStyle, value: plain, range: range)
+                        }
+                        let wrong = Self.drawnHeight(stripped, width: textWidth)
+                        if wrong + chrome != measured.table.heights[index] { controlsSeen += 1 }
+                    }
+                    if spacing == .comfortable {
+                        XCTAssertGreaterThanOrEqual(controlsSeen, 10, "the control sees every row @\(zoom) \(width)")
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(alertsSeen, 12, "both alerts at every zoom and width")
+        XCTAssertGreaterThanOrEqual(quotesInItems, 12, "a quote inside a list item, both values")
+    }
+
+    /// A long list is cut into rows (`MarkdownBlockParser
+    /// .textChunkLineLimit`), and a row's first item loses the gap TextKit
+    /// gives only between two paragraphs of one text: the row takes it back
+    /// as its space above (`Spacing.Row.joinGap`). Item N and item N+1 are
+    /// as far apart across a cut as inside a row — 35 items (one cut) and 70
+    /// (two), at 100 % and 125 %, in both values (Compact: no gap anywhere,
+    /// one pitch too) — and a selection over a row stops at its line boxes,
+    /// so the gap across the cut stays unselected as it does inside a row.
+    @MainActor
+    func testACutListKeepsItsItemGap() {
+        for count in [35, 70] {
+            let markdown = (1...count).map { "- item \($0)" }.joined(separator: "\n")
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                for spacing in BodySpacing.allCases {
+                    let theme = theme(spacing)
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                    let width = 600 * zoom
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                               contentWidth: width, math: math)
+                    let label = "\(count) items, \(spacing) @\(zoom)"
+                    XCTAssertEqual(blocks.count, count == 35 ? 2 : 3, "rows \(label)")
+                    var top: CGFloat = 0
+                    var itemTops: [CGFloat] = []
+                    for (index, block) in blocks.enumerated() {
+                        top += measured.table.spacing(index)
+                        guard let string = measured.converted[block.id] else { XCTFail(label); continue }
+                        itemTops += lines(of: string, width: width).filter(\.startsParagraph).map { top + $0.used.minY }
+                        let view = DrawnLines.laidOut(string, width: width)
+                        guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager,
+                              let container = view.textContainer else { XCTFail(label); continue }
+                        layoutManager.selectionCoveredRange = NSRange(location: 0, length: string.length)
+                        let rects = layoutManager.selectionRects(in: view)
+                        XCTAssertEqual(rects.map(\.minY).min(), 0, "the selection starts at the first line \(label)")
+                        XCTAssertEqual(rects.map(\.maxY).max(), layoutManager.usedRect(for: container).maxY,
+                                       "the selection ends at the last line \(label)")
+                        top += measured.table.heights[index]
+                    }
+                    XCTAssertEqual(itemTops.count, count, label)
+                    let pitches = Set(zip(itemTops, itemTops.dropFirst()).map { $1 - $0 })
+                    XCTAssertEqual(pitches.count, 1, "one pitch, across the cuts too: \(pitches) \(label)")
+                    if spacing == .comfortable {
+                        XCTAssertEqual(pitches.first, expected(size: 14 * zoom).height + Self.itemGap(zoom: zoom),
+                                       label)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a list's items are not one text for another reason — a block
+    /// under an item (code, a table, a picture, a quote, a formula), an
+    /// item's heading row, a loose list's blank line — the rhythm's own gap
+    /// is the space between them and the item gap adds nothing to it: every
+    /// such pair of rows is as far apart in Comfortable as in Compact (edge
+    /// to edge: the block margin), though the item after it starts with an
+    /// item line that carries a gap. Only a row cut from the one before it
+    /// gets the gap its first line dropped.
+    func testABlockGapBetweenItemsTakesNoItemGap() {
+        let markdown = """
+            - item one
+
+              ```
+              code under it
+              ```
+            - item two
+
+              | a | b |
+              |---|---|
+              | c | d |
+            - item three
+
+              ![a picture](missing.png)
+            - item four
+
+              > a quote under it
+            - item five
+
+              $$x^2$$
+            - # A heading item
+            - item six
+
+            - a loose item
+
+            - another loose item
+            """
+        let width: CGFloat = 600
+        var rows: [BodySpacing: (spacing: [CGFloat], rhythm: [BlockLayout.Spacing.Row], gaps: [CGFloat])] = [:]
+        for spacing in BodySpacing.allCases {
+            let theme = theme(spacing)
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                       contentWidth: width, math: math)
+            let gaps = blocks.map { block -> CGFloat in
+                guard case .text = block.content, let string = measured.converted[block.id], string.length > 0
+                else { return 0 }
+                return BodyLeading.itemGap(above: string.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+                                           as? NSParagraphStyle)
+            }
+            XCTAssertFalse(blocks.contains(where: \.joinsPrevious), "no row is cut")
+            rows[spacing] = ((0..<blocks.count).map { measured.table.spacing($0) }, measured.rhythm, gaps)
+        }
+        guard let compact = rows[.compact], let comfortable = rows[.comfortable],
+              compact.spacing.count == comfortable.spacing.count else { return XCTFail() }
+        var edgeToEdge = 0
+        for index in 1..<compact.spacing.count {
+            let pair = (comfortable.rhythm[index - 1].role, comfortable.rhythm[index].role)
+            if case .heading = pair.0 { continue }
+            if case .heading = pair.1 { continue }
+            edgeToEdge += 1
+            XCTAssertEqual(comfortable.spacing[index], compact.spacing[index], "row \(index)")
+        }
+        XCTAssertGreaterThanOrEqual(edgeToEdge, 10)
+        // The case is real: those items start with an item line that has a gap.
+        XCTAssertGreaterThanOrEqual(comfortable.gaps.filter { $0 > 0 }.count, 6)
+        XCTAssertTrue(compact.gaps.allSatisfy { $0 == 0 })
+        // The rule itself: only a row cut from the one before it takes its gap.
+        let text = BlockLayout.Spacing.Edges.box(top: 0, bottom: 0)
+        var cut = BlockLayout.Spacing.Row(role: .text, edges: text, joinsPrevious: true)
+        cut.joinGap = 4
+        var after = BlockLayout.Spacing.Row(role: .text, edges: text, joinsPrevious: false)
+        let plain = BlockLayout.Spacing.above(after, after: .init(role: .box, edges: text, joinsPrevious: false),
+                                              fontScale: 1)
+        after.joinGap = 4
+        XCTAssertEqual(BlockLayout.Spacing.above(cut, after: after, fontScale: 1), 4)
+        XCTAssertEqual(BlockLayout.Spacing.above(after, after: .init(role: .box, edges: text, joinsPrevious: false),
+                                                 fontScale: 1), plain)
+        XCTAssertEqual(BlockLayout.Spacing.above(cut, after: nil, fontScale: 1), 0, "a document's first row")
+    }
+
+    /// The height a text view gives `string` at `width` (`ceil` of its used
+    /// rect, as `SelfSizingTextView.measuredHeight`).
+    private static func drawnHeight(_ string: NSAttributedString, width: CGFloat) -> CGFloat {
+        let view = DrawnLines.laidOut(string, width: width)
+        return ceil(view.layoutManager!.usedRect(for: view.textContainer!).height)
+    }
+
+    /// A row whose formulas wait for the main thread stands at ONE line of
+    /// its spacing until it is measured (`pendingParagraphHeight`).
+    func testAPendingRowStandsAtOneLineOfItsSpacing() {
+        for zoom in Self.zooms {
+            for spacing in BodySpacing.allCases {
+                let theme = theme(spacing)
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse("Einstein wrote $E = mc^2$.")
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                           contentWidth: 600, math: nil)
+                XCTAssertEqual(measured.mathPendingRows, [0])
+                let line = spacing == .comfortable ? expected(size: 14 * zoom).height
+                    : BlockLayout.singleLineHeight(for: theme.fonts.appKit(size: 14 * zoom))
+                XCTAssertEqual(measured.table.heights[0], line, "\(spacing) @\(zoom)")
+            }
+        }
+    }
+
+    // MARK: - Lines of a paragraph, formulas
+
+    /// A hard break's line is a line like a wrapped one: the same pitch at
+    /// every zoom, in a paragraph, an item and a quote.
+    func testAHardBreakLineHasTheWrappedPitch() {
+        let markdown = "First line,\\\nsecond line\\\nthird.\n\n- An item,\\\n  its second line\n\n> A quote,\\\n> its second line"
+        for zoom in Self.zooms {
+            let line = expected(size: 14 * zoom).height
+            for (block, string) in shown(markdown, .comfortable, zoom: zoom) {
+                let drawn = lines(of: string, width: 2_000)
+                XCTAssertGreaterThanOrEqual(drawn.count, 2, "\(block.content)")
+                for pair in zip(drawn, drawn.dropFirst()) {
+                    XCTAssertEqual(pair.1.used.minY - pair.0.used.minY, line, "\(block.content) @\(zoom)")
+                }
+            }
+        }
+    }
+
+    /// An inline formula is raised with its text: where it sits on its
+    /// line's baseline does not change; and a paragraph that STARTS with a
+    /// formula keeps the line (TextKit reads a paragraph's style at its
+    /// first character, the attachment's).
+    func testAFormulaSitsOnItsTextsRaisedBaseline() {
+        for zoom in Self.zooms {
+            var placements: [BodySpacing: CGFloat] = [:]
+            for spacing in BodySpacing.allCases {
+                for markdown in ["See $x^2$ here.", "$x^2$ starts this one."] {
+                    guard let (_, string) = shown(markdown, spacing, zoom: zoom).first else { return XCTFail() }
+                    let view = DrawnLines.laidOut(string, width: 600)
+                    let layoutManager = view.layoutManager!
+                    var attachment = NSNotFound
+                    string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { v, r, _ in
+                        if v != nil { attachment = r.location }
+                    }
+                    XCTAssertNotEqual(attachment, NSNotFound, markdown)
+                    let glyph = layoutManager.glyphIndexForCharacter(at: attachment)
+                    let text = layoutManager.glyphIndexForCharacter(at: (string.string as NSString)
+                        .range(of: "here").location == NSNotFound ? string.length - 3 : (string.string as NSString)
+                        .range(of: "here").location)
+                    let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    let used = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+                    let formulaBottom = layoutManager.location(forGlyphAt: glyph).y
+                    let textBaseline = layoutManager.location(forGlyphAt: text).y
+                    if markdown.hasPrefix("See") { placements[spacing] = formulaBottom - textBaseline }
+                    if spacing == .comfortable {
+                        XCTAssertEqual(used.height, expected(size: 14 * zoom).height, "\(markdown) @\(zoom)")
+                        XCTAssertEqual(fragment.height, used.height)
+                    }
+                }
+            }
+            XCTAssertEqual(placements[.comfortable] ?? .nan, placements[.compact] ?? -1, accuracy: 0.01,
+                           "the formula's place on its text's baseline @\(zoom)")
+        }
+    }
+
+    // MARK: - Selection, search, chips
+
+    /// A selection across two items — a list's and a quoted list's: each
+    /// line's rect is the line box (the line height, symmetric around the
+    /// raised glyphs), and the item gap
+    /// between them is left unselected. A point in that gap hits the next
+    /// item (a drag that ends there ends in it); a code chip and a search
+    /// hit fill the line box of their line.
+    func testSelectionChipsAndSearchHitsFillTheLineBox() {
+        for zoom in Self.zooms {
+            let line = expected(size: 14 * zoom)
+            let gap = Self.itemGap(zoom: zoom)
+            // At the top level and in a quote (whose list is drawn as one).
+            for markdown in ["- first `chip` item\n- second item", "> - first `chip` item\n> - second item"] {
+                guard let (_, string) = shown(markdown, .comfortable, zoom: zoom).first else {
+                    return XCTFail()
+                }
+                let view = DrawnLines.laidOut(string, width: 600)
+                guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { return XCTFail() }
+                let text = string.string as NSString
+                let from = text.range(of: "first").location, to = NSMaxRange(text.range(of: "second"))
+                layoutManager.selectionCoveredRange = NSRange(location: from, length: to - from)
+                let rects = layoutManager.selectionRects(in: view)
+                XCTAssertEqual(rects.count, 2, "@\(zoom)")
+                for rect in rects { XCTAssertEqual(rect.height, line.height, "a selected line is its line box @\(zoom)") }
+                if rects.count == 2 {
+                    XCTAssertEqual(rects[1].minY - rects[0].maxY, gap, "the gap stays unselected @\(zoom)")
+                    let inGap = NSPoint(x: rects[1].minX + 2, y: rects[0].maxY + gap / 2)
+                    let hit = view.characterIndexForInsertion(at: inGap)
+                    XCTAssertGreaterThanOrEqual(hit, text.range(of: "second").location - 2, "the gap is the next item's @\(zoom)")
+                }
+                let chip = text.range(of: "chip")
+                let chipRects = layoutManager.lineGlyphRects(forGlyphRange: layoutManager.glyphRange(
+                    forCharacterRange: chip, actualCharacterRange: nil), origin: .zero).rects
+                XCTAssertEqual(chipRects.map(\.height), [line.height], "@\(zoom)")
+                let used = layoutManager.lineFragmentUsedRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: chip.location),
+                                                              effectiveRange: nil)
+                XCTAssertEqual(chipRects.first?.minY, used.minY, "the chip is the line box @\(zoom)")
+                applyNSSearchHighlight(in: view, term: "second", focusedOccurrence: 0)
+                let match = text.range(of: "second")
+                let hitRects = layoutManager.lineGlyphRects(forGlyphRange: layoutManager.glyphRange(
+                    forCharacterRange: match, actualCharacterRange: nil), origin: .zero).rects
+                XCTAssertEqual(hitRects.map(\.height), [line.height], "a search hit fills its line box @\(zoom)")
+            }
+        }
+    }
+
+    /// The body fonts the underline pins run with: the system font and the
+    /// families a half-point line got wrong (rev-s, 2026-12-03). A family
+    /// missing on this Mac is skipped, never failed (CI).
+    private static let pinnedFamilies = ["", "Georgia", "Times New Roman", "Helvetica Neue", "Optima"]
+
+    private static func installed(_ families: [String]) -> [String] {
+        let available = Set(NSFontManager.shared.availableFontFamilies)
+        return families.filter { $0.isEmpty || available.contains($0) }
+    }
+
+    /// Comfortable's line height, raise and item gap are WHOLE points at
+    /// every zoom step of the app, in every pinned body font and for
+    /// footnotes, from the code's own numbers: text and its underline then
+    /// move by the same whole points wherever a line starts, so AppKit draws
+    /// the underline as in Compact (owner, 2026-12-03, variant W; the item
+    /// gap since rev-s2: on half points it put every other item of a tight
+    /// list of wrapped links a pixel off at 125 % on a 1× screen). And in a
+    /// list, every item's line starts on a whole point.
+    func testLinesAndRaisesAreWholePointsAtEveryZoom() {
+        for family in Self.installed(Self.pinnedFamilies) {
+            for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
+                let label = "\(family.isEmpty ? "system" : family) @\(zoom)"
+                guard let leading = BodyLeading.make(spacing: .comfortable, fontScale: zoom,
+                                                     fonts: DocumentFonts(body: family, code: "")),
+                      let body = leading.body else { XCTFail(label); continue }
+                for line in [body, leading.footnote].compactMap({ $0 }) {
+                    XCTAssertEqual(line.height, line.height.rounded(), "line \(label)")
+                    XCTAssertEqual(line.baselineOffset, line.baselineOffset.rounded(), "raise \(label)")
+                    XCTAssertGreaterThan(line.baselineOffset, 0, label)
+                }
+                XCTAssertEqual(leading.itemGap, leading.itemGap.rounded(), "item gap \(label)")
+                XCTAssertEqual(leading.itemGap, Self.itemGap(zoom: zoom), label)
+            }
+        }
+        let items = (1...6).map { "- item \($0) " + String(repeating: "and more words ", count: $0) }
+            .joined(separator: "\n")
+        for zoom in [1.0, 1.25] as [CGFloat] {
+            guard let (_, string) = shown(items, .comfortable, zoom: zoom).first else { return XCTFail() }
+            let drawn = lines(of: string, width: 300 * zoom)
+            XCTAssertGreaterThan(drawn.count, 6)
+            for line in drawn {
+                XCTAssertEqual(line.used.minY, line.used.minY.rounded(), "\(line.text) @\(zoom)")
+                XCTAssertEqual(line.fragment.minY, line.fragment.minY.rounded(), "\(line.text) @\(zoom)")
+            }
+        }
+    }
+
+    /// A link's underline sits as far below the glyphs as in Compact: the
+    /// free pixel rows between the glyphs' bottom and the underline are
+    /// Compact's on every line, at every zoom step, at 1× and 2×, in every
+    /// pinned body font — both values drawn in the same run, so however this
+    /// macOS rounds an underline, both sides round alike. It holds by
+    /// construction when the line and the raise are whole points (text and
+    /// underline move together); the pin is there for the day a half-point
+    /// line comes back (measured then: 125 of 792 cases a pixel off, even
+    /// with a correction; a half-point item gap: every other item of a tight
+    /// list of wrapped links at 125 % on 1×). Cases: a wrapped link, a link
+    /// in a list item, tight items that are each a wrapped link (a list of
+    /// two, and one of three with a nested item: the second item starts
+    /// after the first one's gap), and a link with formulas as tall as a
+    /// lowercase letter (their underline
+    /// is ours, from the drawn baseline: a pixel off the text's splits the
+    /// band and loses the line here). Not pinned: formulas in Baskerville,
+    /// Gill Sans and Hoefler Text, where Compact itself splits the underline
+    /// at some zooms; a formula reaching below the text, underlined at its
+    /// line's bottom by design (v1.16) in both looks.
+    @MainActor
+    func testALinkUnderlineSitsAsInCompact() {
+        let words = Array(repeating: "xxxx xxx", count: 14).joined(separator: " ")
+        let withFormulas = Array(repeating: "xxxx $x$ xxx", count: 12).joined(separator: " ")
+        let item = Array(repeating: "xxxx xxx", count: 8).joined(separator: " ")
+        let cases = ["[" + words + "](https://e.com)", "- [" + words + "](https://e.com)",
+                     "- [" + item + "](https://e.com)\n- [" + item + "](https://e.com)",
+                     "- [" + item + "](https://e.com)\n  - [" + item + "](https://e.com)\n- [" + item
+                        + "](https://e.com)",
+                     "[" + withFormulas + "](https://e.com)"]
+        for family in Self.installed(Self.pinnedFamilies) {
+            for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
+                for scale in [1, 2] as [CGFloat] {
+                    for markdown in cases {
+                        var gaps: [BodySpacing: [Int]] = [:]
+                        for spacing in BodySpacing.allCases {
+                            guard let (_, string) = shown(markdown, spacing, zoom: zoom, math: Self.textSizedFormulas,
+                                                          bodyFamily: family).first else { return XCTFail() }
+                            gaps[spacing] = Self.underlineGaps(string, width: 220 * zoom, scale: scale)
+                        }
+                        let label = "\(family.isEmpty ? "system" : family) \(markdown.prefix(6)) @\(zoom) \(scale)x"
+                        XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
+                        XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A formula as tall as a lowercase letter: inside its text's line.
+    private static let textSizedFormulas = MathRendering(
+        inlineImage: { _, _, fontSize in NSImage(size: NSSize(width: 2 * fontSize, height: 0.45 * fontSize)) },
+        displayHeight: { _, _, _ in 40 }
+    )
+
+    /// Per underline of `string` drawn at `scale` (black text, white
+    /// ground): the free pixel rows between it and the glyphs above. An
+    /// underline row is one at least 85 % covered across the middle of the
+    /// column (the text: 'x' only, no descenders).
+    @MainActor
+    private static func underlineGaps(_ string: NSAttributedString, width: CGFloat, scale: CGFloat) -> [Int] {
+        let plain = NSMutableAttributedString(attributedString: string)
+        let full = NSRange(location: 0, length: plain.length)
+        plain.addAttribute(.foregroundColor, value: NSColor.black, range: full)
+        let view = DrawnLines.laidOut(plain, width: width)
+        view.linkTextAttributes = [:]
+        view.drawsBackground = true
+        view.backgroundColor = .white
+        let height = ceil(view.layoutManager!.usedRect(for: view.textContainer!).height)
+        view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * scale),
+                                            pixelsHigh: Int(height * scale), bitsPerSample: 8, samplesPerPixel: 4,
+                                            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                            bytesPerRow: 0, bitsPerPixel: 0) else { return [] }
+        bitmap.size = NSSize(width: width, height: height)
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
+        // The middle of the column: past a list item's marker and hang,
+        // short of where a wrapped line may end.
+        let columns = Int(width * scale * 0.3)..<Int(width * scale * 0.6)
+        // The red byte of each pixel, read in place (black ink on white: one
+        // channel is the coverage); `colorAt` per pixel made this pin a
+        // minute slower.
+        guard let pixels = bitmap.bitmapData, bitmap.samplesPerPixel == 4, bitmap.bitsPerSample == 8 else { return [] }
+        let rowBytes = bitmap.bytesPerRow
+        let coverage: [Double] = (0..<bitmap.pixelsHigh).map { y in
+            var ink = 0
+            for x in columns { ink += 255 - Int(pixels[y * rowBytes + x * 4]) }
+            return Double(ink) / 255 / Double(columns.count)
+        }
+        var gaps: [Int] = []
+        var y = 0
+        while y < coverage.count {
+            guard coverage[y] > 0.85 else { y += 1; continue }
+            var ink = y - 1
+            while ink >= 0, coverage[ink] < 0.15 { ink -= 1 }
+            gaps.append(y - ink - 1)
+            while y < coverage.count, coverage[y] > 0.85 { y += 1 }
+        }
+        return gaps
+    }
+
+    // MARK: - Copy, print
+
+    /// What a copy carries is the text's, never the window's spacing: the
+    /// rich text on the pasteboard (and the RTF it writes) has no raised
+    /// run, no line height and no item gap — the indents stay.
+    func testACopyCarriesNoLineSpacing() throws {
+        for zoom in Self.zooms {
+            let parts = shown(Self.bodyDocument, .comfortable, zoom: zoom).map { SelectionPiece.text($0.string) }
+            let output = DocumentCopyBuilder.build(parts)
+            let full = NSRange(location: 0, length: output.rtf.length)
+            var indents = 0
+            output.rtf.enumerateAttributes(in: full) { attributes, range, _ in
+                XCTAssertNil(attributes[.baselineOffset], "no raised run @\(zoom) \(range)")
+                if let style = attributes[.paragraphStyle] as? NSParagraphStyle {
+                    XCTAssertEqual(style.minimumLineHeight, 0, "@\(zoom)")
+                    XCTAssertEqual(style.paragraphSpacingBefore, 0, "@\(zoom)")
+                    if style.headIndent > 0 { indents += 1 }
+                }
+            }
+            XCTAssertGreaterThan(indents, 0, "the items keep their indents @\(zoom)")
+            let rtf = try output.rtf.data(from: full, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+            let text = String(decoding: rtf, as: UTF8.self)
+            XCTAssertFalse(text.contains("\\up") || text.contains("\\dn"), "no raised text in the RTF @\(zoom)")
+            XCTAssertFalse(text.contains("\\sl"), "no line height in the RTF @\(zoom)")
+            XCTAssertFalse(text.contains("\\sb"), "no space before in the RTF @\(zoom)")
+            // The same copy from compact: the same characters, and the same
+            // rich text, byte for byte (paragraphs, items, terms, quote and
+            // alert text, summaries, notes).
+            let compact = DocumentCopyBuilder.build(shown(Self.bodyDocument, .compact, zoom: zoom).map {
+                SelectionPiece.text($0.string)
+            })
+            XCTAssertEqual(output.plain, compact.plain)
+            let compactRTF = try compact.rtf.data(from: NSRange(location: 0, length: compact.rtf.length),
+                                                  documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+            XCTAssertEqual(String(decoding: rtf, as: UTF8.self), String(decoding: compactRTF, as: UTF8.self),
+                           "the rich text is Compact's @\(zoom)")
+        }
+        // A quote's code box, rule and formula, a quoted item and an alert:
+        // Compact's rich text too. The space above a code box is the box's,
+        // no spacing: it stays in the copy, in both values, as the release
+        // copies it.
+        for zoom in Self.zooms {
+            var copies: [BodySpacing: DocumentCopyOutput] = [:]
+            for spacing in BodySpacing.allCases {
+                copies[spacing] = DocumentCopyBuilder.build(shown(Self.quotedBlocksDocument, spacing, zoom: zoom).map {
+                    SelectionPiece.text($0.string)
+                })
+            }
+            let output = try XCTUnwrap(copies[.comfortable]), compact = try XCTUnwrap(copies[.compact])
+            XCTAssertEqual(output.plain, compact.plain)
+            let rtf = [output, compact].map { copy in
+                (try? copy.rtf.data(from: NSRange(location: 0, length: copy.rtf.length),
+                                    documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]))
+                    .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            }
+            XCTAssertFalse(rtf[0].isEmpty)
+            XCTAssertEqual(rtf[0], rtf[1], "the rich text is Compact's @\(zoom)")
+            XCTAssertFalse(rtf[0].contains("\\up") || rtf[0].contains("\\dn") || rtf[0].contains("\\sl"), "@\(zoom)")
+            for copy in [output, compact] {
+                let text = copy.rtf.string as NSString
+                let code = text.range(of: "let answer")
+                guard code.location != NSNotFound else { XCTFail("@\(zoom)"); continue }
+                let box = copy.rtf.attribute(.paragraphStyle, at: code.location, effectiveRange: nil) as? NSParagraphStyle
+                XCTAssertEqual(box?.paragraphSpacingBefore ?? 0, BlockLayout.QuotedCode.air * zoom, accuracy: 0.001,
+                               "the code box keeps its air @\(zoom)")
+            }
+        }
+    }
+
+    /// Print and Export as PDF are paper: every look they are made in draws
+    /// compact (`ExportOptions`), so the PDF of a document is the same page
+    /// for page, run for run, whichever spacing the window reads in.
+    @MainActor
+    func testPrintAndPDFStayCompact() async throws {
+        // The math fonts from the source tree: a quote's formula is printed.
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        let comfortable = theme(.comfortable), compact = theme(.compact)
+        XCTAssertEqual(ExportOptions.documentTheme(comfortable).theme.spacing, .compact)
+        XCTAssertTrue(ExportOptions.documentTheme(comfortable).preparesLike(.documentTheme(compact)))
+        XCTAssertEqual(ExportOptions.standard().theme.spacing, .compact)
+        let documents = Self.printedDocuments
+        XCTAssertEqual(documents.count, 11)
+        var printed: [[String]] = []
+        for markdown in documents {
+            var pages: [[String]] = []
+            for look in [compact, comfortable] {
+                let document = await PDFExportManager.prepare(documentText: markdown, options: .documentTheme(look))
+                let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+                pages.append(Self.pageContents(data))
+            }
+            XCTAssertFalse(pages[0].isEmpty)
+            XCTAssertEqual(pages[0], pages[1], String(markdown.prefix(40)))
+            printed.append(pages[0])
+        }
+        // The comparison sees a difference where there is one: no two of
+        // the documents print the same pages.
+        XCTAssertEqual(Set(printed).count, documents.count)
+    }
+
+    /// Eleven documents print as they always did, every text kind in them
+    /// (a quote's code box, rule and formula too: `PrintedQuotedCodeBlock`).
+    private static let printedDocuments: [String] = [
+        bodyDocument,
+        "# Title\n\nA paragraph that wraps " + String(repeating: "and wraps ", count: 40) + "\n\n## Section\n\nMore.",
+        "- a\n- b\n  - nested\n- [ ] task\n- [x] done\n\n1. one\n2. two\n\n   later paragraph\n",
+        "> quote " + String(repeating: "text ", count: 60) + "\n>\n> second paragraph\n>\n> - item\n",
+        "> [!WARNING]\n> An alert " + String(repeating: "body ", count: 50),
+        "Term\n: definition " + String(repeating: "words ", count: 40) + "\n\nOther\n: another",
+        "Text[^a] and more[^b].\n\n[^a]: First note " + String(repeating: "words ", count: 30) + "\n[^b]: Second.",
+        "| a | b |\n|---|---|\n| c | d " + String(repeating: "cell ", count: 20) + "|\n\n```swift\nlet x = 1\n```",
+        "Line one\\\nline two\\\nline three\n\n<br>\n<br>\n\n---\n\nAfter the rule.",
+        String(repeating: "A long paragraph " + String(repeating: "of prose ", count: 30) + "\n\n", count: 30),
+        quotedBlocksDocument,
+    ]
+
+    /// Every page of a PDF as its content stream's bytes (the document's
+    /// dates and id differ between two exports, the pages do not).
+    private static func pageContents(_ data: Data) -> [String] {
+        guard let provider = CGDataProvider(data: data as CFData), let pdf = CGPDFDocument(provider) else { return [] }
+        return (0..<pdf.numberOfPages).compactMap { index in
+            guard let page = pdf.page(at: index + 1), let dictionary = page.dictionary else { return nil }
+            var contents: CGPDFStreamRef?
+            guard CGPDFDictionaryGetStream(dictionary, "Contents", &contents), let stream = contents else { return nil }
+            var format = CGPDFDataFormat.raw
+            guard let bytes = CGPDFStreamCopyData(stream, &format) as Data? else { return nil }
+            return bytes.base64EncodedString()
+        }
+    }
+
+    // MARK: - The setting
+
+    /// A change of the stored value re-renders: the same text parses into
+    /// other strings and other row heights (the window's `DocumentIdentity`
+    /// holds the value, so a change starts that parse — as a font change
+    /// does); setting it back draws exactly what was drawn before.
+    func testAChangedSettingRendersTheDocumentAgain() throws {
+        let suite = try TemporaryDefaults("BodySpacingSetting")
+        defer { suite.remove() }
+        func rendered() -> (strings: [AttributedString], heights: [CGFloat]) {
+            let theme = MarkdownTheme.cached(for: .light).withSpacing(BodySpacing.stored(in: suite.defaults))
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(Self.bodyDocument)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 500,
+                                                       math: math)
+            return (blocks.compactMap { if case .text(let a) = $0.content { return a } else { return nil } },
+                    measured.table.heights)
+        }
+        // Two themes that differ only in their spacing are two looks to
+        // everything that compares themes (`drawsLike`, the export's
+        // `preparesLike` before it forces Compact).
+        let base = MarkdownTheme.cached(for: .light)
+        XCTAssertFalse(base.drawsLike(base.withSpacing(.comfortable)), "a spacing-only difference is another look")
+        XCTAssertTrue(base.drawsLike(base.withSpacing(.compact)))
+        // Nothing stored: the default, Comfortable.
+        let before = rendered()
+        XCTAssertEqual(before.strings, Self.rendered(.comfortable, math: math).strings)
+        suite.defaults.set(BodySpacing.compact.rawValue, forKey: BodySpacing.defaultsKey)
+        let after = rendered()
+        XCTAssertNotEqual(before.strings, after.strings)
+        XCTAssertLessThan(after.heights.reduce(0, +), before.heights.reduce(0, +))
+        suite.defaults.removeObject(forKey: BodySpacing.defaultsKey)
+        let back = rendered()
+        XCTAssertEqual(back.strings, before.strings)
+        XCTAssertEqual(back.heights, before.heights)
+    }
+
+    /// The body document's text strings in `spacing`, as a window parses.
+    private static func rendered(_ spacing: BodySpacing, math: MathRendering) -> (strings: [AttributedString], heights: [CGFloat]) {
+        let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(bodyDocument)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 500, math: math)
+        return (blocks.compactMap { if case .text(let a) = $0.content { return a } else { return nil } },
+                measured.table.heights)
+    }
+
+    /// The cost stays linear: a comfortable parse and measure of 8× the text
+    /// costs about 8× (the line height is laid on once per line, never per
+    /// run or per row of the document).
+    func testComfortableParseAndMeasureStayLinear() {
+        let theme = theme(.comfortable)
+        let unit = "A paragraph with **bold**, `code` and a [link](https://e.com) in it.\n\n- an item\n- [ ] a task\n\n"
+        let cost = CostScaling.compare(small: 200, limit: 24) { count in
+            let text = String(repeating: unit, count: count)
+            return {
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(text)
+                _ = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600,
+                                                math: nil)
+            }
+        }
+        XCTAssertLessThan(cost.ratio, 24, cost.description)
+    }
+}
