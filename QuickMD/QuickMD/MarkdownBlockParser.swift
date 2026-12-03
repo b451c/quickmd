@@ -2962,6 +2962,11 @@ struct MarkdownBlockParser: Sendable {
     /// does a picture in a tag that starts an HTML block which may interrupt
     /// a paragraph (`<p align="center"><img src="x.png"></p>`, kind 6).
     static func cutsParagraph(_ line: String, references: [String: String]) -> Bool {
+        // Each of these lines starts with `$`, `<`, `!` or `[` (a linked
+        // picture): one byte decides for every other line.
+        guard let first = line.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }),
+              first == UInt8(ascii: "$") || first == UInt8(ascii: "<") || first == UInt8(ascii: "!")
+                || first == UInt8(ascii: "[") else { return false }
         let marker = markerLine(line)
         if startsMathBlock(marker) { return true }
         if case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),

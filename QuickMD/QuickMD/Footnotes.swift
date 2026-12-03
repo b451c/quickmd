@@ -353,7 +353,7 @@ struct FootnoteDefinitionBody {
                 // or `$$` line): the backslash ending the note is a break
                 // (`MarkdownBlockParser.breakBeforeCut`).
                 if !afterBlank, fence == nil, paragraphOpen, !onlyDefinitions, let last = lines.indices.last,
-                   MarkdownBlockParser.cutsParagraph(line, references: [:]) {
+                   lines[last].utf8.last == UInt8(ascii: "\\"), MarkdownBlockParser.cutsParagraph(line, references: [:]) {
                     MarkdownBlockParser.breakBeforeCut(&lines[last])
                 }
                 return .ended

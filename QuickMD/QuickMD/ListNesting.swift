@@ -101,7 +101,12 @@ struct ListNesting {
     /// The item line whose text the open paragraph started with; nil for a
     /// plain paragraph, an empty item's first text and a definition's
     /// paragraph (`paragraphTakesItems`).
-    private var paragraphItemLine: String?
+    private var paragraphItemLine: String? {
+        didSet { paragraphItemEndsBlock = nil }
+    }
+    /// `MarkdownBlockParser.itemTextEndsBlock(paragraphItemLine)` once asked:
+    /// a list of 20 000 `2. b` lines under `1. a` asks it once, not per line.
+    private var paragraphItemEndsBlock: Bool?
     /// The source line the open paragraph started on (an item's: its item
     /// line).
     private var paragraphStart = 0
@@ -214,7 +219,7 @@ struct ListNesting {
                 // CommonMark; the joining reads it so too) — if it is one
                 // (`paragraphTakesItems`: `1. > q⏎   2. b` nests).
                 : !(paragraphOpen && indent >= paragraphItemColumn
-                    && !MarkdownRenderer.canInterruptParagraph(line) && paragraphTakesItems)
+                    && !MarkdownRenderer.canInterruptParagraph(line) && readParagraphTakesItems())
         } else {
             isItem = false
         }
@@ -312,7 +317,15 @@ struct ListNesting {
     /// item to be the text of).
     var paragraphTakesItems: Bool {
         guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
-        return !MarkdownBlockParser.itemTextEndsBlock(itemLine)
+        return !(paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine))
+    }
+
+    /// `paragraphTakesItems`, keeping the answer for the next line.
+    private mutating func readParagraphTakesItems() -> Bool {
+        guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
+        let endsBlock = paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine)
+        paragraphItemEndsBlock = endsBlock
+        return !endsBlock
     }
 
     /// Whether `line` is an item that may not interrupt a paragraph (an

@@ -552,8 +552,17 @@ struct MarkdownRenderer: Sendable {
         // That item's line (nil: an empty item's first text opened the
         // paragraph): unless its text is a block that ends on its line, an
         // item it may not be interrupted by joins it
-        // (`ListNesting.paragraphTakesItems`).
-        var paragraphItemLine: String?
+        // (`ListNesting.paragraphTakesItems`). Asked once per item line.
+        var paragraphItemLine: String? {
+            didSet { paragraphItemEndsBlock = nil }
+        }
+        var paragraphItemEndsBlock: Bool?
+        func itemTextEndsBlock() -> Bool {
+            guard let itemLine = paragraphItemLine else { return false }
+            let endsBlock = paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine)
+            paragraphItemEndsBlock = endsBlock
+            return endsBlock
+        }
         // The last joined line is an empty item and nothing came after it
         // yet: its content column.
         var emptyItemColumn: Int?
@@ -690,8 +699,7 @@ struct MarkdownRenderer: Sendable {
                     // reads it.
                     : (inPlainParagraph || (inParagraph && outer.column >= itemColumn))
                         && !canInterruptParagraph(line)
-                        && (inPlainParagraph
-                            || !(paragraphItemLine.map(MarkdownBlockParser.itemTextEndsBlock) ?? false))
+                        && (inPlainParagraph || !itemTextEndsBlock())
                 if isText {
                     if openParagraph {
                         joined[joined.count - 1].line += " " + continuationText(text)
