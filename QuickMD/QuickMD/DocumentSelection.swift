@@ -239,6 +239,11 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// The part of the text the document selection covers (set by the view).
     var selectionCoveredRange: NSRange?
 
+    /// Where the selection runs on through a cut at this text's start or end
+    /// into the row the text continues in (set by the view,
+    /// `SelectionRows.joins`).
+    var selectionJoins: SelectionJoins = []
+
     /// Emphasized in the key window, unemphasized otherwise — like a native
     /// selection.
     static func selectionColor(for view: NSView) -> NSColor {
@@ -267,7 +272,60 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                 in: container) { rect, _ in
             rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
         }
+        if !selectionJoins.isEmpty {
+            rects = runningThroughCuts(rects, covered: covered, part: part, length: storage.length, origin: origin)
+        }
         return Self.leavingOut(itemGaps(forGlyphRange: glyphs, originY: origin.y), of: rects)
+    }
+
+    /// `rects` where the selection runs on through a cut (`selectionJoins`:
+    /// this text is one row of a longer one, `SelectionRows.joins`): the
+    /// line at the cut as the uncut text has it — the last line to its
+    /// fragment's right edge (in the uncut text its line break is selected),
+    /// the first line from its fragment's left edge (the selection began on
+    /// an earlier line). Only when the selection covers that edge of the
+    /// text (and, for a limited call, its share does), and only on a line
+    /// that is all left-to-right: where a right-to-left run is on it, the
+    /// logical end of the line is not its right edge, and AppKit's rects —
+    /// the ones 1.16 drew — stay as they are (widened, unselected glyphs
+    /// were painted as selected).
+    private func runningThroughCuts(_ rects: [NSRect], covered: NSRange, part: NSRange, length: Int,
+                                    origin: NSPoint) -> [NSRect] {
+        guard numberOfGlyphs > 0 else { return rects }
+        var result = rects
+        func widen(lineOf glyph: Int, _ edge: (NSRect, NSRect) -> NSRect) {
+            var glyphs = NSRange()
+            let fragment = lineFragmentRect(forGlyphAt: glyph, effectiveRange: &glyphs)
+            guard isLeftToRight(glyphs) else { return }
+            let line = fragment.offsetBy(dx: origin.x, dy: origin.y)
+            result = result.map { rect in
+                rect.minY >= line.minY - 0.01 && rect.maxY <= line.maxY + 0.01 ? edge(rect, line) : rect
+            }
+        }
+        if selectionJoins.contains(.intoNext), NSMaxRange(covered) == length, NSMaxRange(part) == length {
+            widen(lineOf: numberOfGlyphs - 1) { rect, line in
+                NSRect(x: rect.minX, y: rect.minY, width: max(rect.width, line.maxX - rect.minX), height: rect.height)
+            }
+        }
+        if selectionJoins.contains(.fromPrevious), covered.location == 0, part.location == 0 {
+            widen(lineOf: 0) { rect, line in
+                NSRect(x: min(rect.minX, line.minX), y: rect.minY, width: rect.maxX - min(rect.minX, line.minX),
+                       height: rect.height)
+            }
+        }
+        return result
+    }
+
+    /// Whether every glyph in `glyphs` is laid out left to right at the
+    /// paragraph's base level (bidi level 0: a left-to-right paragraph, no
+    /// right-to-left run).
+    private func isLeftToRight(_ glyphs: NSRange) -> Bool {
+        guard glyphs.length > 0 else { return true }
+        var levels = [UInt8](repeating: 0, count: glyphs.length)
+        let count = levels.withUnsafeMutableBufferPointer { buffer in
+            getGlyphs(in: glyphs, glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: buffer.baseAddress)
+        }
+        return levels.prefix(count).allSatisfy { $0 == 0 }
     }
 
     /// The item gaps among the lines of `glyphs` (Settings ▸ Spacing ▸
