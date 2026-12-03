@@ -4380,6 +4380,9 @@ struct MarkdownBlockParser: Sendable {
         /// The column the last `: definition` line's text starts at
         /// (`definitionTextColumn`).
         private var definitionColumn: Int?
+        /// Source lines read, under a definition, as nothing but a hidden
+        /// comment (`lineAbove`).
+        private var hiddenCommentLines: Set<Int> = []
         private var blanks: [Int] = []
         private var linkEnd = 0
         private var last: String?
@@ -4418,9 +4421,20 @@ struct MarkdownBlockParser: Sendable {
         /// blank line the reading stays the list's as text (5ae457c: such a
         /// line is indented code there, as on GitHub).
         private func startsNoteAtDefinitionText(_ line: String, at index: Int) -> Bool {
-            guard let text = definitionColumn, index > 0, !MarkdownRenderer.isBlankLine(allLines[index - 1])
+            guard let text = definitionColumn, let above = lineAbove(index), !MarkdownRenderer.isBlankLine(above)
             else { return false }
             return MarkdownBlockParser.footnoteDefinitionStart(line, containerColumn: text) != nil
+        }
+
+        /// The line above source line `index` as a definition's lines are
+        /// read: a hidden comment is not there (`hiddenCommentLines`), so it
+        /// changes nothing around it — `Term⏎:   def⏎⏎<!-- c -->⏎␣␣␣␣[^1]: n`
+        /// is indented code as without the comment, not a note (rev-p4: the
+        /// comment counted as the line of text above). Nil at the top.
+        private func lineAbove(_ index: Int) -> String? {
+            var above = index - 1
+            while above >= 0, hiddenCommentLines.contains(above) { above -= 1 }
+            return above >= 0 ? allLines[above] : nil
         }
 
         /// Line `position` of what the loop will get; past the document's
@@ -4563,6 +4577,9 @@ struct MarkdownBlockParser: Sendable {
                     }
                     return true
                 }
+                if definitionColumn != nil, let comment = verbatim.commentLine, comment.shown == nil {
+                    hiddenCommentLines.insert(index)
+                }
                 placement.verbatim()
                 return true
             }
@@ -4573,7 +4590,7 @@ struct MarkdownBlockParser: Sendable {
             // no longer the definition's (`Term⏎:   def⏎⏎x⏎␣␣␣␣[^1]: n` is
             // "x [^1]: n", lazy text; until the review the column stayed).
             let itemColumn = nesting.contentColumn(owning: line)
-            if let column = definitionColumn, index > 0, MarkdownRenderer.isBlankLine(allLines[index - 1]),
+            if let column = definitionColumn, let above = lineAbove(index), MarkdownRenderer.isBlankLine(above),
                !MarkdownRenderer.isBlankLine(line), MarkdownBlockParser.indentColumns(line) < column {
                 definitionColumn = nil
             }
