@@ -1364,6 +1364,49 @@ final class MathInTextKindsTests: XCTestCase {
         }
     }
 
+    /// In a Comfortable line (Settings ▸ Spacing, `BodyLeading`: a taller
+    /// line box, the text raised by half the extra) a linked formula is still
+    /// underlined like the link text beside it: on the text's own rows (the
+    /// formula is raised with its text), or at the line's bottom for a tall
+    /// one — in a paragraph, a list item and a quote, at 1× and 2×.
+    @MainActor
+    func testLinkedFormulaInAComfortableLineIsUnderlinedLikeTheLinkText() {
+        let theme = self.theme.withSpacing(.comfortable)
+        let cases: [(markdown: String, atTextRows: Bool)] = [
+            ("See [$x$](https://e.com) and [a text link](https://e.com).", true),
+            ("- See [$x$](https://e.com) and [a text link](https://e.com).", true),
+            ("> See [$x$](https://e.com) and [a text link](https://e.com).", true),
+            ("See [$\\frac{a}{b}$](https://e.com) and [a text link](https://e.com).", false),
+        ]
+        for scale in [1, 2] {
+            for (markdown, atTextRows) in cases {
+                let blocks = parse(markdown, theme: theme)
+                let measured = measure(blocks, math: paintingEngine(filled: 0.5), width: 600, theme: theme)
+                guard let string = measured.converted[blocks[0].id] else { XCTFail(markdown); continue }
+                var raised = false
+                string.enumerateAttribute(.baselineOffset, in: NSRange(location: 0, length: string.length)) { v, _, _ in
+                    if v != nil { raised = true }
+                }
+                XCTAssertTrue(raised, "\(markdown): a comfortable line")
+                let drawn = DrawnText(string, width: 600, scale: CGFloat(scale), theme: theme)
+                let label = "\(markdown) @\(scale)x"
+                let link = drawn.rect(of: "a text link")
+                let underline = drawn.rows(in: link.minX...link.maxX, below: link.midY) { self.role($0) == "link" }
+                XCTAssertFalse(underline.isEmpty, "\(label): the text link is underlined")
+                let formula = drawn.formulaRects()[0]
+                let under = drawn.rows(in: (formula.minX + 1)...(formula.maxX - 1), below: formula.midY) {
+                    self.role($0) == "link"
+                }
+                if atTextRows {
+                    XCTAssertEqual(under, underline, "\(label): the formula's underline is the text's")
+                } else {
+                    XCTAssertFalse(under.isEmpty, "\(label): underlined")
+                    XCTAssertEqual(under.max(), drawn.lineBottomRow(of: formula), "\(label): at the line's bottom")
+                }
+            }
+        }
+    }
+
     /// The underline's cost does not grow with the formulas drawn: a
     /// 40-row table with a linked formula in every cell, drawn twice, builds
     /// at most ONE scratch stack (one font, style and colour) — never one
