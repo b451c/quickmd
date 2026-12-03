@@ -277,9 +277,9 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// fragment, that space included (24 pt for a 20 pt item line under a
     /// 4 pt gap); the selection leaves it out, as it leaves
     /// out the space between two blocks, so every selected line is its line
-    /// box with its glyphs in the middle. Only a line whose style has a
-    /// minimum height — a Comfortable body line — is asked: compact text (a
-    /// display formula's own paragraph spacing too) keeps AppKit's rects.
+    /// box with its glyphs in the middle. Only a line that carries an item
+    /// gap (`BodyLeading.itemGap(above:)`) is asked: compact text (a display
+    /// formula's own paragraph spacing too) keeps AppKit's rects.
     private func itemGaps(forGlyphRange glyphs: NSRange, originY: CGFloat) -> [ClosedRange<CGFloat>] {
         guard let storage = textStorage, glyphs.length > 0 else { return [] }
         var gaps: [ClosedRange<CGFloat>] = []
@@ -287,8 +287,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             guard used.minY > fragment.minY else { return }
             let character = self.characterIndexForGlyph(at: line.location)
             guard character < storage.length,
-                  let style = storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle,
-                  style.minimumLineHeight > 0, style.paragraphSpacingBefore > 0 else { return }
+                  BodyLeading.itemGap(above: storage.attribute(.paragraphStyle, at: character, effectiveRange: nil)
+                                      as? NSParagraphStyle) > 0 else { return }
             gaps.append((fragment.minY + originY)...(used.minY + originY))
         }
         return gaps

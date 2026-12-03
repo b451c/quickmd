@@ -103,7 +103,9 @@ enum BodySpacing: String, CaseIterable, Sendable {
 /// The item gap is the item line's `paragraphSpacingBefore`: TextKit skips
 /// it on a text's first paragraph and keeps it out of the line's used rect,
 /// so it only ever separates two items and selections, chips and search
-/// hits keep the line box.
+/// hits keep the line box. Where a long list is cut into rows, the row that
+/// starts with an item takes the gap TextKit skipped as its space above
+/// (`BlockLayout.Spacing.Row.joinGap`).
 ///
 /// Where each half lives, so that every TextKit stack that lays a string out
 /// — the text view, the measurer, selection, search, a task box's line
@@ -156,6 +158,18 @@ final class BodyLeading: @unchecked Sendable {
     let footnote: Line?
     /// Above every list item line (0: none); whole points.
     let itemGap: CGFloat
+
+    /// The item gap above a line of `style`: its `paragraphSpacingBefore`
+    /// when it is a line the spacing leads (a minimum line height — nothing
+    /// else sets one; a display formula's or a quote code box's own space
+    /// above is theirs, and Compact's), else 0. THE one test of "this line
+    /// carries an item gap": selection leaves it out
+    /// (`DocumentSelectionLayoutManager`), a row cut before it puts it back
+    /// (`BlockHeightMeasurer`'s rhythm row).
+    static func itemGap(above style: NSParagraphStyle?) -> CGFloat {
+        guard let style, style.minimumLineHeight > 0 else { return 0 }
+        return style.paragraphSpacingBefore
+    }
 
     private init(body: Line?, footnote: Line?, itemGap: CGFloat) {
         self.body = body

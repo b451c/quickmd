@@ -508,18 +508,20 @@ final class BodySpacingTests: XCTestCase {
     /// a quote inside a list item too — is what its string takes in a text
     /// view (the display container, as `BlockHeightMeasurerTests`), and an
     /// alert's row is its string's height plus the same chrome in both
-    /// values. Negative control: the comfortable string laid out WITHOUT its
+    /// values; the rows a long list is cut into too. Negative control: the comfortable string laid out WITHOUT its
     /// line heights differs on every row that has a line — the check sees a
     /// wrong height.
     func testTheMeasurerAgreesWithTheViewForBothValues() {
         let markdown = Self.bodyDocument + "\n\n- An item with a quote under it\n\n  > A quote inside the item, long "
             + "enough to wrap onto a second line at the narrow width used here.\n\n" + Self.quotedBlocksDocument
+            + "\n\nA list cut into rows:\n\n" + (1...35).map { "- cut item \($0)" }.joined(separator: "\n")
         var alertChrome: [String: CGFloat] = [:]
         var alertsSeen = 0, quotesInItems = 0
         for spacing in BodySpacing.allCases {
             let theme = theme(spacing)
             for zoom in Self.zooms {
                 let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                XCTAssertTrue(blocks.contains { $0.joinsPrevious }, "the rows around a cut too @\(zoom)")
                 for width in [300 * zoom, 700 * zoom] {
                     let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
                                                                contentWidth: width, math: math)
@@ -578,6 +580,135 @@ final class BodySpacingTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(alertsSeen, 12, "both alerts at every zoom and width")
         XCTAssertGreaterThanOrEqual(quotesInItems, 12, "a quote inside a list item, both values")
+    }
+
+    /// A long list is cut into rows (`MarkdownBlockParser
+    /// .textChunkLineLimit`), and a row's first item loses the gap TextKit
+    /// gives only between two paragraphs of one text: the row takes it back
+    /// as its space above (`Spacing.Row.joinGap`). Item N and item N+1 are
+    /// as far apart across a cut as inside a row — 35 items (one cut) and 70
+    /// (two), at 100 % and 125 %, in both values (Compact: no gap anywhere,
+    /// one pitch too) — and a selection over a row stops at its line boxes,
+    /// so the gap across the cut stays unselected as it does inside a row.
+    @MainActor
+    func testACutListKeepsItsItemGap() {
+        for count in [35, 70] {
+            let markdown = (1...count).map { "- item \($0)" }.joined(separator: "\n")
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                for spacing in BodySpacing.allCases {
+                    let theme = theme(spacing)
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                    let width = 600 * zoom
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                               contentWidth: width, math: math)
+                    let label = "\(count) items, \(spacing) @\(zoom)"
+                    XCTAssertEqual(blocks.count, count == 35 ? 2 : 3, "rows \(label)")
+                    var top: CGFloat = 0
+                    var itemTops: [CGFloat] = []
+                    for (index, block) in blocks.enumerated() {
+                        top += measured.table.spacing(index)
+                        guard let string = measured.converted[block.id] else { XCTFail(label); continue }
+                        itemTops += lines(of: string, width: width).filter(\.startsParagraph).map { top + $0.used.minY }
+                        let view = DrawnLines.laidOut(string, width: width)
+                        guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager,
+                              let container = view.textContainer else { XCTFail(label); continue }
+                        layoutManager.selectionCoveredRange = NSRange(location: 0, length: string.length)
+                        let rects = layoutManager.selectionRects(in: view)
+                        XCTAssertEqual(rects.map(\.minY).min(), 0, "the selection starts at the first line \(label)")
+                        XCTAssertEqual(rects.map(\.maxY).max(), layoutManager.usedRect(for: container).maxY,
+                                       "the selection ends at the last line \(label)")
+                        top += measured.table.heights[index]
+                    }
+                    XCTAssertEqual(itemTops.count, count, label)
+                    let pitches = Set(zip(itemTops, itemTops.dropFirst()).map { $1 - $0 })
+                    XCTAssertEqual(pitches.count, 1, "one pitch, across the cuts too: \(pitches) \(label)")
+                    if spacing == .comfortable {
+                        XCTAssertEqual(pitches.first, expected(size: 14 * zoom).height + Self.itemGap(zoom: zoom),
+                                       label)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a list's items are not one text for another reason — a block
+    /// under an item (code, a table, a picture, a quote, a formula), an
+    /// item's heading row, a loose list's blank line — the rhythm's own gap
+    /// is the space between them and the item gap adds nothing to it: every
+    /// such pair of rows is as far apart in Comfortable as in Compact (edge
+    /// to edge: the block margin), though the item after it starts with an
+    /// item line that carries a gap. Only a row cut from the one before it
+    /// gets the gap its first line dropped.
+    func testABlockGapBetweenItemsTakesNoItemGap() {
+        let markdown = """
+            - item one
+
+              ```
+              code under it
+              ```
+            - item two
+
+              | a | b |
+              |---|---|
+              | c | d |
+            - item three
+
+              ![a picture](missing.png)
+            - item four
+
+              > a quote under it
+            - item five
+
+              $$x^2$$
+            - # A heading item
+            - item six
+
+            - a loose item
+
+            - another loose item
+            """
+        let width: CGFloat = 600
+        var rows: [BodySpacing: (spacing: [CGFloat], rhythm: [BlockLayout.Spacing.Row], gaps: [CGFloat])] = [:]
+        for spacing in BodySpacing.allCases {
+            let theme = theme(spacing)
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                       contentWidth: width, math: math)
+            let gaps = blocks.map { block -> CGFloat in
+                guard case .text = block.content, let string = measured.converted[block.id], string.length > 0
+                else { return 0 }
+                return BodyLeading.itemGap(above: string.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+                                           as? NSParagraphStyle)
+            }
+            XCTAssertFalse(blocks.contains(where: \.joinsPrevious), "no row is cut")
+            rows[spacing] = ((0..<blocks.count).map { measured.table.spacing($0) }, measured.rhythm, gaps)
+        }
+        guard let compact = rows[.compact], let comfortable = rows[.comfortable],
+              compact.spacing.count == comfortable.spacing.count else { return XCTFail() }
+        var edgeToEdge = 0
+        for index in 1..<compact.spacing.count {
+            let pair = (comfortable.rhythm[index - 1].role, comfortable.rhythm[index].role)
+            if case .heading = pair.0 { continue }
+            if case .heading = pair.1 { continue }
+            edgeToEdge += 1
+            XCTAssertEqual(comfortable.spacing[index], compact.spacing[index], "row \(index)")
+        }
+        XCTAssertGreaterThanOrEqual(edgeToEdge, 10)
+        // The case is real: those items start with an item line that has a gap.
+        XCTAssertGreaterThanOrEqual(comfortable.gaps.filter { $0 > 0 }.count, 6)
+        XCTAssertTrue(compact.gaps.allSatisfy { $0 == 0 })
+        // The rule itself: only a row cut from the one before it takes its gap.
+        let text = BlockLayout.Spacing.Edges.box(top: 0, bottom: 0)
+        var cut = BlockLayout.Spacing.Row(role: .text, edges: text, joinsPrevious: true)
+        cut.joinGap = 4
+        var after = BlockLayout.Spacing.Row(role: .text, edges: text, joinsPrevious: false)
+        let plain = BlockLayout.Spacing.above(after, after: .init(role: .box, edges: text, joinsPrevious: false),
+                                              fontScale: 1)
+        after.joinGap = 4
+        XCTAssertEqual(BlockLayout.Spacing.above(cut, after: after, fontScale: 1), 4)
+        XCTAssertEqual(BlockLayout.Spacing.above(after, after: .init(role: .box, edges: text, joinsPrevious: false),
+                                                 fontScale: 1), plain)
+        XCTAssertEqual(BlockLayout.Spacing.above(cut, after: nil, fontScale: 1), 0, "a document's first row")
     }
 
     /// The height a text view gives `string` at `width` (`ceil` of its used

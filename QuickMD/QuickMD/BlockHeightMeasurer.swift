@@ -4143,7 +4143,7 @@ enum BlockHeightMeasurer {
                 heights.append(BlockLayout.Mermaid.rowHeight(diagram: diagram))
                 kinds.append(.reported)
             }
-            rhythm.append(textEdges.map { rhythmRow(block, edges: $0) }
+            rhythm.append(textEdges.map { rhythmRow(block, edges: $0, text: converted[block.id]) }
                           ?? boxRhythm(block, fontScale: fontScale, quoteInk: quoteInk))
         }
 
@@ -4164,16 +4164,25 @@ enum BlockHeightMeasurer {
 
     // MARK: - Rhythm inputs
 
-    /// A text or heading row's rhythm input, from its measured edges.
-    private static func rhythmRow(_ block: MarkdownBlock, edges: BlockLayout.Spacing.Edges)
-        -> BlockLayout.Spacing.Row {
+    /// A text or heading row's rhythm input, from its measured edges. A text
+    /// row that starts with a Comfortable item line carries the item gap its
+    /// string's first line drops (`Spacing.Row.joinGap`), read from `text`,
+    /// the string the view draws — so the view's space above the row is the
+    /// measurer's.
+    private static func rhythmRow(_ block: MarkdownBlock, edges: BlockLayout.Spacing.Edges,
+                                  text: NSAttributedString? = nil) -> BlockLayout.Spacing.Row {
         let role: BlockLayout.Spacing.Role
         if case .heading(let level, _, _) = block.content {
             role = .heading(level: level)
         } else {
             role = .text
         }
-        return BlockLayout.Spacing.Row(role: role, edges: edges, joinsPrevious: block.joinsPrevious)
+        var row = BlockLayout.Spacing.Row(role: role, edges: edges, joinsPrevious: block.joinsPrevious)
+        if role == .text, block.joinsPrevious, let text, text.length > 0 {
+            row.joinGap = BodyLeading.itemGap(above: text.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+                                              as? NSParagraphStyle)
+        }
+        return row
     }
 
     /// The rhythm input of a row whose edges its view fixes: the vertical
@@ -4307,7 +4316,7 @@ enum BlockHeightMeasurer {
                     let ink = textInk(text: existing, width: BlockLayout.ContainerSummary.textWidth(
                         of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                     heights[index] = ink.height
-                    rhythm[index] = rhythmRow(block, edges: .text(ink))
+                    rhythm[index] = rhythmRow(block, edges: .text(ink), text: existing)
                     continue
                 }
                 // Re-derive the flag rather than assuming it: the row is pending
@@ -4321,7 +4330,7 @@ enum BlockHeightMeasurer {
                 let ink = textInk(text: ns, width: BlockLayout.ContainerSummary.textWidth(
                     of: block, textWidth: textWidth, contentWidth: column, fontScale: fontScale))
                 heights[index] = ink.height
-                rhythm[index] = rhythmRow(block, edges: .text(ink))
+                rhythm[index] = rhythmRow(block, edges: .text(ink), text: ns)
 
             case .blockquote(let content, let level):
                 // A body with formulas (v1.15) — as `measure` with a live engine.
