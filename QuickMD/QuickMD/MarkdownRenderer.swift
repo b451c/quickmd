@@ -489,27 +489,54 @@ struct MarkdownRenderer: Sendable {
     ///
     /// A paragraph line loses the white space it starts with
     /// (`paragraphLine`); `quoteBody`: the lines are a quote's or an alert's
-    /// body, which draws no indented code.
-    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false) -> [(line: String, first: Int)] {
-        joinSoftBreaksIndexed(lines, quoteBody: quoteBody, tookHardBreak: nil)
+    /// body, which draws no indented code. `bodyFences`: which of `lines`
+    /// open a fenced block and after which one is over
+    /// (`quoteBodyFenceEdges`), read over the WHOLE body — given when
+    /// `lines` is a part of it, where a fence's closing line could look
+    /// like an opening one; read from `lines` when nil. `fencesAreBlocks`
+    /// (a quote's or an alert's body that draws its fenced blocks as code,
+    /// `QuotedBodyLine.code`): a fence is a BLOCK — its opening line is one
+    /// joined line of its own that nothing joins, its other lines are no
+    /// line of the join at all (never read as text, an item or a break), and
+    /// the body's items go on around it as the body's nesting reads them
+    /// (`QuotedBodyLists`). Without it (a footnote's text) a fence's lines
+    /// join its opening line, as the quote's code span did until 1.17.
+    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false,
+                                      bodyFences: (opens: [Bool], closes: [Bool])? = nil,
+                                      fencesAreBlocks: Bool = false)
+        -> [(line: String, first: Int)] {
+        joinSoftBreaksIndexed(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
+                              tookHardBreak: nil)
     }
 
     /// The lines whose hard break the join takes: each line the join
     /// continues after a hard break, by `hardBreakJoin`, with the line after
     /// it. A hard break it does not take (the last line of a paragraph, an
-    /// item before a nested one, an empty item's marker) draws nothing — how
-    /// a quote's body decides which lines keep their trailing white space
-    /// (`MarkdownBlockParser.keepingHardBreaks`).
-    static func hardBreaksTaken(_ lines: [String], quoteBody: Bool = false) -> Set<Int> {
+    /// item before a nested one, an empty item's marker, the line right
+    /// before a quote's fenced block, which starts a line of its own) draws
+    /// nothing — how a quote's body decides which lines keep their trailing
+    /// white space (`MarkdownBlockParser.keepingHardBreaks`), with its
+    /// fences read as the body draws them (`fencesAreBlocks`).
+    static func hardBreaksTaken(_ lines: [String], quoteBody: Bool = false, fencesAreBlocks: Bool = false) -> Set<Int> {
         var taken = Set<Int>()
-        _ = joinSoftBreaksIndexed(lines, quoteBody: quoteBody, tookHardBreak: { taken.insert($0) })
+        _ = joinSoftBreaksIndexed(lines, quoteBody: quoteBody, bodyFences: nil, fencesAreBlocks: fencesAreBlocks,
+                                  tookHardBreak: { taken.insert($0) })
         return taken
     }
 
     /// `tookHardBreak`: told, in order, the index of each line whose hard
     /// break joined the next line to it (`hardBreaksTaken`; the parser's
     /// row cut, `MarkdownBlockParser.flushTextBuffer`).
-    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool, tookHardBreak: ((Int) -> Void)?)
+    ///
+    /// `standIns`: the lines of a quote body's paragraphs drawn as display
+    /// formulas (`joinedAroundBlocks`): no line of the join, but read by the
+    /// nesting as any line, as `QuotedBodyLists` reads them — so the body's
+    /// items go on around them.
+    static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool,
+                                      bodyFences: (opens: [Bool], closes: [Bool])? = nil,
+                                      fencesAreBlocks: Bool = false,
+                                      standIns: [Bool]? = nil,
+                                      tookHardBreak: ((Int) -> Void)?)
         -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
@@ -527,11 +554,61 @@ struct MarkdownRenderer: Sendable {
         var emptyItemColumn: Int?
         // The items of these lines, each line read as it is joined here.
         var nesting = ListNesting()
+        // A quote's or an alert's body: the lines that open a fenced block
+        // and those it is over after (`quoteBodyFences`, the ONE reader of
+        // a body's fences).
+        let fences = quoteBody ? bodyFences ?? quoteBodyFenceEdges(lines) : (opens: [], closes: [])
+        // `fencesAreBlocks`: inside a fenced block, after its opening line.
+        var inBlock = false
 
         for (index, line) in lines.enumerated() {
+            if inBlock {
+                // The block's code: no line of the join (`fencesAreBlocks`).
+                if fences.closes[index] { inBlock = false }
+                continue
+            }
+            if quoteBody, index > 0, fences.closes[index - 1] {
+                // The fenced block is over at its closing line (CommonMark):
+                // this line goes on with nothing — a paragraph, an item
+                // (`2. b` too) or a block starts here, as the quote's
+                // `QuoteTip` reads it (the block loop, the definitions
+                // pre-pass), never more of the code's line.
+                openParagraph = false
+                inParagraph = false
+                inPlainParagraph = false
+            }
             let kind = classify(line)
             let markers = kind == .listItem ? itemMarkers(line) : []
             let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
+            if quoteBody, fences.opens[index] {
+                // A fence opening is no paragraph continuation (CommonMark:
+                // it interrupts a paragraph, and short of an item's text
+                // column it ends the item, as the document's block loop
+                // reads `- a⏎```⏎code⏎```` too): it starts its own line —
+                // the quote's fenced block, drawn as its code span with the
+                // lines it takes — and ends the items it does not reach.
+                nesting.block(startingAt: line)
+                emptyItemColumn = nil
+                if fencesAreBlocks {
+                    // The block: its opening line stands for it, nothing
+                    // joins it, and the join goes on after its closing line.
+                    joined.append((line, index))
+                    inPlainParagraph = false
+                    inParagraph = false
+                    openParagraph = false
+                    // Every line after an opening is its block's, up to its
+                    // closing line or the body's end (`quoteBodyFences`).
+                    inBlock = index + 1 < lines.count
+                    continue
+                }
+                var text = line
+                while text.last == " " || text.last == "\t" { text.removeLast() }
+                joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
+                inPlainParagraph = true
+                inParagraph = true
+                openParagraph = !endsWithHardBreak(line)
+                continue
+            }
             if kind != .structural {
                 _ = nesting.text(line, sourceLine: index, isRule: false, markers: markers)
             } else if isBlankLine(line) {
@@ -540,6 +617,15 @@ struct MarkdownRenderer: Sendable {
                 _ = nesting.text(line, sourceLine: index, isRule: true, markers: [])
             } else {
                 nesting.block(startingAt: line)
+            }
+            if let standIns, standIns[index] {
+                // A formula paragraph's line: read by the nesting as any line
+                // (as `QuotedBodyLists` reads it), no line of the join.
+                emptyItemColumn = nil
+                openParagraph = false
+                inParagraph = false
+                inPlainParagraph = false
+                continue
             }
             let awaitingText = emptyItemColumn
             emptyItemColumn = nil
@@ -1187,7 +1273,9 @@ struct MarkdownRenderer: Sendable {
     /// typesets as a display formula.
     ///
     /// The lines are `renderedQuotedBodyLines`', which print draws one by
-    /// one: a list line is drawn as a list line outside a quote (1.17).
+    /// one: a list line is drawn as a list line outside a quote (1.17), a
+    /// fenced block as its code lines on a box (`quotedCode`, 1.17), a
+    /// thematic break as the dash rule (`QuotedBodyLine.rule`, 1.17).
     func renderQuotedBody(_ content: String) -> AttributedString {
         var result = AttributedString()
         let lines = renderedQuotedBodyLines(content)
@@ -1240,6 +1328,12 @@ struct MarkdownRenderer: Sendable {
             return false
         }
         let lists = hasItem ? QuotedBodyLists(body, renderer: self) : nil
+        // Settings ▸ Spacing: each kind of line takes its `BodyLeading.Kind`
+        // where it is drawn — text `.quoteText` (an item's lines theirs,
+        // `QuotedBodyLists`), a rule `.rule`, lines of space `.linesOfSpace`;
+        // a display formula, a code box (`.code`: exactly Compact's box) and
+        // a blank row take no line. A new kind of body line (a heading in a
+        // quote: `.heading`, no line) is a new case here, drawn with its kind.
         return body.lines.enumerated().map { row, entry in
             switch entry.line {
             case .blank:
@@ -1251,6 +1345,16 @@ struct MarkdownRenderer: Sendable {
             case .displayMath(let latex):
                 guard let column = lists?.column(ofRow: row) else { return (entry.line, displayMathLine(latex), nil) }
                 return (entry.line, displayMathLine(latex, under: column), column)
+            case .code(let lines, let language):
+                // A block a list item of the body owns (at its text column)
+                // stands at the item's text, as its later paragraph does.
+                let column = lists?.column(ofRow: row)
+                return (entry.line, quotedCode(lines, language: language, under: column), column)
+            case .rule:
+                // A rule an item of the body owns runs from the item's text,
+                // as outside a quote (`renderItemRule`); else the body's.
+                let column = lists?.column(ofRow: row)
+                return (entry.line, column.map { renderItemRule(column: $0) } ?? renderHorizontalRule(leads: true), column)
             }
         }
     }
@@ -1259,14 +1363,26 @@ struct MarkdownRenderer: Sendable {
     enum PrintedQuoteLine: Equatable {
         /// A blank source line (a paragraph break).
         case blank
-        /// A shown line as drawn: inline Markdown, or a list line with its
-        /// marker, box and hang (`renderedQuotedBodyLines`).
+        /// A shown line as drawn: inline Markdown, a list line with its
+        /// marker, box and hang, or a rule's dash line (one clipped line,
+        /// `PrintedText.Hanging.wraps`) (`renderedQuotedBodyLines`).
         case text(AttributedString)
         /// A display formula; `followsDisplay`: right after another one (two
         /// in a row are one padding apart, as on screen); `indent`: under a
         /// list item, where print draws the item's text (its characters'
         /// width: print ignores the paragraph style), 0 elsewhere.
         case formula(latex: String, followsDisplay: Bool, indent: CGFloat)
+        /// A fenced block (1.17): its lines as the window shows them
+        /// (newlines between them, leading spaces kept), printed as a code
+        /// block prints its code (`PrintedQuotedCodeBlock`: print's code
+        /// font, ink and box, never the window's); `indent`: where its box
+        /// starts, the window's (`QuotedCodeBox.leading`: the owning item's
+        /// text x, 0 at the body's margin; print draws an item's text at
+        /// that x, `PrintedText`); `box`: which fenced block of the body it
+        /// is, from 0 — where its token colours are in the block's printed
+        /// ink (`PrintedCodeInk.colours(ofBox:)`, D52: the window's syntax
+        /// colours on paper, made once per block by the page generator).
+        case code(String, indent: CGFloat, box: Int)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -1280,6 +1396,7 @@ struct MarkdownRenderer: Sendable {
     func printedQuotedBody(_ content: String) -> [PrintedQuoteLine] {
         let rendered = quotedBodyRows(content)
         let lines = rendered.map(\.line)
+        var boxes = 0
         return rendered.enumerated().map { index, line in
             switch line.line {
             case .blank:
@@ -1290,6 +1407,15 @@ struct MarkdownRenderer: Sendable {
                 // An item's later paragraph prints at its characters (`underItem`).
                 let indent = line.column.map { width(of: Self.indentSpaces($0.level + 1)) } ?? 0
                 return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index), indent: indent)
+            case .code:
+                // The characters only: print's code look is a printed code
+                // block's, none of the window's attributes.
+                defer { boxes += 1 }
+                return .code(String(line.text.characters), indent: line.column?.textIndent ?? 0, box: boxes)
+            case .rule:
+                // The window's rule line, printed as a rule outside a quote
+                // prints (its text; under an item, hung at the item's text).
+                return .text(line.text)
             }
         }
     }
@@ -1326,8 +1452,8 @@ struct MarkdownRenderer: Sendable {
                 }
             }
             // The shown lines as the ordered walk reads them: an item line,
-            // a paragraph line, a blank; a formula or a fence's line stands
-            // in for a block (it may look like an item: `- x` in the code).
+            // a paragraph line, a blank; a formula or a fenced block stands
+            // in for a block (its code may look like an item: `- x`).
             var lines: [String] = []
             var lineOwners: [ListNesting.Owner?] = []
             var lineLevels: [Int?] = []
@@ -1341,20 +1467,24 @@ struct MarkdownRenderer: Sendable {
                     lines.append("")
                     lineOwners.append(nil)
                     roles.append(.text)
-                case .displayMath, .emptyLines:
-                    // A display formula or a line of space stands in for its
-                    // paragraph, owned as the document's (B8,
+                case .displayMath, .code, .emptyLines:
+                    // A display formula, a fenced block (`entry.first`: its
+                    // opening line) or a line of space stands in for its
+                    // block or paragraph, owned as the document's (B8,
                     // `MarkdownBlockParser`); under the item that owns it, a
-                    // formula is drawn in its column.
+                    // formula or a fenced block is drawn in its column.
                     lines.append(MarkdownBlockParser.blockStandIn)
                     lineOwners.append(owners[entry.first])
                     roles.append(owners[entry.first].map(Role.owned) ?? .text)
+                case .rule(let source):
+                    // The ordered walk reads the line as written (a rule
+                    // ends a run unless an item owns it); its item, if any,
+                    // draws it in its column.
+                    lines.append(source)
+                    lineOwners.append(owners[entry.first])
+                    roles.append(owners[entry.first].map(Role.owned) ?? .text)
                 case .text(let text):
-                    if inFence[entry.first] || opensFence[entry.first] {
-                        lines.append(MarkdownBlockParser.blockStandIn)
-                        lineOwners.append(owners[entry.first])
-                        roles.append(.text)
-                    } else if MarkdownRenderer.isListItem(text) {
+                    if MarkdownRenderer.isListItem(text) {
                         lines.append(text)
                         lineOwners.append(nil)
                         itemRows[entry.first] = row
@@ -1535,6 +1665,83 @@ struct MarkdownRenderer: Sendable {
         return source
     }
 
+    /// A fenced block in a quote's or an alert's body (`QuotedBodyLine.code`,
+    /// 1.17): its lines as written, one paragraph each — leading spaces and
+    /// every line kept, no inline pass —, in the code font at the code size
+    /// (`BlockLayout.Code.codeFontSize`), the theme's text colour. The code
+    /// block's token colours are painted by the converter on the converted
+    /// string (`BlockTextConverter.paintingQuotedCode`, by the language the
+    /// box carries; colours only, so its height and search are a plain
+    /// block's), not here: token runs built in an `AttributedString` were
+    /// the dearest part of a quote-heavy document. The lines stand
+    /// on a box (`QuotedCodeBox`, drawn by the text view's layout manager)
+    /// from the body's margin — or `column`'s text x, for a block a list
+    /// item of the body owns — to the body's right edge. Its padding is
+    /// layout, so the measurer lays it out as the view does: paragraph
+    /// indents left and right, the line rule's top and bottom (`TaskBoxLine`),
+    /// paragraph spacing for the air to the lines around it; every number in
+    /// `BlockLayout.QuotedCode`. The paragraph style is the documented AppKit
+    /// exception (set through AppKit's dictionary: NSParagraphStyle is not
+    /// Sendable). An empty line stays a line of the block; an empty LAST
+    /// line, or a block of none, is one space: a line needs a character to
+    /// carry the box and the code font (a blank row of the body is one
+    /// space too).
+    func quotedCode(_ lines: [String], language: String, under column: ListItemColumn? = nil) -> AttributedString {
+        typealias Metrics = BlockLayout.QuotedCode
+        let shown = Self.quotedCodeLines(lines)
+        var result = AttributedString(shown.joined(separator: "\n"))
+        result.setDualForeground(theme.textColor)
+        result.setDualFont(size: scaled(BlockLayout.Code.codeFontSize), monospaced: true, fonts: theme.fonts)
+
+        let leading = column?.textIndent ?? 0
+        let padding = scaled(Metrics.horizontalPadding)
+        let air = scaled(Metrics.air)
+        func setStyle(_ range: Range<AttributedString.Index>, before: CGFloat, after: CGFloat) {
+            let style = NSMutableParagraphStyle()
+            style.firstLineHeadIndent = leading + padding
+            style.headIndent = leading + padding
+            style.tailIndent = -padding
+            style.paragraphSpacingBefore = before
+            style.paragraphSpacing = after
+            if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+                result[range].mergeAttributes(container, mergePolicy: .keepNew)
+            }
+        }
+        // The lines in between share one style; the first takes the air
+        // above, the last the air below (one line: both) — at most three
+        // runs, whatever the block's length.
+        let characters = result.characters
+        let firstEnd = characters.index(result.startIndex, offsetBy: shown[0].count)
+        let lastStart = characters.index(result.endIndex, offsetBy: -shown[shown.count - 1].count)
+        if shown.count == 1 {
+            setStyle(result.startIndex..<result.endIndex, before: air, after: air)
+        } else {
+            let afterFirst = characters.index(after: firstEnd)
+            setStyle(result.startIndex..<afterFirst, before: air, after: 0)
+            if afterFirst < lastStart { setStyle(afterFirst..<lastStart, before: 0, after: 0) }
+            setStyle(lastStart..<result.endIndex, before: 0, after: air)
+        }
+        result[QuotedCodeAttribute.self] = QuotedCodeBox(fill: NSColor(theme.codeBackgroundColor), leading: leading,
+                                                         verticalPadding: scaled(Metrics.verticalPadding),
+                                                         cornerRadius: Metrics.cornerRadius, language: language)
+        // The space an empty last line is drawn as is no code: a line of
+        // space, copied empty (`EmptyLineAttribute`), where a line of white
+        // space the code holds is copied as written.
+        if lines.last?.isEmpty != false, let last = result.characters.indices.last {
+            result[last..<result.endIndex][EmptyLineAttribute.self] = true
+        }
+        return result
+    }
+
+    /// The lines a quote's fenced block shows (`quotedCode`): its own, an
+    /// empty last line — or a block of none — as one space. Joined by "\n",
+    /// the characters print colours too (`PrintedCode.ink`).
+    static func quotedCodeLines(_ lines: [String]) -> [String] {
+        var shown = lines.isEmpty ? [" "] : lines
+        if shown[shown.count - 1].isEmpty { shown[shown.count - 1] = " " }
+        return shown
+    }
+
     /// Whether the line right before `index` is a display formula (two in a
     /// row are one padding apart — screen and print).
     static func isDisplayMath(_ lines: [QuotedBodyLine], before index: Int) -> Bool {
@@ -1554,6 +1761,16 @@ struct MarkdownRenderer: Sendable {
         case emptyLines(Int)
         /// A display formula: its LaTeX, line breaks as written.
         case displayMath(latex: String)
+        /// A fenced block of the body (1.17): its lines VERBATIM — the
+        /// fence's indent taken off, as a code block's — and its info
+        /// string. No join, no inline Markdown, no formula, no list or
+        /// heading: nothing in it is read as anything but code.
+        case code(lines: [String], language: String)
+        /// A thematic break of the body (1.17; until then it showed its
+        /// characters, "___" or "***"): drawn as a rule outside a quote is
+        /// — in the body's text column, or under an item of the body in the
+        /// item's (`renderItemRule`). `source`: its line as written.
+        case rule(source: String)
     }
 
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
@@ -1571,49 +1788,295 @@ struct MarkdownRenderer: Sendable {
     /// soft-break join, so a LaTeX `\\` at a line end stays LaTeX (the join
     /// would read it as a hard break).
     ///
-    /// Without `$$` in the body this is exactly `joinSoftBreaks` (blank lines
-    /// reset its state, so joining paragraph by paragraph equals joining the
-    /// whole body).
-    static func quotedBodyLines(_ content: String) -> [QuotedBodyLine] {
-        quotedBodyLinesIndexed(content).lines.map(\.line)
+    /// The body is ONE soft-break join (`joinSoftBreaks`), its blocks — the
+    /// fenced blocks and the formula paragraphs — standing in it
+    /// (`joinedAroundBlocks`), so its items go on around them. A footnote's
+    /// text (`codeBlocks` false) is one join too, its formula paragraphs
+    /// standing in it (until 1.17 it was joined paragraph by paragraph when
+    /// it held `$$`, each paragraph without the note's items).
+    ///
+    /// A fenced block of the body (1.17, `quoteBodyFences`: the one reader of
+    /// a body's fences, read over the whole body) is ONE `.code` line with
+    /// its lines as written: nothing in it breaks out (`- x`, `# x`, a
+    /// `$$` paragraph, a table row), a blank line in it is a line of code,
+    /// and an unclosed fence runs to the body's end (CommonMark). Until 1.17
+    /// its lines were joined into the quote's text — one code span, or bare
+    /// backticks where a line broke the span. `codeBlocks` false: a
+    /// footnote's text (`FootnoteDefinitionBody.shownLines`), which reads its
+    /// fences its own way.
+    static func quotedBodyLines(_ content: String, codeBlocks: Bool = true) -> [QuotedBodyLine] {
+        quotedBodyLinesIndexed(content, codeBlocks: codeBlocks).lines.map(\.line)
     }
 
     /// `quotedBodyLines` with the body's source lines (`raw`) and, for each
     /// shown line, the source line it starts on (`first`; a paragraph's
-    /// formulas all name its first line): how the list lines of a body are
-    /// read (`renderedQuotedBodyLines`).
-    static func quotedBodyLinesIndexed(_ content: String)
+    /// formulas all name its first line, a fenced block its opening line):
+    /// how the list lines of a body are read (`renderedQuotedBodyLines`).
+    static func quotedBodyLinesIndexed(_ content: String, codeBlocks: Bool = true)
         -> (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]) {
         let raw = content.components(separatedBy: "\n")
-        func shown(_ joined: [(line: String, first: Int)], from start: Int) -> [(line: QuotedBodyLine, first: Int)] {
-            joined.map { (isBlankLine($0.line) ? .blank : .text($0.line), start + $0.first) }
+        // Read only if a line asks (`isQuotedRule`).
+        var columns = ParagraphColumns(raw)
+        let hasDollars = containsRun(of: UInt8(ascii: "$"), count: 2, in: content)
+        guard codeBlocks else {
+            // A footnote's text: its fences are its text's, read by the join;
+            // its formula paragraphs stand in the one join as a quote's do.
+            guard hasDollars else { return (raw, standingLineBreaks(textLines(raw, columns: &columns))) }
+            return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, &columns)))
         }
-        guard content.contains("$$") else {
-            return (raw, standingLineBreaks(shown(joinSoftBreaksIndexed(raw, quoteBody: true), from: 0)))
+        var fences: MarkdownBlockParser.QuoteBodyFences?
+        if containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
+            || containsRun(of: UInt8(ascii: "~"), count: 3, in: content) {
+            let read = MarkdownBlockParser.quoteBodyFences(raw)
+            if read.opens.contains(true) { fences = read }
         }
+        guard fences != nil || hasDollars else {
+            // No block of its own: the body is its soft-break join.
+            return (raw, standingLineBreaks(textLines(raw, columns: &columns)))
+        }
+        let none = [Bool](repeating: false, count: raw.count)
+        // A paragraph of `<br>` tags alone is read over the WHOLE body: a
+        // fenced block next to it is no blank line (B8, as at the top level).
+        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none), &columns)))
+    }
+
+    /// The shown lines of a body with a block of its own — a fenced block
+    /// (`fences`) or a paragraph made only of `$$…$$` formulas
+    /// (`displayFormulas`, read on the RAW lines; a paragraph runs between
+    /// blank lines and fenced blocks): ONE soft-break join over the whole
+    /// body, each fence a block that becomes its `.code` line
+    /// (`fencesAreBlocks`), each formula paragraph's lines stand-ins that
+    /// become its `.displayMath` lines (`standIns`). So the lines after a
+    /// block go on with the body's items, as its nesting reads them
+    /// (`QuotedBodyLists`): `> - a⏎>   ```⏎>   x⏎>   ```⏎>   b⏎> 2. y` is a
+    /// block and a paragraph under the item, then a new list (GitHub), and
+    /// so is `> - a⏎>⏎>   b⏎> 2. y` in a body with a formula, where a join
+    /// of the lines after the block (or of each paragraph: the release's
+    /// reading of a body with `$$`) alone made "b 2. y" one paragraph. A
+    /// dashed line right after a block has no text above it
+    /// (`isQuotedRule`): a rule.
+    ///
+    /// `fences` nil: a footnote's text, whose fences are no blocks of its
+    /// own — the join reads them as it reads a body without blocks
+    /// (`textLines`), and only blank lines end a formula paragraph.
+    private static func joinedAroundBlocks(_ raw: [String], _ blockFences: MarkdownBlockParser.QuoteBodyFences?,
+                                           _ columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
+        let none = [Bool](repeating: false, count: raw.count)
+        let fences = blockFences ?? (none, none)
+        var standIns = [Bool](repeating: false, count: raw.count)
+        var formulas: [(first: Int, latex: [String])] = []
+        if raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) {
+            var start: Int?
+            func close(_ end: Int) {
+                guard let first = start else { return }
+                start = nil
+                guard let found = displayFormulas(Array(raw[first..<end])) else { return }
+                for index in first..<end { standIns[index] = true }
+                formulas.append((first, found))
+            }
+            for index in raw.indices {
+                if isBlankLine(raw[index]) || fences.opens[index] || fences.inside[index] {
+                    close(index)
+                } else if start == nil {
+                    start = index
+                }
+            }
+            close(raw.count)
+        }
+        let joined = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: blockFences.map(fenceEdges),
+                                           fencesAreBlocks: blockFences != nil,
+                                           standIns: formulas.isEmpty ? nil : standIns, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
-        var paragraph: [String] = []
-        var paragraphStart = 0
-        func flush() {
-            guard !paragraph.isEmpty else { return }
-            if let formulas = displayFormulas(paragraph) {
-                result.append(contentsOf: formulas.map { (.displayMath(latex: $0), paragraphStart) })
-            } else {
-                result.append(contentsOf: shown(joinSoftBreaksIndexed(paragraph, quoteBody: true), from: paragraphStart))
-            }
-            paragraph = []
-        }
-        for (index, line) in raw.enumerated() {
-            if isBlankLine(line) {
-                flush()
-                result.append((.blank, index))
-            } else {
-                if paragraph.isEmpty { paragraphStart = index }
-                paragraph.append(line)
+        result.reserveCapacity(joined.count + formulas.count)
+        var previous: (line: String, first: Int)?
+        var nextFormulas = 0
+        /// The formula paragraphs that start before `line`, in place.
+        func placeFormulas(before line: Int) {
+            while nextFormulas < formulas.count, formulas[nextFormulas].first < line {
+                let paragraph = formulas[nextFormulas]
+                result += paragraph.latex.map { (.displayMath(latex: $0), paragraph.first) }
+                nextFormulas += 1
+                previous = nil
             }
         }
-        flush()
-        return (raw, standingLineBreaks(result))
+        for entry in joined {
+            placeFormulas(before: entry.first)
+            if fences.opens[entry.first] {
+                var end = entry.first + 1
+                while end < raw.count, fences.inside[end] { end += 1 }
+                result.append((quotedCodeLine(raw, opening: entry.first, end: end), entry.first))
+                previous = nil
+                continue
+            }
+            result.append((bodyLine(entry.line, under: previous, columns: &columns), entry.first))
+            previous = entry
+        }
+        placeFormulas(before: raw.count)
+        return result
+    }
+
+    /// What a line the body's soft-break join gave is — THE one place a
+    /// quote's or an alert's joined line gets its kind (both readings of a
+    /// body, `textLines` and `joinedAroundBlocks`, ask here; a fenced block
+    /// and a display formula are decided before the join): a blank line, a
+    /// rule (`isQuotedRule`), else text. A new kind of body line read from
+    /// the joined text (a heading in a quote) is added here. `previous`: the
+    /// join's line before it and the body line it starts on, nil at the
+    /// body's start and right after a fenced block or a formula paragraph.
+    private static func bodyLine(_ line: String, under previous: (line: String, first: Int)?,
+                                 columns: inout ParagraphColumns) -> QuotedBodyLine {
+        if isBlankLine(line) { return .blank }
+        if isQuotedRule(line, under: previous, columns: &columns) { return .rule(source: line) }
+        return .text(line)
+    }
+
+    /// Whether `text` holds `count` `byte`s in a row (```` ``` ````, `~~~`,
+    /// `$$`) — a byte scan: Foundation's `contains` pays a bridge on every
+    /// call, and a quote's body is read for these on every line of every
+    /// quote (it cost a quote-heavy document 3 % of its parse). Not generic
+    /// to its callers: a generic called from another file is not
+    /// specialized in a build that compiles file by file (Debug), and
+    /// there the scan cost more than the trimming it saves (measured with
+    /// `-O` per file; Release compiles the whole module).
+    static func containsRun(of byte: UInt8, count: Int, in text: String) -> Bool {
+        containsRun(of: byte, count: count, inUTF8: text.utf8)
+    }
+
+    /// `containsRun` on a slice.
+    static func containsRun(of byte: UInt8, count: Int, in text: Substring) -> Bool {
+        containsRun(of: byte, count: count, inUTF8: text.utf8)
+    }
+
+    private static func containsRun<Units: Sequence>(of byte: UInt8, count: Int, inUTF8 units: Units) -> Bool
+    where Units.Element == UInt8 {
+        var run = 0
+        for unit in units {
+            guard unit == byte else {
+                run = 0
+                continue
+            }
+            run += 1
+            if run == count { return true }
+        }
+        return false
+    }
+
+    /// The shown lines of a body with no block of its own and no `$$` (a
+    /// quote's, an alert's or a footnote's): its one soft-break join, each
+    /// joined line's kind from `bodyLine`. `columns`: the body's, for
+    /// `isQuotedRule`. A body with a block or a formula is read by
+    /// `joinedAroundBlocks`.
+    private static func textLines(_ raw: [String],
+                                  columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
+        let joined = joinSoftBreaksIndexed(raw, quoteBody: true)
+        return joined.indices.map { index in
+            let previous = index > 0 ? joined[index - 1] : nil
+            return (bodyLine(joined[index].line, under: previous, columns: &columns), joined[index].first)
+        }
+    }
+
+    /// Whether a line the body's soft-break join gave a line of its own is
+    /// a rule: a thematic break as the join reads it (`isThematicBreak`, its
+    /// own test of a structural line — no second reading), unless it is a
+    /// Setext underline right under a line of text (`> a⏎> ---`, GitHub's
+    /// heading, which a quote does not draw: it stays the text it was).
+    /// The underline counts from the content column of the item the
+    /// paragraph is in (`underlines(ownerColumn:)`): at that column or up to
+    /// three past it, it is inside the item (`> - a⏎>␣␣␣---`, GitHub's
+    /// heading in the item: text); left of it the item ends and the line is
+    /// a rule (`> - a⏎> ---`, `> - a⏎>⏎>␣␣␣b⏎> ---`: a list, then a rule —
+    /// a Setext underline is never a lazy line). Under an item line that
+    /// column is the innermost item's; under any other paragraph line it is
+    /// the item the paragraph's first line belongs to (`ParagraphColumns`,
+    /// read only here). `previous`: the join's line before it and the body
+    /// line it starts on, nil at the start.
+    private static func isQuotedRule(_ line: String, under previous: (line: String, first: Int)?,
+                                     columns: inout ParagraphColumns) -> Bool {
+        guard isThematicBreak(line) else { return false }
+        guard let previous, classify(previous.line) != .structural,
+              let underline = MarkdownBlockParser.SetextUnderline(line) else { return true }
+        let ownerColumn = itemMarkers(previous.line).last?.contentColumn ?? columns.column(atLine: previous.first)
+        return !underline.underlines(ownerColumn: ownerColumn)
+    }
+
+    /// The content column of the item each line of a quote's or an alert's
+    /// body belongs to (0 outside every item), asked before the line is
+    /// read (`QuoteBodyItems.contentColumn(owning:)`, the nesting's own
+    /// answer; a fence starts a block, its lines are skipped): what a
+    /// paragraph starting on that line counts a Setext underline from
+    /// (`isQuotedRule`). Read once per body, and only when a dashed line
+    /// right under a paragraph line that is no item line asks — and then
+    /// only a body with an item line: a quote without such a line never
+    /// reads its lines for it.
+    private struct ParagraphColumns {
+        private let body: [String]
+        private var columns: [Int]?
+
+        init(_ body: [String]) {
+            self.body = body
+        }
+
+        mutating func column(atLine line: Int) -> Int {
+            if columns == nil { columns = Self.read(body) }
+            return columns?[line] ?? 0
+        }
+
+        private static func read(_ body: [String]) -> [Int] {
+            var columns = [Int](repeating: 0, count: body.count)
+            guard body.contains(where: MarkdownRenderer.isListItem) else { return columns }
+            #if DEBUG
+            MarkdownRenderer.paragraphColumnBodiesReadForTesting += 1
+            #endif
+            let fences = MarkdownBlockParser.quoteBodyFences(body)
+            var items = MarkdownBlockParser.QuoteBodyItems()
+            for (index, line) in body.enumerated() where !fences.inside[index] {
+                columns[index] = items.contentColumn(owning: line)
+                if fences.opens[index] {
+                    items.block(startingAt: line)
+                } else {
+                    items.read(line)
+                }
+            }
+            return columns
+        }
+    }
+
+    #if DEBUG
+    /// Tests: how many bodies `ParagraphColumns` read line by line.
+    static var paragraphColumnBodiesReadForTesting = 0
+    #endif
+
+    /// The fenced block of `raw` opened at `opening`, whose lines run up to
+    /// `end` (exclusive; its closing line the last of them when it has one):
+    /// its info string and its lines with the fence's indent taken off them
+    /// (CommonMark, as the block loop's fenced code).
+    private static func quotedCodeLine(_ raw: [String], opening: Int, end: Int) -> QuotedBodyLine {
+        let marker = MarkdownBlockParser.markerLine(raw[opening])
+        let fence = MarkdownBlockParser.fenceOpening(marker) ?? ("`", 3)
+        let language = String(marker.dropFirst(fence.length)).trimmingCharacters(in: .whitespaces)
+        var last = end
+        if end - 1 > opening, MarkdownBlockParser.closesFence(MarkdownBlockParser.markerLine(raw[end - 1]), fence) {
+            last = end - 1
+        }
+        let indent = MarkdownBlockParser.indentColumns(raw[opening])
+        let lines = raw[(opening + 1)..<last].map { MarkdownBlockParser.removingIndentation($0, upTo: indent) }
+        return .code(lines: lines, language: language)
+    }
+
+    /// The fenced blocks of a quote's or an alert's body (its lines, the
+    /// markers taken off), as `quoteBodyFences` reads them: `opens[i]`, line
+    /// `i` opens one; `closes[i]`, one is over after line `i` — its closing
+    /// line (or the body's last line, inside an unclosed one).
+    static func quoteBodyFenceEdges(_ lines: [String]) -> (opens: [Bool], closes: [Bool]) {
+        fenceEdges(MarkdownBlockParser.quoteBodyFences(lines))
+    }
+
+    /// `fences` as the join reads them (`quoteBodyFenceEdges`).
+    private static func fenceEdges(_ fences: MarkdownBlockParser.QuoteBodyFences) -> (opens: [Bool], closes: [Bool]) {
+        let closes = fences.inside.indices.map { index in
+            fences.inside[index] && (index + 1 == fences.inside.count || !fences.inside[index + 1])
+        }
+        return (fences.opens, closes)
     }
 
     /// `lines` with every paragraph of nothing but `<br>` tags

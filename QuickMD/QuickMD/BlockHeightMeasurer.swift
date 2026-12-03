@@ -385,6 +385,47 @@ enum BlockLayout {
         }
     }
 
+    // MARK: Code inside a quote or an alert (1.17)
+
+    /// A fenced block inside a quote's or an alert's body
+    /// (`MarkdownRenderer.QuotedBodyLine.code`): its lines in the quote's
+    /// one text view, on a box (`QuotedCodeBox`). Every number of its look
+    /// in the WINDOW is here, for the owner's board (question 27): the
+    /// window and the measurer read them, at 1.0 zoom (scaled where used).
+    /// On paper it is a printed code block (`PrintedCode`): code in a quote
+    /// never prints larger than code outside one (the lead's call, 1.17).
+    enum QuotedCode {
+        /// From the box's edges to its text, left and right (paragraph
+        /// indents, so it is layout).
+        static let horizontalPadding: CGFloat = 12
+        /// From the box's top to its first line and from its last line to
+        /// its bottom (`TaskBoxLine`'s line rule adds it to those two line
+        /// fragments: layout, at the text's start and end too).
+        static let verticalPadding: CGFloat = 8
+        static let cornerRadius: CGFloat = Code.cornerRadius
+        /// Between the box and a line of the body above or below it, in a
+        /// quote and an alert alike (paragraph spacing; TextKit drops it at
+        /// the text's start and end, where the quote's own padding is).
+        static let air: CGFloat = 6
+    }
+
+    // MARK: Code on paper
+
+    /// A code block on paper (`PrintableCodeBlockView`) — and a quote's or
+    /// an alert's fenced block, printed as one without its label
+    /// (`PrintedQuotedCodeBlock`): the ONE source of print's code numbers,
+    /// at print's fixed scale. Print's code is smaller than the window's
+    /// (`Code.codeFontSize`), as print's text is.
+    enum PrintedCode {
+        static let fontSize: CGFloat = 11
+        static let horizontalPadding: CGFloat = 10
+        /// Above and below the code; less under a language label, which
+        /// already parts the code from the box's top.
+        static let verticalPadding: CGFloat = 10
+        static let verticalPaddingUnderLanguage: CGFloat = 6
+        static let cornerRadius: CGFloat = 4
+    }
+
     // MARK: GFM alerts
 
     enum Alert {
@@ -1765,13 +1806,15 @@ enum BlockTextConverter {
         let leading = BodyLeading.make(spacing: theme.spacing, fontScale: fontScale, fonts: theme.fonts)
         guard hasInlineMath else {
             guard let leading else {
-                return (try? NSAttributedString(attributed, including: \.documentText))
-                    ?? NSAttributedString(string: String(attributed.characters))
+                guard let converted = try? NSAttributedString(attributed, including: \.documentText) else {
+                    return NSAttributedString(string: String(attributed.characters))
+                }
+                return paintingQuotedCode(converted, theme: theme)
             }
             let converted = (try? NSMutableAttributedString(attributed, including: \.documentText))
                 ?? NSMutableAttributedString(string: String(attributed.characters))
             raiseLines(converted, leading: leading)
-            return converted
+            return paintingQuotedCode(converted, theme: theme)
         }
         if containsDisplayMath(attributed) {
             return makeMathString(from: attributed, mathFontSize: mathFontSize, theme: theme, fontScale: fontScale,
@@ -2336,8 +2379,9 @@ enum BlockTextConverter {
     /// comments, numbers, keywords, type names), by ROLE, without
     /// overlaps, in the order they were found; none for a plain-text
     /// language (`colorsCodeTokens`). The window's colours
-    /// (`highlightedCode`) and print's (`PrintedCode`, v1.17 T3e) are both
-    /// made from this list, so the two cannot disagree on a token.
+    /// (`highlightedCode`, and a fenced block's in a quote or an alert:
+    /// `paintingQuotedCode`) and print's (`PrintedCode`, v1.17 T3e) are all
+    /// made from this list, so they cannot disagree on a token.
     static func codeTokens(_ code: String, language: String) -> [CodeToken] {
         guard colorsCodeTokens(language: language) else { return [] }
         let fullRange = NSRange(location: 0, length: (code as NSString).length)
@@ -2380,14 +2424,57 @@ enum BlockTextConverter {
     static func highlightedCode(_ code: String, language: String,
                                 theme: MarkdownTheme, fontScale: CGFloat) -> NSAttributedString {
         let plain = plainCode(code, theme: theme, fontScale: fontScale)
-        let tokens = codeTokens(code, language: language)
-        guard !tokens.isEmpty else { return plain }
         let result = NSMutableAttributedString(attributedString: plain)
+        guard paintCodeTokens(of: code, at: 0, language: language, in: result, theme: theme) else { return plain }
+        return result
+    }
+
+    /// Paints `code`'s token colours on `string`, the code standing at
+    /// `location`. Each role's colour is converted to AppKit once per call,
+    /// never once per token (SwiftUI's `Color` → `NSColor` is not cheap).
+    /// Whether anything was painted.
+    @discardableResult
+    static func paintCodeTokens(of code: String, at location: Int, language: String,
+                                in string: NSMutableAttributedString, theme: MarkdownTheme) -> Bool {
+        let tokens = codeTokens(code, language: language)
+        guard !tokens.isEmpty else { return false }
         var colors: [CodeTokenRole: NSColor] = [:]
         for token in tokens {
             let color = colors[token.role] ?? NSColor(token.role.color(in: theme))
             colors[token.role] = color
-            result.addAttribute(.foregroundColor, value: color, range: token.range)
+            string.addAttribute(.foregroundColor, value: color,
+                                range: NSRange(location: location + token.range.location, length: token.range.length))
+        }
+        return true
+    }
+
+    /// `ns` with the token colours of every fenced block of a quote's or an
+    /// alert's body (`QuotedCodeBox`, 1.17) painted on it — the code block's
+    /// highlighter on the box's own lines, the language the box carries.
+    /// Painted HERE, on the converted string, and not by the renderer: token
+    /// runs built in an `AttributedString` (both scopes) more than doubled a
+    /// quote-heavy document's parse. Colours only, so the measured height,
+    /// search and copy are the renderer's string's. Called by
+    /// `makeNSAttributedString`'s conversion without formulas, the one a
+    /// box's lines always take: a body is converted line by line
+    /// (`makeMathString`) and a code line holds no formula, so the view's
+    /// string and the measurer's are painted alike.
+    static func paintingQuotedCode(_ ns: NSAttributedString, theme: MarkdownTheme) -> NSAttributedString {
+        guard ns.length > 0 else { return ns }
+        var boxes: [(range: NSRange, box: QuotedCodeBox)] = []
+        ns.enumerateAttribute(.quotedCode, in: NSRange(location: 0, length: ns.length)) { value, range, _ in
+            if let box = value as? QuotedCodeBox { boxes.append((range, box)) }
+        }
+        guard !boxes.isEmpty else { return ns }
+        let result = NSMutableAttributedString(attributedString: ns)
+        let characters = ns.string as NSString
+        for (range, box) in boxes {
+            // The box's lines as the renderer joined them: a line break the
+            // body put after its last line is not one of them.
+            var lines = range
+            if lines.length > 0, characters.character(at: NSMaxRange(lines) - 1) == 0x0A { lines.length -= 1 }
+            paintCodeTokens(of: characters.substring(with: lines), at: lines.location, language: box.language,
+                            in: result, theme: theme)
         }
         return result
     }
