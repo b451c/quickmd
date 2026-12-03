@@ -597,7 +597,9 @@ struct MarkdownBlockParser: Sendable {
             }
             // A picture line ends a quote's paragraph run in the block loop
             // (`continuesQuoteLazily`): never a lazy line of it here either.
+            // A `<br>` line goes on with its paragraph (`isLineBreakLine`).
             if placement.inQuote, !trimmed.hasPrefix(">"),
+               !(Self.isLineBreakLine(line) && placement.continuesQuoteLazily(line)),
                htmlImageLine(allLines, at: originalIndex) != nil
                 || InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) != nil {
                 placement.endQuote()
@@ -5141,9 +5143,24 @@ struct MarkdownBlockParser: Sendable {
     /// and `$$` stay the picture and the formula they are everywhere else.
     private func continuesQuoteLazily(_ line: String, htmlImageLine: Bool,
                                       references: [String: String]) -> Bool {
+        if Self.isLineBreakLine(line) { return true }
         guard !htmlImageLine, Self.startsNoBlock(line) else { return false }
         if InlineSyntaxScanner.standaloneImages(in: line[...], references: references) != nil { return false }
         return true
+    }
+
+    /// A line of nothing but `<br>` tags (`HTMLBlockSyntax.lineBreakCount`):
+    /// inline HTML in the paragraph above it, so a LAZY line of a quote's or
+    /// a footnote's open paragraph (CommonMark: a lone tag, HTML block kind
+    /// 7, cannot interrupt a paragraph, a lazy one either; markdown-it-py;
+    /// rev-p4 re-check: `> a⏎<br>⏎b` and `[^1]: a⏎<br>⏎b` ended there) — a
+    /// break inside it, as in an item (`- a⏎<br>⏎b`) and as `> a⏎> <br>⏎> b`
+    /// is drawn. Asked by every reader of such laziness: the quote branch
+    /// (`continuesQuoteLazily`), the definitions pre-pass
+    /// (`DefinitionPlacement.continuesQuoteLazily`) and the footnote body
+    /// (`FootnoteDefinitionBody.take`).
+    static func isLineBreakLine(_ line: String) -> Bool {
+        HTMLBlockSyntax.lineBreakCount(line[...]) != nil
     }
 
     /// Whether a block starts on `line`, which ends a table's body: GitHub
@@ -5291,7 +5308,7 @@ struct MarkdownBlockParser: Sendable {
         func continuesQuoteLazily(_ line: String) -> Bool {
             guard let tip = quote, tip.endsInParagraph,
                   !MarkdownBlockParser.markerLine(line).hasPrefix(">") else { return false }
-            return MarkdownBlockParser.startsNoBlock(line)
+            return MarkdownBlockParser.isLineBreakLine(line) || MarkdownBlockParser.startsNoBlock(line)
         }
 
         /// The column a definition on a quote line of `level` whose text is
@@ -5477,7 +5494,8 @@ struct MarkdownBlockParser: Sendable {
                 quoteLine = (text, quoteLevel, quoteGroup)
                 return comment
             }
-            if var tip = quote, tip.endsInParagraph, MarkdownBlockParser.startsNoBlock(line) {
+            if var tip = quote, tip.endsInParagraph,
+               MarkdownBlockParser.isLineBreakLine(line) || MarkdownBlockParser.startsNoBlock(line) {
                 tip.takeLazy()
                 quote = tip
                 paragraphOpen = true

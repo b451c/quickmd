@@ -617,6 +617,61 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(drawn("Term\n: def\\\n<br>\nmore"), "Term\n    def⏎⏎more")
     }
 
+    /// A line of `<br>` tags without the container's marker or indent is a
+    /// LAZY line of a quote's, an alert's or a footnote's open paragraph, and
+    /// so is every line after it that would be one: a tag alone cannot
+    /// interrupt a paragraph (CommonMark, HTML block kind 7; markdown-it-py
+    /// `<blockquote><p>a <br> b</p>`), as in an item (`- a⏎<br>⏎b`). Each
+    /// draws as its twin with the markers / indent written out. rev-p4
+    /// re-check: the quote and the note ended at the `<br>` line, `b` a
+    /// paragraph of its own (the release drew it so too). A note's indented
+    /// `<br>` no longer closes its paragraph either. A blank line still ends
+    /// them, and a picture line is still our cut.
+    func testALineBreakLineIsALazyLineOfAQuoteOrANote() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.compactMap { measured.converted[$0.id]?.string.replacingOccurrences(of: "\u{2028}", with: "⏎") }
+        }
+        let twins: [(lazy: String, written: String, drawn: [String])] = [
+            ("> a\n<br>\nb", "> a\n> <br>\n> b", ["a⏎b"]),
+            ("> a\n<br><br>\nb", "> a\n> <br><br>\n> b", ["a⏎⏎b"]),
+            ("> a\n<br>\n<br>\nb", "> a\n> <br>\n> <br>\n> b", ["a⏎⏎b"]),
+            ("> a\\\n<br>\nb", "> a\\\n> <br>\n> b", ["a⏎⏎b"]),
+            ("> > a\n> <br>\n> b", "> > a\n> > <br>\n> > b", ["a⏎b"]),
+            ("> - a\n<br>\nb", "> - a\n>   <br>\n>   b", ["• a⏎b"]),
+            ("> [!NOTE]\n> a\n<br>\nb", "> [!NOTE]\n> a\n> <br>\n> b", ["a⏎b"]),
+        ]
+        for twin in twins {
+            XCTAssertEqual(drawn(twin.lazy), twin.drawn, twin.lazy.debugDescription)
+            XCTAssertEqual(drawn(twin.written), twin.drawn, twin.written.debugDescription)
+        }
+        // A note: the reference, then the notes list holding "a⏎b".
+        for lazy in ["x[^1]\n\n[^1]: a\n<br>\nb", "x[^1]\n\n[^1]: a\n    <br>\nb"] {
+            let notes = drawn(lazy)
+            XCTAssertEqual(notes, drawn("x[^1]\n\n[^1]: a\n    <br>\n    b"), lazy.debugDescription)
+            XCTAssertEqual(notes.count, 2, "\(notes)")
+            XCTAssertTrue(notes.last?.contains("1. a⏎b") == true, "\(notes)")
+        }
+        // The definitions pre-pass reads them so too: the list after the
+        // quote is a list (its note and link definition are its own), not
+        // more of a paragraph `b` (`DefinitionPlacement`).
+        for (lazy, written) in [
+            ("> a\n<br>\nb\n2. x\n\n    [x]: http://u\n\n[a][x]", "> a\n> <br>\n> b\n2. x\n\n    [x]: http://u\n\n[a][x]"),
+            ("> a\n<br>\nb\n2. x\n\n    [^1]: n\n\ny[^1]", "> a\n> <br>\n> b\n2. x\n\n    [^1]: n\n\ny[^1]"),
+        ] {
+            XCTAssertEqual(drawn(lazy), drawn(written), lazy.debugDescription)
+            XCTAssertEqual(drawn(lazy).prefix(3), ["a⏎b", "2. x", lazy.hasSuffix("[a][x]") ? "a" : "y¹"])
+        }
+        XCTAssertEqual(drawn("> a\n<br>\n\nb"), ["a", "b"])
+        let ended = drawn("x[^1]\n\n[^1]: a\n<br>\n\nb")
+        XCTAssertEqual(ended.count, 3, "\(ended)")
+        XCTAssertEqual(ended.dropFirst().first, "b")
+        XCTAssertEqual(drawn("> a\n<img src=\"x.png\">\nb").first, "a")
+    }
+
     /// The same rule in every reader that ends a paragraph on its NEXT line,
     /// generated: each container — the margin, an item and its lazy line, a
     /// nested item, a quote and its lazy line, an alert and its lazy line, a
