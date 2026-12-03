@@ -1779,8 +1779,10 @@ struct MarkdownRenderer: Sendable {
                                                level: level), nil)
             case .owned(let owner):
                 guard let column = layout.column(ofItem: owner) else { return nil }
+                // A heading: no body line (`BodyLeading.Kind.heading`).
                 return (renderer.quotedHeading(renderer.underItem(renderer.renderHeader(title, level: level),
-                                                                  column: column), level: level), column)
+                                                                  column: column, line: .heading),
+                                               level: level), column)
             case .text:
                 return nil
             }
