@@ -653,7 +653,8 @@ final class RendererTests: XCTestCase {
             ("x[^n]\n\n- i\n\n  [^n]: a\\\n      {X}", "      "), ("x[^n]\n\n- i\n\n  [^n]: a\\\n{X}", ""),
             ("<details>\n\na\\\n{X}\n\n</details>", ""),
         ]
-        let cuts = ["![x](y.png)", "[![x](y.png)](https://e.com)", "<img src=\"x.png\">", "<br>", "$$x$$", "$$\nx\n$$"]
+        let cuts = ["![x](y.png)", "[![x](y.png)](https://e.com)", "<img src=\"x.png\">",
+                    "<a href=\"u\"><img src=\"x.png\"></a>", "<br>", "$$x$$", "$$\nx\n$$"]
         let blockStarts = ["# h", "```\nc\n```", "- b", "***"]
         for container in containers {
             func document(_ next: String) -> String {
@@ -680,6 +681,12 @@ final class RendererTests: XCTestCase {
         XCTAssertFalse(drawsBackslash("Term\n: a\\\n|---|---|"))
         XCTAssertTrue(drawsBackslash("Term\n: a\\\n| p | q |\n|---|---|"))
         XCTAssertTrue(drawsBackslash("Term\n: a\\\n2. b"))
+        // A picture in a tag that starts an HTML block which may interrupt a
+        // paragraph (kind 6) ends it in CommonMark too: the backslash stays.
+        for template in ["a\\\n{X}", "- a\\\n{X}", "> a\\\n{X}", "Term\n: a\\\n{X}", "x[^n]\n\n[^n]: a\\\n{X}"] {
+            let markdown = template.replacingOccurrences(of: "{X}", with: "<p align=\"center\"><img src=\"x.png\"></p>")
+            XCTAssertTrue(drawsBackslash(markdown), markdown.debugDescription)
+        }
     }
 
     /// A backslash hard break needs a line of the SAME paragraph after it

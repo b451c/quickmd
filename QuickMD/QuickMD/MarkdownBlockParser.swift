@@ -2937,12 +2937,15 @@ struct MarkdownBlockParser: Sendable {
     /// margin ends (`ListNesting.htmlBlockEndedParagraph`). Every other
     /// line such a reader stops at starts a block in CommonMark too (a
     /// heading, a fence, a quote, a bullet or `1.`, a rule, a comment, a
-    /// `<div>`), so the backslash before it stays text (`> a\⏎# h`).
+    /// `<div>`), so the backslash before it stays text (`> a\⏎# h`) — and so
+    /// does a picture in a tag that starts an HTML block which may interrupt
+    /// a paragraph (`<p align="center"><img src="x.png"></p>`, kind 6).
     static func cutsParagraph(_ line: String, references: [String: String]) -> Bool {
-        if startsMathBlock(markerLine(line)) { return true }
+        let marker = markerLine(line)
+        if startsMathBlock(marker) { return true }
         if case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
            !images.isEmpty || lineBreakOnly {
-            return true
+            return !startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
         }
         return InlineSyntaxScanner.standaloneImages(in: line[...], references: references) != nil
     }
@@ -2952,9 +2955,10 @@ struct MarkdownBlockParser: Sendable {
     private func cutsParagraph<Lines: RandomAccessCollection>(_ lines: Lines, at index: Int,
                                                              references: [String: String]) -> Bool
     where Lines.Element == String, Lines.Index == Int {
-        if Self.cutsParagraph(lines[index], references: references) { return true }
-        guard let html = htmlImageLine(lines, at: index) else { return false }
-        return !html.images.isEmpty || html.lineBreakOnly
+        let line = lines[index]
+        if Self.cutsParagraph(line, references: references) { return true }
+        guard let html = htmlImageLine(lines, at: index), !html.images.isEmpty || html.lineBreakOnly else { return false }
+        return !Self.startsHTMLBlock(line, marker: Self.markerLine(line), interruptingParagraph: true)
     }
 
     private static func endsInOddBackslashes<S: BidirectionalCollection>(_ scalars: S) -> Bool
