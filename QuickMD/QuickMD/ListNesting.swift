@@ -98,6 +98,10 @@ struct ListNesting {
     /// line reached (0: no item): what an empty item line is measured by
     /// (`MarkdownRenderer.emptyItemContinuesParagraph`).
     private var paragraphItemColumn = 0
+    /// The item line whose text the open paragraph started with; nil for a
+    /// plain paragraph, an empty item's first text and a definition's
+    /// paragraph (`paragraphTakesItems`).
+    private var paragraphItemLine: String?
     /// The source line the open paragraph started on (an item's: its item
     /// line).
     private var paragraphStart = 0
@@ -195,6 +199,7 @@ struct ListNesting {
             plainParagraph = false
             paragraphOwner = awaiting.owner
             paragraphItemColumn = awaiting.contentColumn
+            paragraphItemLine = nil
             paragraphStart = awaiting.sourceLine
             return paragraphOwner
         }
@@ -206,9 +211,10 @@ struct ListNesting {
                 // Only a bullet or an item numbered 1 may interrupt a
                 // paragraph the line is inside (`itemLeavesParagraph`) — a
                 // plain one or an item's own (`1. a⏎   2. b` is "a 2. b",
-                // CommonMark; the joining reads it so too).
+                // CommonMark; the joining reads it so too) — if it is one
+                // (`paragraphTakesItems`: `1. > q⏎   2. b` nests).
                 : !(paragraphOpen && indent >= paragraphItemColumn
-                    && !MarkdownRenderer.canInterruptParagraph(line))
+                    && !MarkdownRenderer.canInterruptParagraph(line) && paragraphTakesItems)
         } else {
             isItem = false
         }
@@ -236,6 +242,7 @@ struct ListNesting {
                 plainParagraph = false
                 paragraphOwner = owner
                 paragraphItemColumn = innermost.contentColumn
+                paragraphItemLine = line
                 paragraphStart = sourceLine
             }
             return nil
@@ -246,6 +253,7 @@ struct ListNesting {
         plainParagraph = true
         paragraphOwner = items.last?.owner
         paragraphItemColumn = items.last?.contentColumn ?? 0
+        paragraphItemLine = nil
         paragraphStart = sourceLine
         return paragraphOwner
     }
@@ -290,6 +298,22 @@ struct ListNesting {
     /// it must reach (`MarkdownBlockParser.SetextUnderline`; the definitions
     /// pre-pass asks before it reads the line).
     var openParagraphColumn: Int { paragraphOpen ? paragraphItemColumn : 0 }
+
+    /// Whether an item that may not interrupt a paragraph (`2. b`), at the
+    /// open paragraph's item text or right of it, is that paragraph's text
+    /// (`1. a⏎   2. b` is "a 2. b", CommonMark): only when the paragraph IS
+    /// one — a plain one, or an item's whose item line's text is paragraph
+    /// text (`MarkdownBlockParser.itemTextIsParagraph`, the one predicate
+    /// the soft-break join asks too). After `1. > q`, `1. ***`, `1.     code`,
+    /// `1. [x]: u`, `1. [^n]: n` or `1. <!-- c -->` the item holds a block,
+    /// which no item interrupts: `   2. b` is a nested list from 2 (GitHub,
+    /// markdown-it-py; rev-p4), though QuickMD draws that block as the
+    /// item's text. Asked only of such an item line; true when no paragraph
+    /// is open (nothing for the item to be the text of).
+    var paragraphTakesItems: Bool {
+        guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
+        return MarkdownBlockParser.itemTextIsParagraph(itemLine)
+    }
 
     /// Whether `line` is an item that may not interrupt a paragraph (an
     /// empty one, or one numbered other than 1) and that the open PLAIN
@@ -368,6 +392,7 @@ struct ListNesting {
         plainParagraph = true
         paragraphOwner = items.last?.owner
         paragraphItemColumn = items.last?.contentColumn ?? 0
+        paragraphItemLine = nil
         paragraphStart = sourceLine
     }
 

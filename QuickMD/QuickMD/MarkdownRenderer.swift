@@ -549,6 +549,10 @@ struct MarkdownRenderer: Sendable {
         // The content column of the item whose OWN paragraph is open (the
         // innermost marker of its line): what an empty item is measured by.
         var itemColumn = 0
+        // That item's line (nil: an empty item's first text opened the
+        // paragraph): whether its text IS a paragraph, which an item it may
+        // not be interrupted by joins (`ListNesting.paragraphTakesItems`).
+        var paragraphItemLine: String?
         // The last joined line is an empty item and nothing came after it
         // yet: its content column.
         var emptyItemColumn: Int?
@@ -665,6 +669,7 @@ struct MarkdownRenderer: Sendable {
                 joined[joined.count - 1].line += " " + continuationText(text)
                 inPlainParagraph = false
                 itemColumn = column
+                paragraphItemLine = nil
             } else if kind == .listItem, let outer = markers.first {
                 // A plain paragraph takes every empty item and every item it
                 // may not be interrupted by, unless the line is outside the
@@ -678,9 +683,13 @@ struct MarkdownRenderer: Sendable {
                     // searched as such — and so is `2. b` inside an item's
                     // own paragraph (`1. a⏎   2. b` is "a 2. b": a nested
                     // list would interrupt it; until the review a nested
-                    // item). Left of that item's text it is the next item.
+                    // item). Left of that item's text it is the next item;
+                    // after an item whose text is no paragraph (`1. > q`,
+                    // `1. ***`) it nests, as `ListNesting` reads it.
                     : (inPlainParagraph || (inParagraph && outer.column >= itemColumn))
                         && !canInterruptParagraph(line)
+                        && (inPlainParagraph
+                            || paragraphItemLine.map(MarkdownBlockParser.itemTextIsParagraph) ?? true)
                 if isText {
                     if openParagraph {
                         joined[joined.count - 1].line += " " + continuationText(text)
@@ -700,6 +709,7 @@ struct MarkdownRenderer: Sendable {
                     inPlainParagraph = false
                     let innermost = markers.last ?? outer
                     itemColumn = innermost.contentColumn
+                    paragraphItemLine = line
                     if innermost.isEmpty {
                         // No paragraph: no lazy line, and trailing spaces on
                         // the marker are no hard break.

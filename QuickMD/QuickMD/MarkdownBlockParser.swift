@@ -2290,7 +2290,9 @@ struct MarkdownBlockParser: Sendable {
     /// (`startsNoBlock`: a fence, `$$`, a heading, a rule, a list item, an
     /// HTML block such as a comment, a footnote definition), it is no quote,
     /// no link definition and no line of pictures only — the lines the top
-    /// level reads in their own branches before an underline is asked.
+    /// level reads in their own branches before an underline is asked — and
+    /// no indented code (five or more columns after the marker: `1.     code
+    /// ⏎   ---` is code and a rule, markdown-it-py; rev-p4).
     /// `- <!-- c -->⏎  ---` is a comment and a rule, `- > q⏎  ===` a quote
     /// whose lazy text the underline is; `- [r]: https://e.com⏎  ===` is
     /// GitHub's definition and then text (QuickMD takes no definition from a
@@ -2300,10 +2302,15 @@ struct MarkdownBlockParser: Sendable {
     /// by the block loop and the definitions pre-pass
     /// (`DefinitionPlacement.kept`), so a definition after such an underline
     /// is read the same in both; pictures are judged without the reference
-    /// definitions, which the pre-pass does not know yet.
+    /// definitions, which the pre-pass does not know yet. The same answer
+    /// decides whether an item numbered other than 1 under the line is its
+    /// paragraph's text (`ListNesting.paragraphTakesItems`).
     static func itemTextIsParagraph(_ line: String) -> Bool {
         guard let innermost = MarkdownRenderer.itemMarkers(line).last else { return false }
         if innermost.isEmpty { return true }
+        // The text is drawn from one column after the marker only when it
+        // stands five or more columns past it: indented code.
+        guard innermost.textStart == innermost.contentStart else { return false }
         let text = String(line[innermost.textStart...])
         guard startsNoBlock(text), !markerLine(text).hasPrefix(">") else { return false }
         // The pre-pass asks this on every item line: the expression only
@@ -3146,6 +3153,9 @@ struct MarkdownBlockParser: Sendable {
         /// `ListNesting.openParagraphColumn`: the text column of the item
         /// whose paragraph is open, 0 for a paragraph of no item.
         var openParagraphColumn: Int { reading ? nesting.openParagraphColumn : 0 }
+
+        /// `ListNesting.paragraphTakesItems`.
+        var paragraphTakesItems: Bool { reading ? nesting.paragraphTakesItems : true }
 
         /// `ListNesting.read(_:sourceLine:)`.
         mutating func read(_ line: String) {
@@ -4852,11 +4862,13 @@ struct MarkdownBlockParser: Sendable {
         /// bullet or `1.`), or it stands left of the open paragraph's item's
         /// text (the next item). Otherwise its marker's shape is paragraph
         /// text — after a plain paragraph (`> foo⏎> 2.⇥bar`), an item's later
-        /// one (`> 1. a⏎>⏎>    foo⏎>    2.⇥bar`) and an item's own alike.
+        /// one (`> 1. a⏎>⏎>    foo⏎>    2.⇥bar`) and an item's own alike,
+        /// unless that item's text is no paragraph (`ListNesting
+        /// .paragraphTakesItems`: `> 1. > q⏎>    2. b` nests).
         func readsAsItem(_ content: String) -> Bool {
             guard endsInParagraph, !MarkdownRenderer.canInterruptParagraph(content) else { return true }
             guard let marker = MarkdownRenderer.listMarker(content) else { return items.openParagraphColumn > 0 }
-            return marker.column < items.openParagraphColumn
+            return marker.column < items.openParagraphColumn || !items.paragraphTakesItems
         }
 
         /// The text column of the quoted list item a group line whose text

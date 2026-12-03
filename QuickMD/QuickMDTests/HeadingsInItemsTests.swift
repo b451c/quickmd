@@ -1365,6 +1365,10 @@ private enum NestingMix {
         // notes under items and a definition.
         "1. a\n   2. b\n   [x]: http://u\n   3. c\n\n[x]\n\n- a\n  2. b\n  [^n]: note\n\nz[^n]\n\n> 1. a\n>    2.\tb\n>\n>    c\n>    2.\td",
         "x[^a][^b]\n\n- i\n  - j\n\n    [^a]: A\n    [^b]: B\n\nTerm\n: def\n    [^c]: C\n    [^d]: D\n\ny[^c][^d]",
+        // rev-p4: an item holding a block, not a paragraph, nests a non-1
+        // item (and what follows it) in both passes.
+        "1. > q\n   2. b\n   [x]: http://u\n\n[x]\n\n- ***\n  2. b\n  [^n]: note\n\nz[^n]\n\n1.     code\n   2. b\n\n"
+            + "1. <!-- c -->\n   2. b\n   [y]: http://v\n\n[y]\n\n> 1. > q\n>    2. b\n>    [^m]: m\n\nw[^m]",
         "- a\n\n  | x | y |\n  |---|---|\n  | 1 | 2 |\nlazy\n  ```\n  code\ntop text\n  more code\n  ```\n\n# Next section\n\nbody",
         "1. ```bash\n   # clone the repo\n   git clone x\n   ```\n2. next",
         "9. ```text / plaintext blocks\n   kept\n\n   kept too\n10. next item\n\n## After\n\n[x]: https://e.com\n\nsee [x]",
