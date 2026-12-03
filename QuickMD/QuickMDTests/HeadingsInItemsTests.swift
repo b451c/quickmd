@@ -463,10 +463,12 @@ final class HeadingsInItemsTests: XCTestCase {
         // As in release.
         XCTAssertEqual(code(parse("```\nx\n[r]: https://example.com\ny\n\n[z][r]")),
                        [":x\n[r]: https://example.com\ny\n\n[z][r]"])
-        // A quote's fence is its code block since 1.17 (D49): the lines
-        // the definition stood between are its code, as the release's
-        // joined code span held them, and the definition is still taken.
-        XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["x\ny", "z"])
+        // A quote's fence is its code block since 1.17 (D49), and the
+        // definition without `>` ends the quote in both passes (R1): the
+        // code "x", then a new quote "y" (CommonMark); the definition is
+        // still taken. (The release, and this branch until R1, drew one
+        // quote, the definition's neighbours its code: "x\ny".)
+        XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["x", "y", "z"])
     }
 
     /// rev-t5a on f67c4fb, 2 — the lead's decision, a deliberate difference

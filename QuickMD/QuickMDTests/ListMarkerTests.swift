@@ -904,6 +904,11 @@ final class ListMarkerTests: XCTestCase {
             XCTAssertFalse(try lastBlockDefinesX(markdown), lazy)
         }
         XCTAssertTrue(try lastBlockDefinesX("> - a\n    ```\n> c\n\n[x]: http://e.com\n\n[x]"))
+        // The lazy fence's shape is the item's text (GitHub "a ```"), never
+        // a fence the body opens under the item, nor one its item's end
+        // ends (`lazyQuoteLine`).
+        XCTAssertEqual(try quotedBody("> - a\n    ```\n> b"), "• a ``` b")
+        XCTAssertEqual(try quotedBody("> - a\n    ~~~~ js\n>   b"), "• a ~~~~ js b")
     }
 
     /// What the quote's indent checks cost (review: the body's items read

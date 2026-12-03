@@ -2539,10 +2539,21 @@ struct MarkdownBlockParser: Sendable {
     /// `startsNoBlock`), so it is escaped as such a line is anywhere
     /// (`MarkdownRenderer.indentedRuleAsText`): the body would read it again
     /// under its item, two columns past that item's text, as a rule (`> -
-    /// a⏎␣␣␣␣***` is "a ***", GitHub). Any other line as it is. The quote
-    /// branch and the definitions pre-pass both keep this.
+    /// a⏎␣␣␣␣***` is "a ***", GitHub). A fence's shape there (four or
+    /// more columns in, for the same reason) is text too: its first
+    /// character escaped, as a quote line's beside a comment
+    /// (`quotedParagraphLine`), so the body never opens a fence on it under
+    /// its item, where it would be two columns past the item's text
+    /// (`> - a⏎␣␣␣␣```` is "a ```", GitHub; the body read a fence there,
+    /// which ran on into the quote's next lines). Any other line as it is.
+    /// The quote branch and the definitions pre-pass both keep this.
     static func lazyQuoteLine(_ line: String) -> String {
-        MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) ?? line
+        if let text = MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) { return text }
+        guard MarkdownRenderer.containsRun(of: UInt8(ascii: "`"), count: 3, in: line)
+                || MarkdownRenderer.containsRun(of: UInt8(ascii: "~"), count: 3, in: line),
+              fenceOpening(markerLine(line)) != nil else { return line }
+        let indent = line.prefix { $0 == " " || $0 == "\t" }
+        return String(indent) + "\\" + String(line.dropFirst(indent.count))
     }
 
     /// A quote line's text after its `>` markers — `afterMarkers`, read on
