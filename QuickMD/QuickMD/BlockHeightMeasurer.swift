@@ -1386,7 +1386,10 @@ final class FittingMathAttachment: NSTextAttachment {
     ///     (flipped, as a text view draws).
     ///   - baseline: the line's baseline, same coordinates.
     ///   - lineBottom: the bottom of the line's used rect, same coordinates.
-    func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat) {
+    /// `raised`: the formula stands on a raised line (Settings ▸ Spacing ▸
+    /// Comfortable), whose text underline `DocumentSelectionLayoutManager`
+    /// places by a measured shift — this one takes the same.
+    func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raised: Bool = false) {
         guard let linkUnderline, frame.width > 0, !showsSource(laidOutAs: frame.size) else { return }
         let descender = -linkUnderline.font.descender   // `descender` is negative
         // A line of text ends its descent in whole points (TextKit rounds:
@@ -1394,7 +1397,8 @@ final class FittingMathAttachment: NSTextAttachment {
         // holds the text's descent"; a formula alone on its line keeps none.
         let lineHoldsDescent = lineBottom - baseline >= floor(descender)
         if frame.maxY <= baseline + descender && lineHoldsDescent {
-            Self.drawTextUnderline(linkUnderline, x: frame.minX, width: frame.width, baseline: baseline)
+            Self.drawTextUnderline(linkUnderline, x: frame.minX, width: frame.width, baseline: baseline,
+                                   raised: raised)
         } else {
             Self.drawLineBottomUnderline(linkUnderline, x: frame.minX, width: frame.width, lineBottom: lineBottom)
         }
@@ -1429,14 +1433,22 @@ final class FittingMathAttachment: NSTextAttachment {
     /// long underline clipped to the formula's width. Per draw this is one
     /// clip and one glyph's underline — no layout, no allocation.
     private static func drawTextUnderline(_ underline: LinkUnderline, x: CGFloat, width: CGFloat,
-                                          baseline: CGFloat) {
+                                          baseline: CGFloat, raised: Bool) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         let scratch = UnderlineScratch.scratch(for: underline)
+        // On a raised line: the shift the text's underline gets for the
+        // pixel its baseline falls on, so the two stay on the same rows.
+        scratch.layoutManager.shift = raised
+            ? DocumentSelectionLayoutManager.underlineShift(
+                font: underline.font, raise: 0, baselineOffset: scratch.line.maxY - scratch.baseline,
+                lineFragment: scratch.line.offsetBy(dx: x, dy: baseline - scratch.baseline))
+            : 0
         context.saveGState()
         context.clip(to: CGRect(x: x, y: baseline - 10_000, width: width, height: 20_000))
         scratch.layoutManager.drawGlyphs(forGlyphRange: NSRange(location: 0, length: 1),
                                          at: NSPoint(x: x, y: baseline - scratch.baseline))
         context.restoreGState()
+        scratch.layoutManager.shift = 0
     }
 
     /// One no-break space in `LinkUnderline`'s font, colour and underline
@@ -1446,9 +1458,12 @@ final class FittingMathAttachment: NSTextAttachment {
     /// sizes × zoom × theme) — and dropped wholesale past `limit`. Drawing
     /// runs on the main thread only, so is this cache.
     private final class UnderlineScratch {
-        let layoutManager: NSLayoutManager
+        /// AppKit's underline, with the line's baseline movable (`shift`).
+        let layoutManager = DocumentSelectionLayoutManager.UnderlineCalibration()
         /// The space's baseline in its own container.
         let baseline: CGFloat
+        /// The space's line fragment in its own container.
+        let line: CGRect
         private let storage: NSTextStorage
 
         /// Wider than any line a formula can sit on.
@@ -1484,15 +1499,14 @@ final class FittingMathAttachment: NSTextAttachment {
                 .font: underline.font, .foregroundColor: underline.color, .underlineStyle: underline.style,
                 .kern: Self.width - advance,
             ])
-            layoutManager = NSLayoutManager()
             let container = NSTextContainer(size: NSSize(width: CGFloat.greatestFiniteMagnitude,
                                                          height: CGFloat.greatestFiniteMagnitude))
             container.lineFragmentPadding = 0
             layoutManager.addTextContainer(container)
             storage.addLayoutManager(layoutManager)
             layoutManager.ensureLayout(for: container)
-            baseline = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).minY
-                + layoutManager.location(forGlyphAt: 0).y
+            line = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+            baseline = line.minY + layoutManager.location(forGlyphAt: 0).y
             #if DEBUG
             Self.builtForTesting += 1
             #endif
@@ -1530,7 +1544,9 @@ final class FittingMathAttachment: NSTextAttachment {
                 let frame = CGRect(x: origin.x + fragment.minX + location.x, y: bottom - size.height,
                                    width: size.width, height: size.height)
                 formula.drawLinkUnderline(frame: frame, baseline: bottom + formula.bottomAboveBaseline(laidOut: size),
-                                          lineBottom: origin.y + used.maxY)
+                                          lineBottom: origin.y + used.maxY,
+                                          raised: storage.attribute(.baselineOffset, at: index,
+                                                                    effectiveRange: nil) != nil)
             }
         }
     }

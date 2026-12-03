@@ -398,17 +398,20 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
 
     /// The underline of a raised run (Settings ▸ Spacing ▸ Comfortable:
     /// every run of a body line carries `.baselineOffset`, half the extra in
-    /// HALF points, `BodyLeading`). AppKit moves the glyphs by the exact
-    /// offset but places the underline on whole points (measured on macOS
-    /// 27: at 2× a 1.5 pt raise drew the underline half a point high — in
-    /// the glyphs' bottom pixel row, blended, cut by the descender gaps, and
-    /// a pixel off a linked formula's underline, which
-    /// `FittingMathAttachment.drawLinkUnderlines` places from the drawn
-    /// baseline). The line's baseline AppKit is handed, moved by
-    /// `underlineShift`, puts it where it sits under unraised text: one free
-    /// pixel row below the glyphs on every line and at every zoom, as in
-    /// Compact, and on the formula's. A whole-point raise and unraised text
-    /// (Compact has no `.baselineOffset` at all) pass unchanged. Drawing only.
+    /// half points, `BodyLeading`). AppKit moves the glyphs by the exact
+    /// offset but rounds the underline its own way, so under raised text it
+    /// can land a device pixel off where it sits under unraised text
+    /// (measured on macOS 27: at 2× a 1.5 pt raise put it in the glyphs'
+    /// bottom pixel row; at 1× and 125 % — a 2 pt raise on a 24.5 pt pitch —
+    /// on every other line, the one whose baseline falls on a half pixel).
+    /// The value AppKit is handed is moved by `underlineShift`, found on a
+    /// rebuilt copy of this line (font, raise, line height and depth, screen
+    /// scale, pixel phase), so the glyphs and the underline keep the free pixel rows they
+    /// have in Compact on every line and at every zoom — and a linked
+    /// formula's underline (`FittingMathAttachment.drawLinkUnderlines`) takes
+    /// the same correction and stays on the text's. Unraised text (Compact
+    /// has no `.baselineOffset` at all) passes unchanged. Drawing only:
+    /// layout, and so the measurer, never sees it.
     override func drawUnderline(forGlyphRange glyphRange: NSRange, underlineType: NSUnderlineStyle,
                                 baselineOffset: CGFloat, lineFragmentRect: NSRect,
                                 lineFragmentGlyphRange: NSRange, containerOrigin: NSPoint) {
@@ -417,11 +420,11 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             let character = characterIndexForGlyph(at: glyphRange.location)
             if character < storage.length,
                let raise = storage.attribute(.baselineOffset, at: character, effectiveRange: nil) as? NSNumber,
-               abs(CGFloat(raise.doubleValue).truncatingRemainder(dividingBy: 1)) == 0.5,
-               let font = storage.attribute(.font, at: character, effectiveRange: nil) as? NSFont,
-               let style = storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle {
-                lineBaseline += Self.underlineShift(font: font, lineHeight: style.minimumLineHeight,
-                                                    raise: CGFloat(raise.doubleValue))
+               raise.doubleValue != 0,
+               let font = storage.attribute(.font, at: character, effectiveRange: nil) as? NSFont {
+                lineBaseline += Self.underlineShift(
+                    font: font, raise: CGFloat(raise.doubleValue), baselineOffset: baselineOffset,
+                    lineFragment: lineFragmentRect.offsetBy(dx: containerOrigin.x, dy: containerOrigin.y))
             }
         }
         super.drawUnderline(forGlyphRange: glyphRange, underlineType: underlineType, baselineOffset: lineBaseline,
@@ -429,15 +432,27 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                             containerOrigin: containerOrigin)
     }
 
-    /// What `drawUnderline` adds to the line's baseline for a run of `font`
-    /// raised by `raise` (a half-point fraction) in a line `lineHeight` tall:
-    /// found by RESULT, not from a model of AppKit's rounding (its answer is
-    /// not monotonic in the value it is handed, and a 0.5 pt raise in a
-    /// 20 pt line needed nothing while 1.5 pt in 19.5 pt did). Kept per
-    /// (font, line, raise) — a handful in a session — and dropped wholesale
-    /// past 64; drawing runs on the main thread only, so does this cache.
-    static func underlineShift(font: NSFont, lineHeight: CGFloat, raise: CGFloat) -> CGFloat {
-        let key = UnderlineCalibration.Key(font: font, lineHeight: lineHeight, raise: raise)
+    /// What to add to the `baselineOffset` AppKit's `drawUnderline` gets for
+    /// a run of `font` raised by `raise` on a line `lineFragment` (in the
+    /// current context's user space) whose baseline lies `baselineOffset`
+    /// above its bottom. The scale and the pixel phase are read from the
+    /// context, so a window moved between a 1× and a 2× screen draws each
+    /// with its own; layout never changes. Found by RESULT, not from a model
+    /// of AppKit's rounding (its answer depends on fractions of what it is
+    /// handed, not monotonically). Kept per key — a handful in a session —
+    /// and dropped wholesale past 64; drawing runs on the main thread only,
+    /// so does this cache.
+    static func underlineShift(font: NSFont, raise: CGFloat, baselineOffset: CGFloat, lineFragment: NSRect,
+                               in context: CGContext? = NSGraphicsContext.current?.cgContext) -> CGFloat {
+        guard let context else { return 0 }
+        let toDevice = context.userSpaceToDeviceSpaceTransform
+        let drawn = lineFragment.maxY - baselineOffset - raise
+        let device = CGPoint(x: lineFragment.minX, y: drawn).applying(toDevice)
+        let key = UnderlineCalibration.Key(
+            font: font, raise: raise, scale: max(1, abs(toDevice.d)),
+            phase: UnderlineCalibration.sixteenths(of: -device.y),
+            baselineOffset: UnderlineCalibration.sixtyFourths(baselineOffset),
+            height: UnderlineCalibration.sixtyFourths(lineFragment.height))
         if let known = UnderlineCalibration.shifts[key] { return known }
         if UnderlineCalibration.shifts.count >= 64 { UnderlineCalibration.shifts.removeAll() }
         let found = UnderlineCalibration.shift(for: key)
@@ -445,30 +460,38 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return found
     }
 
-    /// The drawing `underlineShift` measures: AppKit's underline with the
-    /// line's baseline moved by `shift`. An underlined run of no-break
-    /// spaces (no ink) in the key's font and line is drawn at 2× — where
-    /// half a point is one pixel — unraised, then raised with each
-    /// candidate; the first candidate whose underline moves by exactly the
-    /// raise wins. 0 (AppKit's own drawing) when none does or nothing could
-    /// be drawn, so a macOS that already places it right is left alone.
-    private final class UnderlineCalibration: NSLayoutManager {
+    /// What `underlineShift` measures, and AppKit's underline with the value
+    /// it is handed moved by `shift` (also the layout manager of a linked
+    /// formula's underline, `UnderlineScratch` in BlockHeightMeasurer.swift,
+    /// so it takes the text's correction). A run of "l" (flat stems that end
+    /// on the baseline) in the key's font and raise, on a rebuilt copy of
+    /// the view's line, is drawn by AppKit at the key's scale with its
+    /// baseline on the key's pixel phase. The target is
+    /// unraised text on its own line at phase 0 — Compact: as many free pixel
+    /// rows between the glyphs' bottom and the underline. The first
+    /// candidate that keeps them wins; 0 (AppKit's own drawing) when none
+    /// does or nothing could be drawn.
+    final class UnderlineCalibration: NSLayoutManager {
         struct Key: Hashable {
             let font: NSFont
-            let lineHeight: CGFloat
             let raise: CGFloat
+            let scale: CGFloat
+            /// The drawn baseline's place inside its device pixel row.
+            let phase: Int
+            let baselineOffset: Int
+            let height: Int
         }
 
         static var shifts: [Key: CGFloat] = [:]
+        /// Values AppKit reads by their fraction: a quarter point apart.
+        static let candidates: [CGFloat] = [0, 0.5, 0.25, 0.75]
         var shift: CGFloat = 0
 
-        static func shift(for key: Key) -> CGFloat {
-            guard let plain = row(key, raised: false, shift: 0) else { return 0 }
-            let pixels = Int((key.raise * 2).rounded())
-            return [0, 0.5].first { shift in
-                row(key, raised: true, shift: shift).map { abs(plain - $0) == pixels } ?? false
-            } ?? 0
+        static func sixteenths(of value: CGFloat) -> Int {
+            Int(((value - value.rounded(.down)) * 16).rounded()) % 16
         }
+
+        static func sixtyFourths(_ value: CGFloat) -> Int { Int((value * 64).rounded()) }
 
         override func drawUnderline(forGlyphRange glyphRange: NSRange, underlineType: NSUnderlineStyle,
                                     baselineOffset: CGFloat, lineFragmentRect: NSRect,
@@ -478,44 +501,107 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                 lineFragmentGlyphRange: lineFragmentGlyphRange, containerOrigin: containerOrigin)
         }
 
-        /// The pixel row of the underline of four no-break spaces in the
-        /// key's line, raised by its raise or not, drawn at 2× into a bitmap.
-        private static func row(_ key: Key, raised: Bool, shift: CGFloat) -> Int? {
-            let style = NSMutableParagraphStyle()
-            style.minimumLineHeight = key.lineHeight
-            var attributes: [NSAttributedString.Key: Any] = [
-                .font: key.font, .foregroundColor: NSColor.black,
-                .underlineStyle: NSUnderlineStyle.single.rawValue, .paragraphStyle: style,
-            ]
-            if raised { attributes[.baselineOffset] = key.raise }
-            let storage = NSTextStorage(string: String(repeating: "\u{00A0}", count: 4), attributes: attributes)
-            let layoutManager = UnderlineCalibration()
-            layoutManager.shift = shift
-            let container = NSTextContainer(size: NSSize(width: 200, height: 100))
-            container.lineFragmentPadding = 0
-            layoutManager.addTextContainer(container)
-            storage.addLayoutManager(layoutManager)
-            layoutManager.ensureLayout(for: container)
-            let size = NSSize(width: 20, height: ceil(key.lineHeight) + 20), scale = 2
-            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale,
-                                                pixelsHigh: Int(size.height) * scale, bitsPerSample: 8,
-                                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+        static func shift(for key: Key) -> CGFloat {
+            guard let target = freeRows(key.font, raise: 0, scale: key.scale, phase: 0, line: nil, shift: 0)
+            else { return 0 }
+            let line = (baselineOffset: CGFloat(key.baselineOffset) / 64, height: CGFloat(key.height) / 64)
+            return candidates.first { shift in
+                freeRows(key.font, raise: key.raise, scale: key.scale, phase: key.phase, line: line,
+                         shift: shift) == target
+            } ?? 0
+        }
+
+        /// The free pixel rows between the bottom of underlined "llllllll"
+        /// and its underline, drawn by AppKit (with `shift`) flipped, as a
+        /// text view draws, at `scale` with the drawn baseline on `phase`
+        /// (sixteenths of a pixel). `line`: the view's line rebuilt — as
+        /// tall (a minimum line height) and with as much below the baseline
+        /// (an empty attachment that deep, as a formula reaches); nil: the
+        /// run's own line. Nil: not drawn, or the line could not be rebuilt.
+        private static func freeRows(_ font: NSFont, raise: CGFloat, scale: CGFloat, phase: Int,
+                                     line wanted: (baselineOffset: CGFloat, height: CGFloat)?,
+                                     shift: CGFloat) -> Int? {
+            var depth: CGFloat = 0
+            for _ in 0..<3 {
+                let storage = NSTextStorage()
+                if let wanted {
+                    let anchor = NSTextAttachment()
+                    anchor.bounds = CGRect(x: 0, y: -depth, width: 0.01, height: 0.01)
+                    storage.append(NSAttributedString(attachment: anchor))
+                }
+                let first = storage.length
+                storage.append(NSAttributedString(string: String(repeating: "l", count: 8), attributes: [
+                    .font: font, .foregroundColor: NSColor.black, .underlineStyle: NSUnderlineStyle.single.rawValue,
+                ]))
+                let whole = NSRange(location: 0, length: storage.length)
+                if raise != 0 { storage.addAttribute(.baselineOffset, value: raise, range: whole) }
+                if let style = wanted.map({ wanted -> NSParagraphStyle in
+                    let style = NSMutableParagraphStyle()
+                    style.minimumLineHeight = wanted.height
+                    return style
+                }) { storage.addAttribute(.paragraphStyle, value: style, range: whole) }
+                let layoutManager = UnderlineCalibration()
+                layoutManager.shift = shift
+                let container = NSTextContainer(size: NSSize(width: 1_000, height: 1_000))
+                container.lineFragmentPadding = 0
+                layoutManager.addTextContainer(container)
+                storage.addLayoutManager(layoutManager)
+                layoutManager.ensureLayout(for: container)
+                let glyph = layoutManager.glyphIndexForCharacter(at: first)
+                let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                // The drawn baseline (a glyph's location includes its raise).
+                let baseline = fragment.minY + layoutManager.location(forGlyphAt: glyph).y
+                if let wanted {
+                    let below = fragment.maxY - (baseline + raise)
+                    if abs(below - wanted.baselineOffset) > 1.0 / 64 || abs(fragment.height - wanted.height) > 1.0 / 64 {
+                        // Reach deeper (or less deep) by what is missing.
+                        depth = max(0, depth + wanted.baselineOffset - below)
+                        continue
+                    }
+                }
+                let run = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 8), in: container)
+                return draw(layoutManager, baseline: baseline, lineHeight: fragment.height, run: run, scale: scale,
+                            phase: phase)
+            }
+            return nil
+        }
+
+        /// Draws `layoutManager`'s text with its baseline on `phase` and
+        /// counts the free rows under the glyphs of `run`.
+        private static func draw(_ layoutManager: NSLayoutManager, baseline: CGFloat, lineHeight: CGFloat,
+                                 run: CGRect, scale: CGFloat, phase: Int) -> Int? {
+            let row = baseline * scale
+            var lift = (CGFloat(phase) / 16 - (row - row.rounded(.down))) / scale
+            if lift < 0 { lift += 1 / scale }
+            let size = NSSize(width: ceil(run.maxX) + 4, height: ceil(lineHeight + lift) + 8)
+            let pixels = (Int(size.width * scale), Int((size.height * scale).rounded(.up)))
+            guard run.width > 0,
+                  let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels.0, pixelsHigh: pixels.1,
+                                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                                                bitsPerPixel: 0),
                   let bitmapContext = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
-            bitmap.size = size
-            // Flipped, as a text view draws (AppKit's rounding of the
-            // underline follows the flip: unflipped, the error never shows).
+            // Flipped, as a text view draws: AppKit's rounding follows it.
             let cgContext = bitmapContext.cgContext
-            cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-            cgContext.translateBy(x: 0, y: size.height)
+            cgContext.scaleBy(x: scale, y: scale)
+            cgContext.translateBy(x: 0, y: CGFloat(pixels.1) / scale)
             cgContext.scaleBy(x: 1, y: -1)
-            let context = NSGraphicsContext(cgContext: cgContext, flipped: true)
             NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = context
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cgContext, flipped: true)
             layoutManager.drawGlyphs(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs),
-                                     at: .zero)
+                                     at: NSPoint(x: 2, y: 4 + lift))
             NSGraphicsContext.restoreGraphicsState()
-            return (0..<bitmap.pixelsHigh).first { (bitmap.colorAt(x: 10, y: $0)?.alphaComponent ?? 0) > 0.5 }
+            // Rows: the underline covers the run's whole width; the stems a
+            // part of it.
+            let columns = Int((2 + run.minX) * scale)..<Int((2 + run.maxX) * scale)
+            let cover: [Double] = (0..<bitmap.pixelsHigh).map { y in
+                columns.reduce(0.0) { $0 + Double(bitmap.colorAt(x: $1, y: y)?.alphaComponent ?? 0) }
+                    / Double(columns.count)
+            }
+            guard let underline = cover.lastIndex(where: { $0 > 0.85 }).map({ last in
+                (cover[..<last].lastIndex { $0 <= 0.85 } ?? -1) + 1
+            }), let ink = cover[..<underline].lastIndex(where: { $0 > 0.05 }) else { return nil }
+            return underline - ink - 1
         }
     }
 
