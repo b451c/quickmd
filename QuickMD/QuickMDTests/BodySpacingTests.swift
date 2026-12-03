@@ -58,6 +58,10 @@ final class BodySpacingTests: XCTestCase {
         let baseline: CGFloat
         let startsParagraph: Bool
         let fontLeading: CGFloat
+        /// The line the fonts drawn on it make by themselves: the tallest
+        /// default line height plus the largest leading (TextKit's line with
+        /// no paragraph style; a line break's own font left out).
+        let fontLine: CGFloat
         var gap: CGFloat { used.minY - fragment.minY }
     }
 
@@ -73,22 +77,27 @@ final class BodySpacingTests: XCTestCase {
             let text = characters.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
             let baseline = rect.minY + layoutManager.location(forGlyphAt: glyphs.location).y - used.minY
             let starts = range.location == 0 || [0x0A, 0x2029].contains(characters.character(at: range.location - 1))
-            var fontLeading: CGFloat = 0
-            storage.enumerateAttribute(.font, in: range) { value, _, _ in
-                if let font = value as? NSFont { fontLeading = max(fontLeading, font.leading) }
+            var fontLeading: CGFloat = 0, fontHeight: CGFloat = 0
+            storage.enumerateAttribute(.font, in: range) { value, run, _ in
+                // A line's ending break is not drawn: its font does not count.
+                let drawn = characters.substring(with: run).trimmingCharacters(in: .newlines)
+                guard let font = value as? NSFont, !drawn.isEmpty else { return }
+                fontLeading = max(fontLeading, font.leading)
+                fontHeight = max(fontHeight, layoutManager.defaultLineHeight(for: font))
             }
             result.append(Line(text: text, fragment: rect, used: used, baseline: baseline, startsParagraph: starts,
-                               fontLeading: fontLeading))
+                               fontLeading: fontLeading, fontLine: fontHeight + fontLeading))
         }
         return result
     }
 
     /// Every text-kind row of `markdown` in `spacing` at `zoom`, as the views
     /// show it (`BlockTextConverter`): its block and string.
-    private func shown(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat, math: MathRendering? = nil)
+    private func shown(_ markdown: String, _ spacing: BodySpacing, zoom: CGFloat, math: MathRendering? = nil,
+                       bodyFamily: String = "")
         -> [(block: MarkdownBlock, string: NSAttributedString)] {
         let math = math ?? self.math
-        let theme = theme(spacing)
+        let theme = theme(spacing).resolvingFonts(defaults: DocumentFonts(body: bodyFamily, code: ""))
         let renderer = MarkdownRenderer(theme: theme, fontScale: zoom)
         return MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown).compactMap { block in
             switch block.content {
@@ -173,27 +182,33 @@ final class BodySpacingTests: XCTestCase {
         XCTAssertEqual(MarkdownTheme.cached(for: .light).spacing, .compact)
         XCTAssertNil(MarkdownRenderer(theme: MarkdownTheme.cached(for: .light)).leading)
 
-        let markdown = Self.bodyDocument + "\n\n# A heading\n\n```swift\nlet x = 1\n```\n\n| a | b |\n|---|---|\n| c | d |\n"
+        // Every text kind, laid out: each line is exactly the line its fonts
+        // make (the tallest default line height plus the largest leading —
+        // numbers from the fonts, not from the renderer), nothing above an
+        // item, nothing raised, no minimum height, no space before. (The
+        // release's strings themselves are the probe dump's to compare.)
         for zoom in Self.zooms {
-            let plain = shown(markdown, .compact, zoom: zoom)
-            let untouched = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light), fontScale: zoom).parse(markdown)
-            XCTAssertEqual(plain.count, untouched.filter { block in
-                if case .text = block.content { return true }
-                if case .blockquote = block.content { return true }
-                if case .alert = block.content { return true }
-                return false
-            }.count)
-            for (block, string) in plain {
-                guard let twin = untouched.first(where: { $0.id == block.id }) else { return XCTFail("\(block.id)") }
-                if case .text(let a) = block.content, case .text(let b) = twin.content {
-                    XCTAssertEqual(a, b, "the parse's string @\(zoom)")
-                }
+            let compact = shown(Self.bodyDocument, .compact, zoom: zoom)
+            XCTAssertGreaterThanOrEqual(compact.count, 12)
+            for (block, string) in compact {
                 let full = NSRange(location: 0, length: string.length)
                 string.enumerateAttributes(in: full) { attributes, range, _ in
                     XCTAssertNil(attributes[.baselineOffset], "no raised run @\(zoom) \(range)")
                     if let style = attributes[.paragraphStyle] as? NSParagraphStyle {
                         XCTAssertEqual(style.minimumLineHeight, 0, "no line height @\(zoom)")
+                        XCTAssertEqual(style.paragraphSpacingBefore, 0, "no space before @\(zoom)")
                     }
+                }
+                for line in lines(of: string, width: 300 * zoom) where !line.text.isEmpty {
+                    XCTAssertEqual(line.gap, 0, "\(line.text) in \(block.content) @\(zoom)")
+                    // A task box's fallback font adds nothing (`TaskBoxLine`);
+                    // a rule's dashes come from a fallback font whose line,
+                    // mixed with the item's spaces, is not the larger of the
+                    // two (TextKit mixes ascents and descents).
+                    guard !["☐", "☑"].contains(where: { line.text.hasPrefix($0) }),
+                          !line.text.allSatisfy({ $0 == "─" }) else { continue }
+                    XCTAssertEqual(line.used.height, line.fontLine, accuracy: 0.001,
+                                   "\(line.text) in \(block.content) @\(zoom)")
                 }
             }
         }
@@ -560,6 +575,19 @@ final class BodySpacingTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
                     XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
                 }
+                // Body fonts whose underline needed a shift the system font
+                // never does (-0.5: Georgia, Baskerville, Gill Sans at 70 %).
+                for family in ["Georgia", "Baskerville", "Gill Sans", "Palatino"] {
+                    var gaps: [BodySpacing: [Int]] = [:]
+                    for spacing in BodySpacing.allCases {
+                        guard let (_, string) = shown(cases[0], spacing, zoom: zoom, bodyFamily: family).first
+                        else { return XCTFail() }
+                        gaps[spacing] = Self.underlineGaps(string, width: 220 * zoom, scale: scale)
+                    }
+                    let label = "\(family) @\(zoom) \(scale)x"
+                    XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
+                    XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
+                }
             }
         }
     }
@@ -636,11 +664,17 @@ final class BodySpacingTests: XCTestCase {
             XCTAssertFalse(text.contains("\\up") || text.contains("\\dn"), "no raised text in the RTF @\(zoom)")
             XCTAssertFalse(text.contains("\\sl"), "no line height in the RTF @\(zoom)")
             XCTAssertFalse(text.contains("\\sb"), "no space before in the RTF @\(zoom)")
-            // The same copy from compact: the same characters.
+            // The same copy from compact: the same characters, and the same
+            // rich text, byte for byte (paragraphs, items, terms, quote and
+            // alert text, summaries, notes).
             let compact = DocumentCopyBuilder.build(shown(Self.bodyDocument, .compact, zoom: zoom).map {
                 SelectionPiece.text($0.string)
             })
             XCTAssertEqual(output.plain, compact.plain)
+            let compactRTF = try compact.rtf.data(from: NSRange(location: 0, length: compact.rtf.length),
+                                                  documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+            XCTAssertEqual(String(decoding: rtf, as: UTF8.self), String(decoding: compactRTF, as: UTF8.self),
+                           "the rich text is Compact's @\(zoom)")
         }
     }
 
