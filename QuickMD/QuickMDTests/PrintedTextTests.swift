@@ -349,22 +349,46 @@ final class PrintedTextTests: XCTestCase {
     /// here with its reason.
     private static let allowedClips: [AllowedClip] = [
         AllowedClip(file: "MarkdownExport.swift",
-                    source: "Rectangle().fill(accent).frame(width: 3)\n            }\n"
-                        + "            .clipShape(RoundedRectangle(cornerRadius: 4))",
-                    reason: "the alert's tint and bar, inside its `.background`: a ground, the text is not under it"),
+                    source: """
+                    .background {
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(accent.opacity(BlockLayout.Alert.tintOpacity))
+                                    Rectangle().fill(accent).frame(width: 3)
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
+                    """,
+                    reason: "the alert's tint and bar, its whole `.background`: a ground, the text is not under it"),
         AllowedClip(file: "PrintedTable.swift",
-                    source: ".padding(.bottom, -2 * PrintedTableBox.cornerRadius)\n                .clipped()",
+                    source: """
+                    RoundedRectangle(cornerRadius: PrintedTableBox.cornerRadius)
+                                    .fill(headerBackground)
+                                    .padding(.bottom, -2 * PrintedTableBox.cornerRadius)
+                                    .clipped()
+                    """,
                     reason: "the header band's ground (in `.background`): its rounded top cut to the band"),
         AllowedClip(file: "PrintedTable.swift",
-                    source: ".padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past)\n"
-                        + "                    .clipShape(PrintedSliceClip(outset: past)))",
-                    count: 2,
-                    reason: "a table slice's ground (`.background`) and box line (`.overlay`), cut at its top "
-                        + "and bottom"),
+                    source: """
+                    .background(RoundedRectangle(cornerRadius: Self.cornerRadius).fill(background)
+                                        .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past)
+                                        .clipShape(PrintedSliceClip(outset: past)))
+                    """,
+                    reason: "a table slice's ground (`.background`), cut at its top and bottom"),
+        AllowedClip(file: "PrintedTable.swift",
+                    source: """
+                    .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius).stroke(border, lineWidth: 1)
+                                        .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past)
+                                        .clipShape(PrintedSliceClip(outset: past)))
+                    """,
+                    reason: "a table slice's box line (`.overlay`), cut at its top and bottom"),
         AllowedClip(file: "PrintedTable.swift",
                     source: "PrintedSliceTopLine(inset: Self.rule / 2).stroke(border, lineWidth: Self.rule)\n"
                         + "                            .clipShape(PrintedSliceClip(outset: past))",
                     reason: "a continued slice's top line (an `.overlay` stroke), cut as the box"),
+        AllowedClip(file: "ExportOptions.swift", source: "quoteBar: Color.gray.opacity(0.4),",
+                    reason: "the standard look's quote bar colour: a `Color`'s opacity, no view, no group"),
+        AllowedClip(file: "ExportOptions.swift", source: "quoteBar: theme.blockquoteColor.opacity(0.5),",
+                    reason: "a theme's quote bar colour: a `Color`'s opacity, no view, no group"),
     ]
 
     /// `source` with its line comments blanked (`//` at a line's start or
@@ -385,34 +409,102 @@ final class PrintedTextTests: XCTestCase {
             return [source.startIndex..<source.endIndex]
         }
         var regions: [Range<String.Index>] = []
-        let declaration = #"(?m)^[ \t]*(?:@\w+\s+)*(?:(?:private|fileprivate|internal|public|final)\s+)*"#
-            + #"(?:struct|enum|class|extension)\s+(?:Print\w*|MarkdownPrintableBlockView)\b"#
+        let declaration = Self.declarationPrefix + #"(?:struct|enum|class|extension)\s+"#
+            + #"(?:Print\w*|MarkdownPrintableBlockView)\b"#
         var searchStart = source.startIndex
         while let found = source.range(of: declaration, options: .regularExpression,
                                        range: searchStart..<source.endIndex) {
-            var depth = 0, opened = false, inString = false, previous: Character = " "
-            var index = found.upperBound
-            while index < source.endIndex {
-                let character = source[index]
-                if character == "\"" && previous != "\\" { inString.toggle() }
-                if !inString && character == "{" { depth += 1; opened = true }
-                if !inString && character == "}" { depth -= 1 }
-                previous = character
-                index = source.index(after: index)
-                if opened && depth == 0 { break }
-            }
-            regions.append(found.lowerBound..<index)
-            searchStart = index
+            let end = Self.bodyEnd(from: found.upperBound, in: source)
+            regions.append(found.lowerBound..<end)
+            searchStart = end
         }
         return regions
+    }
+
+    /// A declaration's start: its line's indent, attributes and modifiers.
+    private static let declarationPrefix =
+        #"(?m)^[ \t]*(?:@\w+\s+)*(?:(?:private|fileprivate|internal|public|final|static)\s+)*"#
+
+    /// Where the body that opens at or after `start` closes (just past its
+    /// `}`; braces inside string literals left out).
+    private static func bodyEnd(from start: String.Index, in source: String) -> String.Index {
+        var depth = 0, opened = false, inString = false, previous: Character = " "
+        var index = start
+        while index < source.endIndex {
+            let character = source[index]
+            if character == "\"" && previous != "\\" { inString.toggle() }
+            if !inString && character == "{" { depth += 1; opened = true }
+            if !inString && character == "}" { depth -= 1 }
+            previous = character
+            index = source.index(after: index)
+            if opened && depth == 0 { break }
+        }
+        return index
+    }
+
+    /// What a print view may not put over its text, with or without the
+    /// dot (a helper's body calls `clipShape(…)` bare): a clip, a mask, a
+    /// rounded corner, a group, an opacity or a blend mode. Each makes a
+    /// transparency group, and under each ImageRenderer's vector pass lost
+    /// the text's fill (measured 2026-12-03 on macOS 27.2.1 for the clips,
+    /// `.opacity(0.99)` and `.blendMode(.multiply)` over the five boxed
+    /// views: the same words in the box's ground or the accent at the same
+    /// offsets). A `.shadow` over them lost nothing then, so it is not here.
+    private static let groupMaker = try? NSRegularExpression(
+        pattern: #"(?<![\w])(clipShape|clipped|mask|cornerRadius|compositingGroup|drawingGroup|opacity|blendMode)"#
+            + #"\s*[({]"#)
+
+    /// The views and helpers declared OUTSIDE print's regions that clip or
+    /// group (by `groupMaker`): a function in an `extension View`, a type
+    /// that is a `View` or a `ViewModifier`. Its name, its file.
+    private static func groupingHelpers(in sources: [(file: String, source: String)]) -> [String: String] {
+        guard let maker = groupMaker else { return [:] }
+        func groups(_ text: Substring) -> Bool {
+            let string = String(text)
+            return maker.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)) != nil
+        }
+        var helpers: [String: String] = [:]
+        let viewExtension = try? NSRegularExpression(pattern: declarationPrefix + #"extension\s+View\b[^{]*\{"#)
+        let function = try? NSRegularExpression(pattern: #"\bfunc\s+(\w+)"#)
+        let viewType = try? NSRegularExpression(
+            pattern: declarationPrefix + #"(?:struct|class)\s+(\w+)[^{:]*:([^{]*)\{"#)
+        for (file, source) in sources {
+            let regions = printRegions(of: source, file: file)
+            func outside(_ index: String.Index) -> Bool { !regions.contains { $0.contains(index) } }
+            let whole = NSRange(source.startIndex..., in: source)
+            for match in viewExtension?.matches(in: source, range: whole) ?? [] {
+                guard let range = Range(match.range, in: source), outside(range.lowerBound) else { continue }
+                let body = range.lowerBound..<bodyEnd(from: range.lowerBound, in: source)
+                for found in function?.matches(in: source, range: NSRange(body, in: source)) ?? [] {
+                    guard let name = Range(found.range(at: 1), in: source),
+                          let declared = Range(found.range, in: source) else { continue }
+                    let end = bodyEnd(from: declared.upperBound, in: source)
+                    if groups(source[declared.upperBound..<end]) { helpers[String(source[name])] = file }
+                }
+            }
+            for match in viewType?.matches(in: source, range: whole) ?? [] {
+                guard let range = Range(match.range, in: source), outside(range.lowerBound),
+                      let name = Range(match.range(at: 1), in: source),
+                      let conformances = Range(match.range(at: 2), in: source),
+                      source[conformances].range(of: #"\b(View|ViewModifier)\b"#, options: .regularExpression) != nil
+                else { continue }
+                if groups(source[range.lowerBound..<bodyEnd(from: range.lowerBound, in: source)]) {
+                    helpers[String(source[name])] = file
+                }
+            }
+        }
+        return helpers
     }
 
     /// No printed view clips a shape over its text — the rule, by scan. In
     /// every print view (`printRegions`, over every Swift file of the app) a
     /// `clipShape`, `clipped`, `mask` or `cornerRadius` — or a group,
-    /// `compositingGroup` / `drawingGroup` — may only shape a ground or a line
-    /// (a shape inside `.background` / `.overlay`), never a view that holds
-    /// `Text`: under one, ImageRenderer's vector pass can print the text in
+    /// `compositingGroup` / `drawingGroup`, an `opacity` or a `blendMode`
+    /// (`groupMaker`), with or without the dot — may only shape a ground or
+    /// a line (a shape inside `.background` / `.overlay`) or a colour, never
+    /// a view that holds `Text`; nor may a print view use a view or helper
+    /// declared elsewhere that does (`groupingHelpers`). Under one,
+    /// ImageRenderer's vector pass can print the text in
     /// another colour (1.16.0 printed white or missing text in tables,
     /// quotes, alerts and code blocks; the outcome pin is
     /// `PrintedViewInkTests`). Each allowed clip is in `allowedClips` with
@@ -425,13 +517,17 @@ final class PrintedTextTests: XCTestCase {
             .compactMap { $0 as? URL }
             .filter { $0.pathExtension == "swift" && !$0.path.contains("/SwiftMath/") }
         XCTAssertGreaterThan(files.count, 50, "the app's sources")
-        let clip = try NSRegularExpression(
-            pattern: #"\.(clipShape|clipped|mask|cornerRadius|compositingGroup|drawingGroup)\b\s*[({]"#)
+        let clip = try XCTUnwrap(Self.groupMaker)
+        let sources = try files.map {
+            ($0.lastPathComponent, Self.withoutComments(try String(contentsOf: $0, encoding: .utf8)))
+        }
+        let helpers = Self.groupingHelpers(in: sources)
+        let uses = try helpers.keys.sorted().map {
+            ($0, try NSRegularExpression(pattern: #"(?<![\w])"# + $0 + #"\b\s*[({]"#))
+        }
         var unexplained: [String] = []
         var scanned = Set<String>()
-        for url in files {
-            let file = url.lastPathComponent
-            let source = Self.withoutComments(try String(contentsOf: url, encoding: .utf8))
+        for (file, source) in sources {
             let regions = Self.printRegions(of: source, file: file)
             guard !regions.isEmpty else { continue }
             scanned.insert(file)
@@ -449,13 +545,22 @@ final class PrintedTextTests: XCTestCase {
                                + "\(found == 0 ? "gone" : "there \(found) times"): update or remove its entry in "
                                + "`allowedClips`")
             }
+            func place(_ range: Range<String.Index>) -> String {
+                let line = source[..<range.lowerBound].filter { $0 == "\n" }.count + 1
+                return "\(file):\(line): " + source[source.lineRange(for: range)].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             for region in regions {
                 for match in clip.matches(in: source, range: NSRange(region, in: source)) {
                     guard let range = Range(match.range, in: source),
                           !covered.contains(where: { $0.contains(range.lowerBound) }) else { continue }
-                    let line = source[..<range.lowerBound].filter { $0 == "\n" }.count + 1
-                    let text = source[source.lineRange(for: range)].trimmingCharacters(in: .whitespacesAndNewlines)
-                    unexplained.append("\(file):\(line): \(text)")
+                    unexplained.append(place(range))
+                }
+                for (name, use) in uses {
+                    for match in use.matches(in: source, range: NSRange(region, in: source)) {
+                        guard let range = Range(match.range, in: source) else { continue }
+                        unexplained.append(place(range) + " (uses `\(name)` of \(helpers[name] ?? "?"), which "
+                                           + "clips or groups)")
+                    }
                 }
             }
         }
@@ -463,7 +568,8 @@ final class PrintedTextTests: XCTestCase {
                                               "ExportOptions.swift", "BlockHeightMeasurer.swift"]),
                       "the print views are found: \(scanned.sorted())")
         XCTAssertEqual(unexplained, [], """
-            A clip, mask, rounded corner or group in a print view. Under one, ImageRenderer's vector pass can print \
+            A clip, mask, rounded corner, group, opacity or blend mode in a print view, or a view or helper that has \
+            one. Under one, ImageRenderer's vector pass can print \
             the text inside it in another colour or not at all (1.16.0: white or missing text in tables, quotes, \
             alerts and code blocks). If it wraps a view that holds Text, take it off and draw the rounded shape as \
             the view's ground instead: `.background(RoundedRectangle(cornerRadius: 4).fill(colour))` (the quote and \
