@@ -11,7 +11,7 @@ import AppKit
 /// out (`DrawnLines.laidOut`: `configureForSelfSizing`, the document
 /// selection's layout manager), at three zoom steps; expected numbers are
 /// worked out here from the definition (1.4 × size and half the extra, both
-/// to half points) and TextKit's own plain line for the font — never font
+/// to whole points) and TextKit's own plain line for the font — never font
 /// metrics written down (they differ between macOS versions).
 final class BodySpacingTests: XCTestCase {
 
@@ -41,8 +41,8 @@ final class BodySpacingTests: XCTestCase {
     private func expected(size: CGFloat) -> Expected {
         let font = NSFont.systemFont(ofSize: size)
         let natural = NSLayoutManager().defaultLineHeight(for: font)
-        let height = Self.halfPoints(1.4 * size)
-        return Expected(height: height, natural: natural, offset: Self.halfPoints((height - natural) / 2))
+        let height = (1.4 * size).rounded()
+        return Expected(height: height, natural: natural, offset: ((height - natural) / 2).rounded())
     }
 
     /// One drawn line: its line fragment, its used rect (the line box, the
@@ -217,11 +217,11 @@ final class BodySpacingTests: XCTestCase {
     // MARK: - Comfortable: which lines, how tall, where the glyphs sit
 
     /// Every kind of body line at three zoom steps: the line box is 1.4 ×
-    /// the body size (half points) — plus a fallback font's own leading,
+    /// the body size (whole points) — plus a fallback font's own leading,
     /// which TextKit adds below the line in both looks (a rule) — the glyphs
-    /// are raised by half the extra (half points), so every line's baseline
+    /// are raised by half the extra (whole points), so every line's baseline
     /// moves down by the extra less the offset and the glyphs sit in the
-    /// middle of the box (within the half-point rounding), and the text
+    /// middle of the box (within the rounding to a whole point), and the text
     /// wraps exactly as compact (the same lines). The footnote list follows
     /// at its own 12 pt.
     func testEveryBodyLineTakesTheComfortableLineAtEveryZoom() {
@@ -251,13 +251,13 @@ final class BodySpacingTests: XCTestCase {
                     let extra = line.height - was.used.height
                     XCTAssertEqual(now.baseline - was.baseline, extra - line.offset,
                                    accuracy: 0.01, "raised by half the extra: \(now.text) \(label)")
-                    XCTAssertLessThanOrEqual(abs(2 * (now.baseline - was.baseline) - extra), 0.5 + 0.01,
+                    XCTAssertLessThanOrEqual(abs(2 * (now.baseline - was.baseline) - extra), 1 + 0.01,
                                              "the glyphs in the middle of the box: \(now.text) \(label)")
                 }
             }
-            // The definition, rounded to half points: 19.5 / +1.5 at 14 pt.
-            XCTAssertEqual(body.height, Self.halfPoints(19.6 * zoom))
-            XCTAssertLessThanOrEqual(abs(body.offset - (body.height - body.natural) / 2), 0.25)
+            // The definition, rounded to whole points: 20 / +2 at 14 pt.
+            XCTAssertEqual(body.height, (19.6 * zoom).rounded())
+            XCTAssertLessThanOrEqual(abs(body.offset - (body.height - body.natural) / 2), 0.5)
             XCTAssertEqual(MarkdownRenderer(theme: theme(.comfortable), fontScale: zoom).leading?.body?.height,
                            body.height)
         }
@@ -368,16 +368,22 @@ final class BodySpacingTests: XCTestCase {
     // MARK: - Measured == drawn
 
     /// The measurer and the view agree to the point for both values at
-    /// three zoom steps and two widths: every text, quote and alert row's
-    /// height is what its string takes in a text view (the display
-    /// container, as `BlockHeightMeasurerTests`). Negative control: the
-    /// comfortable string laid out WITHOUT its line heights differs on every
-    /// row that has a line — the check sees a wrong height.
+    /// three zoom steps and two widths: every text and quote row's height —
+    /// a quote inside a list item too — is what its string takes in a text
+    /// view (the display container, as `BlockHeightMeasurerTests`), and an
+    /// alert's row is its string's height plus the same chrome in both
+    /// values. Negative control: the comfortable string laid out WITHOUT its
+    /// line heights differs on every row that has a line — the check sees a
+    /// wrong height.
     func testTheMeasurerAgreesWithTheViewForBothValues() {
+        let markdown = Self.bodyDocument + "\n\n- An item with a quote under it\n\n  > A quote inside the item, long "
+            + "enough to wrap onto a second line at the narrow width used here.\n"
+        var alertChrome: [String: CGFloat] = [:]
+        var alertsSeen = 0, quotesInItems = 0
         for spacing in BodySpacing.allCases {
             let theme = theme(spacing)
             for zoom in Self.zooms {
-                let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(Self.bodyDocument)
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
                 for width in [300 * zoom, 700 * zoom] {
                     let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
                                                                contentWidth: width, math: math)
@@ -385,16 +391,32 @@ final class BodySpacingTests: XCTestCase {
                     for (index, block) in blocks.enumerated() {
                         guard let string = measured.converted[block.id] else { continue }
                         let label = "\(spacing) @\(zoom) \(width) \(block.content)"
+                        // The column the row's view is laid out in, as the measurer's.
+                        let listInset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: width)
+                        let column = width - listInset
                         let textWidth: CGFloat
                         let chrome: CGFloat
                         switch block.content {
                         case .text:
                             textWidth = BlockLayout.ContainerSummary.textWidth(
-                                of: block, textWidth: width, contentWidth: width, fontScale: zoom)
+                                of: block, textWidth: BlockLayout.clampedWidth(column), contentWidth: column,
+                                fontScale: zoom)
                             chrome = 0
                         case .blockquote(_, let level):
-                            textWidth = BlockLayout.Quote.bodyWidth(contentWidth: width, level: level)
+                            textWidth = BlockLayout.Quote.bodyWidth(contentWidth: column, level: level,
+                                                                    listInset: listInset)
                             chrome = 2 * BlockLayout.Quote.verticalPadding
+                            if listInset > 0 { quotesInItems += 1 }
+                        case .alert:
+                            let body = Self.drawnHeight(string, width: BlockLayout.Alert.bodyWidth(contentWidth: column))
+                            let key = "\(zoom) \(width) \(index)"
+                            if spacing == .compact {
+                                alertChrome[key] = measured.table.heights[index] - body
+                            } else {
+                                XCTAssertEqual(measured.table.heights[index] - body, alertChrome[key], label)
+                                alertsSeen += 1
+                            }
+                            continue
                         default:
                             continue
                         }
@@ -418,6 +440,8 @@ final class BodySpacingTests: XCTestCase {
                 }
             }
         }
+        XCTAssertGreaterThanOrEqual(alertsSeen, 6, "an alert at every zoom and width")
+        XCTAssertGreaterThanOrEqual(quotesInItems, 12, "a quote inside a list item, both values")
     }
 
     /// The height a text view gives `string` at `width` (`ceil` of its used
@@ -542,51 +566,74 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// A link's underline keeps its place under the raised text: on every
-    /// line of a wrapped link, at every zoom, at 1× and 2×, as many free
-    /// pixel rows lie between the glyphs' bottom and the underline as in
-    /// Compact, and the underline is one solid row band (AppKit places it
-    /// on whole points while the glyphs move by the half-point raise —
-    /// without `DocumentSelectionLayoutManager.drawUnderline`'s shift it sat
-    /// in the glyphs' bottom row at 2×, 1.5 pt raise: no free row, blended;
-    /// at 1× and 125 %, a 2 pt raise on a 24.5 pt pitch, on every other
-    /// line). At every zoom step of the app, at 1× and 2×: a wrapped link,
-    /// a link in a list item, and a link with a formula on every line, one
-    /// that sits within the text as `$x$` does (its underline is ours, from
-    /// the drawn baseline: a pixel off the text's splits the band and loses
-    /// the line here; a formula reaching below the text is underlined at its
-    /// line's bottom by design, v1.16, in both looks).
+    /// The body fonts the underline pins run with: the system font and the
+    /// families a half-point line got wrong (rev-s, 2026-12-03). A family
+    /// missing on this Mac is skipped, never failed (CI).
+    private static let pinnedFamilies = ["", "Georgia", "Times New Roman", "Helvetica Neue", "Optima"]
+
+    private static func installed(_ families: [String]) -> [String] {
+        let available = Set(NSFontManager.shared.availableFontFamilies)
+        return families.filter { $0.isEmpty || available.contains($0) }
+    }
+
+    /// Comfortable's line height and raise are WHOLE points at every zoom
+    /// step of the app, in every pinned body font and for footnotes, from
+    /// the code's own numbers: text and its underline then move by the same
+    /// whole points, so AppKit draws the underline as in Compact (owner,
+    /// 2026-12-03, variant W). The item gap stays on half points: it moves
+    /// whole lines, never text against its underline.
+    func testLinesAndRaisesAreWholePointsAtEveryZoom() {
+        for family in Self.installed(Self.pinnedFamilies) {
+            for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
+                let label = "\(family.isEmpty ? "system" : family) @\(zoom)"
+                guard let leading = BodyLeading.make(spacing: .comfortable, fontScale: zoom,
+                                                     fonts: DocumentFonts(body: family, code: "")),
+                      let body = leading.body else { XCTFail(label); continue }
+                for line in [body, leading.footnote].compactMap({ $0 }) {
+                    XCTAssertEqual(line.height, line.height.rounded(), "line \(label)")
+                    XCTAssertEqual(line.baselineOffset, line.baselineOffset.rounded(), "raise \(label)")
+                    XCTAssertGreaterThan(line.baselineOffset, 0, label)
+                }
+                XCTAssertEqual(leading.itemGap, (0.25 * 14 * zoom * 2).rounded() / 2, label)
+            }
+        }
+    }
+
+    /// A link's underline sits as far below the glyphs as in Compact: the
+    /// free pixel rows between the glyphs' bottom and the underline are
+    /// Compact's on every line, at every zoom step, at 1× and 2×, in every
+    /// pinned body font — both values drawn in the same run, so however this
+    /// macOS rounds an underline, both sides round alike. It holds by
+    /// construction when the line and the raise are whole points (text and
+    /// underline move together); the pin is there for the day a half-point
+    /// line comes back (measured then: 125 of 792 cases a pixel off, even
+    /// with a correction). Cases: a wrapped link, a link in a list item, and
+    /// a link with formulas as tall as a lowercase letter (their underline
+    /// is ours, from the drawn baseline: a pixel off the text's splits the
+    /// band and loses the line here). Not pinned: formulas in Baskerville,
+    /// Gill Sans and Hoefler Text, where Compact itself splits the underline
+    /// at some zooms; a formula reaching below the text, underlined at its
+    /// line's bottom by design (v1.16) in both looks.
     @MainActor
-    func testALinkUnderlineKeepsItsPlaceUnderRaisedText() {
+    func testALinkUnderlineSitsAsInCompact() {
         let words = Array(repeating: "xxxx xxx", count: 14).joined(separator: " ")
         let withFormulas = Array(repeating: "xxxx $x$ xxx", count: 12).joined(separator: " ")
         let cases = ["[" + words + "](https://e.com)", "- [" + words + "](https://e.com)",
                      "[" + withFormulas + "](https://e.com)"]
-        for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
-            for scale in [1, 2] as [CGFloat] {
-                for markdown in cases {
-                    var gaps: [BodySpacing: [Int]] = [:]
-                    for spacing in BodySpacing.allCases {
-                        guard let (_, string) = shown(markdown, spacing, zoom: zoom, math: Self.textSizedFormulas).first
-                        else { return XCTFail() }
-                        gaps[spacing] = Self.underlineGaps(string, width: 220 * zoom, scale: scale)
+        for family in Self.installed(Self.pinnedFamilies) {
+            for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
+                for scale in [1, 2] as [CGFloat] {
+                    for markdown in cases {
+                        var gaps: [BodySpacing: [Int]] = [:]
+                        for spacing in BodySpacing.allCases {
+                            guard let (_, string) = shown(markdown, spacing, zoom: zoom, math: Self.textSizedFormulas,
+                                                          bodyFamily: family).first else { return XCTFail() }
+                            gaps[spacing] = Self.underlineGaps(string, width: 220 * zoom, scale: scale)
+                        }
+                        let label = "\(family.isEmpty ? "system" : family) \(markdown.prefix(6)) @\(zoom) \(scale)x"
+                        XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
+                        XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
                     }
-                    let label = "\(markdown.prefix(6)) @\(zoom) \(scale)x"
-                    XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
-                    XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
-                }
-                // Body fonts whose underline needed a shift the system font
-                // never does (-0.5: Georgia, Baskerville, Gill Sans at 70 %).
-                for family in ["Georgia", "Baskerville", "Gill Sans", "Palatino"] {
-                    var gaps: [BodySpacing: [Int]] = [:]
-                    for spacing in BodySpacing.allCases {
-                        guard let (_, string) = shown(cases[0], spacing, zoom: zoom, bodyFamily: family).first
-                        else { return XCTFail() }
-                        gaps[spacing] = Self.underlineGaps(string, width: 220 * zoom, scale: scale)
-                    }
-                    let label = "\(family) @\(zoom) \(scale)x"
-                    XCTAssertGreaterThanOrEqual(gaps[.compact]?.count ?? 0, 3, label)
-                    XCTAssertEqual(gaps[.comfortable], gaps[.compact], label)
                 }
             }
         }
