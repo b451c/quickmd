@@ -1789,7 +1789,7 @@ struct MarkdownBlockParser: Sendable {
                         }
                         if definitionLines.contains(i) {
                             tip.takeDefinition()
-                        } else if tip.inFence || tip.readsAsCode(String(nextScanner)) {
+                        } else if tip.readsAsCodeLine(nextScanner) {
                             // A line of the quote's fence, or of its indented
                             // code, is code, as written (`quotedCodeText`).
                             takeGroupLine(Self.quotedCodeText(lines[i], level: groupLevel))
@@ -2969,10 +2969,10 @@ struct MarkdownBlockParser: Sendable {
         }
         // Indented code (1.17) needs a line four or more columns in, after
         // a line that leaves no paragraph open: read with the items.
-        let mayHaveCode = indentedCode && lines.indices.dropFirst().contains { index in
-            indentColumns(lines[index]) >= 4 && !MarkdownRenderer.isBlankLine(lines[index])
-                && (MarkdownRenderer.isBlankLine(lines[index - 1]) || mayEndParagraph(lines[index - 1]))
-        } || (indentedCode && lines.first.map { indentColumns($0) >= 4 && !MarkdownRenderer.isBlankLine($0) } == true)
+        let mayHaveCode = indentedCode && lines.indices.contains { index in
+            startsFourColumnsIn(lines[index][...]) && !MarkdownRenderer.isBlankLine(lines[index])
+                && (index == 0 || MarkdownRenderer.isBlankLine(lines[index - 1]) || mayEndParagraph(lines[index - 1]))
+        }
         guard mayHaveFence || mayHaveCode || rulesAsText else { return (result, (opens, inside, indented)) }
         // A fence two or more columns in may be an item's: it ends where its
         // item ends, so the items are read for it too.
@@ -3058,6 +3058,24 @@ struct MarkdownBlockParser: Sendable {
         }
         if codeColumns != nil { endCode(before: lines.count) }
         return (result, (opens, inside, indented))
+    }
+
+    /// Whether `line` starts with four columns of white space (a tab counts
+    /// to the next multiple of four): a byte look at its first four bytes,
+    /// asked of every line of a quote's body (indented code, 1.17). Not
+    /// generic: a generic called from another file is not specialized in a
+    /// build that compiles file by file (`containsRun`).
+    static func startsFourColumnsIn(_ line: Substring) -> Bool {
+        var column = 0
+        for byte in line.utf8 {
+            switch byte {
+            case UInt8(ascii: " "): column += 1
+            case UInt8(ascii: "\t"): column += 4 - column % 4
+            default: return false
+            }
+            if column >= 4 { return true }
+        }
+        return false
     }
 
     /// Whether `line` may leave no paragraph open after it (a body line
@@ -4776,17 +4794,25 @@ struct MarkdownBlockParser: Sendable {
         var inFence: Bool { fence != nil }
 
         /// Whether a group line whose text (after the markers) is `content`
-        /// is a line of the quote's indented code (1.17): it goes on with
-        /// the open block (blank, or that far in), or opens one. Its text is
-        /// then code, read as written (`quotedCodeText`). Asks only.
-        func readsAsCode(_ content: String) -> Bool {
+        /// is code: a line of the quote's fence, or of its indented code
+        /// (1.17) — it goes on with the open block (blank, or that far in),
+        /// or opens one. Its text is then read as written
+        /// (`quotedCodeText`). Asks only; a byte look for most lines.
+        func readsAsCodeLine(_ content: Substring) -> Bool {
+            if fence != nil { return true }
+            guard codeColumns != nil || MarkdownBlockParser.startsFourColumnsIn(content) else { return false }
+            return readsAsCode(content)
+        }
+
+        private func readsAsCode(_ content: Substring) -> Bool {
             guard fence == nil, !comment.isOpen else { return false }
             if let columns = codeColumns {
-                return MarkdownRenderer.isBlankLine(content) || MarkdownBlockParser.indentColumns(content) >= columns
+                let line = String(content)
+                return MarkdownRenderer.isBlankLine(line) || MarkdownBlockParser.indentColumns(line) >= columns
             }
-            guard !endsInParagraph, MarkdownBlockParser.indentColumns(content) >= 4 else { return false }
+            guard !endsInParagraph, MarkdownBlockParser.startsFourColumnsIn(content) else { return false }
             var read = items
-            return read.indentedCodeColumns(content) != nil
+            return read.indentedCodeColumns(String(content)) != nil
         }
 
         /// Whether a group line whose text (after the markers) is `content`
@@ -5272,7 +5298,7 @@ struct MarkdownBlockParser: Sendable {
                 var tip = quote ?? QuoteTip()
                 var comment: HTMLBlockSyntax.CommentBlockReader.Line?
                 var text = MarkdownBlockParser.quoteLineText(content, of: line)
-                if level == quoteLevel, quote?.inFence == true || quote?.readsAsCode(String(content)) == true {
+                if level == quoteLevel, quote?.readsAsCodeLine(content) == true {
                     // A line of the quote's fence is code: its own tabs stay,
                     // as the quote branch keeps them (`expandingQuoteTabs`).
                     let code = MarkdownBlockParser.quoteMarkerLine(line, codeLine: true)

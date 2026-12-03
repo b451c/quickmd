@@ -1335,7 +1335,8 @@ final class QuoteListTests: XCTestCase {
     /// tildes in a row is cleared by a byte scan, its lines never read one
     /// by one for fences (`quoteBodyFences`, which the join, the list
     /// lines and the definitions ask, several times per body); a body with
-    /// a fence is read and answered as before.
+    /// a fence is read and answered as before. So is a body without
+    /// indented code (1.17), headings and indented prose lines included.
     func testABodyWithoutAFenceIsNotReadLineByLineForFences() {
         let saved = MarkdownBlockParser.quoteBodyFenceLinesReadForTesting
         defer { MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = saved }
@@ -1344,6 +1345,20 @@ final class QuoteListTests: XCTestCase {
         MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = 0
         _ = parse(plain)
         XCTAssertEqual(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        // Indented code (1.17) needs a line four columns in that no
+        // paragraph line comes right before: prose whose continuation lines
+        // are indented is cleared by byte looks too, parsed and drawn.
+        let deep = (1...200).map { "> line \($0) of prose\n>     goes on, indented\n>\n> # Heading \($0)" }
+            .joined(separator: "\n>\n")
+        let deepBlocks = parse(deep)
+        let renderer = MarkdownRenderer(theme: theme)
+        for block in deepBlocks {
+            if case .blockquote(let body, _) = block.content { _ = renderer.renderQuotedBody(body) }
+        }
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        _ = parse("> text\n>\n>     code")
+        XCTAssertGreaterThan(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = 0
         _ = parse("> text\n> ~~~\n> code\n> ~~~")
         XCTAssertGreaterThan(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
         let fences = MarkdownBlockParser.quoteBodyFences(["a", "  ````", "``", "````"])

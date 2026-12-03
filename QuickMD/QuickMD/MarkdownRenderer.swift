@@ -1995,7 +1995,7 @@ struct MarkdownRenderer: Sendable {
         // container (1.17), which needs a line that far in.
         if containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
             || containsRun(of: UInt8(ascii: "~"), count: 3, in: content)
-            || raw.contains(where: { MarkdownBlockParser.indentColumns($0) >= 4 && !isBlankLine($0) }) {
+            || raw.contains(where: { MarkdownBlockParser.startsFourColumnsIn($0[...]) && !isBlankLine($0) }) {
             let read = MarkdownBlockParser.quoteBodyFences(raw)
             if read.opens.contains(true) { fences = read }
         }
