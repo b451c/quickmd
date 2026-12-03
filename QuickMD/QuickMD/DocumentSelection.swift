@@ -819,11 +819,16 @@ enum DocumentCopyBuilder {
     /// or alert body draws a blank line as one space so it keeps its height
     /// (`renderQuotedBody`), and a paragraph break must paste as an empty
     /// line, not as a space. Only lines between others are left by
-    /// `trimBlankLines`; a line of no-break spaces is text and stays.
+    /// `trimBlankLines`; a line of no-break spaces is text and stays. Not a
+    /// line of a quote's fenced block (`QuotedCodeAttribute`, 1.17): its
+    /// white space is code, copied as written, as a code block's is
+    /// (`SelectionPiece.code`); the space an empty last line of the block is
+    /// drawn as is a line of space (`holdEmptyLines`).
     private static func emptyWhitespaceLines(_ text: NSMutableAttributedString) {
         guard let whitespaceLine else { return }
         let matches = whitespaceLine.matches(in: text.string, range: NSRange(location: 0, length: text.length))
         for match in matches.reversed() {
+            if text.attribute(.quotedCode, at: match.range.location, effectiveRange: nil) != nil { continue }
             text.replaceCharacters(in: match.range, with: "")
         }
     }

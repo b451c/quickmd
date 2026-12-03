@@ -1747,7 +1747,8 @@ struct MarkdownBlockParser: Sendable {
                             // "> x" in it, as on GitHub; a quoted `>>>` prompt
                             // too). The pre-pass reads it so too
                             // (`DefinitionPlacement.quoteContent`, `step`).
-                            takeGroupLine(String(DefinitionPlacement.quoteContent(of: nextLine, level: groupLevel)))
+                            takeGroupLine(tip.inFence ? Self.quotedCodeText(lines[i], level: groupLevel)
+                                          : String(DefinitionPlacement.quoteContent(of: nextLine, level: groupLevel)))
                             i += 1
                             continue
                         }
@@ -1776,11 +1777,9 @@ struct MarkdownBlockParser: Sendable {
                         if definitionLines.contains(i) {
                             tip.takeDefinition()
                         } else if tip.inFence {
-                            // A line of the quote's fence is code: its own
-                            // tabs stay (`expandingQuoteTabs`).
-                            let code = Self.quoteMarkerLine(lines[i], codeLine: true)
-                            takeGroupLine(Self.quoteLineText(DefinitionPlacement.quoteContent(of: code, level: groupLevel),
-                                                             of: lines[i]))
+                            // A line of the quote's fence is code, as
+                            // written (`quotedCodeText`).
+                            takeGroupLine(Self.quotedCodeText(lines[i], level: groupLevel))
                         } else {
                             takeGroupLine(Self.quoteLineText(nextScanner, of: lines[i]))
                         }
@@ -2554,6 +2553,21 @@ struct MarkdownBlockParser: Sendable {
               fenceOpening(markerLine(line)) != nil else { return line }
         let indent = line.prefix { $0 == " " || $0 == "\t" }
         return String(indent) + "\\" + String(line.dropFirst(indent.count))
+    }
+
+    /// A quote line inside its group's fence: what follows the group's
+    /// `level` markers (each with its one optional space, a tab right after
+    /// a `>` giving that space, `expandingQuoteTabs`), as written to the
+    /// line's end — code. A line of white space keeps it, as a code line
+    /// outside a quote does (`>␣␣␣` is the code "␣␣", `>⇥` "␣␣", `>␣⇥`
+    /// "⇥"; until then ""), and so does the end of a deeper `>` line in the
+    /// fence (`> > a␣␣` is "> a␣␣"). Read with a stand-in character after
+    /// the line, so the marker line (`quoteMarkerLine`) keeps the white
+    /// space the line ends in; for any other line this is what
+    /// `quoteLineText` gives.
+    static func quotedCodeText(_ line: String, level: Int) -> String {
+        let marked = quoteMarkerLine(line + "\u{1}", codeLine: true)
+        return String(DefinitionPlacement.quoteContent(of: marked, level: level).dropLast())
     }
 
     /// A quote line's text after its `>` markers — `afterMarkers`, read on

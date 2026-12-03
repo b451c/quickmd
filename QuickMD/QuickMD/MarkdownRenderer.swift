@@ -1712,6 +1712,12 @@ struct MarkdownRenderer: Sendable {
         result[QuotedCodeAttribute.self] = QuotedCodeBox(fill: NSColor(theme.codeBackgroundColor), leading: leading,
                                                          verticalPadding: scaled(Metrics.verticalPadding),
                                                          cornerRadius: Metrics.cornerRadius, language: language)
+        // The space an empty last line is drawn as is no code: a line of
+        // space, copied empty (`EmptyLineAttribute`), where a line of white
+        // space the code holds is copied as written.
+        if lines.last?.isEmpty != false, let last = result.characters.indices.last {
+            result[last..<result.endIndex][EmptyLineAttribute.self] = true
+        }
         return result
     }
 

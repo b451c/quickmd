@@ -507,6 +507,54 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(try content("> ```\n> x\n> ```  "), "```\nx\n```")
     }
 
+    /// A code line of white space only is code as written, as in a fence
+    /// outside a quote (the reference, read first): after the quote's
+    /// marker and its one optional space, a tab right after `>` giving that
+    /// space (CommonMark: `>⇥` leaves two columns), in a quote, an alert
+    /// and a quoted item (whose fence's indent comes off, as at the top
+    /// level); the end of a deeper `>` line in the fence too; a copy keeps
+    /// it between code lines (a selection's trailing blank lines are
+    /// trimmed wherever they stand, `DocumentCopyBuilder`). Release
+    /// 8521de0: the fence was the quote's text. Until this fix: the line
+    /// arrived empty (`> ```⏎> a⏎>␣␣␣⏎> ```` gave "a", ""), so a copy lost
+    /// its white space, and `> > a␣␣` lost its end ("> a").
+    func testAQuotedCodeLineOfWhiteSpaceKeepsIt() throws {
+        // (the quoted line after `>`, the same line in a fence outside a quote)
+        let cases: [(quoted: String, topLevel: String)] = [
+            (">    ", "   "), ("> \t", "\t"), (">  \t ", " \t "), (">\t", "  "), (">  ", " "),
+            ("> > a  ", "> a  "), ("> >   ", ">   "),
+        ]
+        func topLevelCode(_ markdown: String) throws -> String {
+            guard case .codeBlock(let code, _)? = parse(markdown).first(where: {
+                if case .codeBlock = $0.content { return true }
+                return false
+            })?.content else { throw XCTSkip("no code block in \(markdown.debugDescription)") }
+            return code
+        }
+        for (quoted, topLevel) in cases {
+            // Between two lines of code: a copy trims a selection's trailing
+            // blank lines, wherever they are.
+            let reference = try topLevelCode("```\na\n\(topLevel)\nb\n```")
+            XCTAssertEqual(reference, "a\n" + topLevel + "\nb", "the top-level reference")
+            for head in ["", "> [!NOTE]\n"] {
+                let markdown = head + "> ```\n> a\n\(quoted)\n> b\n> ```"
+                XCTAssertEqual(try codeBoxes(markdown), [reference], markdown.debugDescription)
+                let plain = DocumentCopyBuilder.build([.text(try converted(markdown))]).plain
+                XCTAssertTrue(plain.contains(reference),
+                              "\(markdown.debugDescription): copied as written, \(plain.debugDescription)")
+            }
+            // Under a quoted item: the item's two columns before the line.
+            guard quoted.hasPrefix("> ") else { continue }
+            let item = "> - i\n>   ```\n>   a\n>   " + quoted.dropFirst(2) + "\n>   b\n>   ```"
+            XCTAssertEqual(try codeBoxes(item), [try topLevelCode("- i\n  ```\n  a\n  " + topLevel + "\n  b\n  ```")],
+                           item.debugDescription)
+        }
+        // An EMPTY last line is drawn as one space (`quotedCodeLines`): no
+        // code, copied empty, as before.
+        XCTAssertEqual(DocumentCopyBuilder.build([.text(try converted("> ```\n> a\n>\n> ```\n> after"))]).plain,
+                       "a\n\nafter")
+    }
+
     /// A thematic break right after a line ending in a hard break is the
     /// quote's rule on a line of its own; the break draws nothing (a rule
     /// is no paragraph line). Every rule form but a dashed one (`---`
