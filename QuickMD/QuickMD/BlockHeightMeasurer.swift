@@ -1482,14 +1482,20 @@ final class FittingMathAttachment: NSTextAttachment {
     ///    covers no ink: the formula's (`inkRows`: its picture as drawn) or
     ///    the next line's (`lineBelow`: its glyphs' ink, formulas and chips
     ///    under the formula, from the laid-out line);
-    /// 2. else, where it would cover the formula's ink, just under that ink
-    ///    — a device pixel of air — when the next line belongs to the
-    ///    formula's paragraph and is free of ink there down to a pixel under
-    ///    the underline (a paragraph's last line has no such line, and
-    ///    nothing is ever drawn below the text view's text);
-    /// 3. else at the line's bottom, interrupted where ink lies in its rows
-    ///    — a device pixel of air each side of the formula's, two of an
-    ///    accent's —, as a browser skips the ink of descenders.
+    /// 2. where it would cover the formula's ink: just under that ink — a
+    ///    device pixel of air — when the next line belongs to the formula's
+    ///    paragraph and is free of ink there down to a pixel under the
+    ///    underline (a paragraph's last line has no such line, and nothing
+    ///    is ever drawn below the text view's text); where there is no such
+    ///    room, NO underline across the formula's box: pieces of a line
+    ///    between its ink read as dirt (the owner, 2026-12-03). The words'
+    ///    underline either side is AppKit's and stays, and the formula keeps
+    ///    the link's colour;
+    /// 3. where only the next line's ink reaches up into it (an accent):
+    ///    at the line's bottom, interrupted there — two device pixels of
+    ///    air each side —, as a browser skips the ink of descenders, and
+    ///    never a piece shorter than a quarter of the link's font size
+    ///    (`shortestPiece`).
     /// Drawn below its own line (2), it is drawn again when only the next
     /// line is redrawn (AppKit draws the line before: `drawLinkUnderlines`).
     private func drawLineBottomUnderline(_ underline: LinkUnderline, frame: CGRect, lineBottom: CGFloat,
@@ -1505,6 +1511,7 @@ final class FittingMathAttachment: NSTextAttachment {
         let right = max(left + 1, context.convertToDeviceSpace(CGPoint(x: frame.maxX, y: lineBottom)).x.rounded())
         var band = (top: bottom - pixels, bottom: bottom)
         var gaps: [Range<CGFloat>] = []
+        var shortest: CGFloat = 0
         #if DEBUG
         let whole = Self.drawsLineBottomUnderlineWholeForTesting
         #else
@@ -1532,23 +1539,35 @@ final class FittingMathAttachment: NSTextAttachment {
                 return Self.outlineSpans(glyph, rows: band.top..<(band.bottom + 1), rowsOf: rows, context: context)
                     .map { ($0.lowerBound - 1)..<($0.upperBound + 1) }
             }
-            if !own.isEmpty, let next, next.takesUnderline, let lowest = ink.lowest(in: left..<right),
-               case let below = (top: lowest + 2, bottom: lowest + 2 + pixels),
-               below.bottom + 1 <= rows.down(next.bottom).rounded(.down),
-               nextInk.allSatisfy({ $0.top >= below.bottom + 1 }) {
+            if !own.isEmpty {
+                guard let next, next.takesUnderline, let lowest = ink.lowest(in: left..<right),
+                      case let below = (top: lowest + 2, bottom: lowest + 2 + pixels),
+                      below.bottom + 1 <= rows.down(next.bottom).rounded(.down),
+                      nextInk.allSatisfy({ $0.top >= below.bottom + 1 }) else { return }
                 band = below
-            } else {
-                gaps = (own + intruding).map { ($0.lowerBound - 1)..<($0.upperBound + 1) }
+            } else if !intruding.isEmpty {
+                gaps = intruding.map { ($0.lowerBound - 1)..<($0.upperBound + 1) }
+                shortest = Self.shortestPiece(fontSize: underline.font.pointSize, context: context)
             }
         }
         context.saveGState()
         context.setFillColor(underline.color.cgColor)
         var x = left
         for gap in gaps.sorted(by: { $0.lowerBound < $1.lowerBound }) + [right..<right] {
-            if gap.lowerBound > x { context.fill(rows.userRect(x: x..<min(gap.lowerBound, right), rows: band)) }
+            let end = min(gap.lowerBound, right)
+            if end > x, end - x >= shortest { context.fill(rows.userRect(x: x..<end, rows: band)) }
             x = max(x, gap.upperBound)
         }
         context.restoreGState()
+    }
+
+    /// The shortest piece of an interrupted underline, in device columns: a
+    /// quarter of the link's font size (the owner, 2026-12-03: a shorter one
+    /// reads as a fleck, not a line). In body text that is the body size.
+    static func shortestPiece(fontSize: CGFloat, context: CGContext) -> CGFloat {
+        let transform = context.userSpaceToDeviceSpaceTransform
+        let columnsPerPoint = (transform.a * transform.a + transform.b * transform.b).squareRoot()
+        return (fontSize / 4 * columnsPerPoint).rounded()
     }
 
     /// The device columns `glyph`'s outline covers in the device rows `range`

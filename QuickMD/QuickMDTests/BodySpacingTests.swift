@@ -1136,25 +1136,37 @@ final class BodySpacingTests: XCTestCase {
         ("a quote", "> [xxxx $F$ xxx](https://e.com)\\\n> xxxx xxxx"),
         ("a heading", "## [xxxx $F$ xxx](https://e.com)"),
         ("a table cell", "| a | b |\n|---|---|\n| [xxxx $F$ xxx](https://e.com) | c |\n| d | e |"),
+        // A deeper formula sets the line's bottom: F's own ink stays above
+        // it, the next line's accents reach up under F.
+        ("beside a deeper formula, accented capitals below",
+         "[xxxx $F$ and $\\sum_{k=0}^{n} k$ xxx](https://e.com)\\\nÀÉÎÀÉÎ ÀÉÎÀÉÎ ÀÉÎÀÉÎ ÀÉÎÀÉÎ"),
     ]
 
     /// A link's underline never covers the ink of a formula in that link,
     /// nor any other ink, in either spacing (the owner, 2026-12-03: 1.16's
-    /// look is no reason): under a fraction and a sum with limits — mid-line
-    /// with words or accented capitals below, a paragraph's last line, two
-    /// lines each with one, in a list item, a quote, a heading and a table
-    /// cell — at 100 % and 125 %, on 1× and 2×, in the pinned body fonts.
-    /// Each such formula keeps its underline wherever the line's bottom has
-    /// no ink (drawn inside its view, not lost below it): only ink
-    /// interrupts it — the formula's, or an accent of the next line reaching
-    /// up — with at most three device pixels of air on each side (and a
-    /// row below the line); and
-    /// where the next line leaves the room (words below it) it is whole,
-    /// under the ink. Its pixels are the drawing's less the same drawing
-    /// without formula underlines; the line's bottom is where dbda526 drew
-    /// it (`drawsLineBottomUnderlineWholeForTesting`).
+    /// look is no reason), and leaves no flecks: under a fraction and a sum
+    /// with limits — mid-line with words or accented capitals below, a
+    /// paragraph's last line, two lines each with one, in a list item, a
+    /// quote, a heading, a table cell, beside a deeper formula — at 100 %
+    /// and 125 %, on 1× and 2×, in the pinned body fonts:
+    /// - no underline pixel on ink;
+    /// - no piece of underline (a row's run of its pixels) shorter than a
+    ///   quarter of the link's font size;
+    /// - where the line's bottom crosses the formula's OWN ink (its picture
+    ///   drawn alone), the underline is whole just under that ink or not
+    ///   there at all across the formula;
+    /// - else it is drawn wherever the line's bottom has no ink — only the
+    ///   next line's ink reaching up interrupts it (three device pixels of
+    ///   air each side, a row below), and only a piece too short to draw
+    ///   leaves a clear column bare;
+    /// - mid-line with words below (Compact), whole under the ink.
+    /// Its pixels are the drawing's less the same drawing without formula
+    /// underlines; the line's bottom is where dbda526 drew it
+    /// (`drawsLineBottomUnderlineWholeForTesting`). Each kind of answer
+    /// happens: whole under the ink, none, and interrupted.
     @MainActor
     func testALinkUnderlineNeverCoversInk() throws {
+        var answers = (underInk: 0, none: 0, interrupted: 0)
         try Self.withBlackFormulas { math in
             for family in Self.installed(Self.pinnedFamilies) {
                 for (formula, latex) in [("a fraction", #"\frac{1}{2}"#), ("a sum with limits", #"\sum_{k=0}^{n} k"#)] {
@@ -1170,14 +1182,27 @@ final class BodySpacingTests: XCTestCase {
                                         XCTAssertEqual(found.onInk, 0, "\(label): underline pixels on ink")
                                         for underline in found.formulas {
                                             formulas += 1
-                                            XCTAssertEqual(underline.missing, 0, "\(label): columns clear of ink, not underlined")
+                                            let whole = underline.columns - underline.widest <= 2
+                                            if let shortest = underline.shortestPiece {
+                                                XCTAssertGreaterThanOrEqual(shortest, underline.shortestAllowed,
+                                                                            "\(label): a piece shorter than a quarter of the font size")
+                                            }
+                                            if underline.coversOwnInk {
+                                                XCTAssertTrue(whole || underline.widest == 0,
+                                                              "\(label): over its own ink: whole under it, or none")
+                                                if whole { answers.underInk += 1 } else { answers.none += 1 }
+                                            } else {
+                                                XCTAssertEqual(underline.missing, 0,
+                                                               "\(label): columns clear of ink, not underlined")
+                                                if !whole { answers.interrupted += 1 }
+                                            }
                                             if name.hasPrefix("mid-line, words"), spacing == .compact, underline.isFirstLine {
-                                                XCTAssertLessThanOrEqual(underline.columns - underline.widest, 2,
-                                                                         "\(label): whole, under the ink")
+                                                XCTAssertTrue(whole, "\(label): whole, under the ink")
                                             }
                                         }
                                     }
-                                    XCTAssertEqual(formulas, name.hasPrefix("two lines") ? 2 : 1, "\(label): its formulas")
+                                    XCTAssertEqual(formulas, name.hasPrefix("two lines") || name.hasPrefix("beside") ? 2 : 1,
+                                                   "\(label): its formulas")
                                 }
                             }
                         }
@@ -1185,6 +1210,9 @@ final class BodySpacingTests: XCTestCase {
                 }
             }
         }
+        XCTAssertGreaterThan(answers.underInk, 0, "whole under the ink happens")
+        XCTAssertGreaterThan(answers.none, 0, "none across the formula happens")
+        XCTAssertGreaterThan(answers.interrupted, 0, "interrupted by the next line's ink happens")
     }
 
     /// The underline is drawn ONLY where the line's bottom would cover a
@@ -1331,13 +1359,18 @@ final class BodySpacingTests: XCTestCase {
     /// drawing differs from the one without) on ink (dark in the drawing
     /// without them: the formulas are black, so their ink, the words' and
     /// the next line's all count); and per formula underlined at its line's
-    /// bottom: how many of its columns are clear of its ink in the rows
-    /// dbda526 drew there (a device pixel of air each side) yet have no
-    /// underline pixel at or below those rows, the widest row of underline
-    /// pixels under it, its columns, and whether it is on the first line.
+    /// bottom: whether dbda526's rows there cross the formula's OWN ink (its
+    /// picture drawn alone where TextKit draws it); how many of its columns
+    /// are clear of ink in those rows (a device pixel of air each side) yet
+    /// have no underline pixel at or below them, but for a clear run too
+    /// short for a piece; the shortest run of underline pixels in a row
+    /// under it and the shortest allowed (a quarter of the link's font
+    /// size); the widest row of underline pixels; its columns; and whether
+    /// it is on the first line.
     @MainActor
     private static func formulaUnderlinePixels(_ string: NSAttributedString, width: CGFloat, scale: CGFloat)
-        -> (onInk: Int, formulas: [(missing: Int, widest: Int, columns: Int, isFirstLine: Bool)]) {
+        -> (onInk: Int, formulas: [(missing: Int, widest: Int, columns: Int, isFirstLine: Bool, coversOwnInk: Bool,
+                                    shortestPiece: Int?, shortestAllowed: Int)]) {
         let with = drawnBitmap(string, width: width, scale: scale)
         let without = drawnBitmap(string, width: width, scale: scale, underlines: false)
         let before = drawnBitmap(string, width: width, scale: scale, asBefore: true)
@@ -1356,7 +1389,8 @@ final class BodySpacingTests: XCTestCase {
         }
         var onInk = 0
         for y in 0..<high { for x in 0..<wide where differs(a, x, y) && ink(x, y) { onInk += 1 } }
-        var formulas: [(missing: Int, widest: Int, columns: Int, isFirstLine: Bool)] = []
+        var formulas: [(missing: Int, widest: Int, columns: Int, isFirstLine: Bool, coversOwnInk: Bool,
+                        shortestPiece: Int?, shortestAllowed: Int)] = []
         let layout = with.view.layoutManager!
         FittingMathAttachment.enumerateLinkedFormulas(of: layout, forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs),
                                                       at: with.view.textContainerOrigin) { formula, frame, baseline, bottom, raise in
@@ -1366,17 +1400,64 @@ final class BodySpacingTests: XCTestCase {
             // dbda526's rows: its whole line at the line's bottom.
             let oldRows = below.filter { y in columns.contains { differs(old, $0, y) } }
             guard let top = oldRows.first else { return }
+            let own = ownInk(formula, frame: frame, scale: scale, wide: wide, high: high)
+            let coversOwnInk = oldRows.contains { y in columns.contains { own.contains(y * wide + $0) } }
             // Clear: no ink within three device pixels across and one down
             // (the drawing keeps a pixel of air around the formula's ink, and
             // up to three around the next line's glyphs, whose smoothing it
             // cannot read off their outlines).
             let near = oldRows + [oldRows.last! + 1].filter { $0 < high }
-            let clear = columns.filter { x in !near.contains { y in (x - 3...x + 3).contains { ink($0, y) } } }
-            let missing = clear.filter { x in !(top..<below.upperBound).contains { differs(a, x, $0) } }.count
+            let clear = Set(columns.filter { x in !near.contains { y in (x - 3...x + 3).contains { ink($0, y) } } })
+            let allowed = Int(((formula.linkUnderline?.font.pointSize ?? 0) / 4 * scale).rounded())
+            // A clear run shorter than a piece may stay bare.
+            var bare = Set<Int>(), run: [Int] = []
+            for x in Array(columns) + [columns.upperBound] {
+                if clear.contains(x) { run.append(x) } else {
+                    if run.count < allowed { bare.formUnion(run) }
+                    run = []
+                }
+            }
+            let missing = clear.filter { x in
+                !bare.contains(x) && !(top..<below.upperBound).contains { differs(a, x, $0) }
+            }.count
+            var shortest: Int?
+            for y in below {
+                var length = 0
+                for x in Array(columns) + [columns.upperBound] {
+                    if x < columns.upperBound, differs(a, x, y) { length += 1 } else {
+                        if length > 0 { shortest = min(shortest ?? length, length) }
+                        length = 0
+                    }
+                }
+            }
             let widest = below.map { y in columns.filter { differs(a, $0, y) }.count }.max() ?? 0
-            formulas.append((missing, widest, columns.count, frame.minY < 1))
+            formulas.append((missing, widest, columns.count, frame.minY < 1, coversOwnInk, shortest, allowed))
         }
         return (onInk, formulas)
+    }
+
+    /// The pixels (`y * wide + x`) where `formula`'s picture alone, drawn in
+    /// `frame` as TextKit draws it (respecting the flipped drawing), carries
+    /// ink (alpha over 8 %), on a `wide` × `high` grid at `scale`, rows down.
+    @MainActor
+    private static func ownInk(_ formula: FittingMathAttachment, frame: CGRect, scale: CGFloat, wide: Int,
+                               high: Int) -> Set<Int> {
+        guard let image = formula.image(forBounds: CGRect(origin: .zero, size: frame.size), textContainer: nil,
+                                        characterIndex: 0),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let bitmap = CGContext(data: nil, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: wide * 4,
+                                     space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        // Rows down from the top, as the text view draws.
+        bitmap.translateBy(x: 0, y: CGFloat(high))
+        bitmap.scaleBy(x: scale, y: -scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: true)
+        image.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+        var found = Set<Int>()
+        for index in 0..<(wide * high) where pixels[index * 4 + 3] > 20 { found.insert(index) }
+        return found
     }
 
     // MARK: - Copy, print
