@@ -410,11 +410,36 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     }
 
     /// Paints the selection under the text. Call from `drawBackground(in:)`.
+    /// Its rects are filled on whole device pixels (`onDevicePixels`).
     func drawSelection(in dirtyRect: NSRect, of textView: NSTextView) {
         let rects = selectionRects(in: textView).filter { $0.intersects(dirtyRect) }
         guard !rects.isEmpty else { return }
         Self.selectionColor(for: textView).setFill()
-        for rect in rects { rect.fill(using: .sourceOver) }
+        for rect in Self.onDevicePixels(rects) { rect.fill(using: .sourceOver) }
+    }
+
+    /// `rects` with their top and bottom edges moved to the nearest device
+    /// pixel row of the context being drawn into (the window's backing, a
+    /// cached bitmap). A text view can sit a fraction of a device pixel off
+    /// the grid (a scroll position, its place in the row), and then every
+    /// edge where two fills meet — two rects of one selection, the last
+    /// line of a row and the first of the row it continues in — is a
+    /// half-covered pixel row painted twice: a visible lighter hairline
+    /// (measured 2026-12-03 at 2x: 73 against a selection of 86 on a ground
+    /// of 31, the line between items 30 and 31 of a cut list). Snapped, two
+    /// edges at one place land on the same pixel row, inside one view or
+    /// across two, and no line of a selected run is lighter than the rest.
+    /// Left and right edges stay where AppKit puts them (no two fills meet
+    /// side by side).
+    static func onDevicePixels(_ rects: [NSRect]) -> [NSRect] {
+        guard let context = NSGraphicsContext.current?.cgContext else { return rects }
+        return rects.map { rect in
+            let device = context.convertToDeviceSpace(rect)
+            let top = device.minY.rounded(), bottom = device.maxY.rounded()
+            let snapped = context.convertToUserSpace(CGRect(x: device.minX, y: top, width: device.width,
+                                                           height: bottom - top))
+            return NSRect(x: rect.minX, y: snapped.minY, width: rect.width, height: snapped.height)
+        }
     }
 
     /// A footnote landing's mark (v1.17 T2d, `FootnoteLandingMarkPresenter`):
@@ -593,7 +618,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         // around the whole view, the selection rects as holes).
         context.saveGraphicsState()
         let outside = NSBezierPath(rect: textView.bounds.insetBy(dx: -1_000, dy: -1_000))
-        for rect in selected { outside.appendRect(rect) }
+        // The holes where the selection is drawn: on its device pixels.
+        for rect in Self.onDevicePixels(selected) { outside.appendRect(rect) }
         outside.windingRule = .evenOdd
         outside.addClip()
         super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
