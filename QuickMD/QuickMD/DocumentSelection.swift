@@ -695,12 +695,16 @@ enum DocumentCopyBuilder {
     /// style, as Compact never had one: the RTF is Compact's, byte for byte
     /// (no `\pard` and `\cf0` per paragraph). Compact sets none of them:
     /// its copy is the one it always was.
+    ///
+    /// Only a line the spacing leads is touched: the one with a minimum line
+    /// height (nothing else in the app sets one; an item's gap sits on such
+    /// a line, `applyHangingIndent`). The space above a quote's code box and
+    /// a display formula is theirs, in both values, and stays.
     private static func removeLineSpacing(from text: NSMutableAttributedString) {
         let full = NSRange(location: 0, length: text.length)
         text.removeAttribute(.baselineOffset, range: full)
         text.enumerateAttribute(.paragraphStyle, in: full) { value, range, _ in
-            guard let style = value as? NSParagraphStyle,
-                  style.minimumLineHeight > 0 || style.paragraphSpacingBefore > 0,
+            guard let style = value as? NSParagraphStyle, style.minimumLineHeight > 0,
                   let plain = style.mutableCopy() as? NSMutableParagraphStyle else { return }
             plain.minimumLineHeight = 0
             plain.paragraphSpacingBefore = 0
