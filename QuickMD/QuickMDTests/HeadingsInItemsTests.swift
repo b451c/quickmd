@@ -1245,8 +1245,12 @@ final class HeadingsInItemsTests: XCTestCase {
             // The next item's marker, when it is an item of the row's list.
             let titleEnd = hasMarker ? next - 1 : next
             let titleWords = Array(words[title..<titleEnd])
-            XCTAssertTrue(titleWords.allSatisfy { $0.size == headingSize }, "\(label): the title at \(headingSize) pt")
-            XCTAssertEqual(words[next].size, 14, "\(label): the next item's text")
+            // Sizes as PDFKit reads them back from the page: compared with a
+            // hundredth of a point to spare, never bit for bit.
+            XCTAssertTrue(titleWords.allSatisfy { abs($0.size - headingSize) < 0.01 },
+                          "\(label): the title at \(headingSize) pt")
+            XCTAssertEqual(words[next].size, BlockLayout.Spacing.bodySize, accuracy: 0.01,
+                           "\(label): the next item's text at the body size")
             let titleX = words[title].box.minX
             if hasMarker {
                 // The window's row: its characters, its marker's and its title's x.
@@ -1255,7 +1259,7 @@ final class HeadingsInItemsTests: XCTestCase {
                 XCTAssertEqual(([marker] + titleWords).map(\.text),
                                String(row.characters).split(separator: " ").map(String.init),
                                "\(label): the window's characters")
-                XCTAssertEqual(marker.size, headingSize, "\(label): the marker at the heading's size")
+                XCTAssertEqual(marker.size, headingSize, accuracy: 0.01, "\(label): the marker at the heading's size")
                 let glyphs = try XCTUnwrap(block.itemHeading?.glyphs)
                 let window = try NSAttributedString(row, including: \.appKit)
                 XCTAssertEqual(titleX - PDFExportManager.margin, windowX(window, at: glyphs.count), accuracy: 0.75,
