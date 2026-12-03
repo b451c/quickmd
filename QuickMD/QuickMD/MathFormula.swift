@@ -1596,6 +1596,11 @@ enum MathFormula {
     /// `PrintedFormula`: no math glyphs in the PDF's text, no math font
     /// embedded); the screen draws text.
     static func drawUpright(_ display: MTDisplay, in context: CGContext, asPaths: Bool = false) {
+        #if DEBUG
+        // `MTDisplay.drawsGlyphsAsPaths` and the job's caches and forms are
+        // static: drawn as paths on the main thread only.
+        if asPaths { dispatchPrecondition(condition: .onQueue(.main)) }
+        #endif
         let matrix = context.textMatrix
         context.textMatrix = .identity
         let drewPaths = MTDisplay.drawsGlyphsAsPaths

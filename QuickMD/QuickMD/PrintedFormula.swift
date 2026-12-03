@@ -273,6 +273,12 @@ enum PrintedFormula {
         /// block drawn (`PrintedFormula.render`).
         var isFound: Bool { scratch != nil }
 
+        #if DEBUG
+        /// Tests only: every scratch page loses its last placeholder, so a
+        /// formula drawn is not found (`locate(on:)`'s guard).
+        static var dropsAPlaceholderForTesting = false
+        #endif
+
         /// Where each formula landed: `draw` (the render callback's) into a
         /// scratch page of `size` — the first drawing of the block, so each
         /// placeholder drawn reports itself in drawing order — read back
@@ -285,7 +291,7 @@ enum PrintedFormula {
             #endif
             guard let page = PrintedScratchPage(size: size, drawing: draw) else { return nil }
             locate(on: page)
-            return page
+            return isFound ? page : nil
         }
 
         /// Where each formula landed on `page`, the block's first drawing
@@ -293,12 +299,28 @@ enum PrintedFormula {
         /// read back in drawing order (`PrintedScratchPage.placeholders`) and
         /// paired with the formulas in the order their placeholders reported
         /// themselves (`match`).
+        /// Every formula drawn must be found: one that is not would print as
+        /// its empty placeholder, so the block stays not found (`isFound`) and
+        /// the export fails as for any block it cannot draw (the "Failed to
+        /// generate PDF" / "Failed to render document for printing" alert) —
+        /// never a page with a hole. A placeholder that reports itself twice
+        /// counts once (its first drawing is its place).
         func locate(on page: PrintedScratchPage) {
-            scratch = page
-            let order = drawn.filter { formulas.indices.contains($0) }
-            let found = Self.match(order.map { formulas[$0].size }, found: page.placeholders).map {
+            scratch = nil
+            placed = []
+            var reported = Set<Int>()
+            let order = drawn.filter { formulas.indices.contains($0) && reported.insert($0).inserted }
+            #if DEBUG
+            let placeholders = Self.dropsAPlaceholderForTesting ? Array(page.placeholders.dropLast())
+                : page.placeholders
+            #else
+            let placeholders = page.placeholders
+            #endif
+            let found = Self.match(order.map { formulas[$0].size }, found: placeholders).map {
                 (formula: formulas[order[$0.0]], rect: $0.1)
             }
+            guard found.count == order.count else { return }
+            scratch = page
             // A link's underline: what else is on the formula's line, text
             // (the page's glyphs) and formulas.
             let glyphs = found.contains { $0.formula.underline != nil } ? page.glyphs : []
@@ -552,6 +574,10 @@ enum PrintedFormula {
     /// so are the glyph forms of the context its pages are drawn into
     /// (`printsGlyphForms`), then all let go. Nested jobs share the outer one.
     static func job<T>(_ body: () throws -> T) rethrows -> T {
+        #if DEBUG
+        // The engine's print state is static: one job at a time, on the main thread.
+        dispatchPrecondition(condition: .onQueue(.main))
+        #endif
         guard MTDisplay.glyphOutlineCache == nil else { return try body() }
         MTDisplay.glyphOutlineCache = [:]
         defer {

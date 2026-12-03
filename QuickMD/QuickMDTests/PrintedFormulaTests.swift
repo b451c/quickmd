@@ -1141,6 +1141,25 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertLessThan(perFormula, 1_500, "bytes per formula")
     }
 
+    /// A formula SwiftUI drew that cannot be found on the scratch page (a
+    /// placeholder 1 pt off its size, drawn twice, a view rebuilt during the
+    /// batch) would print as its empty placeholder: the block stays not
+    /// found and the export fails (the user gets "Failed to generate PDF"),
+    /// never a page with a hole. Seam: every scratch page loses its last
+    /// placeholder (`dropsAPlaceholderForTesting`).
+    func testAFormulaNotFoundFailsTheExport() async throws {
+        let document = await PrintPreparation.prepare(documentText: "A $x^2$ and $y^2$ here.\n\nMore $z$.",
+                                                      options: options()) { _ in DiagramPictures.Collected() }
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document), "found: printed")
+        PrintedFormula.Overlay.dropsAPlaceholderForTesting = true
+        defer { PrintedFormula.Overlay.dropsAPlaceholderForTesting = false }
+        XCTAssertNil(PDFExportManager.generateMultiPagePDF(document), "one not found: the export fails")
+        let tall = await PrintPreparation.prepare(
+            documentText: (1...200).map { "Line \($0) with $y_{\($0)}$." }.joined(separator: " "), options: options()
+        ) { _ in DiagramPictures.Collected() }
+        XCTAssertNil(PDFExportManager.generateMultiPagePDF(tall), "a block taller than a page too")
+    }
+
     /// A block's formulas and its links are found on ONE scratch drawing —
     /// a printed page's blocks on one scratch document — and a block taller
     /// than a page reads its cuts and links there too: no scratch page of the
