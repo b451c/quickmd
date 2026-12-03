@@ -410,12 +410,16 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     }
 
     /// Paints the selection under the text. Call from `drawBackground(in:)`.
-    /// Its rects are filled on whole device pixels (`onDevicePixels`).
+    /// Its rects are filled on whole device pixels (`onDevicePixels`), and
+    /// snapped BEFORE they are matched with `dirtyRect`: what is filled is
+    /// the snapped rect, whose edge can reach into a dirty rect the rect's
+    /// own edge stops short of — filtered first, that sliver of the redrawn
+    /// area would be left without the selection's colour.
     func drawSelection(in dirtyRect: NSRect, of textView: NSTextView) {
-        let rects = selectionRects(in: textView).filter { $0.intersects(dirtyRect) }
+        let rects = Self.onDevicePixels(selectionRects(in: textView)).filter { $0.intersects(dirtyRect) }
         guard !rects.isEmpty else { return }
         Self.selectionColor(for: textView).setFill()
-        for rect in Self.onDevicePixels(rects) { rect.fill(using: .sourceOver) }
+        for rect in rects { rect.fill(using: .sourceOver) }
     }
 
     /// `rects` with their top and bottom edges moved to the nearest device

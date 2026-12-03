@@ -1656,4 +1656,43 @@ final class SelectionAcrossCutTests: XCTestCase {
             }
         }
     }
+
+    /// Drawing a strip of a view — what a window redraws — paints in that
+    /// strip what drawing the whole view paints there: the selection's rects
+    /// are snapped BEFORE they are matched with the dirty rect, so a rect
+    /// whose snapped edge reaches into the strip is drawn though its own edge
+    /// stops at the strip's (matched first, the sliver was left unpainted).
+    /// Strips along both edges of every selection rect, the rows a fraction
+    /// of a device pixel off the grid, 1× and 2×, both spacings.
+    @MainActor
+    func testARedrawnStripOfASelectionIsWhatTheWholeDrawingPaintsThere() {
+        let markdown = (1...8).map { "- item \($0) of a short list" }.joined(separator: "\n")
+        for spacing in BodySpacing.allCases {
+            let width: CGFloat = 500
+            guard let string = rows(markdown, spacing, zoom: 1, width: width).first?.string else {
+                XCTFail("\(spacing)"); continue
+            }
+            let view = selectedView(string, width: width).view
+            guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { continue }
+            let placed = [PlacedView(view: view, place: 0, chips: [])]
+            let edges = layoutManager.selectionRects(in: view).flatMap { [$0.minY - 1, $0.maxY] }
+            XCTAssertFalse(edges.isEmpty, "\(spacing)")
+            for scale in [1, 2] as [CGFloat] {
+                for offset in [0.25, 0.5, 0.75] as [CGFloat] {
+                    for top in edges {
+                        let strip = NSRect(x: 0, y: top, width: width, height: 1)
+                        func drawn(dirty: NSRect) -> Data {
+                            let rep = drawnThroughTransform(placed, width: width, offset: offset, scale: scale) {
+                                NSBezierPath(rect: strip).addClip()
+                                layoutManager.drawSelection(in: dirty, of: $0)
+                            }
+                            return Data(bytes: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh)
+                        }
+                        XCTAssertEqual(drawn(dirty: strip), drawn(dirty: view.bounds),
+                                       "the strip at \(top): \(spacing) \(Int(scale))x offset \(offset)")
+                    }
+                }
+            }
+        }
+    }
 }
