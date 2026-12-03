@@ -1175,13 +1175,19 @@ class PDFExportManager {
         var located: [Int: PrintedLinks.Located] = [:]
         // The destinations written so far (each once).
         var writtenDestinations: Set<String> = []
+        // Where each destination found inside a block was written: its page
+        // and its line's top below the content area's top — a quoted
+        // heading's bookmark opens there (`PDFOutlinePlan.plan`, 1.17).
+        var foundPlaces: [String: (page: Int, y: CGFloat)] = [:]
         /// Writes the links a slice's render shows: `links` (located once
         /// per block, or per page of a long table) moved by `offset`, cut to
         /// `clip`; the destinations it shows too.
         func writeLinks(_ links: PrintedLinks.Located, offset: CGPoint, clip: CGRect) {
             PrintedLinks.annotate(links.links, in: pdfContext, offset: offset, clip: clip)
             PrintedLinks.writeSpots(links.spots, in: pdfContext, offset: offset, clip: clip, pageHeight: pageHeight,
-                                    written: &writtenDestinations)
+                                    written: &writtenDestinations) { name, top in
+                foundPlaces[name] = (drawnPages, pageHeight - margin - top)
+            }
         }
         /// The destinations a block writes that it did not find (`spots`: a
         /// note or a first reference it could not place; any on a long
@@ -1516,7 +1522,8 @@ class PDFExportManager {
         // move a block: both read the pagination, neither feeds it.
         let outline = options.outline
             ? PDFOutlinePlan.plan(headings: PDFOutlinePlan.headings(of: blocks, renderer: printRenderer),
-                                  measuredIDs: measuredBlocks.map(\.block.id), slices: paginator.slices)
+                                  measuredIDs: measuredBlocks.map(\.block.id), slices: paginator.slices,
+                                  found: foundPlaces)
             : []
         PDFOutlineWriter.write(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin)
         pdfContext.closePDF()

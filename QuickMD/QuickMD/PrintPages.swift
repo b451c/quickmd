@@ -63,7 +63,12 @@ enum PDFOutlinePlan {
     /// own level), and the next heading nests as if it were not there —
     /// `# Top⏎1. # Step⏎## Next` is Top(Step Next) (rev-t5a 3; Contents:
     /// `ToCEntry.outlineLevel`).
-    static func plan(headings: [Heading], measuredIDs: [String], slices: [PrintRhythm.Slice]) -> [Node] {
+    ///
+    /// A heading inside a quote or an alert (1.17, `QuotedHeadings`) opens
+    /// where its line was found on its page (`found`, by its destination's
+    /// name: `PrintedLinks.destinationName`), else at its quote's top.
+    static func plan(headings: [Heading], measuredIDs: [String], slices: [PrintRhythm.Slice],
+                     found: [String: (page: Int, y: CGFloat)] = [:]) -> [Node] {
         var measuredIndex: [String: Int] = [:]
         for (index, id) in measuredIDs.enumerated() where measuredIndex[id] == nil {
             measuredIndex[id] = index
@@ -75,7 +80,12 @@ enum PDFOutlinePlan {
         }
 
         let placed: [(node: Node, isLeaf: Bool)] = headings.compactMap { heading in
-            guard let index = measuredIndex[heading.id], let place = top[index] else { return nil }
+            if let line = found[PrintedLinks.destinationName(heading.id)] {
+                return (Node(title: heading.title, level: heading.level, page: line.page, y: line.y),
+                        !heading.opensSection)
+            }
+            let block = QuotedHeadings.split(heading.id)?.block ?? heading.id
+            guard let index = measuredIndex[block], let place = top[index] else { return nil }
             return (Node(title: heading.title, level: heading.level, page: place.page, y: place.y),
                     !heading.opensSection)
         }

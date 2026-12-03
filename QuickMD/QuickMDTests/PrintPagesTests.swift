@@ -127,15 +127,16 @@ final class PrintPagesTests: XCTestCase {
     }
 
     /// The headings are the Contents sidebar's: `.heading` blocks of the
-    /// export's own parse, with their shown titles — a `#` inside a quote is
-    /// quote text (Contents does not list it either), a heading inside a
-    /// closed `<details>` is listed (print shows it open), markup is gone and
-    /// a formula keeps its source, as Contents shows them.
+    /// export's own parse, with their shown titles — a heading inside a
+    /// quote is listed since 1.17 (a leaf: `QuotedHeadings`; until then it
+    /// was quote text), a heading inside a closed `<details>` is listed
+    /// (print shows it open), markup is gone and a formula keeps its source,
+    /// as Contents shows them.
     func testTheHeadingsAreTheOnesContentsLists() {
         let text = """
         # Guide
 
-        > # Not a heading here
+        > # In a quote
 
         ## Install **now**
 
@@ -156,8 +157,9 @@ final class PrintPagesTests: XCTestCase {
         let contents = ToCEntry.entries(of: blocks)
         XCTAssertEqual(headings.map(\.id), contents.map(\.id), "exactly the Contents entries")
         XCTAssertEqual(headings.map(\.title), contents.map { $0.shownTitle(renderer: renderer) })
-        XCTAssertEqual(headings.map(\.title), ["Guide", "Install now", "Inside a section", "Area $x^2$"])
-        XCTAssertEqual(headings.map(\.level), [1, 2, 3, 2])
+        XCTAssertEqual(headings.map(\.title), ["Guide", "In a quote", "Install now", "Inside a section", "Area $x^2$"])
+        XCTAssertEqual(headings.map(\.level), [1, 1, 2, 3, 2])
+        XCTAssertEqual(headings.map(\.opensSection), [true, false, true, true, true])
     }
 
     private func owned(_ id: String, _ level: Int) -> Heading {
