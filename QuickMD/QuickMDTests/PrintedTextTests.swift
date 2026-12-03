@@ -2,6 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
+import Accelerate
 
 /// K1 (review of the wrapped-cells fix): no printed view clips a shape over
 /// its text. Under a rounded `clipShape` ImageRenderer's PDF pass draws a
@@ -491,39 +492,42 @@ final class PrintedTextTests: XCTestCase {
 /// point, around the words only, and each tagged word must be on the page
 /// once (each copy of it), in its ROLE's ink — a theme or palette role of
 /// the look, resolved on the look's side (never an sRGB value written here):
-/// some pixel inside the word's rect within `inkTolerance` of it; and the
-/// words must stand on two lines at least (the fault took the lines after
-/// the first). Nothing
-/// reads the PDF's content stream (it differs between macOS versions; CI
-/// builds with an older SDK).
+/// some pixel inside the word's rect within `inkTolerance` of it, and none
+/// farther from the word's ground than that ink by more than
+/// `strongerTolerance` (antialiased edges of a stronger ink pass the first
+/// check); and the words must stand on two lines at least (the fault took
+/// the lines after the first). Nothing reads the PDF's content stream (it
+/// differs between macOS versions; CI builds with an older SDK).
 ///
 /// One sweep for every view. Its rows hold every view of the every-indent
 /// sweeps the clip fix (caccfd1, 9382080) and the clip check (90e96b0)
 /// added to `PrintedTextTests` — each listed kind at indents 0…77.5 by 2.5
 /// in the standard look; the clip check's table, front matter, quote, note
-/// and code at 0…60 by 1 in the standard look and Auto light, 300 dpi, the
-/// ink of each block's first word — and the three K1 inputs (the 45-word
-/// quote, the 60-word warning, the 60-word `text` fence). New: the quote
-/// and the table under a list item, the tip, important, caution and an
-/// alert under a list item, code with and without a language, the footnote
-/// list, the definition list, `<details>` content, a heading in a list
-/// item, the dark theme, the role's ink instead of the first word's, the
-/// page loop's own drawing, the wrap check.
+/// and syntax-coloured code at 0…60 by 1 in the standard look and Auto
+/// light, 300 dpi, the ink of each block's first word — and the three K1
+/// inputs (the 45-word quote, the 60-word warning, the 60-word `text`
+/// fence). New: the quote and the table under a list item, the tip,
+/// important, caution and an alert under a list item, code with a language
+/// and no token and code without a language, the footnote list, the
+/// definition list, `<details>` content, a heading in a list item, the dark
+/// theme, the role's ink instead of the first word's, the page loop's own
+/// drawing, the wrap check.
 ///
 /// Proven (2026-12-03, on macOS 27.2.1), each clip of 1.16 put back ALONE:
 /// the quote box's fails the three quote rows (the standard look; Auto
 /// light draws quotes as the window does); `PrintedTableBox`'s the five
-/// table rows (standard and Auto light); the code box's the three code
+/// table rows (standard and Auto light); the code box's the four code
 /// rows; the alert's the six alert rows; the image placeholder's, the long
 /// table's slice clip and the header band's `.clipped()` moved onto its
 /// text fail no row — nor did they fail the old every-indent sweeps: the
 /// scan holds them. The dark theme prints right under every clip (the
-/// fault takes black text only). Whether a clip loses the colour on
-/// another macOS is not known; the scan
-/// (`PrintedTextTests.testNoPrintedViewClipsAShapeOverText`) holds the rule
-/// there. Cost: about 16 s for the three looks, 24 rows, 2 880 drawings and
-/// 72 exports; the test process's footprint stayed under 30 MB with twice
-/// these drawings.
+/// fault takes black text only). And a lighter row printed in the text's
+/// colour (the placeholder's caption) fails in all three looks, at every
+/// offset. Whether a clip loses the colour on another macOS is not known;
+/// the scan (`PrintedTextTests.testNoPrintedViewClipsAShapeOverText`) holds
+/// the rule there. Cost (2026-12-03): about 25 s of CPU for the three
+/// looks, 25 rows, 3 000 drawings and 75 exports; the test process stayed
+/// under 80 MB resident.
 @MainActor
 final class PrintedViewInkTests: XCTestCase {
 
@@ -542,6 +546,10 @@ final class PrintedViewInkTests: XCTestCase {
         var copies = 1
         /// How many tagged words: enough to wrap over three lines and more.
         var count = 30
+        /// Whether the page generator colours the block token by token
+        /// (`PrintedCode.ink`): asserted, so a coloured row cannot fall back
+        /// to plain text unnoticed (identifiers alone make no token).
+        var coloured = false
     }
 
     /// The tagged words: `zq01 zq02 …` — plain identifiers in code, one
@@ -581,6 +589,12 @@ final class PrintedViewInkTests: XCTestCase {
             count: 40),
         Row(name: "plain-text code block (K1)", markdown: { "```text\n\($0)\n```" }, ink: { $0.palette.codeText },
             count: 60),
+        // Keyword, call and number tokens in their roles, the tagged words
+        // (identifiers) between them in the code's own ink: the coloured
+        // `Text` the plain rows never draw (the clip check's C row was one).
+        Row(name: "syntax-coloured code",
+            markdown: { "```swift\nlet value = compute(1) + \($0.replacingOccurrences(of: " ", with: " + "))\n```" },
+            ink: { $0.palette.codeText }, count: 40, coloured: true),
         Row(name: "footnote list", markdown: { "Cited[^1].\n\n[^1]: \($0)" },
             ink: { $0.theme.secondaryTextColor }),
         Row(name: "definition list", markdown: { "Term\n: \($0)" }, ink: text),
@@ -607,10 +621,12 @@ final class PrintedViewInkTests: XCTestCase {
     /// much further in and narrower, `pageDrawing`) and `y` below the top
     /// margin.
     ///
-    /// Chosen from a measurement (2026-12-03, on macOS 27.2.1): the five
-    /// clips of 1.16 put back (quote box, `PrintedTableBox`, code box, image
-    /// placeholder, alert), every row drawn at x 0…78 by 0.5 pt, the quote
-    /// and table rows also at y 0, 0.5, 31.25 and 60:
+    /// Chosen from a measurement (2026-12-03, on macOS 27.2.1; run again
+    /// that day with the syntax-coloured row): the five clips of 1.16 put
+    /// back (quote box, `PrintedTableBox`, code box, image placeholder,
+    /// alert), every row drawn at x 0…78 by 0.5 pt, each x at one of the
+    /// four y in turn (an earlier run drew the quote and table rows at all
+    /// four y at every x):
     /// - the x decides, the y never: at every failing x all four y failed, at
     ///   every other x none (as 61e0065 found: "only the text width decides,
     ///   never the page position");
@@ -620,21 +636,24 @@ final class PrintedViewInkTests: XCTestCase {
     ///   quote box 1–8, 25.5–29, 36–39, 42–45.5, 62.5–65.5, 70–73.5; an
     ///   alert 12–19, 47–50, 53–56.5 (the 60-word warning also 0–4, 36–40,
     ///   70.5–76.5); front matter 1–4.5, 29–32.5, 39.5–43, 63–66.5; the
-    ///   tables in runs from 6 to 42 points long (a sixth-of-six header
-    ///   0–41.5); the code blocks only at 8–8.5, 42–42.5 and 76–76.5: runs
-    ///   ONE point wide. No half point failed without a whole point beside
-    ///   it;
+    ///   tables in runs from 6 to 42 points long (the fifth-of-six header
+    ///   0–41.5); the plain code blocks only at 8–8.5, 42–42.5 and 76–76.5,
+    ///   runs ONE point wide; the syntax-coloured block at 8–8.5, 15–15.5,
+    ///   22.5–29, 42–42.5, 55.5–56, 62.5–63, 70.5–76.5;
+    /// - no half point failed without a whole point beside it (both runs);
     /// - the dark theme was never hit (the fault took black text only), nor
     ///   the image placeholder (latent), nor the views without a clip
     ///   (paragraph, footnotes, definitions, `<details>`, headings);
     /// - the header band's `.clipped()` moved from its ground onto the band
     ///   (K2 of the cells review) failed no row here, nor the every-indent
-    ///   sweep this one replaced: only the scan holds it.
+    ///   sweeps this one replaced: only the scan holds it.
     /// So x every 2 points: every run two points wide or more is hit
-    /// wherever it starts, and the code blocks' one-point runs lie on even
-    /// x (8, 42, 76); each x at one of the four y in turn, so the page
-    /// loop's placement is drawn at whole and fractional offsets too. Every
-    /// point (twice the drawings) cost about 30 s for the three looks.
+    /// wherever it starts, and so is every row above; of the one-point runs
+    /// those at 8, 42 and 76 are hit, those at 15 and 63 (coloured code) are
+    /// not — that row fails at its other runs. Each x at one of the four y
+    /// in turn, so the page loop's placement is drawn at whole and
+    /// fractional offsets too. Every point (twice the drawings) would hit
+    /// every run here.
     static let offsets: [(x: CGFloat, y: CGFloat)] = stride(from: 0, through: 78, by: 2).enumerated().map {
         (CGFloat($0.element), [0, 0.5, 31.25, 60][$0.offset % 4])
     }
@@ -642,6 +661,14 @@ final class PrintedViewInkTests: XCTestCase {
     /// How far (0…255, the largest channel) the nearest pixel of a word may
     /// be from its role's ink.
     static let inkTolerance = 40
+
+    /// How much farther from its ground (0…255, the largest channel) than
+    /// its role's ink a word's farthest pixel may be. Antialiasing only
+    /// blends the ink into the ground, so a pixel farther out is another,
+    /// stronger ink: a row in a lighter role (footnotes, a placeholder's
+    /// caption) printed in the text's colour, whose antialiased edges pass
+    /// `inkTolerance` (Nord's text is 37 beyond its secondary ink).
+    static let strongerTolerance = 12
 
     // MARK: Drawing
 
@@ -707,9 +734,10 @@ final class PrintedViewInkTests: XCTestCase {
     /// outcomes of the 1.16 fault, each asserted: a word not printed exactly
     /// `copies` times (a line lost from the page's text), or one with no
     /// pixel near `ink` (a line in the text but drawn in another colour or
-    /// not at all). And the words must stand on two lines at least: the
-    /// fault took the lines after the first, so a row that does not wrap
-    /// proves nothing.
+    /// not at all), or one with a pixel farther from its ground than `ink`
+    /// (`strongerTolerance`: drawn in a stronger ink). And the words must
+    /// stand on two lines at least: the fault took the lines after the
+    /// first, so a row that does not wrap proves nothing.
     static func problems(_ data: Data, count: Int, copies: Int, ink: [Int]) throws -> [String] {
         let pdf = try XCTUnwrap(PDFDocument(data: data))
         let pattern = try NSRegularExpression(pattern: #"zq\d\d"#)
@@ -732,9 +760,13 @@ final class PrintedViewInkTests: XCTestCase {
             guard !words.isEmpty else { continue }
             let raster = try Raster(page, around: words.map(\.1))
             for (word, rect) in words {
-                let nearest = raster.nearest(to: ink, in: rect, enough: inkTolerance)
-                if nearest.distance > inkTolerance {
-                    problems.append("\(word) p\(index + 1): nearest \(nearest.pixel) (\(nearest.distance) off)")
+                let read = raster.read(rect, ink: ink, enough: inkTolerance)
+                if read.nearest.distance > inkTolerance {
+                    problems.append("\(word) p\(index + 1): nearest \(read.nearest.pixel) (\(read.nearest.distance) off)")
+                }
+                if let farthest = read.farthest, farthest > read.inkOut + strongerTolerance {
+                    problems.append("\(word) p\(index + 1): a pixel \(farthest) from the ground \(read.ground), "
+                                    + "its ink \(read.inkOut): a stronger ink")
                 }
             }
         }
@@ -774,33 +806,102 @@ final class PrintedViewInkTests: XCTestCase {
             bytes = data
         }
 
-        /// The pixel inside `rect` (PDF points) nearest to `ink`, and how far
-        /// (the largest channel difference, 0…255); the walk stops at the
-        /// first pixel `enough` or nearer (a word that has its ink costs a
-        /// few pixels, one that has not is read whole for its message).
-        func nearest(to ink: [Int], in rect: CGRect, enough: Int = 0) -> (pixel: [Int], distance: Int) {
+        /// What `rect` (PDF points) holds: its ground (the median of a ring
+        /// 2 px wide just outside it, channel by channel) and how far `ink` is
+        /// from it (the largest channel difference, 0…255); the pixel nearest
+        /// to `ink`, and how far (the walk stops at the first pixel `enough`
+        /// near: a word that has its ink costs a few pixels, one that has not
+        /// is read whole for its message); and how far the pixel farthest
+        /// from the ground is — nil where no pixel can be more than
+        /// `strongerTolerance` farther than `ink` (black on a light ground).
+        func read(_ rect: CGRect, ink: [Int], enough: Int) -> (ground: [Int], inkOut: Int,
+                                                               nearest: (pixel: [Int], distance: Int),
+                                                               farthest: Int?) {
             let minX = max(0, Int((rect.minX - origin.x) * Self.scale))
             let maxX = min(width - 1, Int((rect.maxX - origin.x) * Self.scale))
             let minY = max(0, Int((rect.minY - origin.y) * Self.scale))
             let maxY = min(height - 1, Int((rect.maxY - origin.y) * Self.scale))
-            guard minX <= maxX, minY <= maxY else { return ([], 256) }
-            let (red, green, blue) = (ink[0], ink[1], ink[2])
+            guard minX <= maxX, minY <= maxY else { return ([], 0, ([], 256), nil) }
             let (width, height) = (self.width, self.height)
+            // Plain integer arithmetic only: the test target is not optimized,
+            // and a variadic `max` or a generic `abs` per pixel cost several
+            // times the walk.
             return bytes.withUnsafeBufferPointer { pixels in
-                var best = -1, distance = 256
-                rows: for y in minY...maxY {
-                    let row = (height - 1 - y) * width * 4
-                    for x in minX...maxX {
-                        let index = row + x * 4
-                        let off = max(abs(Int(pixels[index]) - red), abs(Int(pixels[index + 1]) - green),
-                                      abs(Int(pixels[index + 2]) - blue))
-                        guard off < distance else { continue }
-                        (best, distance) = (index, off)
-                        if off <= enough { break rows }
+                func index(_ x: Int, _ y: Int) -> Int { ((height - 1 - y) * width + x) * 4 }
+                func pixel(_ at: Int) -> [Int] { [Int(pixels[at]), Int(pixels[at + 1]), Int(pixels[at + 2])] }
+                var counts = [Int](repeating: 0, count: 3 * 256)
+                var ringSize = 0
+                let (left, right) = (max(0, minX - 2), min(width - 1, maxX + 2))
+                for y in max(0, minY - 2)...min(height - 1, maxY + 2) {
+                    // The bands above and below whole, beside the rect its sides.
+                    let inside = y >= minY && y <= maxY
+                    var x = left
+                    while x <= right {
+                        if inside && x == minX { x = maxX + 1; continue }
+                        let at = index(x, y)
+                        counts[Int(pixels[at])] += 1
+                        counts[256 + Int(pixels[at + 1])] += 1
+                        counts[512 + Int(pixels[at + 2])] += 1
+                        ringSize += 1
+                        x += 1
                     }
                 }
-                guard best >= 0 else { return ([], 256) }
-                return ([Int(pixels[best]), Int(pixels[best + 1]), Int(pixels[best + 2])], distance)
+                var ground = [255, 255, 255]
+                if ringSize > 0 {
+                    for channel in 0..<3 {
+                        var seen = 0, value = 0
+                        while true {
+                            seen += counts[channel * 256 + value]
+                            if seen > ringSize / 2 { break }
+                            value += 1
+                        }
+                        ground[channel] = value
+                    }
+                }
+                let (inkRed, inkGreen, inkBlue) = (ink[0], ink[1], ink[2])
+                var near = index(minX, minY), nearDistance = 256
+                rows: for y in minY...maxY {
+                    var at = index(minX, y)
+                    for _ in minX...maxX {
+                        let red = Int(pixels[at]), green = Int(pixels[at + 1]), blue = Int(pixels[at + 2])
+                        var off = red - inkRed < 0 ? inkRed - red : red - inkRed
+                        var channel = green - inkGreen < 0 ? inkGreen - green : green - inkGreen
+                        if channel > off { off = channel }
+                        channel = blue - inkBlue < 0 ? inkBlue - blue : blue - inkBlue
+                        if channel > off { off = channel }
+                        if off < nearDistance { near = at; nearDistance = off }
+                        if off <= enough { break rows }
+                        at += 4
+                    }
+                }
+                let inkOut = (0..<3).map { abs(ink[$0] - ground[$0]) }.max() ?? 0
+                guard inkOut + strongerTolerance < ground.map({ max($0, 255 - $0) }).max() ?? 255 else {
+                    return (ground, inkOut, (pixel(near), nearDistance), nil)
+                }
+                // The farthest pixel's distance is the largest of each
+                // channel's lowest and highest value off the ground: those
+                // read row by row by vDSP (one pass per pixel in this
+                // unoptimized target cost 20 s of the sweep).
+                let count = maxX - minX + 1
+                var floats = [Float](repeating: 0, count: 4 * count)
+                var lowest: [Float] = [255, 255, 255], highest: [Float] = [0, 0, 0]
+                for y in minY...maxY {
+                    floats.withUnsafeMutableBufferPointer { row in
+                        guard let base = pixels.baseAddress, let out = row.baseAddress else { return }
+                        vDSP_vfltu8(base + index(minX, y), 1, out, 1, vDSP_Length(4 * count))
+                        for channel in 0..<3 {
+                            var low: Float = 0, high: Float = 0
+                            vDSP_minv(out + channel, 4, &low, vDSP_Length(count))
+                            vDSP_maxv(out + channel, 4, &high, vDSP_Length(count))
+                            lowest[channel] = min(lowest[channel], low)
+                            highest[channel] = max(highest[channel], high)
+                        }
+                    }
+                }
+                let farthest = (0..<3).map {
+                    max(ground[$0] - Int(lowest[$0]), Int(highest[$0]) - ground[$0])
+                }.max() ?? 0
+                return (ground, inkOut, (pixel(near), nearDistance), farthest)
             }
         }
     }
@@ -825,6 +926,9 @@ final class PrintedViewInkTests: XCTestCase {
                 failures.append("\(row.name), exported: \(exported.count) \(exported.prefix(3))")
             }
             let block = try XCTUnwrap(Self.target(document.blocks), row.name)
+            if (PrintedCode.ink(for: block, options: options) != nil) != row.coloured {
+                failures.append("\(row.name): coloured token by token \(!row.coloured), the row says \(row.coloured)")
+            }
             for (x, y) in Self.offsets {
                 let found = try autoreleasepool {
                     try Self.problems(Self.pageDrawing(block, options: options, x: x, y: y), count: row.count,
