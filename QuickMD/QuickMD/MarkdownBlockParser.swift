@@ -1619,12 +1619,18 @@ struct MarkdownBlockParser: Sendable {
                 // The text after a comment's `-->` on a line without `>`
                 // (`QuoteTip.endsQuote`): drawn after the run, which ends there.
                 var textOutside: (comment: HTMLBlockSyntax.CommentBlockReader.Line, line: Int)?
+                let runFirst = i
 
                 while i < lines.count {
                     // The predicate the branch was entered on (`markerLine`),
-                    // so the first line is always taken.
+                    // so the first line is always taken. A definition the
+                    // pre-pass took out ended the quote before this line
+                    // (`quoteEndsBefore`): the run ends too, so the quote
+                    // after it is one of its own — its own block start, no
+                    // row of this one (`joinsPrevious`), drawn and copied as
+                    // the same quotes a blank line parts.
                     let qLine = Self.quoteMarkerLine(lines[i])
-                    guard qLine.hasPrefix(">") else { break }
+                    guard qLine.hasPrefix(">"), i == runFirst || !quoteEndsBefore.contains(i) else { break }
 
                     // Count nesting level (number of leading > chars)
                     var level = 0

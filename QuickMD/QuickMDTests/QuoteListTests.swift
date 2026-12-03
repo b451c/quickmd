@@ -859,6 +859,45 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(bodies("> a\n[^n]: N\n> b\n\nc[^n]"), [[.text("a")], [.text("b")]])
     }
 
+    /// A quote a definition without `>` ended (R1) is followed by a quote
+    /// of its OWN — a new block, never a row of the first one
+    /// (`joinsPrevious`), so it is drawn with the gap two quotes have and
+    /// copied as two: exactly the document that parts the quotes with a
+    /// blank line and puts the definition at its end. In a quote, an alert,
+    /// a nested quote, a quote in an item and a quote whose fence the
+    /// definition stands in. Until this fix (cc69ca0 alone): the second
+    /// quote was the next row of the first's run, gap 0, its bar joined to
+    /// the first's (one quote to the eye), copied as one.
+    func testAQuoteADefinitionEndedIsAQuoteOfItsOwn() throws {
+        func read(_ markdown: String) throws -> (joins: [Bool], heights: [CGFloat], gaps: [CGFloat], copy: String) {
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: Self.stubMath)
+            let all = try XCTUnwrap(DocumentSelection.selectAll(rowCount: blocks.count) {
+                measured.converted[blocks[$0].id]?.length ?? 1
+            })
+            let copy = DocumentCopyBuilder.build(parts: SelectionRows.parts(
+                of: all, blocks: blocks, text: { measured.converted[$0.id] }, table: { _ in nil })).plain
+            return (blocks.map(\.joinsPrevious), measured.table.heights, measured.table.spacingAbove, copy)
+        }
+        let cases: [(split: String, parted: String)] = [
+            ("> a\n[^n]: N\n> b\n\nc[^n]", "> a\n\n> b\n\nc[^n]\n\n[^n]: N"),
+            ("> [!NOTE]\n> a\n[^n]: N\n> b\n\nc[^n]", "> [!NOTE]\n> a\n\n> b\n\nc[^n]\n\n[^n]: N"),
+            ("> > a\n[^n]: N\n> > b\n\nc[^n]", "> > a\n\n> > b\n\nc[^n]\n\n[^n]: N"),
+            ("- i\n  > ```\n  > x\n  [r]: http://lz\n  > y\n\n[r]", "- i\n  > ```\n  > x\n\n  > y\n\n[r]\n\n[r]: http://lz"),
+            ("- i\n  > a\n  [^n]: N\n  > b\n\nc[^n]", "- i\n  > a\n\n  > b\n\nc[^n]\n\n[^n]: N"),
+            ("> ```\n> x\n[r]: http://lz\n> y\n> ```\n\n[r]", "> ```\n> x\n\n> y\n> ```\n\n[r]\n\n[r]: http://lz"),
+        ]
+        for (split, parted) in cases {
+            let (got, expected) = (try read(split), try read(parted))
+            XCTAssertFalse(got.joins.contains(true), "\(split.debugDescription): no row joins the one before")
+            XCTAssertEqual(got.joins, expected.joins, split.debugDescription)
+            XCTAssertEqual(got.heights, expected.heights, split.debugDescription)
+            XCTAssertEqual(got.gaps, expected.gaps, split.debugDescription)
+            XCTAssertEqual(got.copy, expected.copy, split.debugDescription)
+        }
+    }
+
     /// The same around a paragraph drawn as display formulas: a body with
     /// one is ONE join too, the formula paragraph standing in it
     /// (`joinedAroundBlocks`), so an item's later paragraph after a blank
