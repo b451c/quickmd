@@ -524,7 +524,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             var depth: CGFloat = 0
             for _ in 0..<3 {
                 let storage = NSTextStorage()
-                if let wanted {
+                if wanted != nil {
                     let anchor = NSTextAttachment()
                     anchor.bounds = CGRect(x: 0, y: -depth, width: 0.01, height: 0.01)
                     storage.append(NSAttributedString(attachment: anchor))
