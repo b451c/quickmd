@@ -2571,7 +2571,12 @@ struct MarkdownBlockParser: Sendable {
     /// byte for byte. Blank and white space
     /// mean what they meant for that trim (`whitespacesAndNewlines`). A
     /// line's trailing white space stays only where it is a hard break
-    /// (`keepingHardBreaks`).
+    /// (`keepingHardBreaks`). A body that ends inside a fence that never
+    /// closes ends with that fence's code, which is kept as written to the
+    /// body's last line (1.17): its trailing spaces and tabs and its blank
+    /// and white-space lines are code, as in the same fence closed and as
+    /// in an unclosed fence outside a quote (`> ```⏎> x␣␣` is the code
+    /// "x␣␣"; until then "x").
     static func quoteBody(_ lines: ArraySlice<String>) -> String {
         #if DEBUG
         quoteBodiesBuiltForTesting += 1
@@ -2579,10 +2584,13 @@ struct MarkdownBlockParser: Sendable {
         let blank = CharacterSet.whitespacesAndNewlines
         guard let first = lines.firstIndex(where: isQuoteTextLine) else { return "" }
         let read = indentedRulesAsText(Array(lines[first...]))
-        let body = keepingHardBreaks(read.lines, fences: read.fences).joined(separator: "\n").unicodeScalars
+        let codeToTheEnd = endsInOpenFence(read.lines, fences: read.fences)
+        let body = keepingHardBreaks(read.lines, fences: read.fences, codeToTheEnd: codeToTheEnd)
+            .joined(separator: "\n").unicodeScalars
         // There is text: a scalar that is not white space.
         let keepsIndent = MarkdownRenderer.isListItem(lines[first]) || fenceOpening(markerLine(lines[first])) != nil
         let start = keepsIndent ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
+        if codeToTheEnd { return String(body[start...]) }
         var end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
         // A last line `a\␣` keeps the space it was given (`keepingHardBreaks`):
         // without it the backslash would read as a break and vanish.
@@ -2631,6 +2639,17 @@ struct MarkdownBlockParser: Sendable {
     static var quoteBodiesBuiltForTesting = 0
     #endif
 
+    /// Whether a body's last line is a code line of a fence that never
+    /// closes (`fences`: the body's, `readingQuoteBody`): inside a fence,
+    /// and no closing line of the fence its opening line opened — read as
+    /// the renderer reads the block's end (`quotedCodeLine`).
+    static func endsInOpenFence(_ lines: [String], fences: QuoteBodyFences) -> Bool {
+        guard let last = lines.indices.last, fences.inside[last],
+              let opening = lines.indices.last(where: { fences.opens[$0] }), opening < last else { return false }
+        let fence = fenceOpening(markerLine(lines[opening])) ?? ("`", 3)
+        return !closesFence(markerLine(lines[last]), fence)
+    }
+
     /// Whether `scalars` end in an odd run of backslashes — an unescaped
     /// one last: at a line's end, a hard break (`endsWithHardBreak`).
     private static func endsInOddBackslashes<S: BidirectionalCollection>(_ scalars: S) -> Bool
@@ -2650,9 +2669,9 @@ struct MarkdownBlockParser: Sendable {
     /// and closing lines (`quoteBodyFences`) are read trimmed whatever they
     /// end in, as in 1.16; its code lines are code, kept VERBATIM (1.17,
     /// `QuotedBodyLine.code`): `> a␣␣` in a quote's code box is "a␣␣", as in
-    /// a code block and on GitHub (it was "a" until then). (The last line of
-    /// a fence that runs to the body's end loses its trailing white space
-    /// with the body's, `quoteBody`.)
+    /// a code block and on GitHub (it was "a" until then). `codeToTheEnd`:
+    /// the body ends inside a fence that never closes (`endsInOpenFence`),
+    /// so its last line is code too, and `quoteBody` keeps it to its end.
     /// The join runs only for a body with a candidate (two trailing spaces).
     ///
     /// Read trimmed, a line ending in a backslash and white space (`a\␣`,
@@ -2663,7 +2682,8 @@ struct MarkdownBlockParser: Sendable {
     /// ones), so the line over a line shaped like an underline
     /// (`SetextUnderline`: `===`, `--`) gets nothing back: `> Title␣␣⏎> ===`
     /// is the text "Title ===", as in 1.16.
-    private static func keepingHardBreaks(_ lines: [String], fences: QuoteBodyFences) -> [String] {
+    private static func keepingHardBreaks(_ lines: [String], fences: QuoteBodyFences,
+                                          codeToTheEnd: Bool) -> [String] {
         func trimmed(_ line: String) -> String {
             let scalars = line.unicodeScalars
             guard let last = scalars.lastIndex(where: { $0 != " " && $0 != "\t" }) else { return "" }
@@ -2673,8 +2693,9 @@ struct MarkdownBlockParser: Sendable {
         for index in bare.indices where bare[index].utf8.count < lines[index].utf8.count {
             if fences.inside[index] {
                 // A code line (another of the block's lines follows it; the
-                // last one may be its closing line): as written.
-                if index + 1 < lines.count, fences.inside[index + 1] { bare[index] = lines[index] }
+                // last one may be its closing line, unless the fence never
+                // closes): as written.
+                if index + 1 < lines.count ? fences.inside[index + 1] : codeToTheEnd { bare[index] = lines[index] }
             } else if !fences.opens[index], endsInOddBackslashes(bare[index].unicodeScalars) {
                 bare[index] += " "
             }

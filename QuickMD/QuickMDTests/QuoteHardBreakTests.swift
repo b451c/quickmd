@@ -470,6 +470,43 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(try codeBoxes(item), [code.joined(separator: "\n")], item.debugDescription)
     }
 
+    /// A fence that never closes runs to the body's end (CommonMark), and
+    /// its last line is code as much as the others: kept as written —
+    /// trailing spaces, a tab, a blank line after it — so the box shows
+    /// what the same fence closed shows, as an unclosed fence outside a
+    /// quote keeps "x␣␣" (the reference, checked first). In a quote, an
+    /// alert and under a list item of the quote; a selection copies it as
+    /// written. Release alone: the fence was the quote's text. Branch alone
+    /// and until this fix: the body's end trim took the last line's white
+    /// space (`> ```⏎> x␣␣` showed "x").
+    func testAnUnclosedQuotedFenceKeepsItsLastLineAsWritten() throws {
+        for ending in ["  ", "\t", " \t "] {
+            guard case .codeBlock(let code, _)? = parse("```\nx" + ending).first?.content else {
+                return XCTFail("an unclosed fence at the top level is a code block")
+            }
+            XCTAssertEqual(code, "x" + ending, "the top-level reference")
+        }
+        for (head, indent) in [("", ""), ("> [!TIP]\n", ""), ("> - item\n", "  ")] {
+            for code in [["x  "], ["x\t"], ["a  ", "x \t "], ["a", "x  ", ""]] {
+                let opening = "> " + indent + "```"
+                let lines = code.map { "> " + indent + $0 }
+                let unclosed = head + ([opening] + lines).joined(separator: "\n")
+                let closed = head + ([opening] + lines + [opening]).joined(separator: "\n")
+                let context = unclosed.debugDescription
+                XCTAssertEqual(try codeBoxes(closed), [MarkdownRenderer.quotedCodeLines(code).joined(separator: "\n")],
+                               closed.debugDescription)
+                XCTAssertEqual(try codeBoxes(unclosed), try codeBoxes(closed), "\(context): as the fence closed")
+                if code.last?.isEmpty == false {
+                    XCTAssertTrue(DocumentCopyBuilder.build([.text(try converted(unclosed))]).plain
+                        .hasSuffix(code.joined(separator: "\n")), "\(context): copied as written")
+                }
+            }
+        }
+        // A body without a fence still loses its last line's white space.
+        XCTAssertEqual(try content("> a  "), "a")
+        XCTAssertEqual(try content("> ```\n> x\n> ```  "), "```\nx\n```")
+    }
+
     /// A thematic break right after a line ending in a hard break is the
     /// quote's rule on a line of its own; the break draws nothing (a rule
     /// is no paragraph line). Every rule form but a dashed one (`---`
