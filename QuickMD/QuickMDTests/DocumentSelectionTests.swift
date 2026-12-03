@@ -1403,4 +1403,125 @@ final class SelectionAcrossCutTests: XCTestCase {
             }
         }
     }
+
+    /// A view that draws nothing itself, flipped like the document list:
+    /// rows are placed in it top down.
+    private final class FlippedGround: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    /// The two rows of a 35-item list at a cut (strings and the space the
+    /// rhythm puts between them), at `zoom` in `spacing`.
+    private func cutRows(_ spacing: BodySpacing, zoom: CGFloat, width: CGFloat)
+        -> (upper: NSAttributedString, lower: NSAttributedString, gap: CGFloat)? {
+        let markdown = (1...35).map { "- item \($0) of the long list" }.joined(separator: "\n")
+        let theme = theme(spacing)
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                   contentWidth: width, math: .none)
+        guard blocks.count == 2, let upper = measured.converted[blocks[0].id],
+              let lower = measured.converted[blocks[1].id] else { return nil }
+        return (upper, lower, measured.table.spacing(1))
+    }
+
+    /// `rows` drawn as the document list stacks them — each its own text
+    /// view, `offset` points below a device pixel boundary (where a scroll
+    /// position or a placement may put them), the second `gap` below the
+    /// first — with Select All running through the cut, at `scale`.
+    /// `selectFirst`: the selection is set before the views are first
+    /// drawn (a row attached with the selection), else after one drawing
+    /// without it (the selection set while the row is on screen).
+    private func drawnCut(_ rows: (upper: NSAttributedString, lower: NSAttributedString, gap: CGFloat),
+                          width: CGFloat, offset: CGFloat, scale: CGFloat, selectFirst: Bool) -> NSBitmapImageRep {
+        let ground = FlippedGround(frame: .zero)
+        var y = offset
+        var views: [(NSTextView, DocumentSelectionLayoutManager, NSAttributedString, SelectionJoins)] = []
+        for (string, joins) in [(rows.upper, SelectionJoins.intoNext), (rows.lower, .fromPrevious)] {
+            let view = SelectionPaintingView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+            view.appearance = NSAppearance(named: .aqua)
+            view.configureForSelfSizing()
+            view.installDocumentSelectionLayoutManager()
+            view.textStorage?.setAttributedString(string)
+            guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager,
+                  let container = view.textContainer else { continue }
+            layoutManager.ensureLayout(for: container)
+            if string === rows.lower { y += rows.gap }
+            view.frame = NSRect(x: 0, y: y, width: width, height: ceil(layoutManager.usedRect(for: container).height))
+            y += view.frame.height
+            ground.addSubview(view)
+            views.append((view, layoutManager, string, joins))
+        }
+        ground.frame = NSRect(x: 0, y: 0, width: width, height: ceil(y) + 2)
+        func select() {
+            for (view, layoutManager, string, joins) in views {
+                layoutManager.selectionCoveredRange = NSRange(location: 0, length: string.length)
+                layoutManager.selectionJoins = joins
+                view.needsDisplay = true
+            }
+        }
+        func render() -> NSBitmapImageRep {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ground.frame.width * scale),
+                                       pixelsHigh: Int(ground.frame.height * scale), bitsPerSample: 8,
+                                       samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            rep.size = ground.frame.size
+            ground.cacheDisplay(in: ground.bounds, to: rep)
+            return rep
+        }
+        if selectFirst {
+            select()
+        } else {
+            _ = render()
+            select()
+        }
+        return render()
+    }
+
+    /// Two rows at a cut drawn where a window may put them — a fraction of a
+    /// device pixel off its grid (0, ¼, ½, ¾ pt) — at 1× and 2×, in both
+    /// spacings at 100 % and 125 %, under Select All through the cut: every
+    /// pixel of a column clear of glyphs is the selection's colour or the
+    /// ground's, nothing between (two fills meeting at a fraction of a pixel
+    /// left a half-covered hairline — at the cut, over the whole width once
+    /// its line was widened); in Compact the selected run is one colour from
+    /// its first line to its last. And the pixels are the same whether the
+    /// selection was set before the rows were first drawn or after.
+    @MainActor
+    func testASelectedRunIsDrawnOnWholeDevicePixelsWhereverItsRowsSit() {
+        for spacing in BodySpacing.allCases {
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                let width = 500 * zoom
+                guard let rows = cutRows(spacing, zoom: zoom, width: width) else { XCTFail("\(spacing)"); continue }
+                for scale in [1, 2] as [CGFloat] {
+                    for offset in [0, 0.25, 0.5, 0.75] as [CGFloat] {
+                        let label = "\(spacing) @\(zoom) \(Int(scale))x offset \(offset)"
+                        let rep = drawnCut(rows, width: width, offset: offset, scale: scale, selectFirst: false)
+                        let column = Int(width * 0.6 * scale)
+                        let pixels = (0..<rep.pixelsHigh).map { rep.colorAt(x: column, y: $0)?.usingColorSpace(.sRGB) }
+                        guard let selection = pixels.compactMap({ $0 }).first(where: { $0.alphaComponent > 0.99 }) else {
+                            XCTFail("nothing selected: \(label)"); continue
+                        }
+                        func isSelection(_ color: NSColor?) -> Bool {
+                            guard let color else { return false }
+                            return abs(color.redComponent - selection.redComponent)
+                                + abs(color.greenComponent - selection.greenComponent)
+                                + abs(color.blueComponent - selection.blueComponent)
+                                + abs(color.alphaComponent - 1) < 0.02
+                        }
+                        let partial = pixels.indices.filter { !isSelection(pixels[$0]) && (pixels[$0]?.alphaComponent ?? 0) > 0.02 }
+                        XCTAssertEqual(partial, [], "half-covered pixel rows: \(label)")
+                        if spacing == .compact, let first = pixels.firstIndex(where: isSelection),
+                           let last = pixels.lastIndex(where: isSelection) {
+                            XCTAssertTrue((first...last).allSatisfy { isSelection(pixels[$0]) }, "one run: \(label)")
+                        }
+                        let attachedFirst = drawnCut(rows, width: width, offset: offset, scale: scale, selectFirst: true)
+                        XCTAssertEqual(Data(bytes: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh),
+                                       Data(bytes: attachedFirst.bitmapData!,
+                                            count: attachedFirst.bytesPerRow * attachedFirst.pixelsHigh),
+                                       "selected while drawn = drawn with the selection: \(label)")
+                    }
+                }
+            }
+        }
+    }
 }
