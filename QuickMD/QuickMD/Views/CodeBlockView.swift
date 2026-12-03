@@ -466,9 +466,12 @@ class SelfSizingTextView: DocumentCellTextView {
     /// selection, and under the search highlights: those are layout-manager
     /// temporary attributes, which NSTextView draws after this method returns
     /// (`applyNSSearchHighlight` needs no change and still wins visually).
+    /// A quote's code boxes (1.17) go under the selection.
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        (layoutManager as? DocumentSelectionLayoutManager)?.drawSelection(in: rect, of: self)
+        let layoutManager = layoutManager as? DocumentSelectionLayoutManager
+        layoutManager?.drawQuotedCodeBoxes(in: rect, of: self)
+        layoutManager?.drawSelection(in: rect, of: self)
     }
 
     // Accessibility reports the DOCUMENT selection's part in this view, so

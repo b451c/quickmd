@@ -2,6 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
+import Accelerate
 
 /// K1 (review of the wrapped-cells fix): no printed view clips a shape over
 /// its text. Under a rounded `clipShape` ImageRenderer's PDF pass draws a
@@ -17,7 +18,9 @@ import PDFKit
 /// pins: the words of one block all carry the ink of its first word (the
 /// fault never touches the first line), and every word stands out from its
 /// ground. Words are tagged (`Q1w07`: block kind, list level, index) so each
-/// block's words are found among the others.
+/// block's words are found among the others. The same views at every leading
+/// offset, each in its role's ink, are `PrintedViewInkTests` (the "K1" rows
+/// are the proven inputs below).
 @MainActor
 final class PrintedTextTests: XCTestCase {
 
@@ -59,29 +62,6 @@ final class PrintedTextTests: XCTestCase {
         let document = await PDFExportManager.prepare(documentText: markdown, options: options)
         let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document), file: file, line: line)
         return try words(in: data, file: file, line: line)
-    }
-
-    /// `view` drawn by ImageRenderer into a PDF page as the page loop draws a
-    /// block — the context translated to `origin` (the page's margin plus the
-    /// block's place) — every word's ink.
-    private func printedWords(_ view: some View, origin: CGPoint = .zero) throws -> [Word] {
-        let data = NSMutableData()
-        let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        var context: CGContext?
-        ImageRenderer(content: view).render { size, draw in
-            var box = CGRect(x: 0, y: 0, width: size.width + 2 * origin.x, height: size.height + 2 * origin.y)
-            guard let pdf = CGContext(consumer: consumer, mediaBox: &box, nil) else { return }
-            pdf.beginPDFPage(nil)
-            // The page loop clips every block to its own rect first.
-            pdf.clip(to: CGRect(origin: origin, size: size))
-            pdf.translateBy(x: origin.x, y: origin.y)
-            draw(pdf)
-            pdf.endPDFPage()
-            pdf.closePDF()
-            context = pdf
-        }
-        XCTAssertNotNil(context)
-        return try words(in: data as Data)
     }
 
     private func words(in data: Data, file: StaticString = #filePath, line: UInt = #line) throws -> [Word] {
@@ -134,40 +114,46 @@ final class PrintedTextTests: XCTestCase {
             bytes = data
         }
 
-        private func pixel(_ column: Int, _ row: Int) -> [Int] {
-            let column = min(max(column, 0), width - 1), row = min(max(row, 0), height - 1)
-            let index = (row * width + column) * 4
-            return [Int(bytes[index]), Int(bytes[index + 1]), Int(bytes[index + 2])]
-        }
-
         /// The word's ground: the median of the pixels on a ring 1.5 pt around
-        /// it; its ink: the pixel inside farthest from that ground.
+        /// it; its ink: the pixel inside farthest from that ground. One walk
+        /// over the bytes, no array per pixel (the tests run unoptimized:
+        /// building three-element arrays per pixel was most of their time).
         func ink(in rect: CGRect) -> (ink: [Int], contrast: Double) {
             func columns(_ r: CGRect) -> ClosedRange<Int> { Int(r.minX * Self.scale)...Int(r.maxX * Self.scale) }
             func rows(_ r: CGRect) -> ClosedRange<Int> {
                 Int((pageHeight - r.maxY) * Self.scale)...Int((pageHeight - r.minY) * Self.scale)
             }
-            let ring = rect.insetBy(dx: -1.5, dy: -1.5)
-            var ground: [[Int]] = []
-            for column in columns(ring) {
-                ground.append(pixel(column, rows(ring).lowerBound))
-                ground.append(pixel(column, rows(ring).upperBound))
-            }
-            for row in rows(ring) {
-                ground.append(pixel(columns(ring).lowerBound, row))
-                ground.append(pixel(columns(ring).upperBound, row))
-            }
-            let median = (0..<3).map { channel in ground.map { $0[channel] }.sorted()[ground.count / 2] }
-            var best: [Int] = median
-            var distance = 0.0
-            for row in rows(rect) {
-                for column in columns(rect) {
-                    let value = pixel(column, row)
-                    let d = sqrt(Double((0..<3).map { (value[$0] - median[$0]) * (value[$0] - median[$0]) }.reduce(0, +)))
-                    if d > distance { distance = d; best = value }
+            let (width, height) = (self.width, self.height)
+            return bytes.withUnsafeBufferPointer { pixels in
+                func index(_ column: Int, _ row: Int) -> Int {
+                    (min(max(row, 0), height - 1) * width + min(max(column, 0), width - 1)) * 4
                 }
+                let ring = rect.insetBy(dx: -1.5, dy: -1.5)
+                let (ringColumns, ringRows) = (columns(ring), rows(ring))
+                var ground: [Int] = []
+                ground.reserveCapacity(2 * (ringColumns.count + ringRows.count))
+                for column in ringColumns {
+                    ground.append(index(column, ringRows.lowerBound))
+                    ground.append(index(column, ringRows.upperBound))
+                }
+                for row in ringRows {
+                    ground.append(index(ringColumns.lowerBound, row))
+                    ground.append(index(ringColumns.upperBound, row))
+                }
+                let median = (0..<3).map { channel in ground.map { Int(pixels[$0 + channel]) }.sorted()[ground.count / 2] }
+                var best = -1, farthest = 0
+                for row in rows(rect) {
+                    for column in columns(rect) {
+                        let at = index(column, row)
+                        let r = Int(pixels[at]) - median[0], g = Int(pixels[at + 1]) - median[1]
+                        let b = Int(pixels[at + 2]) - median[2]
+                        let squared = r * r + g * g + b * b
+                        if squared > farthest { (best, farthest) = (at, squared) }
+                    }
+                }
+                guard best >= 0 else { return (median, 0) }
+                return ([Int(pixels[best]), Int(pixels[best + 1]), Int(pixels[best + 2])], sqrt(Double(farthest)))
             }
-            return (best, distance)
         }
     }
 
@@ -190,30 +176,6 @@ final class PrintedTextTests: XCTestCase {
         }
         XCTAssertTrue(wrong.isEmpty, "\(tag)\(place): \(wrong.count) of \(group.count) words not in \(expected): "
                       + wrong.prefix(6).joined(separator: "; "), file: file, line: line)
-    }
-
-    /// The list indents a block is drawn at below: 0 to 77.5 pt in steps of
-    /// 2.5 — where a list item puts it, and every layout of its lines in
-    /// between (the fault hits some of these for a quote, an alert and a
-    /// code block; which ones depends on the lines, not on the level).
-    private static let indents = (0..<32).map { CGFloat($0) * 2.5 }
-
-    /// `markdown`'s first block drawn by its printable view at every list
-    /// indent (inside the printed column, as an item indents it): every
-    /// word tagged `tag` in the ink `reference`.
-    private func assertEveryIndent(_ markdown: String, tag: String, count: Int, reference: [Int]? = nil,
-                                   indents: [CGFloat] = PrintedTextTests.indents, options: ExportOptions = .standard(),
-                                   file: StaticString = #filePath, line: UInt = #line) async throws {
-        let document = await PDFExportManager.prepare(documentText: markdown, options: options)
-        let block = try XCTUnwrap(document.blocks.first, file: file, line: line)
-        for indent in indents {
-            let view = MarkdownPrintableBlockView(block: block, options: options)
-                .padding(.leading, indent)
-                .frame(width: PDFExportManager.contentWidth)
-                .fixedSize(horizontal: false, vertical: true)
-            let all = try printedWords(view, origin: CGPoint(x: 40, y: 40))
-            assertOneInk(all, tag: tag, count: count, reference: reference, indent: indent, file: file, line: line)
-        }
     }
 
     // MARK: - The proven inputs
@@ -239,8 +201,6 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(all, tag: "R2", count: 45, reference: margin)
         assertOneInk(all, tag: "N1", count: 45)
         assertOneInk(all, tag: "S1", count: 45)
-        // The same quote at every list indent.
-        try await assertEveryIndent("> " + words("QI", 45) + "\n", tag: "QI", count: 45, reference: margin)
     }
 
     /// (b) Every line of an alert (6 lines and more, at the margin and under
@@ -257,8 +217,6 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(all, tag: "A1", count: 60, reference: margin)
         assertOneInk(all, tag: "B1", count: 60, reference: margin)
         assertOneInk(all, tag: "B2", count: 60, reference: margin)
-        // The same alert at every list indent.
-        try await assertEveryIndent("> [!WARNING]\n> " + words("AI", 60) + "\n", tag: "AI", count: 60, reference: margin)
     }
 
     /// (c) A code line longer than the column: its wrapped part in the code
@@ -278,8 +236,6 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(all, tag: "CP", count: 60)
         let margin = try XCTUnwrap(all.first { $0.text.hasPrefix("CPw") }).ink
         assertOneInk(all, tag: "C2", count: 60, reference: margin)
-        // The same block at every list indent.
-        try await assertEveryIndent("```text\n" + words("CI", 60) + "\n```\n", tag: "CI", count: 60, reference: margin)
     }
 
     // MARK: - Every printable kind
@@ -324,55 +280,21 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(front, tag: "F0", count: n)
     }
 
-    /// (d, every indent) Each printable kind's view at every list indent
-    /// (`indents`): which layouts of its lines the fault hits depends on
-    /// the lines, so the list levels above reach only some of them.
-    func testNoPrintedViewLosesAWrappedLineAtAnyIndent() async throws {
-        let n = 30
-        let kinds: [(String, (String) -> String)] = [
-            ("P", { $0 }), ("Q", { "> \($0)" }), ("N", { "> > \($0)" }), ("A", { "> [!WARNING]\n> \($0)" }),
-            ("C", { "```text\n\($0)\n```" }), ("T", { "| Head | Body |\n|---|---|\n| x | \($0) |" }),
-            // A header that wraps at a fractional x (K2: the cells tests'
-            // header never did): the middle of three equal columns, and the
-            // fifth of six.
-            ("W", { "| A | \($0) | C |\n|---|---|---|\n| x | y | z |" }),
-            ("V", { "| A | B | C | D | \($0) | F |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |" }),
-            ("I", { "![\($0)](missing-picture.png)" }), ("H", { "## \($0)" }),
-        ]
-        for (letter, block) in kinds {
-            let tag = "\(letter)X"
-            try await assertEveryIndent(block(words(tag, n)) + "\n", tag: tag, count: letter == "I" ? 2 * n : n)
-        }
-    }
-
     // MARK: - The lead's clip check (v1.16.0 lost these in its default PDF)
 
-    /// The blocks of the lead's clip check — v1.16.0 printed a table's wrapped
-    /// cell BLANK in the default look (the clip layer around wrapped text,
-    /// as for quotes) and the scan of every clipped print view found the
-    /// grid table, the front-matter table, the quote box, the alerts and the
-    /// code block at risk — each drawn at every offset from 0 to 60 pt, in
-    /// the standard look and Auto light: every word printed, in the ink of
-    /// its block's first word (its text's fill colour kept in the vector
-    /// PDF). And the fixture itself exported in both looks.
-    func testTheClipCheckBlocksKeepTheirTextAtEveryOffset() async throws {
-        let n = 24
+    /// The lead's clip check — v1.16.0 printed a table's wrapped cell BLANK
+    /// in the default look (the clip layer around wrapped text, as for
+    /// quotes) and the scan of every clipped print view found the grid table,
+    /// the front-matter table, the quote box, the alerts and the code block
+    /// at risk — its fixture exported in the standard look and Auto light:
+    /// every word printed, in the ink of its block's first word. Each of its
+    /// views at every offset: `PrintedViewInkTests` (one row each).
+    func testTheClipCheckFixtureKeepsItsTextInBothLooks() async throws {
         let looks: [(String, ExportOptions)] = [
             ("standard", .standard()),
             ("Auto light", .documentTheme(MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light))),
         ]
-        let blocks: [(String, String)] = [
-            ("T", "| Name | Description |\n|---|---|\n| alpha | \(words("T", n)) |\n| beta | short |"),
-            ("F", "---\ntitle: \(words("F", n))\nauthor: Somebody\n---\n\nText."),
-            ("Q", "> \(words("Q", n))"),
-            ("A", "> [!NOTE]\n> \(words("A", n))"),
-            ("C", "```swift\nlet value = compute(1) // \(words("C", n))\n```"),
-        ]
-        let offsets = (0...60).map { CGFloat($0) }
-        for (look, options) in looks {
-            for (tag, markdown) in blocks {
-                try await assertEveryIndent(markdown + "\n", tag: tag, count: n, indents: offsets, options: options)
-            }
+        for (_, options) in looks {
             let fixture = """
                 ---
                 title: \(words("FM", 20))
@@ -412,42 +334,880 @@ final class PrintedTextTests: XCTestCase {
 
     // MARK: - The rule, by scan
 
-    /// No printed view clips a shape over its text: a `clipShape`,
-    /// `clipped()`, `cornerRadius` or `mask` in the print views may only shape
-    /// a ground or a line (a shape inside `.background` / `.overlay`), never
-    /// a view that holds text. Each allowed one is named here; a new one
-    /// fails until it is checked and added.
+    /// A clip that shapes a ground or a line only, never a view that holds
+    /// text: its file, its source exactly as it reads (comments left out),
+    /// how often, and why it is allowed.
+    private struct AllowedClip {
+        let file: String
+        let source: String
+        var count = 1
+        let reason: String
+    }
+
+    /// The clips print may keep. A new clip in a print view fails
+    /// `testNoPrintedViewClipsAShapeOverText` until it is checked and listed
+    /// here with its reason.
+    private static let allowedClips: [AllowedClip] = [
+        AllowedClip(file: "MarkdownExport.swift",
+                    source: """
+                    .background {
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(accent.opacity(BlockLayout.Alert.tintOpacity))
+                                    Rectangle().fill(accent).frame(width: 3)
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                            }
+                    """,
+                    reason: "the alert's tint and bar, its whole `.background`: a ground, the text is not under it"),
+        AllowedClip(file: "PrintedTable.swift",
+                    source: """
+                    RoundedRectangle(cornerRadius: PrintedTableBox.cornerRadius)
+                                    .fill(headerBackground)
+                                    .padding(.bottom, -2 * PrintedTableBox.cornerRadius)
+                                    .clipped()
+                    """,
+                    reason: "the header band's ground (in `.background`): its rounded top cut to the band"),
+        AllowedClip(file: "PrintedTable.swift",
+                    source: """
+                    .background(RoundedRectangle(cornerRadius: Self.cornerRadius).fill(background)
+                                        .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past)
+                                        .clipShape(PrintedSliceClip(outset: past)))
+                    """,
+                    reason: "a table slice's ground (`.background`), cut at its top and bottom"),
+        AllowedClip(file: "PrintedTable.swift",
+                    source: """
+                    .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius).stroke(border, lineWidth: 1)
+                                        .padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past)
+                                        .clipShape(PrintedSliceClip(outset: past)))
+                    """,
+                    reason: "a table slice's box line (`.overlay`), cut at its top and bottom"),
+        AllowedClip(file: "PrintedTable.swift",
+                    source: "PrintedSliceTopLine(inset: Self.rule / 2).stroke(border, lineWidth: Self.rule)\n"
+                        + "                            .clipShape(PrintedSliceClip(outset: past))",
+                    reason: "a continued slice's top line (an `.overlay` stroke), cut as the box"),
+        AllowedClip(file: "ExportOptions.swift", source: "quoteBar: Color.gray.opacity(0.4),",
+                    reason: "the standard look's quote bar colour: a `Color`'s opacity, no view, no group"),
+        AllowedClip(file: "ExportOptions.swift", source: "quoteBar: theme.blockquoteColor.opacity(0.5),",
+                    reason: "a theme's quote bar colour: a `Color`'s opacity, no view, no group"),
+    ]
+
+    /// `source` with its line comments blanked (`//` at a line's start or
+    /// after white space: never the `//` of a URL in a string), lines kept.
+    private static func withoutComments(_ source: String) -> String {
+        source.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            guard let range = line.range(of: #"(^|\s)//.*$"#, options: .regularExpression) else { return String(line) }
+            return String(line[..<range.lowerBound])
+        }.joined(separator: "\n")
+    }
+
+    /// The ranges of `source` that hold print's views: all of it for print's
+    /// own files (`Print*.swift`, MarkdownExport.swift, ExportOptions.swift),
+    /// else every type named `Print…` (`PrintedContainerSummary` lives in
+    /// BlockHeightMeasurer.swift) from its declaration to its closing brace.
+    private static func printRegions(of source: String, file: String) -> [Range<String.Index>] {
+        if file.hasPrefix("Print") || ["MarkdownExport.swift", "ExportOptions.swift"].contains(file) {
+            return [source.startIndex..<source.endIndex]
+        }
+        var regions: [Range<String.Index>] = []
+        let declaration = Self.declarationPrefix + #"(?:struct|enum|class|extension)\s+"#
+            + #"(?:Print\w*|MarkdownPrintableBlockView)\b"#
+        var searchStart = source.startIndex
+        while let found = source.range(of: declaration, options: .regularExpression,
+                                       range: searchStart..<source.endIndex) {
+            let end = Self.bodyEnd(from: found.upperBound, in: source)
+            regions.append(found.lowerBound..<end)
+            searchStart = end
+        }
+        return regions
+    }
+
+    /// A declaration's start: its line's indent, attributes and modifiers.
+    private static let declarationPrefix =
+        #"(?m)^[ \t]*(?:@\w+\s+)*(?:(?:private|fileprivate|internal|public|final|static)\s+)*"#
+
+    /// Where the body that opens at or after `start` closes (just past its
+    /// `}`; braces inside string literals left out).
+    private static func bodyEnd(from start: String.Index, in source: String) -> String.Index {
+        var depth = 0, opened = false, inString = false, previous: Character = " "
+        var index = start
+        while index < source.endIndex {
+            let character = source[index]
+            if character == "\"" && previous != "\\" { inString.toggle() }
+            if !inString && character == "{" { depth += 1; opened = true }
+            if !inString && character == "}" { depth -= 1 }
+            previous = character
+            index = source.index(after: index)
+            if opened && depth == 0 { break }
+        }
+        return index
+    }
+
+    /// What a print view may not put over its text, with or without the
+    /// dot (a helper's body calls `clipShape(…)` bare): a clip, a mask, a
+    /// rounded corner, a group, an opacity, a blend mode or a blur. Measured
+    /// 2026-12-03 on macOS 27.2.1 over the five boxed views (quote, table,
+    /// code, placeholder, alert) at every offset: under the clips,
+    /// `.opacity(0.99)` and `.blendMode(.multiply)` ImageRenderer's vector
+    /// pass lost the text's fill (the same words in the box's ground or the
+    /// accent at the same offsets); under `.blur(radius: 0.01)` every word
+    /// of every boxed view left the PDF's text in every look (drawn as a
+    /// picture). `.shadow(color: .black.opacity(0.01), radius: 1)` and
+    /// `.colorMultiply(.white)` lost nothing then, so they are not here.
+    private static let groupMaker = try? NSRegularExpression(
+        pattern: #"(?<![\w])(clipShape|clipped|mask|cornerRadius|compositingGroup|drawingGroup|opacity|blendMode|"#
+            + #"blur)\s*[({]"#)
+
+    /// A name declared outside print's regions that a print view may not
+    /// use: a function, or a `View` / `ViewModifier` type; where it is
+    /// declared, and whether anything outside its file can reach it.
+    private struct Helper {
+        var files: Set<String>
+        let isType: Bool
+        /// Declared `private` / `fileprivate` (itself or inside a type or an
+        /// extension that is) everywhere it is declared: a use counts only in
+        /// those files.
+        var isFilePrivate: Bool
+
+        func reaches(_ file: String) -> Bool { !isFilePrivate || files.contains(file) }
+    }
+
+    /// Where `name` is used, never where it is declared or bound: a call
+    /// `name(` / `name {`, and for a type also `Name<…>(` and `Name.init` —
+    /// not `func name(`, `case .name(`, `let name {` or `var name {`.
+    private static func use(of name: String, isType: Bool) -> NSRegularExpression? {
+        let after = isType ? #"\b(?:\s*[({<]|\.init\b)"# : #"\b\s*[({]"#
+        return try? NSRegularExpression(
+            pattern: #"(?<!func )(?<!case )(?<!case \.)(?<!let )(?<!var )(?<![\w])"# + name + after)
+    }
+
+    /// The helpers declared OUTSIDE print's regions that clip or group, found
+    /// by source scan alone, by name:
+    /// - every function that returns a view — its declared result names a
+    ///   view type (`some View`, `AnyView`, any `…View`, `ModifiedContent`)
+    ///   or a type of the app that is a `View` — in any type, any extension
+    ///   (of any type) or at file level, whose body holds a `groupMaker` or
+    ///   uses a registered name;
+    /// - every type (`struct`, `class`, `enum`, `actor`) that is a `View` or
+    ///   a `ViewModifier` on its declaration line or on any `extension` line,
+    ///   whose declaration or extension bodies hold one or use a registered
+    ///   name;
+    /// repeated until no name is added (a helper that calls a helper that
+    /// clips is registered too). A function that returns no view cannot put
+    /// a group over a print view's text, so it is not followed: following
+    /// every function made every common name (`append`, `contains`, `begin`)
+    /// a helper through some window code's colour opacity. A `private` or
+    /// `fileprivate` helper counts only in its own file.
+    private static func groupingHelpers(in sources: [(file: String, source: String)]) -> [String: Helper] {
+        guard let maker = groupMaker,
+              let function = try? NSRegularExpression(pattern: #"(?<![\w])func\s+(\w+)"#),
+              let type = try? NSRegularExpression(
+                pattern: declarationPrefix + #"(?:struct|class|enum|actor)\s+(\w+)([^{]*)\{"#),
+              let extended = try? NSRegularExpression(
+                pattern: declarationPrefix + #"extension\s+(?:\w+\.)*(\w+)([^{]*)\{"#),
+              let noBody = try? NSRegularExpression(
+                pattern: #"\n\s*(?:@\w+\s+)*(?:func|var|let|init|case|subscript|typealias|struct|class|enum|"#
+                    + #"extension|protocol|\})\b"#)
+        else { return [:] }
+        /// One declared body: its name, kind, file, text and reach, and a
+        /// function's declared result.
+        struct Body {
+            let name: String, isType: Bool, file: String, text: String, isFilePrivate: Bool
+            var result = ""
+        }
+        var bodies: [Body] = []
+        var conforms = Set<String>()
+        for (file, source) in sources {
+            let regions = printRegions(of: source, file: file)
+            func outside(_ index: String.Index) -> Bool { !regions.contains { $0.contains(index) } }
+            let whole = NSRange(source.startIndex..., in: source)
+            /// Whether the declaration starting at `start` says `private` or
+            /// `fileprivate` on its own line.
+            func saysPrivate(_ start: String.Index) -> Bool {
+                let line = source[source.lineRange(for: start..<start)]
+                return line.range(of: #"\b(private|fileprivate)\b"#, options: .regularExpression) != nil
+            }
+            var privateScopes: [Range<String.Index>] = []
+            for pattern in [type, extended] {
+                for match in pattern.matches(in: source, range: whole) {
+                    guard let range = Range(match.range, in: source),
+                          let name = Range(match.range(at: 1), in: source),
+                          let header = Range(match.range(at: 2), in: source) else { continue }
+                    let open = source.index(before: range.upperBound)
+                    let body = open..<bodyEnd(from: open, in: source)
+                    let isFilePrivate = saysPrivate(range.lowerBound)
+                    if isFilePrivate { privateScopes.append(body) }
+                    guard outside(range.lowerBound) else { continue }
+                    if source[header].range(of: #"\b(View|ViewModifier)\b"#, options: .regularExpression) != nil {
+                        conforms.insert(String(source[name]))
+                    }
+                    bodies.append(Body(name: String(source[name]), isType: true, file: file,
+                                       text: String(source[body]), isFilePrivate: isFilePrivate))
+                }
+            }
+            for match in function.matches(in: source, range: whole) {
+                guard let range = Range(match.range, in: source), outside(range.lowerBound),
+                      let name = Range(match.range(at: 1), in: source),
+                      let open = source[range.upperBound...].firstIndex(of: "{") else { continue }
+                // A requirement without a body (a protocol's) ends before the
+                // next declaration: no body of its own to read.
+                let signature = String(source[range.upperBound..<open])
+                guard noBody.firstMatch(in: signature, range: NSRange(signature.startIndex..., in: signature)) == nil
+                else { continue }
+                let result = signature.range(of: "->").map { String(signature[$0.upperBound...]) } ?? ""
+                let isFilePrivate = saysPrivate(range.lowerBound)
+                    || privateScopes.contains { $0.contains(range.lowerBound) }
+                bodies.append(Body(name: String(source[name]), isType: false, file: file,
+                                   text: String(source[open..<bodyEnd(from: open, in: source)]),
+                                   isFilePrivate: isFilePrivate, result: result))
+            }
+        }
+        func holds(_ pattern: NSRegularExpression, _ text: String) -> Bool {
+            pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        }
+        func returnsView(_ result: String) -> Bool {
+            result.range(of: #"\b(\w*View|ModifiedContent)\b"#, options: .regularExpression) != nil
+                || result.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+                    .contains { conforms.contains(String($0)) }
+        }
+        var helpers: [String: Helper] = [:]
+        var uses: [(name: String, pattern: NSRegularExpression)] = []
+        var added = true
+        while added {
+            added = false
+            for body in bodies where body.isType ? conforms.contains(body.name) : returnsView(body.result) {
+                if let known = helpers[body.name],
+                   !known.isFilePrivate || (body.isFilePrivate && known.files.contains(body.file)) { continue }
+                guard holds(maker, body.text) || uses.contains(where: {
+                    helpers[$0.name]?.reaches(body.file) == true && holds($0.pattern, body.text)
+                }) else { continue }
+                if var known = helpers[body.name] {
+                    known.files.insert(body.file)
+                    known.isFilePrivate = known.isFilePrivate && body.isFilePrivate
+                    helpers[body.name] = known
+                } else {
+                    helpers[body.name] = Helper(files: [body.file], isType: body.isType,
+                                                isFilePrivate: body.isFilePrivate)
+                    if let pattern = use(of: body.name, isType: body.isType) { uses.append((body.name, pattern)) }
+                }
+                added = true
+            }
+        }
+        return helpers
+    }
+
+    /// No printed view clips a shape over its text — the rule, by scan. In
+    /// every print view (`printRegions`, over every Swift file of the app) a
+    /// `clipShape`, `clipped`, `mask` or `cornerRadius` — or a group,
+    /// `compositingGroup` / `drawingGroup`, an `opacity`, a `blendMode` or a
+    /// `blur` (`groupMaker`), with or without the dot — may only shape a
+    /// ground or a line (a shape inside `.background` / `.overlay`) or a
+    /// colour, never a view that holds `Text`. Nor may a print view call a
+    /// function, or use a type, declared outside print that has one at any
+    /// depth (`groupingHelpers`): a function whose declared result is a view,
+    /// in any type, extension or at file level; a type that is a `View` or a
+    /// `ViewModifier` on its declaration or on an extension line; a
+    /// `private` / `fileprivate` one only in its own file. Under one,
+    /// ImageRenderer's vector pass can print the text in another colour or
+    /// not at all (1.16.0 printed white or missing text in tables, quotes,
+    /// alerts and code blocks; the outcome pin is `PrintedViewInkTests`).
+    /// Each allowed clip or use is in `allowedClips` with its reason; a new
+    /// one fails with what to do, and so does a listed one that is gone.
+    ///
+    /// A source scan, by name: it does not see a clipped view held in a
+    /// property or a closure (`var boxed: some View`, a helper passed as a
+    /// value, `.modifier(.init(…))`) or returned by a function that does not
+    /// declare a view result, and it cannot tell two declarations of one name
+    /// apart — a print view that calls an unrelated function named like a
+    /// helper that clips fails too (a false alarm, resolved by listing that
+    /// use in `allowedClips`).
     func testNoPrintedViewClipsAShapeOverText() throws {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("QuickMD")
-        // Each allowed clip, as it reads, and how often.
-        let allowed: [String: [(String, Int)]] = [
-            "MarkdownExport.swift": [
-                // The alert's tint and bar, inside its `.background`.
-                ("    Rectangle().fill(accent).frame(width: 3)\n            }\n            .clipShape(RoundedRectangle(cornerRadius: 4))\n        }", 1),
-            ],
-            "PrintedTable.swift": [
-                // The header band's ground, its top rounded (in `.background`).
-                (".padding(.bottom, -2 * PrintedTableBox.cornerRadius)\n                .clipped()", 1),
-                // A slice's ground and box line (`.background` / `.overlay`
-                // arguments) and its top line, cut at its top and bottom.
-                (".padding(.top, roundsTop ? 0 : -past).padding(.bottom, roundsBottom ? 0 : -past)\n                    .clipShape(PrintedSliceClip(outset: past)))", 2),
-                ("PrintedSliceTopLine(inset: Self.rule / 2).stroke(border, lineWidth: Self.rule)\n                            .clipShape(PrintedSliceClip(outset: past))", 1),
-            ],
-        ]
-        let clip = try NSRegularExpression(pattern: #"\.clipShape\(|\.clipped\(\)|\.cornerRadius\(|\.mask\("#)
-        for (name, contexts) in allowed {
-            let source = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
-            let clips = clip.numberOfMatches(in: source, range: NSRange(source.startIndex..., in: source))
-            XCTAssertEqual(clips, contexts.map(\.1).reduce(0, +),
-                           "\(name): every clip shapes a ground or a line, none a view with text")
-            for (context, count) in contexts {
-                XCTAssertEqual(source.components(separatedBy: context).count - 1, count, "\(name): \(context)")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" && !$0.path.contains("/SwiftMath/") }
+        XCTAssertGreaterThan(files.count, 50, "the app's sources")
+        let clip = try XCTUnwrap(Self.groupMaker)
+        let sources = try files.map {
+            ($0.lastPathComponent, Self.withoutComments(try String(contentsOf: $0, encoding: .utf8)))
+        }
+        let helpers = Self.groupingHelpers(in: sources)
+        let uses = try helpers.sorted { $0.key < $1.key }.map {
+            ($0.key, try XCTUnwrap(Self.use(of: $0.key, isType: $0.value.isType)))
+        }
+        var unexplained: [String] = []
+        var scanned = Set<String>()
+        for (file, source) in sources {
+            let regions = Self.printRegions(of: source, file: file)
+            guard !regions.isEmpty else { continue }
+            scanned.insert(file)
+            // Where each allowed clip of this file stands.
+            var covered: [Range<String.Index>] = []
+            for allowed in Self.allowedClips where allowed.file == file {
+                var start = source.startIndex
+                var found = 0
+                while let range = source.range(of: allowed.source, range: start..<source.endIndex) {
+                    covered.append(range)
+                    found += 1
+                    start = range.upperBound
+                }
+                XCTAssertEqual(found, allowed.count, "\(file): the allowed clip for \(allowed.reason) is "
+                               + "\(found == 0 ? "gone" : "there \(found) times"): update or remove its entry in "
+                               + "`allowedClips`")
+            }
+            func place(_ range: Range<String.Index>) -> String {
+                let line = source[..<range.lowerBound].filter { $0 == "\n" }.count + 1
+                return "\(file):\(line): " + source[source.lineRange(for: range)].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            for region in regions {
+                for match in clip.matches(in: source, range: NSRange(region, in: source)) {
+                    guard let range = Range(match.range, in: source),
+                          !covered.contains(where: { $0.contains(range.lowerBound) }) else { continue }
+                    unexplained.append(place(range))
+                }
+                for (name, use) in uses where helpers[name]?.reaches(file) == true {
+                    for match in use.matches(in: source, range: NSRange(region, in: source)) {
+                        guard let range = Range(match.range, in: source),
+                              !covered.contains(where: { $0.contains(range.lowerBound) }) else { continue }
+                        let declared = helpers[name]?.files.sorted().joined(separator: ", ") ?? "?"
+                        unexplained.append(place(range) + " (uses `\(name)` of \(declared), which clips or groups)")
+                    }
+                }
             }
         }
-        let export = try String(contentsOf: folder.appendingPathComponent("MarkdownExport.swift"), encoding: .utf8)
-        XCTAssertFalse(export.contains(".background(Color(white: 0.95))\n        .clipShape"), "the code block")
-        XCTAssertFalse(export.contains(".background(Color(white: 0.96))\n        .clipShape"), "the quote")
+        XCTAssertTrue(scanned.isSuperset(of: ["MarkdownExport.swift", "PrintedTable.swift", "PrintedText.swift",
+                                              "ExportOptions.swift", "BlockHeightMeasurer.swift"]),
+                      "the print views are found: \(scanned.sorted())")
+        XCTAssertEqual(unexplained, [], """
+            A clip, mask, rounded corner, group, opacity, blend mode or blur in a print view, or a view or helper that has \
+            one. Under one, ImageRenderer's vector pass can print \
+            the text inside it in another colour or not at all (1.16.0: white or missing text in tables, quotes, \
+            alerts and code blocks). If it wraps a view that holds Text, take it off and draw the rounded shape as \
+            the view's ground instead: `.background(RoundedRectangle(cornerRadius: 4).fill(colour))` (the quote and \
+            code boxes, `PrintedTableBox`). If it shapes only a ground or a line (a shape inside `.background` or \
+            `.overlay`, no text under it), add it to `allowedClips` with its exact source and one line of reason.
+            """)
+    }
+}
+
+// MARK: - Every printed view, in its role's ink (print-clip-pins)
+
+/// No printed view clips a shape over its text — pinned by OUTCOME, for
+/// every printed view kind, in a table a new view joins with one row.
+/// Public 1.16.0 printed white or missing text in tables, quotes, alerts and
+/// code blocks: a `clipShape` / `.clipped()` / `mask` / `cornerRadius`
+/// around wrapped `Text` put it in a transparency group in which
+/// ImageRenderer's vector pass sometimes wrote no fill colour, so the text
+/// took whatever fill was set before it (white, an accent, the label's grey).
+///
+/// Each row is a small document that prints one view kind with tagged words
+/// (`zq01` …): exported as Export as PDF does it (`PDFExportManager.prepare`
+/// + `generateMultiPagePDF`), and its view drawn again by the page loop's own
+/// path (`ExportOptions.printedBlock`, `ImageRenderer.render`,
+/// `PrintRhythm.drawSegment`) under list indents 0…78 pt by 1 and at four
+/// heights on the page (`offsets`). Every page is then drawn at 2 px per
+/// point, around the words only, and each tagged word must be on the page
+/// once (each copy of it), in its ROLE's ink — a theme or palette role of
+/// the look, resolved on the look's side (never an sRGB value written here):
+/// some pixel inside the word's rect within `inkTolerance` of it, and none
+/// farther from the word's ground than that ink by more than
+/// `strongerTolerance` (antialiased edges of a stronger ink pass the first
+/// check); and the words must stand on two lines at least (the fault took
+/// the lines after the first). Nothing reads the PDF's content stream (it
+/// differs between macOS versions; CI builds with an older SDK).
+///
+/// One sweep for every view. Its rows hold every view of the every-indent
+/// sweeps the clip fix (caccfd1, 9382080) and the clip check (90e96b0)
+/// added to `PrintedTextTests` — each listed kind at indents 0…77.5 by 2.5
+/// in the standard look; the clip check's table, front matter, quote, note
+/// and syntax-coloured code at 0…60 by 1 in the standard look and Auto
+/// light, 300 dpi, the ink of each block's first word — and the three K1
+/// inputs (the 45-word quote, the 60-word warning, the 60-word `text`
+/// fence). New: the quote and the table under a list item, the tip,
+/// important, caution and an alert under a list item, code with a language
+/// and no token and code without a language, the footnote list, the
+/// definition list, `<details>` content, a heading in a list item, the dark
+/// theme, the role's ink instead of the first word's, the page loop's own
+/// drawing, the wrap check.
+///
+/// Proven (2026-12-03, on macOS 27.2.1), each clip of 1.16 put back ALONE:
+/// the quote box's fails the three quote rows (the standard look; Auto
+/// light draws quotes as the window does); `PrintedTableBox`'s the five
+/// table rows (standard and Auto light); the code box's the four code
+/// rows; the alert's the six alert rows; the image placeholder's, the long
+/// table's slice clip and the header band's `.clipped()` moved onto its
+/// text fail no row — nor did they fail the old every-indent sweeps: the
+/// scan holds them. The dark theme prints right under every clip (the
+/// fault takes black text only). And a lighter row printed in the text's
+/// colour (the placeholder's caption) fails in all three looks, at every
+/// offset. Whether a clip loses the colour on another macOS is not known;
+/// the scan (`PrintedTextTests.testNoPrintedViewClipsAShapeOverText`) holds
+/// the rule there. Cost (2026-12-03, the Mac's load about 12 on 10
+/// cores): about 40 s of CPU for the three looks, 25 rows, 5 925 drawings
+/// and 75 exports; the test process stayed under 80 MB resident.
+@MainActor
+final class PrintedViewInkTests: XCTestCase {
+
+    // MARK: The table
+
+    /// One printed view kind.
+    struct Row {
+        let name: String
+        /// The document: `words` (the tagged words, space-separated) where
+        /// the view prints them.
+        let markdown: (_ words: String) -> String
+        /// The role the tagged words print in, in `options`' look.
+        let ink: (_ options: ExportOptions) -> Color
+        /// How many times each tagged word prints (a missing picture's alt:
+        /// its placeholder and its caption).
+        var copies = 1
+        /// How many tagged words: enough to wrap over three lines and more.
+        var count = 30
+        /// Whether the page generator colours the block token by token
+        /// (`PrintedCode.ink`): asserted, so a coloured row cannot fall back
+        /// to plain text unnoticed (identifiers alone make no token).
+        var coloured = false
+    }
+
+    /// The tagged words: `zq01 zq02 …` — plain identifiers in code, one
+    /// token each in PDFKit's reading.
+    static func words(_ count: Int) -> [String] { (1...count).map { String(format: "zq%02d", $0) } }
+
+    private static func text(_ options: ExportOptions) -> Color { options.theme.textColor }
+
+    /// Every printed view that draws text. A new print view: one more row.
+    /// The rows marked "K1" are the proven inputs of the clip fix (a 45-word
+    /// quote, a 60-word alert, a 60-word `text` fence).
+    static let rows: [Row] = [
+        Row(name: "paragraph", markdown: { $0 }, ink: text),
+        Row(name: "quote box (K1)", markdown: { "> \($0)" }, ink: text, count: 45),
+        Row(name: "quote under a list item", markdown: { "- item\n\n  > \($0)" }, ink: text),
+        Row(name: "nested quote", markdown: { "> > \($0)" }, ink: text),
+        Row(name: "grid table, wrapped cell",
+            markdown: { "| Name | Description |\n|---|---|\n| alpha | \($0) |\n| beta | short |" }, ink: text),
+        Row(name: "grid table under a list item",
+            markdown: { "1. A step:\n\n   | Key | Value |\n   |---|---|\n   | one | \($0) |" }, ink: text),
+        Row(name: "grid table, wrapped header in the middle of three",
+            markdown: { "| A | \($0) | C |\n|---|---|---|\n| x | y | z |" }, ink: text),
+        Row(name: "grid table, wrapped header fifth of six",
+            markdown: { "| A | B | C | D | \($0) | F |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |" },
+            ink: text),
+        Row(name: "front matter, wrapped value", markdown: { "---\ntitle: \($0)\nauthor: Somebody\n---\n\nText." },
+            ink: text),
+        Row(name: "note", markdown: { "> [!NOTE]\n> \($0)" }, ink: text),
+        Row(name: "tip", markdown: { "> [!TIP]\n> \($0)" }, ink: text),
+        Row(name: "important", markdown: { "> [!IMPORTANT]\n> \($0)" }, ink: text),
+        Row(name: "warning (K1)", markdown: { "> [!WARNING]\n> \($0)" }, ink: text, count: 60),
+        Row(name: "caution", markdown: { "> [!CAUTION]\n> \($0)" }, ink: text),
+        Row(name: "alert under a list item", markdown: { "- item\n\n  > [!WARNING]\n  > \($0)" }, ink: text),
+        Row(name: "code block with a language", markdown: { "```swift\n\($0)\n```" }, ink: { $0.palette.codeText },
+            count: 40),
+        Row(name: "code block without a language", markdown: { "```\n\($0)\n```" }, ink: { $0.palette.codeText },
+            count: 40),
+        Row(name: "plain-text code block (K1)", markdown: { "```text\n\($0)\n```" }, ink: { $0.palette.codeText },
+            count: 60),
+        // Keyword, call and number tokens in their roles, the tagged words
+        // (identifiers) between them in the code's own ink: the coloured
+        // `Text` the plain rows never draw (the clip check's C row was one).
+        Row(name: "syntax-coloured code",
+            markdown: { "```swift\nlet value = compute(1) + \($0.replacingOccurrences(of: " ", with: " + "))\n```" },
+            ink: { $0.palette.codeText }, count: 40, coloured: true),
+        Row(name: "footnote list", markdown: { "Cited[^1].\n\n[^1]: \($0)" },
+            ink: { $0.theme.secondaryTextColor }),
+        Row(name: "definition list", markdown: { "Term\n: \($0)" }, ink: text),
+        Row(name: "image placeholder", markdown: { "![\($0)](missing-picture.png)" },
+            ink: { $0.palette.secondaryText }, copies: 2),
+        Row(name: "details content", markdown: { "<details>\n<summary>More</summary>\n\n\($0)\n\n</details>" },
+            ink: text),
+        Row(name: "heading", markdown: { "## \($0)" }, ink: text),
+        Row(name: "heading in a list item", markdown: { "- ## \($0)\n- next" }, ink: text, count: 16),
+        // The 1.17 quote kinds: a quote's code box (`PrintedQuotedCodeBlock`,
+        // the printed code block on the quote's ground) and the text after a
+        // quoted rule's dash line, in a quote, an alert and a quoted item.
+        Row(name: "quote's code box", markdown: { "> ```text\n> \($0)\n> ```" }, ink: { $0.palette.codeText },
+            count: 40),
+        Row(name: "alert's code box", markdown: { "> [!NOTE]\n> ```text\n> \($0)\n> ```" },
+            ink: { $0.palette.codeText }, count: 40),
+        Row(name: "quoted item's code box", markdown: { "> - item\n>   ```text\n>   \($0)\n>   ```" },
+            ink: { $0.palette.codeText }, count: 40),
+        Row(name: "text after a quoted rule", markdown: { "> ***\n> \($0)" }, ink: text),
+        Row(name: "text after an alert's rule", markdown: { "> [!NOTE]\n> ***\n> \($0)" }, ink: text),
+        Row(name: "text after a quoted item's rule", markdown: { "> - item\n>   ***\n>   \($0)" }, ink: text),
+    ]
+
+    /// The looks: the standard print look, Auto light and a dark theme —
+    /// the system fonts, no setting read.
+    static func looks() -> [(name: String, options: ExportOptions)] {
+        [("standard", .standard(fonts: .system)),
+         ("Auto light", .documentTheme(MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)
+            .resolvingFonts(defaults: .system))),
+         ("Nord", .documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark)
+            .resolvingFonts(defaults: .system)))]
+    }
+
+    /// Where the page loop's drawing puts the view: `x` points more of a
+    /// list item's indent (0 to 78: as deep as five levels; the view that
+    /// much further in and narrower, `pageDrawing`) and `y` below the top
+    /// margin.
+    ///
+    /// Chosen from a measurement (2026-12-03, on macOS 27.2.1; run again
+    /// that day with the syntax-coloured row): the five clips of 1.16 put
+    /// back (quote box, `PrintedTableBox`, code box, image placeholder,
+    /// alert), every row drawn at x 0…78 by 0.5 pt, each x at one of the
+    /// four y in turn (an earlier run drew the quote and table rows at all
+    /// four y at every x):
+    /// - the x decides, the y never: at every failing x all four y failed, at
+    ///   every other x none (as 61e0065 found: "only the text width decides,
+    ///   never the page position");
+    /// - at x = 0 the quotes printed right: a pin at the margin alone misses
+    ///   them;
+    /// - the words came out in the box's ground or the accent in runs of x:
+    ///   quote box 1–8, 25.5–29, 36–39, 42–45.5, 62.5–65.5, 70–73.5; an
+    ///   alert 12–19, 47–50, 53–56.5 (the 60-word warning also 0–4, 36–40,
+    ///   70.5–76.5); front matter 1–4.5, 29–32.5, 39.5–43, 63–66.5; the
+    ///   tables in runs from 6 to 42 points long (the fifth-of-six header
+    ///   0–41.5); the plain code blocks only at 8–8.5, 42–42.5 and 76–76.5,
+    ///   runs ONE point wide; the syntax-coloured block at 8–8.5, 15–15.5,
+    ///   22.5–29, 42–42.5, 55.5–56, 62.5–63, 70.5–76.5;
+    /// - no half point failed without a whole point beside it (both runs);
+    /// - the dark theme was never hit (the fault took black text only), nor
+    ///   the image placeholder (latent), nor the views without a clip
+    ///   (paragraph, footnotes, definitions, `<details>`, headings);
+    /// - the header band's `.clipped()` moved from its ground onto the band
+    ///   (K2 of the cells review) failed no row here, nor the every-indent
+    ///   sweeps this one replaced: only the scan holds it.
+    /// So x every point: the runs one point wide (plain code at 8, 42 and
+    /// 76, coloured code also at 15 and 63) are hit wherever they lie. A
+    /// 2 pt step would hit 8, 42 and 76 by parity only, and it missed 15 and
+    /// 63. Each x at one of the four y in turn, so the page loop's placement
+    /// is drawn at whole and fractional offsets too.
+    static let offsets: [(x: CGFloat, y: CGFloat)] = (0...78).map { x in
+        (CGFloat(x), [0, 0.5, 31.25, 60][x % 4])
+    }
+
+    /// How far (0…255, the largest channel) the nearest pixel of a word may
+    /// be from its role's ink.
+    static let inkTolerance = 40
+
+    /// How much farther from its ground (0…255, the largest channel) than
+    /// its role's ink a word's farthest pixel may be. Antialiasing only
+    /// blends the ink into the ground, so a pixel farther out is another,
+    /// stronger ink: a row in a lighter role (footnotes, a placeholder's
+    /// caption) printed in the text's colour, whose antialiased edges pass
+    /// `inkTolerance` (Nord's text is 37 beyond its secondary ink).
+    static let strongerTolerance = 12
+
+    // MARK: Drawing
+
+    /// `color` as the look resolves it (sRGB 0…255): under the look's
+    /// appearance, as `printedBlock` renders under its colour scheme.
+    static func resolved(_ color: Color, in options: ExportOptions) -> [Int] {
+        var result = [0, 0, 0]
+        NSAppearance(named: options.isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            let ns = NSColor(color).usingColorSpace(.sRGB) ?? .black
+            result = [ns.redComponent, ns.greenComponent, ns.blueComponent].map { Int(($0 * 255).rounded()) }
+        }
+        return result
+    }
+
+    /// The block of `blocks` that prints the first tagged word.
+    static func target(_ blocks: [MarkdownBlock]) -> MarkdownBlock? {
+        blocks.first { block in
+            switch block.content {
+            case .text(let text): return String(text.characters).contains("zq01")
+            case .heading(_, let title, _): return title.contains("zq01")
+            case .blockquote(let content, _), .alert(_, let content): return content.contains("zq01")
+            case .table(let headers, let rows, _, _):
+                return (headers + rows.flatMap { $0 }).contains { $0.contains("zq01") }
+            case .codeBlock(let code, _): return code.contains("zq01")
+            case .image(_, let alt, _, _): return alt.contains("zq01")
+            default: return false
+            }
+        }
+    }
+
+    /// `block`'s printed view drawn by the page loop's own path onto a
+    /// fresh page in `options`' look: `x` more of a list item's indent than
+    /// it has (`withListIndent`: the view starts that much further in and
+    /// every width it lays out in is that much narrower — a table's, a
+    /// formula's — exactly as under a deeper item), framed by `printedBlock`,
+    /// rendered by `ImageRenderer`, placed `y` below the top margin by
+    /// `PrintRhythm.drawSegment`.
+    static func pageDrawing(_ block: MarkdownBlock, options: ExportOptions, x: CGFloat, y: CGFloat) throws -> Data {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: PDFExportManager.pageWidth, height: PDFExportManager.pageHeight)
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data))
+        let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
+        options.beginPage(pdf, mediaBox: box)
+        let block = block.withListIndent(block.listIndent + x)
+        let view = options.printedBlock(
+            MarkdownPrintableBlockView(block: block, options: options,
+                                       codeInk: PrintedCode.ink(for: block, options: options)),
+            width: PDFExportManager.contentWidth)
+        ImageRenderer(content: view).render { size, draw in
+            PrintRhythm.drawSegment(in: pdf, pageHeight: box.height, margin: PDFExportManager.margin,
+                                    contentWidth: PDFExportManager.contentWidth, yOffset: y, viewHeight: size.height,
+                                    sliceOffset: 0, sliceHeight: size.height,
+                                    inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(block)) { draw($0) }
+        }
+        pdf.endPDFPage()
+        pdf.closePDF()
+        return data as Data
+    }
+
+    // MARK: Reading the pages
+
+    /// What is wrong with the tagged words on `data`'s pages — the two
+    /// outcomes of the 1.16 fault, each asserted: a word not printed exactly
+    /// `copies` times (a line lost from the page's text), or one with no
+    /// pixel near `ink` (a line in the text but drawn in another colour or
+    /// not at all), or one with a pixel farther from its ground than `ink`
+    /// (`strongerTolerance`: drawn in a stronger ink). And the words must
+    /// stand on two lines at least: the fault took the lines after the
+    /// first, so a row that does not wrap proves nothing.
+    static func problems(_ data: Data, count: Int, copies: Int, ink: [Int]) throws -> [String] {
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let pattern = try NSRegularExpression(pattern: #"zq\d\d"#)
+        var found: [String: Int] = [:]
+        var problems: [String] = []
+        var lines = Set<String>()
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index), let text = page.string else { continue }
+            var words: [(String, CGRect)] = []
+            for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                let word = (text as NSString).substring(with: match.range)
+                found[word, default: 0] += 1
+                guard let rect = page.selection(for: match.range)?.bounds(for: page), rect.width > 0 else {
+                    problems.append("\(word): no place on page \(index + 1)")
+                    continue
+                }
+                words.append((word, rect))
+                lines.insert("\(index):\(Int(rect.midY.rounded()))")
+            }
+            guard !words.isEmpty else { continue }
+            let raster = try Raster(page, around: words.map(\.1))
+            for (word, rect) in words {
+                let read = raster.read(rect, ink: ink, enough: inkTolerance)
+                if read.nearest.distance > inkTolerance {
+                    problems.append("\(word) p\(index + 1): nearest \(read.nearest.pixel) (\(read.nearest.distance) off)")
+                }
+                if let farthest = read.farthest, farthest > read.inkOut + strongerTolerance {
+                    problems.append("\(word) p\(index + 1): a pixel \(farthest) from the ground \(read.ground), "
+                                    + "its ink \(read.inkOut): a stronger ink")
+                }
+            }
+        }
+        for word in words(count) where found[word, default: 0] != copies {
+            problems.append("\(word): printed \(found[word, default: 0]) times, not \(copies)")
+        }
+        if lines.count < 2 { problems.append("the words stand on \(lines.count) line(s): the row must wrap") }
+        return problems
+    }
+
+    /// The part of a page around some words, drawn at 2 px per point.
+    struct Raster {
+        static let scale: CGFloat = 2
+        let origin: CGPoint
+        let width: Int
+        let height: Int
+        let bytes: [UInt8]
+
+        init(_ page: PDFPage, around rects: [CGRect]) throws {
+            let union = rects.dropFirst().reduce(rects[0]) { $0.union($1) }.insetBy(dx: -2, dy: -2)
+            origin = union.origin
+            width = Int((union.width * Self.scale).rounded(.up))
+            height = Int((union.height * Self.scale).rounded(.up))
+            var data = [UInt8](repeating: 0, count: width * height * 4)
+            let (w, h, o) = (width, height, origin)
+            let drawn = data.withUnsafeMutableBytes { raw -> Bool in
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let context = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                              bytesPerRow: w * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.scaleBy(x: Self.scale, y: Self.scale)
+                context.translateBy(x: -o.x, y: -o.y)
+                page.draw(with: .mediaBox, to: context)
+                return true
+            }
+            XCTAssertTrue(drawn)
+            bytes = data
+        }
+
+        /// What `rect` (PDF points) holds: its ground (the median of a ring
+        /// 2 px wide just outside it, channel by channel) and how far `ink` is
+        /// from it (the largest channel difference, 0…255); the pixel nearest
+        /// to `ink`, and how far (the walk stops at the first pixel `enough`
+        /// near: a word that has its ink costs a few pixels, one that has not
+        /// is read whole for its message); and how far the pixel farthest
+        /// from the ground is — nil where no pixel can be more than
+        /// `strongerTolerance` farther than `ink` (black on a light ground).
+        func read(_ rect: CGRect, ink: [Int], enough: Int) -> (ground: [Int], inkOut: Int,
+                                                               nearest: (pixel: [Int], distance: Int),
+                                                               farthest: Int?) {
+            let minX = max(0, Int((rect.minX - origin.x) * Self.scale))
+            let maxX = min(width - 1, Int((rect.maxX - origin.x) * Self.scale))
+            let minY = max(0, Int((rect.minY - origin.y) * Self.scale))
+            let maxY = min(height - 1, Int((rect.maxY - origin.y) * Self.scale))
+            guard minX <= maxX, minY <= maxY else { return ([], 0, ([], 256), nil) }
+            let (width, height) = (self.width, self.height)
+            // Plain integer arithmetic and `while` loops only: the test target
+            // is not optimized, and a variadic `max`, a generic `abs`, a range's
+            // iterator or an array's subscript per pixel cost several times the
+            // walk.
+            return bytes.withUnsafeBufferPointer { buffer in
+                guard let pixels = buffer.baseAddress else { return ([], 0, ([], 256), nil) }
+                func index(_ x: Int, _ y: Int) -> Int { ((height - 1 - y) * width + x) * 4 }
+                func pixel(_ at: Int) -> [Int] { [Int(pixels[at]), Int(pixels[at + 1]), Int(pixels[at + 2])] }
+                let counts = UnsafeMutablePointer<Int>.allocate(capacity: 3 * 256)
+                counts.initialize(repeating: 0, count: 3 * 256)
+                defer { counts.deallocate() }
+                var ringSize = 0
+                let (left, right) = (max(0, minX - 2), min(width - 1, maxX + 2))
+                var y = max(0, minY - 2)
+                let top = min(height - 1, maxY + 2)
+                while y <= top {
+                    // The bands above and below whole, beside the rect its sides.
+                    let inside = y >= minY && y <= maxY
+                    var x = left
+                    while x <= right {
+                        if inside && x == minX { x = maxX + 1; continue }
+                        let at = index(x, y)
+                        counts[Int(pixels[at])] += 1
+                        counts[256 + Int(pixels[at + 1])] += 1
+                        counts[512 + Int(pixels[at + 2])] += 1
+                        ringSize += 1
+                        x += 1
+                    }
+                    y += 1
+                }
+                func median(_ channel: Int) -> Int {
+                    guard ringSize > 0 else { return 255 }
+                    var seen = 0, value = 0
+                    while true {
+                        seen += counts[channel * 256 + value]
+                        if seen > ringSize / 2 { return value }
+                        value += 1
+                    }
+                }
+                let (groundRed, groundGreen, groundBlue) = (median(0), median(1), median(2))
+                let ground = [groundRed, groundGreen, groundBlue]
+                let (inkRed, inkGreen, inkBlue) = (ink[0], ink[1], ink[2])
+                var near = index(minX, minY), nearDistance = 256
+                y = minY
+                rows: while y <= maxY {
+                    var at = index(minX, y)
+                    let end = at + 4 * (maxX - minX + 1)
+                    while at < end {
+                        let red = Int(pixels[at]), green = Int(pixels[at + 1]), blue = Int(pixels[at + 2])
+                        var off = red - inkRed < 0 ? inkRed - red : red - inkRed
+                        var channel = green - inkGreen < 0 ? inkGreen - green : green - inkGreen
+                        if channel > off { off = channel }
+                        channel = blue - inkBlue < 0 ? inkBlue - blue : blue - inkBlue
+                        if channel > off { off = channel }
+                        if off < nearDistance { near = at; nearDistance = off }
+                        if off <= enough { break rows }
+                        at += 4
+                    }
+                    y += 1
+                }
+                func gap(_ a: Int, _ b: Int) -> Int { a < b ? b - a : a - b }
+                var inkOut = gap(inkRed, groundRed)
+                if gap(inkGreen, groundGreen) > inkOut { inkOut = gap(inkGreen, groundGreen) }
+                if gap(inkBlue, groundBlue) > inkOut { inkOut = gap(inkBlue, groundBlue) }
+                var reach = max(groundRed, 255 - groundRed)
+                if max(groundGreen, 255 - groundGreen) > reach { reach = max(groundGreen, 255 - groundGreen) }
+                if max(groundBlue, 255 - groundBlue) > reach { reach = max(groundBlue, 255 - groundBlue) }
+                guard inkOut + strongerTolerance < reach else {
+                    return (ground, inkOut, (pixel(near), nearDistance), nil)
+                }
+                // The farthest pixel's distance is the largest of each
+                // channel's lowest and highest value off the ground: those
+                // read row by row by vDSP (one pass per pixel in this
+                // unoptimized target cost 20 s of the sweep).
+                let count = maxX - minX + 1
+                let floats = UnsafeMutablePointer<Float>.allocate(capacity: 4 * count)
+                defer { floats.deallocate() }
+                var (lowRed, lowGreen, lowBlue): (Float, Float, Float) = (255, 255, 255)
+                var (highRed, highGreen, highBlue): (Float, Float, Float) = (0, 0, 0)
+                var low: Float = 0, high: Float = 0
+                y = minY
+                while y <= maxY {
+                    vDSP_vfltu8(pixels + index(minX, y), 1, floats, 1, vDSP_Length(4 * count))
+                    vDSP_minv(floats, 4, &low, vDSP_Length(count)); if low < lowRed { lowRed = low }
+                    vDSP_maxv(floats, 4, &high, vDSP_Length(count)); if high > highRed { highRed = high }
+                    vDSP_minv(floats + 1, 4, &low, vDSP_Length(count)); if low < lowGreen { lowGreen = low }
+                    vDSP_maxv(floats + 1, 4, &high, vDSP_Length(count)); if high > highGreen { highGreen = high }
+                    vDSP_minv(floats + 2, 4, &low, vDSP_Length(count)); if low < lowBlue { lowBlue = low }
+                    vDSP_maxv(floats + 2, 4, &high, vDSP_Length(count)); if high > highBlue { highBlue = high }
+                    y += 1
+                }
+                var farthest = max(groundRed - Int(lowRed), Int(highRed) - groundRed)
+                if max(groundGreen - Int(lowGreen), Int(highGreen) - groundGreen) > farthest {
+                    farthest = max(groundGreen - Int(lowGreen), Int(highGreen) - groundGreen)
+                }
+                if max(groundBlue - Int(lowBlue), Int(highBlue) - groundBlue) > farthest {
+                    farthest = max(groundBlue - Int(lowBlue), Int(highBlue) - groundBlue)
+                }
+                return (ground, inkOut, (pixel(near), nearDistance), farthest)
+            }
+        }
+    }
+
+    // MARK: The sweep
+
+    /// Every row in `look`: one real export, then the page loop's drawing at
+    /// every offset; what is wrong, by row and place.
+    private func sweep(_ look: (name: String, options: ExportOptions)) async throws -> [String] {
+        let options = look.options
+        var failures: [String] = []
+        for row in Self.rows {
+            let words = Self.words(row.count)
+            let ink = Self.resolved(row.ink(options), in: options)
+            let document = await PDFExportManager.prepare(documentText: row.markdown(words.joined(separator: " ")),
+                                                          options: options)
+            let exported = try autoreleasepool {
+                try Self.problems(try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document)), count: row.count,
+                                  copies: row.copies, ink: ink)
+            }
+            if !exported.isEmpty {
+                failures.append("\(row.name), exported: \(exported.count) \(exported.prefix(3))")
+            }
+            let block = try XCTUnwrap(Self.target(document.blocks), row.name)
+            if (PrintedCode.ink(for: block, options: options) != nil) != row.coloured {
+                failures.append("\(row.name): coloured token by token \(!row.coloured), the row says \(row.coloured)")
+            }
+            for (x, y) in Self.offsets {
+                let found = try autoreleasepool {
+                    try Self.problems(Self.pageDrawing(block, options: options, x: x, y: y), count: row.count,
+                                      copies: row.copies, ink: ink)
+                }
+                if !found.isEmpty {
+                    failures.append("\(row.name) at x \(x), y \(y): \(found.count) \(found.prefix(3))")
+                }
+            }
+        }
+        return failures
+    }
+
+    /// A word not in its role's ink means a printed view draws its text in
+    /// a group that lost its fill: see `testNoPrintedViewClipsAShapeOverText`
+    /// for the rule and the remedy (shape the ground, never clip the text).
+    private static let remedy = "a printed view lost its text's colour: never clip, mask or round a view that holds "
+        + "Text in print; draw the rounded shape as its ground (`.background(RoundedRectangle(…).fill(…))`)"
+
+    func testEveryPrintedViewKeepsItsInkInTheStandardLook() async throws {
+        let failures = try await sweep(Self.looks()[0])
+        XCTAssertEqual(failures, [], Self.remedy)
+    }
+
+    func testEveryPrintedViewKeepsItsInkInAutoLight() async throws {
+        let failures = try await sweep(Self.looks()[1])
+        XCTAssertEqual(failures, [], Self.remedy)
+    }
+
+    func testEveryPrintedViewKeepsItsInkInADarkTheme() async throws {
+        let failures = try await sweep(Self.looks()[2])
+        XCTAssertEqual(failures, [], Self.remedy)
     }
 }
 
@@ -692,6 +1452,44 @@ final class PrintMeasureTests: XCTestCase {
         XCTAssertEqual(most[0], most[1], "twice the paragraphs, the same renderers at once")
         XCTAssertGreaterThan(most[0], 1)
         XCTAssertLessThan(most[0], 300 / 4, "a page or two of paragraphs, not the document")
+    }
+
+    /// (7) and (8) with a quote that holds code (1.17, the quote's code
+    /// box): the quote is one block, laid out once per export — measured
+    /// once and drawn by the renderer that measured it, every slice of it
+    /// when its code takes pages (no renderer of its own) — and its text is
+    /// read as often whether it takes one page or several; quotes with code
+    /// all through a document keep a page's renderers, not the document's.
+    func testAQuoteWithCodeIsLaidOutOncePerExport() async throws {
+        var reads: [Int] = []
+        var pages: [Int] = []
+        for lines in [10, 160] {
+            let markdown = "Intro paragraph.\n\n> Before the code:\n> ```swift\n"
+                + (1...lines).map { "> let value\($0) = \($0)" }.joined(separator: "\n")
+                + "\n> ```\n> After the code.\n\n> [!NOTE]\n> ```\n> alert code\n> ```\n\nThe end."
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedText.layoutsWork.reset()
+            PrintedLayout.drawingRenderers.reset()
+            PrintedLayout.measured.reset()
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            pages.append(pdf.pageCount)
+            reads.append(PrintedText.layoutsWork.count)
+            XCTAssertEqual(PrintedLayout.measured.count, document.blocks.count, "\(lines) lines: one layout per block")
+            XCTAssertEqual(PrintedLayout.drawingRenderers.count, 0, "\(lines) lines: no renderer of its own")
+        }
+        XCTAssertGreaterThan(pages[1], pages[0] + 1, "the long code takes pages")
+        XCTAssertEqual(reads[0], reads[1], "its text read as often on one page as on several")
+        var most: [Int] = []
+        for count in [150, 300] {
+            let markdown = (0..<count).map { "> Quote \($0):\n> ```\n> code \($0)\n> ```" }.joined(separator: "\n\n")
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+            PrintedLayout.keptRenderers.reset()
+            XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document))
+            most.append(PrintedLayout.keptRenderers.most)
+        }
+        XCTAssertEqual(most[0], most[1], "twice the quotes, the same renderers at once")
+        XCTAssertGreaterThan(most[0], 1)
+        XCTAssertLessThan(most[0], 150 / 4, "a page or two of quotes, not the document")
     }
 
     /// (5) A table band the renderer gives no layout for (height 0) fails
@@ -1188,6 +1986,114 @@ final class PrintCutTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// Code in a quote or an alert prints in the code block's font and line
+    /// pitch, never larger (the lead's call, 1.17): read from the exported
+    /// PDF, by role — the two fonts equal, two lines apart alike. No size
+    /// or font named.
+    func testQuotedCodePrintsAsACodeBlockDoes() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let markdown = "```\ncb0000 = 1\ncb0001 = 2\n```\n\n> ```\n> cq0000 = 1\n> cq0001 = 2\n> ```\n\n"
+            + "> [!NOTE]\n> ```\n> ca0000 = 1\n> ca0001 = 2\n> ```\n"
+        for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+            let pdf = try await exported(markdown, options: options)
+            func found(_ word: String) throws -> (font: NSFont, bounds: CGRect) {
+                let selection = try XCTUnwrap(pdf.findString(word, withOptions: []).first, "\(label): \(word)")
+                let page = try XCTUnwrap(selection.pages.first)
+                let text = try XCTUnwrap(selection.attributedString)
+                let font = try XCTUnwrap(text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, "\(label): \(word)")
+                return (font, selection.bounds(for: page))
+            }
+            let block = (try found("cb0000"), try found("cb0001"))
+            for tag in ["cq", "ca"] {
+                let quoted = (try found("\(tag)0000"), try found("\(tag)0001"))
+                XCTAssertEqual(quoted.0.font.fontName, block.0.font.fontName, "\(label) \(tag): the code block's font")
+                XCTAssertEqual(quoted.0.font.pointSize, block.0.font.pointSize, accuracy: 0.01,
+                               "\(label) \(tag): the code block's size")
+                XCTAssertEqual(quoted.0.bounds.minY - quoted.1.bounds.minY, block.0.bounds.minY - block.1.bounds.minY,
+                               accuracy: 0.01, "\(label) \(tag): the code block's line pitch")
+            }
+        }
+    }
+
+    /// A quote's code block (1.17) taller than a page is cut between its
+    /// lines as a code block is: every line printed once and in order, the
+    /// pages' text holding each once — the standard look and a dark theme.
+    func testAQuotesCodeBlockTallerThanAPageIsCutBetweenItsLines() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let lines = words("qk", 140)
+        let markdown = "> A quote with a long listing:\n>\n> ```swift\n"
+            + lines.map { "> let \($0) = \"s\" + 1" }.joined(separator: "\n") + "\n> ```\n> After the listing.\n"
+        for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+            let pdf = try await exported(markdown, options: options)
+            XCTAssertGreaterThan(pdf.pageCount, 1, label)
+            assertTextHoldsEachOnce("\(label) quoted code", pdf, groups: [lines])
+            let printed = try printedPages(in: pdf, words: lines)
+            XCTAssertEqual(lines.filter { printed[$0]?.count != 1 }, [], "\(label): every code line printed once")
+            let pages = lines.compactMap { printed[$0]?.first }
+            XCTAssertEqual(pages, pages.sorted(), "\(label): in order")
+            XCTAssertGreaterThan(Set(pages).count, 1, "\(label): over pages")
+        }
+    }
+
+    /// A quote taller than a page with a short code block, moved line by
+    /// line across the page's end: the page ends before the box, between
+    /// two of its lines or after it, every line printed once — and no page
+    /// holds a strip of the box without a line of it (the box's fill read
+    /// in a dark theme, against the page's ground, beside its short lines).
+    func testAShortQuotedCodeBlockAtAPageEndLeavesNoStripOfItsBox() async throws {
+        let nord = ExportOptions.documentTheme(MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark))
+        let box = words("qb", 3)
+        let paragraphs = words("qp", 30)
+        var boxRowsSeen = 0
+        for shift in 0..<12 {
+            var lines = ["> A quote taller than a page, short lines only.", ">"]
+            if shift > 0 { lines += (1..<shift).map { "> Shift \($0).\\" } + ["> Shift \(shift).", ">"] }
+            for (index, word) in paragraphs.enumerated() {
+                lines += ["> Paragraph \(word) is short,\\", "> on two lines.", ">"]
+                if index == 7 { lines += ["> ```sh"] + box.map { "> echo \($0)" } + ["> ```", ">"] }
+            }
+            let markdown = lines.joined(separator: "\n") + "\n> The end.\n"
+            for (label, options) in [("standard", ExportOptions.standard()), ("Nord", nord)] {
+                let at = "\(label), shift \(shift)"
+                let pdf = try await exported(markdown, options: options)
+                XCTAssertGreaterThan(pdf.pageCount, 1, at)
+                assertTextHoldsEachOnce(at, pdf, groups: [box, paragraphs])
+                let printed = try printedPages(in: pdf, words: box)
+                XCTAssertEqual(box.filter { printed[$0]?.count != 1 }, [], "\(at): every code line printed once")
+                guard label == "Nord" else { continue }
+                // Where on each page the box's fill is: a column inside the
+                // box, right of its lines and of every paragraph line.
+                for index in 0..<pdf.pageCount {
+                    let page = try Grey(pdf, page: index)
+                    let ground = Int(page.bytes[8 * page.width + 8])
+                    let column = Int(560 * Grey.scale)
+                    var strips: [(bottom: CGFloat, top: CGFloat)] = []
+                    for row in 0..<page.height
+                    where abs(Int(page.bytes[(page.height - 1 - row) * page.width + column]) - ground) > 4 {
+                        let y = CGFloat(row) / Grey.scale
+                        if let last = strips.last, y - last.top <= 1 {
+                            strips[strips.count - 1].top = y
+                        } else {
+                            strips.append((y, y))
+                        }
+                    }
+                    let lineBounds = box.flatMap { word in
+                        pdf.findString(word, withOptions: []).compactMap { selection -> CGRect? in
+                            guard let found = selection.pages.first, pdf.index(for: found) == index else { return nil }
+                            return selection.bounds(for: found)
+                        }
+                    }
+                    for strip in strips {
+                        boxRowsSeen += 1
+                        XCTAssertTrue(lineBounds.contains { $0.midY >= strip.bottom && $0.midY <= strip.top },
+                                      "\(at), page \(index + 1): a strip of the box (\(strip)) without a line of it")
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(boxRowsSeen, 0, "the box's fill is read")
     }
 
     /// A page drawn in grey at `scale` pixels per point (US Letter).

@@ -713,6 +713,29 @@ final class FootnoteTests: XCTestCase {
         }
     }
 
+    /// A note's text is ONE soft-break join with its formula paragraphs
+    /// standing in it (`joinedAroundBlocks`, as a quote's body): the lines
+    /// after a blank line read with the note's items as the same note
+    /// without the formula reads them. Before the fix a note with `$$` was
+    /// joined paragraph by paragraph, each without the note's items, so
+    /// `- a⏎⏎  b⏎2. y` drew "b 2. y" as one line beside a formula and
+    /// "b", "2. y" without one. Whether the formula comes after, before or
+    /// under the item; a formula that shares its paragraph with text stays
+    /// inline.
+    func testANotesLinesReadAlikeWithAndWithoutAFormula() throws {
+        let item = "- a\n\n      b\n    2. y"
+        let cases: [(String, [String])] = [
+            ("T[^1]\n\n[^1]: \(item)\n\n    $$x$$\n", ["1. - a", "b", "2. y", "display: x"]),
+            ("T[^1]\n\n[^1]: $$x$$\n\n    \(item)\n", ["1. ", "display: x", "- a", "b", "2. y"]),
+            ("T[^1]\n\n[^1]: - a\n\n      $$x$$\n\n      b\n    2. y\n", ["1. - a", "display: x", "b", "2. y"]),
+            ("T[^1]\n\n[^1]: \(item)\n\n    text $$x$$\n", ["1. - a", "b", "2. y", "text $$x$$ {inline}"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(try shownNotes(markdown), expected, markdown)
+        }
+        XCTAssertEqual(try shownNotes("T[^1]\n\n[^1]: \(item)\n"), ["1. - a", "b", "2. y"], "without a formula")
+    }
+
     /// A hard break in a note is its paragraph's line break (T5p, the `<br>`
     /// atom U+2028): a `$$` line after one, or a formula a hard break
     /// follows, shares its paragraph with text, so it is an inline formula

@@ -415,15 +415,26 @@ struct PrintableTableView: View, TableAlignmentProvider {
 // MARK: - Printable Code Block View
 
 /// A code block in print/PDF: the options' code font, the code text and box
-/// in the palette's code roles, its tokens coloured as on screen (v1.17,
-/// T3e): `ink` is the block's printed ink (`PrintedCode.ink`), made just
-/// before the block is measured and held as long as its renderer; nil — a
-/// plain block, a diagram's fallback — prints the code as before.
+/// in the palette's code roles, every number `BlockLayout.PrintedCode`'s —
+/// the same view prints a quote's fenced block, without a label
+/// (`PrintedQuotedCodeBlock`). Its tokens are coloured as on screen (v1.17,
+/// T3e): `ink` is the block's printed ink (`PrintedCode.ink`; a quote's
+/// fenced block is its quote's box `box`), made just before the block is
+/// measured and held as long as its renderer; nil — a plain block, a
+/// diagram's fallback — prints the code as before. The code keeps its
+/// ideal height (`fixedSize`): inside a quote's stack SwiftUI shortened it
+/// by a fraction of a point in one layout, and a `Text` a fraction short
+/// drops its last line behind an ellipsis (`PrintCutTests`); a block of
+/// its own already has its ideal height, so this changes nothing there.
 struct PrintableCodeBlockView: View {
+    typealias Metrics = BlockLayout.PrintedCode
     let code: String
     let language: String
     let options: ExportOptions
     var ink: PrintedCodeInk? = nil
+    /// Which of the ink's boxes this code is (a quote's fenced block,
+    /// `PrintedQuoteLine.code`); a code block is box 0.
+    var box = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -431,19 +442,20 @@ struct PrintableCodeBlockView: View {
                 Text(language)
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(options.palette.secondaryText)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, Metrics.horizontalPadding)
                     .padding(.top, 6)
                     .padding(.bottom, 2)
             }
 
-            PrintedCode.codeText(code, colours: ink?.text, options: options)
-                .padding(.horizontal, 10)
-                .padding(.vertical, language.isEmpty ? 10 : 6)
+            PrintedCode.codeText(code, colours: ink?.colours(ofBox: box), options: options)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Metrics.horizontalPadding)
+                .padding(.vertical, language.isEmpty ? Metrics.verticalPadding : Metrics.verticalPaddingUnderLanguage)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         // The rounded shape is the ground's only: a clip over the text drew
         // its wrapped lines in the label's grey (K1, `PrintedTextTests`).
-        .background(RoundedRectangle(cornerRadius: 4).fill(options.palette.codeBackground))
+        .background(RoundedRectangle(cornerRadius: Metrics.cornerRadius).fill(options.palette.codeBackground))
     }
 }
 
@@ -654,10 +666,12 @@ struct MarkdownPrintableBlockView: View {
                                       column: PrintableMath.columnWidth - listIndent, palette: palette)
 
             case .blockquote(let content, let level):
-                PrintableBlockquoteView(content: content, level: level, options: options, listIndent: listIndent)
+                PrintableBlockquoteView(content: content, level: level, options: options, listIndent: listIndent,
+                                        codeInk: codeInk)
 
             case .alert(let kind, let content):
-                PrintableAlertView(kind: kind, content: content, options: options, listIndent: listIndent)
+                PrintableAlertView(kind: kind, content: content, options: options, listIndent: listIndent,
+                                   codeInk: codeInk)
 
             case .heading(let level, let title, _):
                 // Formulas typeset at the heading's size, as on screen (v1.15).
@@ -739,6 +753,9 @@ struct PrintableBlockquoteView: View {
     /// (`printedListIndent`): the block is padded by it, the body is that
     /// much narrower.
     var listIndent: CGFloat = 0
+    /// Its fenced blocks' printed ink (`PrintedCode.ink`): nil prints them
+    /// plain.
+    var codeInk: PrintedCodeInk? = nil
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
     var body: some View {
@@ -820,6 +837,9 @@ struct PrintableBlockquoteView: View {
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
                                            followsDisplay: followsDisplay)
                         .padding(.leading, indent)
+                case .code(let code, let indent, let box):
+                    // A fenced block (1.17): printed as a code block, no label.
+                    PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
                 }
             }
         }
@@ -838,6 +858,8 @@ struct PrintableAlertView: View {
     let options: ExportOptions
     /// As `PrintableBlockquoteView.listIndent`.
     var listIndent: CGFloat = 0
+    /// As `PrintableBlockquoteView.codeInk`.
+    var codeInk: PrintedCodeInk? = nil
     private var renderer: MarkdownRenderer { MarkdownRenderer(theme: options.theme) }
 
     private var accent: Color { options.palette.alertAccent(kind) }
@@ -880,6 +902,9 @@ struct PrintableAlertView: View {
                                            followsDisplay: followsDisplay,
                                            ground: ground)
                         .padding(.leading, indent)
+                case .code(let code, let indent, let box):
+                    // A fenced block (1.17): printed as a code block, no label.
+                    PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
                 }
             }
         }

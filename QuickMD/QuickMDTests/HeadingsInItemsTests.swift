@@ -463,7 +463,12 @@ final class HeadingsInItemsTests: XCTestCase {
         // As in release.
         XCTAssertEqual(code(parse("```\nx\n[r]: https://example.com\ny\n\n[z][r]")),
                        [":x\n[r]: https://example.com\ny\n\n[z][r]"])
-        XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["``` x y", "z"])
+        // A quote's fence is its code block since 1.17 (D49), and the
+        // definition without `>` ends the quote in both passes (R1): the
+        // code "x", then a new quote "y" (CommonMark); the definition is
+        // still taken. (The release, and this branch until R1, drew one
+        // quote, the definition's neighbours its code: "x\ny".)
+        XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["x", "y", "z"])
     }
 
     /// rev-t5a on f67c4fb, 2 — the lead's decision, a deliberate difference
@@ -574,13 +579,16 @@ final class HeadingsInItemsTests: XCTestCase {
     /// (`fences`), reports the same lines in the same way. Over this file's
     /// inputs and a generated mix of every block kind inside and after
     /// items at several indents, with lazy lines (`NestingMix`, a fixed
-    /// seed), the open items of the two nestings are the same at every
+    /// seed; since the merge of the quote branches also a quote's fenced
+    /// blocks and rules, `quotePieces`), the open items of the two nestings
+    /// are the same at every
     /// source line (`MarkdownBlockParser.NestingTrace`), with no exception:
     /// a definition among a definition list's lines too (rev-hi rounds
     /// three and four, `testTheRoundTwoExceptionAgreesAndDrawsAsRelease`).
     func testBothPassesOwnEveryLineAlike() {
         var checked = 0
-        for markdown in NestingMix.fixtures + NestingMix.documents(1_200) {
+        var quoteLines = 0
+        for markdown in NestingMix.fixtures + NestingMix.documents(1_200) + NestingMix.quoteDocuments(400) {
             let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
             // Both read every line from the first one past the front matter.
             XCTAssertEqual(trace.loop.count, trace.prePass.count, markdown)
@@ -588,9 +596,15 @@ final class HeadingsInItemsTests: XCTestCase {
                 return XCTFail("line \(disagreement.line): pre-pass \(disagreement.prePass), block loop "
                                + "\(disagreement.loop) in\n\(markdown)")
             }
+            if let line = NestingMix.firstQuoteGroupDisagreement(trace) {
+                return XCTFail("line \(line): the passes group it with the quote line before it differently in\n"
+                               + markdown)
+            }
             checked += trace.loop.count
+            quoteLines += trace.loopQuoteGroups.count
         }
         XCTAssertGreaterThan(checked, 10_000)
+        XCTAssertGreaterThan(quoteLines, 1_000, "quote lines compared")
     }
 
     /// The definition list's blocks of `markdown` as drawn (the footnote
@@ -1132,6 +1146,172 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertGreaterThan(moved, 0, "a row that fitted alone went over with the item after it")
     }
 
+    /// A printed word: its text, page, line box (PDFKit's selection, PDF
+    /// points) and the size of its font.
+    private struct PrintedWord {
+        let text: String
+        let page: Int
+        let box: CGRect
+        let size: CGFloat
+    }
+
+    /// `markdown` exported in the standard look with the system fonts (no
+    /// setting read), its words, and page 1 rasterized at 4 px per point.
+    @MainActor
+    private func printed(_ markdown: String) async throws -> (words: [PrintedWord], ink: InkReader) {
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard(fonts: .system))
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+        let pattern = try NSRegularExpression(pattern: #"\S+"#)
+        var words: [PrintedWord] = []
+        for index in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: index), let text = page.string else { continue }
+            let attributed = page.attributedString
+            for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                guard let box = page.selection(for: match.range)?.bounds(for: page), box.width > 0 else { continue }
+                let font = attributed?.attribute(.font, at: match.range.location, effectiveRange: nil) as? NSFont
+                words.append(PrintedWord(text: (text as NSString).substring(with: match.range), page: index, box: box,
+                                         size: font?.pointSize ?? 0))
+            }
+        }
+        return (words, try InkReader(try XCTUnwrap(pdf.page(at: 0))))
+    }
+
+    /// A PDF page drawn on white at 4 px per point: where the ink inside a
+    /// rect starts and ends, in PDF points (y up).
+    private struct InkReader {
+        static let scale: CGFloat = 4
+        let width: Int
+        let height: Int
+        let bytes: [UInt8]
+
+        init(_ page: PDFPage) throws {
+            let box = page.bounds(for: .mediaBox)
+            width = Int(box.width * Self.scale)
+            height = Int(box.height * Self.scale)
+            var data = [UInt8](repeating: 255, count: width * height * 4)
+            let (w, h) = (width, height)
+            let drawn = data.withUnsafeMutableBytes { raw -> Bool in
+                guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let context = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                              bytesPerRow: w * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.scaleBy(x: Self.scale, y: Self.scale)
+                page.draw(with: .mediaBox, to: context)
+                return true
+            }
+            XCTAssertTrue(drawn)
+            bytes = data
+        }
+
+        /// The top and bottom of the dark ink inside `rect` (a word's box).
+        func extent(of rect: CGRect) -> (top: CGFloat, bottom: CGFloat)? {
+            var top: Int?, bottom: Int?
+            let columns = max(0, Int(rect.minX * Self.scale))...min(width - 1, Int(rect.maxX * Self.scale))
+            let rows = max(0, height - Int(rect.maxY * Self.scale))...min(height - 1, height - Int(rect.minY * Self.scale))
+            for row in rows {
+                for column in columns where bytes[(row * width + column) * 4 + 1] < 128 {
+                    if top == nil { top = row }
+                    bottom = row
+                    break
+                }
+            }
+            guard let top, let bottom else { return nil }
+            return (CGFloat(height - top) / Self.scale, CGFloat(height - bottom - 1) / Self.scale)
+        }
+    }
+
+    /// A printed heading row is the window's row, for a bullet, an ordered
+    /// item, a nested item and a wide marker, H1 to H4:
+    /// - the same text: the marker and the title the window draws
+    ///   (`renderHeading`), word for word;
+    /// - the marker at the heading's size, as the title (body text 14 pt);
+    /// - every wrapped line of the title at the row's text x — where the
+    ///   window's TextKit puts the title — never under the marker;
+    /// - the gaps around it as `VerticalRhythm` gives the pair, optically,
+    ///   read from the page's ink (4 px per point): the last line above
+    ///   ("nnnn": its baseline) to the title's cap top ("H") is
+    ///   `headingAbove(level)` units, the title's last baseline to the next
+    ///   item's cap top ("N") `headingBelow`, ±1 pt (gaps are whole points;
+    ///   the ink is read to a quarter point) — exactly as a plain heading of
+    ///   that level prints between the same lines, and as the window's rows
+    ///   realize it (`BlockHeightMeasurer`'s rhythm, the same pair at the
+    ///   printed column's width).
+    /// A heading that is an item's LATER block (owned, no marker) prints its
+    /// every line at the item's text, with the same gaps.
+    @MainActor
+    func testAPrintedHeadingRowIsTheWindowsRow() async throws {
+        let long = Array(repeating: "nnnn", count: 22).joined(separator: " ")
+        let cases: [(markdown: String, level: Int, marker: Bool)] = [
+            ("- intro nnnn\n- ## Hnnn \(long)\n- Nnnn after", 2, true),
+            ("1. intro nnnn\n2. # Hnnn \(long)\n3. Nnnn after", 1, true),
+            ("- outer\n  - intro nnnn\n  - ### Hnnn \(long)\n  - Nnnn after", 3, true),
+            ("9. intro nnnn\n10. #### Hnnn \(long)\n11. Nnnn after", 4, true),
+            ("- intro nnnn\n\n  ## Hnnn \(long)\n\n  Nnnn after", 2, false),
+            ("Intro nnnn\n\n## Hnnn \(long)\n\nNnnn after", 2, false),
+        ]
+        let unit = BlockLayout.Spacing.unit(fontScale: 1)
+        for (markdown, level, hasMarker) in cases {
+            let label = String(markdown.prefix(24))
+            let (words, ink) = try await printed(markdown)
+            let title = try XCTUnwrap(words.firstIndex { $0.text == "Hnnn" }, label)
+            let next = try XCTUnwrap(words.firstIndex { $0.text == "Nnnn" }, label)
+            let headingSize = MarkdownRenderer(theme: theme).headerFontSize(level: level)
+            // The next item's marker, when it is an item of the row's list.
+            let titleEnd = hasMarker ? next - 1 : next
+            let titleWords = Array(words[title..<titleEnd])
+            // Sizes as PDFKit reads them back from the page: compared with a
+            // hundredth of a point to spare, never bit for bit.
+            XCTAssertTrue(titleWords.allSatisfy { abs($0.size - headingSize) < 0.01 },
+                          "\(label): the title at \(headingSize) pt")
+            XCTAssertEqual(words[next].size, BlockLayout.Spacing.bodySize, accuracy: 0.01,
+                           "\(label): the next item's text at the body size")
+            let titleX = words[title].box.minX
+            if hasMarker {
+                // The window's row: its characters, its marker's and its title's x.
+                let (block, row) = try headingRow(markdown)
+                let marker = words[title - 1]
+                XCTAssertEqual(([marker] + titleWords).map(\.text),
+                               String(row.characters).split(separator: " ").map(String.init),
+                               "\(label): the window's characters")
+                XCTAssertEqual(marker.size, headingSize, accuracy: 0.01, "\(label): the marker at the heading's size")
+                let glyphs = try XCTUnwrap(block.itemHeading?.glyphs)
+                let window = try NSAttributedString(row, including: \.appKit)
+                XCTAssertEqual(titleX - PDFExportManager.margin, windowX(window, at: glyphs.count), accuracy: 0.75,
+                               "\(label): the title where the window starts it")
+                XCTAssertGreaterThan(titleX, marker.box.maxX, "\(label): the title right of its marker")
+            }
+            // Every line of the title at the title's x.
+            let lines = Dictionary(grouping: titleWords) { Int($0.box.minY.rounded()) }
+            XCTAssertGreaterThan(lines.count, 1, "\(label): the title wraps")
+            for (_, line) in lines {
+                let first = try XCTUnwrap(line.min { $0.box.minX < $1.box.minX })
+                XCTAssertEqual(first.box.minX, titleX, accuracy: 0.5, "\(label): a wrapped line under the title")
+            }
+            // The optical gaps, from the ink.
+            let lastAbove = try XCTUnwrap(ink.extent(of: words[title - (hasMarker ? 2 : 1)].box), label)
+            let cap = try XCTUnwrap(ink.extent(of: words[title].box), label)
+            let lastTitle = try XCTUnwrap(ink.extent(of: words[titleEnd - 1].box), label)
+            let nextCap = try XCTUnwrap(ink.extent(of: words[next].box), label)
+            XCTAssertEqual(lastAbove.bottom - cap.top, BlockLayout.Spacing.headingAbove(level: level) * unit,
+                           accuracy: 1, "\(label): above")
+            XCTAssertEqual(lastTitle.bottom - nextCap.top, BlockLayout.Spacing.headingBelow * unit, accuracy: 1,
+                           "\(label): below")
+            // The window's rows realize the same pair.
+            let blocks = parse(markdown)
+            let index = try XCTUnwrap(blocks.firstIndex { if case .heading = $0.content { return true }; return false })
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                       contentWidth: PrintedText.columnWidth, math: nil)
+            func realized(_ row: Int) -> CGFloat {
+                measured.rhythm[row - 1].edges.inkBelow + measured.table.spacingAbove[row]
+                    + measured.rhythm[row].edges.inkAbove
+            }
+            XCTAssertEqual(realized(index), BlockLayout.Spacing.headingAbove(level: level) * unit, accuracy: 0.5,
+                           "\(label): the window above")
+            XCTAssertEqual(realized(index + 1), BlockLayout.Spacing.headingBelow * unit, accuracy: 0.5,
+                           "\(label): the window below")
+        }
+    }
+
     // MARK: - Hard breaks (release's one drawn break, T5p)
 
     /// What block `index` draws, line by line (`DrawnLines`: the role of a
@@ -1234,6 +1414,30 @@ private enum NestingMix {
         // The blank given back after a footnote among a list's lines is the
         // list's: no nesting hears it (the item line after the list).
         "  </details>\n      - a\n        Term\n        : d2\n        [^1]: n\n\n        : d3\n      - x\n   /u",
+        // A quote's fenced block and rule (1.17, the quote branches): closed,
+        // unclosed (a line without `>` ends the quote, never lazy code),
+        // after a quote's list line, in an alert, in an item, with a hard
+        // break before and after, a definition in the code.
+        "> ```\n> x\n> ```\nafter\n- b",
+        "> ```\n> x\nlazy\n- b\n  ```\n  y\ntop\n  ```",
+        "> - a\n> ```\n> x\n> ```\n- b\n  > ```\n  > - y",
+        "> [!NOTE]\n> ```js\n> x\n> ```\n> after\n\n- c\n  > [!TIP]\n  > ```\n  > z\nlazy",
+        "- a\n  > ```\n  > x\n  > ```\n  > ***\n  > - b\n- c\n  ```\n  y\ntop\n  ```",
+        "- a\n  > ```\n  > - x\n  > ```\nlazy\n  > ***\n- b",
+        "> ***\n> - a\n>   ***\n- b\n> ---\n> text\n> ---",
+        "- a\n  > text\n  > ---\n  > ```\n  > [r]: https://e.com\n  > ```\n\n[z][r]",
+        "> ```\n> code\n\n- after blank\n  ```\n  x\ntop\n  ```",
+        "1. a\n   > - b\n   >   ```\n   >   x\n   >   ```\n   >   c\n   > 2. y\n2. z\n   ```\n   w\ntop\n   ```",
+        "- a\n  > b  \n  > ```\n  > x  \n  > ```\n  > c\\\n  > d<br>\n  > ***\nlazy\n  ```\n  e\ntop\n  ```",
+        "> ~~~\n> ```\n> ~~~\n> ```\n- x\n  ~~~\n  y\ntop\n  ~~~",
+        "- a\n  > ```\n  > x\nlazy\n  > y\n- b",
+        // A definition without `>` in a quote's fence ends the quote (R1).
+        "> ```\n> x\n[r]: http://lz\n> [s]: http://s\n> y\n> ```\n\n[r] [s]",
+        "- i\n  > ```\n  > x\n[r]: http://lz\n  > y\n- j",
+        "- o\n  - i\n    > ```\n    > x\n  [r]: http://lz\n    > y\n  - j",
+        "- i\n  > ```\n  > x\n[^n]: N\n  > y\n- j\n\nc[^n]",
+        // A quoted item's fence ends where its item does (R3).
+        "> - a\n>   ```\n>   x\n> b\n- c\n  > - d\n  >   ```\n  > e\n  - f",
     ]
 
     static let pieces: [[String]] = [
@@ -1272,11 +1476,31 @@ private enum NestingMix {
         ["- [^1]: n", "  ==="],
         ["***"], ["text"], ["text", "^lazy"], ["text  ", "^after break"], ["    code"],
     ]
+    /// A quote's fenced blocks and rules (1.17), mixed with `pieces` by
+    /// `quoteDocuments`: closed and unclosed, after a quote's list line, in
+    /// an alert, a lazy line after one, hard breaks beside them.
+    static let quotePieces: [[String]] = [
+        ["> ```", "> code", "> ```"], ["> ```", "> code"], ["> ```", "> code", "^lazy"],
+        ["> - a", "> ```", "> x", "> ```"], ["> - a", ">   ```", ">   - x", ">   ```", ">   b", "> 2. y"],
+        ["> [!NOTE]", "> ```js", "> x", "> ```"], ["> [!NOTE]", "> ~~~", "> x"], ["> ***"], ["> - - -"],
+        ["> text", "> ***", "> - a"], ["> text", "> ---"], ["> - a", "> ---"], ["> a  ", "> ```", "> x", "> ```", "> b\\", "> c"],
+        ["> ```", "> [r]: https://e.com", "> ```"], ["> > ```", "> > x", "> ```"],
+    ]
     static let indents = [0, 0, 2, 2, 3, 4, 5, 6]
 
     /// The first `count` documents of the mix.
     static func documents(_ count: Int) -> [String] {
-        var state: UInt64 = 0x517c_c1b7_2722_0a95
+        documents(count, from: pieces, seed: 0x517c_c1b7_2722_0a95)
+    }
+
+    /// `count` documents of `pieces` and `quotePieces` (a seed of their own:
+    /// `documents` stays the mix it was).
+    static func quoteDocuments(_ count: Int) -> [String] {
+        documents(count, from: pieces + quotePieces + quotePieces, seed: 0x2545_f491_4f6c_dd1d)
+    }
+
+    private static func documents(_ count: Int, from pieces: [[String]], seed: UInt64) -> [String] {
+        var state: UInt64 = seed
         func next(_ bound: Int) -> Int {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int((state >> 33) % UInt64(bound))
@@ -1295,6 +1519,19 @@ private enum NestingMix {
     }
 
     /// The first source line where the two nestings' open items differ.
+    /// The first line both passes read into a quote group whose grouping
+    /// with the quote line before it (both passes read that one too)
+    /// differs: one pass ends the quote between them, the other does not.
+    static func firstQuoteGroupDisagreement(_ trace: MarkdownBlockParser.NestingTrace) -> Int? {
+        let lines = trace.prePassQuoteGroups.keys.filter { trace.loopQuoteGroups[$0] != nil }.sorted()
+        for (previous, line) in zip(lines, lines.dropFirst()) {
+            let prePass = trace.prePassQuoteGroups[line] == trace.prePassQuoteGroups[previous]
+            let loop = trace.loopQuoteGroups[line] == trace.loopQuoteGroups[previous]
+            if prePass != loop { return line }
+        }
+        return nil
+    }
+
     static func firstDisagreement(_ trace: MarkdownBlockParser.NestingTrace)
         -> (line: Int, prePass: [ListNesting.Owner], loop: [ListNesting.Owner])? {
         for line in trace.loop.keys.sorted() {
