@@ -1781,6 +1781,22 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
+    /// An invisible format character after an ASCII character (a
+    /// zero-width joiner, a word joiner, a zero-width non-joiner) is ONE
+    /// Swift `Character` with it, which no mapping knew: the letter was
+    /// dropped with the joiner, in the window and on paper
+    /// (`\text{a<ZWJ>b<ZWSP>c}` drew "bc"). The letter stays; the joiner
+    /// draws nothing; an emoji's joined sequence stays one character.
+    func testAFormatCharacterAfterALetterKeepsTheLetter() {
+        XCTAssertEqual(drawn("\\text{a\u{200D}b\u{200B}c}"), "abc")
+        XCTAssertEqual(drawn("a\u{200D}b"), "ab")
+        XCTAssertEqual(drawn("\\text{x\u{2060}y\u{200C}z}"), "xyz")
+        XCTAssertEqual(drawn("x^{a\u{200D}}"), "xa")
+        XCTAssertEqual(drawn("\\text{(\u{200D}1)}"), "(1)")
+        XCTAssertEqual(Self.nuclei(of: build("\\text{\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}}")),
+                       ["\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"], "an emoji's joined sequence stays whole")
+    }
+
     /// Formulas shorter than half their font size: MathImage centred them as
     /// if they were that tall, which put them below their own image — at
     /// 14 pt `$\ldots$`, `$.$` and `$\_$` drew nothing, `$,$` lost its tail.
