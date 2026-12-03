@@ -598,6 +598,8 @@ final class RendererTests: XCTestCase {
         let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700, math: nil)
         let first = try XCTUnwrap(measured.converted[blocks[0].id])
         XCTAssertEqual(DocumentCopyBuilder.build([.text(first)]).plain, "a\\")
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "a\\").matchBlockIds.count, 1)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: MarkdownBlockParser(theme: theme).parse("> q\\"), term: "q\\").matchBlockIds.count, 1)
     }
 
     /// Print draws the same text: the backslash at a paragraph's end is on
