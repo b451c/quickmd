@@ -469,8 +469,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// baseline on the key's pixel phase. The target is
     /// unraised text on its own line at phase 0 — Compact: as many free pixel
     /// rows between the glyphs' bottom and the underline. The first
-    /// candidate that keeps them wins; 0 (AppKit's own drawing) when none
-    /// does or nothing could be drawn.
+    /// candidate that keeps them wins; when none does, the one that comes
+    /// closest; 0 (AppKit's own drawing) when nothing could be drawn.
     final class UnderlineCalibration: NSLayoutManager {
         struct Key: Hashable {
             let font: NSFont
@@ -483,8 +483,10 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         }
 
         static var shifts: [Key: CGFloat] = [:]
-        /// Values AppKit reads by their fraction: a quarter point apart.
-        static let candidates: [CGFloat] = [0, 0.5, 0.25, 0.75]
+        /// Values AppKit reads mostly by their fraction, a quarter point
+        /// apart; -0.5 for the fonts whose answer is not periodic (Georgia,
+        /// Baskerville, Gill Sans at 70 %: rev-s, 12 families × 11 zooms).
+        static let candidates: [CGFloat] = [0, 0.5, -0.5, 0.25, 0.75]
         var shift: CGFloat = 0
 
         static func sixteenths(of value: CGFloat) -> Int {
@@ -505,10 +507,14 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             guard let target = freeRows(key.font, raise: 0, scale: key.scale, phase: 0, line: nil, shift: 0)
             else { return 0 }
             let line = (baselineOffset: CGFloat(key.baselineOffset) / 64, height: CGFloat(key.height) / 64)
-            return candidates.first { shift in
-                freeRows(key.font, raise: key.raise, scale: key.scale, phase: key.phase, line: line,
-                         shift: shift) == target
-            } ?? 0
+            var closest: (shift: CGFloat, miss: Int)?
+            for shift in candidates {
+                guard let rows = freeRows(key.font, raise: key.raise, scale: key.scale, phase: key.phase, line: line,
+                                          shift: shift) else { continue }
+                if rows == target { return shift }
+                if abs(rows - target) < closest?.miss ?? .max { closest = (shift, abs(rows - target)) }
+            }
+            return closest?.shift ?? 0
         }
 
         /// The free pixel rows between the bottom of underlined "llllllll"
@@ -862,8 +868,11 @@ enum DocumentCopyBuilder {
     /// window's, as its colours are: a copy carries neither the raised runs
     /// (`baselineOffset`) nor a line's minimum height nor the space above a
     /// list item, so text pasted into Pages or Mail sits on its own lines
-    /// there. Indents stay (they are the text's shape). Compact sets none of
-    /// them: its copy is the one it always was.
+    /// there. Indents stay (they are the text's shape). A line whose style
+    /// held nothing else (a paragraph, a term, a quote's text) loses the
+    /// style, as Compact never had one: the RTF is Compact's, byte for byte
+    /// (no `\pard` and `\cf0` per paragraph). Compact sets none of them:
+    /// its copy is the one it always was.
     private static func removeLineSpacing(from text: NSMutableAttributedString) {
         let full = NSRange(location: 0, length: text.length)
         text.removeAttribute(.baselineOffset, range: full)
@@ -873,7 +882,11 @@ enum DocumentCopyBuilder {
                   let plain = style.mutableCopy() as? NSMutableParagraphStyle else { return }
             plain.minimumLineHeight = 0
             plain.paragraphSpacingBefore = 0
-            text.addAttribute(.paragraphStyle, value: plain, range: range)
+            if plain.isEqual(NSParagraphStyle.default) {
+                text.removeAttribute(.paragraphStyle, range: range)
+            } else {
+                text.addAttribute(.paragraphStyle, value: plain, range: range)
+            }
         }
     }
 
