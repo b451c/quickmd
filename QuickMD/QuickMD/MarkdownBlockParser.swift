@@ -4410,9 +4410,12 @@ struct MarkdownBlockParser: Sendable {
         /// The column the last `: definition` line's text starts at
         /// (`definitionTextColumn`).
         private var definitionColumn: Int?
-        /// Source lines read, under a definition, as nothing but a hidden
-        /// comment (`lineAbove`).
-        private var hiddenCommentLines: Set<Int> = []
+        /// Each source line read, under a definition, as nothing but a
+        /// hidden comment, with the line above its run of such lines (-1: the
+        /// document's top) — what `lineAbove` answers in one lookup, however
+        /// long the run (rev-p4: a walk back per line made 20 000 comment
+        /// lines quadratic, 7.5 s).
+        private var hiddenCommentRuns: [Int: Int] = [:]
         private var blanks: [Int] = []
         private var linkEnd = 0
         private var last: String?
@@ -4457,13 +4460,13 @@ struct MarkdownBlockParser: Sendable {
         }
 
         /// The line above source line `index` as a definition's lines are
-        /// read: a hidden comment is not there (`hiddenCommentLines`), so it
+        /// read: a hidden comment is not there (`hiddenCommentRuns`), so it
         /// changes nothing around it — `Term⏎:   def⏎⏎<!-- c -->⏎␣␣␣␣[^1]: n`
         /// is indented code as without the comment, not a note (rev-p4: the
         /// comment counted as the line of text above). Nil at the top.
         private func lineAbove(_ index: Int) -> String? {
-            var above = index - 1
-            while above >= 0, hiddenCommentLines.contains(above) { above -= 1 }
+            guard index > 0 else { return nil }
+            let above = hiddenCommentRuns[index - 1] ?? index - 1
             return above >= 0 ? allLines[above] : nil
         }
 
@@ -4608,7 +4611,7 @@ struct MarkdownBlockParser: Sendable {
                     return true
                 }
                 if definitionColumn != nil, let comment = verbatim.commentLine, comment.shown == nil {
-                    hiddenCommentLines.insert(index)
+                    hiddenCommentRuns[index] = index > 0 ? hiddenCommentRuns[index - 1] ?? index - 1 : -1
                 }
                 placement.verbatim()
                 return true

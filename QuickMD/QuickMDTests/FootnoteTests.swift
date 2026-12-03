@@ -788,6 +788,21 @@ final class FootnoteTests: XCTestCase {
                        ["• a", "code: [^1]: n", "y[^1]"])
     }
 
+    /// The line above a definition's line, past the hidden comments, is one
+    /// lookup however long the run of comments is: rev-p4 measured the walk
+    /// back over the run, asked once per comment line, at 7.5 s for 20 000
+    /// one-line comments under a definition (0.6 s in the release). Both
+    /// comment forms; linear work costs ~8x at 8n, the walk 30-40x here.
+    func testALongRunOfHiddenCommentsUnderADefinitionCostsLinearTime() {
+        for (comment, small) in [("<!-- c -->\n", 2_000), ("<!--\nc\n-->\n", 1_000)] {
+            let cost = CostScaling.compare(small: small, limit: 24) { n in
+                let markdown = "Term\n: def\n" + String(repeating: comment, count: n)
+                return { _ = MarkdownBlockParser(theme: self.theme).parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(comment.debugDescription): \(cost)")
+        }
+    }
+
     /// The sweep behind the pin above: three definitions written one under
     /// another at every indent 0…8 under every container — the top level,
     /// an item, a nested item, an ordered item whose text is 4 columns in,
