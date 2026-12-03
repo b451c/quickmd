@@ -62,6 +62,21 @@ struct MarkdownTheme: Sendable, Identifiable {
     /// export merge the user's Settings choice in via `resolvingFonts(defaults:)`.
     var fonts: DocumentFonts = .system
 
+    // MARK: - Spacing
+
+    /// How far apart the lines of body text are (`BodySpacing`): the user's
+    /// Settings choice, set by `MarkdownView` (`withSpacing`), never by a
+    /// theme's JSON. Every theme starts compact — the look of every release
+    /// before the setting — and print and PDF stay compact (`ExportOptions`).
+    var spacing: BodySpacing = .compact
+
+    /// Copy of this theme with `spacing`.
+    func withSpacing(_ spacing: BodySpacing) -> MarkdownTheme {
+        var copy = self
+        copy.spacing = spacing
+        return copy
+    }
+
     // MARK: - Factory
 
     /// Resolves a theme by name. Order: built-in → custom store → fallback (auto).
