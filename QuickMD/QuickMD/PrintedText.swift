@@ -557,14 +557,18 @@ struct PrintedFormulaTextBlock<Formula: View>: View {
 /// never larger (the lead's call: the window's 13 pt and 12 / 8 printed it
 /// bigger) — from `indent` to the column's end. Its box is that view's
 /// BACKGROUND shape, never a clip around the text, and its code keeps its
-/// ideal height (both in `PrintableCodeBlockView`).
+/// ideal height (both in `PrintableCodeBlockView`). Its tokens take the
+/// window's colours (D52) from the quote's printed ink, box `box`
+/// (`PrintedCode.ink`); without an ink it prints plain.
 struct PrintedQuotedCodeBlock: View {
     let code: String
     let indent: CGFloat
     let options: ExportOptions
+    var ink: PrintedCodeInk? = nil
+    var box = 0
 
     var body: some View {
-        PrintableCodeBlockView(code: code, language: "", options: options)
+        PrintableCodeBlockView(code: code, language: "", options: options, ink: ink, box: box)
             .padding(.leading, indent)
     }
 }

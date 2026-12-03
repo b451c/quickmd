@@ -380,7 +380,7 @@ final class QuoteListTests: XCTestCase {
                 case .text(let text): return String(text.characters)
                 case .formula(let latex, let followsDisplay, let indent):
                     return "<$$\(latex)$$ \(followsDisplay)\(indent > 0 ? " under an item" : "")>"
-                case .code(let code, _): return "<code \(code)>"
+                case .code(let code, _, _): return "<code \(code)>"
                 }
             }
         }
@@ -615,7 +615,7 @@ final class QuoteListTests: XCTestCase {
             let printed = renderer.printedQuotedBody(content).map { line -> String in
                 switch line {
                 case .text(let text): return String(text.characters)
-                case .code(let code, _): return code
+                case .code(let code, _, _): return code
                 default: return " "
                 }
             }
@@ -674,7 +674,7 @@ final class QuoteListTests: XCTestCase {
             let printed = renderer.printedQuotedBody(content).map { line -> String in
                 switch line {
                 case .text(let text): return String(text.characters)
-                case .code(let code, _): return code
+                case .code(let code, _, _): return code
                 default: return " "
                 }
             }
@@ -1180,7 +1180,7 @@ final class QuoteListTests: XCTestCase {
         let printed = MarkdownRenderer(theme: theme).printedQuotedBody(content).flatMap { line -> [String] in
             switch line {
             case .text(let text): return String(text.characters).components(separatedBy: "\n")
-            case .code(let code, _): return code.components(separatedBy: "\n")
+            case .code(let code, _, _): return code.components(separatedBy: "\n")
             default: return [" "]
             }
         }
@@ -1367,14 +1367,14 @@ final class QuoteListTests: XCTestCase {
         for head in ["", "> [!NOTE]\n"] {
             let printed = renderer.printedQuotedBody(try content(head + "> Run:\n> ```swift\n> let a = 1\n>     indented\n> ```\n> after"))
             XCTAssertEqual(printed.count, 3, head)
-            guard printed.count == 3, case .code(let code, let indent) = printed[1] else { return XCTFail("a code line") }
+            guard printed.count == 3, case .code(let code, let indent, _) = printed[1] else { return XCTFail("a code line") }
             XCTAssertEqual(code, "let a = 1\n    indented")
             XCTAssertEqual(indent, 0, accuracy: 0.01)
         }
         let owned = try content("> - nnn a\n>   ```\n>   code\n>   ```")
         let item = try XCTUnwrap(try quoteBody("> - nnn a\n>   ```\n>   code\n>   ```")
             .attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
-        guard case .code(_, let indent)? = renderer.printedQuotedBody(owned).last else { return XCTFail("a code line") }
+        guard case .code(_, let indent, _)? = renderer.printedQuotedBody(owned).last else { return XCTFail("a code line") }
         XCTAssertEqual(indent, item.headIndent, accuracy: 0.01, "at the item's text")
     }
 
@@ -1436,8 +1436,9 @@ final class QuoteListTests: XCTestCase {
         let printed = ExportOptionsTests.code(try String(contentsOf: app.appendingPathComponent("PrintedText.swift"),
                                                          encoding: .utf8).components(separatedBy: "\n"))
         let start = try XCTUnwrap(printed.range(of: "struct PrintedQuotedCodeBlock"))
-        XCTAssertTrue(printed[start.lowerBound...].contains("PrintableCodeBlockView(code: code, language: \"\", options: options)"),
-                      "a printed code block without its label")
+        XCTAssertTrue(printed[start.lowerBound...].contains(
+            "PrintableCodeBlockView(code: code, language: \"\", options: options, ink: ink, box: box)"),
+                      "a printed code block without its label, in its quote's ink")
         let export = ExportOptionsTests.code(try String(contentsOf: app.appendingPathComponent("MarkdownExport.swift"),
                                                         encoding: .utf8).components(separatedBy: "\n"))
         let block = try XCTUnwrap(export.range(of: "struct PrintableCodeBlockView"))
@@ -1447,7 +1448,7 @@ final class QuoteListTests: XCTestCase {
             XCTAssertFalse(view.contains(clip), clip)
         }
         XCTAssertTrue(view.contains(".background(RoundedRectangle"), "a background shape")
-        let pattern = #"case \.code\(let code, let indent\):\s*PrintedQuotedCodeBlock\(code: code, indent: indent, options: options\)"#
+        let pattern = #"case \.code\(let code, let indent, let box\):\s*PrintedQuotedCodeBlock\(code: code, indent: indent, options: options, ink: codeInk, box: box\)"#
         let count = (try NSRegularExpression(pattern: pattern)).numberOfMatches(in: export, range: NSRange(export.startIndex..., in: export))
         XCTAssertEqual(count, 2, "a quote's body and an alert's")
     }

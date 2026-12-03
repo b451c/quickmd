@@ -498,6 +498,32 @@ final class PrintedCodeTests: XCTestCase {
             return true
         }
         XCTAssertTrue(drawn)
+        return inkCounts(in: bytes, of: inks, ground: ground, base: base)
+    }
+
+    /// For each of `inks`, how many pixels of `image` (drawn over white)
+    /// are that ink over `ground` (`inkPixels(of:ground:base:pdf:page:)`'s
+    /// rule, on the image's raw bytes).
+    private static func inkPixels(of inks: [NSColor], ground: NSColor, base: NSColor, image: CGImage) throws -> [Int] {
+        let (width, height) = (image.width, image.height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        return inkCounts(in: bytes, of: inks, ground: ground, base: base)
+    }
+
+    /// The counting rule of `inkPixels`: off the line from the ground to the
+    /// code colour `base`, and nearer the line from the ground to the ink.
+    private static func inkCounts(in bytes: [UInt8], of inks: [NSColor], ground: NSColor, base: NSColor) -> [Int] {
         func vector(_ colour: NSColor) -> SIMD3<Double> {
             let c = rgb(colour)
             return SIMD3(Double(c[0]), Double(c[1]), Double(c[2]))
@@ -665,6 +691,215 @@ final class PrintedCodeTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(Self.contrast(ink, paper) + 0.005, MathColorRule.minimumContrast,
                                             "\(label): \(role) reads on its printed code ground")
             }
+        }
+    }
+
+
+    // MARK: A quote's or an alert's code (1.17, D52)
+
+    /// A quote's body: a fenced block per sample, then a plain-text block
+    /// and a bare fence, a line of text between each two.
+    private static var quotedSamples: String {
+        let fences = samples.map { "```\($0.language)\n\($0.code)\n```" }
+            + ["```text\nlet plain = \"text\" // 1\n```", "```\nlet bare = \"fence\" // 2\n```"]
+        return fences.joined(separator: "\ntext between\n").components(separatedBy: "\n")
+            .map { "> " + $0 }.joined(separator: "\n")
+    }
+
+    /// The quote's or alert's body of `block`.
+    private static func content(_ block: MarkdownBlock) -> String? {
+        switch block.content {
+        case .blockquote(let content, _), .alert(_, let content): return content
+        default: return nil
+        }
+    }
+
+    /// A fenced block in a quote or an alert prints in the window's token
+    /// colours (D52: "code in Print and every exported PDF has the window's
+    /// syntax colours"), in the export's roles: the block's printed ink
+    /// (`PrintedCode.ink`, made by the page generator) holds one entry per
+    /// fenced block of the body, in order — the window's tokens
+    /// (`codeTokens`, the ones `paintingQuotedCode` paints in the window) in
+    /// the roles of the export's theme, on exactly the characters the
+    /// printed box draws (`printedQuotedBody`'s `.code`, numbered by `box`);
+    /// a plain-text block and a bare fence none (printed as before, as the
+    /// window draws them plain). A body with no fence, or only plain ones,
+    /// has no ink. Until the merge with the release (a76afa3) a quote's code
+    /// printed without token colours (950401d: the box only).
+    func testAQuotesCodePrintsTheWindowsTokensInTheExportsRoles() throws {
+        for head in ["", "> [!TIP]\n"] {
+            let markdown = head + Self.quotedSamples
+            for (label, options) in themes {
+                let context = "\(label)\(head.isEmpty ? "" : ", alert")"
+                let blocks = MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(markdown)
+                XCTAssertEqual(blocks.count, 1, context)
+                let block = try XCTUnwrap(blocks.first, context)
+                let content = try XCTUnwrap(Self.content(block), context)
+                let ink = try XCTUnwrap(PrintedCode.ink(for: block, options: options), context)
+                let boxes = MarkdownRenderer(theme: options.theme).printedQuotedBody(content)
+                    .compactMap { line -> (code: String, box: Int)? in
+                        guard case .code(let code, _, let box) = line else { return nil }
+                        return (code, box)
+                    }
+                XCTAssertEqual(boxes.map(\.box), Array(0..<(Self.samples.count + 2)), context)
+                XCTAssertEqual(ink.boxes.count, boxes.count, context)
+                for (index, printed) in boxes.enumerated() where index < Self.samples.count {
+                    let sample = Self.samples[index]
+                    XCTAssertEqual(printed.code, sample.code, "\(context), \(sample.language)")
+                    let colours = try XCTUnwrap(ink.colours(ofBox: printed.box), "\(context), \(sample.language)")
+                    XCTAssertEqual(String(colours.characters), printed.code, "\(context), \(sample.language)")
+                    XCTAssertEqual(colours, PrintedCode.text(sample.code, language: sample.language, theme: options.theme),
+                                   "\(context), \(sample.language): the window's tokens in the export's roles")
+                }
+                XCTAssertNil(ink.colours(ofBox: Self.samples.count), "\(context): ```text prints plain")
+                XCTAssertNil(ink.colours(ofBox: Self.samples.count + 1), "\(context): a bare fence prints plain")
+                XCTAssertNil(ink.colours(ofBox: Self.samples.count + 2), "\(context): no such box")
+            }
+        }
+        let options = ExportOptions.standard()
+        for markdown in ["> a quote with `code`", "> ```text\n> let plain = 1\n> ```", "> [!NOTE]\n> ```\n> let bare = 1\n> ```",
+                         "> ~~~\n> let bare = 1\n> ~~~"] {
+            let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(markdown).first)
+            XCTAssertNil(PrintedCode.ink(for: block, options: options), markdown.debugDescription)
+        }
+    }
+
+    /// Every token role reads on a quoted code box's printed ground, at the
+    /// floor the window's palettes keep (`MathColorRule.minimumContrast`,
+    /// 4.5 : 1), as a code block's tokens do on theirs
+    /// (`testEveryTokenIsAsReadableOnPaperAsInTheWindow`): in the standard
+    /// look and a themed export in every bundled theme, in a quote and in
+    /// each alert. The box's ground is the palette's code background over
+    /// what the box stands on: the quote's own box (`quoteBackground`, the
+    /// standard look only) or an alert's tint (`formulaAlert`), over the
+    /// page — the page alone for a code block. With an opaque code
+    /// background the two grounds are the same colour.
+    func testEveryTokenReadsOnAQuotesPrintedCodeGround() {
+        var looks: [(String, ExportOptions)] = [("standard", .standard())]
+        for theme in MarkdownTheme.allBuiltInThemes + [autoDark] {
+            looks.append((theme.name + (theme.isDark ? " dark" : ""), .documentTheme(theme)))
+        }
+        for (label, options) in looks {
+            let dark = options.isDark
+            let page = Self.resolved(options.palette.page, dark: dark)
+            let code = Self.resolved(options.palette.codeBackground, dark: dark)
+            var grounds: [(String, NSColor)] = [
+                ("quote", Self.over(code, options.palette.quoteBox
+                    ? Self.over(Self.resolved(options.palette.quoteBackground, dark: dark), page) : page)),
+            ]
+            for kind in AlertKind.allCases {
+                grounds.append(("\(kind) alert", Self.over(code, options.palette.formulaAlert(kind))))
+            }
+            for (where_, ground) in grounds {
+                for role in CodeTokenRole.allCases {
+                    let ink = Self.resolved(role.color(in: options.theme), dark: dark)
+                    XCTAssertGreaterThanOrEqual(Self.contrast(ink, ground) + 0.005, MathColorRule.minimumContrast,
+                                                "\(label), \(where_): \(role) on the quoted code's printed ground")
+                }
+            }
+        }
+    }
+
+    /// The colours reach the quote's printed box: the block drawn as the
+    /// page generator draws it (`MarkdownPrintableBlockView` with the
+    /// block's ink, `printedBlock`) has pixels of every role the code holds
+    /// that can be told apart from the code colour, which the same block
+    /// drawn without an ink does not; and the ink changes nothing else —
+    /// the same size, so the same pages. A quote and an alert, the
+    /// standard look and Nord.
+    func testAQuotesPrintedCodeIsInkedAndOnlyTheInkChanges() throws {
+        let code = Self.samples[0].code
+        let fence = "> Run:\n> ```swift\n" + code.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
+            + "\n> ```\n> after"
+        for head in ["", "> [!TIP]\n"] {
+            for (label, options) in [themes[0], themes[1]] {
+                let context = "\(label)\(head.isEmpty ? "" : ", alert")"
+                let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(head + fence).first)
+                let ink = try XCTUnwrap(PrintedCode.ink(for: block, options: options), context)
+                func pixels(_ ink: PrintedCodeInk?) throws -> CGImage {
+                    let renderer = ImageRenderer(content: options.printedBlock(
+                        MarkdownPrintableBlockView(block: block, options: options, codeInk: ink)
+                            .background(options.palette.page), width: 512))
+                    renderer.scale = 2
+                    return try XCTUnwrap(renderer.cgImage)
+                }
+                let (inked, plain) = (try pixels(ink), try pixels(nil))
+                XCTAssertEqual(inked.width, plain.width, "\(context): only the ink changes")
+                XCTAssertEqual(inked.height, plain.height, "\(context): only the ink changes")
+                let dark = options.isDark
+                let ground = Self.over(Self.resolved(options.palette.codeBackground, dark: dark),
+                                       Self.resolved(options.palette.page, dark: dark))
+                let base = Self.resolved(options.palette.codeText, dark: dark)
+                let roles = Array(Set(BlockTextConverter.codeTokens(code, language: "swift").map(\.role)).filter {
+                    Self.offLine(Self.rgb(Self.resolved($0.color(in: options.theme), dark: dark)), Self.rgb(ground),
+                                 Self.rgb(base)) > 0.15
+                })
+                XCTAssertFalse(roles.isEmpty, "\(context): a role told apart")
+                let inks = roles.map { Self.resolved($0.color(in: options.theme), dark: dark) }
+                let withInk = try Self.inkPixels(of: inks, ground: ground, base: base, image: inked)
+                let without = try Self.inkPixels(of: inks, ground: ground, base: base, image: plain)
+                for (role, (inkedCount, plainCount)) in zip(roles, zip(withInk, without)) {
+                    XCTAssertGreaterThan(inkedCount, plainCount + 3, "\(context): \(role) is inked in the quote's box")
+                }
+            }
+        }
+    }
+
+    /// The export colours a quote's code ONCE, as a code block's: one ink
+    /// per block with coloured code — a quote holding two coloured boxes,
+    /// an alert, a code block — never per box or per slice, none for a
+    /// quote whose only code is plain; and the colours reach the PDF (every
+    /// role the quotes' code holds that can be told apart leaves its ink on
+    /// the page, which the same document with plain code never has).
+    func testAQuotesCodeIsColouredOncePerExport() async throws {
+        func document(_ language: String) -> String {
+            """
+            > Run:
+            > ```\(language)
+            > let tide = "high" // 6.2 metres
+            > ```
+            > then
+            > ```\(language)
+            > struct Port { var name = "Brest" }
+            > ```
+
+            > [!NOTE]
+            > ```\(language)
+            > func high() -> Double { return 6.8 }
+            > ```
+
+            > ```text
+            > let plain = "text"
+            > ```
+
+            ```\(language)
+            let count = 42
+            ```
+            """
+        }
+        let options = ExportOptions.standard()
+        var datas: [Data] = []
+        for language in ["swift", "text"] {
+            let prepared = await PDFExportManager.prepare(documentText: document(language), options: options)
+            PrintedCodeInk.made.reset()
+            datas.append(try XCTUnwrap(PDFExportManager.generateMultiPagePDF(prepared)))
+            XCTAssertEqual(PrintedCodeInk.made.count, language == "swift" ? 3 : 0,
+                           "\(language): one ink per block with coloured code")
+        }
+        let code = "let tide = \"high\" // 6.2 metres\nstruct Port { var name = \"Brest\" }\nfunc high() -> Double { return 6.8 }"
+        let ground = Self.over(Self.resolved(options.palette.codeBackground, dark: false),
+                               Self.resolved(options.palette.page, dark: false))
+        let base = Self.resolved(options.palette.codeText, dark: false)
+        let roles = Set(BlockTextConverter.codeTokens(code, language: "swift").map(\.role)).filter {
+            Self.offLine(Self.rgb(Self.resolved($0.color(in: options.theme), dark: false)), Self.rgb(ground),
+                         Self.rgb(base)) > 0.15
+        }
+        XCTAssertFalse(roles.isEmpty, "a role told apart")
+        let inks = roles.map { Self.resolved($0.color(in: options.theme), dark: false) }
+        let coloured = try Self.inkPixels(of: inks, ground: ground, base: base, pdf: datas[0], page: 0)
+        let plain = try Self.inkPixels(of: inks, ground: ground, base: base, pdf: datas[1], page: 0)
+        for (role, (inked, none)) in zip(roles, zip(coloured, plain)) {
+            XCTAssertGreaterThan(inked, none + 3, "\(role) is inked in the export")
         }
     }
 }

@@ -1351,8 +1351,11 @@ struct MarkdownRenderer: Sendable {
         /// font, ink and box, never the window's); `indent`: where its box
         /// starts, the window's (`QuotedCodeBox.leading`: the owning item's
         /// text x, 0 at the body's margin; print draws an item's text at
-        /// that x, `PrintedText`).
-        case code(String, indent: CGFloat)
+        /// that x, `PrintedText`); `box`: which fenced block of the body it
+        /// is, from 0 — where its token colours are in the block's printed
+        /// ink (`PrintedCodeInk.colours(ofBox:)`, D52: the window's syntax
+        /// colours on paper, made once per block by the page generator).
+        case code(String, indent: CGFloat, box: Int)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -1366,6 +1369,7 @@ struct MarkdownRenderer: Sendable {
     func printedQuotedBody(_ content: String) -> [PrintedQuoteLine] {
         let rendered = quotedBodyRows(content)
         let lines = rendered.map(\.line)
+        var boxes = 0
         return rendered.enumerated().map { index, line in
             switch line.line {
             case .blank:
@@ -1379,7 +1383,8 @@ struct MarkdownRenderer: Sendable {
             case .code:
                 // The characters only: print's code look is a printed code
                 // block's, none of the window's attributes.
-                return .code(String(line.text.characters), indent: line.column?.textIndent ?? 0)
+                defer { boxes += 1 }
+                return .code(String(line.text.characters), indent: line.column?.textIndent ?? 0, box: boxes)
             case .rule:
                 // The window's rule line, printed as a rule outside a quote
                 // prints (its text; under an item, hung at the item's text).
@@ -1656,8 +1661,7 @@ struct MarkdownRenderer: Sendable {
     /// space too).
     func quotedCode(_ lines: [String], language: String, under column: ListItemColumn? = nil) -> AttributedString {
         typealias Metrics = BlockLayout.QuotedCode
-        var shown = lines.isEmpty ? [" "] : lines
-        if shown[shown.count - 1].isEmpty { shown[shown.count - 1] = " " }
+        let shown = Self.quotedCodeLines(lines)
         var result = AttributedString(shown.joined(separator: "\n"))
         result.setDualForeground(theme.textColor)
         result.setDualFont(size: scaled(BlockLayout.Code.codeFontSize), monospaced: true, fonts: theme.fonts)
@@ -1694,6 +1698,15 @@ struct MarkdownRenderer: Sendable {
                                                          verticalPadding: scaled(Metrics.verticalPadding),
                                                          cornerRadius: Metrics.cornerRadius, language: language)
         return result
+    }
+
+    /// The lines a quote's fenced block shows (`quotedCode`): its own, an
+    /// empty last line — or a block of none — as one space. Joined by "\n",
+    /// the characters print colours too (`PrintedCode.ink`).
+    static func quotedCodeLines(_ lines: [String]) -> [String] {
+        var shown = lines.isEmpty ? [" "] : lines
+        if shown[shown.count - 1].isEmpty { shown[shown.count - 1] = " " }
+        return shown
     }
 
     /// Whether the line right before `index` is a display formula (two in a
