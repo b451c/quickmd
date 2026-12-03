@@ -835,8 +835,9 @@ final class PrintedFormulaTests: XCTestCase {
         var sides: [Bool] = []
         FittingMathAttachment.enumerateLinkedFormulas(
             of: layoutManager, forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs), at: .zero
-        ) { formula, frame, baseline, lineBottom in
-            sides.append(formula.underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom))
+        ) { formula, frame, baseline, lineBottom, raise in
+            sides.append(formula.underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom,
+                                                        raise: raise))
         }
         return sides
     }

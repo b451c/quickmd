@@ -1436,11 +1436,17 @@ final class FittingMathAttachment: NSTextAttachment {
     ///   - frame: the formula's laid-out box in the drawing coordinates
     ///     (flipped, as a text view draws).
     ///   - baseline: the line's baseline, same coordinates.
-    ///   - lineBottom: the bottom of the line's used rect as Compact lays it
-    ///     out (`enumerateLinkedFormulas`), same coordinates.
-    func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat) {
+    ///   - lineBottom: the bottom of the line's used rect, same coordinates.
+    ///   - raise: how far Settings ▸ Spacing raised the line
+    ///     (`enumerateLinkedFormulas`; 0 in Compact).
+    /// Which of the two places is decided as in Compact (the line's bottom
+    /// less `raise`); an underline at the line's bottom lies at its REAL
+    /// bottom: Comfortable's raise is room below the glyphs, so there it
+    /// clears a fraction's or a sum's lowest ink, which Compact's touches
+    /// (owner's rule: never worse than Compact).
+    func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raise: CGFloat) {
         guard let linkUnderline, frame.width > 0, !showsSource(laidOutAs: frame.size) else { return }
-        if underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom) {
+        if underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise) {
             Self.drawTextUnderline(linkUnderline, x: frame.minX, width: frame.width, baseline: baseline)
         } else {
             Self.drawLineBottomUnderline(linkUnderline, x: frame.minX, width: frame.width, lineBottom: lineBottom)
@@ -1448,12 +1454,15 @@ final class FittingMathAttachment: NSTextAttachment {
     }
 
     /// Whether this linked formula, laid out at `frame` on a line with
-    /// `baseline` whose used rect ends at `lineBottom` (flipped), is
-    /// underlined at the text's rows — false: at the line's bottom; false
-    /// too when it is no link text. `underlineTakesTextRows(formulaDepth:…)`.
-    func underlineTakesTextRows(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat) -> Bool {
+    /// `baseline` whose used rect ends at `lineBottom` (flipped) and which
+    /// Settings ▸ Spacing raised by `raise`, is underlined at the text's
+    /// rows — false: at the line's bottom; false too when it is no link
+    /// text. Decided on Compact's line (its bottom less the raise), so both
+    /// spacings take the same branch. `underlineTakesTextRows(formulaDepth:…)`.
+    func underlineTakesTextRows(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raise: CGFloat) -> Bool {
         guard let linkUnderline else { return false }
-        return Self.underlineTakesTextRows(formulaDepth: frame.maxY - baseline, lineDepth: lineBottom - baseline,
+        return Self.underlineTakesTextRows(formulaDepth: frame.maxY - baseline,
+                                           lineDepth: lineBottom - raise - baseline,
                                            descender: -linkUnderline.font.descender)   // `descender` is negative
     }
 
@@ -1580,26 +1589,26 @@ final class FittingMathAttachment: NSTextAttachment {
     /// `origin` is the text container's origin, as `drawGlyphs` gets it.
     static func drawLinkUnderlines(of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange,
                                    at origin: NSPoint) {
-        enumerateLinkedFormulas(of: layoutManager, forGlyphRange: glyphRange, at: origin) { formula, frame, baseline, lineBottom in
-            formula.drawLinkUnderline(frame: frame, baseline: baseline, lineBottom: lineBottom)
+        enumerateLinkedFormulas(of: layoutManager, forGlyphRange: glyphRange,
+                                at: origin) { formula, frame, baseline, lineBottom, raise in
+            formula.drawLinkUnderline(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise)
         }
     }
 
     /// Every linked formula among `glyphRange` as it is laid out: its box, its
-    /// line's baseline and the bottom of its line's used rect (drawing
-    /// coordinates, flipped; `origin`: the text container's) — what
-    /// `drawLinkUnderline` decides from (tests ask `underlineTakesTextRows`
-    /// with the same numbers). The source box is left out.
-    /// The line's bottom is Compact's in both spacings: Comfortable raises
-    /// every run of its line (`BodyLeading`, `raiseLines`), the formula
-    /// with them, but TextKit keeps the line's bottom where the unraised
-    /// descent ended — the raise is room below the glyphs, so a formula
-    /// reaching below the text was underlined that much lower (2–3 pt at
-    /// 100–125 %). Less the raise (`lineRaise`), its underline sits as far
-    /// below it as in Compact, and the rule decides as in Compact.
+    /// line's baseline, the bottom of its line's used rect (drawing
+    /// coordinates, flipped; `origin`: the text container's) and how far
+    /// Settings ▸ Spacing raised that line (`lineRaise`) — what
+    /// `drawLinkUnderline` decides and draws from (tests ask
+    /// `underlineTakesTextRows` with the same numbers). The source box is
+    /// left out.
+    /// Comfortable raises every run of its line (`BodyLeading`,
+    /// `raiseLines`), the formula with them, but TextKit keeps the line's
+    /// bottom where the unraised descent ended: the bottom less the raise is
+    /// Compact's, which the rule decides on.
     static func enumerateLinkedFormulas(of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange,
                                         at origin: NSPoint,
-                                        _ body: (FittingMathAttachment, CGRect, CGFloat, CGFloat) -> Void) {
+                                        _ body: (FittingMathAttachment, CGRect, CGFloat, CGFloat, CGFloat) -> Void) {
         guard let storage = layoutManager.textStorage, glyphRange.length > 0 else { return }
         let characters = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         storage.enumerateAttribute(.attachment, in: characters) { value, range, _ in
@@ -1620,8 +1629,8 @@ final class FittingMathAttachment: NSTextAttachment {
                 let bottom = origin.y + fragment.minY + location.y
                 let frame = CGRect(x: origin.x + fragment.minX + location.x, y: bottom - size.height,
                                    width: size.width, height: size.height)
-                body(formula, frame, bottom + formula.bottomAboveBaseline(laidOut: size),
-                     origin.y + used.maxY - lineRaise(of: storage, at: index))
+                body(formula, frame, bottom + formula.bottomAboveBaseline(laidOut: size), origin.y + used.maxY,
+                     lineRaise(of: storage, at: index))
             }
         }
     }
