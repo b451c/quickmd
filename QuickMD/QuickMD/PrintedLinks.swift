@@ -15,17 +15,20 @@ import SwiftUI
 // them. So the page loop draws a block that has links a second time, from
 // the SAME render (`ImageRenderer.render`'s draw closure: no second layout,
 // the page's own drawing unchanged), into a one-page scratch PDF, and PDFKit
-// reads that page's characters back (`locate`). Every `Text` the block draws
-// is a `Unit`; a unit is found by its whole text, so a link is placed by its
-// offset in that text — the third "docs" of a paragraph is the third, never
-// the first plain one. A formula in link text (and an emoji) is drawn as a
-// picture with no characters: its frame is read from the same scratch page
-// (`pictureFrames`) between the characters around it (`pictureRects`), and
-// the link's rect on that line takes it in. What cannot be placed with
-// certainty gets NO annotation, never a wrong one: a unit the block draws
-// more than once with different links, a unit whose drawn text is not the
-// one listed here (a formula SwiftMath cannot typeset prints its source), a
-// link one of whose formulas is not found exactly.
+// reads that page's characters back (`locate`). A block with formulas has
+// been drawn on a scratch page already, to find them (`PrintedFormula`): its
+// links are read from that page (`locate(_:on:)`), never from a second one.
+// Every `Text` the block draws is a `Unit`; a unit is found by its whole
+// text, so a link is placed by its offset in that text — the third "docs" of
+// a paragraph is the third, never the first plain one. A formula in link
+// text (its placeholder, the formula drawn over it: `PrintedFormula`) and
+// an emoji are pictures with no characters: a frame is read from the same
+// scratch page (`pictureFrames`) between the characters around it
+// (`pictureRects`), and the link's rect on that line takes it in. What
+// cannot be placed with certainty gets NO annotation, never a wrong one: a
+// unit the block draws more than once with different links, a unit whose
+// drawn text is not the one listed here (a formula SwiftMath cannot typeset
+// prints its source), a link one of whose formulas is not found exactly.
 //
 // A linked picture (`[![alt](img)](url)`) is annotated over the picture:
 // its frame is read from the same scratch page (`pictureFrames`: where the
@@ -655,23 +658,24 @@ enum PrintedLinks {
         #if DEBUG
         scratches.record()
         #endif
-        let data = NSMutableData()
-        var box = CGRect(origin: .zero, size: size)
-        guard let consumer = CGDataConsumer(data: data),
-              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Located() }
-        context.beginPDFPage(nil)
-        draw(context)
-        context.endPDFPage()
-        context.closePDF()
+        guard let scratch = PrintedScratchPage(size: size, drawing: draw) else { return Located() }
+        return locate(links, on: scratch)
+    }
+
+    /// `links` found on a block drawn alone (`scratch`) — drawn for them, or
+    /// the page a block with formulas was drawn on to find those
+    /// (`PrintedFormula.Overlay.scratch`): its formulas' placeholders are
+    /// the pictures a formula in link text is found by, where release's
+    /// formula images were.
+    static func locate(_ links: BlockLinks, on scratch: PrintedScratchPage) -> Located {
         var located = Located()
-        let page = PDFDocument(data: data as Data)?.page(at: 0)
+        let page = scratch.page
         // Where the page draws its pictures: a linked picture, a formula in
         // link text.
         let frames: [CGRect]
         if links.pictures.contains(where: { $0 != nil })
             || links.units.contains(where: { $0.links.contains { !$0.pictures.isEmpty } }),
-           let provider = CGDataProvider(data: data as CFData),
-           let drawn = CGPDFDocument(provider)?.page(at: 1) {
+           let drawn = scratch.drawn {
             frames = pictureFrames(on: drawn)
         } else {
             frames = []
