@@ -113,40 +113,46 @@ final class PrintedTextTests: XCTestCase {
             bytes = data
         }
 
-        private func pixel(_ column: Int, _ row: Int) -> [Int] {
-            let column = min(max(column, 0), width - 1), row = min(max(row, 0), height - 1)
-            let index = (row * width + column) * 4
-            return [Int(bytes[index]), Int(bytes[index + 1]), Int(bytes[index + 2])]
-        }
-
         /// The word's ground: the median of the pixels on a ring 1.5 pt around
-        /// it; its ink: the pixel inside farthest from that ground.
+        /// it; its ink: the pixel inside farthest from that ground. One walk
+        /// over the bytes, no array per pixel (the tests run unoptimized:
+        /// building three-element arrays per pixel was most of their time).
         func ink(in rect: CGRect) -> (ink: [Int], contrast: Double) {
             func columns(_ r: CGRect) -> ClosedRange<Int> { Int(r.minX * Self.scale)...Int(r.maxX * Self.scale) }
             func rows(_ r: CGRect) -> ClosedRange<Int> {
                 Int((pageHeight - r.maxY) * Self.scale)...Int((pageHeight - r.minY) * Self.scale)
             }
-            let ring = rect.insetBy(dx: -1.5, dy: -1.5)
-            var ground: [[Int]] = []
-            for column in columns(ring) {
-                ground.append(pixel(column, rows(ring).lowerBound))
-                ground.append(pixel(column, rows(ring).upperBound))
-            }
-            for row in rows(ring) {
-                ground.append(pixel(columns(ring).lowerBound, row))
-                ground.append(pixel(columns(ring).upperBound, row))
-            }
-            let median = (0..<3).map { channel in ground.map { $0[channel] }.sorted()[ground.count / 2] }
-            var best: [Int] = median
-            var distance = 0.0
-            for row in rows(rect) {
-                for column in columns(rect) {
-                    let value = pixel(column, row)
-                    let d = sqrt(Double((0..<3).map { (value[$0] - median[$0]) * (value[$0] - median[$0]) }.reduce(0, +)))
-                    if d > distance { distance = d; best = value }
+            let (width, height) = (self.width, self.height)
+            return bytes.withUnsafeBufferPointer { pixels in
+                func index(_ column: Int, _ row: Int) -> Int {
+                    (min(max(row, 0), height - 1) * width + min(max(column, 0), width - 1)) * 4
                 }
+                let ring = rect.insetBy(dx: -1.5, dy: -1.5)
+                let (ringColumns, ringRows) = (columns(ring), rows(ring))
+                var ground: [Int] = []
+                ground.reserveCapacity(2 * (ringColumns.count + ringRows.count))
+                for column in ringColumns {
+                    ground.append(index(column, ringRows.lowerBound))
+                    ground.append(index(column, ringRows.upperBound))
+                }
+                for row in ringRows {
+                    ground.append(index(ringColumns.lowerBound, row))
+                    ground.append(index(ringColumns.upperBound, row))
+                }
+                let median = (0..<3).map { channel in ground.map { Int(pixels[$0 + channel]) }.sorted()[ground.count / 2] }
+                var best = -1, farthest = 0
+                for row in rows(rect) {
+                    for column in columns(rect) {
+                        let at = index(column, row)
+                        let r = Int(pixels[at]) - median[0], g = Int(pixels[at + 1]) - median[1]
+                        let b = Int(pixels[at + 2]) - median[2]
+                        let squared = r * r + g * g + b * b
+                        if squared > farthest { (best, farthest) = (at, squared) }
+                    }
+                }
+                guard best >= 0 else { return (median, 0) }
+                return ([Int(pixels[best]), Int(pixels[best + 1]), Int(pixels[best + 2])], sqrt(Double(farthest)))
             }
-            return (best, distance)
         }
     }
 
