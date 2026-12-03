@@ -214,8 +214,28 @@ extension BlockLayout {
         /// document's (`headingBelow`, the same distance, optically). At
         /// that scale the air under a heading is one such break and the air
         /// over it the document's share more, by level. A rhythm number:
-        /// the owner's (board of 12-03).
+        /// the owner's (board of 12-03; D57).
         static let quoteScale: CGFloat = 0.75
+
+        /// A quote's or an alert's paragraph break — its blank `>` line,
+        /// a line of the body's text but none of its letters — in units:
+        /// one, 14 pt at 100 %, growing with the zoom, in both spacings
+        /// (D57). Until then the blank line had no font and TextKit drew it
+        /// at its default font's height, 14 pt at every zoom: at 200 % the
+        /// break was half of what the text around it needed. Next to a
+        /// quoted heading it takes no height (the heading's air is the
+        /// pair's, `BlockLayout.QuotedHeading.collapse`). A rhythm number:
+        /// the owner's.
+        static let quoteParagraphBreak: CGFloat = 1.0
+
+        /// `quoteParagraphBreak` at `fontScale`, on whole points as the
+        /// item gap is (`BodyLeading`; owner 2026-12-03, variant W: every
+        /// line starts on a whole point, or AppKit puts a link's underline
+        /// a pixel off on a 1× screen): 10, 11, 13, 14, 15, 18, 21, 25, 28,
+        /// 35, 42 pt at the zoom steps 70 … 300 %.
+        static func quoteParagraphBreak(fontScale: CGFloat) -> CGFloat {
+            (quoteParagraphBreak * unit(fontScale: fontScale)).rounded()
+        }
 
         /// The paragraph spacing a heading of a quote's body takes on one
         /// side (`MarkdownRenderer.spacingQuotedHeadings`): the pair's

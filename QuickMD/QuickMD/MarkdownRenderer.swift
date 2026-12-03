@@ -1417,14 +1417,17 @@ struct MarkdownRenderer: Sendable {
         // where it is drawn — text `.quoteText` (an item's lines theirs,
         // `QuotedBodyLists`), a rule `.rule`, lines of space `.linesOfSpace`;
         // a display formula, a code box (`.code`: exactly Compact's box) and
-        // a blank row take no line. A new kind of body line (a heading in a
-        // quote: `.heading`, no line) is a new case here, drawn with its kind.
+        // a blank row take no line — the blank row is the paragraph break,
+        // one rhythm unit (`quotedParagraphBreak`). A new kind of body line
+        // (a heading in a quote: `.heading`, no line) is a new case here,
+        // drawn with its kind.
         var headings = 0
         var rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]
+        let paragraphBreak = body.lines.contains { $0.line == .blank } ? quotedParagraphBreak() : AttributedString()
         rows = body.lines.enumerated().map { row, entry in
             switch entry.line {
             case .blank:
-                return (entry.line, AttributedString(" "), nil)
+                return (entry.line, paragraphBreak, nil)
             case .text(let text):
                 return (entry.line, lists?.render(row: row, text, renderer: self) ?? quoteTextLine(text), nil)
             case .emptyLines(let count):
@@ -1570,6 +1573,26 @@ struct MarkdownRenderer: Sendable {
                 rows[row].text.mergeAttributes(container, mergePolicy: .keepNew)
             }
         }
+    }
+
+    /// A blank line of a quote's or an alert's body (`QuotedBodyLine.blank`,
+    /// nested quotes, a quoted list's loose items and an alert's
+    /// paragraphs alike): one space — still a line of the text (copy,
+    /// selection, search) — whose line box is the paragraph break's height
+    /// at this zoom (`BlockLayout.Spacing.quoteParagraphBreak`), in both
+    /// spacings (`BodyLeading.Kind.paragraphBreak` takes no line). The
+    /// window, the measurer and print's model (`printedQuotedBody`) read
+    /// this one line.
+    private func quotedParagraphBreak() -> AttributedString {
+        let height = BlockLayout.Spacing.quoteParagraphBreak(fontScale: fontScale)
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = height
+        style.maximumLineHeight = height
+        var line = AttributedString(" ")
+        if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+            line.mergeAttributes(container, mergePolicy: .keepNew)
+        }
+        return line
     }
 
     /// A heading of a quote's or an alert's body (`QuotedBodyLine.heading`)

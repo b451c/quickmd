@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import PDFKit
 
 // MARK: - Body spacing (Settings ▸ Fonts ▸ Spacing, #67, D37)
 
@@ -559,6 +560,145 @@ final class BodySpacingTests: XCTestCase {
             for (new, old) in pairs {
                 XCTAssertEqual(new.string, old.string, "@\(zoom)")
             }
+        }
+    }
+
+    // MARK: - A quote's paragraph break (D57)
+
+    /// Quotes and alerts with a paragraph break (a blank `>` line): plain, an
+    /// alert, a nested quote, a quoted list's loose items, a break of two
+    /// blank lines, one next to a heading.
+    private static let quoteBreaksDocument = """
+        > A quote's first paragraph, long enough to wrap onto a second line at the narrow width.
+        >
+        > Its second paragraph.
+
+        > [!NOTE]
+        > An alert's first paragraph.
+        >
+        > Its second paragraph.
+
+        > > A nested quote's first paragraph.
+        > >
+        > > Its second paragraph.
+
+        > - A quoted list's first item
+        >
+        > - Its second item, loose
+
+        > Two blank lines are one break.
+        >
+        >
+        > After them.
+
+        > Text above a heading.
+        >
+        > ## A heading
+        >
+        > Text below it.
+        """
+
+    /// A quote's or an alert's paragraph break — its blank `>` line, in a
+    /// nested quote and between a quoted list's loose items alike — is one
+    /// rhythm unit at every zoom step, on whole points (14 pt at 100 %, 18 at
+    /// 125 %, 28 at 200 %), in both spacings (D57); next to a heading it
+    /// still takes no height. Until D57 the blank line had no font and was
+    /// TextKit's default font's 14 pt at every zoom. In Comfortable every line
+    /// of the bodies still starts on a whole point.
+    func testAQuotesParagraphBreakIsOneUnitAtEveryZoom() {
+        for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
+            let unit = (14 * zoom).rounded()
+            XCTAssertEqual(BlockLayout.Spacing.quoteParagraphBreak(fontScale: zoom), unit, "@\(zoom)")
+            for spacing in BodySpacing.allCases {
+                let rows = shown(Self.quoteBreaksDocument, spacing, zoom: zoom)
+                XCTAssertEqual(rows.count, 6, "@\(zoom)")
+                var breaks = 0, collapsed = 0
+                for (block, string) in rows {
+                    let label = "\(spacing) @\(zoom) \(block.content)"
+                    for line in lines(of: string, width: 300 * zoom) where line.text.isEmpty {
+                        if line.fragment.height < 1 {
+                            collapsed += 1
+                        } else {
+                            XCTAssertEqual(line.fragment.height, unit, label)
+                            breaks += 1
+                        }
+                    }
+                    guard spacing == .comfortable else { continue }
+                    // Whole points — less the 0.01 pt a collapsed blank line
+                    // next to a heading keeps (`QuotedHeading.collapsedLine`).
+                    for line in lines(of: string, width: 300 * zoom) {
+                        XCTAssertEqual(line.fragment.minY, line.fragment.minY.rounded(), accuracy: 0.05,
+                                       "\(line.text) \(label)")
+                    }
+                }
+                XCTAssertEqual(breaks, 5, "\(spacing) @\(zoom)")
+                XCTAssertEqual(collapsed, 2, "the blank lines next to the heading \(spacing) @\(zoom)")
+            }
+        }
+    }
+
+    /// The measurer and the view agree on every row with a paragraph break,
+    /// at 70 %, 100 %, 125 % and 200 %, in both spacings: a quote's row is its
+    /// string's height plus the quote's padding, an alert's the same chrome
+    /// in both spacings.
+    func testTheMeasurerAgreesWithTheViewOnAQuotesBreaks() {
+        var alertChrome: [String: CGFloat] = [:]
+        for spacing in BodySpacing.allCases {
+            let theme = theme(spacing)
+            for zoom in [0.7, 1.0, 1.25, 2.0] as [CGFloat] {
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(Self.quoteBreaksDocument)
+                let width = 500 * zoom
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                           contentWidth: width, math: math)
+                for (index, block) in blocks.enumerated() {
+                    guard let string = measured.converted[block.id] else { continue }
+                    let label = "\(spacing) @\(zoom) \(block.content)"
+                    switch block.content {
+                    case .blockquote(_, let level):
+                        let body = BlockLayout.Quote.bodyWidth(contentWidth: width, level: level, listInset: 0)
+                        XCTAssertEqual(measured.table.heights[index],
+                                       Self.drawnHeight(string, width: body) + 2 * BlockLayout.Quote.verticalPadding,
+                                       label)
+                    case .alert:
+                        let body = Self.drawnHeight(string, width: BlockLayout.Alert.bodyWidth(contentWidth: width))
+                        let key = "\(zoom)"
+                        if let chrome = alertChrome[key] {
+                            XCTAssertEqual(measured.table.heights[index] - body, chrome, label)
+                        } else {
+                            alertChrome[key] = measured.table.heights[index] - body
+                        }
+                    default:
+                        continue
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(alertChrome.count, 4)
+    }
+
+    /// On paper the break is the window's share of print's text size: 12 pt
+    /// between the two paragraphs' lines beyond a line's own step (14 pt × 12
+    /// / 14), in a quote and an alert, two blank lines too (D57). Until then a
+    /// line of 12 pt text in the theme's font sat between print's run gaps:
+    /// 23 pt, near two units where the window keeps one.
+    @MainActor
+    func testPrintKeepsTheQuotesBreakShare() async throws {
+        XCTAssertEqual(BlockLayout.QuotedHeading.printedParagraphBreak,
+                       14 * BlockLayout.QuotedHeading.printedScale - 2 * BlockLayout.QuotedHeading.printedRunGap)
+        let markdown = "> Pa1x one\\\n> Pb1x two\n\n> Pa2x one\n>\n> Pb2x two\n\n> [!NOTE]\n> Pa3x one\n>\n> Pb3x two"
+            + "\n\n> Pa4x one\n>\n>\n> Pb4x two\n"
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        let pdf = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document).flatMap(PDFDocument.init(data:)))
+        func step(_ pair: Int) throws -> CGFloat {
+            let above = try XCTUnwrap(pdf.findString("Pa\(pair)x", withOptions: []).first)
+            let below = try XCTUnwrap(pdf.findString("Pb\(pair)x", withOptions: []).first)
+            let page = try XCTUnwrap(above.pages.first)
+            return above.bounds(for: page).minY - below.bounds(for: page).minY
+        }
+        let line = try step(1)
+        XCTAssertGreaterThan(line, 10)
+        for pair in 2...4 {
+            XCTAssertEqual(try step(pair) - line, 12, accuracy: 0.01, "pair \(pair)")
         }
     }
 

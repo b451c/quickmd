@@ -421,6 +421,18 @@ enum BlockLayout {
         /// `quoteBody`'s stack spacing between runs.
         static let printedRunGap: CGFloat = 4
 
+        /// A quote's or an alert's paragraph break on paper (a blank `>`
+        /// line, `PrintedQuoteLine.blank`): the window's at print's 1.0 zoom
+        /// (`Spacing.quoteParagraphBreak`, one unit) at print's text size,
+        /// 12 pt between the two paragraphs' lines — less the stack's gap on
+        /// either side of it: 4 pt of its own (D57). Until then a line of
+        /// print's 12 pt text in the theme's font (15 pt) and the gaps: 23 pt
+        /// between the lines, near two of print's units where the window
+        /// keeps one.
+        static var printedParagraphBreak: CGFloat {
+            max(0, Spacing.quoteParagraphBreak(fontScale: 1) * printedScale - 2 * printedRunGap)
+        }
+
         /// A blank line next to a quoted heading takes this height (and
         /// none on paper): the heading's air is the pair's, whatever blank
         /// `>` lines the source has around it

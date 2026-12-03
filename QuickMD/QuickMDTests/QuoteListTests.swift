@@ -78,7 +78,9 @@ final class QuoteListTests: XCTestCase {
                              (attributes[.kern] as? CGFloat).map { String(format: "k%.3f", $0) } ?? "",
                              attributes[.strikethroughStyle] == nil ? "" : "strike"].joined(separator: "|"))
             }
-            result.append("\(line ?? "") @ \(style.map { String(format: "%.3f/%.3f", $0.firstLineHeadIndent, $0.headIndent) } ?? "-") \(runs.joined(separator: " "))")
+            // A fixed line box (a quote's paragraph break, D57) is part of what is drawn.
+            let box = style.map { $0.maximumLineHeight > 0 ? String(format: " box %.2f", $0.maximumLineHeight) : "" } ?? ""
+            result.append("\(line ?? "") @ \(style.map { String(format: "%.3f/%.3f", $0.firstLineHeadIndent, $0.headIndent) } ?? "-")\(box) \(runs.joined(separator: " "))")
         }
         return result
     }
@@ -316,7 +318,8 @@ final class QuoteListTests: XCTestCase {
     /// inline Markdown (the pre-1.17 rule, written out here as the oracle)
     /// — but a fenced block, a rule line and a heading, which 1.17 draws as
     /// code, as a rule (`testARuleInAQuoteIsDrawnAsARule`) and as a heading
-    /// (`HeadingsInQuotesTests`).
+    /// (`HeadingsInQuotesTests`), and a blank line, whose space has the
+    /// paragraph break's line box since D57 (one unit: 14 pt at 100 %).
     func testAQuoteWithoutAListLineIsUnchanged() throws {
         for markdown in ["> plain text\n> on two lines\n>\n> #not a heading\n>\n> --- x",
                          "> **bold** and `code`  \n> after a hard break", "> [!WARNING]\n> careful\n>\n> really",
@@ -341,7 +344,15 @@ final class QuoteListTests: XCTestCase {
         let shownLines = MarkdownRenderer.quotedBodyLines(content)
         for (index, line) in shownLines.enumerated() {
             switch line {
-            case .blank: result.append(AttributedString(" "))
+            case .blank:
+                // Since D57 the paragraph break's own line box, one unit
+                // (14 pt here): still a space.
+                var blank = AttributedString(" ")
+                let style = NSMutableParagraphStyle()
+                style.minimumLineHeight = 14
+                style.maximumLineHeight = 14
+                blank.mergeAttributes(try! AttributeContainer([.paragraphStyle: style], including: \.appKit))
+                result.append(blank)
             case .text(let text): result.append(renderer.renderInline(text))
             case .emptyLines(let count): result.append(renderer.emptyLines(count))
             case .displayMath(let latex):

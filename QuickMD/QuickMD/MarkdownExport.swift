@@ -825,7 +825,10 @@ struct PrintableBlockquoteView: View {
                     id: \.offset) { _, line in
                 switch line {
                 case .blank:
-                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                    // The paragraph break: the window's share of print's
+                    // text size (D57), whatever the theme's font; no width
+                    // of its own (the box stays as wide as its text).
+                    Color.clear.frame(width: 0, height: BlockLayout.QuotedHeading.printedParagraphBreak)
                 case .text(let text):
                     PrintedTextBlock(attributed: text, column: maxWidth) {
                         PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
@@ -896,7 +899,10 @@ struct PrintableAlertView: View {
                     id: \.offset) { _, line in
                 switch line {
                 case .blank:
-                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                    // The paragraph break: the window's share of print's
+                    // text size (D57), whatever the theme's font; no width
+                    // of its own (the box stays as wide as its text).
+                    Color.clear.frame(width: 0, height: BlockLayout.QuotedHeading.printedParagraphBreak)
                 case .text(let text):
                     PrintedTextBlock(attributed: text,
                                      column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)) {
