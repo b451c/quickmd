@@ -815,6 +815,50 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(bodies("> - a\n>   ```\n>   x\n> b\nlazy").first?.last, .text("b lazy"))
     }
 
+    /// A definition line WITHOUT `>` inside a quote's fence (R1): no lazy
+    /// line goes on with a fence, so the quote ends there and the line is
+    /// a definition of its own (CommonMark); the `>` lines after it are a
+    /// new quote. The pre-pass took the definition out and ended its quote;
+    /// the block loop never saw the line and went on with the quote — the
+    /// fence's code ran on into the second quote ("x", "y" one box, a
+    /// footnote reference in it literal code, its note listed with no back
+    /// link). Release 8521de0 merged the two quotes the same way (as text).
+    /// A link definition never ends a quote's open paragraph: there it is
+    /// lazy text, `[r]` undefined (CommonMark: a definition cannot
+    /// interrupt a paragraph) — unchanged. A footnote definition does end
+    /// it (it may interrupt a paragraph, the pre-pass's rule).
+    func testADefinitionWithoutAMarkerEndsAQuotesFence() throws {
+        typealias Line = MarkdownRenderer.QuotedBodyLine
+        let a = "> ```\n> x\n[r]: http://lz\n> [s]: http://s\n> y\n> ```\n\n[r] [s]"
+        XCTAssertEqual(bodies(a), [[.code(lines: ["x"], language: "")],
+                                   [.text("y"), .code(lines: [], language: "")]])
+        XCTAssertEqual(String(try shown(a).last?.string ?? ""), "r s", "both defined")
+        for (head, indent) in [("", ""), ("> [!TIP]\n", ""), ("> - i\n", "  ")] {
+            for definition in ["[r]: http://lz", "[^n]: N"] {
+                let markdown = head + "> \(indent)```\n> \(indent)x\n\(definition)\n> \(indent)y[^n]\n\n[r]\n\n[^n]: M"
+                let shownBlocks = try shown(markdown).map(\.string)
+                let quotes = bodies(markdown)
+                XCTAssertEqual(quotes.count, 2, markdown.debugDescription)
+                XCTAssertEqual(quotes.first?.last, .code(lines: ["x"], language: ""), markdown.debugDescription)
+                XCTAssertTrue(shownBlocks.contains { $0.trimmingCharacters(in: .whitespaces) == "y¹" },
+                              "\(markdown.debugDescription): the reference cites, \(shownBlocks)")
+                XCTAssertEqual(shownBlocks.last?.components(separatedBy: "↩").count, 2,
+                               "\(markdown.debugDescription): the note has its back link, \(shownBlocks)")
+            }
+        }
+        // B as the review gave it: two notes, both cited, in order.
+        let b = "> ```\n> x\n[r]: http://lz\n> y[^b]\n\na[^a]\n\n[^a]: A\n[^b]: B"
+        let notes = try XCTUnwrap(try shown(b).last?.string)
+        XCTAssertTrue(notes.contains("1. B") && notes.contains("2. A"), notes)
+        XCTAssertEqual(notes.components(separatedBy: "↩").count, 3, notes)
+        // A link definition is lazy text in a quote's paragraph.
+        let paragraph = "> a\n[r]: u\n> b\n\n[r]"
+        XCTAssertEqual(bodies(paragraph), [[.text("a [r]: u b")]])
+        XCTAssertEqual(try shown(paragraph).last?.string, "[r]", "not defined")
+        // A footnote definition ends it, in both passes.
+        XCTAssertEqual(bodies("> a\n[^n]: N\n> b\n\nc[^n]"), [[.text("a")], [.text("b")]])
+    }
+
     /// The same around a paragraph drawn as display formulas: a body with
     /// one is ONE join too, the formula paragraph standing in it
     /// (`joinedAroundBlocks`), so an item's later paragraph after a blank

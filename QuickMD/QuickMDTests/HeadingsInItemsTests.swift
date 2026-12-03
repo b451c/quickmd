@@ -585,6 +585,7 @@ final class HeadingsInItemsTests: XCTestCase {
     /// three and four, `testTheRoundTwoExceptionAgreesAndDrawsAsRelease`).
     func testBothPassesOwnEveryLineAlike() {
         var checked = 0
+        var quoteLines = 0
         for markdown in NestingMix.fixtures + NestingMix.documents(1_200) + NestingMix.quoteDocuments(400) {
             let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
             // Both read every line from the first one past the front matter.
@@ -593,9 +594,15 @@ final class HeadingsInItemsTests: XCTestCase {
                 return XCTFail("line \(disagreement.line): pre-pass \(disagreement.prePass), block loop "
                                + "\(disagreement.loop) in\n\(markdown)")
             }
+            if let line = NestingMix.firstQuoteGroupDisagreement(trace) {
+                return XCTFail("line \(line): the passes group it with the quote line before it differently in\n"
+                               + markdown)
+            }
             checked += trace.loop.count
+            quoteLines += trace.loopQuoteGroups.count
         }
         XCTAssertGreaterThan(checked, 10_000)
+        XCTAssertGreaterThan(quoteLines, 1_000, "quote lines compared")
     }
 
     /// The definition list's blocks of `markdown` as drawn (the footnote
@@ -1256,6 +1263,13 @@ private enum NestingMix {
         "- a\n  > b  \n  > ```\n  > x  \n  > ```\n  > c\\\n  > d<br>\n  > ***\nlazy\n  ```\n  e\ntop\n  ```",
         "> ~~~\n> ```\n> ~~~\n> ```\n- x\n  ~~~\n  y\ntop\n  ~~~",
         "- a\n  > ```\n  > x\nlazy\n  > y\n- b",
+        // A definition without `>` in a quote's fence ends the quote (R1).
+        "> ```\n> x\n[r]: http://lz\n> [s]: http://s\n> y\n> ```\n\n[r] [s]",
+        "- i\n  > ```\n  > x\n[r]: http://lz\n  > y\n- j",
+        "- o\n  - i\n    > ```\n    > x\n  [r]: http://lz\n    > y\n  - j",
+        "- i\n  > ```\n  > x\n[^n]: N\n  > y\n- j\n\nc[^n]",
+        // A quoted item's fence ends where its item does (R3).
+        "> - a\n>   ```\n>   x\n> b\n- c\n  > - d\n  >   ```\n  > e\n  - f",
     ]
 
     static let pieces: [[String]] = [
@@ -1337,6 +1351,19 @@ private enum NestingMix {
     }
 
     /// The first source line where the two nestings' open items differ.
+    /// The first line both passes read into a quote group whose grouping
+    /// with the quote line before it (both passes read that one too)
+    /// differs: one pass ends the quote between them, the other does not.
+    static func firstQuoteGroupDisagreement(_ trace: MarkdownBlockParser.NestingTrace) -> Int? {
+        let lines = trace.prePassQuoteGroups.keys.filter { trace.loopQuoteGroups[$0] != nil }.sorted()
+        for (previous, line) in zip(lines, lines.dropFirst()) {
+            let prePass = trace.prePassQuoteGroups[line] == trace.prePassQuoteGroups[previous]
+            let loop = trace.loopQuoteGroups[line] == trace.loopQuoteGroups[previous]
+            if prePass != loop { return line }
+        }
+        return nil
+    }
+
     static func firstDisagreement(_ trace: MarkdownBlockParser.NestingTrace)
         -> (line: Int, prePass: [ListNesting.Owner], loop: [ListNesting.Owner])? {
         for line in trace.loop.keys.sorted() {

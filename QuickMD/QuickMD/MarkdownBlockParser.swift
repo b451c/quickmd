@@ -196,6 +196,9 @@ struct MarkdownBlockParser: Sendable {
         let allNextMath = Self.nextMathLines(allLines)
         // A link definition cannot interrupt a paragraph (`DefinitionPlacement`).
         var placement = DefinitionPlacement()
+        #if DEBUG
+        placement.trace = nestingTrace
+        #endif
         // The source line after the last one a link definition took: its
         // destination or title may stand on the lines below it
         // (`linkDefinitionLines`).
@@ -217,6 +220,15 @@ struct MarkdownBlockParser: Sendable {
         // read from (`ListNesting.definition`), so the block loop tells the
         // nesting the same where it reports the lines this pass took out.
         var linkDefinitionStarts = Set<Int>()
+        // Where a definition this pass took out (a line without `>`) ended an
+        // open quote (`DefinitionPlacement.definition`): the index in `lines`
+        // of the line kept next. The block loop never sees the definition's
+        // line, so it ends the quote's group there too — `> ```⏎> x⏎[r]: u⏎
+        // > y` is two quotes, `[r]` defined between them (CommonMark: no
+        // lazy line goes on with a fence; a footnote definition interrupts a
+        // paragraph, GitHub). A link definition never ends a quote's open
+        // paragraph: there it is lazy text (`linkDefinitionText`).
+        var quoteEndsBefore = Set<Int>()
         // A link definition: the FIRST of a label wins (CommonMark, GitHub),
         // character references in the destination decoded, as in an inline
         // link's (`InlineSyntaxScanner.unescaped`). False when `text` is none.
@@ -487,6 +499,7 @@ struct MarkdownBlockParser: Sendable {
         for originalIndex in firstContentLine..<allLines.count {
             #if DEBUG
             nestingTrace?.prePass[originalIndex] = definitionNesting.items.map(\.owner)
+            placement.tracedLine = originalIndex
             #endif
             let line = allLines[originalIndex]
             // A line a link definition took (its destination or title): gone
@@ -687,10 +700,12 @@ struct MarkdownBlockParser: Sendable {
                 // (`FootnoteDefinitionBody`), so the trailing white space the
                 // marker line dropped comes back: two spaces are a hard break.
                 let trailing = line.reversed().prefix(while: { $0 == " " || $0 == "\t" })
+                let quoteWasOpen = placement.inQuote
                 startFootnote(id: ReferenceLabel.normalized(footnote.id),
                               firstLine: String(footnote.content) + String(trailing), at: originalIndex,
                               column: regionTake)
                 placement.definition()
+                if quoteWasOpen { quoteEndsBefore.insert(lines.count) }
             } else if !inListRegion, let text = placement.footnoteDefinitionText(trimmed),
                       let match = Self.footnoteDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                       let idRange = Range(match.range(at: 1), in: text),
@@ -720,6 +735,7 @@ struct MarkdownBlockParser: Sendable {
                       defineLink(definition.text) {
                 linkDefinitionEnd = originalIndex + 1 + definition.extraLines
                 footnoteNumbering.note("")
+                let quoteWasOpen = placement.inQuote
                 if placement.definitionTaken(trimmed) {
                     // A quote's line, kept as a marker: the quote's block, on
                     // the run's first line (`inQuoteRun`).
@@ -733,6 +749,7 @@ struct MarkdownBlockParser: Sendable {
                     // with its paragraph (`ListNesting.definition`).
                     definitionNesting.definition(startingAt: line, sourceLine: originalIndex)
                     linkDefinitionStarts.insert(originalIndex)
+                    if quoteWasOpen, !placement.inQuote { quoteEndsBefore.insert(lines.count) }
                 }
             } else {
                 lines.append(line)
@@ -1082,6 +1099,10 @@ struct MarkdownBlockParser: Sendable {
         // `footnoteContinuations`): a lazy one at the margin keeps the item
         // the definition is in open, as in the pre-pass (rev-hi 3: the
         // loop's nesting closed it, the pre-pass's kept it open).
+        #if DEBUG
+        // The quote groups the quote branch read (`NestingTrace`).
+        var tracedQuoteGroup = 0
+        #endif
         func hearRemovedLine(_ removed: Int) {
             #if DEBUG
             nestingTrace?.loop[removed] = nesting.items.map(\.owner)
@@ -1625,6 +1646,13 @@ struct MarkdownBlockParser: Sendable {
                     // the group starts at its first line of text.
                     var groupSourceLine: Int?
                     let groupLevel = level
+                    #if DEBUG
+                    tracedQuoteGroup += 1
+                    /// The line `i` is read into this group (`NestingTrace`).
+                    func traceGroupLine() { nestingTrace?.loopQuoteGroups[lineMap[i]] = tracedQuoteGroup }
+                    #else
+                    func traceGroupLine() {}
+                    #endif
                     var groupLines: [String] = []
                     var tip = QuoteTip()
                     // A line of the group itself. A line of a comment block
@@ -1636,6 +1664,7 @@ struct MarkdownBlockParser: Sendable {
                     // Before the alert marker such a blank counts for nothing
                     // (GitHub: `> <!-- x -->⏎> [!NOTE]⏎> body` is a note).
                     func takeGroupLine(_ content: String) {
+                        traceGroupLine()
                         groupSourceLine = groupSourceLine ?? lineMap[i]
                         guard let comment = tip.take(content) else {
                             groupLines.append(content)
@@ -1657,6 +1686,9 @@ struct MarkdownBlockParser: Sendable {
                     i += 1
 
                     while i < lines.count {
+                        // A definition the pre-pass took out ended the quote
+                        // before this line (`quoteEndsBefore`).
+                        if quoteEndsBefore.contains(i) { break }
                         // The group's comment runs on past the group's end
                         // when this line or a later one holds its `-->` (the
                         // rule for items, `CommentBlockReader.endsBefore`):
@@ -1691,6 +1723,7 @@ struct MarkdownBlockParser: Sendable {
                                                        references: referenceDefinitions)
                             else { break }
                             groupLines.append(Self.lazyQuoteLine(lines[i]))
+                            traceGroupLine()
                             groupSourceLine = groupSourceLine ?? lineMap[i]
                             tip.takeLazy()
                             i += 1
@@ -1733,6 +1766,7 @@ struct MarkdownBlockParser: Sendable {
                             } else {
                                 // Read trimmed above, kept with its hard break.
                                 groupLines.append(Self.lazyQuoteLine(Self.quoteLineText(nextScanner, of: lines[i])))
+                                traceGroupLine()
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
                                 tip.takeLazy()
                             }
@@ -3097,6 +3131,14 @@ struct MarkdownBlockParser: Sendable {
     final class NestingTrace {
         fileprivate(set) var prePass: [Int: [ListNesting.Owner]] = [:]
         fileprivate(set) var loop: [Int: [ListNesting.Owner]] = [:]
+        /// The quote group each line of a quote's body is read into: the
+        /// pre-pass's (`DefinitionPlacement.quoteLine`) and the block loop's
+        /// (one number per group its quote branch reads). The numbers are
+        /// each pass's own: two lines both passes read are compared as "in
+        /// the same group or not" (a definition the pre-pass took out ended
+        /// its quote and the block loop went on with it, R1).
+        fileprivate(set) var prePassQuoteGroups: [Int: Int] = [:]
+        fileprivate(set) var loopQuoteGroups: [Int: Int] = [:]
     }
 
     /// Runs `body` with the nesting traced on this thread.
@@ -4687,7 +4729,19 @@ struct MarkdownBlockParser: Sendable {
         /// and which group it is. Nil for any other line. The footnote
         /// numbering reads a quote through it (`FootnoteNumbering
         /// .keepQuoted`), so a reference is read where the quote draws it.
-        private(set) var quoteLine: (text: String, level: Int, group: Int)?
+        private(set) var quoteLine: (text: String, level: Int, group: Int)? {
+            didSet {
+                #if DEBUG
+                if let quoteLine { trace?.prePassQuoteGroups[tracedLine] = quoteLine.group }
+                #endif
+            }
+        }
+        #if DEBUG
+        /// Tests: the trace a quote line's group is recorded in and the
+        /// source line being read (`NestingTrace.prePassQuoteGroups`).
+        var trace: NestingTrace?
+        var tracedLine = 0
+        #endif
         /// Set by the pre-pass before each line, asked only while the quote
         /// is in a comment: the line or a later one holds a `-->`, so the
         /// comment runs on past the group's end (the block loop's rule).
