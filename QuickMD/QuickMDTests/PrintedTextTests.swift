@@ -444,53 +444,152 @@ final class PrintedTextTests: XCTestCase {
 
     /// What a print view may not put over its text, with or without the
     /// dot (a helper's body calls `clipShape(…)` bare): a clip, a mask, a
-    /// rounded corner, a group, an opacity or a blend mode. Each makes a
-    /// transparency group, and under each ImageRenderer's vector pass lost
-    /// the text's fill (measured 2026-12-03 on macOS 27.2.1 for the clips,
-    /// `.opacity(0.99)` and `.blendMode(.multiply)` over the five boxed
-    /// views: the same words in the box's ground or the accent at the same
-    /// offsets). A `.shadow` over them lost nothing then, so it is not here.
+    /// rounded corner, a group, an opacity, a blend mode or a blur. Measured
+    /// 2026-12-03 on macOS 27.2.1 over the five boxed views (quote, table,
+    /// code, placeholder, alert) at every offset: under the clips,
+    /// `.opacity(0.99)` and `.blendMode(.multiply)` ImageRenderer's vector
+    /// pass lost the text's fill (the same words in the box's ground or the
+    /// accent at the same offsets); under `.blur(radius: 0.01)` every word
+    /// of every boxed view left the PDF's text in every look (drawn as a
+    /// picture). `.shadow(color: .black.opacity(0.01), radius: 1)` and
+    /// `.colorMultiply(.white)` lost nothing then, so they are not here.
     private static let groupMaker = try? NSRegularExpression(
-        pattern: #"(?<![\w])(clipShape|clipped|mask|cornerRadius|compositingGroup|drawingGroup|opacity|blendMode)"#
-            + #"\s*[({]"#)
+        pattern: #"(?<![\w])(clipShape|clipped|mask|cornerRadius|compositingGroup|drawingGroup|opacity|blendMode|"#
+            + #"blur)\s*[({]"#)
 
-    /// The views and helpers declared OUTSIDE print's regions that clip or
-    /// group (by `groupMaker`): a function in an `extension View`, a type
-    /// that is a `View` or a `ViewModifier`. Its name, its file.
-    private static func groupingHelpers(in sources: [(file: String, source: String)]) -> [String: String] {
-        guard let maker = groupMaker else { return [:] }
-        func groups(_ text: Substring) -> Bool {
-            let string = String(text)
-            return maker.firstMatch(in: string, range: NSRange(string.startIndex..., in: string)) != nil
+    /// A name declared outside print's regions that a print view may not
+    /// use: a function, or a `View` / `ViewModifier` type; where it is
+    /// declared, and whether anything outside its file can reach it.
+    private struct Helper {
+        var files: Set<String>
+        let isType: Bool
+        /// Declared `private` / `fileprivate` (itself or inside a type or an
+        /// extension that is) everywhere it is declared: a use counts only in
+        /// those files.
+        var isFilePrivate: Bool
+
+        func reaches(_ file: String) -> Bool { !isFilePrivate || files.contains(file) }
+    }
+
+    /// Where `name` is used, never where it is declared or bound: a call
+    /// `name(` / `name {`, and for a type also `Name<…>(` and `Name.init` —
+    /// not `func name(`, `case .name(`, `let name {` or `var name {`.
+    private static func use(of name: String, isType: Bool) -> NSRegularExpression? {
+        let after = isType ? #"\b(?:\s*[({<]|\.init\b)"# : #"\b\s*[({]"#
+        return try? NSRegularExpression(
+            pattern: #"(?<!func )(?<!case )(?<!case \.)(?<!let )(?<!var )(?<![\w])"# + name + after)
+    }
+
+    /// The helpers declared OUTSIDE print's regions that clip or group, found
+    /// by source scan alone, by name:
+    /// - every function that returns a view — its declared result names a
+    ///   view type (`some View`, `AnyView`, any `…View`, `ModifiedContent`)
+    ///   or a type of the app that is a `View` — in any type, any extension
+    ///   (of any type) or at file level, whose body holds a `groupMaker` or
+    ///   uses a registered name;
+    /// - every type (`struct`, `class`, `enum`, `actor`) that is a `View` or
+    ///   a `ViewModifier` on its declaration line or on any `extension` line,
+    ///   whose declaration or extension bodies hold one or use a registered
+    ///   name;
+    /// repeated until no name is added (a helper that calls a helper that
+    /// clips is registered too). A function that returns no view cannot put
+    /// a group over a print view's text, so it is not followed: following
+    /// every function made every common name (`append`, `contains`, `begin`)
+    /// a helper through some window code's colour opacity. A `private` or
+    /// `fileprivate` helper counts only in its own file.
+    private static func groupingHelpers(in sources: [(file: String, source: String)]) -> [String: Helper] {
+        guard let maker = groupMaker,
+              let function = try? NSRegularExpression(pattern: #"(?<![\w])func\s+(\w+)"#),
+              let type = try? NSRegularExpression(
+                pattern: declarationPrefix + #"(?:struct|class|enum|actor)\s+(\w+)([^{]*)\{"#),
+              let extended = try? NSRegularExpression(
+                pattern: declarationPrefix + #"extension\s+(?:\w+\.)*(\w+)([^{]*)\{"#),
+              let noBody = try? NSRegularExpression(
+                pattern: #"\n\s*(?:@\w+\s+)*(?:func|var|let|init|case|subscript|typealias|struct|class|enum|"#
+                    + #"extension|protocol|\})\b"#)
+        else { return [:] }
+        /// One declared body: its name, kind, file, text and reach, and a
+        /// function's declared result.
+        struct Body {
+            let name: String, isType: Bool, file: String, text: String, isFilePrivate: Bool
+            var result = ""
         }
-        var helpers: [String: String] = [:]
-        let viewExtension = try? NSRegularExpression(pattern: declarationPrefix + #"extension\s+View\b[^{]*\{"#)
-        let function = try? NSRegularExpression(pattern: #"\bfunc\s+(\w+)"#)
-        let viewType = try? NSRegularExpression(
-            pattern: declarationPrefix + #"(?:struct|class)\s+(\w+)[^{:]*:([^{]*)\{"#)
+        var bodies: [Body] = []
+        var conforms = Set<String>()
         for (file, source) in sources {
             let regions = printRegions(of: source, file: file)
             func outside(_ index: String.Index) -> Bool { !regions.contains { $0.contains(index) } }
             let whole = NSRange(source.startIndex..., in: source)
-            for match in viewExtension?.matches(in: source, range: whole) ?? [] {
-                guard let range = Range(match.range, in: source), outside(range.lowerBound) else { continue }
-                let body = range.lowerBound..<bodyEnd(from: range.lowerBound, in: source)
-                for found in function?.matches(in: source, range: NSRange(body, in: source)) ?? [] {
-                    guard let name = Range(found.range(at: 1), in: source),
-                          let declared = Range(found.range, in: source) else { continue }
-                    let end = bodyEnd(from: declared.upperBound, in: source)
-                    if groups(source[declared.upperBound..<end]) { helpers[String(source[name])] = file }
+            /// Whether the declaration starting at `start` says `private` or
+            /// `fileprivate` on its own line.
+            func saysPrivate(_ start: String.Index) -> Bool {
+                let line = source[source.lineRange(for: start..<start)]
+                return line.range(of: #"\b(private|fileprivate)\b"#, options: .regularExpression) != nil
+            }
+            var privateScopes: [Range<String.Index>] = []
+            for pattern in [type, extended] {
+                for match in pattern.matches(in: source, range: whole) {
+                    guard let range = Range(match.range, in: source),
+                          let name = Range(match.range(at: 1), in: source),
+                          let header = Range(match.range(at: 2), in: source) else { continue }
+                    let open = source.index(before: range.upperBound)
+                    let body = open..<bodyEnd(from: open, in: source)
+                    let isFilePrivate = saysPrivate(range.lowerBound)
+                    if isFilePrivate { privateScopes.append(body) }
+                    guard outside(range.lowerBound) else { continue }
+                    if source[header].range(of: #"\b(View|ViewModifier)\b"#, options: .regularExpression) != nil {
+                        conforms.insert(String(source[name]))
+                    }
+                    bodies.append(Body(name: String(source[name]), isType: true, file: file,
+                                       text: String(source[body]), isFilePrivate: isFilePrivate))
                 }
             }
-            for match in viewType?.matches(in: source, range: whole) ?? [] {
+            for match in function.matches(in: source, range: whole) {
                 guard let range = Range(match.range, in: source), outside(range.lowerBound),
                       let name = Range(match.range(at: 1), in: source),
-                      let conformances = Range(match.range(at: 2), in: source),
-                      source[conformances].range(of: #"\b(View|ViewModifier)\b"#, options: .regularExpression) != nil
+                      let open = source[range.upperBound...].firstIndex(of: "{") else { continue }
+                // A requirement without a body (a protocol's) ends before the
+                // next declaration: no body of its own to read.
+                let signature = String(source[range.upperBound..<open])
+                guard noBody.firstMatch(in: signature, range: NSRange(signature.startIndex..., in: signature)) == nil
                 else { continue }
-                if groups(source[range.lowerBound..<bodyEnd(from: range.lowerBound, in: source)]) {
-                    helpers[String(source[name])] = file
+                let result = signature.range(of: "->").map { String(signature[$0.upperBound...]) } ?? ""
+                let isFilePrivate = saysPrivate(range.lowerBound)
+                    || privateScopes.contains { $0.contains(range.lowerBound) }
+                bodies.append(Body(name: String(source[name]), isType: false, file: file,
+                                   text: String(source[open..<bodyEnd(from: open, in: source)]),
+                                   isFilePrivate: isFilePrivate, result: result))
+            }
+        }
+        func holds(_ pattern: NSRegularExpression, _ text: String) -> Bool {
+            pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        }
+        func returnsView(_ result: String) -> Bool {
+            result.range(of: #"\b(\w*View|ModifiedContent)\b"#, options: .regularExpression) != nil
+                || result.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+                    .contains { conforms.contains(String($0)) }
+        }
+        var helpers: [String: Helper] = [:]
+        var uses: [(name: String, pattern: NSRegularExpression)] = []
+        var added = true
+        while added {
+            added = false
+            for body in bodies where body.isType ? conforms.contains(body.name) : returnsView(body.result) {
+                if let known = helpers[body.name],
+                   !known.isFilePrivate || (body.isFilePrivate && known.files.contains(body.file)) { continue }
+                guard holds(maker, body.text) || uses.contains(where: {
+                    helpers[$0.name]?.reaches(body.file) == true && holds($0.pattern, body.text)
+                }) else { continue }
+                if var known = helpers[body.name] {
+                    known.files.insert(body.file)
+                    known.isFilePrivate = known.isFilePrivate && body.isFilePrivate
+                    helpers[body.name] = known
+                } else {
+                    helpers[body.name] = Helper(files: [body.file], isType: body.isType,
+                                                isFilePrivate: body.isFilePrivate)
+                    if let pattern = use(of: body.name, isType: body.isType) { uses.append((body.name, pattern)) }
                 }
+                added = true
             }
         }
         return helpers
@@ -499,17 +598,28 @@ final class PrintedTextTests: XCTestCase {
     /// No printed view clips a shape over its text — the rule, by scan. In
     /// every print view (`printRegions`, over every Swift file of the app) a
     /// `clipShape`, `clipped`, `mask` or `cornerRadius` — or a group,
-    /// `compositingGroup` / `drawingGroup`, an `opacity` or a `blendMode`
-    /// (`groupMaker`), with or without the dot — may only shape a ground or
-    /// a line (a shape inside `.background` / `.overlay`) or a colour, never
-    /// a view that holds `Text`; nor may a print view use a view or helper
-    /// declared elsewhere that does (`groupingHelpers`). Under one,
-    /// ImageRenderer's vector pass can print the text in
-    /// another colour (1.16.0 printed white or missing text in tables,
-    /// quotes, alerts and code blocks; the outcome pin is
-    /// `PrintedViewInkTests`). Each allowed clip is in `allowedClips` with
-    /// its reason; a new one fails with what to do, and so does a listed one
-    /// that is gone.
+    /// `compositingGroup` / `drawingGroup`, an `opacity`, a `blendMode` or a
+    /// `blur` (`groupMaker`), with or without the dot — may only shape a
+    /// ground or a line (a shape inside `.background` / `.overlay`) or a
+    /// colour, never a view that holds `Text`. Nor may a print view call a
+    /// function, or use a type, declared outside print that has one at any
+    /// depth (`groupingHelpers`): a function whose declared result is a view,
+    /// in any type, extension or at file level; a type that is a `View` or a
+    /// `ViewModifier` on its declaration or on an extension line; a
+    /// `private` / `fileprivate` one only in its own file. Under one,
+    /// ImageRenderer's vector pass can print the text in another colour or
+    /// not at all (1.16.0 printed white or missing text in tables, quotes,
+    /// alerts and code blocks; the outcome pin is `PrintedViewInkTests`).
+    /// Each allowed clip or use is in `allowedClips` with its reason; a new
+    /// one fails with what to do, and so does a listed one that is gone.
+    ///
+    /// A source scan, by name: it does not see a clipped view held in a
+    /// property or a closure (`var boxed: some View`, a helper passed as a
+    /// value, `.modifier(.init(…))`) or returned by a function that does not
+    /// declare a view result, and it cannot tell two declarations of one name
+    /// apart — a print view that calls an unrelated function named like a
+    /// helper that clips fails too (a false alarm, resolved by listing that
+    /// use in `allowedClips`).
     func testNoPrintedViewClipsAShapeOverText() throws {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("QuickMD")
@@ -522,8 +632,8 @@ final class PrintedTextTests: XCTestCase {
             ($0.lastPathComponent, Self.withoutComments(try String(contentsOf: $0, encoding: .utf8)))
         }
         let helpers = Self.groupingHelpers(in: sources)
-        let uses = try helpers.keys.sorted().map {
-            ($0, try NSRegularExpression(pattern: #"(?<![\w])"# + $0 + #"\b\s*[({]"#))
+        let uses = try helpers.sorted { $0.key < $1.key }.map {
+            ($0.key, try XCTUnwrap(Self.use(of: $0.key, isType: $0.value.isType)))
         }
         var unexplained: [String] = []
         var scanned = Set<String>()
@@ -555,11 +665,12 @@ final class PrintedTextTests: XCTestCase {
                           !covered.contains(where: { $0.contains(range.lowerBound) }) else { continue }
                     unexplained.append(place(range))
                 }
-                for (name, use) in uses {
+                for (name, use) in uses where helpers[name]?.reaches(file) == true {
                     for match in use.matches(in: source, range: NSRange(region, in: source)) {
-                        guard let range = Range(match.range, in: source) else { continue }
-                        unexplained.append(place(range) + " (uses `\(name)` of \(helpers[name] ?? "?"), which "
-                                           + "clips or groups)")
+                        guard let range = Range(match.range, in: source),
+                              !covered.contains(where: { $0.contains(range.lowerBound) }) else { continue }
+                        let declared = helpers[name]?.files.sorted().joined(separator: ", ") ?? "?"
+                        unexplained.append(place(range) + " (uses `\(name)` of \(declared), which clips or groups)")
                     }
                 }
             }
@@ -568,7 +679,7 @@ final class PrintedTextTests: XCTestCase {
                                               "ExportOptions.swift", "BlockHeightMeasurer.swift"]),
                       "the print views are found: \(scanned.sorted())")
         XCTAssertEqual(unexplained, [], """
-            A clip, mask, rounded corner, group, opacity or blend mode in a print view, or a view or helper that has \
+            A clip, mask, rounded corner, group, opacity, blend mode or blur in a print view, or a view or helper that has \
             one. Under one, ImageRenderer's vector pass can print \
             the text inside it in another colour or not at all (1.16.0: white or missing text in tables, quotes, \
             alerts and code blocks). If it wraps a view that holds Text, take it off and draw the rounded shape as \
