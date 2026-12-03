@@ -1153,6 +1153,11 @@ final class PrintedFormulaTests: XCTestCase {
         for (name, data) in [("one", one), ("many", many)] {
             XCTAssertFalse(PDFObjects.iccComponents(in: data).contains(1), "\(name): no grey profile")
         }
+        // A form's box is marked by fills of no area, painted with nothing:
+        // never ink a reader may paint as a dot (Ghostscript does).
+        let marks = PDFObjects.fillsOfNoArea(in: many)
+        XCTAssertFalse(marks.isEmpty, "the forms' boxes are marked")
+        XCTAssertEqual(marks.filter { $0 != 0 }.count, 0, "every mark at alpha 0")
         let typeset = try inline("x^2 + y^2")
         var drawn = 0
         for page in try pages(many) {

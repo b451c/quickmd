@@ -1683,6 +1683,11 @@ final class MathEngineTests: XCTestCase {
             XCTAssertLessThanOrEqual(written, twice.forms, "\(kind): each form written once")
             XCTAssertEqual(PDFObjects.forms(in: thrice.data), written, "\(kind): drawn a third time, written once")
             XCTAssertEqual(PDFObjects.fontNames(in: twice.data), [], "\(kind): no font, no text")
+            // Each form's box is marked by fills of no area, painted with
+            // nothing: never ink a reader may paint as a dot (Ghostscript does).
+            let marks = PDFObjects.fillsOfNoArea(in: twice.data)
+            XCTAssertFalse(marks.isEmpty, "\(kind): the forms' boxes are marked")
+            XCTAssertEqual(marks.filter { $0 != 0 }.count, 0, "\(kind): every mark at alpha 0")
             let paths = try Self.printed(typeset, copies: 2, forms: false)
             XCTAssertEqual(paths.forms, 0, "\(kind): no forms unless asked")
             XCTAssertEqual(PDFObjects.forms(in: paths.data), 0, "\(kind): paths, no form")

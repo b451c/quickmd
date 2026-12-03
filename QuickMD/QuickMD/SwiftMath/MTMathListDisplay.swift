@@ -348,20 +348,34 @@ public class MTDisplay:NSObject {
             // pixels where a glyph touches it (the top of an "o") came out
             // lighter than the path's. Two marks of no area at the corners of
             // the air keep it in the form's box, so the form is the path's
-            // picture. Never a clear fill of the box: PDFKit reads a filled
-            // rectangle as a rule between words and broke the page's text
-            // around a formula ("finally the record. … for").
-            let marked = CGMutablePath()
-            marked.addPath(outline)
-            for corner in [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.maxY)] {
-                marked.move(to: corner)
-                marked.addLine(to: corner)
-            }
+            // picture — painted with nothing (`cornerMarks`). Never a clear
+            // fill of the box: PDFKit reads a filled rectangle as a rule
+            // between words and broke the page's text around a formula
+            // ("finally the record. … for").
             drawing.translateBy(x: -box.minX, y: -box.minY)
+            drawing.saveGState()
+            drawing.setFillColor(color.copy(alpha: 0) ?? color)
+            drawing.addPath(Self.cornerMarks(of: box))
+            drawing.fillPath()
+            drawing.restoreGState()
             drawing.setFillColor(color)
-            drawing.addPath(marked)
+            drawing.addPath(outline)
             drawing.fillPath()
             return Form(layer: layer, offset: box.origin)
+        }
+
+        /// Two marks of no area at the lower-left and upper-right corners of
+        /// `box`: filled, they give a form drawn in a PDF context that box
+        /// (Core Graphics boxes a form to what is drawn in it). Fill them at
+        /// alpha 0, never in ink: the PDF rules let a reader paint a filled
+        /// path of no area as one device pixel (Ghostscript does).
+        static func cornerMarks(of box: CGRect) -> CGPath {
+            let marks = CGMutablePath()
+            for corner in [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.maxY)] {
+                marks.move(to: corner)
+                marks.addLine(to: corner)
+            }
+            return marks
         }
     }
     

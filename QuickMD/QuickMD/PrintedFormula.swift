@@ -684,18 +684,20 @@ enum PrintedFormula {
             guard !printedOnce.insert(key).inserted,
                   let layer = CGLayer(context, size: typeset.size, auxiliaryInfo: nil),
                   let drawing = layer.context else { return nil }
-            // The form's box is the formula's image (two marks of no area at
-            // its corners: the PDF context boxes a form to what is drawn in
-            // it), marked in the formula's own ink — sRGB, as the page's text:
-            // the context's default grey would add its profile to the file.
-            if let ink = typeset.display.textColor?.cgColor { drawing.setFillColor(ink) }
-            let marks = CGMutablePath()
-            for corner in [CGPoint.zero, CGPoint(x: typeset.size.width, y: typeset.size.height)] {
-                marks.move(to: corner)
-                marks.addLine(to: corner)
+            // The form's box is the formula's image: two marks of no area at
+            // its corners (the PDF context boxes a form to what is drawn in
+            // it), painted with nothing — the formula's own ink at alpha 0
+            // (sRGB, as the page's text: the context's default grey would add
+            // its profile to the file). Opaque, a reader may paint each as a
+            // device pixel (Ghostscript does: a dot at two corners of every
+            // repeated formula).
+            if let ink = typeset.display.textColor?.cgColor {
+                drawing.saveGState()
+                drawing.setFillColor(ink.copy(alpha: 0) ?? ink)
+                drawing.addPath(MTDisplay.GlyphForms.cornerMarks(of: CGRect(origin: .zero, size: typeset.size)))
+                drawing.fillPath()
+                drawing.restoreGState()
             }
-            drawing.addPath(marks)
-            drawing.fillPath()
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: drawing, flipped: false)
             MathFormula.drawUpright(typeset.display, in: drawing, asPaths: true)
