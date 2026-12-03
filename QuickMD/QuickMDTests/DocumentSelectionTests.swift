@@ -1309,11 +1309,26 @@ final class SelectionAcrossCutTests: XCTestCase {
         }
     }
 
-    /// A code chip and a search hit on the lines at a cut keep their rects
-    /// (both are filled around their glyphs by `lineGlyphRects`): the uncut
-    /// text's, with the selection running through the cut.
+    /// Paints the document selection as `SelfSizingTextView` does (that class
+    /// is not compiled into this target).
+    private final class SelectionPaintingView: NSTextView {
+        override func drawBackground(in rect: NSRect) {
+            super.drawBackground(in: rect)
+            (layoutManager as? DocumentSelectionLayoutManager)?.drawSelection(in: rect, of: self)
+        }
+    }
+
+    /// A code chip on each line at a cut — at the end of item 30, at the
+    /// start of item 31 — under a selection through the cut, as drawn: the
+    /// chip's own fill is clipped out by the selection
+    /// (`fillOutsideSelection`, whose holes are the widened rects), so the
+    /// chip shows the selection's colour; its fill does not grow (what shows
+    /// of it — an edge pixel AppKit leaves — is what shows without the
+    /// selection running through, and lies on the chip); past the chip, to
+    /// the line's edge, the selection's colour (the widened rect). Pixels at
+    /// 2×, both spacings.
     @MainActor
-    func testChipsAndSearchHitsAtACutKeepTheirRects() {
+    func testAChipAtACutIsClippedByTheWidenedSelection() {
         let markdown = (1...35).map { number -> String in
             switch number {
             case 30: return "- item 30 ends with `a chip`"
@@ -1321,30 +1336,71 @@ final class SelectionAcrossCutTests: XCTestCase {
             default: return "- item \(number)"
             }
         }.joined(separator: "\n")
+        let red = NSColor(srgbRed: 0.9, green: 0.1, blue: 0.1, alpha: 1)
         for spacing in BodySpacing.allCases {
             let drawn = rows(markdown, spacing, zoom: 1, width: 500)
             guard drawn.count == 2 else { return XCTFail("\(spacing)") }
-            let whole = uncut(drawn.map(\.string), separator: "\n")
-            func rects(_ string: NSAttributedString, joins: SelectionJoins, occurrence: Int) -> [[CGFloat]] {
-                let view = DrawnLines.laidOut(string, width: 500)
-                guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { return [] }
+            for (row, joins) in [(0, SelectionJoins.intoNext), (1, .fromPrevious)] {
+                // The chip in an unmistakable colour (the theme's grey is
+                // close to the selection's): what is red is the chip's fill.
+                let string = NSMutableAttributedString(attributedString: drawn[row].string)
+                let chip = (string.string as NSString).range(of: "a chip", options: row == 0 ? .backwards : [])
+                string.addAttribute(.backgroundColor, value: red, range: chip)
+                let view = SelectionPaintingView(frame: NSRect(x: 0, y: 0, width: 500, height: 10))
+                view.appearance = NSAppearance(named: .aqua)
+                view.configureForSelfSizing()
+                view.installDocumentSelectionLayoutManager()
+                view.textStorage?.setAttributedString(string)
+                guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager,
+                      let container = view.textContainer else { return XCTFail() }
+                layoutManager.ensureLayout(for: container)
+                view.frame.size.height = ceil(layoutManager.usedRect(for: container).height)
                 layoutManager.selectionCoveredRange = NSRange(location: 0, length: string.length)
-                layoutManager.selectionJoins = joins
-                let text = string.string as NSString
-                var range = text.range(of: "a chip")
-                if occurrence == 1 {
-                    range = text.range(of: "a chip", range: NSRange(location: NSMaxRange(range),
-                                                                     length: text.length - NSMaxRange(range)))
+                func render(_ joins: SelectionJoins) -> NSBitmapImageRep {
+                    layoutManager.selectionJoins = joins
+                    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1000,
+                                               pixelsHigh: Int(view.frame.height) * 2, bitsPerSample: 8,
+                                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                               colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                    rep.size = view.bounds.size
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    return rep
                 }
-                let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-                return layoutManager.lineGlyphRects(forGlyphRange: glyphs, origin: .zero).rects.map {
-                    [$0.minX, $0.width, $0.height]
+                let plain = render([]), rep = render(joins)
+                let glyphs = layoutManager.glyphRange(forCharacterRange: chip, actualCharacterRange: nil)
+                let line = layoutManager.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+                let box = layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
+                let label = "row \(row), \(spacing)"
+                func color(_ x: CGFloat, in image: NSBitmapImageRep? = nil) -> NSColor? {
+                    (image ?? rep).colorAt(x: Int(x * 2), y: Int((line.minY + 1) * 2))?.usingColorSpace(.sRGB)
                 }
+                func isRed(_ color: NSColor?) -> Bool {
+                    guard let color else { return false }
+                    return color.redComponent > 0.6 && color.greenComponent < 0.4 && color.blueComponent < 0.4
+                }
+                // The selection's colour, where the line is selected in any case:
+                // its start on the upper row (the selection came from above),
+                // past the chip on the lower row (it runs on to the next line).
+                guard let selection = color(row == 0 ? 2 : box.maxX + 4), selection.alphaComponent > 0.5,
+                      !isRed(selection) else { return XCTFail("no selection drawn: \(label)") }
+                func isSelected(_ color: NSColor?) -> Bool {
+                    guard let color else { return false }
+                    return abs(color.redComponent - selection.redComponent) + abs(color.greenComponent - selection.greenComponent)
+                        + abs(color.blueComponent - selection.blueComponent)
+                        + abs(color.alphaComponent - selection.alphaComponent) < 0.05
+                }
+                // Along the line's top row (clear of glyph ink): the chip's
+                // fill shows where it showed before, on the chip only.
+                let xs = Array(stride(from: CGFloat(0.5), to: 499.5, by: 0.5))
+                let reds = xs.filter { isRed(color($0)) }
+                XCTAssertEqual(reds, xs.filter { isRed(color($0, in: plain)) }, "the chip's fill: \(label)")
+                XCTAssertTrue(reds.allSatisfy { $0 >= box.minX - 1 && $0 <= box.maxX + 1 },
+                              "the chip's fill stays on the chip \(reds) vs \(box.minX)…\(box.maxX): \(label)")
+                XCTAssertTrue(isSelected(color(box.midX)), "the chip shows the selection: \(label)")
+                // The widened part: from the chip to the right edge, from the left edge to the chip.
+                let outside = row == 0 ? (box.maxX + 4 + 495) / 2 : 2
+                XCTAssertTrue(isSelected(color(outside)), "the line's edge is selected (\(outside)): \(label)")
             }
-            XCTAssertEqual(rects(drawn[0].string, joins: .intoNext, occurrence: 0),
-                           rects(whole, joins: [], occurrence: 0), "item 30's chip, \(spacing)")
-            XCTAssertEqual(rects(drawn[1].string, joins: .fromPrevious, occurrence: 0),
-                           rects(whole, joins: [], occurrence: 1), "item 31's chip, \(spacing)")
         }
     }
 }
