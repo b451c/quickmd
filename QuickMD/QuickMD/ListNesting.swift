@@ -430,6 +430,15 @@ struct ListNesting {
         return nil
     }
 
+    /// `readIndentedCode`'s decision alone — no HTML block is read: the
+    /// columns every line of the indented code block `line` would open
+    /// takes off, nil when it opens none. A quote's or an alert's body asks
+    /// it (1.17, `MarkdownBlockParser.QuoteBodyItems`; it draws no HTML
+    /// block). Asks only.
+    func indentedCodeColumns(_ line: String) -> Int? {
+        indentedCode(line)?.columns
+    }
+
     /// The decision of `readIndentedCode`, which alone asks it.
     private func indentedCode(_ line: String) -> (owner: Owner?, columns: Int)? {
         guard !paragraphOpen, !MarkdownRenderer.isBlankLine(line) else { return nil }

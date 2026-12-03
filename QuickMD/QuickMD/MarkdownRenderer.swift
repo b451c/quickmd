@@ -564,7 +564,10 @@ struct MarkdownRenderer: Sendable {
         // A quote's or an alert's body: the lines that open a fenced block
         // and those it is over after (`quoteBodyFences`, the ONE reader of
         // a body's fences).
-        let fences = quoteBody ? bodyFences ?? quoteBodyFenceEdges(lines) : (opens: [], closes: [])
+        // A footnote's text (no heading, no block) reads no indented code.
+        let fences = quoteBody
+            ? bodyFences ?? quoteBodyFenceEdges(lines, indentedCode: headingLine != nil || fencesAreBlocks)
+            : (opens: [], closes: [])
         // `fencesAreBlocks`: inside a fenced block, after its opening line.
         var inBlock = false
         // The last joined line ends in a backslash hard break: its backslash
@@ -638,8 +641,10 @@ struct MarkdownRenderer: Sendable {
                     inParagraph = false
                     openParagraph = false
                     // Every line after an opening is its block's, up to its
-                    // closing line or the body's end (`quoteBodyFences`).
-                    inBlock = index + 1 < lines.count
+                    // closing line or the body's end (`quoteBodyFences`) —
+                    // none when the opening is its last (indented code of
+                    // one line, 1.17).
+                    inBlock = index + 1 < lines.count && !fences.closes[index]
                     continue
                 }
                 var text = line
@@ -1547,7 +1552,8 @@ struct MarkdownRenderer: Sendable {
         init(_ body: (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]), renderer: MarkdownRenderer) {
             // The body's fenced blocks: the opening line starts a block, the
             // lines after it, its closing one included, are its code.
-            let (opensFence, inFence) = MarkdownBlockParser.quoteBodyFences(body.raw)
+            let read = MarkdownBlockParser.quoteBodyFences(body.raw)
+            let (opensFence, inFence) = (read.opens, read.inside)
             // Who owns each source line, and how deep each item line is drawn
             // and under which item: the document's nesting, read line by line
             // as the definitions pre-pass reads a document. (`itemDepth` and
@@ -1985,8 +1991,11 @@ struct MarkdownRenderer: Sendable {
             return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, headings: false, &columns)))
         }
         var fences: MarkdownBlockParser.QuoteBodyFences?
+        // Its blocks of code: fenced, or indented four columns past their
+        // container (1.17), which needs a line that far in.
         if containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
-            || containsRun(of: UInt8(ascii: "~"), count: 3, in: content) {
+            || containsRun(of: UInt8(ascii: "~"), count: 3, in: content)
+            || raw.contains(where: { MarkdownBlockParser.indentColumns($0) >= 4 && !isBlankLine($0) }) {
             let read = MarkdownBlockParser.quoteBodyFences(raw)
             if read.opens.contains(true) { fences = read }
         }
@@ -1997,7 +2006,8 @@ struct MarkdownRenderer: Sendable {
         let none = [Bool](repeating: false, count: raw.count)
         // A paragraph of `<br>` tags alone is read over the WHOLE body: a
         // fenced block next to it is no blank line (B8, as at the top level).
-        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none), headings: true, &columns)))
+        let zeros = [Int](repeating: 0, count: raw.count)
+        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none, zeros), headings: true, &columns)))
     }
 
     /// The shown lines of a body with a block of its own — a fenced block
@@ -2023,7 +2033,7 @@ struct MarkdownRenderer: Sendable {
                                            headings: Bool,
                                            _ columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
         let none = [Bool](repeating: false, count: raw.count)
-        let fences = blockFences ?? (none, none)
+        let fences = blockFences ?? (none, none, [Int](repeating: 0, count: raw.count))
         var standIns = [Bool](repeating: false, count: raw.count)
         var formulas: [(first: Int, latex: [String])] = []
         if raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) {
@@ -2067,7 +2077,8 @@ struct MarkdownRenderer: Sendable {
             if fences.opens[entry.first] {
                 var end = entry.first + 1
                 while end < raw.count, fences.inside[end] { end += 1 }
-                result.append((quotedCodeLine(raw, opening: entry.first, end: end), entry.first))
+                result.append((quotedCodeLine(raw, opening: entry.first, end: end,
+                                              indented: fences.indented[entry.first]), entry.first))
                 previous = nil
                 continue
             }
@@ -2254,7 +2265,7 @@ struct MarkdownRenderer: Sendable {
             #if DEBUG
             MarkdownRenderer.paragraphColumnBodiesReadForTesting += 1
             #endif
-            let fences = MarkdownBlockParser.quoteBodyFences(body)
+            let fences = MarkdownBlockParser.quoteBodyFences(body, indentedCode: false)
             var items = MarkdownBlockParser.QuoteBodyItems()
             for (index, line) in body.enumerated() where !fences.inside[index] {
                 columns[index] = items.contentColumn(owning: line)
@@ -2276,8 +2287,14 @@ struct MarkdownRenderer: Sendable {
     /// The fenced block of `raw` opened at `opening`, whose lines run up to
     /// `end` (exclusive; its closing line the last of them when it has one):
     /// its info string and its lines with the fence's indent taken off them
-    /// (CommonMark, as the block loop's fenced code).
-    private static func quotedCodeLine(_ raw: [String], opening: Int, end: Int) -> QuotedBodyLine {
+    /// (CommonMark, as the block loop's fenced code). `indented`: an
+    /// indented code block's (1.17, `quoteBodyFences`): its lines from
+    /// `opening`, that many columns off each, no language — plain.
+    private static func quotedCodeLine(_ raw: [String], opening: Int, end: Int, indented: Int = 0) -> QuotedBodyLine {
+        if indented > 0 {
+            return .code(lines: raw[opening..<end].map { MarkdownBlockParser.removingIndentation($0, upTo: indented) },
+                         language: "")
+        }
         let marker = MarkdownBlockParser.markerLine(raw[opening])
         let fence = MarkdownBlockParser.fenceOpening(marker) ?? ("`", 3)
         let language = String(marker.dropFirst(fence.length)).trimmingCharacters(in: .whitespaces)
@@ -2294,14 +2311,17 @@ struct MarkdownRenderer: Sendable {
     /// markers taken off), as `quoteBodyFences` reads them: `opens[i]`, line
     /// `i` opens one; `closes[i]`, one is over after line `i` — its closing
     /// line (or the body's last line, inside an unclosed one).
-    static func quoteBodyFenceEdges(_ lines: [String]) -> (opens: [Bool], closes: [Bool]) {
-        fenceEdges(MarkdownBlockParser.quoteBodyFences(lines))
+    static func quoteBodyFenceEdges(_ lines: [String], indentedCode: Bool = true) -> (opens: [Bool], closes: [Bool]) {
+        fenceEdges(MarkdownBlockParser.quoteBodyFences(lines, indentedCode: indentedCode))
     }
 
-    /// `fences` as the join reads them (`quoteBodyFenceEdges`).
+    /// `fences` as the join reads them (`quoteBodyFenceEdges`): a block is
+    /// over after its last line — its opening one when no line of it follows
+    /// (indented code of one line, 1.17).
     private static func fenceEdges(_ fences: MarkdownBlockParser.QuoteBodyFences) -> (opens: [Bool], closes: [Bool]) {
         let closes = fences.inside.indices.map { index in
-            fences.inside[index] && (index + 1 == fences.inside.count || !fences.inside[index + 1])
+            (fences.inside[index] || fences.opens[index])
+                && (index + 1 == fences.inside.count || !fences.inside[index + 1])
         }
         return (fences.opens, closes)
     }

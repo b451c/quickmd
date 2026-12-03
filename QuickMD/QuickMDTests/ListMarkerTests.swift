@@ -720,7 +720,8 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quoted("> c\n>    ***"), "c\n" + String(repeating: "─", count: 32), "three columns: a line of its own, as before")
         XCTAssertEqual(try quoted("> - a\n>     ***"), "• a\n    " + String(repeating: "─", count: 32),
                        "two columns past the item's content: as before")
-        XCTAssertEqual(try quoted("> c\n>\n>     ***"), "c\n \n    ***", "no paragraph above: as before")
+        XCTAssertEqual(try quoted("> c\n>\n>     ***"), "c\n \n***",
+                       "no paragraph above: indented code, as at the margin (1.17; the quote's text until then)")
         // …and a rule line the body's item reaches stays that item's line,
         // drawn at its text (`ListNesting.read`), as two columns closer.
         func indents(_ markdown: String) throws -> [CGFloat] {

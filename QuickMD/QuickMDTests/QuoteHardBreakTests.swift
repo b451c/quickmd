@@ -1058,6 +1058,79 @@ final class HeadingsInQuotesTests: XCTestCase {
             .contains("> ## Title[^n]") == true, "section copy: the source")
     }
 
+    /// Indented code in a quote or an alert (1.17; until then its lines
+    /// were the quote's text, "code" at the margin or "x code" joined): the
+    /// document's rule on the body — four or more columns past the body's
+    /// text (or a quoted item's) with no paragraph open (at the body's
+    /// start, after a blank `>` line, a heading, a rule, a fence) is a code
+    /// box, plain, its lines as written less those columns, blank lines in
+    /// it kept and the trailing ones not; under an open paragraph it is
+    /// that paragraph's text (markdown-it-py: `> x⏎>     code` is `<p>x
+    /// code</p>`); under a quoted item four past the item's text it is the
+    /// item's code, two past it the item's paragraph. An alert's body
+    /// starts after its marker line.
+    func testIndentedCodeInAQuoteIsACodeBox() throws {
+        let cases: [(String, [[String]])] = [
+            (">     code", [["code:code"]]),
+            (">\n>     code", [["code:code"]]),
+            ("> x\n>\n>     code", [["text:x", "blank", "code:code"]]),
+            ("> x\n>     code", [["text:x code"]]),
+            ("> - a\n>\n>       code", [["text:- a", "blank", "code:code"]]),
+            ("> - a\n>       code", [["text:- a code"]]),
+            (">     a\n>\n>     b", [["code:a//b"]]),
+            (">     a\n>\n> b", [["code:a", "blank", "text:b"]]),
+            (">     a\n>\n>\n> b", [["code:a", "blank", "text:b"]]),
+            (">     - x", [["code:- x"]]),
+            (">     # h", [["code:# h"]]),
+            (">     ***", [["code:***"]]),
+            (">     code\n>     ---", [["code:code/---"]]),
+            ("> # h\n>     code", [["h1:h", "code:code"]]),
+            ("> ---\n>     code", [["rule", "code:code"]]),
+            ("> ```\n> x\n> ```\n>     code", [["code:x", "code:code"]]),
+            (">     code\n> ```\n> x\n> ```", [["code:code", "code:x"]]),
+            (">      two  \n>     \\x", [["code: two  /\\x"]]),
+            ("> [!NOTE]\n>     code", [["code:code"]]),
+            ("> > x\n> >\n> >     code", [["text:x", "blank", "code:code"]]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+        }
+        // Two columns past the item's text: its paragraph, at its text.
+        XCTAssertEqual(kinds("> - a\n>\n>     b").first?.last?.hasPrefix("text:"), true)
+        XCTAssertEqual(try drawn("> - a\n>\n>     b").last?.x ?? 0, try drawn("> - a\n>\n>   b").last?.x ?? -1,
+                       accuracy: 0.5)
+        // A code box, plain (no language), as a quote's fenced block is.
+        let shown = DrawnLines.viewString(renderer.renderQuotedBody(try XCTUnwrap(contents("> x\n>\n>     let a = 1").first)))
+        let at = (shown.string as NSString).range(of: "let a = 1").location
+        let box = try XCTUnwrap(shown.attribute(.quotedCode, at: at, effectiveRange: nil) as? QuotedCodeBox)
+        XCTAssertEqual(box.language, "")
+        // Under an item: at the item's text, as its fenced block.
+        let item = DrawnLines.viewString(renderer.renderQuotedBody(try XCTUnwrap(contents("> - a\n>\n>       code").first)))
+        let fenced = DrawnLines.viewString(renderer.renderQuotedBody(
+            try XCTUnwrap(contents("> - a\n>\n>   ```\n>   code\n>   ```").first)))
+        func leading(_ string: NSAttributedString) -> CGFloat? {
+            let at = (string.string as NSString).range(of: "code").location
+            return (string.attribute(.quotedCode, at: at, effectiveRange: nil) as? QuotedCodeBox)?.leading
+        }
+        XCTAssertEqual(try XCTUnwrap(leading(item)), try XCTUnwrap(leading(fenced)), accuracy: 0.01)
+    }
+
+    /// No lazy line goes on after a quote's indented code, and a definition
+    /// in it is code (markdown-it-py: `>     code⏎lazy` is the quote's code,
+    /// then `<p>lazy</p>`); the grouping both passes share (`QuoteTip`)
+    /// reads it as the body does.
+    func testTheQuoteEndsAfterItsIndentedCode() {
+        XCTAssertEqual(kinds(">     code\nlazy"), [["code:code"]])
+        XCTAssertEqual(parse(">     code\nlazy").count, 2)
+        XCTAssertEqual(kinds("> x\n>     more\nlazy"), [["text:x more lazy"]])
+        let blocks = parse("> \n>     [r]: https://example.com\n\n[a][r]")
+        XCTAssertEqual(kinds("> \n>     [r]: https://example.com\n\n[a][r]"), [["code:[r]: https://example.com"]])
+        XCTAssertFalse(blocks.contains { block in
+            if case .text(let text) = block.content { return text.runs.contains { $0.link != nil } }
+            return false
+        }, "no definition taken out of the code")
+    }
+
     /// No lazy line goes on after a quoted heading (it is no paragraph):
     /// `> # h⏎b` and `> a⏎> ===⏎lazy` end the quote (markdown-it-py
     /// `<blockquote><h1>h</h1></blockquote><p>b</p>`) — as the quote's

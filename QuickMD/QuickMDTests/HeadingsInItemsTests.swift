@@ -1440,6 +1440,9 @@ private enum NestingMix {
         // a quoted item's text is its text, a definition after a heading.
         "> # h\nb\n> - ## h\nc\n> - a\n> ===\nlazy\n\n> a\n> ---\n[r]: u\n> x\n> ===\n> [s]: v\n> y",
         "> [!NOTE]\n> - a\n>   ---\nz\n> 1. a\n>     ## h\n> 2. b\n\n> > a\n> > ===\n> lazy",
+        // Indented code in a quote (1.17): no lazy line after it, a
+        // definition in it is code, one after it is taken.
+        ">     code\nlazy\n> x\n>\n>     y\n>     [r]: u\nz\n\n> \n>     c\n> [s]: v\n>     d\n- i\n\n  > - a\n  >\n  >       k\n  m",
         // A footnote definition four or more columns past its container is
         // no block start: lazy text of the paragraph before it.
         "> a\n    [^n]: N\n> b\n- x\n\nc[^n]",

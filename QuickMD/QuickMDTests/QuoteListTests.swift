@@ -1180,16 +1180,17 @@ final class QuoteListTests: XCTestCase {
     /// trimmed and its lines kept the indent (" code"). Four columns in a
     /// first line shaped like a fence opens none (a fence is indented three
     /// columns at most, `readingQuoteBody`): it keeps its indent all the
-    /// same, so the body's reading still sees four columns, and is a
-    /// paragraph's first line, which a quote keeps as written
-    /// (`paragraphLine`) — "    " and the code span "a", no box.
+    /// same, so the body's reading still sees four columns — indented code
+    /// since 1.17, its three lines in one box (CommonMark `<pre><code>```⏎a⏎```</code></pre>`;
+    /// until then a paragraph line kept as written, "    " and the code
+    /// span "a", no box).
     func testAQuotesFirstLineFenceTakesItsIndentOffItsLines() throws {
         XCTAssertEqual(lines(try quoteBody(">  ```\n>  code\n>  ```")), ["code"])
         XCTAssertEqual(lines(try quoteBody(">  ```\n>    code\n>  ```")), ["  code"])
         XCTAssertEqual(lines(try quoteBody("> [!NOTE]\n>   ```\n>   x\n>   ```")), ["x"])
         let fourIn = try quoteBody(">     ```\n>     a\n>     ```")
-        XCTAssertEqual(lines(fourIn), ["    a"])
-        XCTAssertEqual(codeRanges(fourIn), [], "no box")
+        XCTAssertEqual(lines(fourIn), ["```", "a", "```"])
+        XCTAssertEqual(codeRanges(fourIn).count, 1, "one box")
         XCTAssertEqual(lines(try quoteBody("> t\n>  ```\n>  code\n>  ```")), ["t", "code"])
         // The body the footnote numbering reads too keeps the opening's indent.
         XCTAssertEqual(MarkdownBlockParser.quoteBodyDrawn([" ```", " code", " ```"], level: 1), " ```\n code\n ```")
