@@ -1276,6 +1276,7 @@ struct MarkdownBlockParser: Sendable {
                                    nextMathMarker: nextMath[i].map { Self.markerLine(lines[$0]) })
                 : nil
             if let mathOpening, mathOpening != .text {
+                Self.breakBeforeCut(&textBuffer)
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
 
@@ -1415,6 +1416,7 @@ struct MarkdownBlockParser: Sendable {
             // or after it): the pre-1.15 behaviour, kept.
             if let images = InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) {
                 notePictured(i..<i + 1)
+                Self.breakBeforeCut(&textBuffer)
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 // Paragraph text in CommonMark: an item's paragraph goes on.
                 turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
@@ -1451,6 +1453,7 @@ struct MarkdownBlockParser: Sendable {
             if let html = htmlImageLine(lines, at: i) {
                 if html.images.isEmpty {
                     if html.lineBreakOnly, let last = textBuffer.indices.last, !Self.isBlank(textBuffer[last].line) {
+                        Self.breakBeforeCut(&textBuffer[last].line)
                         textBuffer[last].line += "  "
                     } else if html.lineBreakOnly,
                               let run = Self.standingLineBreaks(lines, at: i, sourceLine: { lineMap[$0] },
@@ -1465,6 +1468,7 @@ struct MarkdownBlockParser: Sendable {
                     }
                 } else {
                     notePictured(i..<html.end)
+                    Self.breakBeforeCut(&textBuffer)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Inline HTML in a paragraph for CommonMark: as an image line.
                     turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
@@ -1894,6 +1898,8 @@ struct MarkdownBlockParser: Sendable {
                 // term line is NOT part of it (PHP Markdown Extra reads
                 // "para line\n: def" as term + definition).
                 var preceding = Array(textBuffer[..<run.bufferStart])
+                // The term would be more of that paragraph in CommonMark.
+                Self.breakBeforeCut(&preceding)
                 flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 let termSourceLine = textBuffer[run.bufferStart].originalIndex
@@ -2820,6 +2826,29 @@ struct MarkdownBlockParser: Sendable {
 
     /// Whether `scalars` end in an odd run of backslashes — an unescaped
     /// one last: at a line's end, a hard break (`endsWithHardBreak`).
+    /// A cut QuickMD makes inside what CommonMark calls one paragraph: the
+    /// next line is more of the paragraph there — inline content: a picture
+    /// line, an `<img>` or `<br>` tag line, a `$$` line, a definition
+    /// list's term — but QuickMD draws it as a row of its own, or as the
+    /// break a `<br>` line folds into. A backslash ending the paragraph's
+    /// last line (`line`) was then a hard break before that line
+    /// (CommonMark 6.7), which the cut draws: no text, dropped. Every such
+    /// cut calls this, so none draws "a\" where the release drew "a" and
+    /// CommonMark a break (fix/parser-small review: since the join keeps a
+    /// paragraph-final backslash as text, these lines did). A blank line or
+    /// trailing white space ("a\␣␣": a literal backslash, then the spaces'
+    /// break) is left alone.
+    static func breakBeforeCut(_ line: inout String) {
+        guard endsInOddBackslashes(line.unicodeScalars) else { return }
+        line.removeLast()
+    }
+
+    /// `breakBeforeCut` on the last line of a paragraph's buffered lines.
+    private static func breakBeforeCut(_ buffer: inout [(line: String, originalIndex: Int)]) {
+        guard let last = buffer.indices.last else { return }
+        breakBeforeCut(&buffer[last].line)
+    }
+
     private static func endsInOddBackslashes<S: BidirectionalCollection>(_ scalars: S) -> Bool
     where S.Element == Unicode.Scalar {
         scalars.reversed().prefix(while: { $0 == "\\" }).count % 2 == 1
@@ -3567,7 +3596,10 @@ struct MarkdownBlockParser: Sendable {
             // A wrapper-only line is skipped, exactly as in the block loop: a
             // `<br>`-only one is a hard break of the definition so far.
             if let isLineBreak = Self.wrapperOnlyLine(line) {
-                if isLineBreak, let last = current.indices.last { current[last] += "  " }
+                if isLineBreak, let last = current.indices.last {
+                    Self.breakBeforeCut(&current[last])
+                    current[last] += "  "
+                }
                 index += 1
                 continue
             }
