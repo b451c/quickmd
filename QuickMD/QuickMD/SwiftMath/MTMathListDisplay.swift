@@ -40,6 +40,215 @@ public class MTDisplay:NSObject {
     // needed for isIos6Supported() func above
     static var initialized = false
     static var supported = false
+
+    /// QuickMD (v1.17, print): every glyph is drawn as its outline — a
+    /// filled path of the glyph in its font, at its place and in its colour —
+    /// instead of as text. Set only around one draw, on the main thread
+    /// (`MathFormula.drawUpright(_:in:asPaths:)`): a printed formula leaves
+    /// no math-italic fragments in the PDF's text and embeds no math font.
+    /// The text matrix is the identity there (`drawUpright`), and the
+    /// outlines never read the context's text state back: a line's origin is
+    /// passed in, every other site draws at a zero text position.
+    static var drawsGlyphsAsPaths = false
+
+    /// `count` glyphs of `font` at `positions` (every caller sets the text
+    /// position to zero and places the glyphs by the CTM), in the context's
+    /// fill colour — which the caller set to `color`, its text colour, when
+    /// it has one: as text, or — while `drawsGlyphsAsPaths` — as outlines.
+    static func drawGlyphs(_ font: CTFont, _ glyphs: UnsafePointer<CGGlyph>, _ positions: UnsafePointer<CGPoint>,
+                           _ count: Int, color: MTColor?, in context: CGContext) {
+        guard drawsGlyphsAsPaths else {
+            CTFontDrawGlyphs(font, glyphs, positions, count, context)
+            return
+        }
+        drawOutlines(font, glyphs, positions, count, at: .zero, color: color?.cgColor, in: context)
+    }
+
+    /// `line` with its origin at `origin`: as text (from the text position),
+    /// or — while `drawsGlyphsAsPaths` — each run's glyphs as outlines in the
+    /// run's colour (`kCTForegroundColorAttributeName`, else `color`, else
+    /// the fill colour).
+    static func drawLine(_ line: CTLine, at origin: CGPoint, color: MTColor?, in context: CGContext) {
+        guard drawsGlyphsAsPaths else {
+            context.textPosition = origin
+            CTLineDraw(line, context)
+            return
+        }
+        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun] else { return }
+        for run in runs {
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            guard let fontValue = attributes[kCTFontAttributeName as String] else { continue }
+            let font = fontValue as! CTFont
+            var glyphs = [CGGlyph](repeating: 0, count: count)
+            var positions = [CGPoint](repeating: .zero, count: count)
+            CTRunGetGlyphs(run, CFRange(location: 0, length: count), &glyphs)
+            CTRunGetPositions(run, CFRange(location: 0, length: count), &positions)
+            let runColor = attributes[kCTForegroundColorAttributeName as String].map { $0 as! CGColor }
+            drawOutlines(font, glyphs, positions, count, at: origin, color: runColor ?? color?.cgColor, in: context)
+        }
+    }
+
+    /// A glyph of a font at a size: one outline (`glyphOutlineCache`).
+    struct GlyphOutlineKey: Hashable {
+        let font: String
+        let size: CGFloat
+        let glyph: CGGlyph
+    }
+
+    /// QuickMD (v1.17, print): the outlines made so far in one print job
+    /// (`PrintedFormula.job` sets it, and drops it when the job ends); nil
+    /// outside one — every outline is made anew. A document's formulas
+    /// share a few hundred glyphs.
+    static var glyphOutlineCache: [GlyphOutlineKey: CGPath]?
+
+    /// QuickMD (v1.17, print): the print job's glyph forms, for the one PDF
+    /// context its pages are drawn into (`PrintedFormula.job`); nil outside a
+    /// job. Glyphs drawn into any other context (a scratch page, a bitmap)
+    /// are paths.
+    static var glyphForms: GlyphForms?
+
+    /// `glyph` of `font` as one outline: from `glyphOutlineCache` in a print
+    /// job, made anew outside one.
+    static func outline(of glyph: CGGlyph, in font: CTFont) -> CGPath? {
+        guard glyphOutlineCache != nil else { return CTFontCreatePathForGlyph(font, glyph, nil) }
+        let key = GlyphOutlineKey(font: CTFontCopyPostScriptName(font) as String, size: CTFontGetSize(font),
+                                  glyph: glyph)
+        if let made = glyphOutlineCache?[key] { return made }
+        let made = CTFontCreatePathForGlyph(font, glyph, nil)
+        glyphOutlineCache?[key] = made
+        return made
+    }
+
+    /// The glyphs' outlines, each at `origin` + its position, in `color`
+    /// (nil: the context's fill colour): placed as the glyph's form where the
+    /// job has forms for `context` (`GlyphForms`), else filled as one path
+    /// (one fill per run, not one per glyph).
+    private static func drawOutlines(_ font: CTFont, _ glyphs: UnsafePointer<CGGlyph>,
+                                     _ positions: UnsafePointer<CGPoint>, _ count: Int, at origin: CGPoint,
+                                     color: CGColor?, in context: CGContext) {
+        if let forms = glyphForms, forms.context === context, let color {
+            forms.draw(glyphs, positions, count, at: origin, of: font, color: color)
+            return
+        }
+        let outlines = CGMutablePath()
+        for index in 0..<count {
+            let place = CGAffineTransform(translationX: origin.x + positions[index].x,
+                                          y: origin.y + positions[index].y)
+            if let outline = outline(of: glyphs[index], in: font) { outlines.addPath(outline, transform: place) }
+        }
+        context.saveGState()
+        if let color { context.setFillColor(color) }
+        context.addPath(outlines)
+        context.fillPath()
+        context.restoreGState()
+    }
+
+    /// QuickMD (v1.17, print): each glyph a formula prints — its outline in
+    /// its colour — drawn ONCE into a layer of the PDF context the pages are
+    /// drawn into, and that layer placed wherever the glyph is printed. A PDF
+    /// context writes a layer as one form XObject however often it is drawn
+    /// (a drawn PDF page or a path is written out at every use): a glyph used
+    /// a thousand times is one form and a thousand placements (each also an
+    /// entry of the PDF's cross-reference table, 20 bytes: CG numbers every
+    /// placement). Written as paths, 2 000 inline formulas took 5.4 MB and
+    /// half a second to write; as forms, a fifth of either.
+    final class GlyphForms {
+        /// The context the layers belong to (a layer drawn into another
+        /// context is not its form there).
+        let context: CGContext
+        private var forms: [Key: Form] = [:]
+
+        init(context: CGContext) {
+            self.context = context
+        }
+
+        /// A run's font and colour, as far as a form is concerned.
+        private struct Style: Hashable {
+            let font: String
+            let size: CGFloat
+            let space: String
+            let components: [CGFloat]
+        }
+
+        private struct Key: Hashable {
+            let style: Int
+            let glyph: CGGlyph
+        }
+
+        /// The styles seen so far, each numbered once (a run asks once, not
+        /// per glyph).
+        private var styles: [Style: Int] = [:]
+
+        /// The glyph's layer and where its origin lies against the glyph's
+        /// own (its outline's box, a point of air around it); no layer for a
+        /// glyph that draws nothing (a space).
+        private struct Form {
+            let layer: CGLayer?
+            let offset: CGPoint
+        }
+
+        /// How many forms were made (tests: once per glyph and colour).
+        var count: Int { forms.count }
+
+        /// `count` glyphs of `font` in `color`, each with its origin at
+        /// `origin` + its position (the context's user space).
+        func draw(_ glyphs: UnsafePointer<CGGlyph>, _ positions: UnsafePointer<CGPoint>, _ count: Int,
+                  at origin: CGPoint, of font: CTFont, color: CGColor) {
+            let style = Style(font: CTFontCopyPostScriptName(font) as String, size: CTFontGetSize(font),
+                              space: (color.colorSpace?.name as String?) ?? "", components: color.components ?? [])
+            let number: Int
+            if let seen = styles[style] {
+                number = seen
+            } else {
+                number = styles.count
+                styles[style] = number
+            }
+            for index in 0..<count {
+                let key = Key(style: number, glyph: glyphs[index])
+                let form: Form
+                if let made = forms[key] {
+                    form = made
+                } else {
+                    form = make(glyphs[index], of: font, color: color)
+                    forms[key] = form
+                }
+                guard let layer = form.layer else { continue }
+                context.draw(layer, at: CGPoint(x: origin.x + positions[index].x + form.offset.x,
+                                                y: origin.y + positions[index].y + form.offset.y))
+            }
+        }
+
+        private func make(_ glyph: CGGlyph, of font: CTFont, color: CGColor) -> Form {
+            guard let outline = MTDisplay.outline(of: glyph, in: font), !outline.isEmpty else {
+                return Form(layer: nil, offset: .zero)
+            }
+            // A point of air: the form's box never touches the outline.
+            let box = outline.boundingBoxOfPath.insetBy(dx: -1, dy: -1)
+            guard let layer = CGLayer(context, size: box.size, auxiliaryInfo: nil),
+                  let drawing = layer.context else { return Form(layer: nil, offset: .zero) }
+            // The PDF context gives the form the box of what is drawn in it,
+            // and a reader clips the form there: at the outline's own box, the
+            // pixels where a glyph touches it (the top of an "o") came out
+            // lighter than the path's. Two marks of no area at the corners of
+            // the air keep it in the form's box, so the form is the path's
+            // picture. Never a clear fill of the box: PDFKit reads a filled
+            // rectangle as a rule between words and broke the page's text
+            // around a formula ("finally the record. … for").
+            let marked = CGMutablePath()
+            marked.addPath(outline)
+            for corner in [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.maxY)] {
+                marked.move(to: corner)
+                marked.addLine(to: corner)
+            }
+            drawing.translateBy(x: -box.minX, y: -box.minY)
+            drawing.setFillColor(color)
+            drawing.addPath(marked)
+            drawing.fillPath()
+            return Form(layer: layer, offset: box.origin)
+        }
+    }
     
     /// Draws itself in the given graphics context.
     public func draw(_ context:CGContext) {
@@ -216,8 +425,7 @@ public class MTCTLineDisplay : MTDisplay {
         super.draw(context)
         context.saveGState()
         
-        context.textPosition = self.position
-        CTLineDraw(line, context)
+        MTDisplay.drawLine(line, at: self.position, color: textColor, in: context)
         
         context.restoreGState()
     }
@@ -594,7 +802,7 @@ class MTGlyphDisplay : MTDisplayDS {
         context.textPosition = CGPoint.zero
 
         var pos = CGPoint.zero
-        CTFontDrawGlyphs(font!.ctFont, &glyph, &pos, 1, context);
+        MTDisplay.drawGlyphs(font!.ctFont, &glyph, &pos, 1, color: textColor, in: context)
 
         context.restoreGState();
     }
@@ -643,7 +851,7 @@ class MTGlyphConstructionDisplay:MTDisplayDS {
         context.textPosition = CGPoint.zero
         
         // Draw the glyphs.
-        CTFontDrawGlyphs(font!.ctFont, glyphs, positions, numGlyphs, context)
+        MTDisplay.drawGlyphs(font!.ctFont, glyphs, positions, numGlyphs, color: textColor, in: context)
         
         context.restoreGState()
     }
@@ -977,7 +1185,7 @@ class MTStretchedGlyphDisplay : MTDisplay {
     private func drawGlyph(_ context: CGContext) {
         var glyph = self.glyph
         var origin = CGPoint.zero
-        CTFontDrawGlyphs(font.ctFont, &glyph, &origin, 1, context)
+        MTDisplay.drawGlyphs(font.ctFont, &glyph, &origin, 1, color: textColor ?? MTColor.black, in: context)
     }
 
     /// Clip rectangle covering the glyph vertically, between two x positions. The pieces overlap

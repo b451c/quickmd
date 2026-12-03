@@ -1592,10 +1592,16 @@ enum MathFormula {
     /// before the formula into the same context (one bitmap) left it flipped
     /// and the formula came out upside down. Every formula the app draws
     /// goes through here (`rendered`, `MathFormulaView.draw`).
-    static func drawUpright(_ display: MTDisplay, in context: CGContext) {
+    /// `asPaths`: every glyph as its outline, not as text (print's formulas,
+    /// `PrintedFormula`: no math glyphs in the PDF's text, no math font
+    /// embedded); the screen draws text.
+    static func drawUpright(_ display: MTDisplay, in context: CGContext, asPaths: Bool = false) {
         let matrix = context.textMatrix
         context.textMatrix = .identity
+        let drewPaths = MTDisplay.drawsGlyphsAsPaths
+        MTDisplay.drawsGlyphsAsPaths = asPaths
         display.draw(context)
+        MTDisplay.drawsGlyphsAsPaths = drewPaths
         context.textMatrix = matrix
     }
 
