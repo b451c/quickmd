@@ -7,12 +7,17 @@ import AppKit
 /// #67; the owner's decision D37). ONE stored value with two named looks —
 /// no slider, no third value:
 /// - `compact`: the body font's own line (17 pt at 14 pt) and nothing
-///   between list items — the look of every release before the setting,
-///   and the DEFAULT, so nobody gets another look unasked. Its strings are
-///   the release's, byte for byte (`BodyLeading.make` returns nil);
+///   between list items — the look of every release before the setting.
+///   Its strings are the release's, byte for byte (`BodyLeading.make`
+///   returns nil);
 /// - `comfortable`: every line of body text 1.4 × the body size tall
 ///   (19.5 pt at 14 pt) and 0.25 × the body size between list items
-///   (3.5 pt) — `BodyLeading`.
+///   (3.5 pt) — `BodyLeading`. The DEFAULT (owner, 2026-12-03): everyone
+///   who has not chosen reads Comfortable, after an update too — no
+///   migration, no marker.
+///
+/// The SETTING's default only: a theme built directly
+/// (`MarkdownTheme.spacing`) starts compact, and print forces compact.
 ///
 /// Part of the theme a window parses with (`MarkdownTheme.spacing`, set by
 /// `MarkdownView` from this value), so a change re-parses every open
@@ -24,10 +29,13 @@ enum BodySpacing: String, CaseIterable, Sendable {
 
     static let defaultsKey = "bodySpacing"
 
+    /// What a reader who has not chosen gets.
+    static let standard: BodySpacing = .comfortable
+
     /// The stored value as a choice: anything that is not one (a missing
-    /// key, garbage from `defaults write`) is `compact`, the default.
+    /// key, garbage from `defaults write`) is `standard`.
     static func normalized(_ stored: String?) -> BodySpacing {
-        stored.flatMap(BodySpacing.init(rawValue:)) ?? .compact
+        stored.flatMap(BodySpacing.init(rawValue:)) ?? standard
     }
 
     /// The stored choice in `defaults` (tests pass their own suite).

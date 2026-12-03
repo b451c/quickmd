@@ -134,7 +134,7 @@ struct MarkdownView: View {
     /// `bodySpacing`, which normalizes it. Merged into the theme (as the
     /// fonts are) and part of `DocumentIdentity`: the line heights are baked
     /// into the strings at parse time, so a change re-parses.
-    @AppStorage(BodySpacing.defaultsKey) private var bodySpacingSetting: String = BodySpacing.compact.rawValue
+    @AppStorage(BodySpacing.defaultsKey) private var bodySpacingSetting: String = BodySpacing.standard.rawValue
     private var bodySpacing: BodySpacing { BodySpacing.normalized(bodySpacingSetting) }
     /// ⌘+ / ⌘- / ⌘0 zoom. Deliberately @State, not @AppStorage: zoom belongs to
     /// this window only. Every window starts at the Settings default; starting
