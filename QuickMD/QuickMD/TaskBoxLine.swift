@@ -180,6 +180,16 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
             with.append(piece)
             if index != runs.box { without.append(piece) }
         }
+        if runs.minimumHeight > 0 {
+            // Both probes at the line's minimum height: what the box adds is
+            // what it adds to THAT line — nothing while the line is taller
+            // than the box's own (Settings ▸ Spacing, `BodyLeading`).
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = runs.minimumHeight
+            for probe in [with, without] where probe.length > 0 {
+                probe.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: probe.length))
+            }
+        }
         let change = Self.measured((with, without))
         cache.store(change, for: runs)
         return change
@@ -234,11 +244,13 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     }
 
     /// A line, as far as its height goes: its runs' metrics in order (one
-    /// per run of equal metrics) and which of them is the box's (-1: the
-    /// box's font is the text's too). The cache's key.
+    /// per run of equal metrics), which of them is the box's (-1: the box's
+    /// font is the text's too) and its paragraph's minimum line height (0:
+    /// none; the spacing's line, `BodyLeading`). The cache's key.
     private struct LineRuns: Hashable {
         let runs: [RunMetrics]
         let box: Int
+        var minimumHeight: CGFloat = 0
     }
 
     /// `line`'s `LineRuns` and where each run starts. A line of fonts alone
@@ -285,7 +297,8 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
                 starts.append(range.location)
             }
         }
-        return (LineRuns(runs: runs, box: boxIndex), starts)
+        let style = storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle
+        return (LineRuns(runs: runs, box: boxIndex, minimumHeight: style?.minimumLineHeight ?? 0), starts)
     }
 
     private static func isNewline(_ text: NSString, at index: Int) -> Bool {

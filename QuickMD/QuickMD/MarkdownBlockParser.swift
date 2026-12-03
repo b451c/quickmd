@@ -1964,6 +1964,9 @@ struct MarkdownBlockParser: Sendable {
             rule.setDualForeground(theme.secondaryTextColor)
             // One clipped line, never wrapped into a second dash line.
             rule[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = MarkdownRenderer.ruleParagraphStyle
+            // Every line of the list at the notes' line (Settings ▸ Spacing;
+            // nothing when compact) — a display formula's line excepted.
+            renderer.leadFootnoteLine(&rule, isRule: true)
             footnoteText.append(rule)
 
             // The notes a back link can return to (v1.17 T2d): a reference
@@ -2006,19 +2009,29 @@ struct MarkdownBlockParser: Sendable {
                 // a display line is the formula alone. A paragraph of only
                 // `<br>` lines is a line of space, as in a quote.
                 var content = AttributedString()
+                // Whether the note's last drawn line is a display formula:
+                // its back link then stands on the formula's line.
+                var endsWithFormula = false
                 for (lineIndex, line) in FootnoteDefinitionBody.shownLines(of: def.content).enumerated() {
                     switch line {
                     case .text(let text):
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
-                        content.append(activeRenderer.renderInline(text))
+                        var shown = activeRenderer.renderInline(text)
+                        renderer.leadFootnoteLine(&shown)
+                        content.append(shown)
+                        endsWithFormula = false
                     case .displayMath(let latex):
                         content.append(AttributedString("\n"))
                         var formula = activeRenderer.displayMathLine(latex)
                         formula[FormulaRoomAttribute.self] = formulaRoom
                         content.append(formula)
+                        endsWithFormula = true
                     case .emptyLines(let count):
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
-                        content.append(activeRenderer.emptyLines(count))
+                        var space = activeRenderer.emptyLines(count)
+                        renderer.leadFootnoteLine(&space)
+                        content.append(space)
+                        endsWithFormula = false
                     case .blank:
                         break
                     }
@@ -2028,11 +2041,14 @@ struct MarkdownBlockParser: Sendable {
                 content.setDualForeground(theme.secondaryTextColor)
 
                 var note = prefixes[index]
+                renderer.leadFootnoteLine(&note)
                 note.append(content)
                 // The way back to the reference (v1.17 T2d), the end of the
                 // note's last line; never printed, never copied.
                 if returnable.contains(number) {
-                    note.append(FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme))
+                    var back = FootnoteLinks.backLink(to: number, fontSize: renderer.scaled(12), theme: theme)
+                    if !endsWithFormula { renderer.leadFootnoteLine(&back) }
+                    note.append(back)
                 }
                 note.append(AttributedString("\n"))
                 FootnoteHang.apply(to: &note, prefixLength: prefixes[index].characters.count,

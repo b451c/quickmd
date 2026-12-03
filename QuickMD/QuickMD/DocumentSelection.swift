@@ -267,7 +267,52 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                 in: container) { rect, _ in
             rects.append(rect.offsetBy(dx: origin.x, dy: origin.y))
         }
-        return rects
+        return Self.leavingOut(itemGaps(forGlyphRange: glyphs, originY: origin.y), of: rects)
+    }
+
+    /// The item gaps among the lines of `glyphs` (Settings ▸ Spacing ▸
+    /// Comfortable: the space above a list item, its `paragraphSpacingBefore`,
+    /// `BodyLeading`), as vertical spans moved by `originY`. AppKit's rects
+    /// of a selection that runs over several lines take each line's whole
+    /// fragment, that space included (measured: 23 pt for a 19.5 pt item
+    /// line under a 3.5 pt gap); the selection leaves it out, as it leaves
+    /// out the space between two blocks, so every selected line is its line
+    /// box with its glyphs in the middle. Only a line whose style has a
+    /// minimum height — a Comfortable body line — is asked: compact text (a
+    /// display formula's own paragraph spacing too) keeps AppKit's rects.
+    private func itemGaps(forGlyphRange glyphs: NSRange, originY: CGFloat) -> [ClosedRange<CGFloat>] {
+        guard let storage = textStorage, glyphs.length > 0 else { return [] }
+        var gaps: [ClosedRange<CGFloat>] = []
+        enumerateLineFragments(forGlyphRange: glyphs) { fragment, used, _, line, _ in
+            guard used.minY > fragment.minY else { return }
+            let character = self.characterIndexForGlyph(at: line.location)
+            guard character < storage.length,
+                  let style = storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle,
+                  style.minimumLineHeight > 0, style.paragraphSpacingBefore > 0 else { return }
+            gaps.append((fragment.minY + originY)...(used.minY + originY))
+        }
+        return gaps
+    }
+
+    /// `rects` with every part that lies in one of `gaps` cut out.
+    private static func leavingOut(_ gaps: [ClosedRange<CGFloat>], of rects: [NSRect]) -> [NSRect] {
+        guard !gaps.isEmpty else { return rects }
+        var pieces = rects
+        for gap in gaps {
+            pieces = pieces.flatMap { rect -> [NSRect] in
+                guard rect.minY < gap.upperBound, rect.maxY > gap.lowerBound else { return [rect] }
+                var kept: [NSRect] = []
+                if rect.minY < gap.lowerBound {
+                    kept.append(NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: gap.lowerBound - rect.minY))
+                }
+                if rect.maxY > gap.upperBound {
+                    kept.append(NSRect(x: rect.minX, y: gap.upperBound, width: rect.width,
+                                       height: rect.maxY - gap.upperBound))
+                }
+                return kept
+            }
+        }
+        return pieces
     }
 
     /// Paints the selection under the text. Call from `drawBackground(in:)`.
@@ -349,6 +394,129 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         }
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    /// The underline of a raised run (Settings ▸ Spacing ▸ Comfortable:
+    /// every run of a body line carries `.baselineOffset`, half the extra in
+    /// HALF points, `BodyLeading`). AppKit moves the glyphs by the exact
+    /// offset but places the underline on whole points (measured on macOS
+    /// 27: at 2× a 1.5 pt raise drew the underline half a point high — in
+    /// the glyphs' bottom pixel row, blended, cut by the descender gaps, and
+    /// a pixel off a linked formula's underline, which
+    /// `FittingMathAttachment.drawLinkUnderlines` places from the drawn
+    /// baseline). The line's baseline AppKit is handed, moved by
+    /// `underlineShift`, puts it where it sits under unraised text: one free
+    /// pixel row below the glyphs on every line and at every zoom, as in
+    /// Compact, and on the formula's. A whole-point raise and unraised text
+    /// (Compact has no `.baselineOffset` at all) pass unchanged. Drawing only.
+    override func drawUnderline(forGlyphRange glyphRange: NSRange, underlineType: NSUnderlineStyle,
+                                baselineOffset: CGFloat, lineFragmentRect: NSRect,
+                                lineFragmentGlyphRange: NSRange, containerOrigin: NSPoint) {
+        var lineBaseline = baselineOffset
+        if let storage = textStorage, glyphRange.length > 0 {
+            let character = characterIndexForGlyph(at: glyphRange.location)
+            if character < storage.length,
+               let raise = storage.attribute(.baselineOffset, at: character, effectiveRange: nil) as? NSNumber,
+               abs(CGFloat(raise.doubleValue).truncatingRemainder(dividingBy: 1)) == 0.5,
+               let font = storage.attribute(.font, at: character, effectiveRange: nil) as? NSFont,
+               let style = storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle {
+                lineBaseline += Self.underlineShift(font: font, lineHeight: style.minimumLineHeight,
+                                                    raise: CGFloat(raise.doubleValue))
+            }
+        }
+        super.drawUnderline(forGlyphRange: glyphRange, underlineType: underlineType, baselineOffset: lineBaseline,
+                            lineFragmentRect: lineFragmentRect, lineFragmentGlyphRange: lineFragmentGlyphRange,
+                            containerOrigin: containerOrigin)
+    }
+
+    /// What `drawUnderline` adds to the line's baseline for a run of `font`
+    /// raised by `raise` (a half-point fraction) in a line `lineHeight` tall:
+    /// found by RESULT, not from a model of AppKit's rounding (its answer is
+    /// not monotonic in the value it is handed, and a 0.5 pt raise in a
+    /// 20 pt line needed nothing while 1.5 pt in 19.5 pt did). Kept per
+    /// (font, line, raise) — a handful in a session — and dropped wholesale
+    /// past 64; drawing runs on the main thread only, so does this cache.
+    static func underlineShift(font: NSFont, lineHeight: CGFloat, raise: CGFloat) -> CGFloat {
+        let key = UnderlineCalibration.Key(font: font, lineHeight: lineHeight, raise: raise)
+        if let known = UnderlineCalibration.shifts[key] { return known }
+        if UnderlineCalibration.shifts.count >= 64 { UnderlineCalibration.shifts.removeAll() }
+        let found = UnderlineCalibration.shift(for: key)
+        UnderlineCalibration.shifts[key] = found
+        return found
+    }
+
+    /// The drawing `underlineShift` measures: AppKit's underline with the
+    /// line's baseline moved by `shift`. An underlined run of no-break
+    /// spaces (no ink) in the key's font and line is drawn at 2× — where
+    /// half a point is one pixel — unraised, then raised with each
+    /// candidate; the first candidate whose underline moves by exactly the
+    /// raise wins. 0 (AppKit's own drawing) when none does or nothing could
+    /// be drawn, so a macOS that already places it right is left alone.
+    private final class UnderlineCalibration: NSLayoutManager {
+        struct Key: Hashable {
+            let font: NSFont
+            let lineHeight: CGFloat
+            let raise: CGFloat
+        }
+
+        static var shifts: [Key: CGFloat] = [:]
+        var shift: CGFloat = 0
+
+        static func shift(for key: Key) -> CGFloat {
+            guard let plain = row(key, raised: false, shift: 0) else { return 0 }
+            let pixels = Int((key.raise * 2).rounded())
+            return [0, 0.5].first { shift in
+                row(key, raised: true, shift: shift).map { abs(plain - $0) == pixels } ?? false
+            } ?? 0
+        }
+
+        override func drawUnderline(forGlyphRange glyphRange: NSRange, underlineType: NSUnderlineStyle,
+                                    baselineOffset: CGFloat, lineFragmentRect: NSRect,
+                                    lineFragmentGlyphRange: NSRange, containerOrigin: NSPoint) {
+            super.drawUnderline(forGlyphRange: glyphRange, underlineType: underlineType,
+                                baselineOffset: baselineOffset + shift, lineFragmentRect: lineFragmentRect,
+                                lineFragmentGlyphRange: lineFragmentGlyphRange, containerOrigin: containerOrigin)
+        }
+
+        /// The pixel row of the underline of four no-break spaces in the
+        /// key's line, raised by its raise or not, drawn at 2× into a bitmap.
+        private static func row(_ key: Key, raised: Bool, shift: CGFloat) -> Int? {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = key.lineHeight
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: key.font, .foregroundColor: NSColor.black,
+                .underlineStyle: NSUnderlineStyle.single.rawValue, .paragraphStyle: style,
+            ]
+            if raised { attributes[.baselineOffset] = key.raise }
+            let storage = NSTextStorage(string: String(repeating: "\u{00A0}", count: 4), attributes: attributes)
+            let layoutManager = UnderlineCalibration()
+            layoutManager.shift = shift
+            let container = NSTextContainer(size: NSSize(width: 200, height: 100))
+            container.lineFragmentPadding = 0
+            layoutManager.addTextContainer(container)
+            storage.addLayoutManager(layoutManager)
+            layoutManager.ensureLayout(for: container)
+            let size = NSSize(width: 20, height: ceil(key.lineHeight) + 20), scale = 2
+            guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale,
+                                                pixelsHigh: Int(size.height) * scale, bitsPerSample: 8,
+                                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                  let bitmapContext = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+            bitmap.size = size
+            // Flipped, as a text view draws (AppKit's rounding of the
+            // underline follows the flip: unflipped, the error never shows).
+            let cgContext = bitmapContext.cgContext
+            cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            cgContext.translateBy(x: 0, y: size.height)
+            cgContext.scaleBy(x: 1, y: -1)
+            let context = NSGraphicsContext(cgContext: cgContext, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            layoutManager.drawGlyphs(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs),
+                                     at: .zero)
+            NSGraphicsContext.restoreGraphicsState()
+            return (0..<bitmap.pixelsHigh).first { (bitmap.colorAt(x: 10, y: $0)?.alphaComponent ?? 0) > 0.5 }
+        }
     }
 
     /// Where `drawBackground(forGlyphRange:at:)` draws the container: the
@@ -588,6 +756,7 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdInlineMathSource, range: full)
         result.removeAttribute(.qmdDisplayMathSource, range: full)
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
+        removeLineSpacing(from: result)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
         // A line of space is copied EMPTY: its stand-ins held it through
@@ -601,6 +770,25 @@ enum DocumentCopyBuilder {
         // The stand-ins are gone: `full` is longer than the text now.
         result.removeAttribute(.copiedLineLead, range: NSRange(location: 0, length: result.length))
         return DocumentCopyOutput(plain: plain, rtf: result)
+    }
+
+    /// The window's line spacing (Settings ▸ Spacing, `BodyLeading`) is the
+    /// window's, as its colours are: a copy carries neither the raised runs
+    /// (`baselineOffset`) nor a line's minimum height nor the space above a
+    /// list item, so text pasted into Pages or Mail sits on its own lines
+    /// there. Indents stay (they are the text's shape). Compact sets none of
+    /// them: its copy is the one it always was.
+    private static func removeLineSpacing(from text: NSMutableAttributedString) {
+        let full = NSRange(location: 0, length: text.length)
+        text.removeAttribute(.baselineOffset, range: full)
+        text.enumerateAttribute(.paragraphStyle, in: full) { value, range, _ in
+            guard let style = value as? NSParagraphStyle,
+                  style.minimumLineHeight > 0 || style.paragraphSpacingBefore > 0,
+                  let plain = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+            plain.minimumLineHeight = 0
+            plain.paragraphSpacingBefore = 0
+            text.addAttribute(.paragraphStyle, value: plain, range: range)
+        }
     }
 
     /// `text` as plain text: every break (U+2028) a new line, and after a

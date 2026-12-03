@@ -144,6 +144,63 @@ enum DefaultZoom {
     static var current: Double { stored(in: .standard) }
 }
 
+/// How far apart the lines of body text are (Settings ▸ Fonts ▸ Spacing,
+/// #67; the owner's decision D37). ONE stored value with two named looks —
+/// no slider, no third value:
+/// - `compact`: the body font's own line (17 pt at 14 pt) and nothing
+///   between list items — the look of every release before the setting,
+///   and the DEFAULT, so nobody gets another look unasked. Its strings are
+///   the release's, byte for byte (`BodyLeading.make` returns nil);
+/// - `comfortable`: every line of body text 1.4 × the body size tall
+///   (19.5 pt at 14 pt) and 0.25 × the body size between list items
+///   (3.5 pt) — `BodyLeading`.
+///
+/// Part of the theme a window parses with (`MarkdownTheme.spacing`, set by
+/// `MarkdownView` from this value), so a change re-parses every open
+/// document as a font change does. Print and PDF always draw compact
+/// (`ExportOptions`): they are paper, laid out by their own rules.
+enum BodySpacing: String, CaseIterable, Sendable {
+    case compact
+    case comfortable
+
+    static let defaultsKey = "bodySpacing"
+
+    /// The stored value as a choice: anything that is not one (a missing
+    /// key, garbage from `defaults write`) is `compact`, the default.
+    static func normalized(_ stored: String?) -> BodySpacing {
+        stored.flatMap(BodySpacing.init(rawValue:)) ?? .compact
+    }
+
+    /// The stored choice in `defaults` (tests pass their own suite).
+    static func stored(in defaults: UserDefaults) -> BodySpacing {
+        normalized(defaults.string(forKey: defaultsKey))
+    }
+
+    /// The Settings picker's label.
+    var title: String {
+        switch self {
+        case .compact: return "Compact"
+        case .comfortable: return "Comfortable"
+        }
+    }
+
+    /// A body line's height ÷ the body size; nil: the font's own line.
+    var lineHeightMultiple: CGFloat? {
+        switch self {
+        case .compact: return nil
+        case .comfortable: return 1.4
+        }
+    }
+
+    /// The space between two list items ÷ the body size.
+    var itemGapMultiple: CGFloat {
+        switch self {
+        case .compact: return 0
+        case .comfortable: return 0.25
+        }
+    }
+}
+
 struct MarkdownRenderer: Sendable {
     let theme: MarkdownTheme
     /// ⌘+ / ⌘- zoom multiplier for this render pass. 1.0 = design sizes.
@@ -173,6 +230,9 @@ struct MarkdownRenderer: Sendable {
     /// <!-- old -->` is `install-`). Everywhere else a comment collapses
     /// them as a browser does (`renderInlineFormatting`).
     private var commentSpacesKept = false
+    /// What the theme's spacing gives body lines (`BodySpacing`): nil when
+    /// compact, the default — then no line gets anything.
+    let leading: BodyLeading?
 
     /// `text` with its character references decoded, unless `entitiesLiteral`.
     private func decodedText(_ text: String) -> String {
@@ -184,6 +244,7 @@ struct MarkdownRenderer: Sendable {
         self.fontScale = fontScale
         self.referenceDefinitions = referenceDefinitions
         self.footnoteDefinitions = footnoteDefinitions
+        self.leading = BodyLeading.make(spacing: theme.spacing, fontScale: fontScale, fonts: theme.fonts)
     }
 
     /// Print/PDF convenience: Auto palette + the user's Settings fonts.
@@ -192,6 +253,7 @@ struct MarkdownRenderer: Sendable {
         self.fontScale = 1.0
         self.referenceDefinitions = referenceDefinitions
         self.footnoteDefinitions = []
+        self.leading = BodyLeading.make(spacing: theme.spacing, fontScale: fontScale, fonts: theme.fonts)
     }
 
     /// Scales a design-time point size to this render pass's zoom level.
@@ -262,6 +324,7 @@ struct MarkdownRenderer: Sendable {
     /// list indent — while bold, code, links and formulas still work.
     func renderContainerSummary(_ markdown: String, container: Int) -> AttributedString {
         var text = renderInlineFormatting(markdown)
+        leadPlainLine(&text, .summary)
         text.append(AttributedString("\n"))
         let toggle = HTMLBlockSyntax.toggleURL(for: container)
         for (link, range) in text.runs[\.link] where link == nil {
@@ -896,7 +959,7 @@ struct MarkdownRenderer: Sendable {
 
         // Horizontal rule — before any list reading (`- - -`).
         if Self.isThematicBreak(line) {
-            return renderHorizontalRule()
+            return renderHorizontalRule(leads: true)
         }
 
         // A list item: bullet, task or ordered, empty too, with the markers
@@ -916,7 +979,7 @@ struct MarkdownRenderer: Sendable {
         }
 
         // Regular paragraph
-        return renderInlineFormatting(line)
+        return renderBodyLine(line, .paragraph)
     }
 
     /// What an item line draws without list context, from its markers
@@ -1239,7 +1302,7 @@ struct MarkdownRenderer: Sendable {
             case .blank:
                 return (entry.line, AttributedString(" "), nil)
             case .text(let text):
-                return (entry.line, lists?.render(row: row, text, renderer: self) ?? renderInline(text), nil)
+                return (entry.line, lists?.render(row: row, text, renderer: self) ?? quoteTextLine(text), nil)
             case .emptyLines(let count):
                 return (entry.line, emptyLines(count), nil)
             case .displayMath(let latex):
@@ -1376,10 +1439,10 @@ struct MarkdownRenderer: Sendable {
                 return renderer.renderLine(text, marker: layout.markers[row], parent: layout.parentColumn(atRow: row),
                                            layout: layout.itemLayout(atRow: row), level: layout.level(atRow: row))
             case .owned(let owner):
-                guard let column = layout.column(ofItem: owner) else { return renderer.renderInline(text) }
+                guard let column = layout.column(ofItem: owner) else { return renderer.quoteTextLine(text) }
                 return renderer.renderItemParagraph(text, column: column)
             case .text:
-                return renderer.renderInline(text)
+                return renderer.quoteTextLine(text)
             }
         }
 
@@ -1897,7 +1960,7 @@ struct MarkdownRenderer: Sendable {
         attr.append(content)
         let hangWidth = layout.textXs[layout.textXs.count - 1]
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: layout.starts[0], hangWidth: hangWidth,
-                           prefixLength: prefixLength)
+                           prefixLength: prefixLength, line: .listItem)
         return attr
     }
 
@@ -1978,7 +2041,7 @@ struct MarkdownRenderer: Sendable {
         // carries: counted, so print hangs the row as its list
         // (`PrintedText`: the marker in its column, the title at `textX`).
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX,
-                           prefixLength: row.glyphs.count)
+                           prefixLength: row.glyphs.count, line: .heading)
         return attr
     }
 
@@ -2080,7 +2143,7 @@ struct MarkdownRenderer: Sendable {
     private func renderItemParagraph(_ line: String, column: ListItemColumn) -> AttributedString {
         var content = renderInlineFormatting(Self.continuationText(line))
         Self.markBreaks(&content, lead: bodyCharacters(Self.indentSpaces(column.level + 1)))
-        return underItem(content, column: column)
+        return underItem(content, column: column, line: .itemParagraph)
     }
 
     /// A thematic break inside a list item (`- a⏎⏎  ---`): GitHub draws the
@@ -2089,7 +2152,8 @@ struct MarkdownRenderer: Sendable {
     /// characters for print, copy and search, its text x in the paragraph
     /// style), still the one clipped line of a rule (`ruleParagraphStyle`).
     private func renderItemRule(column: ListItemColumn) -> AttributedString {
-        var attr = underItem(renderHorizontalRule(), column: column)
+        // Its style (and the line height in it) is `underItem`'s.
+        var attr = underItem(renderHorizontalRule(leads: false), column: column, line: .rule)
         if let hanging = attr.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self],
            let style = hanging.mutableCopy() as? NSMutableParagraphStyle {
             style.lineBreakMode = Self.ruleParagraphStyle.lineBreakMode
@@ -2100,13 +2164,16 @@ struct MarkdownRenderer: Sendable {
 
     /// `content` as a block of the item at `column`: one indent unit deeper
     /// than the item in the characters, every line at the item's text x.
-    private func underItem(_ content: AttributedString, column: ListItemColumn) -> AttributedString {
+    /// `line`: what the line is (`BodyLeading.Kind`).
+    private func underItem(_ content: AttributedString, column: ListItemColumn,
+                           line: BodyLeading.Kind) -> AttributedString {
         let spaces = Self.indentSpaces(column.level + 1)
         var attr = bodyCharacters(spaces)
         attr.append(content)
         let lead = width(of: spaces)
         applyHangingIndent(&attr, indent: max(0, column.textIndent - lead), firstLineLead: 0,
-                           hangWidth: column.textIndent - max(0, column.textIndent - lead), prefixLength: spaces.count)
+                           hangWidth: column.textIndent - max(0, column.textIndent - lead), prefixLength: spaces.count,
+                           line: line)
         return attr
     }
 
@@ -2118,9 +2185,10 @@ struct MarkdownRenderer: Sendable {
     /// past `prefix` — the characters only the FIRST line carries (a list
     /// marker, a definition's plain-text indent). Shared by list items and
     /// definition-list bodies so there is ONE hanging-indent mechanism.
-    private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat, hangingUnder prefix: String) {
+    private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat, hangingUnder prefix: String,
+                                    line: BodyLeading.Kind) {
         applyHangingIndent(&attr, indent: indent, firstLineLead: 0, hangWidth: width(of: prefix),
-                           prefixLength: prefix.count)
+                           prefixLength: prefix.count, line: line)
     }
 
     /// First line starts at `indent + firstLineLead`, wrapped lines at
@@ -2140,11 +2208,22 @@ struct MarkdownRenderer: Sendable {
     /// mark on the prefix alone split every item into one more run, which
     /// every conversion and scan of the string pays for (cost bisect
     /// 2026-11-29: 6 % of a list's measure).
+    ///
+    /// `line` says what the paragraph is (`BodyLeading.Kind`): a body line
+    /// takes the spacing's line height in this very style (its runs are
+    /// raised where it is converted, `BlockTextConverter.raiseLines`), an
+    /// item line also the item gap above it — folded in here, not laid on in
+    /// a pass of their own. Compact: nothing.
     private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat,
-                                    firstLineLead: CGFloat, hangWidth: CGFloat, prefixLength: Int) {
+                                    firstLineLead: CGFloat, hangWidth: CGFloat, prefixLength: Int,
+                                    line: BodyLeading.Kind) {
         let style = NSMutableParagraphStyle()
         style.firstLineHeadIndent = indent + firstLineLead
         style.headIndent = indent + hangWidth
+        if let leading, BodyLeading.follows(line) {
+            if let body = leading.body { style.minimumLineHeight = body.height }
+            if line == .listItem, leading.itemGap > 0 { style.paragraphSpacingBefore = leading.itemGap }
+        }
         attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
         if prefixLength > 0,
            attr.characters.index(attr.startIndex, offsetBy: prefixLength, limitedBy: attr.endIndex) != nil {
@@ -2243,7 +2322,9 @@ struct MarkdownRenderer: Sendable {
     private func renderDefinitionTerm(_ text: String) -> AttributedString {
         // Bold over the whole line (as for headings, `boldLook`) so the term
         // reads as a label; code keeps its face, colours and links stay.
-        boldLook(renderInlineFormatting(text), size: scaled(14), recolors: false)
+        var term = boldLook(renderInlineFormatting(text), size: scaled(14), recolors: false)
+        leadPlainLine(&term, .definitionTerm)
+        return term
     }
 
     /// One paragraph of a definition body: the plain-text indent, the inline
@@ -2254,15 +2335,22 @@ struct MarkdownRenderer: Sendable {
         Self.markBreaks(&content, lead: bodyCharacters(Self.definitionPrintIndent))
         attr.append(content)
         applyHangingIndent(&attr, indent: scaled(Self.definitionIndent),
-                           hangingUnder: Self.definitionPrintIndent)
+                           hangingUnder: Self.definitionPrintIndent, line: .definitionBody)
         return attr
     }
 
-    private func renderHorizontalRule() -> AttributedString {
+    /// `leads`: the rule is a line of its own and takes the spacing's line
+    /// (`BodyLeading.Line.rule`); false when a caller sets its style
+    /// (`renderItemRule`).
+    private func renderHorizontalRule(leads: Bool) -> AttributedString {
         var attr = AttributedString("────────────────────────────────")
         attr.setDualFont(size: scaled(14), fonts: theme.fonts)
         attr.setDualForeground(theme.secondaryTextColor)
-        attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = Self.ruleParagraphStyle
+        if leads, let line = leading?.body, BodyLeading.follows(.rule) {
+            attr.mergeAttributes(line.rule, mergePolicy: .keepNew)
+        } else {
+            attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = Self.ruleParagraphStyle
+        }
         return attr
     }
 
@@ -2988,6 +3076,9 @@ struct MarkdownRenderer: Sendable {
     func emptyLines(_ count: Int) -> AttributedString {
         var lines = bodyCharacters(Array(repeating: " ", count: max(1, count)).joined(separator: Self.lineBreak))
         lines[EmptyLineAttribute.self] = true
+        // Each a body line: as tall as the text's (the footnote list gives
+        // its own lines the notes' line, `leadFootnoteLine`).
+        leadPlainLine(&lines, .linesOfSpace)
         return lines
     }
 
@@ -3307,6 +3398,247 @@ struct MarkdownRenderer: Sendable {
         return (attr, afterBracket[afterBracket.index(after: closeIndex)...])
     }
 
+    // MARK: - Body leading (Settings ▸ Fonts ▸ Spacing)
+
+    /// `attr` — one body line of `kind` that has no paragraph style of its
+    /// own (a paragraph, a quote's text line, a term, a summary, lines of
+    /// space) — as `leading` draws it: the line's shared style with the
+    /// line height, ONE pass over its runs (they are raised where the string
+    /// is converted, `BlockTextConverter.raiseLines`). Measured against the
+    /// alternatives on a 36 000-line prose document: the style on the first
+    /// character alone (where TextKit reads it) saved 1.5 % of the parse but
+    /// cost 1.8 % more of the measure (the text storage fixes the rest of the
+    /// paragraph during layout), and set on whole paragraphs at conversion
+    /// 7 % more; stamped on each piece as it is drawn, 0.9 % more of the
+    /// parse. Nothing when compact, or when `kind` does not follow
+    /// (`BodyLeading.follows`).
+    private func leadPlainLine(_ attr: inout AttributedString, _ kind: BodyLeading.Kind) {
+        guard let line = leading?.body, BodyLeading.follows(kind) else { return }
+        attr.mergeAttributes(line.plain, mergePolicy: .keepNew)
+    }
+
+    /// A line of a quote's or an alert's text that is not part of a list in
+    /// it: its inline Markdown, a body line.
+    fileprivate func quoteTextLine(_ text: String) -> AttributedString {
+        renderBodyLine(text, .quoteText)
+    }
+
+    /// One line of inline Markdown that is a body line of `kind` with no
+    /// paragraph style of its own (a paragraph, a quote's text line), with
+    /// the line's shared style (`leadPlainLine`). Compact: exactly
+    /// `renderInlineFormatting`.
+    private func renderBodyLine(_ text: String, _ kind: BodyLeading.Kind) -> AttributedString {
+        var line = renderInlineFormatting(text)
+        leadPlainLine(&line, kind)
+        return line
+    }
+
+    /// One drawn line of the footnote list — a note's line of text or of
+    /// space, its "N. ", its back link, the list's dash rule (`isRule`:
+    /// clipped, `ruleParagraphStyle`) — at the notes' own line
+    /// (`BodyLeading.footnote`, 12 pt × zoom). Built by the parser
+    /// (`MarkdownBlockParser`, the footnote block); a display formula's
+    /// line never comes here. Nothing when compact.
+    func leadFootnoteLine(_ attr: inout AttributedString, isRule: Bool = false) {
+        guard let line = leading?.footnote, BodyLeading.follows(.footnote), !attr.characters.isEmpty else { return }
+        attr.mergeAttributes(isRule ? line.rule : line.plain, mergePolicy: .keepNew)
+    }
+
+}
+
+// MARK: - Body leading
+
+/// What `BodySpacing` gives the lines of BODY text one render pass draws
+/// (D37: Comfortable — every body line 1.4 × its text size tall, and
+/// 0.25 × the body size between list items). `make` returns nil for
+/// compact: the renderer then sets nothing, and every string is the one
+/// it drew before the setting existed.
+///
+/// The mechanism (chosen on TextKit 1 measurements for the line-spacing
+/// board; `build/line-spacing-board/notes.txt`) is CSS's half-leading:
+/// - the paragraph style's `minimumLineHeight` is the line height: TextKit
+///   puts the extra ABOVE the glyphs;
+/// - every run of the line is raised by half the extra (`baselineOffset`),
+///   so the glyphs sit in the middle of the taller line box.
+/// Both are rounded to half points (whole device pixels on Retina). A
+/// formula or a font taller than the line keeps its own height (no maximum
+/// is set), and a font whose own line is already as tall gets nothing.
+/// Not `lineHeightMultiple` (it multiplies a formula's line too), not
+/// `lineSpacing` (TextKit adds it below every line but a text's last, so
+/// selections, search hits and code chips would hang below the glyphs).
+///
+/// The item gap is the item line's `paragraphSpacingBefore`: TextKit skips
+/// it on a text's first paragraph and keeps it out of the line's used rect,
+/// so it only ever separates two items and selections, chips and search
+/// hits keep the line box.
+///
+/// Where each half lives, so that every TextKit stack that lays a string out
+/// — the text view, the measurer, selection, search, a task box's line
+/// (`TaskBoxLine`) — agrees by construction:
+/// - the renderer decides which lines follow (`follows`, the ONE place) and
+///   folds the line height into the paragraph style it builds anyway
+///   (`applyHangingIndent`, the rule's style), or gives a line with no style
+///   of its own ONE shared style (`Line.plain`): the AttributedString
+///   carries the line height, AppKit scope only (the documented
+///   paragraph-style exception to dual scope);
+/// - the raised runs are laid on where the string becomes the one every
+///   stack installs, `BlockTextConverter` (`raiseLines`): every paragraph
+///   whose style carries one of this leading's line heights — nothing else
+///   sets a minimum line height — gets that line's offset, an inline
+///   formula's attachment with it. Measured (11 698 rows of prose): carried
+///   in the AttributedString, the offset cost a second pass over every line
+///   in the parse and a third more conversion work, 4–5 % of parse +
+///   measure; laid on the converted string it costs a fraction of that.
+/// SwiftUI `Text` (print, PDF) draws neither; print parses compact anyway
+/// (`ExportOptions`). A copy carries neither (`DocumentCopyBuilder`).
+final class BodyLeading: @unchecked Sendable {
+
+    /// What a line set at one text size gets.
+    struct Line: @unchecked Sendable {
+        /// The line box: `minimumLineHeight`.
+        let height: CGFloat
+        /// How far every run of the line is raised: half the extra.
+        let baselineOffset: Double
+        /// The line height for a line with no paragraph style of its own:
+        /// one style shared by every such line of this size.
+        let plain: AttributeContainer
+        /// The same for a dash rule: its one clipped line
+        /// (`MarkdownRenderer.ruleParagraphStyle`) at this height.
+        let rule: AttributeContainer
+    }
+
+    /// The offset of the line whose height a paragraph style's
+    /// `minimumLineHeight` is (`BlockTextConverter.raiseLines`); nil for any
+    /// other height (none: 0).
+    func baselineOffset(forLineHeight height: CGFloat) -> Double? {
+        guard height > 0 else { return nil }
+        if let body, body.height == height { return body.baselineOffset }
+        if let footnote, footnote.height == height { return footnote.baselineOffset }
+        return nil
+    }
+
+    /// Body text: 14 pt × zoom. Nil when the body font's own line is as tall.
+    let body: Line?
+    /// The footnote list's notes: 12 pt × zoom.
+    let footnote: Line?
+    /// Above every list item line (0: none).
+    let itemGap: CGFloat
+
+    private init(body: Line?, footnote: Line?, itemGap: CGFloat) {
+        self.body = body
+        self.footnote = footnote
+        self.itemGap = itemGap
+    }
+
+    /// The leading of `spacing` at `fontScale` in `fonts`' body face; nil for
+    /// compact. Made once per (spacing, zoom, body family): every renderer of
+    /// a parse, a view and the measurer shares one, so the lines of a
+    /// document share one style object.
+    static func make(spacing: BodySpacing, fontScale: CGFloat, fonts: DocumentFonts) -> BodyLeading? {
+        guard spacing != .compact else { return nil }
+        let key = Key(spacing: spacing, fontScale: fontScale, body: fonts.body)
+        cacheLock.lock()
+        if let known = cache[key] {
+            cacheLock.unlock()
+            return known
+        }
+        cacheLock.unlock()
+        let made = BodyLeading(body: line(fontSize: 14 * fontScale, spacing: spacing, fonts: fonts),
+                               footnote: line(fontSize: 12 * fontScale, spacing: spacing, fonts: fonts),
+                               itemGap: halfPoints(spacing.itemGapMultiple * 14 * fontScale))
+        cacheLock.lock()
+        if cache.count >= 64 { cache.removeAll() }
+        cache[key] = made
+        cacheLock.unlock()
+        return made
+    }
+
+    private struct Key: Hashable {
+        let spacing: BodySpacing
+        let fontScale: CGFloat
+        let body: String?
+    }
+    private static let cacheLock = NSLock()
+    private static var cache: [Key: BodyLeading] = [:]
+
+    /// A line of `spacing` for text at `fontSize`: nil when the spacing sets
+    /// no line height, or the font's own line (TextKit 1's, as a line of that
+    /// font alone lays out) is already as tall.
+    static func line(fontSize: CGFloat, spacing: BodySpacing, fonts: DocumentFonts) -> Line? {
+        guard let multiple = spacing.lineHeightMultiple else { return nil }
+        let natural = BlockLayout.ContainerSummary.plainLine(fonts.appKit(size: fontSize)).height
+        let height = halfPoints(multiple * fontSize)
+        guard height > natural else { return nil }
+        let offset = Double(halfPoints((height - natural) / 2))
+        let plain = NSMutableParagraphStyle()
+        plain.minimumLineHeight = height
+        let rule = NSMutableParagraphStyle()
+        rule.lineBreakMode = MarkdownRenderer.ruleParagraphStyle.lineBreakMode
+        rule.minimumLineHeight = height
+        // Through AppKit's dictionary, never the typed key: NSParagraphStyle
+        // is not Sendable (a warning per use). An IMMUTABLE style: every
+        // conversion copies a mutable one, run by run (measured: about half
+        // the cost of converting a styled line).
+        func container(_ style: NSMutableParagraphStyle) -> AttributeContainer {
+            let shared = (style.copy() as? NSParagraphStyle) ?? style
+            return (try? AttributeContainer([.paragraphStyle: shared], including: \.appKit)) ?? AttributeContainer()
+        }
+        return Line(height: height, baselineOffset: offset, plain: container(plain), rule: container(rule))
+    }
+
+    /// To the nearest half point (a whole device pixel on Retina).
+    static func halfPoints(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
+
+    /// What a drawn line is, as far as the spacing goes.
+    enum Kind {
+        /// A paragraph's line in a text row (a hard break's line included).
+        case paragraph
+        /// A list item's line: its markers, box and text (and the item gap
+        /// above it) — at the top level and in a quote or an alert.
+        case listItem
+        /// An item's later paragraph, or a line after a hard break in it.
+        case itemParagraph
+        /// A dash rule (`---`), at the margin or under an item; a rule in a
+        /// quote is one too.
+        case rule
+        /// A line of a quote's or an alert's own text.
+        case quoteText
+        /// A paragraph of `<br>` lines of space (`emptyLines`).
+        case linesOfSpace
+        /// A definition list's term and definition.
+        case definitionTerm, definitionBody
+        /// A `<details>` summary's caption.
+        case summary
+        /// A line of the footnote list: a note's text, number and back
+        /// link, a line of space in it, the list's rule (12 pt's line).
+        case footnote
+        /// A blank line between paragraphs (a quote's, between definition
+        /// groups): the paragraph break, not a line of text.
+        case paragraphBreak
+        /// A heading: its own size and air (the rhythm's optical gaps); an
+        /// item's heading row and a heading in a quote too.
+        case heading
+        /// Code: blocks, and code inside a quote.
+        case code
+        /// A display formula's line (a quote's, an alert's, a note's).
+        case displayFormula
+        /// A table cell: its own padding (6 / 8 pt) keeps the rows apart.
+        case tableCell
+    }
+
+    /// THE one decision which lines take the spacing: BODY text does;
+    /// headings, code, display formulas, table cells and paragraph breaks
+    /// do not. A new kind of line (a quote's code, rule or heading) takes
+    /// the kind it is (`code`, `rule`, `heading`) — one line here decides.
+    static func follows(_ kind: Kind) -> Bool {
+        switch kind {
+        case .paragraph, .listItem, .itemParagraph, .rule, .quoteText, .linesOfSpace,
+             .definitionTerm, .definitionBody, .summary, .footnote:
+            return true
+        case .paragraphBreak, .heading, .code, .displayFormula, .tableCell:
+            return false
+        }
+    }
 }
 
 /// The number a footnote reference draws as superscript digits, for

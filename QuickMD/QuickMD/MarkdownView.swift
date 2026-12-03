@@ -130,6 +130,12 @@ struct MarkdownView: View {
     /// Settings ▸ Fonts ▸ Default zoom (#48), raw as stored; read it through
     /// `defaultZoom`, which normalizes whatever `defaults write` left there.
     @AppStorage(DefaultZoom.defaultsKey) private var defaultZoomSetting: Double = 1.0
+    /// Settings ▸ Fonts ▸ Spacing (#67), raw as stored; read it through
+    /// `bodySpacing`, which normalizes it. Merged into the theme (as the
+    /// fonts are) and part of `DocumentIdentity`: the line heights are baked
+    /// into the strings at parse time, so a change re-parses.
+    @AppStorage(BodySpacing.defaultsKey) private var bodySpacingSetting: String = BodySpacing.compact.rawValue
+    private var bodySpacing: BodySpacing { BodySpacing.normalized(bodySpacingSetting) }
     /// ⌘+ / ⌘- / ⌘0 zoom. Deliberately @State, not @AppStorage: zoom belongs to
     /// this window only. Every window starts at the Settings default; starting
     /// BOTH this and `renderedFontScale` there means a new window parses once,
@@ -278,10 +284,12 @@ struct MarkdownView: View {
         return windowSchemeWasForced ? systemColorScheme : nil
     }
 
-    /// Resolved theme from user selection + system color scheme + Settings fonts
+    /// Resolved theme from user selection + system color scheme + Settings
+    /// fonts + Settings spacing
     private var theme: MarkdownTheme {
         MarkdownTheme.theme(named: selectedThemeName, colorScheme: colorScheme)
             .resolvingFonts(defaults: DocumentFonts(body: bodyFontFamily, code: codeFontFamily))
+            .withSpacing(bodySpacing)
     }
 
     /// `theme` as Export as PDF reads it, later, through `ExportWindowContext`
@@ -306,6 +314,7 @@ struct MarkdownView: View {
         let colorScheme: ColorScheme?
         let themeName: String
         let fonts: DocumentFonts
+        let spacing: BodySpacing
         let fontScale: Double
     }
 
@@ -962,6 +971,7 @@ struct MarkdownView: View {
                                        ? colorScheme : nil,
                                    themeName: selectedThemeName,
                                    fonts: DocumentFonts(body: bodyFontFamily, code: codeFontFamily),
+                                   spacing: bodySpacing,
                                    fontScale: fontScale)) {
             // Source Edit only (and a preview parse left running by it): one
             // detached parse per window at a time — a toggle or a leave

@@ -581,12 +581,16 @@ enum PrintRhythm {
             boxAbove: pad, boxBelow: pad)
     }
 
-    /// The string as SwiftUI `Text` lays it out: no paragraph styles.
+    /// The string as SwiftUI `Text` lays it out: no paragraph styles, and no
+    /// AppKit baseline offset (the window's line spacing raises runs with
+    /// one, `BodyLeading`; `Text` draws none — and print parses compact,
+    /// `ExportOptions`, so none is there).
     private static func printed(_ attributed: AttributedString) -> NSAttributedString {
         let ns = NSMutableAttributedString(attributedString:
             (try? NSAttributedString(attributed, including: \.appKit))
                 ?? NSAttributedString(string: String(attributed.characters)))
         ns.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: ns.length))
+        ns.removeAttribute(.baselineOffset, range: NSRange(location: 0, length: ns.length))
         return ns
     }
 
