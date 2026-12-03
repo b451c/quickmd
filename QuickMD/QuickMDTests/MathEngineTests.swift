@@ -1661,34 +1661,41 @@ final class MathEngineTests: XCTestCase {
         return (data as Data, made)
     }
 
-    /// In a print job drawing into a PDF (`MTDisplay.GlyphForms`, v1.17), each
-    /// glyph of a colour is written ONCE, as a form, and placed at every use:
-    /// the page rasterizes to the outlines' own picture, a formula drawn
-    /// twice adds no form, a colour of its own makes its own forms, and the
-    /// page holds no text. Without forms, glyphs are paths, as before.
+    /// In a print job drawing into a PDF (`MTDisplay.GlyphForms`, v1.17), a
+    /// glyph of a colour drawn AGAIN is written once, as a form, and placed
+    /// at every later use; its first use is a path (a form costs more until
+    /// it repeats): a formula drawn once makes forms of the glyphs it repeats
+    /// only, drawn twice makes its glyphs forms, a third time no form more,
+    /// each written once; a colour of its own makes its own forms; the page
+    /// rasterizes to the outlines' own picture and holds no text. Without
+    /// forms, glyphs are paths, as before.
     func testGlyphFormsDrawTheOutlinesPictureOncePerGlyph() throws {
         for (latex, kind, _) in Self.glyphKinds {
             let typeset = try XCTUnwrap(MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white))
-            let once = try Self.printed(typeset, forms: true), twice = try Self.printed(typeset, copies: 2, forms: true)
-            XCTAssertGreaterThan(once.forms, 0, "\(kind): its glyphs are forms")
-            XCTAssertEqual(twice.forms, once.forms, "\(kind): drawn twice, no form more")
-            let source = String(decoding: once.data, as: UTF8.self), again = String(decoding: twice.data, as: UTF8.self)
+            let once = try Self.printed(typeset, forms: true)
+            let twice = try Self.printed(typeset, copies: 2, forms: true)
+            let thrice = try Self.printed(typeset, copies: 3, forms: true)
+            XCTAssertGreaterThan(twice.forms, 0, "\(kind): a glyph drawn again is a form")
+            XCTAssertLessThan(once.forms, twice.forms, "\(kind): a glyph's first use is a path")
+            XCTAssertEqual(thrice.forms, twice.forms, "\(kind): drawn a third time, no form more")
+            let source = String(decoding: twice.data, as: UTF8.self), again = String(decoding: thrice.data, as: UTF8.self)
             let written = source.components(separatedBy: "/Subtype /Form").count - 1
             XCTAssertGreaterThan(written, 0, "\(kind): forms in the PDF")
-            XCTAssertLessThanOrEqual(written, once.forms, "\(kind): each form written once")
+            XCTAssertLessThanOrEqual(written, twice.forms, "\(kind): each form written once")
             XCTAssertEqual(again.components(separatedBy: "/Subtype /Form").count - 1, written,
-                           "\(kind): drawn twice, written once")
+                           "\(kind): drawn a third time, written once")
             XCTAssertFalse(source.contains("/Font"), "\(kind): no font, no text")
-            let paths = try Self.printed(typeset, forms: false)
+            let paths = try Self.printed(typeset, copies: 2, forms: false)
             XCTAssertEqual(paths.forms, 0, "\(kind): no forms unless asked")
             XCTAssertEqual(String(decoding: paths.data, as: UTF8.self).components(separatedBy: "/Subtype /Form").count,
                            1, "\(kind): paths, no form")
             // Both PDFs rasterized alike: only the forms differ.
+            let size = CGSize(width: typeset.size.width * 2, height: typeset.size.height)
             func raster(_ data: Data) throws -> NSBitmapImageRep {
                 let page = try XCTUnwrap(CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) }?.page(at: 1))
-                return Self.bitmap(typeset.size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) }
+                return Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) }
             }
-            let viaForms = try raster(once.data), viaPaths = try raster(paths.data)
+            let viaForms = try raster(twice.data), viaPaths = try raster(paths.data)
             XCTAssertNotNil(Self.inkBox(viaPaths), "\(kind): drawn")
             let difference = Self.difference(viaForms, viaPaths)
             XCTAssertLessThan(difference.largest, 0.25, "\(kind): the same picture (\(difference.pixels) pixels differ)")
@@ -1700,15 +1707,18 @@ final class MathEngineTests: XCTestCase {
         let one = try XCTUnwrap(MathFormula.typeset("x", fontSize: 20, textColor: ink, background: .white))
         let two = try XCTUnwrap(MathFormula.typeset(#"x \color{#C00000}{x}"#, fontSize: 20, textColor: ink,
                                                     background: .white))
-        XCTAssertEqual(try Self.printed(one, forms: true).forms, 1)
-        let twoColours = try Self.printed(two, forms: true)
-        XCTAssertEqual(twoColours.forms, 2, "x in the ink and x in red")
+        XCTAssertEqual(try Self.printed(one, forms: true).forms, 0, "x once: a path")
+        XCTAssertEqual(try Self.printed(one, copies: 2, forms: true).forms, 1, "x again: one form")
+        XCTAssertEqual(try Self.printed(two, forms: true).forms, 0, "each x once in its colour: paths")
+        let twoColours = try Self.printed(two, copies: 2, forms: true)
+        XCTAssertEqual(twoColours.forms, 2, "x in the ink and x in red, again")
+        let size = CGSize(width: two.size.width * 2, height: two.size.height)
         let page = try XCTUnwrap(CGDataProvider(data: twoColours.data as CFData).flatMap { CGPDFDocument($0) }?
             .page(at: 1))
-        let drawn = Self.bitmap(two.size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) }
-        let paths = try XCTUnwrap(CGDataProvider(data: try Self.printed(two, forms: false).data as CFData)
+        let drawn = Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) }
+        let paths = try XCTUnwrap(CGDataProvider(data: try Self.printed(two, copies: 2, forms: false).data as CFData)
             .flatMap { CGPDFDocument($0) }?.page(at: 1))
-        let expected = Self.bitmap(two.size) { NSGraphicsContext.current?.cgContext.drawPDFPage(paths) }
+        let expected = Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(paths) }
         let difference = Self.difference(drawn, expected)
         XCTAssertLessThan(difference.largest, 0.25, "each x in its colour (\(difference.pixels) pixels differ)")
     }

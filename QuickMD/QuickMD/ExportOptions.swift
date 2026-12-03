@@ -285,8 +285,8 @@ struct PrintPalette {
     /// place every printed display formula takes its ink and ground from.
     func displayFormula(_ latex: String, fontSize: CGFloat = BlockLayout.Math.fontSize, ink: NSColor? = nil,
                         ground: NSColor? = nil, column: CGFloat) -> (layout: MathFormula.Typeset, box: CGRect)? {
-        MathFormula.displayBlock(latex, fontSize: fontSize, textColor: ink ?? mathText,
-                                 background: ground ?? formulaPage, columnWidth: column)
+        MathFormula.displayBlock(latex, fontSize: fontSize, textColor: Self.inPageSpace(ink ?? mathText),
+                                 background: Self.inPageSpace(ground ?? formulaPage), columnWidth: column)
     }
 
     /// Whether a display formula prints as a formula (else its source): the
@@ -308,6 +308,11 @@ struct PrintPalette {
     /// palettes) is dynamic, and AppKit would resolve it under the app's
     /// appearance, not the page's. The standard look converts as before.
     func nsColor(_ color: Color) -> NSColor { Self.resolved(color, under: appearanceName) }
+
+    /// `color` in sRGB, the space the page's text is written in: a formula
+    /// printed in another (`.black` is generic gray) made the PDF carry that
+    /// space's ICC profile too, 3–4 KB once per document.
+    static func inPageSpace(_ color: NSColor) -> NSColor { color.usingColorSpace(.sRGB) ?? color }
 
     private static func resolved(_ color: Color, under appearanceName: NSAppearance.Name?) -> NSColor {
         let converted = NSColor(color)

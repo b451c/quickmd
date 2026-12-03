@@ -2013,7 +2013,11 @@ struct PrintableMathBlockView: View {
                                                   ground: ground, column: column) {
                 // Release's image of it as a placeholder, at its layout's scale
                 // in its box, the formula drawn over it as outlines (`PrintedFormula`).
-                PrintedFormula.display(block.layout, size: PrintedFormula.blockSize(block.layout, box: block.box))
+                PrintedFormula.display(block.layout, size: PrintedFormula.blockSize(block.layout, box: block.box),
+                                       key: PrintedFormula.FormulaKey(
+                                        latex: latex, size: fontSize,
+                                        ink: ink.map { palette.nsColor($0) } ?? palette.mathText,
+                                        ground: ground ?? palette.formulaPage, column: column))
                     .frame(width: column, height: block.box.height)
             } else {
                 Text(latex)

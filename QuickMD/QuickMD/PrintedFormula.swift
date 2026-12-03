@@ -46,16 +46,39 @@ enum PrintedFormula {
     /// (`Overlay`). Registered with the block being laid out
     /// (`Overlay.collecting`); laid out outside it, a placeholder no page
     /// draws.
-    static func display(_ typeset: MathFormula.Typeset, size: CGSize) -> some View {
+    static func display(_ typeset: MathFormula.Typeset, size: CGSize, key: FormulaKey? = nil) -> some View {
         let overlay = Overlay.forNextFormula()
         let image = placeholder(typeset, reportingTo: overlay)
-        overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size))
+        overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size, key: key))
         #if DEBUG
         work.placeholders.record()
         #endif
         return Image(nsImage: image)
             .resizable()
             .frame(width: size.width, height: size.height)
+    }
+
+    /// What makes two printed formulas the same picture (`FormulaForms`):
+    /// its source, size, colours (as sRGB components) and — a `$$` block's —
+    /// column, which decides its line breaks. An inline formula's column is 0.
+    struct FormulaKey: Hashable {
+        let latex: String
+        let size: CGFloat
+        let ink: [CGFloat]
+        let ground: [CGFloat]
+        let column: CGFloat
+
+        init(latex: String, size: CGFloat, ink: NSColor, ground: NSColor, column: CGFloat) {
+            self.latex = latex
+            self.size = size
+            func components(_ color: NSColor) -> [CGFloat] {
+                guard let rgb = color.usingColorSpace(.sRGB) else { return color.cgColor.components ?? [] }
+                return [rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent]
+            }
+            self.ink = components(ink)
+            self.ground = components(ground)
+            self.column = column
+        }
     }
 
     /// An inline formula as print lays it out: `image`, a transparent
@@ -77,6 +100,7 @@ enum PrintedFormula {
     /// underline under it (`LinkUnderline`).
     static func inline(_ latex: String, fontSize: CGFloat, underline: LinkUnderline? = nil, color: NSColor,
                        background: NSColor, maxWidth: CGFloat) -> Inline? {
+        let color = PrintPalette.inPageSpace(color), background = PrintPalette.inPageSpace(background)
         guard let typeset = MathFormula.typeset(latex, fontSize: fontSize, textColor: color, background: background,
                                                 labelMode: .text, textAlignment: .left) else { return nil }
         let overlay = Overlay.forNextFormula()
@@ -92,7 +116,10 @@ enum PrintedFormula {
         }
         var underline = underline
         underline?.formulaSize = fontSize
-        overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size, underline: underline))
+        overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size,
+                                                 key: FormulaKey(latex: latex, size: fontSize, ink: color,
+                                                                 ground: background, column: 0),
+                                                 underline: underline))
         #if DEBUG
         work.placeholders.record()
         #endif
@@ -218,6 +245,8 @@ enum PrintedFormula {
         struct Formula {
             let typeset: MathFormula.Typeset
             let size: CGSize
+            /// What makes two formulas the same picture (`FormulaForms`).
+            var key: FormulaKey? = nil
             /// Link text: the link's underline under it (`LinkUnderline`).
             var underline: LinkUnderline? = nil
         }
@@ -226,6 +255,7 @@ enum PrintedFormula {
         /// underline drawn under it when it is link text (`LinkUnderline.rect`).
         private struct Placed {
             let typeset: MathFormula.Typeset
+            let key: FormulaKey?
             let rect: CGRect
             let underline: (rect: CGRect, color: CGColor)?
         }
@@ -331,7 +361,7 @@ enum PrintedFormula {
                                      height: page.size.height),
                      color: link.color.cgColor)
                 }
-                return Placed(typeset: formula.typeset, rect: rect, underline: underline)
+                return Placed(typeset: formula.typeset, key: formula.key, rect: rect, underline: underline)
             }
             #if DEBUG
             work.formulasPlaced.record(placed.count)
@@ -346,7 +376,7 @@ enum PrintedFormula {
         func draw(in context: CGContext) {
             let shown = context.boundingBoxOfClipPath
             for formula in placed where formula.rect.union(formula.underline?.rect ?? formula.rect).intersects(shown) {
-                Self.drawFormula(formula.typeset, in: formula.rect, context: context)
+                Self.drawFormula(formula.typeset, key: formula.key, in: formula.rect, context: context)
                 if let underline = formula.underline {
                     context.saveGState()
                     context.setFillColor(underline.color)
@@ -362,11 +392,20 @@ enum PrintedFormula {
         /// (`\sqrt[3]{x+1}` at 20 pt: half a point to the right), and nothing
         /// may reach the next word or line (G4). The engine sets its colours
         /// on the current AppKit context, so that is this one while it draws.
-        static func drawFormula(_ typeset: MathFormula.Typeset, in rect: CGRect, context: CGContext) {
+        /// A formula printed again (`key` seen before in the job's PDF) is
+        /// its form placed in `rect` (`FormulaForms`): the form's box is the
+        /// image's, so it is cut there as well.
+        static func drawFormula(_ typeset: MathFormula.Typeset, key: FormulaKey? = nil, in rect: CGRect,
+                                context: CGContext) {
             guard typeset.size.width > 0, typeset.size.height > 0 else { return }
             #if DEBUG
             work.formulasDrawn.record()
             #endif
+            if let key, let forms = formulaForms, forms.context === context,
+               let layer = forms.layer(for: key, typeset) {
+                context.draw(layer, in: rect)
+                return
+            }
             context.saveGState()
             context.clip(to: rect)
             context.translateBy(x: rect.minX, y: rect.minY)
@@ -585,17 +624,76 @@ enum PrintedFormula {
             MTDisplay.glyphOutlineCache = nil
             MTDisplay.glyphPictureCache = nil
             MTDisplay.glyphForms = nil
+            formulaForms = nil
         }
         return try body()
     }
 
-    /// In a print job: `context`, the PDF its pages are drawn into, prints
-    /// each glyph of a formula as a form drawn once and placed at every use
-    /// (`MTDisplay.GlyphForms`: a glyph's outline written once, not at every
-    /// use). Outside a job nothing changes: glyphs are paths.
+    /// In a print job: `context`, the PDF its pages are drawn into, writes
+    /// what a document prints again once and places it at every use: a
+    /// formula printed again as ONE form of its own (`FormulaForms`), and the
+    /// glyphs of the others each as a form from their second use
+    /// (`MTDisplay.GlyphForms`). Outside a job nothing changes: glyphs are
+    /// paths.
     static func printsGlyphForms(into context: CGContext) {
         guard MTDisplay.glyphOutlineCache != nil else { return }
         MTDisplay.glyphForms = MTDisplay.GlyphForms(context: context)
+        formulaForms = FormulaForms(context: context)
+    }
+
+    /// The print job's formula forms, for the PDF context its pages are
+    /// drawn into (`printsGlyphForms(into:)`); nil outside a job.
+    static var formulaForms: FormulaForms?
+
+    /// Each formula a document prints AGAIN — the same source, size, colours
+    /// (`FormulaKey`) — drawn once as outlines into a layer of the pages' PDF
+    /// context, and that layer placed in the formula's rect at every later
+    /// use: one placement per formula, not one per glyph (each placement of a
+    /// layer costs 40 bytes of unused cross-reference entries,
+    /// `MTDisplay.GlyphForms`; a page of 120 copies of the same formulas
+    /// went from 3.9 MB to 2.3 MB). Its first use is drawn glyph by glyph,
+    /// as every formula printed once: until it repeats, a form of its own is
+    /// only its paths again plus a dictionary.
+    final class FormulaForms {
+        /// The context the layers belong to (a layer drawn into another
+        /// context is not its form there).
+        let context: CGContext
+        private var layers: [FormulaKey: CGLayer] = [:]
+        private var printedOnce: Set<FormulaKey> = []
+
+        init(context: CGContext) {
+            self.context = context
+        }
+
+        /// How many formula forms were made (tests).
+        var count: Int { layers.count }
+
+        /// The form of the formula `key` (typeset as `typeset`), made at its
+        /// second use; nil at its first — draw it glyph by glyph.
+        func layer(for key: FormulaKey, _ typeset: MathFormula.Typeset) -> CGLayer? {
+            if let made = layers[key] { return made }
+            guard !printedOnce.insert(key).inserted,
+                  let layer = CGLayer(context, size: typeset.size, auxiliaryInfo: nil),
+                  let drawing = layer.context else { return nil }
+            // The form's box is the formula's image (two marks of no area at
+            // its corners: the PDF context boxes a form to what is drawn in
+            // it), marked in the formula's own ink — sRGB, as the page's text:
+            // the context's default grey would add its profile to the file.
+            if let ink = typeset.display.textColor?.cgColor { drawing.setFillColor(ink) }
+            let marks = CGMutablePath()
+            for corner in [CGPoint.zero, CGPoint(x: typeset.size.width, y: typeset.size.height)] {
+                marks.move(to: corner)
+                marks.addLine(to: corner)
+            }
+            drawing.addPath(marks)
+            drawing.fillPath()
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: drawing, flipped: false)
+            MathFormula.drawUpright(typeset.display, in: drawing, asPaths: true)
+            NSGraphicsContext.restoreGraphicsState()
+            layers[key] = layer
+            return layer
+        }
     }
 
     #if DEBUG

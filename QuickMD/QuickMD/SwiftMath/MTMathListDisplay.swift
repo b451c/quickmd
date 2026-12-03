@@ -230,15 +230,25 @@ public class MTDisplay:NSObject {
         return picture
     }
 
-    /// QuickMD (v1.17, print): each glyph a formula prints — its outline in
-    /// its colour — drawn ONCE into a layer of the PDF context the pages are
-    /// drawn into, and that layer placed wherever the glyph is printed. A PDF
-    /// context writes a layer as one form XObject however often it is drawn
-    /// (a drawn PDF page or a path is written out at every use): a glyph used
-    /// a thousand times is one form and a thousand placements (each also an
-    /// entry of the PDF's cross-reference table, 20 bytes: CG numbers every
-    /// placement). Written as paths, 2 000 inline formulas took 5.4 MB and
-    /// half a second to write; as forms, a fifth of either.
+    /// QuickMD (v1.17, print): each glyph a formula prints AGAIN — its
+    /// outline in its colour — drawn once into a layer of the PDF context the
+    /// pages are drawn into, and that layer placed wherever the glyph is
+    /// printed. A PDF context writes a layer as one form XObject however
+    /// often it is drawn (a drawn PDF page or a path is written out at every
+    /// use; a pattern is anchored to the page, not to its use): a glyph used
+    /// a thousand times is one form and a thousand placements. Written as
+    /// paths, 2 000 inline formulas took 5.4 MB and half a second to write;
+    /// as forms, a fifth of either.
+    /// - A glyph's FIRST use is a path: a form costs more than its path
+    ///   until it is used again (its dictionary, a transparency group — a
+    ///   layer always is one, slower to draw — and the group's colour
+    ///   profile, 1 KB once per document), so a glyph printed once, and a
+    ///   document with one formula, stay as small as the formula's paths.
+    /// - Every placement of a layer drawn before costs two unused entries of
+    ///   the PDF's cross-reference table (40 bytes; Core Graphics numbers the
+    ///   form again and drops it, measured): a formula printed again is
+    ///   placed as ONE form of its own (`PrintedFormula.FormulaForms`), not
+    ///   glyph by glyph.
     final class GlyphForms {
         /// The context the layers belong to (a layer drawn into another
         /// context is not its form there).
@@ -274,7 +284,11 @@ public class MTDisplay:NSObject {
             let offset: CGPoint
         }
 
-        /// How many forms were made (tests: once per glyph and colour).
+        /// The glyphs drawn once so far, as paths: the next use makes the form.
+        private var usedOnce: Set<Key> = []
+
+        /// How many forms were made (tests: once per glyph and colour used
+        /// twice or more).
         var count: Int { forms.count }
 
         /// `count` glyphs of `font` in `color`, each with its origin at
@@ -290,6 +304,7 @@ public class MTDisplay:NSObject {
                 number = styles.count
                 styles[style] = number
             }
+            let firstUses = CGMutablePath()
             var asPictures: [Int] = []
             for index in 0..<count {
                 let key = Key(style: number, glyph: glyphs[index])
@@ -297,6 +312,11 @@ public class MTDisplay:NSObject {
                 if let made = forms[key] {
                     form = made
                 } else if let outline = MTDisplay.outline(of: glyphs[index], in: font), !outline.isEmpty {
+                    guard !usedOnce.insert(key).inserted else {
+                        firstUses.addPath(outline, transform: CGAffineTransform(
+                            translationX: origin.x + positions[index].x, y: origin.y + positions[index].y))
+                        continue
+                    }
                     form = make(outline, color: color)
                     forms[key] = form
                 } else {
@@ -307,6 +327,13 @@ public class MTDisplay:NSObject {
                 guard let layer = form.layer else { continue }
                 context.draw(layer, at: CGPoint(x: origin.x + positions[index].x + form.offset.x,
                                                 y: origin.y + positions[index].y + form.offset.y))
+            }
+            if !firstUses.isEmpty {
+                context.saveGState()
+                context.setFillColor(color)
+                context.addPath(firstUses)
+                context.fillPath()
+                context.restoreGState()
             }
             MTDisplay.drawPictures(asPictures, of: glyphs, positions, at: origin, font: font, color: color, in: context)
         }

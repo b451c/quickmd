@@ -1122,10 +1122,14 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertEqual(try pages(data).flatMap(placeholders).count, 48, "every formula printed")
     }
 
-    /// Each glyph a formula prints is written into the PDF once, as a form,
-    /// and placed at every use: 120 copies of a formula make the forms one
-    /// copy makes, and cost their placements, not their outlines again.
-    func testEachGlyphIsWrittenOnceAsAForm() async throws {
+    /// What a document prints again is written once and placed at every
+    /// use (`MTDisplay.GlyphForms`, `PrintedFormula.FormulaForms`): a
+    /// formula printed once is its paths (a form only for a glyph it
+    /// repeats); printed 120 times it adds ONE form of its own, placed once
+    /// per copy — the bytes of a placement, not of its outlines — and every
+    /// copy, the first (glyph by glyph) and the others (its form), is the
+    /// formula's own picture in its place.
+    func testWhatAPageRepeatsIsWrittenOnce() async throws {
         func forms(_ data: Data) -> Int {
             String(decoding: data, as: UTF8.self).components(separatedBy: "/Subtype /Form").count - 1
         }
@@ -1135,17 +1139,34 @@ final class PrintedFormulaTests: XCTestCase {
                                     options())
         let plain = try await export((1...120).map { "Line \($0) has here." }.joined(separator: "\n\n"), options())
         let glyphs = forms(one) - forms(none)
-        XCTAssertGreaterThan(glyphs, 3, "the formula's glyphs are forms")
-        XCTAssertEqual(forms(many) - forms(plain), glyphs, "the same forms, however many uses")
+        XCTAssertLessThanOrEqual(glyphs, 1, "printed once: paths (a form only for the 2 it repeats)")
+        XCTAssertEqual(forms(many) - forms(plain), glyphs + 1, "printed again: one form of its own, however many copies")
         let perFormula = Double(many.count - plain.count) / 120
-        XCTAssertLessThan(perFormula, 1_500, "bytes per formula")
+        XCTAssertLessThan(perFormula, 300, "bytes per copy")
+        // Its ink in sRGB, as the page's text: a grey of its own (the
+        // palette's black, or a form's default) wrote a 3 KB profile.
+        for (name, data) in [("one", one), ("many", many)] {
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("/Alternate /DeviceGray"),
+                           "\(name): no grey profile")
+        }
+        let typeset = try inline("x^2 + y^2")
+        var drawn = 0
+        for page in try pages(many) {
+            for rect in placeholders(page) {
+                XCTAssertLessThan(differing(try raster(page, rect), try ownDrawing(typeset, in: rect)), 0.02,
+                                  "copy \(drawn + 1): its own outlines, in place")
+                drawn += 1
+            }
+        }
+        XCTAssertEqual(drawn, 120, "every copy printed")
     }
 
     /// A colour emoji in a formula (`\text{a😀b}`: Apple Color Emoji has no
     /// outlines) prints as its picture, sharp, inside its formula — it
     /// vanished as outlines ("a  b"); the window and 1.16 show it — and
     /// never as text: the page's text holds no emoji. Printed twice it is
-    /// there twice, the second as the first. Standard and Nord.
+    /// there twice, the second (the formula's form) as sharp as the first.
+    /// Standard and Nord.
     func testAColourEmojiInAFormulaPrintsAsItsPicture() async throws {
         for theme in [nil, nord] as [MarkdownTheme?] {
             let options = options(theme)
@@ -1166,7 +1187,7 @@ final class PrintedFormulaTests: XCTestCase {
                 }
                 XCTAssertGreaterThan(warm, 400, "the emoji's warm ink inside the formula at \(rect)")
             }
-            // The second as the first.
+            // The second, placed as the formula's form, as the first.
             XCTAssertLessThan(differing(try raster(page, found[0], background: ground),
                                         try raster(page, found[1], background: ground)), 0.05,
                               "the second emoji as the first")
