@@ -300,7 +300,7 @@ enum PrintedText {
             var text = AttributedString(paragraph)
             text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
             return .hanging(Hanging(firstLineIndent: style.headIndent, textIndent: style.headIndent,
-                                    prefix: AttributedString(), text: text, wraps: wraps))
+                                    prefix: AttributedString(), text: leftToRight(text, style: style), wraps: wraps))
         }
         // The count's characters from the paragraph's start (set on the whole
         // paragraph, as its style: `HangingPrefixLengthAttribute`).
@@ -312,7 +312,22 @@ enum PrintedText {
         text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
         text[text.startIndex..<text.endIndex][HangingPrefixLengthAttribute.self] = nil
         return .hanging(Hanging(firstLineIndent: style.firstLineHeadIndent, textIndent: style.headIndent,
-                                prefix: prefix, text: text, wraps: wraps))
+                                prefix: prefix, text: leftToRight(text, style: style), wraps: wraps))
+    }
+
+    /// `text` (a hanging paragraph's text, printed by a `Text` of its own) as
+    /// the window lays it out: a paragraph the renderer made LEFT TO RIGHT
+    /// (every item since 1.17, `MarkdownRenderer.applyHangingIndent`) whose
+    /// text starts with a right-to-left letter gets a left-to-right mark in
+    /// front — alone, its `Text` would take the direction of that letter and
+    /// print the words in the other order (a Hebrew item's `zq01 … zq02`
+    /// came out `zq02 … zq01`). Any other text is returned as it is.
+    private static func leftToRight(_ text: AttributedString, style: NSParagraphStyle) -> AttributedString {
+        guard style.baseWritingDirection == .leftToRight,
+              runsRightToLeft(text[text.startIndex..<text.endIndex], style: NSParagraphStyle()) else { return text }
+        var mark = AttributedString("\u{200E}")
+        if let run = text.runs.first { mark.setAttributes(run.attributes) }
+        return mark + text
     }
 
     /// `paragraph` (a `.rightToLeft` piece: a right-to-left paragraph with its
