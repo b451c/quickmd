@@ -743,6 +743,22 @@ final class ListMarkerTests: XCTestCase {
             // A break of the next line's own (`<br>`) stays, as before.
             ("- [x]: http://u\n<br>\nmore\n\n[x]", ["• \u{2028}more", "x"]),
             ("- [x]: http://u\n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            // Both: the definition's own break goes, the `<br>` line's stays
+            // (markdown-it-py `<li><br>more</li>`; rev-p7: two breaks, with
+            // the backslash the definition drawn while x was defined) — two
+            // spaces and a backslash, plain, nested, unindented, ordered…
+            ("- [x]: http://u  \n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\\\n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- a\n  - [x]: http://u  \n    <br>\n    more\n\n[x]", ["• a | • \u{2028}more", "x"]),
+            ("- a\n  - [x]: http://u\\\n    <br>\n    more\n\n[x]", ["• a | • \u{2028}more", "x"]),
+            ("- [x]: http://u  \n<br>\nmore\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\\\n<br>\nmore\n\n[x]", ["• \u{2028}more", "x"]),
+            ("1. [x]: http://u  \n   <br>\n   more\n\n[x]", ["1. \u{2028}more", "x"]),
+            ("1. [x]:\n   http://u  \n   <br>\n   more\n\n[x]", ["1. \u{2028}more", "x"]),
+            // …and each `<br>` of the line's own is a break (`<br><br>`, two lines).
+            ("- [x]: http://u  \n  <br><br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
+            ("- [x]: http://u\\\n  <br>\n  <br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
+            ("- [x]: http://u  \n  <br> more\n\n[x]", ["• \u{2028}more", "x"]),
             // Inside an HTML block that runs on (`<div>` to the blank line)
             // the definition is the block's text in both passes, as its plain
             // twin's: drawn, x undefined (rev-p6; markdown-it-py and GitHub

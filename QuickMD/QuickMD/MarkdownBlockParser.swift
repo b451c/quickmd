@@ -5795,9 +5795,20 @@ struct MarkdownBlockParser: Sendable {
     /// line, and never the definition drawn while `x` is defined. A break
     /// the line does not end with is the next line's (`- [x]: u⏎<br>⏎more`,
     /// a `<br>` line): it stays, "• ⏎more", as before.
+    ///
+    /// Both at once — the line ends in a break and a `<br>` line follows —
+    /// the fold (`foldLineBreaks`) wrote the line's own break as a `<br>`
+    /// right after it, before the `<br>` line's: that ONE `<br>` is the
+    /// definition's and goes, the `<br>` line's break stays, so
+    /// `- [x]: http://u␣␣⏎<br>⏎more` and `- [x]: http://u\⏎<br>⏎more` are
+    /// "• ⏎more", as their twin without the break (markdown-it-py
+    /// `<li><br>more</li>`; rev-p7: "• ⏎⏎more", and with the backslash
+    /// the definition drawn while `x` was defined).
     static func drawingItemDefinitions(_ row: PendingTextRow, items: [Int: String]) -> PendingTextRow {
         guard row.sources.contains(where: { items[$0] != nil }) else { return row }
         var lines = row.lines
+        /// The `<br>` the fold writes for a break the line ended with.
+        let foldedBreak = "<br>"
         for (k, source) in row.sources.enumerated() {
             guard let kept = items[source] else { continue }
             var item = kept
@@ -5811,12 +5822,19 @@ struct MarkdownBlockParser: Sendable {
                 if kept.hasSuffix("  "), rest.hasPrefix(join) {
                     // Its two spaces' break.
                     rest = rest.dropFirst(join.count)
+                } else if kept.hasSuffix("  "), rest.hasPrefix(foldedBreak) {
+                    // Its two spaces' break, folded before a `<br>` line's.
+                    rest = rest.dropFirst(foldedBreak.count)
                 } else if rest.first == " " {
                     rest = rest.dropFirst()
                 }
             } else if item.hasSuffix("\\"), line.hasPrefix(item.dropLast() + join) {
                 // Its backslash's break: the join took the `\` off.
                 rest = line.dropFirst(item.count - 1 + join.count)
+            } else if endsInOddBackslashes(item.unicodeScalars), line.hasPrefix(item.dropLast() + foldedBreak) {
+                // Its backslash's break, folded before a `<br>` line's: the
+                // fold took the `\` off.
+                rest = line.dropFirst(item.count - 1 + foldedBreak.count)
             } else {
                 continue
             }
