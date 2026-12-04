@@ -323,26 +323,27 @@ final class HeadingsInItemsTests: XCTestCase {
     /// rev-t5a 1, its last part: an item line whose text is a DEFINITION —
     /// a link's (`- [r]: https://e.com`) or a footnote's (`- [^1]: n`) — is
     /// no paragraph either, so an underline under it makes no heading row.
-    /// GitHub's item holds the definition and then the underline as text
-    /// (`<ul><li><p>===</p></li></ul>`); QuickMD takes no definition from a
-    /// marker line (as in 1.16, both passes): the line and the underline are
-    /// the item's text. Pinned both ways — the block loop draws no heading
-    /// and keeps the definition line as text; the pre-pass defines nothing
-    /// there and reads the paragraph on past the underline, so a definition
-    /// right after it is text too and `[x][r]`, `[y][s]` stay unresolved.
+    /// The item holds the definition and then the underline as text, and a
+    /// definition right after that is the underline's lazy text
+    /// (markdown-it-py `<ul><li>=== [s]: https://e.com</li></ul>`, GitHub).
+    /// Since rev-p5 a LINK's definition on the marker line is defined in
+    /// both passes and not drawn (`markerLinkDefinition`): `[x][r]` is a
+    /// link, `[y][s]` stays unresolved. A footnote's is the item's text, as
+    /// in 1.16: drawn, nothing defined.
     func testAnUnderlineUnderAnItemsDefinitionLineMakesNoHeadingRow() throws {
-        for (markdown, definition, underline) in [
-            ("- [r]: https://e.com\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s]", "[r]: https://e.com", "==="),
-            ("- [^1]: n\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s] z[^1]", "[^1]: n", "==="),
-            ("1. [r]: https://e.com\n   --\n   [s]: https://e.com\n\n[x][r] [y][s]", "[r]: https://e.com", "--"),
+        for (markdown, drawnItem, last) in [
+            ("- [r]: https://e.com\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s]",
+             "• === [s]: https://e.com", "x [y][s]"),
+            ("- [^1]: n\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s] z[^1]",
+             "• [^1]: n === [s]: https://e.com", "[x][r] [y][s] z[^1]"),
+            ("1. [r]: https://e.com\n   --\n   [s]: https://e.com\n\n[x][r] [y][s]",
+             "1. -- [s]: https://e.com", "x [y][s]"),
         ] {
             let blocks = parse(markdown)
             XCTAssertEqual(headings(markdown), [], markdown)
             let texts = shown(blocks).compactMap { $0 }
-            let item = try XCTUnwrap(texts.first, markdown)
-            XCTAssertTrue(item.contains(definition) && item.contains(underline) && item.contains("[s]: https://e.com"),
-                          "\(markdown): \(texts)")
-            XCTAssertEqual(texts.last, String(markdown.split(separator: "\n").last ?? ""), markdown)
+            XCTAssertEqual(texts.first, drawnItem, markdown)
+            XCTAssertEqual(texts.last, last, markdown)
             XCTAssertFalse(blocks.contains(where: \.isFootnoteList), markdown)
         }
     }

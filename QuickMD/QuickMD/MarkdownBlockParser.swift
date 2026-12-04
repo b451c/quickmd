@@ -130,6 +130,11 @@ struct MarkdownBlockParser: Sendable {
         // taken out of: kept as markers without text, so the block loop knows
         // the quote's paragraph they open (`DefinitionPlacement.definitionTaken`).
         var definitionLines = Set<Int>()
+        // Source lines of items whose first content is a link definition the
+        // pre-pass defined (`markerLinkDefinition`), and the line kept for
+        // each: whole, so both nestings and the join read the item it is,
+        // and drawn as its marker (`drawingItemDefinitions`).
+        var itemDefinitionLines: [Int: String] = [:]
         // Whether the source line `index` or a later one holds a `-->`: a
         // comment open in an item (or a quote) then runs on to the first
         // such line, whatever it is (an arrow in prose, `A --> B` in a
@@ -769,6 +774,34 @@ struct MarkdownBlockParser: Sendable {
                     if quoteWasOpen, !placement.inQuote { quoteEndsBefore.insert(lines.count) }
                 }
             } else {
+                // An item whose first content is a link definition
+                // (`markerLinkDefinition`): defined here, the line kept
+                // WHOLE — an item with text, which may interrupt the
+                // paragraph above where an empty marker could not (`a⏎-` is a
+                // heading), and which both nestings read alike — and drawn
+                // as its marker (`drawingItemDefinitions`). Its destination
+                // or title lines go as a top-level definition's do
+                // (`linkDefinitionEnd`).
+                var line = line
+                var numbered: String?
+                if !inListRegion, nestingHearsLine, originalIndex >= containerLinesNotedUntil,
+                   !trimmed.hasPrefix(">"), let held = Self.markerLinkDefinition(line),
+                   let definition = Self.linkDefinitionLines(held.text, next: {
+                       originalIndex + $0 < allLines.count ? allLines[originalIndex + $0] : nil
+                   }),
+                   definition.extraLines > 0 || Self.isWholeLinkDefinition(definition.text),
+                   Self.linkDefinition(in: definition.text) != nil,
+                   definitionNesting.opensItem(line, sourceLine: originalIndex),
+                   defineLink(definition.text) {
+                    linkDefinitionEnd = originalIndex + 1 + definition.extraLines
+                    // Its destination from the next line (`1. [x]:⏎   http://u`)
+                    // kept on its own: the item's text then ends on its
+                    // line for every reader (`itemTextEndsBlock`), as the
+                    // lines it took are read by none (`2. b` below nests).
+                    if definition.extraLines > 0 { line = held.marker + definition.text }
+                    itemDefinitionLines[originalIndex] = line
+                    numbered = held.marker
+                }
                 lines.append(line)
                 lineMap.append(originalIndex)
                 if let quoteComment = placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn,
@@ -795,7 +828,7 @@ struct MarkdownBlockParser: Sendable {
                         footnoteNumbering.lineBreak()
                     } else {
                         // A pictured line draws no reference (`parse(_:notCounting:)`).
-                        footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : line)
+                        footnoteNumbering.keep(picturedLines.contains(originalIndex) ? "" : numbered ?? line)
                     }
                     if nestingHearsLine {
                         readKeptLine(line, at: originalIndex)
@@ -2067,6 +2100,9 @@ struct MarkdownBlockParser: Sendable {
                 }
             }
         }
+        if !itemDefinitionLines.isEmpty {
+            pendingRows = pendingRows.map { Self.drawingItemDefinitions($0, items: itemDefinitionLines) }
+        }
         renderPendingRows(pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
                           owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
                                              itemLevels: itemLevels,
@@ -2329,10 +2365,11 @@ struct MarkdownBlockParser: Sendable {
     /// level reads in their own branches before an underline is asked.
     /// `- <!-- c -->⏎  ---` is a comment and a rule, `- > q⏎  ===` a quote
     /// whose lazy text the underline is; `- [r]: https://e.com⏎  ===` is
-    /// GitHub's definition and then text (QuickMD takes no definition from a
-    /// marker line, in either pass: the line and the underline stay the
-    /// item's text). An EMPTY item says yes: its first text is the next
-    /// line, which reaches the underline only as paragraph text. Asked alike
+    /// a definition and then text (GitHub; defined in both passes since
+    /// rev-p5, `markerLinkDefinition`, the underline the item's text;
+    /// `- [^1]: n⏎  ===` is all the item's text). An EMPTY item says yes:
+    /// its first text is the next line, which reaches the underline only as
+    /// paragraph text. Asked alike
     /// by the block loop and the definitions pre-pass
     /// (`DefinitionPlacement.kept`), so a definition after such an underline
     /// is read the same in both; pictures are judged without the reference
@@ -2451,6 +2488,40 @@ struct MarkdownBlockParser: Sendable {
         }
         return (String(line[..<innermost.textStart]),
                 String(repeating: " ", count: innermost.contentColumn) + text)
+    }
+
+    /// An item line whose FIRST content may be a link definition (`1. [x]:
+    /// http://u`, or `1. [x]:` over its destination; rev-p5): the item with
+    /// no text (`marker`) and the text the definition is read from
+    /// (`text`). The definitions pre-pass defines it when its nesting reads
+    /// the line as an item (`itemDefinitionLines`), and the item is drawn
+    /// as `marker` and the text its paragraph goes on with
+    /// (`drawingItemDefinitions`; GitHub, markdown-it: `<li></li>`, `[x]` a
+    /// link). Nil for an empty
+    /// item, for text that does not start with `[`, for a footnote's
+    /// definition (`1. [^n]: note`, which is no link's: its text as before)
+    /// and for five or more spaces after the marker (indented code). The
+    /// marker read first: a line that is no item costs a look at its first
+    /// bytes.
+    static func markerLinkDefinition(_ line: String) -> (marker: String, text: String)? {
+        guard let innermost = MarkdownRenderer.itemMarkers(line).last, !innermost.isEmpty,
+              innermost.textStart == innermost.contentStart else { return nil }
+        let text = line.utf8[innermost.textStart...]
+        guard text.first == UInt8(ascii: "["), text.dropFirst().first != UInt8(ascii: "^") else { return nil }
+        return (String(line[..<innermost.textStart]), String(line[innermost.textStart...]))
+    }
+
+    /// Whether `text` (`[x]: url…`, one line) is a whole link definition:
+    /// after the label's colon the destination and at most a title, as on a
+    /// destination line (`destinationAndTitle`). An item's text is taken as
+    /// its definition only then (`1. [x]: u | a |` over a separator is the
+    /// item's table, `[x]: u more` its text; CommonMark): the pre-pass's
+    /// other readings keep their looser prefix match.
+    static func isWholeLinkDefinition(_ text: String) -> Bool {
+        guard let match = refLinkDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let label = Range(match.range(at: 1), in: text) else { return false }
+        let afterColon = text[label.upperBound...].dropFirst(2)
+        return destinationAndTitle(markerLine(String(afterColon))) != nil
     }
 
     /// An item line whose FIRST content is a table's header row (`1. | a |
@@ -5658,6 +5729,30 @@ struct MarkdownBlockParser: Sendable {
         let sources: [Int]
         let sourceLine: Int
         let joinsPrevious: Bool
+    }
+
+    /// `row` with each line that starts on an item whose first content is
+    /// the link definition the pre-pass defined (`items`: the line kept for
+    /// it by source line, `itemDefinitionLines`) drawn as the item's
+    /// marker, then the text its
+    /// paragraph goes on with (`1. [x]: u⏎   more` is "1. more", GitHub):
+    /// the join and the cut read the whole line, an item with text, and
+    /// the item line starts its joined line (`joinSoftBreaksIndexed`). A
+    /// line that does not start with it (never, as the join is built) is
+    /// left as it is: the definition then shows, as before.
+    static func drawingItemDefinitions(_ row: PendingTextRow, items: [Int: String]) -> PendingTextRow {
+        guard row.sources.contains(where: { items[$0] != nil }) else { return row }
+        var lines = row.lines
+        for (k, source) in row.sources.enumerated() {
+            guard var item = items[source] else { continue }
+            while item.last == " " || item.last == "\t" { item.removeLast() }
+            guard lines[k].hasPrefix(item), let marker = markerLinkDefinition(item)?.marker else { continue }
+            var rest = lines[k].dropFirst(item.count)
+            if rest.first == " " { rest = rest.dropFirst() }
+            lines[k] = marker + rest
+        }
+        return PendingTextRow(position: row.position, index: row.index, lines: lines, sources: row.sources,
+                              sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
     }
 
     /// What `ListNesting` found, by original line: the item that owns a

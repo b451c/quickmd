@@ -702,13 +702,58 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("1. a\n   2. b\n\n       x"), ["1. a 2. b", "C>:x"])
     }
 
+    /// rev-p5 4d: a link definition that is an item's FIRST content — on
+    /// the marker line, its destination there or on the next line — is
+    /// defined, in both passes, and not drawn: the item stays, empty, or
+    /// with the text its paragraph goes on with (markdown-it-py
+    /// `<li></li>`, `<li>more text</li>`, `<li>===</li>`; GitHub). Until
+    /// rev-p5 it was the item's text and `[x]` stayed unresolved. An item
+    /// with a definition may interrupt a paragraph as any item with text
+    /// (`a⏎- [x]: u` is no heading), one that may not stays the paragraph's
+    /// text; a footnote's definition there and a line with more after its
+    /// destination are the item's text as before.
+    func testALinkDefinitionOnTheMarkerLineIsDefinedAndNotDrawn() throws {
+        let cases: [(String, [String])] = [
+            ("1. [x]: http://u\n\n[x]", ["1.", "x"]),
+            ("- [x]: http://u\n\n[x]", ["•", "x"]),
+            ("- [x]: <http://u> \"t\"\n\n[x]", ["•", "x"]),
+            ("1. [x]:\n   http://u\n   2. b\n\n[x]", ["1. | 2. b", "x"]),
+            ("- [x]:\nhttp://u\n\n[x]", ["•", "x"]),
+            ("- a\n- [x]: http://u\n- b\n\n[x]", ["• a | • | • b", "x"]),
+            ("1. a\n2. [x]: http://u\n3. c\n\n[x]", ["1. a | 2. | 3. c", "x"]),
+            ("a\n- [x]: http://u\n\n[x]", ["a", "•", "x"]),
+            ("1. [x]: http://u\n   more text\n\n[x]", ["1. more text", "x"]),
+            ("1. [x]: http://u\n   ===\n\n[x]", ["1. ===", "x"]),
+            ("- - [x]: http://u\n\n[x]", ["• •", "x"]),
+            // Not a definition, or not an item: the text, as before.
+            ("1. [x]: http://u more\n\n[x]", ["1. [x]: http://u more", "[x]"]),
+            ("a\n2. [x]: http://u\n\n[x]", ["a 2. [x]: http://u", "[x]"]),
+            ("1.     [x]: http://u\n\n[x]", ["1.     [x]: http://u", "[x]"]),
+            ("1. [^n]: note\n   2. b", ["1. [^n]: note | 2. b"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
+            // Both nestings read the same lines and own each alike.
+            let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
+            XCTAssertEqual(trace.loop.count, trace.prePass.count, markdown.debugDescription)
+            XCTAssertNil(trace.loop.keys.sorted().first { line in
+                trace.prePass[line].map { $0 != trace.loop[line] } ?? true
+            }, markdown.debugDescription)
+        }
+        // The link goes where the definition points.
+        let blocks = parse("- [x]: http://u\n\n[x]")
+        guard case .text(let text) = blocks.last?.content else { return XCTFail("\(blocks.map(\.content))") }
+        XCTAssertEqual(text.runs.compactMap(\.link).first?.absoluteString, "http://u")
+    }
+
     /// That rule holds only where a paragraph is open under the item line:
     /// an item holding a quote, a rule, indented code, a link or footnote
     /// definition or a comment holds a block that ends on its line
     /// (`MarkdownBlockParser.itemTextEndsBlock`, asked by the join, the list
     /// nesting in both passes and a quote's reading), so `2. b` under it is
     /// a nested list from 2 (markdown-it-py; GitHub; the release) — QuickMD
-    /// draws that block as the item's text. rev-p4: since the rule above
+    /// draws that block as the item's text; a link's definition since rev-p5
+    /// as nothing (it is defined: `markerLinkDefinition`), the item empty. rev-p4: since the rule above
     /// every such item joined `2. b` into its text ("1. > q 2. b"). A task's
     /// text, a picture, a formula and an HTML tag go on into the next line
     /// (markdown-it-py's `<li>` holds "… 2. b"): joined, as since the rule.
@@ -720,7 +765,7 @@ final class ListMarkerTests: XCTestCase {
             ("1. ---\n   2. b", ["1. --- | 2. b"]),
             ("- ***\n  2. b", ["• *** | 2. b"]),
             ("1.     code\n   2. b", ["1.     code | 2. b"]),
-            ("1. [x]: http://u\n   2. b", ["1. [x]: http://u | 2. b"]),
+            ("1. [x]: http://u\n   2. b", ["1. | 2. b"]),
             ("1. [^n]: note\n   2. b", ["1. [^n]: note | 2. b"]),
             ("1. <!-- c -->\n   2. b", ["1. | 2. b"]),
             ("1. > q\n   more\n   2. b", ["1. > q more | 2. b"]),
@@ -734,9 +779,9 @@ final class ListMarkerTests: XCTestCase {
             ("1. <?php x ?>\n   2. b", ["1. <?php x ?> | 2. b"]),
             ("1. <!DOCTYPE html>\n   2. b", ["1. <!DOCTYPE html> | 2. b"]),
             ("1. <![CDATA[x]]>\n   2. b", ["1. <![CDATA[x]]> | 2. b"]),
-            ("1. [x]:\n   http://u\n   2. b", ["1. [x]: http://u | 2. b"]),
-            ("1. [x]:\nhttp://u\n   2. b", ["1. [x]: http://u | 2. b"]),
-            ("1. [x]:\n   http://u \"t\"\n   2. b", ["1. [x]: http://u \"t\" | 2. b"]),
+            ("1. [x]:\n   http://u\n   2. b", ["1. | 2. b"]),
+            ("1. [x]:\nhttp://u\n   2. b", ["1. | 2. b"]),
+            ("1. [x]:\n   http://u \"t\"\n   2. b", ["1. | 2. b"]),
         ]
         for (markdown, expected) in nested {
             XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
@@ -803,7 +848,7 @@ final class ListMarkerTests: XCTestCase {
         // paragraph at its text, never item 1's code.
         XCTAssertEqual(try rows("1. > q\n   2. b\n\n       x"), ["1. > q | 2. b", "x"])
         XCTAssertEqual(try rows("1. <pre>x</pre>\n   2. b\n\n       x"), ["1. <pre>x</pre> | 2. b", "x"])
-        XCTAssertEqual(try rows("1. [x]:\n   http://u\n   2. b\n\n       x"), ["1. [x]: http://u | 2. b", "x"])
+        XCTAssertEqual(try rows("1. [x]:\n   http://u\n   2. b\n\n       x"), ["1. | 2. b", "x"])
         for markdown in ["> 1. > q\n>    2.\tb\n>\n>        x", "> 1. > q\n>    2. b\n>\n>        x"] {
             let body = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
                 if case .blockquote(let body, _) = block.content { return body }
