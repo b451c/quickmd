@@ -3213,17 +3213,26 @@ struct MarkdownBlockParser: Sendable {
         }
         let mayHaveCode = lastCode != nil
         guard mayHaveFence || mayHaveCode || rulesAsText else { return (result, (opens, inside, indented)) }
-        // A rule shape the items place (four or more columns in).
-        let lastRule = lines.indices.last { index in
-            indentColumns(lines[index]) >= 4 && MarkdownRenderer.isThematicBreak(lines[index])
-        }
+        // The last rule shape the items place (four or more columns in)
+        // after the last code line: a byte look at a line's start first
+        // (a body of code lines four columns in is no rule's).
+        let afterCode = lastCode ?? -1
+        let lastRule = mayHaveCode && !rulesAsText ? nil : lines.indices.reversed().prefix { $0 > afterCode }
+            .first { index in
+                let line = lines[index]
+                guard startsFourColumnsIn(line[...]),
+                      let first = line.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }),
+                      first == UInt8(ascii: "-") || first == UInt8(ascii: "*") || first == UInt8(ascii: "_")
+                else { return false }
+                return MarkdownRenderer.isThematicBreak(line)
+            }
         // A fence two or more columns in may be an item's: it ends where its
         // item ends, so the items are read for it too.
         let readsItems = mayHaveCode || lastRule != nil || (mayHaveFence && lines.contains { line in
             indentColumns(line) >= 2 && fenceOpening(markerLine(line)) != nil
         })
         // Without a fence, the line after which nothing is left to read.
-        let lastNeeded = mayHaveFence ? nil : max(lastCode ?? -1, rulesAsText ? lastRule ?? -1 : -1)
+        let lastNeeded = mayHaveFence ? nil : max(afterCode, rulesAsText ? lastRule ?? -1 : -1)
         guard mayHaveFence || readsItems else { return (result, (opens, inside, indented)) }
         var items = QuoteBodyItems()
         var fence: Fence?
