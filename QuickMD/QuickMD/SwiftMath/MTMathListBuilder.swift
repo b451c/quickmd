@@ -182,6 +182,43 @@ public struct MTMathListBuilder {
         return string.count == 1 ? Character(string) : ch
     }
     
+    /// QuickMD (v1.17): `\operatorname{…}` (`\operatorname*{…}` with
+    /// `limits`), read as TeX reads it (`\mathop{\operator@font …}`): its
+    /// argument upright (`.roman`) unless a command inside says otherwise.
+    /// A name of plain characters is the name as typed text
+    /// (`operatorName(of:)`); anything else keeps its meaning and is drawn
+    /// from the list (`MTLargeOperator.nameList`): flattened to its nuclei,
+    /// `\operatorname{\hat{x}}` and `\operatorname{\dot{i}}` drew a bare
+    /// letter and `\operatorname{a^2}` an a (rev-a2).
+    mutating func buildOperatorName(limits: Bool) -> MTMathAtom? {
+        let oldFontStyle = currentFontStyle
+        currentFontStyle = .roman
+        let content = self.buildInternal(true)
+        currentFontStyle = oldFontStyle
+        let name = Self.operatorName(of: content)
+        let plain = Self.isPlainOperatorName(content)
+        guard let content, !content.atoms.isEmpty, !(plain && name.isEmpty) else {
+            self.setError(.invalidCommand, message: "Missing operator name for \\operatorname")
+            return nil
+        }
+        let op = MTLargeOperator(value: name, limits: limits)
+        op.isOperatorName = true
+        if !plain { op.nameList = content }
+        return op
+    }
+
+    /// QuickMD (v1.17): whether an operator's name is plain characters — each
+    /// atom a character (a symbol command such as `\alpha` included), upright,
+    /// with no script; a letter with marks counts when it came as a
+    /// character (`MTAccent.isFromCharacter`).
+    static func isPlainOperatorName(_ list: MTMathList?) -> Bool {
+        (list?.atoms ?? []).allSatisfy { atom in
+            guard atom.superScript == nil, atom.subScript == nil, atom.fontStyle == .roman else { return false }
+            if let accent = atom as? MTAccent { return accent.isFromCharacter && isPlainOperatorName(accent.innerList) }
+            return Swift.type(of: atom) == MTMathAtom.self && !atom.nucleus.isEmpty
+        }
+    }
+
     /// QuickMD (v1.17): the name `\operatorname{…}` draws: TEXT, the
     /// letters as typed (NFC), upright as any operator's. Its argument is
     /// parsed as math, where a letter with a mark is an `MTAccent` whose
@@ -729,6 +766,27 @@ public struct MTMathListBuilder {
     // MARK: - MTMathList to LaTeX conversion
     
     /// This converts the MTMathList to LaTeX.
+    /// QuickMD (v1.17): the character an accent came from
+    /// (`MTAccent.isFromCharacter`, nested for a letter with several marks):
+    /// its letter and its marks, innermost first, composed (NFC) — nil when
+    /// it was built from commands or its letter is no longer one plain
+    /// character in the accent's style.
+    static func typedCharacter(of accent: MTAccent) -> String? {
+        guard accent.isFromCharacter, let inner = accent.innerList, inner.atoms.count == 1 else { return nil }
+        let base = inner.atoms[0]
+        guard base.superScript == nil, base.subScript == nil, base.fontStyle == accent.fontStyle else { return nil }
+        let letter: String
+        if let nested = base as? MTAccent {
+            guard let character = typedCharacter(of: nested) else { return nil }
+            letter = character
+        } else {
+            guard Swift.type(of: base) == MTMathAtom.self, base.nucleus.count == 1 else { return nil }
+            letter = base.nucleus
+        }
+        let character = (letter + accent.nucleus).precomposedStringWithCanonicalMapping
+        return character.count == 1 ? character : nil
+    }
+
     public static func mathListToString(_ ml: MTMathList?) -> String {
         var str = ""
         var currentfontStyle = MTFontStyle.defaultStyle
@@ -862,7 +920,13 @@ public struct MTMathListBuilder {
                     }
                 } else if atom.type == .accent {
                     if let accent = atom as? MTAccent {
-                        str += "\\\(MTMathAtomFactory.accentName(accent)!){\(mathListToString(accent.innerList!))}"
+                        if let character = typedCharacter(of: accent) {
+                            // QuickMD (v1.17): a letter that came as a character is written as
+                            // that character (a pasted ï stays ï: `\ddot{i}` keeps the i's dot).
+                            str += character
+                        } else {
+                            str += "\\\(MTMathAtomFactory.accentName(accent)!){\(mathListToString(accent.innerList!))}"
+                        }
                     }
                 } else if atom.type == .largeOperator, let op = atom as? MTLargeOperator {
                     // An operator with no command of its own is an
@@ -879,7 +943,9 @@ public struct MTMathListBuilder {
                             }
                         }
                     } else {
-                        str += "\\operatorname\(op.limits ? "*" : ""){\(op.nucleus)} "
+                        // A name with commands is written as typed (QuickMD, v1.17).
+                        let name = op.nameList.map { mathListToString($0) } ?? op.nucleus
+                        str += "\\operatorname\(op.limits ? "*" : ""){\(name)} "
                     }
                 } else if atom.type == .space {
                     if let space = atom as? MTMathSpace {
@@ -1063,21 +1129,7 @@ public struct MTMathListBuilder {
         } else if command == "operatorname" || command == "operatorname*" {
             // \operatorname{name} creates a custom operator with proper spacing
             // \operatorname*{name} creates an operator with limits above/below
-            let hasLimits = command.hasSuffix("*")
-
-            // Parse the operator name
-            let content = self.buildInternal(true)
-
-            // The name as text (QuickMD, v1.17): `operatorName(of:)`.
-            let operatorName = Self.operatorName(of: content)
-
-            if operatorName.isEmpty {
-                let errorMessage = "Missing operator name for \\operatorname"
-                self.setError(.invalidCommand, message: errorMessage)
-                return nil
-            }
-
-            return MTLargeOperator(value: operatorName, limits: hasLimits)
+            return self.buildOperatorName(limits: command.hasSuffix("*"))
         } else if command == "sqrt" {
             // A sqrt command with one argument
             let rad = MTRadical()
@@ -1598,15 +1650,7 @@ public struct MTMathListBuilder {
         } else if command == "operatorname" || command == "operatorname*" {
             // \operatorname{name} creates a custom operator with proper spacing
             // \operatorname*{name} creates an operator with limits above/below
-            let hasLimits = command.hasSuffix("*")
-
-            let content = self.buildInternal(true)
-            let operatorName = Self.operatorName(of: content)
-            if operatorName.isEmpty {
-                self.setError(.invalidCommand, message: "Missing operator name for \\operatorname")
-                return nil
-            }
-            return MTLargeOperator(value: operatorName, limits: hasLimits)
+            return self.buildOperatorName(limits: command.hasSuffix("*"))
         } else if command == "sqrt" {
             let rad = MTRadical()
             guard self.hasCharacters else {

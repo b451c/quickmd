@@ -125,6 +125,7 @@ final class MathEngineTests: XCTestCase {
         if let fraction = display as? MTFractionDisplay { return text(of: fraction.numerator) + text(of: fraction.denominator) }
         if let radical = display as? MTRadicalDisplay { return text(of: radical.degree) + text(of: radical.radicand) }
         if let accent = display as? MTAccentDisplay { return text(of: accent.accentee) }
+        if let made = display as? MTMadeGlyphDisplay { return made.letter }
         if let line = display as? MTLineDisplay { return text(of: line.inner) }
         if let limits = display as? MTLargeOpLimitsDisplay {
             return text(of: limits.nucleus) + text(of: limits.upperLimit) + text(of: limits.lowerLimit)
@@ -872,12 +873,14 @@ final class MathEngineTests: XCTestCase {
     /// The one renderer is `MathImage.asImage()` line for line: a formula
     /// without colours, drawn inside the engine's box and at least half its
     /// font size tall, is the same image, pixel for pixel, in both styles.
-    /// Where the engine draws outside its box, the image is larger by that
-    /// (MathImage cuts it off); a shorter formula (`x` alone at 20 pt) is
+    /// Where the engine draws outside its box (a root's degree), the image
+    /// is larger by that (MathImage cuts it off); a stretchy arrow lies in
+    /// its box since v1.17 (testAStretchedArrowCoversItsContent), so it is
+    /// the same image; a shorter formula (`x` alone at 20 pt) is
     /// centred in its image instead of pushed below it
     /// (`testAFormulaShorterThanHalfItsFontSizeDrawsInsideItsImage`).
     func testTheRendererDrawsWhatMathImageDraws() {
-        for latex in [#"\sqrt[3]{x}"#, #"a + \sqrt[3]{80x}"#, #"\overrightarrow{x}"#, #"\overrightarrow{AB}"#] {
+        for latex in [#"\sqrt[3]{x}"#, #"a + \sqrt[3]{80x}"#] {
             var reference = MathImage(latex: latex, fontSize: 20, textColor: .black)
             guard let cut = reference.asImage().1?.size,
                   let whole = MathFormula.render(latex, fontSize: 20, textColor: .black, background: .white)?.image.size
@@ -885,7 +888,8 @@ final class MathEngineTests: XCTestCase {
             XCTAssertTrue(whole.width >= cut.width && whole.height >= cut.height && whole != cut, "\(latex): \(cut) → \(whole)")
         }
         let formulas = [#"\frac{20}{x + y} = 12"#, #"\sqrt{x} + \hat{a}"#, #"\sum_{i=1}^{n} x_i^2"#,
-                        #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\int_0^1 f(x)\,dx"#, "12×4=48", "xy^2"]
+                        #"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}"#, #"\int_0^1 f(x)\,dx"#, "12×4=48", "xy^2",
+                        #"\overrightarrow{AB}"#, #"\overrightarrow{x}"#]
         for latex in formulas {
             for (mode, alignment) in [(MTMathUILabelMode.display, MTTextAlignment.center), (.text, .left)] {
                 var reference = MathImage(latex: latex, fontSize: 20, textColor: .black, labelMode: mode,
@@ -1645,6 +1649,8 @@ final class MathEngineTests: XCTestCase {
          { !MathEngineTests.all(MTGlyphConstructionDisplay.self, in: $0).isEmpty }),
         (#"\overbrace{a+b+c}^{n}"#, "a stretched glyph", { !MathEngineTests.all(MTStretchedGlyphDisplay.self, in: $0).isEmpty }),
         (#"\color{#C00000}{x} + \sqrt[3]{y} = \frac{1}{2}"#, "colours, a root and a fraction", { _ in true }),
+        (#"\textbf{łąka}\,\textit{ł}\,\color{#C00000}{\bm{ł}}"#, "a letter made bold or italic",
+         { !MathEngineTests.all(MTMadeGlyphDisplay.self, in: $0).isEmpty }),
     ]
 
     /// `typeset` drawn as outlines `copies` times side by side into a PDF —
@@ -2027,6 +2033,42 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(checked, 12, "stretched accents checked")
     }
 
+    /// Every accent is a glyph of the formula's font, in all twelve fonts
+    /// (rev-a2): the engine found the stretchy ones by glyph NAME, and where
+    /// a font names them otherwise ("arrowright" in none of KpMath Light and
+    /// Sans, XITS, Euler, Fira, Lete Sans; "circumflex", "tilde" in some) it
+    /// drew glyph 0, a missing-glyph box stretched up to 24×, although every
+    /// font holds the character. Now: the name, else the character (U+2192,
+    /// U+02C6...). A wide accent over a word covers it, within 0.1 em past
+    /// either end.
+    func testEveryAccentIsAGlyphOfTheFormulasFont() {
+        for mathFont in MathFont.allCases {
+            let font = mathFont.mtfont(size: 20)
+            for latex in [#"\overrightarrow{AB}"#, #"\overleftarrow{AB}"#, #"\overleftrightarrow{AB}"#, #"\vec{v}"#,
+                          #"\widehat{ABC}"#, #"\widetilde{ABC}"#, #"\widehat{x}"#, #"\hat{x}"#, #"\tilde{x}"#,
+                          #"\check{x}"#, #"\bar{x}"#, #"\dot{x}"#, #"\ddot{x}"#, #"\acute{x}"#, #"\grave{x}"#,
+                          #"\breve{x}"#] {
+                let label = "\(mathFont.rawValue) \(latex)"
+                guard let list = build(latex),
+                      let display = MTTypesetter.createLineForMathList(list, font: font, style: .display) else {
+                    XCTFail(label); continue
+                }
+                let accents = Self.all(MTAccentDisplay.self, in: display)
+                XCTAssertEqual(accents.count, 1, label)
+                for accent in accents {
+                    XCTAssertNotEqual(accent.accent?.glyph ?? 0, 0, "\(label): a glyph of the font, never glyph 0")
+                }
+                guard latex.hasPrefix(#"\wide"#), latex.hasSuffix("{ABC}"),
+                      let ink = accentInk(latex, font: font), let accent = ink.accents.first else { continue }
+                let content = ink.text.reduce(CGRect.null) { $0.union($1) }
+                XCTAssertLessThanOrEqual(accent.minX, content.minX + 0.1 * 20, "\(label): reaches the start")
+                XCTAssertGreaterThanOrEqual(accent.maxX, content.maxX - 0.1 * 20, "\(label): reaches the end")
+                XCTAssertGreaterThanOrEqual(accent.minX, content.minX - 0.1 * 20, "\(label): not far past the start")
+                XCTAssertLessThanOrEqual(accent.maxX, content.maxX + 0.1 * 20, "\(label): not far past the end")
+            }
+        }
+    }
+
     /// A lone i or j under an accent loses its dot — typed (`\hat{i}`),
     /// pasted (i + U+0302) or precomposed (î), one list for all three — and
     /// keeps its style: the math font's italic dotless letter (U+1D6A4,
@@ -2047,8 +2089,8 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertEqual(Self.text(of: display), dotless, "\(mathFont.rawValue) \(latex)")
             }
         }
-        XCTAssertEqual(MTMathListBuilder.mathListToString(build("i\u{0302}")!), #"\hat{i}"#, "the list as typed")
-        XCTAssertEqual(MTMathListBuilder.mathListToString(build("\u{00EE}")!), #"\hat{i}"#, "the list as typed")
+        XCTAssertEqual(MTMathListBuilder.mathListToString(build("i\u{0302}")!), "\u{00EE}", "the letter as typed (composed)")
+        XCTAssertEqual(MTMathListBuilder.mathListToString(build("\u{00EE}")!), "\u{00EE}", "the letter as typed")
         for latex in [#"\hat{i}"#, "i\u{0302}", #"\mathrm{\hat{j}}"#] {
             guard let list = build(latex) else { continue }
             let before = MTMathListBuilder.mathListToString(list)
@@ -2115,9 +2157,12 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(accents(#"\mathbf{żółć}"#).count, 3, "ż, ó, ć under their accents (ł has none)")
         XCTAssertEqual(drawn(#"\text{średnia długość}"#), "średniadługość")
         XCTAssertEqual(drawn(#"\text{café naïve îlot}"#), "cafénaïveîlot", "é, ï, î whole in text, as ś")
+        // In styled text a marked letter is the styled letter under its accent, or made
+        // (testAStyledWordIsOneDesign): every letter of the word is drawn.
         let bold = drawn(#"\textbf{źdźbło}"#)
         XCTAssertEqual(bold.count, 6, "every letter of źdźbło in bold text: \(bold)")
-        XCTAssertEqual(bold.filter { "źł".contains($0) }.count, 3, "ź, ź, ł whole: \(bold)")
+        XCTAssertEqual(accents(#"\textbf{źdźbło}"#).count, 2, "ź, ź under their accents: \(bold)")
+        XCTAssertTrue(bold.contains("ł"), "ł made bold: \(bold)")
         XCTAssertEqual(drawn(#"\color{red}{\text{żółć}}"#), "żółć")
         XCTAssertEqual(drawn(#"\textcolor{blue}{\text{gęś}}"#), "gęś")
         var error: NSError?
@@ -2131,6 +2176,384 @@ final class MathEngineTests: XCTestCase {
             XCTAssertTrue(written.contains("\\operatorname"), "\(latex) -> \(written)")
             XCTAssertEqual(drawn(written), drawn(latex), "\(latex): the round trip draws the same")
         }
+    }
+
+    /// An operator's name keeps what its commands mean (rev-a2): a name is
+    /// typed text only where it IS plain characters. `\operatorname{\hat{x}}`
+    /// and `\operatorname{\dot{i}}` draw the upright letter under its accent
+    /// (they drew a bare letter), `a^2` keeps its script, `\,` its space,
+    /// `\mathbf` its weight. A name of one letter is text on the baseline
+    /// (TeX's `\kern0pt` in `\qopname`), never a symbol centred on the axis
+    /// as `\sum` is; typed x + U+0302 keeps its mark. Never a missing glyph,
+    /// in all twelve fonts: `\operatorname{ż}` was a .notdef box in KpMath
+    /// Light and Sans, Asana, Euler, Noto Sans and Lete Sans — the font's
+    /// own base and mark now (no other font's: testAFontThatHoldsALetterDrawsIt).
+    /// The list is never changed, its copy is its own, the app's list walks
+    /// see the name, and the round trip draws the same.
+    func testAnOperatorNameKeepsWhatItsCommandsMean() {
+        func typeset(_ latex: String, _ mathFont: MathFont = .latinModernFont) -> MTMathListDisplay? {
+            build(latex).flatMap { MTTypesetter.createLineForMathList($0, font: mathFont.mtfont(size: 20), style: .display) }
+        }
+        func raw(_ display: MTDisplay?) -> String {
+            Self.all(MTCTLineDisplay.self, in: display).compactMap { $0.attributedString?.string }.joined()
+        }
+        for (latex, letter) in [(#"\operatorname{\hat{x}}"#, "x"), (#"\operatorname{\dot{i}}"#, "i"),
+                                (#"\operatorname*{\hat{x}}_{n}"#, "x"), (#"\operatorname{\hat{x}}(t)"#, "x")] {
+            let accents = Self.all(MTAccentDisplay.self, in: typeset(latex))
+            XCTAssertEqual(accents.count, 1, "\(latex): the accent kept")
+            XCTAssertEqual(raw(accents.first?.accentee), letter, "\(latex): the upright letter under it")
+        }
+        XCTAssertEqual(drawn(#"\operatorname{a^2}"#), "a2", "the script kept")
+        XCTAssertEqual(width(#"\operatorname{arg\,max}"#) - width(#"\operatorname{argmax}"#), 20 * 3 / 18, accuracy: 0.01,
+                       "the thin space kept")
+        XCTAssertEqual(raw(typeset(#"\operatorname{\mathbf{x}}"#)), "\u{1D431}", "bold kept")
+        for name in ["x", "d", "f", "x\u{0302}"] {
+            let display = typeset("\\operatorname{\(name)}")
+            XCTAssertEqual(raw(display), name, "\(name): the name as text")
+            XCTAssertTrue(Self.all(MTGlyphDisplay.self, in: display).isEmpty, "\(name): never one glyph")
+            XCTAssertTrue(Self.all(MTCTLineDisplay.self, in: display).allSatisfy { $0.position.y == 0 }, "\(name): on the baseline")
+        }
+        XCTAssertFalse(Self.all(MTGlyphDisplay.self, in: typeset(#"\sum"#)).isEmpty, "the control: a symbol is one glyph")
+        func bases(_ string: String) -> String {
+            // The letters without their marks; an i under a mark is drawn dotless.
+            String(String.UnicodeScalarView(string.decomposedStringWithCanonicalMapping.unicodeScalars.filter {
+                $0.properties.generalCategory != .nonspacingMark }))
+                .replacingOccurrences(of: "\u{0131}", with: "i").replacingOccurrences(of: "\u{1D6A4}", with: "i")
+        }
+        for mathFont in MathFont.allCases {
+            for name in ["ż", "średnia", "długość", "Źdźbło", "x\u{0302}", "naïve"] {
+                let label = "\(mathFont.rawValue) \\operatorname{\(name)}"
+                guard let display = typeset("\\operatorname{\(name)}", mathFont) else { XCTFail(label); continue }
+                XCTAssertFalse(Self.all(MTGlyphDisplay.self, in: display).contains { $0.glyph == 0 }, "\(label): no missing glyph")
+                XCTAssertEqual(bases(Self.text(of: display)), bases(name), "\(label): every letter drawn")
+            }
+        }
+        for latex in [#"\operatorname{\hat{x}}"#, #"\operatorname*{\hat{x}}_{n}"#, #"\operatorname{a^2}"#,
+                      #"\operatorname{arg\,max}"#, #"\operatorname{ż}"#, #"\operatorname{\frac{a}{b}}"#] {
+            guard let list = build(latex) else { continue }
+            let written = MTMathListBuilder.mathListToString(list)
+            let first = drawn(latex)
+            for mathFont in [MathFont.latinModernFont, .eulerFont] {
+                _ = MTTypesetter.createLineForMathList(list, font: mathFont.mtfont(size: 20), style: .display)
+                _ = MTTypesetter.createLineForMathList(list, font: mathFont.mtfont(size: 20), style: .text)
+            }
+            XCTAssertEqual(MTMathListBuilder.mathListToString(list), written, "\(latex): the list unchanged")
+            XCTAssertEqual(drawn(written), first, "\(latex): the round trip draws the same (\(written))")
+            XCTAssertTrue(MathInk.draws(list), "\(latex): draws")
+            if let op = list.atoms.first as? MTLargeOperator, let name = op.nameList {
+                let copy: MTLargeOperator? = MTLargeOperator(op)
+                XCTAssertNotNil(copy?.nameList, "\(latex): copied with its name")
+                XCTAssertFalse(copy?.nameList === name, "\(latex): a copy of its own")
+                XCTAssertTrue(copy?.nameList?.atoms.first !== name.atoms.first, "\(latex): its atoms copied too")
+            }
+        }
+        XCTAssertGreaterThan(MathInk.nesting(of: build(#"\operatorname{\frac{\frac{a}{b}}{c}}"#), limit: 10), 2,
+                             "the list walks see the name")
+    }
+
+    /// A letter that came as a character is written back as that character
+    /// (rev-a2): a pasted ï stays ï. Written as `\ddot{i}` it read back as a
+    /// time derivative that keeps the i's dot (testADotAccentKeepsTheLettersDot):
+    /// drawn differently. Composed (NFC) where Unicode has the letter; a
+    /// letter with marks of no precomposed form stays the letter and its
+    /// marks; an accent typed as a command stays the command.
+    func testALetterThatCameAsACharacterIsWrittenBackAsIt() {
+        for (latex, written) in [("\u{00EF}", "\u{00EF}"), ("i\u{0308}", "\u{00EF}"), ("\u{00E9}^{2}", "\u{00E9}^{2}"),
+                                 ("\\mathbf{\u{00E9}}", "\\mathbf{\u{00E9}}"), ("x\u{0302}", "x\u{0302}"),
+                                 ("x\u{0302}\u{0307}", "x\u{0302}\u{0307}"), ("\u{017C}", "\u{017C}"),
+                                 (#"\ddot{i}"#, #"\ddot{i}"#), (#"\hat{x}"#, #"\hat{x}"#), ("\\hat{\u{00E9}}", "\\hat{\u{00E9}}")] {
+            guard let list = build(latex) else { continue }
+            let string = MTMathListBuilder.mathListToString(list)
+            XCTAssertEqual(string, written, "\(latex)")
+            guard let again = build(string),
+                  let a = MTTypesetter.createLineForMathList(list, font: font, style: .display),
+                  let b = MTTypesetter.createLineForMathList(again, font: font, style: .display) else { continue }
+            XCTAssertEqual(Self.text(of: b), Self.text(of: a), "\(latex): the round trip draws the same letter")
+            XCTAssertEqual(Self.all(MTAccentDisplay.self, in: b).count, Self.all(MTAccentDisplay.self, in: a).count,
+                           "\(latex): and the same accents")
+            XCTAssertEqual(MTMathListBuilder.mathListToString(again), string, "\(latex): stable")
+        }
+    }
+
+    /// In styled text a marked letter is the STYLED letter under its mark
+    /// (rev-a2: since ab551ec `\textbf{café}` drew a regular upright é among
+    /// bold letters, and `\textit{Größe}`, `\textsf`, `\texttt`,
+    /// `\text{\textbf{é}}` the same); the cluster whole only in roman text.
+    /// The ß of Größe, which no mark builds, is made italic
+    /// (testAMadeLetterIsTheFontsBoldAndItalic).
+    func testAMarkedLetterInStyledTextIsTheStyledLetterUnderItsMark() {
+        func typeset(_ latex: String) -> MTMathListDisplay? {
+            build(latex).flatMap { MTTypesetter.createLineForMathList($0, font: font, style: .display) }
+        }
+        func raw(_ display: MTDisplay?) -> String {
+            Self.all(MTCTLineDisplay.self, in: display).compactMap { $0.attributedString?.string }.joined()
+        }
+        for (latex, letter) in [(#"\textbf{café}"#, "\u{1D41E}"), (#"\textit{Größe}"#, "\u{1D45C}"),
+                                (#"\textsf{café}"#, "\u{1D5BE}"), (#"\texttt{café}"#, "\u{1D68E}"),
+                                (#"\text{\textbf{é}}"#, "\u{1D41E}"), (#"\textit{\textbf{é}}"#, "\u{1D41E}")] {
+            let accents = Self.all(MTAccentDisplay.self, in: typeset(latex))
+            XCTAssertEqual(accents.map { raw($0.accentee) }, [letter], "\(latex): the styled letter under the mark")
+        }
+        XCTAssertEqual(Self.all(MTMadeGlyphDisplay.self, in: typeset(#"\textit{Größe}"#)).map(\.letter), ["ß"], "ß made italic")
+        for latex in [#"\text{café}"#, #"\textrm{café}"#] {
+            XCTAssertEqual(raw(typeset(latex)), "café", "\(latex): roman text keeps the font's é (the control)")
+            XCTAssertTrue(Self.all(MTAccentDisplay.self, in: typeset(latex)).isEmpty, latex)
+        }
+    }
+
+    /// A styled word is ONE design (owner, 2026-12-04: in `\textbf{źdźbło}`
+    /// the ź and ł read as another font beside the bold letters; both were
+    /// the font's regular upright letters). A letter the style has under
+    /// accents above it is the STYLED letter under the font's accents (rule
+    /// 1); one it has not (ł ą ę ø ß æ) is the font's own letter made to the
+    /// style (rule 2, `testAMadeLetterIsTheFontsBoldAndItalic`); upright text
+    /// keeps the font's own letters (the control).
+    func testAStyledWordIsOneDesign() {
+        func styled(_ letter: Character, _ style: MTFontStyle) -> String {
+            String(UnicodeScalar(styleCharacter(letter, fontStyle: style))!)
+        }
+        func raw(_ display: MTDisplay?) -> String {
+            Self.all(MTCTLineDisplay.self, in: display).compactMap { $0.attributedString?.string }.joined()
+        }
+        func typeset(_ latex: String, _ mathFont: MathFont = .latinModernFont, size: CGFloat = 20) -> MTMathListDisplay? {
+            build(latex).flatMap { MTTypesetter.createLineForMathList($0, font: mathFont.mtfont(size: size), style: .display) }
+        }
+        // Rule 1: the styled z under the acute, in every style that has a z.
+        for (latex, style) in [(#"\textbf{ź}"#, MTFontStyle.bold), (#"\mathbf{ź}"#, .bold), (#"\textit{ź}"#, .italic),
+                               (#"\bm{ź}"#, .boldItalic), ("ź", .defaultStyle), (#"\textsf{ź}"#, .sansSerif),
+                               (#"\texttt{ź}"#, .typewriter), (#"\textbf{Ź}"#, .bold)] {
+            let accents = Self.all(MTAccentDisplay.self, in: typeset(latex))
+            XCTAssertEqual(accents.count, 1, "\(latex): one accent")
+            let base: Character = latex.contains("Ź") ? "Z" : "z"
+            XCTAssertEqual(accents.first.map { raw($0.accentee) }, styled(base, style), "\(latex): the styled \(base)")
+        }
+        let word = typeset(#"\textbf{źdźbło}"#)
+        XCTAssertEqual(raw(word), [styled("z", .bold), styled("d", .bold), styled("z", .bold), styled("b", .bold),
+                                   styled("o", .bold)].joined(), "every letter of the word bold")
+        XCTAssertEqual(Self.all(MTMadeGlyphDisplay.self, in: word).map(\.letter), ["ł"], "ł made bold")
+        // A capital's accent clears it: blank rows between the mark and the letter (0.01 em each).
+        for mathFont in [MathFont.latinModernFont, .termesFont, .xitsFont] {
+            for latex in [#"\textbf{Ź}"#, #"\textbf{Ó}"#, #"\textit{Ź}"#, #"\bm{Ś}"#, #"\mathbf{Ż}"#, #"\textsf{Ń}"#, "Ć"] {
+                guard let display = typeset(latex, mathFont, size: 50) else { XCTFail(latex); continue }
+                XCTAssertGreaterThanOrEqual(Self.blankRowsUnderTheMark(display), 3, "\(mathFont.rawValue) \(latex)")
+            }
+        }
+        // The control: upright text is the font's own letters, whole, unchanged.
+        for mathFont in [MathFont.latinModernFont, .termesFont] {
+            let text = typeset(#"\text{żółć}"#, mathFont)
+            XCTAssertEqual(raw(text), "żółć", mathFont.rawValue)
+            XCTAssertTrue(Self.all(MTAccentDisplay.self, in: text).isEmpty && Self.all(MTMadeGlyphDisplay.self, in: text).isEmpty,
+                          "\(mathFont.rawValue): drawn whole")
+        }
+        // A style the font has no letter of: Latin Modern has no script o (U+2134), the math o as
+        // every other lowercase \mathcal letter, never another font's.
+        XCTAssertEqual(raw(typeset(#"\mathcal{o}"#)), styled("o", .defaultStyle))
+        XCTAssertEqual(raw(typeset(#"\mathcal{e}\mathcal{g}"#)), styled("e", .defaultStyle) + styled("g", .defaultStyle))
+        // The input list is never changed and the round trip draws the same (constraint 29).
+        for latex in [#"\textbf{źdźbło}"#, #"\textit{źdźbło łąka}"#, "zażółć", #"\mathcal{o}"#, #"\textsf{żółć}"#,
+                      #"\mathbf{ł}+\hat{ł}^{2}"#] {
+            guard let list = build(latex) else { continue }
+            let written = MTMathListBuilder.mathListToString(list)
+            let first = typeset(latex).map { Self.text(of: $0) }
+            _ = MTTypesetter.createLineForMathList(list, font: font, style: .display)
+            _ = MTTypesetter.createLineForMathList(list, font: font, style: .text)
+            XCTAssertEqual(MTMathListBuilder.mathListToString(list), written, "\(latex): the list as typed")
+            XCTAssertEqual(drawn(written), first, "\(latex): the round trip draws the same")
+        }
+    }
+
+    /// Rule 3: never a glyph of another font while the formula's font holds
+    /// the letter in any form (its own letter, or its base and every mark)
+    /// — in every style, in an operator's name (rev-a2) and all twelve fonts. Before: in a styled word the
+    /// font's regular letter, or Helvetica's / Times New Roman's where the
+    /// font has no precomposed letter (KpMath, Euler, Noto Sans, Lete Sans,
+    /// Asana), Apple Symbols' ℴ ℯ for `\mathcal{o e}` in Latin Modern, STIX
+    /// Two's sans serif, script and fraktur in Fira. What no form of a font
+    /// holds (đ in Latin Modern, ł in KpMath) is the system's fallback.
+    func testAFontThatHoldsALetterDrawsIt() {
+        let letters = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻéüöñčřğøßæđ"
+        let styles = [#"\textbf{%@}"#, #"\textit{%@}"#, #"\text{%@}"#, #"\mathbf{%@}"#, #"\bm{%@}"#, "%@",
+                      #"\textsf{%@}"#, #"\texttt{%@}"#, #"\mathrm{%@}"#,
+                      #"\operatorname{%@}"#, #"\operatorname{a%@b}"#, #"\operatorname*{%@}_{n}"#]
+        let ascii = [#"\mathcal{%@}"#, #"\mathsf{%@}"#, #"\mathfrak{%@}"#, #"\mathbb{%@}"#, #"\mathtt{%@}"#, #"\mathbf{%@}"#]
+        for mathFont in MathFont.allCases {
+            let font = mathFont.mtfont(size: 20)
+            guard let ctFont = font.ctFont else { XCTFail(mathFont.rawValue); continue }
+            let own = CTFontCopyPostScriptName(ctFont) as String
+            func holds(_ scalars: String.UnicodeScalarView) -> Bool {
+                scalars.allSatisfy { scalar in
+                    let utf16 = Array(String(scalar).utf16)
+                    var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+                    return CTFontGetGlyphsForCharacters(ctFont, utf16, &glyphs, utf16.count) && glyphs[0] != 0
+                }
+            }
+            func otherFonts(_ latex: String) -> Set<String> {
+                guard let list = build(latex),
+                      let display = MTTypesetter.createLineForMathList(list, font: font, style: .display) else { return ["none"] }
+                var names = Set<String>()
+                for line in Self.all(MTCTLineDisplay.self, in: display) {
+                    for run in (line.line.map { CTLineGetGlyphRuns($0) as? [CTRun] ?? [] } ?? []) {
+                        let attributes = CTRunGetAttributes(run) as NSDictionary
+                        if let runFont = attributes[kCTFontAttributeName] {
+                            names.insert(CTFontCopyPostScriptName(runFont as! CTFont) as String)
+                        }
+                    }
+                }
+                for glyph in Self.all(MTGlyphDisplay.self, in: display) {
+                    if let glyphFont = glyph.font?.ctFont { names.insert(CTFontCopyPostScriptName(glyphFont) as String) }
+                }
+                names.remove(own)
+                return names
+            }
+            for letter in letters {
+                let whole = String(letter).precomposedStringWithCanonicalMapping.unicodeScalars
+                let parts = String(letter).decomposedStringWithCanonicalMapping.unicodeScalars
+                guard holds(whole) || (parts.count > 1 && holds(parts)) else { continue }  // no form: the fallback's
+                for style in styles {
+                    let latex = String(format: style, String(letter))
+                    XCTAssertEqual(otherFonts(latex), [], "\(mathFont.rawValue) \(latex)")
+                }
+            }
+            for letter in "aegoz" {
+                for style in ascii {
+                    let latex = String(format: style, String(letter))
+                    XCTAssertEqual(otherFonts(latex), [], "\(mathFont.rawValue) \(latex)")
+                }
+            }
+        }
+    }
+
+    /// Rule 2: a letter its style has no form of and cannot build from one
+    /// with accents above (ł ą ę ø ß æ) is the font's own letter MADE to the
+    /// style, one outline filled and stroked (window and paper alike, vector
+    /// on paper): bold as heavy as the font's bold — its stem the bold l's,
+    /// on the baseline and as tall as the regular letter, its advance the
+    /// regular one widened by the stroke; italic leaning as the font's
+    /// italic l; bold italic both. Its box is its ink. Every font that holds ł.
+    func testAMadeLetterIsTheFontsBoldAndItalic() throws {
+        // Where a path (filled, and stroked when bold) has ink along the row at y: the first run.
+        func firstRun(_ fill: CGPath, _ stroke: CGPath?, atY y: CGFloat) -> (start: CGFloat, width: CGFloat)? {
+            let box = fill.boundingBoxOfPath.union(stroke?.boundingBoxOfPath ?? .null)
+            var start: CGFloat?
+            var x = box.minX.rounded(.down)
+            while x <= box.maxX + 1 {
+                let point = CGPoint(x: x, y: y)
+                let inside = fill.contains(point) || (stroke?.contains(point) ?? false)
+                if inside, start == nil { start = x }
+                if !inside, let begun = start { return (begun, x - begun) }
+                x += 0.25
+            }
+            return nil
+        }
+        func outline(_ scalar: UInt32, _ ctFont: CTFont) -> CGPath? {
+            let utf16 = Array(String(UnicodeScalar(scalar)!).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+            guard CTFontGetGlyphsForCharacters(ctFont, utf16, &glyphs, utf16.count), glyphs[0] != 0 else { return nil }
+            return CTFontCreatePathForGlyph(ctFont, glyphs[0], nil)
+        }
+        func advance(_ scalar: UInt32, _ ctFont: CTFont) -> CGFloat {
+            let utf16 = Array(String(UnicodeScalar(scalar)!).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+            guard CTFontGetGlyphsForCharacters(ctFont, utf16, &glyphs, utf16.count) else { return 0 }
+            var size = CGSize.zero
+            CTFontGetAdvancesForGlyphs(ctFont, .horizontal, glyphs, &size, 1)
+            return size.width
+        }
+        /// The tangent of the lean of a stem's left edge between 25 % and 60 % of its height.
+        func lean(_ fill: CGPath, _ stroke: CGPath?) -> CGFloat? {
+            let height = fill.boundingBoxOfPath.maxY
+            guard let low = firstRun(fill, stroke, atY: height * 0.25), let high = firstRun(fill, stroke, atY: height * 0.6)
+            else { return nil }
+            return (high.start - low.start) / (height * 0.35)
+        }
+        let size: CGFloat = 100
+        var fontsWithŁ = 0
+        for mathFont in MathFont.allCases {
+            let font = mathFont.mtfont(size: size)
+            let ctFont = try XCTUnwrap(font.ctFont)
+            guard let regularŁ = outline(0x142, ctFont), let regularL = outline(0x6C, ctFont),
+                  let boldL = outline(0x1D425, ctFont), let italicL = outline(0x1D459, ctFont) else { continue }
+            fontsWithŁ += 1
+            func made(_ latex: String) -> MTMadeGlyphDisplay? {
+                guard let list = build(latex),
+                      let display = MTTypesetter.createLineForMathList(list, font: font, style: .display) else { return nil }
+                let made = Self.all(MTMadeGlyphDisplay.self, in: display)
+                XCTAssertEqual(made.count, 1, "\(mathFont.rawValue) \(latex): one made letter")
+                return made.first
+            }
+            let name = mathFont.rawValue
+            // Bold: the stem of the bold l, above the bar (80 % of the height), as tall, as wide.
+            let row = regularŁ.boundingBoxOfPath.maxY * 0.8
+            for latex in [#"\textbf{ł}"#, #"\mathbf{ł}"#] {
+                let bold = try XCTUnwrap(made(latex), "\(name) \(latex)")
+                XCTAssertEqual(bold.letter, "ł")
+                let stroke = bold.outline.copy(strokingWithWidth: bold.stroke, lineCap: .butt, lineJoin: .miter, miterLimit: 4)
+                let stem = try XCTUnwrap(firstRun(bold.outline, stroke, atY: row)?.width, "\(name) \(latex) stem")
+                let boldStem = try XCTUnwrap(firstRun(boldL, nil, atY: boldL.boundingBoxOfPath.maxY * 0.8)?.width)
+                let regularStem = try XCTUnwrap(firstRun(regularL, nil, atY: regularL.boundingBoxOfPath.maxY * 0.8)?.width)
+                XCTAssertGreaterThan(boldStem - regularStem, size * 0.02, "\(name): the font's bold is heavier")
+                XCTAssertEqual(stem, boldStem, accuracy: size * 0.008, "\(name) \(latex): the bold l's stem")
+                XCTAssertEqual(bold.inkBox.minY, regularŁ.boundingBoxOfPath.minY, accuracy: size * 0.002, "\(name): on the baseline")
+                XCTAssertEqual(bold.inkBox.maxY, regularŁ.boundingBoxOfPath.maxY, accuracy: size * 0.002, "\(name): as tall")
+                XCTAssertEqual(bold.width - advance(0x142, ctFont), bold.stroke, accuracy: 0.001, "\(name): widened by the stroke")
+                XCTAssertEqual(bold.stroke, boldStem - regularStem, accuracy: size * 0.008, "\(name): the stroke is the stem difference")
+            }
+            // Italic: leaning as the font's italic l, not heavier; bold italic: both.
+            let italicLean = try XCTUnwrap(lean(italicL, nil))
+            for (latex, isBold) in [(#"\textit{ł}"#, false), ("ł", false), (#"\bm{ł}"#, true)] {
+                let italic = try XCTUnwrap(made(latex), "\(name) \(latex)")
+                XCTAssertEqual(italic.stroke > 0, isBold, "\(name) \(latex)")
+                let stroke = isBold ? italic.outline.copy(strokingWithWidth: italic.stroke, lineCap: .butt, lineJoin: .miter,
+                                                          miterLimit: 4) : nil
+                let leaning = try XCTUnwrap(lean(italic.outline, stroke), "\(name) \(latex)")
+                XCTAssertEqual(atan(leaning) * 180 / .pi, atan(italicLean) * 180 / .pi, accuracy: 1.5,
+                               "\(name) \(latex): the italic l's slant")
+                if !isBold { XCTAssertEqual(italic.width, advance(0x142, ctFont), accuracy: 0.001, "\(name): the regular advance") }
+            }
+            if mathFont == .latinModernFont {
+                XCTAssertGreaterThan(atan(italicLean) * 180 / .pi, 10, "Latin Modern's italic leans")
+            }
+        }
+        XCTAssertGreaterThanOrEqual(fontsWithŁ, 6, "Latin Modern, XITS, Termes, Fira, Libertinus, Garamond hold ł")
+        // Its box is its ink: the engine's box holds the drawing, and reaches its top.
+        for latex in [#"\textbf{łąka}"#, #"\textit{ł}"#, #"\bm{Ł}"#, "ł^{2}", #"\textbf{ß}"#, #"\textit{ę}"#] {
+            let typeset = try XCTUnwrap(MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white), latex)
+            XCTAssertNil(Self.inkOutsideImage(typeset), latex)
+            let made = Self.all(MTMadeGlyphDisplay.self, in: typeset.display)
+            XCTAssertFalse(made.isEmpty, "\(latex): made")
+        }
+        let single = try XCTUnwrap(build(#"\textbf{ł}"#).flatMap {
+            MTTypesetter.createLineForMathList($0, font: font, style: .display) })
+        let letter = try XCTUnwrap(Self.all(MTMadeGlyphDisplay.self, in: single).first)
+        XCTAssertEqual(single.ascent, letter.inkBox.maxY, accuracy: 0.01, "the box's top is the ink's")
+        XCTAssertEqual(MathFormula.drawnBox(of: single).height, single.ascent + single.descent, accuracy: 0.01,
+                       "nothing drawn outside the box")
+        // Upright styles have no made form: the font's own letter (proposal on the board).
+        for latex in [#"\text{ł}"#, #"\mathrm{ł}"#, #"\textsf{ł}"#, #"\texttt{ł}"#] {
+            XCTAssertEqual(drawn(latex), "ł", latex)
+            let display = build(latex).flatMap { MTTypesetter.createLineForMathList($0, font: font, style: .display) }
+            XCTAssertTrue(Self.all(MTMadeGlyphDisplay.self, in: display).isEmpty, "\(latex): the font's own ł")
+        }
+    }
+
+    /// Blank pixel rows (at 2×) between the topmost ink — a mark — and the ink under it.
+    private static func blankRowsUnderTheMark(_ display: MTDisplay) -> Int {
+        let size = CGSize(width: display.width + 8, height: display.ascent + display.descent + 8)
+        let rep = bitmap(size) {
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
+            context.translateBy(x: 4, y: 4 + display.descent)
+            display.textColor = .black
+            display.draw(context)
+        }
+        let rows = (0..<rep.pixelsHigh).map { y in
+            (0..<rep.pixelsWide).contains { x in
+                guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent) < 0.5
+            }
+        }
+        guard let mark = rows.firstIndex(of: true), let blank = rows[mark...].firstIndex(of: false),
+              let letter = rows[blank...].firstIndex(of: true) else { return 0 }
+        return letter - blank
     }
 
     /// A combining mark with no letter before it — after `{`, `^`, `_`,
@@ -2163,33 +2586,133 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(drawn("a\u{FE0E}b"), "ab", "math: as before")
     }
 
-    /// A stretched arrow (`\overrightarrow`, `\overleftarrow`,
-    /// `\overleftrightarrow` over wide content) covers it: its ink reaches
-    /// both ends of the content's ink (within 0.1 em) and is centred on the
-    /// content's box (within 0.01 em), in all twelve fonts. Scaled by its
-    /// advance and set at the left edge, its side bearings moved the ink:
-    /// in Latin Modern `\overrightarrow{ABCDEFGH}` started 4.9 pt inside the
-    /// content and ended 1.8 pt short. A font without the arrow draws its
-    /// missing-glyph box there, as before: the box is placed by the same rule.
+    /// A stretchy arrow (`\overrightarrow`, `\overleftarrow`,
+    /// `\overleftrightarrow`) covers its content's INK end to end and is
+    /// centred on it (within 0.01 em); over content narrower than its glyph
+    /// it is the glyph, centred; and the atom's BOX holds it: nothing is drawn
+    /// outside the box (`MathFormula.drawnBox` is the engine's box across).
+    /// All twelve fonts draw their own arrow — the glyph found by its
+    /// character where its name ("arrowright") is not the font's: KpMath
+    /// Light and Sans, XITS, Euler, Fira and Lete Sans drew a missing-glyph
+    /// box stretched up to 24 times (rev-a2). Before: scaled by its advance
+    /// and set at the left edge, `\overrightarrow{ABCDEFGH}` started 4.9 pt
+    /// inside the content in Latin Modern; padded past the box, it reached
+    /// 0.083 em beyond it on each side.
     func testAStretchedArrowCoversItsContent() {
-        var checked = 0
+        var checked = 0, stretched = 0
         for mathFont in MathFont.allCases {
             let font = mathFont.mtfont(size: 20)
+            let em: CGFloat = 20
             for latex in [#"\overrightarrow{ABCDEFGH}"#, #"\overleftarrow{ABCDEFGH}"#, #"\overleftrightarrow{ABCDEFGH}"#,
-                          #"\overrightarrow{x+y+z}"#, #"\overleftarrow{\hat{x}+y}"#] {
-                guard let ink = accentInk(latex, font: font), let arrow = ink.accents.first,
-                      let box = ink.accentees.first else { continue }
-                let content = ink.text.reduce(CGRect.null) { $0.union($1) }
+                          #"\overrightarrow{x+y+z}"#, #"\overleftarrow{\hat{x}+y}"#, #"\overrightarrow{AB}"#,
+                          #"\overrightarrow{x}"#, #"\overleftrightarrow{i}"#] {
                 let label = "\(mathFont.rawValue) \(latex)"
-                guard arrow.width > content.width * 0.9 else { continue }
+                guard let list = build(latex),
+                      let display = MTTypesetter.createLineForMathList(list, font: font, style: .display),
+                      let arrowDisplay = Self.all(MTAccentDisplay.self, in: display).first,
+                      let glyph = arrowDisplay.accent?.glyph else { XCTFail("\(label) typesets"); continue }
+                XCTAssertNotEqual(glyph, 0, "\(label): the font's arrow, never a missing glyph")
+                var ink = AccentInk()
+                Self.accentInk(of: display, into: &ink)
+                guard let arrow = ink.accents.first, let box = ink.accentees.first,
+                      let content = arrowDisplay.accentee.map({ MTDisplayInk.bounds(of: $0, in: display.position) }) else { continue }
                 checked += 1
-                XCTAssertLessThanOrEqual(arrow.minX, content.minX + 0.1 * 20, "\(label): reaches the start")
-                XCTAssertGreaterThanOrEqual(arrow.maxX, content.maxX - 0.1 * 20, "\(label): reaches the end")
-                XCTAssertEqual(arrow.midX, (box.lowerBound + box.upperBound) / 2, accuracy: 0.01 * 20,
-                               "\(label): centred on its box")
+                XCTAssertEqual(arrow.midX, content.midX, accuracy: 0.01 * em, "\(label): centred on its content's ink")
+                XCTAssertLessThanOrEqual(arrow.minX, content.minX + 0.01 * em, "\(label): reaches the start")
+                XCTAssertGreaterThanOrEqual(arrow.maxX, content.maxX - 0.01 * em, "\(label): reaches the end")
+                if arrowDisplay.accent?.scaleX ?? 1 > 1.0001 {
+                    stretched += 1
+                    XCTAssertEqual(arrow.width, content.width, accuracy: 0.01 * em, "\(label): stretched to the ink, end to end")
+                }
+                XCTAssertGreaterThanOrEqual(arrow.minX, box.lowerBound - 0.001, "\(label): inside its box")
+                XCTAssertLessThanOrEqual(arrow.maxX, box.upperBound + 0.001, "\(label): inside its box")
+                let drawnBox = MathFormula.drawnBox(of: display)
+                XCTAssertEqual(drawnBox.minX, 0, accuracy: 0.001, "\(label): nothing left of the box")
+                XCTAssertEqual(drawnBox.maxX, display.width, accuracy: 0.001, "\(label): nothing right of the box")
             }
         }
-        XCTAssertGreaterThan(checked, 12 * 3, "stretched arrows checked")
+        XCTAssertEqual(checked, 12 * 8, "every arrow in every font")
+        XCTAssertGreaterThan(stretched, 12 * 4, "stretched arrows checked")
+    }
+
+    /// Two arrows side by side never overlap, and are never closer than
+    /// their contents set side by side (the contents' side bearings and what
+    /// lies between the atoms; the box holds each arrow): they touch only
+    /// where the contents' own ink reaches past their boxes (an italic f), as
+    /// those letters do. With a thin space too. An arrow beside a radical, an
+    /// integral, a parenthesis or a script meets none of its ink (pixels at
+    /// 4×, all twelve fonts). A formula that starts or ends with one is drawn inside
+    /// its box: not clipped, not indented. Before, padded past its box,
+    /// `\overrightarrow{AB}\overrightarrow{CD}` overlapped by 3.34 pt in
+    /// Latin Modern and with `\,` the arrows touched (rev-a2).
+    func testArrowsSideBySideKeepTheirContentsGap() {
+        for mathFont in MathFont.allCases {
+            let font = mathFont.mtfont(size: 20)
+            for pair in [#"\overrightarrow{AB}\overrightarrow{CD}"#, #"\overrightarrow{AB}\,\overrightarrow{CD}"#,
+                         #"\overrightarrow{x}\overrightarrow{y}"#, #"\overleftarrow{AB}\overleftrightarrow{CD}"#,
+                         #"\overrightarrow{f}\overrightarrow{f}"#] {
+                let label = "\(mathFont.rawValue) \(pair)"
+                guard let list = build(pair),
+                      let display = MTTypesetter.createLineForMathList(list, font: font, style: .display) else { continue }
+                let arrows = Self.all(MTAccentDisplay.self, in: display)
+                guard arrows.count == 2 else { XCTFail("\(label): two arrows"); continue }
+                var ink = AccentInk()
+                Self.accentInk(of: display, into: &ink)
+                guard ink.accents.count == 2, let a = arrows[0].accentee, let b = arrows[1].accentee else { continue }
+                let inkA = MTDisplayInk.bounds(of: a, in: CGPoint(x: -a.position.x, y: -a.position.y))
+                let inkB = MTDisplayInk.bounds(of: b, in: CGPoint(x: -b.position.x, y: -b.position.y))
+                let between = arrows[1].position.x - (arrows[0].position.x + arrows[0].width)
+                let contentGap = (a.width - inkA.maxX) + inkB.minX + between
+                let arrowGap = ink.accents[1].minX - ink.accents[0].maxX
+                XCTAssertGreaterThanOrEqual(arrowGap, contentGap - 0.001, "\(label): the arrows as far apart as their contents")
+                XCTAssertGreaterThanOrEqual(arrowGap, -0.001, "\(label): the arrows never overlap")
+                if contentGap > 0.001 { XCTAssertGreaterThan(arrowGap, 0.001, "\(label): the arrows never touch") }
+                XCTAssertEqual(Self.arrowPixelsOnOtherInk(display), 0, "\(label): no arrow on other ink")
+            }
+            for latex in [#"\overrightarrow{AB}\sqrt{x}"#, #"\sqrt{x}\overrightarrow{AB}"#, #"\int\overrightarrow{AB}"#,
+                          #"\overrightarrow{AB}\int x"#, #"(\overrightarrow{AB})"#, #"\overrightarrow{AB}^{2}"#,
+                          #"x^{2}\overrightarrow{AB}"#, #"\overrightarrow{AB}"#, #"\overleftarrow{f}"#] {
+                let label = "\(mathFont.rawValue) \(latex)"
+                guard let list = build(latex),
+                      let display = MTTypesetter.createLineForMathList(list, font: font, style: .display) else { continue }
+                XCTAssertEqual(Self.arrowPixelsOnOtherInk(display), 0, "\(label): the arrow meets no other ink")
+                // An arrow at the formula's start or end: the formula's ink ends where its box does
+                // (`drawnBox`), so a formula starting a paragraph is neither clipped nor indented.
+                let drawnBox = MathFormula.drawnBox(of: display)
+                if latex.hasPrefix(#"\over"#) {
+                    XCTAssertEqual(drawnBox.minX, 0, accuracy: 0.001, "\(label): not indented by the arrow")
+                }
+                if latex.hasSuffix("{AB}") || latex.hasSuffix("{f}") {
+                    XCTAssertEqual(drawnBox.maxX, display.width, accuracy: 0.001, "\(label): nothing past the box")
+                }
+            }
+        }
+    }
+
+    /// Pixels (at 4×) where an accent's glyph lies on the formula's other ink.
+    private static func arrowPixelsOnOtherInk(_ display: MTMathListDisplay) -> Int {
+        let scale: CGFloat = 4, pad: CGFloat = 6
+        let box = MathFormula.drawnBox(of: display)
+        let width = Int(((box.width + 2 * pad) * scale).rounded(.up)), height = Int(((box.height + 2 * pad) * scale).rounded(.up))
+        func render(accents: Bool) -> [UInt8] {
+            var pixels = [UInt8](repeating: 0, count: width * height)
+            pixels.withUnsafeMutableBytes { bytes in
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return }
+                context.scaleBy(x: scale, y: scale)
+                context.translateBy(x: pad - box.minX - display.position.x, y: pad - box.minY - display.position.y)
+                display.textColor = accents ? .clear : .black
+                for accent in all(MTAccentDisplay.self, in: display) { accent.accent?.textColor = accents ? .black : .clear }
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                display.draw(context)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            return pixels
+        }
+        let rest = render(accents: false), marks = render(accents: true)
+        return zip(rest, marks).filter { $0 > 64 && $1 > 64 }.count
     }
 
     /// An accent over an accent stands on the inner accent's axis, so it

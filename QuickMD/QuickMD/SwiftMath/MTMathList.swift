@@ -249,7 +249,8 @@ public class MTMathAtom: NSObject {
             case .table:
                 return MTMathTable(self as! MTMathTable)
             default:
-                return MTMathAtom(self)
+                // QuickMD (v1.17): a made letter stays one when its list is copied again.
+                return self is MTMadeLetter ? MTMadeLetter(self) : MTMathAtom(self)
         }
     }
     
@@ -443,11 +444,28 @@ public class MTLargeOperator: MTMathAtom {
      then the limits (if present) are displayed like a regular subscript/superscript.
      */
     public var limits: Bool = false
+
+    /// QuickMD (v1.17): the name of an `\operatorname` as typed, when it is
+    /// more than plain characters — a command with a meaning (`\hat{x}`,
+    /// `\dot{i}`, `\mathbf{x}`, a space, a script): the typesetter draws this
+    /// list, upright, and `mathListToString` writes it back. nil for a plain
+    /// name and for every other operator: the nucleus, as text, is the name
+    /// (`MTMathListBuilder.isPlainOperatorName`).
+    public var nameList: MTMathList?
+
+    /// QuickMD (v1.17): an `\operatorname`, whose name is TEXT on the
+    /// baseline even when it is one letter (TeX's `\kern0pt` in `\qopname`),
+    /// never a symbol enlarged and centred on the axis as `\sum` is: as one
+    /// glyph, `\operatorname{x̂}` lost its mark and `\operatorname{ż}` was a
+    /// missing-glyph box in six fonts (rev-a2).
+    public var isOperatorName = false
     
     init(_ op:MTLargeOperator?) {
         super.init(op)
         self.type = .largeOperator
         self.limits = op!.limits
+        self.nameList = MTMathList(op!.nameList)
+        self.isOperatorName = op!.isOperatorName
     }
     
     init(value: String, limits: Bool) {
@@ -682,6 +700,24 @@ public class MTAccent: MTMathAtom {
         super.init()
         self.type = .accent
         self.nucleus = value
+    }
+}
+
+// MARK: - MTMadeLetter
+
+/// QuickMD (v1.17): one letter its style has no form of and cannot build from a
+/// letter it has and accents above it — ł, ą, ç, ø, ß, æ in `\textbf`, `\textit`,
+/// `\bm` or as a math letter (italic by default). Drawn from the formula font's
+/// own glyph MADE to the style (`MTMadeGlyphDisplay`): the word keeps one weight
+/// and one slant, where a regular upright ł beside bold or italic letters read
+/// as another font. Only the typesetter makes one, on its working copy
+/// (`MTTypesetter.preparingStyledLetters`); the builder never does, so the list
+/// stays as typed and `mathListToString` writes the letter. Never fused with
+/// its neighbours (`preprocessMathList`): it is drawn by a display of its own.
+final class MTMadeLetter: MTMathAtom {
+    override init(_ atom: MTMathAtom?) {
+        super.init(atom)
+        self.type = .ordinary
     }
 }
 

@@ -323,6 +323,30 @@ class MTAtomTokenizer {
             }
         }
 
+        // QuickMD (v1.17): a letter made to its style is drawn by its own display,
+        // as wide as its widened advance (`MTMadeGlyphDisplay`).
+        if atom is MTMadeLetter,
+           let made = MTMadeGlyphDisplay(letter: text, style: atom.fontStyle, font: font, range: atom.indexRange) {
+            return MTBreakableElement(
+                content: .display(made),
+                width: made.width,
+                height: made.ascent + made.descent,
+                ascent: made.ascent,
+                descent: made.descent,
+                isBreakBefore: isBreakBefore,
+                isBreakAfter: isBreakAfter,
+                penaltyBefore: penaltyBefore,
+                penaltyAfter: penaltyAfter,
+                groupId: nil,
+                parentId: nil,
+                originalAtom: atom,
+                indexRange: atom.indexRange,
+                color: nil,
+                backgroundColor: nil,
+                indivisible: false
+            )
+        }
+
         return MTBreakableElement(
             content: .text(text),
             width: width,

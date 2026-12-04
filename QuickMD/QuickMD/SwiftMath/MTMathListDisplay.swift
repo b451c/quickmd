@@ -947,6 +947,161 @@ class MTGlyphDisplay : MTDisplayDS {
     }
 }
 
+// MARK: - MTMadeGlyphDisplay
+
+/// QuickMD (v1.17): a letter its style has no form of (`MTMadeLetter`: ł, ą,
+/// ø, ß in `\textbf`, `\textit`, `\bm`, or as a math letter), drawn from the
+/// formula font's own upright glyph MADE to the style: bold by a stroke around
+/// the outline as wide as the font's bold stem is wider than its regular one,
+/// the advance widened by as much and the outline moved by half of it (both
+/// side bearings kept) and squeezed by as much in height, so the letter keeps
+/// the baseline and the height of the font's letters as a real bold one does
+/// (Latin Modern's bold l stands 0…0.694 em like its regular l; a stroke alone
+/// would stand 0.021 em below the baseline and above the ascender); italic by
+/// a shear about the baseline at the slant of the font's own italic letters;
+/// bold italic both (`MTMadeStyle`). One path,
+/// filled and stroked: the window and paper draw the same outline (vector on
+/// paper, no bitmap), and the box is that outline's (`inkBox`, which
+/// `MathFormula.inkBounds` reads).
+final class MTMadeGlyphDisplay: MTDisplay {
+    /// The glyph's outline made to the style, origin on the baseline at the start of the advance.
+    let outline: CGPath
+    /// The stroke's width in points (0: not bold).
+    let stroke: CGFloat
+    /// The letter it draws, as typed.
+    let letter: String
+
+    /// nil when the font has no glyph for `letter`.
+    init?(letter: String, style: MTFontStyle, font: MTFont, range: NSRange) {
+        guard let ctFont = font.ctFont else { return nil }
+        let utf16 = Array(letter.utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+        guard utf16.count == 1, CTFontGetGlyphsForCharacters(ctFont, utf16, &glyphs, 1), glyphs[0] != 0,
+              let path = CTFontCreatePathForGlyph(ctFont, glyphs[0], nil) else { return nil }
+        let made = MTMadeStyle.of(ctFont)
+        let size = CTFontGetSize(ctFont)
+        let bold = style == .bold || style == .boldItalic
+        let slant: CGFloat
+        switch style {
+        case .italic, .defaultStyle: slant = made.italicSlant
+        case .boldItalic: slant = made.boldItalicSlant
+        default: slant = 0
+        }
+        let height = path.boundingBoxOfPath.maxY
+        let stroke = bold && height > made.stroke * size ? made.stroke * size : 0
+        // y → squeeze·y + stroke/2 (the stroke's outer edge on the baseline and at the old top),
+        // x → x + stroke/2 + slant·y (sheared about the baseline after the squeeze).
+        let squeeze = stroke > 0 ? (height - stroke) / height : 1
+        var transform = CGAffineTransform(a: 1, b: 0, c: slant * squeeze, d: squeeze,
+                                          tx: stroke / 2 + slant * stroke / 2, ty: stroke / 2)
+        guard let outline = path.copy(using: &transform) else { return nil }
+        self.outline = outline
+        self.stroke = stroke
+        self.letter = letter
+        super.init()
+        var advance = CGSize.zero
+        CTFontGetAdvancesForGlyphs(ctFont, .horizontal, glyphs, &advance, 1)
+        let ink = inkBox
+        self.width = advance.width + stroke
+        self.ascent = max(0, ink.maxY)
+        self.descent = max(0, -ink.minY)
+        self.range = range
+    }
+
+    /// Where the made glyph draws, relative to `position`: its outline and half the stroke around it.
+    var inkBox: CGRect {
+        let box = outline.boundingBoxOfPath
+        return box.isNull ? box : box.insetBy(dx: -stroke / 2, dy: -stroke / 2)
+    }
+
+    override public func draw(_ context: CGContext) {
+        super.draw(context)
+        context.saveGState()
+        let color = (textColor ?? MTColor.black).cgColor
+        context.setFillColor(color)
+        context.setStrokeColor(color)
+        context.translateBy(x: position.x, y: position.y)
+        context.addPath(outline)
+        if stroke > 0 {
+            context.setLineWidth(stroke)
+            context.setLineJoin(.miter)
+            context.setMiterLimit(4)
+            context.drawPath(using: .fillStroke)
+        } else {
+            context.fillPath()
+        }
+        context.restoreGState()
+    }
+}
+
+/// QuickMD (v1.17): how a math font makes a letter it has no bold or italic
+/// form of (`MTMadeGlyphDisplay`), measured once per font from its own letters,
+/// in em: the font knows best how much heavier its bold is and how far its
+/// italic leans (every one of the twelve says 0° for its italic angle — a math
+/// font is one upright file — while its italic l leans 1° in Euler to 19° in
+/// Garamond, and its bold stem is 0.029 em (KpMath Sans) to 0.066 em (Fira)
+/// wider than its regular one).
+struct MTMadeStyle {
+    /// The math bold l's stem (U+1D425) less the regular l's, at half the x-height.
+    let stroke: CGFloat
+    /// The tangent of the math italic l's (U+1D459) stem, from its left edge at 25 % and 60 % of its height.
+    let italicSlant: CGFloat
+    /// The same for the math bold italic l (U+1D48D).
+    let boldItalicSlant: CGFloat
+
+    private static var measured: [String: MTMadeStyle] = [:]
+    private static let lock = NSLock()
+
+    static func of(_ font: CTFont) -> MTMadeStyle {
+        let key = CTFontCopyPostScriptName(font) as String
+        lock.lock()
+        defer { lock.unlock() }
+        if let known = measured[key] { return known }
+        let made = measure(CTFontCreateCopyWithAttributes(font, 1000, nil, nil))
+        measured[key] = made
+        return made
+    }
+
+    /// `font` at 1000 pt: a font unit is about a point, an outline is scanned point by point.
+    private static func measure(_ font: CTFont) -> MTMadeStyle {
+        func outline(_ scalar: UInt32) -> CGPath? {
+            guard let unicode = Unicode.Scalar(scalar) else { return nil }
+            let utf16 = Array(String(unicode).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+            guard CTFontGetGlyphsForCharacters(font, utf16, &glyphs, utf16.count), glyphs[0] != 0 else { return nil }
+            return CTFontCreatePathForGlyph(font, glyphs[0], nil)
+        }
+        /// The first run of ink along the row at `y`, left to right: its start and width.
+        func firstRun(_ path: CGPath, atY y: CGFloat) -> (start: CGFloat, width: CGFloat)? {
+            let box = path.boundingBoxOfPath
+            var start: CGFloat?
+            var x = box.minX.rounded(.down)
+            while x <= box.maxX + 1 {
+                let inside = path.contains(CGPoint(x: x, y: y))
+                if inside, start == nil { start = x }
+                if !inside, let s = start { return (s, x - s) }
+                x += 1
+            }
+            return nil
+        }
+        func slant(_ scalar: UInt32) -> CGFloat {
+            guard let path = outline(scalar) else { return 0 }
+            let height = path.boundingBoxOfPath.maxY
+            guard height > 0, let low = firstRun(path, atY: height * 0.25), let high = firstRun(path, atY: height * 0.6)
+            else { return 0 }
+            return min(max((high.start - low.start) / (height * 0.35), 0), 0.5)
+        }
+        let size = CTFontGetSize(font)
+        let halfXHeight = CTFontGetXHeight(font) / 2
+        var stroke: CGFloat = 0
+        if let regular = outline(0x6C).flatMap({ firstRun($0, atY: halfXHeight) }),
+           let bold = outline(0x1D425).flatMap({ firstRun($0, atY: halfXHeight) }) {
+            stroke = max(0, bold.width - regular.width) / size
+        }
+        return MTMadeStyle(stroke: stroke, italicSlant: slant(0x1D459), boldItalicSlant: slant(0x1D48D))
+    }
+}
+
 // MARK: - MTGlyphConstructionDisplay
 
 class MTGlyphConstructionDisplay:MTDisplayDS {
@@ -1365,6 +1520,13 @@ class MTAccentDisplay : MTDisplay {
     /// edge (the accentee's attachment, or the middle of a stretchy accent):
     /// an accent over this one is centred here (`MTTypesetter.accentAttachment`).
     var topAccentAttachment: CGFloat?
+
+    /// QuickMD (v1.17): how far right of the display's left edge the accentee
+    /// sits: a stretchy arrow longer than its content widens the box on both
+    /// sides (`MTTypesetter.makeAccent`), and the content moves with it.
+    var accenteeShift: CGFloat = 0 {
+        didSet { self.updateAccenteePosition() }
+    }
     
     init(withAccent glyph:MTGlyphDisplay?, accentee:MTMathListDisplay?, range:NSRange) {
         super.init()
@@ -1392,7 +1554,7 @@ class MTAccentDisplay : MTDisplay {
     }
 
     func updateAccenteePosition() {
-        self.accentee?.position = CGPointMake(self.position.x, self.position.y);
+        self.accentee?.position = CGPointMake(self.position.x + accenteeShift, self.position.y);
     }
 
     override func draw(_ context:CGContext) {
@@ -1408,4 +1570,98 @@ class MTAccentDisplay : MTDisplay {
         context.restoreGState();
     }
     
+}
+
+// MARK: - Ink (QuickMD, v1.17)
+
+/// Where a display tree draws: one walk for the engine (what a stretchy
+/// arrow covers, `MTTypesetter.makeAccent`) and the app (`MathFormula.drawnBox`,
+/// the colour rule's `children(of:)`), so the two never disagree.
+enum MTDisplayInk {
+
+    /// Where `display` draws, in the coordinates its parent draws in, moved
+    /// by `offset` — each class as its `draw` places itself and its parts.
+    /// Glyphs by their outlines; rules, frames and backgrounds by the box
+    /// they are drawn in. `CGRect.null` when it draws nothing.
+    static func bounds(of display: MTDisplay, in offset: CGPoint) -> CGRect {
+        let at = CGPoint(x: offset.x + display.position.x, y: offset.y + display.position.y)
+        let box = CGRect(x: at.x, y: at.y - display.descent, width: display.width, height: display.ascent + display.descent)
+        var ink = display.localBackgroundColor != nil ? box : CGRect.null
+        switch display {
+        case let line as MTCTLineDisplay:
+            let glyphs = CTLineGetBoundsWithOptions(line.line, .useGlyphPathBounds)
+            if !glyphs.isEmpty { ink = ink.union(glyphs.offsetBy(dx: at.x, dy: at.y)) }
+        case let list as MTMathListDisplay:
+            // Its parts are placed relative to the list.
+            for part in list.subDisplays { ink = ink.union(bounds(of: part, in: at)) }
+        case let glyph as MTGlyphDisplay:
+            if let font = glyph.font, var code = glyph.glyph {
+                var outline = CGRect.zero
+                CTFontGetBoundingRectsForGlyphs(font.ctFont, .horizontal, &code, &outline, 1)
+                if !outline.isEmpty {
+                    let scaled = CGRect(x: outline.minX * glyph.scaleX, y: outline.minY,
+                                        width: outline.width * glyph.scaleX, height: outline.height)
+                    ink = ink.union(scaled.offsetBy(dx: at.x, dy: at.y - glyph.shiftDown))
+                }
+            }
+        case let made as MTMadeGlyphDisplay:
+            // A letter made bold or italic: its outline with half the stroke around it.
+            let outline = made.inkBox
+            if !outline.isNull { ink = ink.union(outline.offsetBy(dx: at.x, dy: at.y)) }
+        case let construction as MTGlyphConstructionDisplay:
+            if let font = construction.font {
+                for (index, var code) in construction.glyphs.prefix(construction.numGlyphs).enumerated() {
+                    var outline = CGRect.zero
+                    CTFontGetBoundingRectsForGlyphs(font.ctFont, .horizontal, &code, &outline, 1)
+                    let place = construction.positions[index]
+                    if !outline.isEmpty {
+                        ink = ink.union(outline.offsetBy(dx: at.x + place.x, dy: at.y - construction.shiftDown + place.y))
+                    }
+                }
+            }
+        case let accent as MTAccentDisplay:
+            // The accent glyph is placed relative to the accent display.
+            ink = ink.union(box)
+            if let accentee = accent.accentee { ink = ink.union(bounds(of: accentee, in: offset)) }
+            if let mark = accent.accent { ink = ink.union(bounds(of: mark, in: at)) }
+        case let stretched as MTStretchedGlyphDisplay:
+            // Drawn across its width at `glyphShiftUp`, as tall as the glyph.
+            var code = stretched.glyph
+            var outline = CGRect.zero
+            CTFontGetBoundingRectsForGlyphs(stretched.font.ctFont, .horizontal, &code, &outline, 1)
+            ink = ink.union(box)
+            if !outline.isEmpty {
+                ink = ink.union(CGRect(x: at.x, y: at.y + stretched.glyphShiftUp + outline.minY,
+                                       width: stretched.width, height: outline.height))
+            }
+            if let inner = stretched.inner { ink = ink.union(bounds(of: inner, in: offset)) }
+        default:
+            // Fractions, radicals, limits, over/underlines, frames: their
+            // rules and signs lie in their box; their parts are placed in
+            // the parent's coordinates.
+            ink = ink.union(box)
+            for part in children(of: display) { ink = ink.union(bounds(of: part, in: offset)) }
+        }
+        return ink
+    }
+
+    /// The displays `display` draws as its parts.
+    static func children(of display: MTDisplay) -> [MTDisplay] {
+        func present(_ parts: MTDisplay?...) -> [MTDisplay] { parts.compactMap { $0 } }
+        switch display {
+        case let list as MTMathListDisplay: return list.subDisplays
+        case let fraction as MTFractionDisplay: return present(fraction.numerator, fraction.denominator)
+        case let radical as MTRadicalDisplay: return present(radical.radicand, radical.degree)
+        case let limits as MTLargeOpLimitsDisplay: return present(limits.nucleus, limits.upperLimit, limits.lowerLimit)
+        case let line as MTLineDisplay: return present(line.inner)
+        case let accent as MTAccentDisplay: return present(accent.accentee, accent.accent)
+        case let box as MTBoxDisplay: return present(box.inner)
+        case let stretched as MTStretchedGlyphDisplay: return present(stretched.inner)
+        default:
+            // Leaves: a run of glyphs (MTCTLineDisplay), one glyph or a glyph
+            // construction (delimiters, big operators, the radical sign), a
+            // letter made bold or italic (MTMadeGlyphDisplay).
+            return []
+        }
+    }
 }

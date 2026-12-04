@@ -551,7 +551,10 @@ class MTTypesetter {
                 // CRITICAL FIX: Only fuse atoms with the same fontStyle
                 // This prevents fusing roman text (\text{...}) with italic math variables (A, B, etc.)
                 // which would cause incorrect line breaking when the combined string is tokenized
-                if prevNode != nil && prevNode.type == .ordinary && prevNode.subScript == nil && prevNode.superScript == nil && prevNode.fontStyle == atom.fontStyle {
+                // QuickMD (v1.17): a made letter is drawn by a display of its own
+                // (`MTMadeLetter`), never fused into a glyph run.
+                if prevNode != nil && prevNode.type == .ordinary && prevNode.subScript == nil && prevNode.superScript == nil && prevNode.fontStyle == atom.fontStyle
+                    && !(prevNode is MTMadeLetter) && !(atom is MTMadeLetter) {
                     prevNode.fuse(with: atom)
                     // skip the current node, we are done here.
                     continue
@@ -1177,7 +1180,14 @@ class MTTypesetter {
         // (unless conventions is .tex, which sets them to the side like TeX)
         let limits = limitsAboveAndBelow(op)
         var delta = CGFloat(0)
-        if op.nucleus.count == 1 {
+        if let name = self.operatorNameList(op),
+           let nameDisplay = MTTypesetter.createLineForMathList(name, font: font, style: style, cramped: cramped) {
+            nameDisplay.position = currentPosition
+            return self.addLimitsToDisplay(nameDisplay, forOperator: op, delta: 0)
+        }
+        // One glyph for a symbol (\sum); an operator's name is text (QuickMD, v1.17:
+        // `MTLargeOperator.isOperatorName`).
+        if op.nucleus.count == 1 && !op.isOperatorName {
             var glyph = self.findGlyphForCharacterAtIndex(op.nucleus.startIndex, inString:op.nucleus)
             if glyph != 0 {
                 // Enlarge large operators to make them visually distinctive
@@ -1221,6 +1231,37 @@ class MTTypesetter {
         }
     }
     
+    /// QuickMD (v1.17): the list an operator's name is drawn from, or nil to
+    /// draw its nucleus as text: the name as typed when it holds commands
+    /// (`MTLargeOperator.nameList`), or the name's characters, upright, one
+    /// atom each, when the font has no glyph for one of them —
+    /// `\operatorname{ż}` was a missing-glyph box in KpMath Light and Sans,
+    /// Asana, Euler, Noto Sans and Lete Sans, and a longer name took the
+    /// letter from Helvetica or Times. The styled-letters pass then builds
+    /// the letter from the font's own base and mark
+    /// (`preparingStyledLetters`); only a letter no form of the font holds is
+    /// left to the system's fallback font (ł in Euler).
+    func operatorNameList(_ op: MTLargeOperator) -> MTMathList? {
+        if let list = op.nameList { return list }
+        guard let ctFont = styleFont.ctFont else { return nil }
+        let missing = op.nucleus.contains { character in
+            let scalars = String(character).precomposedStringWithCanonicalMapping.unicodeScalars
+            guard scalars.count == 1, let scalar = scalars.first else { return false }
+            let utf16 = Array(String(scalar).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+            return !CTFontGetGlyphsForCharacters(ctFont, utf16, &glyphs, utf16.count) || glyphs[0] == 0
+        }
+        guard missing else { return nil }
+        let list = MTMathList()
+        for character in op.nucleus {
+            let atom = MTMathAtom(type: .ordinary, value: String(character))
+            atom.fontStyle = .roman
+            atom.indexRange = op.indexRange
+            list.add(atom)
+        }
+        return list
+    }
+
     func addLimitsToDisplay(_ display:MTDisplay?, forOperator op:MTLargeOperator, delta:CGFloat) -> MTDisplay? {
         // If there is no subscript or superscript, just return the current display
         if op.subScript == nil && op.superScript == nil {
@@ -1669,6 +1710,35 @@ class MTTypesetter {
         return curGlyph;
     }
     
+    /// QuickMD (v1.17): the glyph of a stretchy or wide accent — by its glyph
+    /// name, else by the character of that name, else by the accent's own
+    /// combining mark. A font names its glyphs as it likes: "arrowright" is
+    /// glyph 0 in KpMath Light and Sans, XITS, Euler, Fira and Lete Sans, which
+    /// all hold U+2192, and the engine drew a missing-glyph box stretched up to
+    /// 24 times (rev-a2); `\widehat`, `\widetilde`, `\vec` the same in four or
+    /// five fonts. 0 only when the font has none of them.
+    func stretchyAccentGlyph(named name: String, for accent: MTAccent) -> CGGlyph {
+        let named = styleFont.get(glyphWithName: name)
+        if named != 0 { return named }
+        let characters = (Self.accentGlyphCharacters[name] ?? []) + accent.nucleus.unicodeScalars.map(\.value)
+        for character in characters {
+            guard let scalar = Unicode.Scalar(character) else { continue }
+            let utf16 = Array(String(scalar).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+            if CTFontGetGlyphsForCharacters(styleFont.ctFont, utf16, &glyphs, utf16.count), glyphs[0] != 0 {
+                return glyphs[0]
+            }
+        }
+        return 0
+    }
+
+    /// The character each accent glyph name stands for (Adobe Glyph List names).
+    static let accentGlyphCharacters: [String: [UInt32]] = [
+        "arrowright": [0x2192], "arrowleft": [0x2190], "arrowboth": [0x2194],
+        "uni20D6": [0x20D6], "uni20D7": [0x20D7], "uni20E1": [0x20E1],
+        "circumflex": [0x02C6], "tilde": [0x02DC], "caron": [0x02C7],
+    ]
+
     /// Gets the proper glyph name for arrow accents that have stretchy variants in the font.
     /// Returns different glyphs based on the LaTeX command used:
     /// - \vec: use combining character glyph (uni20D7) for small fixed-size arrow
@@ -1711,60 +1781,6 @@ class MTTypesetter {
         }
     }
 
-    /// Counts the approximate character length of the content under a wide accent.
-    /// This is used to select the appropriate glyph variant.
-    func getWideAccentContentLength(_ accent: MTAccent) -> Int {
-        guard let innerList = accent.innerList else { return 0 }
-
-        var charCount = 0
-        for atom in innerList.atoms {
-            switch atom.type {
-            case .variable, .number:
-                // Count actual characters
-                charCount += atom.nucleus.count
-            case .ordinary, .binaryOperator, .relation:
-                // Count as single character
-                charCount += 1
-            case .fraction:
-                // Fractions count as 2 units
-                charCount += 2
-            case .radical:
-                // Radicals count as 2 units
-                charCount += 2
-            case .largeOperator:
-                // Large operators count as 2 units
-                charCount += 2
-            default:
-                // Other types count as 1 unit
-                charCount += 1
-            }
-        }
-        return charCount
-    }
-
-    /// Determines which glyph variant to use for a wide accent based on content length.
-    /// Returns a multiplier for the requested width (1.0, 1.5, 2.0, or 2.5)
-    /// Selects variants based on character count to ensure proper coverage.
-    func getWideAccentVariantMultiplier(_ accent: MTAccent) -> CGFloat {
-        let charCount = getWideAccentContentLength(accent)
-
-        // Map character count to variant width request multiplier
-        // This helps select larger glyph variants from the font's MATH table
-        // 1-2 chars: request 1.0x (smallest variant)
-        // 3-4 chars: request 1.5x (medium variant)
-        // 5-6 chars: request 2.0x (large variant)
-        // 7+ chars: request 2.5x (largest variant)
-        if charCount <= 2 {
-            return 1.0
-        } else if charCount <= 4 {
-            return 1.5
-        } else if charCount <= 6 {
-            return 2.0
-        } else {
-            return 2.5
-        }
-    }
-
     /// QuickMD (v1.17): the centre a stretchy or wide accent takes over
     /// `accentee`: over one nested accent, that accent's axis
     /// (`accentAttachment`); else the middle of the content, as before.
@@ -1800,11 +1816,11 @@ class MTTypesetter {
         if let wideGlyphName = getWideAccentGlyphName(accent) {
             // For wide accents, use non-combining glyphs (e.g., "circumflex", "tilde")
             // These have horizontal variants that can stretch
-            accentGlyph = styleFont.get(glyphWithName: wideGlyphName)
+            accentGlyph = self.stretchyAccentGlyph(named: wideGlyphName, for: accent)
         } else if let arrowGlyphName = getArrowAccentGlyphName(accent) {
             // For arrow accents, use non-combining arrow glyphs (e.g., "arrowright")
             // These have larger horizontal variants than the combining versions
-            accentGlyph = styleFont.get(glyphWithName: arrowGlyphName)
+            accentGlyph = self.stretchyAccentGlyph(named: arrowGlyphName, for: accent)
         } else {
             // For regular accents, use Unicode character lookup
             let end = accent.nucleus.index(before: accent.nucleus.endIndex)
@@ -1812,6 +1828,11 @@ class MTTypesetter {
         }
 
         let accenteeWidth = accentee.width;
+        // QuickMD (v1.17): what a stretchy arrow covers — its content's ink, in the content's
+        // coordinates (`MTDisplayInk`, the walk `MathFormula.drawnBox` uses).
+        let contentInk = isArrowAccent && accent.isStretchy
+            ? MTDisplayInk.bounds(of: accentee, in: CGPoint(x: -accentee.position.x, y: -accentee.position.y))
+            : CGRect.null
         var glyphAscent=CGFloat(0), glyphDescent=CGFloat(0), glyphWidth=CGFloat(0), glyphMinY=CGFloat(0)
 
         // Adjust requested width based on accent type:
@@ -1820,12 +1841,15 @@ class MTTypesetter {
         // - Regular accents: request exact content width
         let requestedWidth: CGFloat
         if isWideAccent {
-            // For wide accents, request width based on content length to select appropriate variant
-            let multiplier = getWideAccentVariantMultiplier(accent)
-            requestedWidth = accenteeWidth * multiplier
+            // QuickMD (v1.17): the longest variant within the width it is stretched to (the
+            // content and its padding). Asked for 1.5 to 2.5 times the content by its letter
+            // count, a font with real wide variants (KpMath, found by character since v1.17) got
+            // one too wide to stretch, centred: `\widehat{ABC}` reached 9.8 pt past each end.
+            requestedWidth = accenteeWidth + styleFont.fontSize / 10
         } else if isArrowAccent {
             if accent.isStretchy {
-                requestedWidth = accenteeWidth * 1.1  // Request extra width for stretching
+                // QuickMD (v1.17): the longest variant within the content's ink, stretched to it.
+                requestedWidth = contentInk.isNull ? accenteeWidth : contentInk.width
             } else {
                 requestedWidth = 1.0  // Get smallest non-zero variant (typically .h1)
             }
@@ -1932,84 +1956,19 @@ class MTTypesetter {
                 skew = nestedAttachment(over: accentee, list: accenteeList, width: accenteeWidth) - inkMiddle
             }
         } else if isArrowAccent {
-            // Arrow accents spacing depends on whether they're stretchy or not
             guard let mathTable = styleFont.mathTable else { return nil }
+            delta = 0
+            // A positive gap above the ascent keeps the arrow off the content — the previous
+            // `ascent - delta` formula collapsed onto the letter for x-height glyphs.
+            let minYCompensation = max(0, glyphMinY)  // the glyph's own blank space below its ink
+            height = accentee.ascent + mathTable.upperLimitGapMin - minYCompensation
             if accent.isStretchy {
-                // Stretchy arrows (\overrightarrow): use full ascent + additional spacing
-                delta = 0  // No compression for stretchy arrows
-                let arrowSpacing = mathTable.upperLimitGapMin  // Use standard gap
-                // Compensate for internal glyph whitespace (minY > 0)
-                let minYCompensation = max(0, glyphMinY)
-                height = accentee.ascent + arrowSpacing - minYCompensation
-            } else {
-                // Non-stretchy arrows (\vec): place the arrow just above the accentee
-                // (centered, no horizontal scaling). A positive gap above the ascent
-                // prevents the arrow from overlapping the base character — the previous
-                // `ascent - delta` formula collapsed onto the letter for x-height glyphs.
-                delta = 0
-                let arrowSpacing = mathTable.upperLimitGapMin
-                // Compensate for internal glyph whitespace (minY > 0)
-                let minYCompensation = max(0, glyphMinY)
-                height = accentee.ascent + arrowSpacing - minYCompensation
+                return makeStretchyArrow(accent, glyph: accentGlyph, glyphAscent: glyphAscent, height: height,
+                                         accentee: accentee, accenteeList: accenteeList, contentInk: contentInk)
             }
-
-            // For stretchy arrow accents (\overrightarrow): if the largest glyph variant is still smaller than content width,
-            // scale it horizontally to fully cover the content
-            // Add small padding to make arrow tip extend slightly beyond content
-            // For non-stretchy accents (\vec): always center without scaling
-            if accent.isStretchy && glyphWidth < accenteeWidth {
-                // Add padding to make arrow extend beyond content on the tip side
-                // Use approximately 0.15-0.2em extra width
-                let arrowPadding = styleFont.fontSize / 6  // Approximately 0.167em at typical font sizes
-                let targetWidth = accenteeWidth + arrowPadding
-
-                // QuickMD (v1.17): as a stretched wide accent — the glyph's INK is
-                // stretched over the content, centred on it (over a nested accent, on that
-                // accent's axis), the padding shared by both ends. Scaled by its advance and
-                // set at the left edge, its side bearings moved the ink: in Latin Modern
-                // `\overrightarrow{ABCDEFGH}` started 4.9 pt inside the content and ended
-                // 1.8 pt short of it (rev-a1).
-                var inkGlyph = accentGlyph
-                var ink = CGRect.zero
-                CTFontGetBoundingRectsForGlyphs(styleFont.ctFont, .horizontal, &inkGlyph, &ink, 1)
-                let scaleX = ink.width > 0 ? targetWidth / ink.width : targetWidth / glyphWidth
-                let accentGlyphDisplay = MTGlyphDisplay(withGlpyh: accentGlyph, range: accent.indexRange, font: styleFont)
-                accentGlyphDisplay.scaleX = scaleX  // Apply horizontal scaling
-                accentGlyphDisplay.ascent = glyphAscent
-                accentGlyphDisplay.descent = glyphDescent
-                accentGlyphDisplay.width = targetWidth  // Set width to include padding
-                let axis = nestedAttachment(over: accentee, list: accenteeList, width: accenteeWidth)
-                accentGlyphDisplay.position = CGPointMake(axis - targetWidth / 2 - (ink.width > 0 ? ink.minX * scaleX : 0),
-                                                          height)
-
-                var finalAccentee = accentee
-                if self.isSingleCharAccentee(accent) && (accent.subScript != nil || accent.superScript != nil) {
-                    // Attach the super/subscripts to the accentee instead of the accent.
-                    guard let innerList = accenteeList,
-                          !innerList.atoms.isEmpty else { return nil }
-                    let innerAtom = innerList.atoms[0]
-                    innerAtom.superScript = accent.superScript
-                    innerAtom.subScript = accent.subScript
-                    accent.superScript = nil
-                    accent.subScript = nil
-                    if let remadeAccentee = MTTypesetter.createLineForMathList(accenteeList, font:font, style:style, cramped:cramped) {
-                        finalAccentee = remadeAccentee
-                    }
-                }
-
-                let display = MTAccentDisplay(withAccent:accentGlyphDisplay, accentee:finalAccentee, range:accent.indexRange)
-                display.width = finalAccentee.width
-                display.descent = finalAccentee.descent
-                let ascent = height + glyphAscent
-                display.ascent = max(finalAccentee.ascent, ascent)
-                display.position = currentPosition
-                display.topAccentAttachment = axis
-                return display
-            } else {
-                // Arrow glyph is wide enough or is non-stretchy (\vec): center it over the content
-                // — over a nested accent, on that accent's axis (QuickMD, v1.17).
-                skew = nestedAttachment(over: accentee, list: accenteeList, width: accenteeWidth) - inkMiddle
-            }
+            // Non-stretchy arrows (\vec): centred over the content, not scaled — over a nested
+            // accent, on that accent's axis (QuickMD, v1.17).
+            skew = nestedAttachment(over: accentee, list: accenteeList, width: accenteeWidth) - inkMiddle
         } else {
             // For regular accents: use traditional tight positioning
             guard let mathTable = styleFont.mathTable else { return nil }
@@ -2058,6 +2017,63 @@ class MTTypesetter {
         display.position = currentPosition;
 
         return display;
+    }
+
+    /// QuickMD (v1.17): a stretchy arrow (`\overrightarrow`, `\overleftarrow`,
+    /// `\overleftrightarrow`) covers its content's INK end to end, centred on
+    /// it, never shorter than its own glyph's ink, and the atom's BOX holds it
+    /// (TeX's arrow spans its box): where the arrow reaches past the content's
+    /// ink, the box grows by that much on that side (the content keeps its
+    /// side bearings to the box), and to the arrow wherever it reaches past the
+    /// box. Two arrows side by side are then as far apart as their contents'
+    /// ink, and nothing is drawn outside the box. Padded by 0.083 em a side
+    /// past the box, `\overrightarrow{AB}\overrightarrow{CD}` overlapped by
+    /// 3.34 pt, with `\,` the arrows touched, and a formula starting with one
+    /// was drawn wider than its box (rev-a2).
+    func makeStretchyArrow(_ accent: MTAccent, glyph: CGGlyph, glyphAscent: CGFloat, height: CGFloat,
+                           accentee: MTMathListDisplay, accenteeList: MTMathList?, contentInk: CGRect) -> MTDisplay? {
+        var inkGlyph = glyph
+        var glyphInk = CGRect.zero
+        CTFontGetBoundingRectsForGlyphs(styleFont.ctFont, .horizontal, &inkGlyph, &glyphInk, 1)
+        let width = accentee.width
+        // Content that draws nothing (spaces) is covered by its box.
+        let covered = contentInk.isNull || contentInk.width <= 0 ? CGRect(x: 0, y: 0, width: width, height: 0) : contentInk
+        let length = max(covered.width, glyphInk.width)
+        let scaleX = glyphInk.width > 0 ? length / glyphInk.width : 1
+        let start = covered.midX - length / 2, end = covered.midX + length / 2
+
+        var finalAccentee = accentee
+        if self.isSingleCharAccentee(accent) && (accent.subScript != nil || accent.superScript != nil) {
+            // Attach the super/subscripts to the accentee instead of the accent.
+            guard let innerList = accenteeList, !innerList.atoms.isEmpty else { return nil }
+            let innerAtom = innerList.atoms[0]
+            innerAtom.superScript = accent.superScript
+            innerAtom.subScript = accent.subScript
+            accent.superScript = nil
+            accent.subScript = nil
+            if let remadeAccentee = MTTypesetter.createLineForMathList(accenteeList, font:font, style:style, cramped:cramped) {
+                finalAccentee = remadeAccentee
+            }
+        }
+
+        // The box, in the content's coordinates.
+        let left = min(0, start - max(0, covered.minX))
+        let right = max(finalAccentee.width, end + max(0, width - covered.maxX))
+        let accentGlyphDisplay = MTGlyphDisplay(withGlpyh: glyph, range: accent.indexRange, font: styleFont)
+        accentGlyphDisplay.scaleX = scaleX
+        accentGlyphDisplay.ascent = glyphAscent
+        accentGlyphDisplay.descent = max(0, -glyphInk.minY)
+        accentGlyphDisplay.width = length
+        accentGlyphDisplay.position = CGPoint(x: start - left - glyphInk.minX * scaleX, y: height)
+
+        let display = MTAccentDisplay(withAccent: accentGlyphDisplay, accentee: finalAccentee, range: accent.indexRange)
+        display.accenteeShift = -left
+        display.width = right - left
+        display.descent = finalAccentee.descent
+        display.ascent = max(finalAccentee.ascent, height + glyphAscent)
+        display.topAccentAttachment = covered.midX - left
+        display.position = currentPosition
+        return display
     }
 
     /// Determines if an accent can use Unicode composition for inline rendering.
