@@ -136,8 +136,12 @@ struct ListNesting {
     /// <picture>⏎    <source …>` stays a picture, `<details>⏎    x` and an
     /// MDX `<Card …>⏎    text` stay as they were (GitHub keeps the raw
     /// lines). Set by `readIndentedCode`
-    /// (`MarkdownBlockParser.htmlBlockStart`), cleared by `blank`.
-    private var htmlBlockOpen = false
+    /// (`MarkdownBlockParser.htmlBlockStart`), cleared by `blank`. Read by
+    /// the definitions pre-pass too: a link definition that is an item's
+    /// first content inside such a block is the block's raw text, never
+    /// defined (`<div>⏎- [x]: u⏎</div>`, as its plain twin; GitHub,
+    /// markdown-it-py keep both raw; rev-p6).
+    private(set) var htmlBlockOpen = false
 
     /// The last line `readIndentedCode` read starts an HTML block right
     /// under paragraph text, which ends that paragraph (CommonMark kinds 1

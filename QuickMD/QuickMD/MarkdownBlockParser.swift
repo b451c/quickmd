@@ -781,10 +781,13 @@ struct MarkdownBlockParser: Sendable {
                 // heading), and which both nestings read alike — and drawn
                 // as its marker (`drawingItemDefinitions`). Its destination
                 // or title lines go as a top-level definition's do
-                // (`linkDefinitionEnd`).
+                // (`linkDefinitionEnd`). Not inside an HTML block that runs
+                // on (`ListNesting.htmlBlockOpen`, which the block loop's
+                // nesting reads alike): its lines are its raw text.
                 var line = line
                 var numbered: String?
                 if !inListRegion, nestingHearsLine, originalIndex >= containerLinesNotedUntil,
+                   !definitionNesting.htmlBlockOpen,
                    !trimmed.hasPrefix(">"), let held = Self.markerLinkDefinition(line),
                    let definition = Self.linkDefinitionLines(held.text, next: {
                        originalIndex + $0 < allLines.count ? allLines[originalIndex + $0] : nil

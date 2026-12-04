@@ -740,6 +740,13 @@ final class ListMarkerTests: XCTestCase {
             ("1. [x]: http://u\\\n   more\n\n[x]", ["1. more", "x"]),
             ("1. [x]:\n   http://u\\\n   more\n\n[x]", ["1. more", "x"]),
             ("- a\n  - [x]: http://u\\\n    more\n\n[x]", ["• a | • more", "x"]),
+            // Inside an HTML block that runs on (`<div>` to the blank line)
+            // the definition is the block's text in both passes, as its plain
+            // twin's: drawn, x undefined (rev-p6; markdown-it-py and GitHub
+            // keep both raw). After a blank line it is taken again.
+            ("<div>\n- [x]: http://u\n</div>\n\n[x]", ["• [x]: http://u", "[x]"]),
+            ("<div>\n[x]: http://u\n</div>\n\n[x]", ["[x]: http://u", "[x]"]),
+            ("<div>\n\n- [x]: http://u\n\n</div>\n\n[x]", ["•", "x"]),
             // Not a definition, or not an item: the text, as before.
             ("1. [x]: http://u more\n\n[x]", ["1. [x]: http://u more", "[x]"]),
             ("a\n2. [x]: http://u\n\n[x]", ["a 2. [x]: http://u", "[x]"]),
