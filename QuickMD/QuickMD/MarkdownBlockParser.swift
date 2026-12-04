@@ -1544,7 +1544,10 @@ struct MarkdownBlockParser: Sendable {
                Self.itemTextIsParagraph(textBuffer.last { $0.originalIndex == item.itemLine }?.line ?? line) {
                 let itemAt = textBuffer.lastIndex { $0.originalIndex == item.itemLine }
                 let itemLine = itemAt.map { textBuffer[$0].line } ?? line
-                let itemText = MarkdownRenderer.itemMarkers(itemLine).last?.textStart ?? itemLine.startIndex
+                // A task's title starts after its box, which the row draws
+                // (`- [ ] x⏎  ===` is "☐ x", rev-p5): as its item line's text.
+                let itemText = MarkdownRenderer.taskTextStart(itemLine)
+                    ?? MarkdownRenderer.itemMarkers(itemLine).last?.textStart ?? itemLine.startIndex
                 var parts = [String(itemLine[itemText...])]
                 if let itemAt { parts += textBuffer[(itemAt + 1)...].map(\.line) + [line] }
                 // An empty item's first text is on the next line (`-⏎  a⏎  ---`).

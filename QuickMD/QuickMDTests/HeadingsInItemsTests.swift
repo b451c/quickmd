@@ -347,6 +347,48 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
+    /// rev-p5 5: a TASK item whose text is underlined (`- [ ] x⏎  ===`,
+    /// `- [x] done⏎  ---`) is a heading row that draws its box, then the
+    /// title — the text after the box: "☐ x". Until rev-p5 the row drew
+    /// "☐ [ ] x", and Contents, the anchor and the PDF outline read
+    /// "[ ] x" (GitHub: `<h1>[ ] x</h1>` with no box; the lead's call: the
+    /// box stays). The heading's source line is the item line, so the
+    /// section around it copies the source as it is. The ATX form
+    /// (`- [ ] # x`) is the task's text, as on GitHub.
+    func testATaskItemsHeadingRowDrawsItsBoxThenTheTitle() throws {
+        for (markdown, level, drawn, title) in [("- [ ] x\n  ===", 1, "☐ x", "x"),
+                                                ("- [x] done\n  ---", 2, "☑ done", "done"),
+                                                ("- [ ] a\n  b\n  ===", 1, "☐ a b", "a b")] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(blocks.count, 1, markdown)
+            guard case .heading(level, _, 0) = blocks[0].content else {
+                XCTFail("\(markdown): \(blocks.map(\.content))")
+                continue
+            }
+            XCTAssertEqual(try converted(blocks, 0).string, drawn, markdown)
+            XCTAssertEqual(ToCEntry.entries(of: blocks).map(\.title), [title], markdown)
+            XCTAssertEqual(PDFOutlinePlan.headings(of: blocks, renderer: renderer).map(\.title), [title], markdown)
+        }
+        for (markdown, anchor) in [("- [ ] x\n  ===", "x"), ("- [x] done\n  ---", "done")] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(HeadingAnchors.ids(for: HeadingAnchors.headings(of: blocks, renderer: renderer).map(\.text)),
+                           [anchor], markdown)
+            let id = try XCTUnwrap(blocks.first?.id)
+            XCTAssertEqual(HeadingAnchors.headingId(forFragment: anchor,
+                                                    in: HeadingAnchors.headings(of: blocks, renderer: renderer)), id)
+        }
+        let document = "# Top\n\n- [ ] x\n  ===\n\nafter"
+        let blocks = parse(document)
+        let entries = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(entries.map(\.title), ["Top", "x"])
+        XCTAssertEqual(entries.map(\.sourceLine), [0, 2])
+        XCTAssertEqual(entries.map(\.opensSection), [true, false])
+        XCTAssertEqual(SectionExtractor.extractSection(from: document, entry: entries[0], blocks: blocks), document)
+        // The ATX form: the task's text (`<li>[ ] # x</li>`, GitHub).
+        XCTAssertEqual(headings("- [ ] # x"), [])
+        XCTAssertEqual(try converted(parse("- [ ] # x"), 0).string, "☐ # x")
+    }
+
     /// The code blocks of a document, with their language.
     private func code(_ blocks: [MarkdownBlock]) -> [String] {
         blocks.compactMap { block in
