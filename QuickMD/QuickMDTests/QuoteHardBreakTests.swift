@@ -927,6 +927,36 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertTrue(QuotedHeadings.mayHoldHeading("- ## h"))
     }
 
+    /// A quoted heading's line is the parser's (constraint 15): the line its
+    /// title is written on, wherever the body leaves out or merges lines
+    /// above it — blank `>` lines before the text, a comment, a run of blank
+    /// lines, the alert's marker and a blank line after it, a definition
+    /// taken out, a paragraph whose reference the parser inlined (its lines
+    /// joined) — and a Setext heading's first title line. rev-h1: the line
+    /// was the quote's first line plus the body's index, so a Contents click
+    /// with Source Edit on scrolled the editor one to two lines too high.
+    func testAQuotedHeadingsLineIsTheLineItIsWrittenOn() {
+        let cases: [(String, String)] = [
+            ("x\n\n>\n> # h", "> # h"),
+            ("x\n\n> [!NOTE]\n>\n> # h", "> # h"),
+            ("x\n\n>\n>\n> text\n> # h", "> # h"),
+            ("x\n\n> text\n>\n>\n> # h", "> # h"),
+            ("x\n\n> <!-- c -->\n> # h", "> # h"),
+            ("x\n\n> a\n> <!--\n> c\n> -->\n>\n>\n> b\n> # h", "> # h"),
+            ("x\n\n> [r]: https://e.com\n> # h", "> # h"),
+            ("x\n\n> see [a\n> b][r]\n> c  \n> d\n>\n> # h\n\n[r]: https://e.com", "> # h"),
+            ("x\n\n>\n> text\n>\n> Set\n> ext\n> ---\n> # h", "> Set"),
+            ("x\n\n> > a\n> >\n> >\n> > ## h", "> > ## h"),
+        ]
+        for (markdown, line) in cases {
+            let lines = markdown.components(separatedBy: "\n")
+            let entries = ToCEntry.entries(of: parse(markdown))
+            XCTAssertEqual(entries.first.map { lines[$0.sourceLine] }, line, markdown.debugDescription)
+        }
+        let setext = ToCEntry.entries(of: parse("x\n\n>\n> text\n>\n> Set\n> ext\n> ---\n> # h"))
+        XCTAssertEqual(setext.map(\.sourceLine), [5, 8])
+    }
+
     /// In-document links reach a quoted heading by GitHub's id, counted in
     /// document order with the document's other headings (`Intro`, a
     /// quoted `Intro`, `Intro` are `intro`, `intro-1`, `intro-2`), from its

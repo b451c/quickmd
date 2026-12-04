@@ -124,12 +124,26 @@ enum ReferenceLinks {
     /// draws that form as the same superscript a paragraph's `[^note]` gets.
     static func inlined(_ text: String, definitions: [String: String], footnoteIds: [String] = [],
                         quoteBody: Bool = false) -> String {
+        var noLines: [Int]?
+        return inlined(text, definitions: definitions, footnoteIds: footnoteIds, quoteBody: quoteBody,
+                       lineSources: &noLines)
+    }
+
+    /// `inlined`, carrying one entry per line of `text` (`lineSources`, its
+    /// source lines: `MarkdownBlock.bodySourceLines`) to the lines it
+    /// returns: a group joined into one line takes its first line's entry,
+    /// each hard break written back in it the entry of the line after the
+    /// break. Nil: nothing to carry.
+    static func inlined(_ text: String, definitions: [String: String], footnoteIds: [String] = [],
+                        quoteBody: Bool = false, lineSources: inout [Int]?) -> String {
         guard !definitions.isEmpty || !footnoteIds.isEmpty, text.contains("[") else { return text }
         let sources = Sources(definitions: definitions, footnoteIds: footnoteIds)
         let lines = text.components(separatedBy: "\n")
         guard quoteBody else {
             return lines.map { inlinedLine($0, sources: sources) }.joined(separator: "\n")
         }
+        let inSources = lineSources.flatMap { $0.count == lines.count ? $0 : nil }
+        var outSources: [Int] = []
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines, quoteBody: true, fencesAreBlocks: true)
         let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
         // A fenced block's lines are code (`QuotedBodyLine.code`, 1.17): no
@@ -143,6 +157,7 @@ enum ReferenceLinks {
             let end = index + 1 < groups.count ? groups[index + 1].first : lines.count
             if formulaLines.contains(group.first) || fences.opens[group.first] || fences.inside[group.first] {
                 out.append(contentsOf: lines[group.first..<end])
+                if let inSources { outSources.append(contentsOf: inSources[group.first..<end]) }
                 continue
             }
             // The group's first line keeps its indentation in the body, which
@@ -159,12 +174,24 @@ enum ReferenceLinks {
             }
             if rewritten == line {
                 out.append(contentsOf: lines[group.first..<end])
+                if let inSources { outSources.append(contentsOf: inSources[group.first..<end]) }
             } else {
                 let breaks = rewritten.replacingOccurrences(of: MarkdownRenderer.hardBreakJoin,
                                                             with: "  " + MarkdownRenderer.hardBreakJoin)
                 out.append(breaks + (MarkdownRenderer.endsWithHardBreak(lines[end - 1]) ? "  " : ""))
+                if let inSources {
+                    // The joined line, then one line after each hard break.
+                    var starts = [inSources[group.first]]
+                    for index in group.first..<(end - 1) where MarkdownRenderer.endsWithHardBreak(lines[index]) {
+                        starts.append(inSources[index + 1])
+                    }
+                    let count = breaks.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+                    while starts.count < count { starts.append(starts[starts.count - 1]) }
+                    outSources.append(contentsOf: starts.prefix(count))
+                }
             }
         }
+        lineSources = inSources.map { _ in outSources }
         return out.joined(separator: "\n")
     }
 

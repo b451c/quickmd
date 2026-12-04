@@ -132,8 +132,13 @@ enum QuotedHeadings {
         var headings: [Heading] = []
         for entry in body.lines {
             guard case .heading(let level, let title, _) = entry.line else { continue }
+            // The parser's source line of the heading's (first) text line
+            // (`bodySourceLines`); the offset only for a block built without
+            // them (a test's), where body lines are source lines.
+            let sourceLine = block.bodySourceLines.flatMap { entry.first < $0.count ? $0[entry.first] : nil }
+                ?? block.sourceLine + lead + entry.first
             headings.append(Heading(id: id(block: block.id, index: headings.count), index: headings.count,
-                                    level: level, title: title, sourceLine: block.sourceLine + lead + entry.first,
+                                    level: level, title: title, sourceLine: sourceLine,
                                     share: CGFloat(entry.first) / CGFloat(max(body.raw.count, 1))))
         }
         return headings

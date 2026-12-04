@@ -1682,6 +1682,13 @@ struct MarkdownBlockParser: Sendable {
                     func traceGroupLine() {}
                     #endif
                     var groupLines: [String] = []
+                    // The source line of each of `groupLines` (the line being
+                    // read when it was taken): `MarkdownBlock.bodySourceLines`.
+                    var groupSources: [Int] = []
+                    func appendGroupLine(_ line: String) {
+                        groupLines.append(line)
+                        groupSources.append(lineMap[i])
+                    }
                     var tip = QuoteTip()
                     // A line of the group itself. A line of a comment block
                     // (`QuoteTip.take`) draws only the text beside its
@@ -1695,15 +1702,15 @@ struct MarkdownBlockParser: Sendable {
                         traceGroupLine()
                         groupSourceLine = groupSourceLine ?? lineMap[i]
                         guard let comment = tip.take(content) else {
-                            groupLines.append(content)
+                            appendGroupLine(content)
                             return
                         }
                         runHadComment = true
-                        groupLines.append("")
+                        appendGroupLine("")
                         // A container tag shows as text, as on any quote line.
                         if let shown = comment.shown ?? comment.containerTail {
-                            groupLines.append(Self.quotedParagraphLine(String(shown)))
-                            groupLines.append("")
+                            appendGroupLine(Self.quotedParagraphLine(String(shown)))
+                            appendGroupLine("")
                         }
                     }
                     if definitionLines.contains(i) {
@@ -1733,7 +1740,7 @@ struct MarkdownBlockParser: Sendable {
                                 tip = after
                                 runHadComment = true
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
-                                groupLines.append("")
+                                appendGroupLine("")
                                 textOutside = (comment, i)
                                 i += 1
                                 break
@@ -1758,7 +1765,7 @@ struct MarkdownBlockParser: Sendable {
                                 }
                                 break
                             }
-                            groupLines.append(Self.lazyQuoteLine(lines[i]))
+                            appendGroupLine(Self.lazyQuoteLine(lines[i]))
                             traceGroupLine()
                             groupSourceLine = groupSourceLine ?? lineMap[i]
                             tip.takeLazy()
@@ -1811,7 +1818,7 @@ struct MarkdownBlockParser: Sendable {
                                 // Read trimmed above, kept with its hard break.
                                 // Paragraph text: no item's tabs expanded.
                                 let text = Self.quoteParagraphText(lines[i], level: nextLevel, expanded: nextScanner)
-                                groupLines.append(Self.lazyQuoteLine(Self.quoteLineText(text, of: lines[i])))
+                                appendGroupLine(Self.lazyQuoteLine(Self.quoteLineText(text, of: lines[i])))
                                 traceGroupLine()
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
                                 tip.takeLazy()
@@ -1840,7 +1847,10 @@ struct MarkdownBlockParser: Sendable {
                     }
 
                     // One paragraph break per run of blank lines (`collapsingBlankRuns`).
-                    groupLines = Self.collapsingBlankRuns(groupLines)
+                    if let kept = Self.blankRunsCollapsed(groupLines) {
+                        groupLines = kept.map { groupLines[$0] }
+                        groupSources = kept.map { groupSources[$0] }
+                    }
                     // Quote and alert bodies are rendered later without the
                     // definitions, so references are resolved here, once per
                     // body (`ReferenceLinks`, soft-break groups as one line).
@@ -1863,22 +1873,36 @@ struct MarkdownBlockParser: Sendable {
                         // alert's from the lines after its marker, a quote's
                         // from all of them (`quoteBody` reads every line).
                         let rawBody = alertMarker.map { Self.quoteBody(groupLines[($0.at + 1)...]) } ?? ""
+                        /// The source line of each line of `raw`, a body
+                        /// built from `groupLines[from...]` (`quoteBody`
+                        /// starts at its first text line), carried through
+                        /// the references' inlining; nil when the body holds
+                        /// no heading (`MarkdownBlock.bodySourceLines`).
+                        func inlinedBody(_ raw: String, from: Int) -> (body: String, sources: [Int]?) {
+                            var sources: [Int]? = QuotedHeadings.mayHoldHeading(raw)
+                                ? groupLines[from...].firstIndex(where: Self.isQuoteTextLine)
+                                    .map { Array(groupSources[$0...]) }
+                                : nil
+                            let body = ReferenceLinks.inlined(raw, definitions: referenceDefinitions,
+                                                              footnoteIds: footnoteIds, quoteBody: true,
+                                                              lineSources: &sources)
+                            return (body, sources)
+                        }
                         // Not after text that ended the run (`textOutside`):
                         // a quote after it is a quote of its own.
                         let nestedQuoteFollows = textOutside == nil && i < lines.count
                             && Self.markerLine(lines[i]).hasPrefix(">")
-                        if let kind = alertKind, !rawBody.isEmpty || nestedQuoteFollows {
-                            let body = ReferenceLinks.inlined(rawBody, definitions: referenceDefinitions,
-                                                              footnoteIds: footnoteIds, quoteBody: true)
-                            blocks.append(.alert(index: blockIndex, kind: kind, content: body, sourceLine: groupSourceLine))
+                        if let kind = alertKind, let marker = alertMarker, !rawBody.isEmpty || nestedQuoteFollows {
+                            let body = inlinedBody(rawBody, from: marker.at + 1)
+                            blocks.append(.alert(index: blockIndex, kind: kind, content: body.body,
+                                                 sourceLine: groupSourceLine, bodySourceLines: body.sources))
                             previousGroupWasQuote = false
                         } else {
-                            let body = ReferenceLinks.inlined(Self.quoteBody(groupLines[...]),
-                                                              definitions: referenceDefinitions,
-                                                              footnoteIds: footnoteIds, quoteBody: true)
-                            blocks.append(.blockquote(index: blockIndex, content: body, level: groupLevel,
+                            let body = inlinedBody(Self.quoteBody(groupLines[...]), from: 0)
+                            blocks.append(.blockquote(index: blockIndex, content: body.body, level: groupLevel,
                                                       sourceLine: groupSourceLine,
-                                                      joinsPrevious: previousGroupWasQuote))
+                                                      joinsPrevious: previousGroupWasQuote,
+                                                      bodySourceLines: body.sources))
                             previousGroupWasQuote = true
                         }
                         blockIndex += 1
@@ -4146,19 +4170,25 @@ struct MarkdownBlockParser: Sendable {
     /// pre-pass took out between two blank lines leaves none of its own).
     /// Inside the quote's fence a blank line is code and stays.
     static func collapsingBlankRuns(_ lines: [String]) -> [String] {
+        blankRunsCollapsed(lines).map { $0.map { lines[$0] } } ?? lines
+    }
+
+    /// `collapsingBlankRuns` as the indices of the lines it keeps; nil when
+    /// it keeps every line.
+    static func blankRunsCollapsed(_ lines: [String]) -> [Int]? {
         // Nothing to collapse: no fence needs reading.
-        guard zip(lines, lines.dropFirst()).contains(where: { isBlank($0) && isBlank($1) }) else { return lines }
-        var result: [String] = []
-        result.reserveCapacity(lines.count)
+        guard zip(lines, lines.dropFirst()).contains(where: { isBlank($0) && isBlank($1) }) else { return nil }
+        var kept: [Int] = []
+        kept.reserveCapacity(lines.count)
         // The body's fences as its builder reads them (`quoteBodyFences`).
         let fences = quoteBodyFences(lines)
         for (index, line) in lines.enumerated() {
-            if !fences.opens[index], !fences.inside[index], isBlank(line), let last = result.last, isBlank(last) {
+            if !fences.opens[index], !fences.inside[index], isBlank(line), let last = kept.last, isBlank(lines[last]) {
                 continue
             }
-            result.append(line)
+            kept.append(index)
         }
-        return result
+        return kept
     }
 
     /// Columns of the spaces and tabs a line starts with (a tab runs to the
