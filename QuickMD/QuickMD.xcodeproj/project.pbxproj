@@ -225,6 +225,9 @@
 		A1B2C3D401000D44 /* OffscreenMermaidRender.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D44 /* OffscreenMermaidRender.swift */; };
 		A1B2C3D401000D45 /* OffscreenMermaidRender.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D44 /* OffscreenMermaidRender.swift */; };
 		A1B2C3D401000D51 /* PrintedTable.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D51 /* PrintedTable.swift */; };
+		A1B2C3D401000D4E /* PrintedFormula.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D4E /* PrintedFormula.swift */; };
+		A1B2C3D401000D4F /* PrintedFormula.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D4E /* PrintedFormula.swift */; };
+		A1B2C3D401000D50 /* PrintedFormulaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D50 /* PrintedFormulaTests.swift */; };
 		A1B2C3D401000D52 /* PrintedTable.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D51 /* PrintedTable.swift */; };
 		A1B2C3D401000D53 /* PrintedTableTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D53 /* PrintedTableTests.swift */; };
 		A1B2C3D401000D57 /* MarkdownExport.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000C /* MarkdownExport.swift */; };
@@ -394,6 +397,8 @@
 		A1B2C3D400000D43 /* MermaidTemplateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MermaidTemplateTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D44 /* OffscreenMermaidRender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OffscreenMermaidRender.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D51 /* PrintedTable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintedTable.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D4E /* PrintedFormula.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintedFormula.swift; sourceTree = "<group>"; };
+		A1B2C3D400000D50 /* PrintedFormulaTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintedFormulaTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D53 /* PrintedTableTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintedTableTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D5B /* PrintedTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintedTextTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D48 /* ExportOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportOptions.swift; sourceTree = "<group>"; };
@@ -648,6 +653,7 @@
 				A1B2C3D400000D42 /* PrintPreparationTests.swift */,
 				A1B2C3D400000D43 /* MermaidTemplateTests.swift */,
 				A1B2C3D400000D53 /* PrintedTableTests.swift */,
+				A1B2C3D400000D50 /* PrintedFormulaTests.swift */,
 				A1B2C3D400000D5B /* PrintedTextTests.swift */,
 				A1B2C3D400000D4A /* ExportOptionsTests.swift */,
 				A1B2C3D400000D4D /* PrintPagesTests.swift */,
@@ -743,6 +749,7 @@
 				A1B2C3D400000D40 /* PrintPreparation.swift */,
 				A1B2C3D400000D44 /* OffscreenMermaidRender.swift */,
 				A1B2C3D400000D51 /* PrintedTable.swift */,
+				A1B2C3D400000D4E /* PrintedFormula.swift */,
 				A1B2C3D400000D48 /* ExportOptions.swift */,
 				A1B2C3D400000D4B /* PrintPages.swift */,
 				A1B2C3D400000D5C /* PrintedLinks.swift */,
@@ -1113,6 +1120,7 @@
 				A1B2C3D401000D40 /* PrintPreparation.swift in Sources */,
 				A1B2C3D401000D44 /* OffscreenMermaidRender.swift in Sources */,
 				A1B2C3D401000D51 /* PrintedTable.swift in Sources */,
+				A1B2C3D401000D4E /* PrintedFormula.swift in Sources */,
 				A1B2C3D401000D48 /* ExportOptions.swift in Sources */,
 				A1B2C3D401000D4B /* PrintPages.swift in Sources */,
 				A1B2C3D401000D5C /* PrintedLinks.swift in Sources */,
@@ -1224,6 +1232,7 @@
 				A1B2C3D401000D42 /* PrintPreparationTests.swift in Sources */,
 				A1B2C3D401000D43 /* MermaidTemplateTests.swift in Sources */,
 				A1B2C3D401000D53 /* PrintedTableTests.swift in Sources */,
+				A1B2C3D401000D50 /* PrintedFormulaTests.swift in Sources */,
 				A1B2C3D401000D57 /* MarkdownExport.swift in Sources (Tests) */,
 				A1B2C3D401000D58 /* MermaidPDFRenderer.swift in Sources (Tests) */,
 				A1B2C3D401000D59 /* SandboxAccessManager.swift in Sources (Tests) */,
@@ -1286,6 +1295,7 @@
 				A1B2C3D401000D41 /* PrintPreparation.swift in Sources (Tests) */,
 				A1B2C3D401000D45 /* OffscreenMermaidRender.swift in Sources (Tests) */,
 				A1B2C3D401000D52 /* PrintedTable.swift in Sources (Tests) */,
+				A1B2C3D401000D4F /* PrintedFormula.swift in Sources (Tests) */,
 				A1B2C3D401000D49 /* ExportOptions.swift in Sources (Tests) */,
 				A1B2C3D401000D4C /* PrintPages.swift in Sources (Tests) */,
 				A1B2C3D401000D5D /* PrintedLinks.swift in Sources (Tests) */,

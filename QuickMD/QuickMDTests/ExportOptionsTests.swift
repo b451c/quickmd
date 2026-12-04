@@ -568,13 +568,14 @@ final class ExportOptionsTests: XCTestCase {
 
     /// The files of the print path: the printable views, the page loop and
     /// the commands; the preparation; the offscreen diagram renderer; the
-    /// printed `<details>` summary (only that view of its file).
+    /// printed formulas (v1.17); the printed `<details>` summary (only that
+    /// view of its file).
     private static func printPathSources() throws -> [(file: String, lines: [String])] {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("QuickMD")
         var sources: [(String, [String])] = []
         for file in ["MarkdownExport.swift", "PrintPreparation.swift", "MermaidPDFRenderer.swift",
-                     "OffscreenMermaidRender.swift"] {
+                     "OffscreenMermaidRender.swift", "PrintedFormula.swift"] {
             let text = try String(contentsOf: app.appendingPathComponent(file), encoding: .utf8)
             sources.append((file, text.components(separatedBy: "\n")))
         }
@@ -603,7 +604,7 @@ final class ExportOptionsTests: XCTestCase {
 
     func testNoColourIsWrittenAtADrawingSiteOfThePrintPath() throws {
         let sources = try Self.printPathSources()
-        XCTAssertEqual(sources.count, 5)
+        XCTAssertEqual(sources.count, 6)
         XCTAssertTrue(sources.contains { $0.file == "MarkdownExport.swift" && $0.lines.count > 1000 },
                       "the scan reads the real export file")
         for source in sources {
@@ -757,7 +758,8 @@ final class ExportOptionsTests: XCTestCase {
                        1, "the printed display formula")
         XCTAssertEqual(count(#"palette\.drawsDisplayFormula\(latex, ground: ground\)"#), 1, "a quoted display formula")
         XCTAssertEqual(count(#"MathFormula\.displayBlock\("#), 0, "no display formula printed past the palette")
-        XCTAssertEqual(count(#"\?\? palette\.mathText,\s*background: ground\)"#), 1, "inline: ink and ground")
+        XCTAssertEqual(count(#"\?\? palette\.mathText,\s*background: ground, maxWidth: maxWidth\)"#), 1,
+                       "inline: ink and ground")
         XCTAssertEqual(count(#"MathGround\.(tableHeader|alert|page)\("#), 0, "no ground of the window's page in print")
     }
 

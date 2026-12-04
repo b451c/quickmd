@@ -1,0 +1,1735 @@
+import XCTest
+import AppKit
+import PDFKit
+import SwiftUI
+
+/// Formulas in print / PDF (v1.17). Until 1.17 every printed formula was a
+/// bitmap of one pixel per point (`ImageRenderer` puts an `Image` into the PDF
+/// at its own pixels, and a formula's image is drawn on demand), blurry when
+/// the PDF is zoomed. Now every formula — inline and display — is a
+/// transparent placeholder of release's image (the same room, the same
+/// place) with the formula drawn over it as OUTLINES, each glyph written once
+/// as a form (`PrintedFormula`, `MTDisplay.GlyphForms`): sharp at any zoom,
+/// nothing of it in the page's text, no math font embedded.
+///
+/// Most tests export through the page generator (`generateMultiPagePDF`) and
+/// read the PDF back: the placeholders' rectangles (`PrintedPictures`, forms
+/// included), the page's text, and its pixels at 4 px/pt compared with each
+/// formula's own drawing (its image's: the engine's glyphs as text) in its
+/// placeholder. Colours are pinned by ROLE — the palette's formula ink, the
+/// theme's link colour, a note's ink — never by value; the math font is
+/// never named. The formulas are typeset for real (fonts from the source
+/// tree, as in `MathEngineTests`). The engine side (outlines and glyph forms
+/// draw the text's picture) is `MathEngineTests.testOutlinesDrawTheSamePictureAsText`
+/// and `testGlyphFormsDrawTheOutlinesPictureOncePerGlyph`.
+///
+/// Negative controls (each made once by a script, the sources restored byte
+/// for byte; the test that caught it in brackets): the overlay not drawn
+/// [every export test reading ink]; formulas paired in layout order
+/// [`testATablesFormulasOfOneSizePrintEachInItsCell`]; pairing without the
+/// size check, or to 0.01 pt [`testThePicturesOfAScratchPageArePairedWithTheFormulasInDrawingOrder`,
+/// `testAScaledFormulaPrintsWhereItsImageWas`]; pairing with every picture,
+/// not the clear ones [`testABlocksOwnPicturesAreNeverTakenForAFormula`];
+/// no clip in `drawFormula` [`testAFormulasInkStaysInsideItsPlaceholder`];
+/// the placeholder inked, its alignment rectangle or its fitted descent
+/// dropped [`testAnInlineFormulasPlaceholderTakesItsImagesRoom`]; a display
+/// placeholder at its layout's own size [`testADisplayFormulasPlaceholderTakesItsImagesRoom`];
+/// the link's colour dropped [`testAFormulaInLinkTextKeepsItsLinkColourAndLink`,
+/// `testEachFormulaTakesItsRolesColour`]; the note's ink dropped, inline or
+/// display [`testANotesFormulasTakeTheNotesInk`]; links read from a scratch
+/// page of their own, a page's blocks on a scratch document each
+/// [`testABlocksFormulasAndLinksShareOneScratchDrawing`]; a block's formulas
+/// drawn on its first slice only [`testFormulasOnLinesAtAPageCutPrintOnceEachWhole`],
+/// or on every slice whatever its clip [`testABlocksFormulasAndLinksShareOneScratchDrawing`];
+/// the source fallback dropped [`testAFormulaTheEngineCannotTypesetPrintsItsSource`];
+/// glyphs as text [`testThePagesTextHoldsNoFormula`]; an overlay made for a
+/// block without formulas [`testADocumentWithoutFormulasDoesNoFormulaWork`];
+/// the job's forms not used [`testEachGlyphIsWrittenOnceAsAForm`]; the job
+/// keeping its outlines [`testAPrintJobKeepsGlyphOutlinesUntilItEnds`]; a
+/// page's formulas not found before it is drawn [the export fails; the scan
+/// `testThePagesDrawEveryBlockThroughPrintedFormula`]; a glyph form keeping
+/// its air by a clear filled box [`testThePagesTextReadsInOrderAroundFormulas`].
+/// Engine side (`MathEngineTests`): a form keyed without its colour, a form
+/// without its corner marks [`testGlyphFormsDrawTheOutlinesPictureOncePerGlyph`]. One
+/// mutant is equivalent: `MTDisplay.drawLine` reading the run's colour
+/// before the display's (the engine gives every run of a line the line's
+/// colour, so nothing can tell them apart).
+@MainActor
+final class PrintedFormulaTests: XCTestCase {
+
+    // MARK: - Fixtures
+
+    override class func setUp() {
+        super.setUp()
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()   // QuickMDTests
+            .deletingLastPathComponent()   // the project folder
+            .appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+    }
+
+    override class func tearDown() {
+        MathFontsBundle.overrideURL = nil
+        super.tearDown()
+    }
+
+    /// Export as PDF's options, every setting explicit: the standard look, or
+    /// `theme`'s.
+    private func options(_ theme: MarkdownTheme? = nil) -> ExportOptions {
+        var options = theme.map { ExportOptions.documentTheme($0.resolvingFonts(defaults: .system)) }
+            ?? ExportOptions.standard(fonts: .system)
+        options.outline = true
+        options.links = true
+        options.pageNumbers = false
+        options.title = "Formulas"
+        return options
+    }
+
+    private var nord: MarkdownTheme { MarkdownTheme.theme(named: ThemeName.nord, colorScheme: .dark) }
+
+    private func export(_ markdown: String, _ options: ExportOptions) async throws -> Data {
+        let document = await PrintPreparation.prepare(documentText: markdown, options: options) { _ in
+            DiagramPictures.Collected()
+        }
+        return try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+    }
+
+    private func pages(_ data: Data) throws -> [CGPDFPage] {
+        let document = try XCTUnwrap(CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) })
+        return (0..<document.numberOfPages).compactMap { document.page(at: $0 + 1) }
+    }
+
+    /// The pictures a page paints — the placeholders: the documents here
+    /// have no other — in reading order (top to bottom, then left to right).
+    private func placeholders(_ page: CGPDFPage) -> [CGRect] {
+        PrintedPictures.rects(on: page).sorted {
+            abs($0.midY - $1.midY) > 2 ? $0.midY > $1.midY : $0.minX < $1.minX
+        }
+    }
+
+    private func text(_ data: Data) throws -> [String] {
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        return (0..<pdf.pageCount).map { pdf.page(at: $0)?.string ?? "" }
+    }
+
+    /// RGBA bytes (sRGB, rows from the top) of `rect` (points, y up) of a
+    /// drawing, at `scale` pixels per point, on `background`. Glyphs as text
+    /// are drawn unsmoothed at their exact places: then a glyph's text and
+    /// its outline are the same pixels.
+    private struct Raster {
+        let width: Int
+        let height: Int
+        let bytes: [UInt8]
+
+        func pixel(_ x: Int, _ y: Int) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+            let index = (y * width + x) * 4
+            return (CGFloat(bytes[index]) / 255, CGFloat(bytes[index + 1]) / 255, CGFloat(bytes[index + 2]) / 255)
+        }
+    }
+
+    private func raster(_ rect: CGRect, scale: CGFloat = 4, background: NSColor = .white,
+                        _ draw: (CGContext) -> Void) throws -> Raster {
+        let width = max(1, Int((rect.width * scale).rounded(.up)))
+        let height = max(1, Int((rect.height * scale).rounded(.up)))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(try XCTUnwrap(background.usingColorSpace(.sRGB)).cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setAllowsFontSmoothing(false)
+        context.setAllowsFontSubpixelQuantization(false)
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -rect.minX, y: -rect.minY)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        draw(context)
+        NSGraphicsContext.restoreGraphicsState()
+        let pointer = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        return Raster(width: width, height: height,
+                      bytes: Array(UnsafeBufferPointer(start: pointer, count: width * height * 4)))
+    }
+
+    /// `rect` of a printed page.
+    private func raster(_ page: CGPDFPage, _ rect: CGRect, background: NSColor = .white) throws -> Raster {
+        try raster(rect, background: background) { $0.drawPDFPage(page) }
+    }
+
+    /// `typeset`'s own drawing — what its image draws (`MathFormula.rendered`):
+    /// the engine's glyphs as text — filling `rect`.
+    private func ownDrawing(_ typeset: MathFormula.Typeset, in rect: CGRect,
+                            background: NSColor = .white) throws -> Raster {
+        try raster(rect, background: background) { context in
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / typeset.size.width, y: rect.height / typeset.size.height)
+            MathFormula.drawUpright(typeset.display, in: context)
+        }
+    }
+
+    /// The share of channel values that differ by more than a quarter.
+    private func differing(_ a: Raster, _ b: Raster) -> Double {
+        XCTAssertEqual(a.bytes.count, b.bytes.count)
+        let count = zip(a.bytes, b.bytes).filter { abs(Int($0) - Int($1)) > 64 }.count
+        return Double(count) / Double(max(a.bytes.count, 1))
+    }
+
+    /// Pixels carrying ink: a channel a third away from `background`'s.
+    private func ink(_ raster: Raster, background: NSColor = .white) -> Int {
+        let ground = background.usingColorSpace(.sRGB) ?? background
+        var count = 0
+        for y in 0..<raster.height {
+            for x in 0..<raster.width {
+                let p = raster.pixel(x, y)
+                if max(abs(p.r - ground.redComponent), abs(p.g - ground.greenComponent),
+                       abs(p.b - ground.blueComponent)) > 0.33 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    /// The ink's colour: the mean of the tenth of pixels farthest from
+    /// `background` (a glyph's core, not its antialiased edge).
+    private func inkColour(_ raster: Raster, background: NSColor) -> (r: CGFloat, g: CGFloat, b: CGFloat)? {
+        let ground = background.usingColorSpace(.sRGB) ?? background
+        var pixels: [(distance: CGFloat, pixel: (r: CGFloat, g: CGFloat, b: CGFloat))] = []
+        for y in 0..<raster.height {
+            for x in 0..<raster.width {
+                let p = raster.pixel(x, y)
+                let distance = abs(p.r - ground.redComponent) + abs(p.g - ground.greenComponent)
+                    + abs(p.b - ground.blueComponent)
+                if distance > 0.05 { pixels.append((distance, p)) }
+            }
+        }
+        guard !pixels.isEmpty else { return nil }
+        let core = pixels.sorted { $0.distance > $1.distance }.prefix(max(1, pixels.count / 10))
+        let n = CGFloat(core.count)
+        return (core.map(\.pixel.r).reduce(0, +) / n, core.map(\.pixel.g).reduce(0, +) / n,
+                core.map(\.pixel.b).reduce(0, +) / n)
+    }
+
+    private func assertColour(_ got: (r: CGFloat, g: CGFloat, b: CGFloat)?, is role: NSColor, _ label: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        guard let got, let want = role.usingColorSpace(.sRGB) else {
+            return XCTFail("\(label): no ink", file: file, line: line)
+        }
+        let off = max(abs(got.r - want.redComponent), abs(got.g - want.greenComponent),
+                      abs(got.b - want.blueComponent))
+        XCTAssertLessThan(off, 0.08, "\(label): ink \(got) is not the role's \(want)", file: file, line: line)
+    }
+
+    /// An inline formula as print typesets one (`PrintedFormula.inline`).
+    private func inline(_ latex: String, fontSize: CGFloat = 14, color: NSColor = .black,
+                        background: NSColor = .white) throws -> MathFormula.Typeset {
+        try XCTUnwrap(MathFormula.typeset(latex, fontSize: fontSize, textColor: color, background: background,
+                                          labelMode: .text, textAlignment: .left), latex)
+    }
+
+    /// The first of `rects` not taken yet with `size` (to 0.01 pt): where a
+    /// formula of that size printed. Taken from `rects`.
+    private func take(_ size: CGSize, from rects: inout [CGRect]) -> CGRect? {
+        guard let index = rects.firstIndex(where: {
+            abs($0.width - size.width) < 0.01 && abs($0.height - size.height) < 0.01
+        }) else { return nil }
+        return rects.remove(at: index)
+    }
+
+    /// Release's printed inline formula: its image (`MathFormula.render`),
+    /// scaled to fit by a copy as release's `PrintableMath.fitted` did, and
+    /// its descent.
+    private static func releaseImage(_ latex: String, maxWidth: CGFloat) -> (image: NSImage, descent: CGFloat)? {
+        guard let rendered = MathFormula.render(latex, fontSize: 14, textColor: .black, background: .white,
+                                                labelMode: .text, textAlignment: .left),
+              let size = PrintedFormula.fitted(rendered.image.size, maxWidth: maxWidth) else { return nil }
+        guard size != rendered.image.size else { return (rendered.image, rendered.descent) }
+        let image = rendered.image.copy() as? NSImage ?? rendered.image
+        image.size = size
+        return (image, rendered.descent * size.height / rendered.image.size.height)
+    }
+
+    // MARK: - Placeholders: release's room, nothing drawn
+
+    /// The placeholder takes exactly the room release's image took: the same
+    /// size (fitted the same way), alignment rectangle and descent — so every
+    /// line, its height and every break stay release's — and draws nothing.
+    /// As release: nothing to draw, or too wide to fit at half → nil (the
+    /// caller prints the source).
+    func testAnInlineFormulasPlaceholderTakesItsImagesRoom() throws {
+        let long = #"\sum_{k=1}^{n} k^{2} = \frac{n(n+1)(2n+1)}{6}"#
+        let natural = try XCTUnwrap(Self.releaseImage(long, maxWidth: 532)).image.size.width
+        let cases: [(String, CGFloat)] = [
+            ("x_{1}^{2} + \\alpha_{1}", 532), (#"\sqrt{1 + y}"#, 532), (#"\frac{1}{8}"#, 532), (#"e^{i\pi}"#, 532),
+            (#"\sqrt[4]{z}"#, 532), (long, natural * 0.75),
+        ]
+        for (latex, maxWidth) in cases {
+            let release = try XCTUnwrap(Self.releaseImage(latex, maxWidth: maxWidth), latex)
+            let printed = try XCTUnwrap(PrintedFormula.inline(latex, fontSize: 14, color: .black, background: .white,
+                                                              maxWidth: maxWidth), latex)
+            XCTAssertEqual(printed.image.size, release.image.size, latex)
+            XCTAssertEqual(printed.image.alignmentRect, release.image.alignmentRect, latex)
+            XCTAssertEqual(printed.descent, release.descent, accuracy: 0.0001, latex)
+            let drawn = try raster(CGRect(origin: .zero, size: printed.image.size)) { _ in
+                printed.image.draw(in: CGRect(origin: .zero, size: printed.image.size))
+            }
+            XCTAssertEqual(ink(drawn), 0, "\(latex): the placeholder draws nothing")
+            let image = try raster(CGRect(origin: .zero, size: release.image.size)) { _ in
+                release.image.draw(in: CGRect(origin: .zero, size: release.image.size))
+            }
+            XCTAssertGreaterThan(ink(image), 0, "\(latex): release's image draws (else this proves nothing)")
+        }
+        XCTAssertLessThan(try XCTUnwrap(PrintedFormula.inline(long, fontSize: 14, color: .black, background: .white,
+                                                              maxWidth: natural * 0.75)).image.size.width,
+                          natural, "fitted")
+        XCTAssertNil(PrintedFormula.inline("{}", fontSize: 14, color: .black, background: .white, maxWidth: 532))
+        XCTAssertNil(PrintedFormula.inline(long, fontSize: 14, color: .black, background: .white,
+                                           maxWidth: natural * 0.4))
+    }
+
+    /// A display formula's placeholder lays out as release's resized image
+    /// of it did — its layout at the box's scale (`blockSize`), in the box —
+    /// and draws nothing.
+    func testADisplayFormulasPlaceholderTakesItsImagesRoom() throws {
+        let cases: [(String, CGFloat)] = [
+            (#"\int_0^1 x^2\,dx = \frac{1}{3}"#, 532), ((1...12).map { "x_{\($0)}" }.joined(separator: " + "), 300),
+            ((1...30).map { "x_{\($0)}" }.joined(separator: " + "), 532), (#"\sqrt[3]{x+1} = \frac{a}{b}"#, 120),
+        ]
+        for (latex, column) in cases {
+            let block = try XCTUnwrap(MathFormula.displayBlock(latex, fontSize: BlockLayout.Math.fontSize,
+                                                               textColor: .black, background: .white,
+                                                               columnWidth: column), latex)
+            let size = PrintedFormula.blockSize(block.layout, box: block.box)
+            let image = MathFormula.rendered(block.layout).image
+            // Release's view (`PrintableMathBlockView` at 8521de0).
+            let release = Image(nsImage: image).resizable()
+                .frame(width: block.box.width, height: image.size.height * block.box.width / max(image.size.width, 1))
+                .frame(width: column, height: block.box.height)
+            let printed = PrintedFormula.display(block.layout, size: size).frame(width: column, height: block.box.height)
+            var laidOut: [CGSize] = []
+            ImageRenderer(content: release).render { size, _ in laidOut.append(size) }
+            ImageRenderer(content: printed).render { size, _ in laidOut.append(size) }
+            XCTAssertEqual(laidOut.count, 2)
+            XCTAssertEqual(laidOut.first, laidOut.last, "\(latex): the room its image took")
+            XCTAssertLessThanOrEqual(size.height, block.box.height + 0.001, "\(latex): inside its box")
+            XCTAssertLessThanOrEqual(size.width, column + 0.001, "\(latex): inside the column")
+            let drawn = try raster(CGRect(x: 0, y: 0, width: column, height: block.box.height)) { context in
+                ImageRenderer(content: printed).render { _, draw in draw(context) }
+            }
+            XCTAssertEqual(ink(drawn), 0, "\(latex): the placeholder draws nothing")
+            // Where the picture lands: the placeholder exactly where release's
+            // image was, at its size (the formula is drawn over that rect).
+            let releaseRects = try pictures(of: release, size: laidOut[0])
+            let printedRects = try pictures(of: printed, size: laidOut[0])
+            XCTAssertEqual(releaseRects.count, 1, latex)
+            XCTAssertEqual(printedRects.count, 1, latex)
+            if let a = releaseRects.first, let b = printedRects.first {
+                for (x, y) in [(a.minX, b.minX), (a.minY, b.minY), (a.width, b.width), (a.height, b.height)] {
+                    XCTAssertEqual(x, y, accuracy: 0.01, "\(latex): the placeholder is release's picture's rect")
+                }
+                XCTAssertEqual(b.width, size.width, accuracy: 0.99, "\(latex): drawn at its size, on whole points")
+            }
+        }
+    }
+
+    /// The pictures `view` paints drawn into a one-page PDF of `size`, as
+    /// the page generator draws a block.
+    private func pictures(of view: some View, size: CGSize) throws -> [CGRect] {
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: size)
+        let context = try XCTUnwrap(CGContext(consumer: try XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        ImageRenderer(content: view).render { _, draw in draw(context) }
+        context.endPDFPage()
+        context.closePDF()
+        return PrintedPictures.rects(in: data as Data)
+    }
+
+    // MARK: - Pairing, clipping, the job
+
+    /// Which picture is which formula: the formulas SwiftUI drew, in the
+    /// order it drew them, paired with the scratch page's pictures in the
+    /// same order; a picture of no formula's size (one of the block's own) is
+    /// skipped; a formula drawn but never found is not placed.
+    func testThePicturesOfAScratchPageArePairedWithTheFormulasInDrawingOrder() {
+        let a = CGSize(width: 20, height: 10), b = CGSize(width: 31.5, height: 12)
+        let picture = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let first = CGRect(origin: CGPoint(x: 5, y: 5), size: b)
+        let second = CGRect(origin: CGPoint(x: 50, y: 5), size: a), third = CGRect(origin: CGPoint(x: 90, y: 5), size: a)
+        let placed = PrintedFormula.Overlay.match([b, a, a], found: [picture, first, second, third])
+        XCTAssertEqual(placed.map(\.0), [0, 1, 2])
+        XCTAssertEqual(placed.map(\.1), [first, second, third])
+        let rounded = CGRect(origin: .zero, size: CGSize(width: 20.9, height: 9.1))
+        XCTAssertEqual(PrintedFormula.Overlay.match([a], found: [rounded]).map(\.0), [0],
+                       "within a point: drawn on whole points")
+        let other = CGRect(origin: .zero, size: CGSize(width: 21, height: 10))
+        XCTAssertTrue(PrintedFormula.Overlay.match([a], found: [other]).isEmpty, "a point off: another picture")
+        XCTAssertEqual(PrintedFormula.Overlay.match([a, b], found: [second]).map(\.0), [0], "the second not found")
+        XCTAssertTrue(PrintedFormula.Overlay.match([a], found: [picture]).isEmpty, "a picture of its own")
+    }
+
+    /// Nothing of a formula is drawn outside its placeholder (G4) and
+    /// nothing of it is cut: the placeholder is the box of all its ink — a
+    /// root's degree, limits, a tall fraction, `\left…\right`, an accent —
+    /// so its outlines, clipped to it, are its whole drawing; and the half
+    /// point `\sqrt[3]{x+1}` passes its box at 20 pt is cut there as its
+    /// image cut it, never reaching the next word or line.
+    func testAFormulasInkStaysInsideItsPlaceholder() throws {
+        let margin: CGFloat = 8
+        let cases: [(String, CGFloat)] = [
+            (#"\sqrt[3]{x+1}"#, 20), (#"\sqrt[3]{x+1}"#, 14), (#"\frac{\frac{a}{b}}{\frac{c}{d}}"#, 14),
+            (#"\left(\frac{1}{2}\right)^{n}"#, 14), (#"\left\{ \begin{matrix} a \\ b \\ c \end{matrix} \right."#, 14),
+            (#"\int_0^1 f\,dx"#, 20), (#"\sum_{k=0}^{\infty} k"#, 14), (#"\hat{A} + \widehat{xyz}"#, 14),
+            (#"\overbrace{a+b}^{n}"#, 14), ("x^{2^{2^{2}}}", 14),
+        ]
+        var passing = 0
+        for (latex, size) in cases {
+            let formula = try inline(latex, fontSize: size)
+            let rect = CGRect(origin: CGPoint(x: margin, y: margin), size: formula.size)
+            let canvas = CGRect(x: 0, y: 0, width: formula.size.width + 2 * margin,
+                                height: formula.size.height + 2 * margin)
+            let printed = try raster(canvas, scale: 8) {
+                PrintedFormula.Overlay.drawFormula(formula, in: rect, context: $0)
+            }
+            let uncut = try raster(canvas, scale: 8) { context in
+                context.translateBy(x: rect.minX, y: rect.minY)
+                MathFormula.drawUpright(formula.display, in: context, asPaths: true)
+            }
+            // The placeholder in pixels (rows from the top).
+            let inside = CGRect(x: margin * 8, y: margin * 8, width: formula.size.width * 8,
+                                height: formula.size.height * 8).insetBy(dx: -0.5, dy: -0.5)
+            var outside = 0, uncutOutside = 0, printedRows: [Int] = [], uncutRows: [Int] = []
+            for y in 0..<printed.height {
+                for x in 0..<printed.width {
+                    let centre = CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)
+                    let p = printed.pixel(x, y), u = uncut.pixel(x, y)
+                    if min(p.r, p.g, p.b) < 0.98 {
+                        printedRows.append(y)
+                        if !inside.contains(centre) { outside += 1 }
+                    }
+                    if min(u.r, u.g, u.b) < 0.98 {
+                        uncutRows.append(y)
+                        if !inside.contains(centre) { uncutOutside += 1 }
+                    }
+                }
+            }
+            XCTAssertGreaterThan(printedRows.count, 50, "\(latex): drawn")
+            XCTAssertEqual(outside, 0, "\(latex) at \(size) pt: ink outside its placeholder")
+            XCTAssertEqual(printedRows.min(), uncutRows.min(), "\(latex): nothing cut above")
+            XCTAssertEqual(printedRows.max(), uncutRows.max(), "\(latex): nothing cut below")
+            if uncutOutside > 0 { passing += 1 }
+        }
+        XCTAssertGreaterThan(passing, 0, "some formula's ink passes its box (else the clip proves nothing)")
+    }
+
+    /// A print job makes each glyph's outline once and lets it go when it
+    /// ends, and its glyph forms with it; outside a job nothing is kept, and
+    /// the outlines are the same.
+    func testAPrintJobKeepsGlyphOutlinesUntilItEnds() throws {
+        let formula = try inline(#"\int_0^1 x^2\,dx = \frac{1}{3}"#)
+        let box = CGRect(origin: .zero, size: formula.size)
+        XCTAssertNil(MTDisplay.glyphOutlineCache, "outside a job")
+        var during = 0
+        let drawnInJob = try PrintedFormula.job { () throws -> Raster in
+            let made = try raster(box) { MathFormula.drawUpright(formula.display, in: $0, asPaths: true) }
+            during = MTDisplay.glyphOutlineCache?.count ?? 0
+            PrintedFormula.job { XCTAssertEqual(MTDisplay.glyphOutlineCache?.count, during, "a nested job shares it") }
+            XCTAssertNotNil(MTDisplay.glyphOutlineCache, "the outer job still holds it")
+            return made
+        }
+        XCTAssertGreaterThan(during, 5, "the formula's glyphs, once each")
+        XCTAssertNil(MTDisplay.glyphOutlineCache, "let go when the job ends")
+        XCTAssertNil(MTDisplay.glyphForms, "its forms too")
+        let drawnAlone = try raster(box) { MathFormula.drawUpright(formula.display, in: $0, asPaths: true) }
+        XCTAssertEqual(drawnInJob.bytes, drawnAlone.bytes, "the same outlines")
+        // Forms only inside a job.
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        PrintedFormula.printsGlyphForms(into: context)
+        XCTAssertNil(MTDisplay.glyphForms, "outside a job: no forms")
+    }
+
+    // MARK: - Through the page generator
+
+    /// Every kind that holds a formula — a paragraph, a heading, a list item,
+    /// a quote (boxed: its text in a form), an alert, a `$$` block, a
+    /// definition — prints the formula as its own outlines on its
+    /// placeholder: each placeholder's pixels are the formula's own drawing.
+    func testEveryFormulaPrintsAsOutlinesOnItsPlaceholder() async throws {
+        let inlines = [#"E = mc^2"#, #"\sqrt[3]{x+1}"#, #"\frac{a_1}{b_2}"#, #"\alpha^2 + \beta^2"#, #"e^{i\pi}"#,
+                       #"\Delta x \geq \frac{\hbar}{2}"#]
+        let display = #"\sum_{k=1}^{n} k^2 = \frac{n(n+1)(2n+1)}{6}"#
+        let markdown = """
+            Energy $\(inlines[0])$ in prose.
+
+            ## Root $\(inlines[1])$ in a heading
+
+            - An item with $\(inlines[2])$ in it
+
+            > A quote holding $\(inlines[3])$ inline.
+
+            > [!NOTE]
+            > An alert with $\(inlines[4])$ inside.
+
+            $$\(display)$$
+
+            Term
+            : A definition with $\(inlines[5])$.
+            """
+        let options = options()
+        let data = try await export(markdown, options)
+        let page = try XCTUnwrap(try pages(data).first)
+        var found = placeholders(page)
+        XCTAssertGreaterThanOrEqual(found.count, inlines.count + 1)
+        let renderer = MarkdownRenderer(theme: options.theme)
+        let sizes: [CGFloat] = [14, 12, 13] + (1...6).map { renderer.headerFontSize(level: $0) }
+        var printed: [(String, MathFormula.Typeset, CGRect)] = []
+        for latex in inlines {
+            // The size it printed at: the text's, or a heading's.
+            var placed: (MathFormula.Typeset, CGRect)?
+            for size in sizes where placed == nil {
+                let typeset = try inline(latex, fontSize: size)
+                if let rect = take(typeset.size, from: &found) { placed = (typeset, rect) }
+            }
+            guard let placed else {
+                XCTFail("\(latex): no placeholder of its size")
+                continue
+            }
+            printed.append((latex, placed.0, placed.1))
+        }
+        let block = try XCTUnwrap(options.palette.displayFormula(display, column: PrintableMath.columnWidth))
+        let rect = try XCTUnwrap(take(PrintedFormula.blockSize(block.layout, box: block.box), from: &found),
+                                 "the display formula's placeholder")
+        printed.append((display, block.layout, rect))
+        for (latex, typeset, rect) in printed {
+            let own = try ownDrawing(typeset, in: rect)
+            XCTAssertGreaterThan(ink(own), 40, "\(latex): draws")
+            XCTAssertLessThan(differing(try raster(page, rect), own), 0.02, "\(latex): its own outlines, in place")
+        }
+        XCTAssertEqual(found, [], "no other picture")
+    }
+
+    /// A formula drawn smaller than it was typeset — a `$$` block scaled to
+    /// the column, an alert's scaled to its body, a long formula fitted into
+    /// a table cell — prints as its own outlines where its image was:
+    /// SwiftUI draws a picture on whole points (198.1 pt wide is drawn 198),
+    /// so the formula fills the placeholder's drawn rect, as the image did,
+    /// and is never left out for not having its exact size.
+    func testAScaledFormulaPrintsWhereItsImageWas() async throws {
+        let wide = (1...14).map { "\\frac{a_{\($0)}}{b}" }.joined(separator: " + ")
+        let cell = #"\sum_{k=1}^{n} k^{2} = \frac{n(n+1)(2n+1)}{6}"#
+        let markdown = """
+            $$\(wide)$$
+
+            | A | B | C | D |
+            |---|---|---|---|
+            | $\(cell)$ | b | c | d |
+
+            > [!TIP]
+            > $$\(wide)$$
+            """
+        let options = options()
+        let data = try await export(markdown, options)
+        let page = try XCTUnwrap(try pages(data).first)
+        let found = placeholders(page)
+        XCTAssertEqual(found.count, 3)
+        guard found.count == 3 else { return }
+        let palette = options.palette
+        let display = try XCTUnwrap(palette.displayFormula(wide, column: PrintableMath.columnWidth)?.layout)
+        let alert = palette.formulaAlert(.tip)
+        let quoted = try XCTUnwrap(palette.displayFormula(wide, ground: alert, column:
+            PrintableQuotedFormula.bodyWidth(level: 0))?.layout)
+        let typesets = [display, try inline(cell), quoted]
+        for ((typeset, rect), label) in zip(zip(typesets, found), ["display", "table cell", "alert"]) {
+            XCTAssertLessThan(rect.width, typeset.size.width - 1, "\(label): drawn smaller (else this proves less)")
+            let own = try ownDrawing(typeset, in: rect)
+            XCTAssertGreaterThan(ink(own), 100, "\(label): draws")
+            XCTAssertLessThan(differing(try raster(page, rect), own), 0.02, "\(label): its own outlines, in place")
+        }
+    }
+
+    /// A block's own pictures — emoji beside the formulas, one of exactly a
+    /// formula's size (18 x 18 pt) and drawn before it — are never taken for
+    /// a formula's placeholder: a placeholder is CLEAR (nothing of it
+    /// shows), a block's picture is not (`PrintedPictures.Picture.isClear`).
+    /// Paired by size alone, the formula was drawn over the emoji.
+    func testABlocksOwnPicturesAreNeverTakenForAFormula() async throws {
+        let twin = #"\tilde{X}^{n}_{1}"#
+        let data = try await export("😀 then $\(twin)$ and 😀 and $x^{2}$ 😀 end.", options())
+        let page = try XCTUnwrap(try pages(data).first)
+        let pictures = PrintedPictures.pictures(on: page)
+        XCTAssertEqual(pictures.count, 5)
+        let clear = pictures.filter(\.isClear).sorted { $0.rect.minX < $1.rect.minX }
+        XCTAssertEqual(clear.count, 2, "the two formulas, not the three emoji")
+        let typesets = [try inline(twin), try inline("x^{2}")]
+        let emoji = pictures.filter { !$0.isClear }
+        XCTAssertTrue(emoji.contains { abs($0.rect.width - typesets[0].size.width) < 1
+            && abs($0.rect.height - typesets[0].size.height) < 1 }, "an emoji of the formula's size (else this proves less)")
+        for (typeset, picture) in zip(typesets, clear) {
+            XCTAssertLessThan(differing(try raster(page, picture.rect), try ownDrawing(typeset, in: picture.rect)), 0.02,
+                              "the formula on its placeholder")
+        }
+        for picture in emoji {
+            XCTAssertGreaterThan(ink(try raster(page, picture.rect)), 100, "the emoji drawn")
+        }
+    }
+
+    /// Formulas of ONE size in a table's cells each print in their own cell:
+    /// SwiftUI lays the cells out in an order of its own, so a formula is
+    /// known by when SwiftUI draws its placeholder, never by when it was laid
+    /// out (paired by size in layout order, two equal-sized formulas swapped
+    /// cells).
+    func testATablesFormulasOfOneSizePrintEachInItsCell() async throws {
+        let squares = (11...22).map { "\($0)^{2} = \($0 * $0)" }
+        let rows = stride(from: 0, to: squares.count, by: 3).map { start in
+            "| " + squares[start..<(start + 3)].map { "$\($0)$" }.joined(separator: " | ") + " |"
+        }
+        let data = try await export("| A | B | C |\n|---|---|---|\n" + rows.joined(separator: "\n"), options())
+        let page = try XCTUnwrap(try pages(data).first)
+        let found = placeholders(page)
+        XCTAssertEqual(found.count, squares.count)
+        XCTAssertEqual(Set(found.map { "\($0.width)x\($0.height)" }).count, 1, "all of one size (else this proves less)")
+        for (rect, latex) in zip(found, squares) {
+            let own = try ownDrawing(try inline(latex), in: rect)
+            XCTAssertLessThan(differing(try raster(page, rect), own), 0.02, "\(latex) in its own cell")
+        }
+    }
+
+    /// A paragraph taller than a page, a tall formula in every sentence: its
+    /// formulas are found once, when it is measured, and every page draws
+    /// its slice of the block with the formulas over it. Every formula
+    /// prints ONCE, whole, as its own outlines, on the page that shows its
+    /// line — the lines at each page's end and start included: never cut
+    /// (a placeholder is ink to the line cuts), never lost at a page end,
+    /// never twice.
+    func testFormulasOnLinesAtAPageCutPrintOnceEachWhole() async throws {
+        let count = 90
+        let sentences = (1...count).map { "Line \($0) holds $\\dfrac{a_{\($0 % 10)}}{\\dfrac{b}{c}}$ in it." }
+        let data = try await export(sentences.joined(separator: " "), options())
+        let printed = try pages(data)
+        XCTAssertGreaterThan(printed.count, 2, "one block over three pages or more")
+        // A page draws the whole block, clipped to its slice: every
+        // placeholder is in its content stream, and only those of its slice
+        // show. A formula shows whole or not at all — never a part.
+        var k = 0
+        for (index, page) in printed.enumerated() {
+            let media = page.getBoxRect(.mediaBox)
+            for rect in placeholders(page) where rect.intersects(media) {
+                let shown = ink(try raster(page, rect))
+                guard shown > 0 else { continue }
+                k += 1
+                let own = try ownDrawing(try inline("\\dfrac{a_{\(k % 10)}}{\\dfrac{b}{c}}"), in: rect)
+                XCTAssertGreaterThan(Double(shown), Double(ink(own)) * 0.95, "page \(index + 1), formula \(k): whole")
+                XCTAssertLessThan(differing(try raster(page, rect), own), 0.02, "formula \(k): its own outlines")
+            }
+            // Nothing outside the page's slice: above and below its column
+            // the page is blank.
+            for band in [CGRect(x: 0, y: media.maxY - 30, width: media.width, height: 30),
+                         CGRect(x: 0, y: 0, width: media.width, height: 30)] {
+                XCTAssertEqual(ink(try raster(page, band)), 0, "page \(index + 1): nothing in its margin")
+            }
+        }
+        XCTAssertEqual(k, count, "every formula once, in order")
+    }
+
+    /// Colours by role, in the standard look and a theme: a formula takes
+    /// the palette's formula ink; one that is link text the theme's link
+    /// colour; an alert's and a table header's the formula ink by the colour
+    /// rule on their grounds.
+    func testEachFormulaTakesItsRolesColour() async throws {
+        for (label, theme) in [("standard", nil as MarkdownTheme?), ("Nord", nord)] {
+            let options = options(theme)
+            let palette = options.palette
+            let data = try await export("""
+                Plain $x^2$ here and a [$y^2$ link](https://example.com/y).
+
+                > [!WARNING]
+                > Careful with $z^2$.
+
+                | $h^2$ |
+                |---|
+                | $c^2$ |
+                """, options)
+            let page = try XCTUnwrap(try pages(data).first)
+            let found = placeholders(page)
+            XCTAssertEqual(found.count, 5, label)
+            guard found.count == 5 else { continue }
+            let paper = palette.formulaPage, alert = palette.formulaAlert(.warning)
+            let header = palette.formulaTableHeader
+            let roles: [(String, NSColor, NSColor)] = [
+                ("plain", palette.mathText, paper),
+                ("link text", palette.nsColor(options.theme.linkColor), paper),
+                ("alert", MathColorRule.formulaInk(palette.mathText, on: alert), alert),
+                ("header cell", MathColorRule.formulaInk(palette.mathText, on: header), header),
+                ("body cell", palette.mathText, paper),
+            ]
+            for ((role, ink, ground), rect) in zip(roles, found) {
+                assertColour(inkColour(try raster(page, rect, background: ground), background: ground),
+                             is: ink, "\(label): \(role)")
+            }
+        }
+    }
+
+    /// A formula that is link text: drawn in the theme's link colour (as in
+    /// the window), inside its link's annotation — and the link's words keep
+    /// the underline `Text` draws under them.
+    func testAFormulaInLinkTextKeepsItsLinkColourAndLink() async throws {
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let data = try await export("See [$x^2$ squared](https://example.com/f) here.", options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let page = try XCTUnwrap(try pages(data).first)
+            let rect = try XCTUnwrap(placeholders(page).first)
+            let links = try XCTUnwrap(pdf.page(at: 0)?.annotations.filter { $0.type == "Link" })
+            XCTAssertEqual(links.count, 1)
+            let link = try XCTUnwrap(links.first)
+            XCTAssertEqual(link.url?.absoluteString, "https://example.com/f")
+            XCTAssertTrue(link.bounds.insetBy(dx: -0.5, dy: -0.5).contains(rect), "the formula is in its link")
+            let ground = options.palette.formulaPage
+            let linkInk = options.palette.nsColor(options.theme.linkColor)
+            assertColour(inkColour(try raster(page, rect, background: ground), background: ground),
+                         is: linkInk, "the formula in the link's colour")
+            // The words' underline: a row of the link's colour across
+            // "squared", just under its baseline.
+            let word = try XCTUnwrap(pdf.findString("squared", withOptions: []).first)
+            let box = word.bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+            let below = CGRect(x: box.minX + 2, y: box.minY - 2, width: box.width - 4, height: 6)
+            XCTAssertGreaterThan(fullRows(try raster(page, below, background: ground), of: linkInk), 0,
+                                 "the link's words are underlined")
+        }
+    }
+
+    /// A formula that is link text is underlined as the link's words are
+    /// (ruling A, 2026-12-03): SwiftUI `Text` underlines no image, so the
+    /// page draws the line under the formula (`PrintedFormula.LinkUnderline`).
+    /// Pinned on the printed ink, in the standard look, Auto (light) and
+    /// Nord: under the formula the underline takes exactly the rows of the
+    /// words' underline beside it (same position and thickness, measured
+    /// at 4 px/pt, never hard-coded), in their colour and no darker, and
+    /// joins them with no gap; where no linked word stands beside it on its
+    /// line it ends at the formula (first in the link, last, alone, at the
+    /// start of a wrapped line). In a heading, a table cell and a note. A
+    /// formula outside a link gets none. Release printed a gap the formula's
+    /// width. (A formula deeper than the text: `…WhereTheWindowUnderlinesIt`.)
+    func testAFormulaInLinkTextIsUnderlinedLikeItsWords() async throws {
+        let cases: [(word: String, before: Bool, after: Bool)] = [
+            ("onto", true, true), ("Euler", true, true), ("starts", false, true), ("ends", true, false),
+            ("more", false, false), ("cell", true, true), ("remark", true, true),
+        ]
+        let markdown = """
+            # Head [onto $x^2$ link](https://e.com/1)
+
+            Between: [Euler s $\\phi(n)$ function](https://e.com/2) here.
+
+            First: [$y^2$ starts it](https://e.com/3) here.
+
+            Last: [it ends with $z^2$](https://e.com/4) here.
+
+            Only: [$e^{i\\pi}$](https://e.com/5) and [more](https://e.com/6) here.
+
+            Plain formula $w^2$ not in a link.
+
+            | [cell $c^2$ link](https://e.com/8) | b |
+            |---|---|
+            | x | y |
+
+            Claim[^1].
+
+            [^1]: A [remark $n^2$ link](https://e.com/9) here.
+            """
+        let auto = MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)
+        for (label, theme) in [("standard", nil as MarkdownTheme?), ("Auto light", auto), ("Nord", nord)] {
+            let options = options(theme)
+            let data = try await export(markdown, options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let pages = try pages(data)
+            for (word, before, after) in cases {
+                let selection = try XCTUnwrap(pdf.findString(word, withOptions: [.literal]).first, "\(label): \(word)")
+                let pdfPage = try XCTUnwrap(selection.pages.first)
+                let page = pages[pdf.index(for: pdfPage)]
+                let box = selection.bounds(for: pdfPage)
+                // The formula of that line: the placeholder beside the word.
+                let rect = try XCTUnwrap(placeholders(page).filter {
+                    $0.minY < box.maxY && $0.maxY > box.minY
+                }.min { abs($0.midX - box.midX) < abs($1.midX - box.midX) }, "\(label): \(word)'s formula")
+                try assertUnderlined(page, formula: rect, beside: box, before: before, after: after,
+                                     options: options, "\(label): \(word)")
+            }
+            // A formula outside a link: no line under it, of any colour.
+            let plain = try XCTUnwrap(pdf.findString("Plain", withOptions: [.literal]).first)
+            let plainPage = try XCTUnwrap(plain.pages.first)
+            let plainBox = plain.bounds(for: plainPage)
+            let page = pages[pdf.index(for: plainPage)]
+            let formula = try XCTUnwrap(placeholders(page).first { $0.minY < plainBox.maxY && $0.maxY > plainBox.minY })
+            let ground = options.palette.formulaPage
+            let under = try raster(page, underlineStrip(of: plainBox, from: formula.minX + 1, to: formula.maxX - 1),
+                                   background: ground)
+            XCTAssertEqual(underlineRows(under, of: ground, matching: false), [],
+                           "\(label): no underline under a formula outside a link")
+        }
+    }
+
+    /// WHERE a linked formula is underlined follows the window's rule (the
+    /// lead's ruling of 2026-12-03; ONE rule, `FittingMathAttachment
+    /// .underlineTakesTextRows`, the window's and the page's): the window's
+    /// own code on its own layout of the same paragraph decides, and the
+    /// printed ink must show the same choice. At 14 pt ϕ(n) and y² keep the
+    /// words' rows (no step); a fraction and a sum with limits drop to the
+    /// bottom of their line and are NOT crossed: no underline row among the
+    /// formula's rows of ink, the line within a point under its last one. A
+    /// formula alone in a table cell, beside a linked word in the next cell:
+    /// its line holds no text, so it drops too (the window's "a formula alone
+    /// on its line or in a table cell").
+    func testALinkFormulaIsUnderlinedWhereTheWindowUnderlinesIt() async throws {
+        let cases: [(markdown: String, latex: String, word: String, textRows: Bool)] = [
+            ("Phi: [Euler s $\\phi(n)$ function](https://e.com/1) here.", "\\phi(n)", "Euler", true),
+            ("Ysq: [the $y^2$ value](https://e.com/2) here.", "y^2", "value", true),
+            ("Deep: [the ratio $\\frac{a}{b}$ link](https://e.com/3) here.", "\\frac{a}{b}", "ratio", false),
+            ("Sum: [the sum $\\sum_{i=1}^{n} i$ link](https://e.com/4) here.", "\\sum_{i=1}^{n} i", "sum", false),
+        ]
+        for (markdown, latex, word, textRows) in cases {
+            XCTAssertEqual(try windowTakesTextRows(markdown), [textRows], "\(latex): the window's choice")
+            for theme in [nil, nord] as [MarkdownTheme?] {
+                let options = options(theme)
+                let data = try await export(markdown, options)
+                let pdf = try XCTUnwrap(PDFDocument(data: data))
+                let page = try XCTUnwrap(try pages(data).first)
+                let box = try XCTUnwrap(pdf.findString(word, withOptions: [.literal]).first)
+                    .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+                let rect = try XCTUnwrap(placeholders(page).first)
+                XCTAssertEqual(try printedTakesTextRows(page, formula: rect, latex: latex, beside: box,
+                                                        options: options, latex),
+                               textRows, "\(latex): print chooses as the window")
+            }
+        }
+        // p_q: shallow as the window centres it (1.1 pt), 5.4 pt deep as printed —
+        // at the words' rows its line would cross the subscript.
+        let cell = "| [$p_q$](https://e.com/c) | [beside](https://e.com/d) |\n|---|---|\n| a | b |"
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let data = try await export(cell, options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let page = try XCTUnwrap(try pages(data).first)
+            let box = try XCTUnwrap(pdf.findString("beside", withOptions: [.literal]).first)
+                .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+            let rect = try XCTUnwrap(placeholders(page).first)
+            XCTAssertEqual(try printedTakesTextRows(page, formula: rect, latex: "p_q", beside: box,
+                                                    options: options, "p_q alone in a cell"),
+                           false, "a formula alone in its cell: the line's bottom")
+        }
+    }
+
+    /// The window's choice for each linked formula of `markdown`'s first
+    /// block, by the window's code: its converter with the real engine, laid
+    /// out by TextKit, asked as `drawLinkUnderlines` asks.
+    private func windowTakesTextRows(_ markdown: String) throws -> [Bool] {
+        let theme = MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
+        let measured = BlockHeightMeasurer.measureMathRows(raw.mathPendingRows, in: raw, blocks: blocks, theme: theme,
+                                                           fontScale: 1, contentWidth: 600, math: .swiftMath)
+        let string = try XCTUnwrap(measured.converted[try XCTUnwrap(blocks.first).id], markdown)
+        let storage = NSTextStorage(attributedString: string)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude))
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        var sides: [Bool] = []
+        FittingMathAttachment.enumerateLinkedFormulas(
+            of: layoutManager, forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs), at: .zero
+        ) { formula, frame, baseline, lineBottom, raise in
+            sides.append(formula.underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom,
+                                                        raise: raise))
+        }
+        return sides
+    }
+
+    /// Which side the printed underline under `formula` took: true = the
+    /// words' rows (those of the linked words in `box`, on its line), false =
+    /// the bottom of its line — then checked: no underline row among the
+    /// formula's rows of ink (its own drawing over the same pixels), the
+    /// first one within a point under its last. Nil when there is none.
+    private func printedTakesTextRows(_ page: CGPDFPage, formula rect: CGRect, latex: String, beside box: CGRect,
+                                      options: ExportOptions, _ label: String) throws -> Bool? {
+        let ground = options.palette.formulaPage
+        // From 3 pt under the lowest of them to just under the words'
+        // baseline (a sixth of the box up): a fraction's rule lies above it.
+        let y0 = (min(rect.minY, box.minY) - 3).rounded(.down), y1 = (box.minY + box.height * 0.15).rounded(.up)
+        func region(_ x0: CGFloat, _ x1: CGFloat) -> CGRect { CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0) }
+        let ink = try XCTUnwrap(inkColour(try raster(page, box, background: ground), background: ground), label)
+        let words = underlineRows(try raster(page, region(box.minX + 1, box.maxX - 1), background: ground),
+                                  of: ink, matching: true)
+        XCTAssertFalse(words.isEmpty, "\(label): the words are underlined")
+        let columns = region(rect.minX + 1, rect.maxX - 1.5)
+        let under = underlineRows(try raster(page, columns, background: ground), of: ink, matching: true)
+        XCTAssertFalse(under.isEmpty, "\(label): the formula is underlined")
+        guard !under.isEmpty, !words.isEmpty else { return nil }
+        if under == words { return true }
+        let typeset = try inline(latex)
+        let own = try raster(columns) { context in
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / typeset.size.width, y: rect.height / typeset.size.height)
+            MathFormula.drawUpright(typeset.display, in: context)
+        }
+        let inkRows = (0..<own.height).filter { y in
+            (0..<own.width).contains { x in let p = own.pixel(x, y); return min(p.r, p.g, p.b) < 0.75 }
+        }
+        XCTAssertTrue(Set(inkRows).isDisjoint(with: under), "\(label): no underline among the formula's ink rows")
+        if let last = inkRows.max(), let first = under.min() {
+            XCTAssertGreaterThan(first, last, "\(label): under the formula")
+            XCTAssertLessThan(first - last, 5, "\(label): within a point under its ink: the line's bottom")
+        }
+        return false
+    }
+
+    /// A link wrapped so that its formula starts a line: the underline starts
+    /// at the formula (nothing of it before the line's start: in a quote that
+    /// would be the quote's inner margin) and joins the words after it on
+    /// that line; the words before it, on the line above, keep theirs.
+    func testALinkFormulaThatStartsAWrappedLineIsUnderlinedFromItsEdge() async throws {
+        for (theme, prefix) in [(nil, ""), (nord, ""), (nil, "> "), (nord, "> ")] as [(MarkdownTheme?, String)] {
+            let options = options(theme)
+            var found = false
+            for count in 0..<40 where !found {
+                let words = (0..<count).map { _ in "wwww" }.joined(separator: " ")
+                let data = try await export("\(prefix)Wrapped: \(words) [qq $\\sqrt{2}$ rrrr](https://e.com/w) end.",
+                                            options)
+                let pdf = try XCTUnwrap(PDFDocument(data: data))
+                let page = try XCTUnwrap(try pages(data).first)
+                let start = try XCTUnwrap(pdf.findString("Wrapped", withOptions: [.literal]).first)
+                    .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+                guard let rect = placeholders(page).first, abs(rect.minX - start.minX) < 1, rect.maxY < start.minY
+                else { continue }
+                found = true
+                let next = try XCTUnwrap(pdf.findString("rrrr", withOptions: [.literal]).first)
+                    .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+                try assertUnderlined(page, formula: rect, beside: next, before: false, after: true,
+                                     options: options, "a formula starting a line \(prefix)")
+            }
+            XCTAssertTrue(found, "a wrap that puts the formula first on its line \(prefix)")
+        }
+    }
+
+    /// The underline under `formula`, measured against the link's words in
+    /// `box` (same line): the same rows, in the words' colour and no darker;
+    /// joined with no gap to the underlined words `before` / `after` it, or
+    /// ending at the formula where there are none.
+    private func assertUnderlined(_ page: CGPDFPage, formula: CGRect, beside box: CGRect, before: Bool, after: Bool,
+                                  options: ExportOptions, _ label: String, file: StaticString = #filePath,
+                                  line: UInt = #line) throws {
+        let ground = options.palette.formulaPage
+        func band(_ x0: CGFloat, _ x1: CGFloat) throws -> Raster {
+            try raster(page, underlineStrip(of: box, from: x0, to: x1), background: ground)
+        }
+        // The words' underline: the rows of their ink's colour across them
+        // (a note's link takes the note's ink).
+        let ink = try XCTUnwrap(inkColour(try raster(page, box, background: ground), background: ground),
+                                "\(label): the words' ink", file: file, line: line)
+        let words = try band(box.minX + 1, box.maxX - 1)
+        let wordRows = underlineRows(words, of: ink, matching: true)
+        XCTAssertFalse(wordRows.isEmpty, "\(label): the words are underlined", file: file, line: line)
+        guard let colour = rowColour(words, rows: wordRows) else { return }
+        func off(_ p: (r: CGFloat, g: CGFloat, b: CGFloat)) -> CGFloat {
+            max(abs(p.r - colour.r), abs(p.g - colour.g), abs(p.b - colour.b))
+        }
+        let under = try band(formula.minX + 1, formula.maxX - 1.5)
+        XCTAssertEqual(underlineRows(under, of: colour, matching: true), wordRows,
+                       "\(label): the words' rows under the formula (no step, same thickness)", file: file, line: line)
+        // In the words' colour, never darker: every pixel of those rows.
+        let worst = wordRows.flatMap { row in (0..<under.width).map { off(under.pixel($0, row)) } }.max() ?? 1
+        if !(worst < 0.1) {
+            XCTFail("\(label): the line under the formula is off the words' colour by \(worst)", file: file, line: line)
+        }
+        // The joins, at 4 px/pt on the page's grid (as a viewer zoomed to
+        // 400 % draws it: an edge inside a pixel shows a seam): every pixel
+        // of the rows across a join in the words' colour (no gap, no darker
+        // overlap); where no word joins, nothing of the line past the
+        // formula's edge. The share of the rows in that colour, per column
+        // lying wholly inside `x0`...`x1`.
+        func columns(_ x0: CGFloat, _ x1: CGFloat) throws -> [CGFloat] {
+            let start = x0.rounded(.down)
+            let raster = try band(start, x1.rounded(.up))
+            return (0..<raster.width).filter { x in
+                start + CGFloat(x) / 4 >= x0 && start + CGFloat(x + 1) / 4 <= x1
+            }.map { x in
+                CGFloat(wordRows.filter { off(raster.pixel(x, $0)) < 0.1 }.count) / CGFloat(wordRows.count)
+            }
+        }
+        if before {
+            XCTAssertEqual(try columns(formula.minX - 3, formula.minX + 2).min() ?? 0, 1, accuracy: 0.01,
+                           "\(label): joined on the left", file: file, line: line)
+        } else {
+            XCTAssertEqual(try columns(formula.minX - 2.5, formula.minX - 0.25).max() ?? 1, 0, accuracy: 0.01,
+                           "\(label): nothing left of the formula", file: file, line: line)
+        }
+        if after {
+            XCTAssertEqual(try columns(formula.maxX - 3, formula.maxX + 3).min() ?? 0, 1, accuracy: 0.01,
+                           "\(label): joined on the right", file: file, line: line)
+        } else {
+            XCTAssertEqual(try columns(formula.maxX - 0.75, formula.maxX + 2).max() ?? 1, 0, accuracy: 0.01,
+                           "\(label): ends with the formula, as words end their line", file: file, line: line)
+        }
+    }
+
+    /// Where an underline of the words in `box` (a selection's box: the
+    /// line's, from the font's descender up; the baseline is a sixth of it
+    /// up) can be, `x0` to `x1` across: from 2 pt under the descender to
+    /// 0.3 of the box up (a third of the x-height over the baseline), on
+    /// whole points as `Text` puts its underline — under a formula only its
+    /// ink near the baseline, never a fraction's rule.
+    private func underlineStrip(of box: CGRect, from x0: CGFloat, to x1: CGFloat) -> CGRect {
+        let y0 = (box.minY - 2).rounded(.down), y1 = (box.minY + box.height * 0.3).rounded(.up)
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+    }
+
+    /// The rows of `raster` filled across nine tenths of their width: by
+    /// pixels `matching` `colour` (within 0.15), or — `matching` false — by
+    /// pixels a quarter off it (`colour` the ground: any line at all).
+    private func underlineRows(_ raster: Raster, of colour: NSColor, matching: Bool) -> [Int] {
+        let c = colour.usingColorSpace(.sRGB) ?? colour
+        return underlineRows(raster, of: (c.redComponent, c.greenComponent, c.blueComponent), matching: matching)
+    }
+
+    private func underlineRows(_ raster: Raster, of colour: (r: CGFloat, g: CGFloat, b: CGFloat),
+                               matching: Bool) -> [Int] {
+        (0..<raster.height).filter { y in
+            let hits = (0..<raster.width).filter { x in
+                let p = raster.pixel(x, y)
+                let off = max(abs(p.r - colour.r), abs(p.g - colour.g), abs(p.b - colour.b))
+                return matching ? off < 0.15 : off > 0.25
+            }.count
+            return hits * 10 >= raster.width * 9
+        }
+    }
+
+    /// The mean colour of `rows` of `raster`.
+    private func rowColour(_ raster: Raster, rows: [Int]) -> (r: CGFloat, g: CGFloat, b: CGFloat)? {
+        guard !rows.isEmpty, raster.width > 0 else { return nil }
+        var sum = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0))
+        for row in rows {
+            for x in 0..<raster.width {
+                let p = raster.pixel(x, row)
+                sum = (sum.r + p.r, sum.g + p.g, sum.b + p.b)
+            }
+        }
+        let n = CGFloat(rows.count * raster.width)
+        return (sum.r / n, sum.g / n, sum.b / n)
+    }
+
+    /// Rows of `raster` that are `colour` (within a quarter) across nine
+    /// tenths of their width: an underline.
+    private func fullRows(_ raster: Raster, of colour: NSColor) -> Int {
+        let want = colour.usingColorSpace(.sRGB) ?? colour
+        var rows = 0
+        for y in 0..<raster.height {
+            var inked = 0
+            for x in 0..<raster.width {
+                let p = raster.pixel(x, y)
+                if max(abs(p.r - want.redComponent), abs(p.g - want.greenComponent),
+                       abs(p.b - want.blueComponent)) < 0.25 { inked += 1 }
+            }
+            if inked * 10 >= raster.width * 9 { rows += 1 }
+        }
+        return rows
+    }
+
+    /// A note's formulas take the note's ink, as in the window
+    /// (`FormulaTextInkAttribute`): an inline one, and a display one, which
+    /// prints in the note's hanging column.
+    func testANotesFormulasTakeTheNotesInk() async throws {
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let markdown = "Claim[^1].\n\n[^1]: A note with $q^2$ inside:\n\n    $$w^2 + v^2$$\n\n    and after it.\n"
+            let data = try await export(markdown, options)
+            let page = try XCTUnwrap(try pages(data).first)
+            let found = placeholders(page)
+            XCTAssertEqual(found.count, 2)
+            guard found.count == 2 else { continue }
+            let blocks = await PrintPreparation.printBlocks(of: markdown, theme: options.theme)
+            guard let notes = blocks.last, notes.isFootnoteList, case .text(let list) = notes.content else {
+                return XCTFail("no footnote list")
+            }
+            let run = try XCTUnwrap(list.runs.first { String(list[$0.range].characters).contains("q^2") })
+            let noteInk = options.palette.nsColor(try XCTUnwrap(BlockTextConverter.printedInk(of: run)))
+            XCTAssertNotEqual(noteInk.usingColorSpace(.sRGB), options.palette.mathText.usingColorSpace(.sRGB),
+                              "the note's ink is not the formula ink (else this proves nothing)")
+            let ground = options.palette.formulaPage
+            assertColour(inkColour(try raster(page, found[0], background: ground), background: ground),
+                         is: noteInk, "inline: the note's ink")
+            assertColour(inkColour(try raster(page, found[1], background: ground), background: ground),
+                         is: noteInk, "display: the note's ink")
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let pdfPage = try XCTUnwrap(pdf.page(at: 0))
+            let noteText = try XCTUnwrap(pdf.findString("A note with", withOptions: []).first)
+            XCTAssertGreaterThan(found[1].minX, noteText.bounds(for: pdfPage).minX, "display: in the hanging column")
+        }
+    }
+
+    /// A formula the engine cannot typeset prints as release printed it: its
+    /// source — no placeholder, nothing drawn over it.
+    func testAFormulaTheEngineCannotTypesetPrintsItsSource() async throws {
+        let data = try await export("Bad $\\nosuchmacro{x}$ inline.\n\n$$\\nosuchmacro{y}$$\n", options())
+        let text = try text(data).joined(separator: "\n")
+        XCTAssertTrue(text.contains("nosuchmacro{x}"), "inline: its source: \(text)")
+        XCTAssertTrue(text.contains("nosuchmacro{y}"), "display: its source")
+        XCTAssertEqual(try pages(data).flatMap(placeholders).count, 0, "no placeholder")
+    }
+
+    /// The page's text holds the prose only: no formula glyph (no math
+    /// letter, none of the formulas' own symbols), no math font embedded —
+    /// in every kind that holds formulas.
+    func testThePagesTextHoldsNoFormula() async throws {
+        let markdown = """
+            Prose with $\\int_0^1 \\phi\\,d\\psi$ and $\\Omega \\cdot \\Xi$.
+
+            $$\\sum_{\\zeta=1}^{\\infty} \\frac{\\Theta}{\\zeta^2}$$
+
+            > Quoted $\\Lambda^2$ and
+            >
+            > $$\\Gamma \\otimes \\Upsilon$$
+
+            | $\\varkappa$ |
+            |---|
+            | $\\Phi$ |
+            """
+        let data = try await export(markdown, options())
+        let text = try text(data).joined(separator: "\n")
+        for symbol in ["∫", "ϕ", "ψ", "Ω", "Ξ", "∑", "ζ", "Θ", "Λ", "Γ", "⊗", "Υ", "ϰ", "Φ", "∞"] {
+            XCTAssertFalse(text.contains(symbol), "\(symbol) is not in the page's text")
+        }
+        XCTAssertFalse(text.unicodeScalars.contains { (0x1D400...0x1D7FF).contains($0.value) }, "no math letter")
+        XCTAssertTrue(text.contains("Prose with") && text.contains("Quoted"), "the prose is there")
+        // No font of the formulas' own: the fonts are those of the same
+        // document without its formulas (a subset's tag aside).
+        let prose = markdown.replacingOccurrences(of: #"\$\$[^$]*\$\$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\$[^$]*\$"#, with: "", options: .regularExpression)
+        let proseOnly = try await export(prose, options())
+        func fonts(_ data: Data) -> Set<String> {
+            Set(PDFObjects.fontNames(in: data).map {
+                $0.replacingOccurrences(of: #"^[A-Z]{6}\+"#, with: "", options: .regularExpression)
+            })
+        }
+        XCTAssertFalse(fonts(proseOnly).isEmpty, "the prose's fonts are read")
+        XCTAssertTrue(fonts(data).isSubset(of: fonts(proseOnly)),
+                      "no font of the formulas: \(fonts(data).subtracting(fonts(proseOnly)))")
+        XCTAssertGreaterThanOrEqual(try pages(data).flatMap(placeholders).count, 6, "every formula a placeholder")
+    }
+
+    /// The page's text reads as the prose does around the formulas, word by
+    /// word, in order — the formulas' drawing changes nothing of it. A glyph
+    /// form once held a clear filled box: PDFKit read it as a rule between
+    /// words and moved every "for" after a formula to the end of the page's
+    /// paragraphs ("finally the record. … for for for").
+    func testThePagesTextReadsInOrderAroundFormulas() async throws {
+        let paragraphs = (1...12).map { n in
+            "Paragraph \(n) sets $x_{\(n)} + y^{\(n + 2)}$ against $\\frac{a_{\(n)}}{b+\(n + 2)}$, then takes "
+                + "$\\sqrt{\(n)+z}$ and finally $\\sum_{i=1}^{\(n)} i^{\(n + 2)}$ for the record."
+        }
+        let data = try await export(paragraphs.joined(separator: "\n\n"), options())
+        func words(_ text: String) -> String {
+            text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        let text = words(try text(data).joined(separator: " "))
+        let expected = words(paragraphs.map {
+            $0.replacingOccurrences(of: #"\$[^$]*\$"#, with: " ", options: .regularExpression)
+        }.joined(separator: " "))
+        XCTAssertEqual(text, expected)
+        XCTAssertEqual(try pages(data).flatMap(placeholders).count, 48, "every formula printed")
+    }
+
+    /// What a document prints again is written once and placed at every
+    /// use (`MTDisplay.GlyphForms`, `PrintedFormula.FormulaForms`): a
+    /// formula printed once is its paths (a form only for a glyph it
+    /// repeats); printed 120 times it adds ONE form of its own, placed once
+    /// per copy — the bytes of a placement, not of its outlines — and every
+    /// copy, the first (glyph by glyph) and the others (its form), is the
+    /// formula's own picture in its place.
+    func testWhatAPageRepeatsIsWrittenOnce() async throws {
+        let forms = PDFObjects.forms(in:)
+        let none = try await export("A line here.", options())
+        let one = try await export("A $x^2 + y^2$ here.", options())
+        let copies = (1...120).map { "Line \($0) has $x^2 + y^2$ here." }.joined(separator: "\n\n")
+        let many = try await export(copies, options())
+        let plain = try await export((1...120).map { "Line \($0) has here." }.joined(separator: "\n\n"), options())
+        let glyphs = forms(one) - forms(none)
+        XCTAssertLessThanOrEqual(glyphs, 1, "printed once: paths (a form only for the 2 it repeats)")
+        XCTAssertEqual(forms(many) - forms(plain), glyphs + 1, "printed again: one form of its own, however many copies")
+        // What a copy costs, against the same document written as outlines
+        // only (every copy glyph by glyph): a placement, not its outlines.
+        let outlines: Data
+        do {
+            PrintedFormula.printsNoFormsForTesting = true
+            defer { PrintedFormula.printsNoFormsForTesting = false }
+            outlines = try await export(copies, options())
+        }
+        XCTAssertEqual(forms(outlines), forms(plain), "the outlines-only writing has no form")
+        XCTAssertLessThan(Double(many.count - plain.count), Double(outlines.count - plain.count) / 5,
+                          "a copy costs under a fifth of its outlines")
+        // Its ink in sRGB, as the page's text: a grey of its own (the
+        // palette's black, or a form's default) wrote a 3 KB profile.
+        for (name, data) in [("one", one), ("many", many)] {
+            XCTAssertFalse(PDFObjects.iccComponents(in: data).contains(1), "\(name): no grey profile")
+        }
+        // A form's box is marked by fills of no area, painted with nothing:
+        // never ink a reader may paint as a dot (Ghostscript does).
+        let marks = PDFObjects.fillsOfNoArea(in: many)
+        XCTAssertFalse(marks.isEmpty, "the forms' boxes are marked")
+        XCTAssertEqual(marks.filter { $0 != 0 }.count, 0, "every mark at alpha 0")
+        let typeset = try inline("x^2 + y^2")
+        var drawn = 0
+        for page in try pages(many) {
+            for rect in placeholders(page) {
+                XCTAssertLessThan(differing(try raster(page, rect), try ownDrawing(typeset, in: rect)), 0.02,
+                                  "copy \(drawn + 1): its own outlines, in place")
+                drawn += 1
+            }
+        }
+        XCTAssertEqual(drawn, 120, "every copy printed")
+    }
+
+    /// A colour emoji in a formula (`\text{a😀b}`: Apple Color Emoji has no
+    /// outlines) prints as its picture, sharp, inside its formula — it
+    /// vanished as outlines ("a  b"); the window and 1.16 show it — and
+    /// never as text: the page's text holds no emoji. Printed twice it is
+    /// there twice, the second (the formula's form) as sharp as the first.
+    /// Standard and Nord.
+    func testAColourEmojiInAFormulaPrintsAsItsPicture() async throws {
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let ground = options.palette.formulaPage
+            let data = try await export("Emoji $\\text{a😀b}$ and again $\\text{a😀b}$ here.", options)
+            let page = try XCTUnwrap(try pages(data).first)
+            // The placeholders (clear); the emoji pictures are the others.
+            let found = PrintedPictures.pictures(on: page).filter(\.isClear).map(\.rect)
+            XCTAssertEqual(found.count, 2)
+            // Coloured (not grey) pixels: inside the emoji's own box only —
+            // the formula's letters and the page are grey in both looks.
+            let typeset = try inline("\\text{a😀b}")
+            let span = try XCTUnwrap(TypesetLines.span(of: "😀", in: typeset), "the emoji's line")
+            for rect in found {
+                let picture = try raster(page, rect, background: ground)
+                let scale = rect.width / typeset.size.width * 4
+                let box = Int(((span.lowerBound - 1) * scale).rounded(.down))...Int(((span.upperBound + 1) * scale)
+                    .rounded(.up))
+                var inside = 0, outside = 0
+                for y in 0..<picture.height {
+                    for x in 0..<picture.width {
+                        let p = picture.pixel(x, y)
+                        guard max(p.r, p.g, p.b) - min(p.r, p.g, p.b) > 0.25 else { continue }
+                        if box.contains(x) { inside += 1 } else { outside += 1 }
+                    }
+                }
+                let area = Double((span.upperBound - span.lowerBound) * scale) * Double(picture.height)
+                XCTAssertGreaterThan(Double(inside), area * 0.2, "the emoji's colours in its box at \(rect)")
+                XCTAssertEqual(outside, 0, "no colour where the letters are, at \(rect)")
+            }
+            // The second, placed as the formula's form, as the first.
+            XCTAssertLessThan(differing(try raster(page, found[0], background: ground),
+                                        try raster(page, found[1], background: ground)), 0.05,
+                              "the second emoji as the first")
+            let text = try XCTUnwrap(PDFDocument(data: data)?.string)
+            XCTAssertFalse(text.contains("😀"), "no emoji in the page's text")
+            XCTAssertTrue(text.contains("Emoji"), "the words are there")
+        }
+    }
+
+    /// A formula SwiftUI drew that cannot be found on the scratch page (a
+    /// placeholder 1 pt off its size, drawn twice, a view rebuilt during the
+    /// batch) would print as its empty placeholder: the block stays not
+    /// found and the export fails (the user gets "Failed to generate PDF"),
+    /// never a page with a hole. Seam: every scratch page loses its last
+    /// placeholder (`dropsAPlaceholderFromPageForTesting`).
+    func testAFormulaNotFoundFailsTheExport() async throws {
+        let document = await PrintPreparation.prepare(documentText: "A $x^2$ and $y^2$ here.\n\nMore $z$.",
+                                                      options: options()) { _ in DiagramPictures.Collected() }
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document), "found: printed")
+        PrintedFormula.Overlay.dropsAPlaceholderFromPageForTesting = 1
+        defer { PrintedFormula.Overlay.dropsAPlaceholderFromPageForTesting = nil }
+        XCTAssertNil(PDFExportManager.generateMultiPagePDF(document), "one not found: the export fails")
+        let tall = await PrintPreparation.prepare(
+            documentText: (1...200).map { "Line \($0) with $y_{\($0)}$." }.joined(separator: " "), options: options()
+        ) { _ in DiagramPictures.Collected() }
+        XCTAssertNil(PDFExportManager.generateMultiPagePDF(tall), "a block taller than a page too")
+    }
+
+    /// A table's header band drawn alone over a slice inside a row taller
+    /// than a page is a drawing of its own: a formula in it that is not found
+    /// fails the export as a block's does — never pages that lost their
+    /// header. Seam: from the second scratch page on (the first is the first
+    /// page's table, header included; the row has no formula, so every later
+    /// one is a header band drawn alone) each loses its last placeholder.
+    func testAHeaderBandWithAFormulaNotFoundFailsTheExport() async throws {
+        let row = (0..<1400).map { "word\($0)" }.joined(separator: " ")
+        let markdown = "Intro.\n\n| Head $\\alpha^2$ | Other |\n|---|---|\n| tall | \(row) |\n"
+        let document = await PrintPreparation.prepare(documentText: markdown, options: options()) { _ in
+            DiagramPictures.Collected()
+        }
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document), "found: printed")
+        let pages = try text(data)
+        XCTAssertGreaterThan(pages.count, 3, "the row runs over several pages")
+        XCTAssertEqual(pages.filter { $0.contains("Head") }.count, pages.count, "the header on every page")
+        PrintedFormula.Overlay.dropsAPlaceholderFromPageForTesting = 2
+        defer { PrintedFormula.Overlay.dropsAPlaceholderFromPageForTesting = nil }
+        XCTAssertNil(PDFExportManager.generateMultiPagePDF(document), "a header band's formula not found: the export fails")
+    }
+
+    /// A block's formulas and its links are found on ONE scratch drawing —
+    /// a printed page's blocks on one scratch document — and a block taller
+    /// than a page reads its cuts and links there too: no scratch page of the
+    /// links' or the cuts' own.
+    func testABlocksFormulasAndLinksShareOneScratchDrawing() async throws {
+        let markdown = (1...6).map { "Para \($0) with $x_{\($0)}$ and [a link](https://example.com/\($0))." }
+            .joined(separator: "\n\n")
+        PrintedFormula.work.reset()
+        PrintedLinks.scratches.reset()
+        PrintedLineCuts.scratches.reset()
+        let data = try await export(markdown, options())
+        XCTAssertEqual(try XCTUnwrap(PDFDocument(data: data)).pageCount, 1)
+        XCTAssertEqual(PrintedFormula.work.scratches.count, 1, "one scratch document for the page's six blocks")
+        XCTAssertEqual(PrintedLinks.scratches.count, 0, "their links read there")
+        XCTAssertEqual(PrintedFormula.work.formulasPlaced.count, 6)
+        XCTAssertEqual(PrintedFormula.work.formulasDrawn.count, 6, "each formula drawn once")
+        let links = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0)?.annotations.filter { $0.type == "Link" })
+        XCTAssertEqual(links.map { $0.url?.absoluteString ?? "" }, (1...6).map { "https://example.com/\($0)" })
+
+        let tall = (1...200).map { "Line \($0) with $y_{\($0)}$ and [a link](https://example.com/\($0))." }
+            .joined(separator: " ")
+        PrintedFormula.work.reset()
+        PrintedLinks.scratches.reset()
+        PrintedLineCuts.scratches.reset()
+        let tallData = try await export(tall, options())
+        XCTAssertGreaterThan(try XCTUnwrap(PDFDocument(data: tallData)).pageCount, 1)
+        XCTAssertEqual(PrintedFormula.work.scratches.count, 1, "a block taller than a page: one scratch page")
+        XCTAssertEqual(PrintedLineCuts.scratches.count, 0, "its cuts read there")
+        XCTAssertEqual(PrintedLinks.scratches.count, 0, "its links read there")
+        XCTAssertEqual(PrintedFormula.work.formulasPlaced.count, 200)
+        XCTAssertEqual(PrintedFormula.work.formulasDrawn.count, 200,
+                       "each formula drawn on the page that shows it, never on every page the block is drawn on")
+        let tallLinks = try XCTUnwrap(PDFDocument(data: tallData)).allLinks
+        XCTAssertEqual(Set(tallLinks), Set((1...200).map { "https://example.com/\($0)" }), "every link annotated")
+    }
+
+    /// The kinds the release gained around formulas (a quote holding a code
+    /// box, a quoted item, a display formula in a footnote): every formula
+    /// found on its block's scratch page and drawn once, as outlines inside
+    /// its placeholder; the code box keeps its text; the link-text formula in
+    /// the quoted item stays inside its link, in the link's colour, and is
+    /// underlined as its words (the window's rows: it is shallow).
+    func testFormulasInAQuoteWithCodeAQuotedItemAndANotePrintAsOutlines() async throws {
+        let markdown = """
+            > Before $x^2 + y^2$ the code.
+            >
+            > ```swift
+            > let answer = 42
+            > ```
+            >
+            > After $\\sqrt{2}$ the code.
+
+            > - an item [see $x^2$ link](https://e.com/q) here
+
+            Claim[^1].
+
+            [^1]: A note with a display formula:
+
+                $$\\int_0^1 x\\,dx = \\frac{1}{2}$$
+            """
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let ground = options.palette.formulaPage
+            PrintedFormula.work.reset()
+            let data = try await export(markdown, options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            XCTAssertEqual(pdf.pageCount, 1)
+            let page = try XCTUnwrap(try pages(data).first)
+            let found = placeholders(page)
+            XCTAssertEqual(found.count, 4, "four formulas, four placeholders")
+            XCTAssertEqual(PrintedFormula.work.formulasPlaced.count, 4, "each found on its block's scratch page")
+            XCTAssertEqual(PrintedFormula.work.formulasDrawn.count, 4, "each drawn once")
+            for rect in found {
+                XCTAssertGreaterThan(ink(try raster(page, rect, background: ground), background: ground), 40,
+                                     "outlines inside the placeholder at \(rect)")
+            }
+            XCTAssertTrue(try XCTUnwrap(pdf.string).contains("let answer = 42"), "the code box keeps its text")
+            // The quoted item's link formula.
+            let pdfPage = try XCTUnwrap(pdf.page(at: 0))
+            let box = try XCTUnwrap(pdf.findString("see", withOptions: [.literal]).first).bounds(for: pdfPage)
+            let rect = try XCTUnwrap(found.filter { $0.minY < box.maxY && $0.maxY > box.minY }
+                .min { abs($0.midX - box.midX) < abs($1.midX - box.midX) })
+            let link = try XCTUnwrap(pdfPage.annotations.first { $0.url?.absoluteString == "https://e.com/q" })
+            XCTAssertTrue(link.bounds.insetBy(dx: -0.5, dy: -0.5).contains(rect), "the formula is in its link")
+            // In the colour its link's words take in a quote (measured on
+            // their ink, as the underline pin does).
+            let words = try XCTUnwrap(inkColour(try raster(page, box, background: ground), background: ground))
+            assertColour(inkColour(try raster(page, rect, background: ground), background: ground),
+                         is: NSColor(srgbRed: words.r, green: words.g, blue: words.b, alpha: 1),
+                         "in its words' colour")
+            try assertUnderlined(page, formula: rect, beside: box, before: true, after: true, options: options,
+                                 "the quoted item's link formula")
+        }
+    }
+
+    /// A document without a formula does no formula work at all — no
+    /// placeholder, no scratch page, no formula drawn, nothing typeset —
+    /// prices and a lone dollar included, and its PDF is written alike twice.
+    func testADocumentWithoutFormulasDoesNoFormulaWork() async throws {
+        let markdown = """
+            # Prices
+
+            It costs $5 and $10, a lone $ sign, `$x$` in code and \\$y\\$ escaped.
+
+            > A quote [with a link](https://example.com).
+
+            | a | b |
+            |---|---|
+            | $5 | $6 |
+            """
+        PrintedFormula.work.reset()
+        PrintedLinks.scratches.reset()
+        let typesets = MathFormula.typesetsForTesting
+        let data = try await export(markdown, options())
+        XCTAssertEqual(PrintedFormula.work.total, 0, "no formula work")
+        XCTAssertEqual(MathFormula.typesetsForTesting, typesets, "nothing typeset")
+        XCTAssertEqual(PrintedLinks.scratches.count, 1, "the link's own scratch page, as before")
+        XCTAssertEqual(try pages(data).flatMap(placeholders).count, 0)
+        let again = try await export(markdown, options())
+        XCTAssertEqual(Self.normalized(data), Self.normalized(again))
+        // The control: one formula does formula work.
+        PrintedFormula.work.reset()
+        _ = try await export(markdown + "\n\nAnd $x$.", options())
+        XCTAssertGreaterThan(PrintedFormula.work.total, 0, "the counter counts")
+    }
+
+    private static func normalized(_ data: Data) -> Data {
+        var text = String(decoding: data, as: UTF8.self)
+        for pattern in [#"/CreationDate \(D:[^)]*\)"#, #"/ModDate \(D:[^)]*\)"#,
+                        #"/ID \[\s*<[0-9a-fA-F]+>\s*<[0-9a-fA-F]+>\s*\]"#] {
+            text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        return Data(text.utf8)
+    }
+
+    /// The page generator draws every block through `PrintedFormula.render`
+    /// (its formulas over it), finds a page's formulas before it draws the
+    /// page, and runs as one print job writing glyph forms; the printable
+    /// views make every formula through `PrintedFormula` — no formula
+    /// picture is left in the export file.
+    func testThePagesDrawEveryBlockThroughPrintedFormula() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD/MarkdownExport.swift")
+        let code = ExportOptionsTests.code(try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n"))
+        func count(_ pattern: String, in text: String) -> Int {
+            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
+                in: text, range: NSRange(text.startIndex..., in: text)) ?? -1
+        }
+        let start = try XCTUnwrap(code.range(of: "private static func generatePages("))
+        let generator = String(code[start.lowerBound...])
+        XCTAssertEqual(count(#"PrintedFormula\.render\("#, in: generator), 4,
+                       "a table's slice, a tall row's header band and rows, every other block")
+        XCTAssertEqual(count(#"\.render \{"#, in: generator), 0, "no block drawn past PrintedFormula.render")
+        XCTAssertEqual(count(#"PrintedFormula\.locate\(unfound\)"#, in: generator), 1, "a page's formulas found first")
+        XCTAssertEqual(count(#"PrintedFormula\.printsGlyphForms\(into: pdfContext\)"#, in: generator), 1)
+        XCTAssertEqual(count(#"PrintedFormula\.job \{ generatePages\("#, in: code), 1, "one job per export")
+        XCTAssertEqual(count(#"PrintedFormula\.inline\("#, in: code), 1, "every inline formula a placeholder")
+        XCTAssertEqual(count(#"PrintedFormula\.display\("#, in: code), 1, "every display formula a placeholder")
+        XCTAssertEqual(count(#"MathFormula\.(render|rendered)\("#, in: code), 0, "no formula picture in print")
+    }
+}
+
+private extension PDFDocument {
+    /// Every web link annotation's URL, page by page.
+    var allLinks: [String] {
+        (0..<pageCount).flatMap { index in
+            (page(at: index)?.annotations ?? []).filter { $0.type == "Link" }.compactMap { $0.url?.absoluteString }
+        }
+    }
+}
+
+/// Where a typeset formula's lines are (shared by the print tests and
+/// `MathEngineTests`).
+enum TypesetLines {
+    /// The x span (points, in the formula's image) of the first line that
+    /// holds `text`: its pen position and advance.
+    static func span(of text: String, in typeset: MathFormula.Typeset) -> ClosedRange<CGFloat>? {
+        func find(_ display: MTDisplay, at origin: CGPoint) -> ClosedRange<CGFloat>? {
+            let position = CGPoint(x: origin.x + display.position.x, y: origin.y + display.position.y)
+            if let line = display as? MTCTLineDisplay {
+                return (line.attributedString?.string ?? "").contains(text)
+                    ? position.x...(position.x + line.width) : nil
+            }
+            for child in MathFormula.children(of: display) {
+                if let found = find(child, at: position) { return found }
+            }
+            return nil
+        }
+        return find(typeset.display, at: .zero)
+    }
+}
+
+/// What a PDF holds, read through Core Graphics' own parser (`CGPDFDocument`,
+/// `CGPDFScanner`) — never the writer's spelling of it: a test pins roles,
+/// and how an OS's PDF writer spells an object, compresses a stream or
+/// names a resource is not one (constraint 28). Shared by the print tests
+/// and `MathEngineTests`.
+enum PDFObjects {
+    /// The document's pages and every form XObject they use — directly or
+    /// inside another form — each once, however many resources name it:
+    /// `(stream, its resources)`; a page's stream is nil (its content).
+    /// A page (`form` nil), or a form used on `page` (the first page that
+    /// uses it).
+    private typealias Content = (page: CGPDFPage, form: CGPDFStreamRef?, resources: CGPDFDictionaryRef?)
+
+    private static func contents(of document: CGPDFDocument) -> [Content] {
+        var result: [Content] = []
+        var seen = Set<CGPDFStreamRef>()
+        func forms(in resources: CGPDFDictionaryRef?, on page: CGPDFPage) {
+            var objects: CGPDFDictionaryRef?
+            guard let resources, CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return }
+            var found: [CGPDFStreamRef] = []
+            CGPDFDictionaryApplyBlock(objects, { _, value, _ in
+                var stream: CGPDFStreamRef?, subtype: UnsafePointer<CChar>?
+                if CGPDFObjectGetValue(value, .stream, &stream), let stream,
+                   let dictionary = CGPDFStreamGetDictionary(stream),
+                   CGPDFDictionaryGetName(dictionary, "Subtype", &subtype), let subtype,
+                   String(cString: subtype) == "Form" {
+                    found.append(stream)
+                }
+                return true
+            }, nil)
+            for stream in found where seen.insert(stream).inserted {
+                var own: CGPDFDictionaryRef?
+                if let dictionary = CGPDFStreamGetDictionary(stream) {
+                    _ = CGPDFDictionaryGetDictionary(dictionary, "Resources", &own)
+                }
+                result.append((page, stream, own))
+                forms(in: own, on: page)
+            }
+        }
+        for index in 0..<document.numberOfPages {
+            guard let page = document.page(at: index + 1), let dictionary = page.dictionary else { continue }
+            var resources: CGPDFDictionaryRef?
+            _ = CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
+            result.append((page, nil, resources))
+            forms(in: resources, on: page)
+        }
+        return result
+    }
+
+    private static func document(_ data: Data) -> CGPDFDocument? {
+        CGDataProvider(data: data as CFData).flatMap { CGPDFDocument($0) }
+    }
+
+    /// How many form XObjects the pages use (each once).
+    static func forms(in data: Data) -> Int {
+        guard let document = document(data) else { return -1 }
+        return contents(of: document).filter { $0.form != nil }.count
+    }
+
+    /// The fonts the pages and their forms use (each resource once): what
+    /// text the PDF can hold.
+    static func fontNames(in data: Data) -> [String] {
+        guard let document = document(data) else { return [] }
+        var names: [String] = []
+        for content in contents(of: document) {
+            var fonts: CGPDFDictionaryRef?
+            guard let resources = content.resources, CGPDFDictionaryGetDictionary(resources, "Font", &fonts),
+                  let fonts else { continue }
+            CGPDFDictionaryApplyBlock(fonts, { key, value, _ in
+                var font: CGPDFDictionaryRef?, base: UnsafePointer<CChar>?
+                if CGPDFObjectGetValue(value, .dictionary, &font), let font,
+                   CGPDFDictionaryGetName(font, "BaseFont", &base), let base {
+                    names.append(String(cString: base))
+                } else {
+                    names.append(String(cString: key))
+                }
+                return true
+            }, nil)
+        }
+        return names
+    }
+
+    /// The number of components of every ICC-based colour space the pages
+    /// and their forms use — named in their resources, a form's group, an
+    /// image's own (1: a grey profile of its own).
+    static func iccComponents(in data: Data) -> [Int] {
+        guard let document = document(data) else { return [] }
+        var components: [Int] = []
+        func icc(_ array: CGPDFArrayRef) {
+            var name: UnsafePointer<CChar>?, stream: CGPDFStreamRef?, count: CGPDFInteger = 0
+            if CGPDFArrayGetName(array, 0, &name), let name, String(cString: name) == "ICCBased",
+               CGPDFArrayGetStream(array, 1, &stream), let stream,
+               let dictionary = CGPDFStreamGetDictionary(stream),
+               CGPDFDictionaryGetInteger(dictionary, "N", &count) {
+                components.append(count)
+            }
+        }
+        func space(in dictionary: CGPDFDictionaryRef, _ key: String) {
+            var array: CGPDFArrayRef?
+            if CGPDFDictionaryGetArray(dictionary, key, &array), let array { icc(array) }
+        }
+        for content in contents(of: document) {
+            if let form = content.form, let dictionary = CGPDFStreamGetDictionary(form) {
+                var group: CGPDFDictionaryRef?
+                if CGPDFDictionaryGetDictionary(dictionary, "Group", &group), let group { space(in: group, "CS") }
+            }
+            guard let resources = content.resources else { continue }
+            var spaces: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(resources, "ColorSpace", &spaces), let spaces {
+                CGPDFDictionaryApplyBlock(spaces, { _, value, _ in
+                    var array: CGPDFArrayRef?
+                    if CGPDFObjectGetValue(value, .array, &array), let array { icc(array) }
+                    return true
+                }, nil)
+            }
+            var objects: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects {
+                CGPDFDictionaryApplyBlock(objects, { _, value, _ in
+                    var stream: CGPDFStreamRef?
+                    if CGPDFObjectGetValue(value, .stream, &stream), let stream,
+                       let dictionary = CGPDFStreamGetDictionary(stream) { space(in: dictionary, "ColorSpace") }
+                    return true
+                }, nil)
+            }
+        }
+        return components
+    }
+
+    /// Every part of a path the pages and their forms FILL that has no area
+    /// (a subpath whose points are on one spot or one line — a mark, alone
+    /// or among a glyph's contours): the fill alpha it is painted at — the
+    /// `ca` of the graphics state in force, 1 when none is set. The PDF
+    /// rules let a reader paint such a part as device pixels (Ghostscript
+    /// does: a dot), so one that is not at alpha 0 is ink outside the glyphs.
+    static func fillsOfNoArea(in data: Data) -> [CGFloat] {
+        guard let document = document(data), let table = CGPDFOperatorTableCreate() else { return [] }
+        defer { CGPDFOperatorTableRelease(table) }
+        final class Scan {
+            var alpha: CGFloat = 1
+            var saved: [CGFloat] = []
+            /// The finished subpaths' boxes, and the one being drawn with
+            /// its segment count (a lone move paints nothing).
+            var subpaths: [CGRect] = []
+            var current: (box: CGRect, segments: Int)?
+            var fills: [CGFloat] = []
+            func move(_ point: CGPoint) {
+                finish()
+                current = (CGRect(origin: point, size: .zero), 0)
+            }
+            func segment(_ points: [CGPoint]) {
+                var drawn = current ?? (CGRect(origin: points[0], size: .zero), 0)
+                for point in points { drawn.box = drawn.box.union(CGRect(origin: point, size: .zero)) }
+                drawn.segments += 1
+                current = drawn
+            }
+            func finish() {
+                if let current, current.segments > 0 { subpaths.append(current.box) }
+                current = nil
+            }
+            func fill() {
+                finish()
+                fills += subpaths.filter { $0.width == 0 || $0.height == 0 }.map { _ in alpha }
+                subpaths = []
+            }
+            func discard() {
+                subpaths = []
+                current = nil
+            }
+        }
+        CGPDFOperatorTableSetCallback(table, "q") { _, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            scan.saved.append(scan.alpha)
+        }
+        CGPDFOperatorTableSetCallback(table, "Q") { _, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            if let last = scan.saved.popLast() { scan.alpha = last }
+        }
+        CGPDFOperatorTableSetCallback(table, "gs") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var name: UnsafePointer<CChar>?
+            guard CGPDFScannerPopName(scanner, &name), let name,
+                  let object = CGPDFContentStreamGetResource(CGPDFScannerGetContentStream(scanner), "ExtGState", name)
+            else { return }
+            var state: CGPDFDictionaryRef?, alpha: CGPDFReal = 1
+            if CGPDFObjectGetValue(object, .dictionary, &state), let state,
+               CGPDFDictionaryGetNumber(state, "ca", &alpha) {
+                scan.alpha = alpha
+            }
+        }
+        CGPDFOperatorTableSetCallback(table, "m") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var v = [CGPDFReal](repeating: 0, count: 2)
+            for i in (0..<2).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+            scan.move(CGPoint(x: v[0], y: v[1]))
+        }
+        CGPDFOperatorTableSetCallback(table, "l") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var v = [CGPDFReal](repeating: 0, count: 2)
+            for i in (0..<2).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+            scan.segment([CGPoint(x: v[0], y: v[1])])
+        }
+        for op in ["v", "y"] {
+            CGPDFOperatorTableSetCallback(table, op) { scanner, info in
+                let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+                var v = [CGPDFReal](repeating: 0, count: 4)
+                for i in (0..<4).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+                scan.segment([CGPoint(x: v[0], y: v[1]), CGPoint(x: v[2], y: v[3])])
+            }
+        }
+        CGPDFOperatorTableSetCallback(table, "c") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var v = [CGPDFReal](repeating: 0, count: 6)
+            for i in (0..<6).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+            scan.segment([CGPoint(x: v[0], y: v[1]), CGPoint(x: v[2], y: v[3]), CGPoint(x: v[4], y: v[5])])
+        }
+        CGPDFOperatorTableSetCallback(table, "h") { _, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            if let current = scan.current { scan.segment([current.box.origin]) }
+        }
+        CGPDFOperatorTableSetCallback(table, "re") { scanner, info in
+            let scan = Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue()
+            var v = [CGPDFReal](repeating: 0, count: 4)
+            for i in (0..<4).reversed() where !CGPDFScannerPopNumber(scanner, &v[i]) { return }
+            scan.move(CGPoint(x: v[0], y: v[1]))
+            scan.segment([CGPoint(x: v[0] + v[2], y: v[1] + v[3])])
+            scan.finish()
+        }
+        for op in ["f", "F", "f*", "B", "B*", "b", "b*"] {
+            CGPDFOperatorTableSetCallback(table, op) { _, info in
+                Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue().fill()
+            }
+        }
+        for op in ["n", "S", "s"] {
+            CGPDFOperatorTableSetCallback(table, op) { _, info in
+                Unmanaged<Scan>.fromOpaque(info!).takeUnretainedValue().discard()
+            }
+        }
+        var fills: [CGFloat] = []
+        for content in contents(of: document) {
+            let pageStream = CGPDFContentStreamCreateWithPage(content.page)
+            defer { CGPDFContentStreamRelease(pageStream) }
+            let stream: CGPDFContentStreamRef
+            if let form = content.form {
+                guard let resources = content.resources else {
+                    fills += Self.noAreaFillsWithoutResources(form)
+                    continue
+                }
+                stream = CGPDFContentStreamCreateWithStream(form, resources, pageStream)
+            } else {
+                stream = CGPDFContentStreamRetain(pageStream)
+            }
+            let state = Scan()
+            let scanner = CGPDFScannerCreate(stream, table, Unmanaged.passUnretained(state).toOpaque())
+            CGPDFScannerScan(scanner)
+            CGPDFScannerRelease(scanner)
+            CGPDFContentStreamRelease(stream)
+            fills += state.fills
+        }
+        return fills
+    }
+
+    /// A form without resources (none of ours: every Core Graphics form
+    /// names its colour space): reported as one fill at alpha 1 when it has
+    /// content, so the check never passes by not reading it.
+    private static func noAreaFillsWithoutResources(_ form: CGPDFStreamRef) -> [CGFloat] {
+        var format = CGPDFDataFormat.raw
+        guard let data = CGPDFStreamCopyData(form, &format) as Data?, !data.isEmpty else { return [] }
+        return [1]
+    }
+}

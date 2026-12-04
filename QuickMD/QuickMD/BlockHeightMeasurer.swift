@@ -1392,7 +1392,17 @@ final class FittingMathAttachment: NSTextAttachment {
     /// underline that has to find the line's baseline from the laid-out box.
     func bottomAboveBaseline(laidOut size: CGSize) -> CGFloat {
         guard let image, image.size.width > 0 else { return (capHeight - size.height) / 2 }
-        let scale = size.width / image.size.width
+        return Self.bottomAboveBaseline(imageSize: image.size, alignment: alignment, capHeight: capHeight,
+                                        laidOut: size)
+    }
+
+    /// The same for an image `imageSize` big with `alignment` (its
+    /// `alignmentRect`) centred on `capHeight`: the window's placement, which
+    /// the page asks to decide a linked formula's underline as the window
+    /// does (`PrintedFormula.LinkUnderline`, v1.17).
+    static func bottomAboveBaseline(imageSize: CGSize, alignment: CGRect, capHeight: CGFloat,
+                                    laidOut size: CGSize) -> CGFloat {
+        let scale = size.width / imageSize.width
         return (capHeight - alignment.height * scale) / 2 - alignment.minY * scale
     }
 
@@ -1499,18 +1509,47 @@ final class FittingMathAttachment: NSTextAttachment {
     ///     (flipped, as a text view draws).
     ///   - baseline: the line's baseline, same coordinates.
     ///   - lineBottom: the bottom of the line's used rect, same coordinates.
-    func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat) {
+    ///   - raise: how far Settings ▸ Spacing raised the line
+    ///     (`enumerateLinkedFormulas`; 0 in Compact).
+    /// Which of the two places is decided as in Compact (the line's bottom
+    /// less `raise`); an underline at the line's bottom lies at its REAL
+    /// bottom: Comfortable's raise is room below the glyphs, so there it
+    /// clears a fraction's or a sum's lowest ink, which Compact's touches
+    /// (owner's rule: never worse than Compact).
+    func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raise: CGFloat) {
         guard let linkUnderline, frame.width > 0, !showsSource(laidOutAs: frame.size) else { return }
-        let descender = -linkUnderline.font.descender   // `descender` is negative
-        // A line of text ends its descent in whole points (TextKit rounds:
-        // a 26 pt heading's line keeps 5 of 5.48), so `floor` is "the line
-        // holds the text's descent"; a formula alone on its line keeps none.
-        let lineHoldsDescent = lineBottom - baseline >= floor(descender)
-        if frame.maxY <= baseline + descender && lineHoldsDescent {
+        if underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise) {
             Self.drawTextUnderline(linkUnderline, x: frame.minX, width: frame.width, baseline: baseline)
         } else {
             Self.drawLineBottomUnderline(linkUnderline, x: frame.minX, width: frame.width, lineBottom: lineBottom)
         }
+    }
+
+    /// Whether this linked formula, laid out at `frame` on a line with
+    /// `baseline` whose used rect ends at `lineBottom` (flipped) and which
+    /// Settings ▸ Spacing raised by `raise`, is underlined at the text's
+    /// rows — false: at the line's bottom; false too when it is no link
+    /// text. Decided on Compact's line (its bottom less the raise), so both
+    /// spacings take the same branch. `underlineTakesTextRows(formulaDepth:…)`.
+    func underlineTakesTextRows(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raise: CGFloat) -> Bool {
+        guard let linkUnderline else { return false }
+        return Self.underlineTakesTextRows(formulaDepth: frame.maxY - baseline,
+                                           lineDepth: lineBottom - raise - baseline,
+                                           descender: -linkUnderline.font.descender)   // `descender` is negative
+    }
+
+    /// The rule for where a linked formula's underline lies — ONE rule, the
+    /// window's (`drawLinkUnderline`) and the page's (v1.17,
+    /// `PrintedFormula.LinkUnderline`): at the text's rows when the formula
+    /// reaches no deeper than the text's descender and its line holds the
+    /// text's descent; else at the bottom of its line. Depths in points below
+    /// the baseline (above it: negative); `descender` positive, the link
+    /// text font's.
+    static func underlineTakesTextRows(formulaDepth: CGFloat, lineDepth: CGFloat, descender: CGFloat) -> Bool {
+        // A line of text ends its descent in whole points (TextKit rounds:
+        // a 26 pt heading's line keeps 5 of 5.48), so `floor` is "the line
+        // holds the text's descent"; a formula alone on its line keeps none.
+        formulaDepth <= descender && lineDepth >= floor(descender)
     }
 
     /// A line `underline.font.underlineThickness` thick (whole device
@@ -1622,6 +1661,26 @@ final class FittingMathAttachment: NSTextAttachment {
     /// `origin` is the text container's origin, as `drawGlyphs` gets it.
     static func drawLinkUnderlines(of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange,
                                    at origin: NSPoint) {
+        enumerateLinkedFormulas(of: layoutManager, forGlyphRange: glyphRange,
+                                at: origin) { formula, frame, baseline, lineBottom, raise in
+            formula.drawLinkUnderline(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise)
+        }
+    }
+
+    /// Every linked formula among `glyphRange` as it is laid out: its box, its
+    /// line's baseline, the bottom of its line's used rect (drawing
+    /// coordinates, flipped; `origin`: the text container's) and how far
+    /// Settings ▸ Spacing raised that line (`lineRaise`) — what
+    /// `drawLinkUnderline` decides and draws from (tests ask
+    /// `underlineTakesTextRows` with the same numbers). The source box is
+    /// left out.
+    /// Comfortable raises every run of its line (`BodyLeading`,
+    /// `raiseLines`), the formula with them, but TextKit keeps the line's
+    /// bottom where the unraised descent ended: the bottom less the raise is
+    /// Compact's, which the rule decides on.
+    static func enumerateLinkedFormulas(of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange,
+                                        at origin: NSPoint,
+                                        _ body: (FittingMathAttachment, CGRect, CGFloat, CGFloat, CGFloat) -> Void) {
         guard let storage = layoutManager.textStorage, glyphRange.length > 0 else { return }
         let characters = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         storage.enumerateAttribute(.attachment, in: characters) { value, range, _ in
@@ -1642,10 +1701,22 @@ final class FittingMathAttachment: NSTextAttachment {
                 let bottom = origin.y + fragment.minY + location.y
                 let frame = CGRect(x: origin.x + fragment.minX + location.x, y: bottom - size.height,
                                    width: size.width, height: size.height)
-                formula.drawLinkUnderline(frame: frame, baseline: bottom + formula.bottomAboveBaseline(laidOut: size),
-                                          lineBottom: origin.y + used.maxY)
+                body(formula, frame, bottom + formula.bottomAboveBaseline(laidOut: size), origin.y + used.maxY,
+                     lineRaise(of: storage, at: index))
             }
         }
+    }
+
+    /// How far Settings ▸ Spacing raised the line of the character at
+    /// `index` (`BodyLeading.raiseLines`): its `baselineOffset` on a line
+    /// the spacing leads — one with a minimum line height, which nothing
+    /// else sets — else 0 (Compact: a raise there is the text's own).
+    static func lineRaise(of string: NSAttributedString, at index: Int) -> CGFloat {
+        guard let style = string.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle,
+              style.minimumLineHeight > 0,
+              let raise = string.attribute(.baselineOffset, at: index, effectiveRange: nil) as? NSNumber
+        else { return 0 }
+        return CGFloat(raise.doubleValue)
     }
 }
 

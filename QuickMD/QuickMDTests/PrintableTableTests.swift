@@ -111,6 +111,21 @@ final class PrintableTableTests: XCTestCase {
                        try drawnFonts(reference(.system(size: codeSize, weight: .semibold, design: .monospaced))))
     }
 
+    /// The scan reads text SwiftUI draws inside a form XObject (a group with
+    /// an opacity is one) by the form's OWN resources, where the form names
+    /// its fonts. Read with the stream's dictionary — as the scan did until
+    /// 1.17 — no font was found there and the face came out "?": any test
+    /// whose text sat in a form compared nothing.
+    @MainActor
+    func testTheScanReadsTheFontsOfTextInsideAForm() throws {
+        let size = BlockLayout.Table.cellFontSize
+        let plain = try drawnFonts(reference(.system(size: size, weight: .semibold)))
+        XCTAssertEqual(plain.count, 1)
+        XCTAssertFalse(plain.contains("?"), "the face is read: \(plain)")
+        let inForm = try drawnFonts(reference(.system(size: size, weight: .semibold)).opacity(0.5))
+        XCTAssertEqual(inForm, plain, "the same face, read inside the form")
+    }
+
     // MARK: - Properties tables (front matter, v1.14.2)
 
     /// Printed keys are the screen's key cells: literal, the export theme's
@@ -249,7 +264,10 @@ final class PrintableTableTests: XCTestCase {
                   let object = CGPDFContentStreamGetResource(parent, "XObject", name),
                   CGPDFObjectGetValue(object, .stream, &stream), let stream,
                   let dictionary = CGPDFStreamGetDictionary(stream) else { return }
-            let child = CGPDFContentStreamCreateWithStream(stream, dictionary, parent)
+            // A form names its fonts in its own resources, not in its stream's dictionary.
+            var resources: CGPDFDictionaryRef?
+            CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
+            let child = CGPDFContentStreamCreateWithStream(stream, resources ?? dictionary, parent)
             CGPDFScannerScan(CGPDFScannerCreate(child, scan.table, info))
         }
         let info = Unmanaged.passUnretained(scan).toOpaque()
