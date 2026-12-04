@@ -2888,14 +2888,19 @@ struct MarkdownBlockParser: Sendable {
     /// the fences were drawn). Never past a hard break, which joining would
     /// drop: then, as for `~~~`, the line is escaped and drawn as written.
     /// Returns the line and how many lines after it were joined onto it.
+    /// The shape ends with the first joined line holding a backtick (a
+    /// backtick fence's info holds none, `fenceOpening`): only that line is
+    /// looked at — rev-h4: asking `fenceOpening` of the whole joined line
+    /// at every step made a note of 8 000 such lines parse in 16 s.
     static func alertFirstLine(_ body: [String]) -> (line: String, joined: Int) {
         let text = String(body[0].drop(while: { $0 == " " || $0 == "\t" }))
         guard fenceOpening(text)?.marker == "`" else { return (quotedParagraphLine(text), 0) }
         var line = text
         for (index, next) in body.enumerated().dropFirst() {
             guard !MarkdownRenderer.endsWithHardBreak(line), !isBlank(next), indentColumns(next) >= 4 else { break }
-            line += " " + String(next.drop(while: { $0 == " " || $0 == "\t" }))
-            if fenceOpening(line) == nil { return (quotedParagraphLine(line), index) }
+            let joined = next.drop(while: { $0 == " " || $0 == "\t" })
+            line += " " + joined
+            if joined.utf8.contains(UInt8(ascii: "`")) { return (quotedParagraphLine(line), index) }
         }
         return (quotedParagraphLine(text), 0)
     }

@@ -1017,6 +1017,23 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(setext.map(\.sourceLine), [5, 8])
     }
 
+    /// An alert's first line joins the lines after it while each may be
+    /// more of its text (`alertFirstLine`), and asks of each appended line
+    /// only whether it holds a backtick (a code span or fence may start
+    /// there): rev-h4 timed the whole joined line scanned on every pass,
+    /// quadratic (`> [!NOTE]⏎>     ```` then 8 000 indented lines: 16 s).
+    /// Work, not the clock: the cost ratio of 8 times the lines.
+    func testAnAlertsFirstLineJoinIsLinear() {
+        for closed in [true, false] {
+            let cost = CostScaling.compare(small: 250, limit: 24) { count in
+                let lines = (0..<count).map { ">     line \($0)" }
+                let markdown = (["> [!NOTE]", ">     ```"] + lines + (closed ? [">     ```"] : [])).joined(separator: "\n")
+                return { _ = MarkdownBlockParser(theme: self.theme).parse(markdown) }
+            }
+            XCTAssertLessThan(cost.ratio, 24, "\(closed ? "closed" : "open") fence: \(cost)")
+        }
+    }
+
     /// In-document links reach a quoted heading by GitHub's id, counted in
     /// document order with the document's other headings (`Intro`, a
     /// quoted `Intro`, `Intro` are `intro`, `intro-1`, `intro-2`), from its
