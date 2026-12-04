@@ -751,6 +751,11 @@ final class ListMarkerTests: XCTestCase {
             ("1. <prex>x</pre>\n   2. b", ["1. <prex>x</pre> 2. b"]),
             ("1. [x]:\n   2. b", ["1. [x]: 2. b"]),
             ("1. [x]:\n   http://u t\n   2. b", ["1. [x]: http://u t 2. b"]),
+            // A blank label defines nothing (rev-p5): its text is the
+            // paragraph (markdown-it-py `<li>[ ]: http://u 2. b</li>`).
+            ("1. [ ]:\n   http://u\n   2. b", ["1. [ ]: http://u 2. b"]),
+            ("1. [ ]: http://u\n   2. b", ["1. [ ]: http://u 2. b"]),
+            ("- [  ]:\n  http://u\n  2. b", ["• [  ]: http://u 2. b"]),
         ]
         for (markdown, expected) in joined {
             XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)

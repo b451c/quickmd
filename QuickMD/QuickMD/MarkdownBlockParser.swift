@@ -2343,9 +2343,10 @@ struct MarkdownBlockParser: Sendable {
         let text = String(line[innermost.textStart...])
         guard startsNoBlock(text), !markerLine(text).hasPrefix(">") else { return false }
         // The pre-pass asks this on every item line: the expression only
-        // where the text starts with `[`.
+        // where the text starts with `[`. A blank label defines nothing: the
+        // text is a paragraph (`1. [ ]: u`, rev-p5).
         if text.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) == UInt8(ascii: "["),
-           refLinkDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+           linkDefinition(in: text) != nil {
             return false
         }
         return InlineSyntaxScanner.standaloneImages(in: text[...], references: [:]) == nil
@@ -2383,12 +2384,13 @@ struct MarkdownBlockParser: Sendable {
             return HTMLBlockSyntax.commentStart(in: text) != nil || oneLineHTMLBlock(marker)
         }
         guard marker.hasPrefix("[") else { return false }
-        if footnoteDefinition(in: marker) != nil
-            || refLinkDefRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
-            return true
-        }
+        // A label of white space only defines nothing (`1. [ ]:⏎   http://u⏎
+        // 2. b` is one paragraph, rev-p5): as `linkDefinition(in:)` reads it.
+        if footnoteDefinition(in: marker) != nil || linkDefinition(in: text) != nil { return true }
         guard let next, marker.hasSuffix("]:"),
-              bareLinkLabelRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker)) != nil
+              let label = bareLinkLabelRegex.firstMatch(in: marker, range: NSRange(marker.startIndex..., in: marker))
+                .flatMap({ Range($0.range(at: 1), in: marker) }),
+              !ReferenceLabel.normalized(marker[label]).isEmpty
         else { return false }
         return continuesDefinition(next) && destinationAndTitle(markerLine(next)) != nil
     }
