@@ -1334,7 +1334,13 @@ struct VirtualBlockList: NSViewRepresentable {
             switch aim {
             case .note(let number): index = FootnoteLinks.noteStart(number, in: storage)
             case .reference(let number): index = FootnoteLinks.referenceRange(to: number, in: storage)?.location
-            case .heading(let number): index = QuotedHeadings.start(of: number, in: storage)
+            case .heading(let number):
+                // Its text, not the air above it (`QuotedHeadings.landingLine`).
+                guard let start = QuotedHeadings.start(of: number, in: storage),
+                      let line = QuotedHeadings.landingLine(at: start, in: layoutManager, storage: storage)
+                else { return nil }
+                let origin = textView.textContainerOrigin
+                return textView.convert(line.offsetBy(dx: origin.x, dy: origin.y), to: tableView)
             }
             guard let index, index < storage.length else { return nil }
             let glyph = layoutManager.glyphIndexForCharacter(at: index)

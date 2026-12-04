@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 // MARK: - Table of Contents Entry
 
@@ -156,6 +156,26 @@ enum QuotedHeadings {
             }
         }
         return found
+    }
+
+    /// The rect a jump to the quoted heading that starts at character
+    /// `index` of a laid-out quote or alert aims at (`FootnoteAim.heading`),
+    /// in its text container's coordinates: the heading's line WITHOUT the
+    /// air above it (its paragraph's `paragraphSpacingBefore`, the pair's
+    /// gap, `spacingQuotedHeadings`), so its text lands at the content top
+    /// as a page heading's text does. rev-h1: the line fragment's top, its
+    /// air included, put an h2 under text 35 pt lower.
+    static func landingLine(at index: Int, in layoutManager: NSLayoutManager, storage: NSTextStorage) -> NSRect? {
+        guard index < storage.length else { return nil }
+        let glyph = layoutManager.glyphIndexForCharacter(at: index)
+        guard glyph < layoutManager.numberOfGlyphs else { return nil }
+        layoutManager.ensureLayout(forGlyphRange: NSRange(location: glyph, length: 1))
+        var line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let air = (storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
+            .paragraphSpacingBefore ?? 0
+        line.origin.y += min(max(air, 0), line.height)
+        line.size.height -= min(max(air, 0), line.height)
+        return line
     }
 
     /// Whether `content` may hold a heading: a `#` somewhere, or a line of

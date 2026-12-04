@@ -1023,6 +1023,41 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertTrue(FootnoteAim.note(1).marksLanding)
     }
 
+    /// A jump to a quoted heading aims at its text, not at the air above it
+    /// (`QuotedHeadings.landingLine`): from the aimed top to the heading's
+    /// baseline is what it is for the same heading at the body's top (no
+    /// air), as a page heading's text lands at the content top — under
+    /// text, a list, code, at 100 % and 200 %, in both spacings. rev-h1:
+    /// the line fragment's top, its air included, landed an h2 under text
+    /// about 35 pt lower.
+    func testAJumpToAQuotedHeadingLandsOnItsText() throws {
+        for spacing in BodySpacing.allCases {
+            for zoom in [1.0, 2.0] as [CGFloat] {
+                let renderer = MarkdownRenderer(theme: theme.withSpacing(spacing), fontScale: zoom)
+                /// The aimed line, the heading's fragment and baseline.
+                func aim(_ body: String) throws -> (aimed: NSRect, fragment: NSRect, baseline: CGFloat) {
+                    let view = DrawnLines.laidOut(DrawnLines.viewString(renderer.renderQuotedBody(body)))
+                    let layout = try XCTUnwrap(view.layoutManager), storage = try XCTUnwrap(view.textStorage)
+                    let start = try XCTUnwrap(QuotedHeadings.start(of: 0, in: storage), body)
+                    let aimed = try XCTUnwrap(QuotedHeadings.landingLine(at: start, in: layout, storage: storage))
+                    let glyph = layout.glyphIndexForCharacter(at: start)
+                    let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    return (aimed, fragment, fragment.minY + layout.location(forGlyphAt: glyph).y)
+                }
+                let top = try aim("## Title")
+                XCTAssertEqual(top.aimed.minY, top.fragment.minY, "\(spacing) @\(zoom)")
+                for body in ["Text above it.\n\n## Title\nmore", "Text\n## Title", "- a\n- b\n\n## Title",
+                             "```\ncode\n```\n## Title"] {
+                    let label = "\(body.debugDescription) \(spacing) @\(zoom)"
+                    let heading = try aim(body)
+                    XCTAssertEqual(heading.baseline - heading.aimed.minY, top.baseline - top.aimed.minY,
+                                   accuracy: 0.01, label)
+                    XCTAssertGreaterThan(heading.aimed.minY - heading.fragment.minY, 5 * zoom, label)
+                }
+            }
+        }
+    }
+
     /// Print draws a quoted heading as a run of its own
     /// (`PrintedQuoteLine.heading`, `PrintedText.quoteRuns`): the window's
     /// line — its heading look, a heading row's marker, an owned heading at
