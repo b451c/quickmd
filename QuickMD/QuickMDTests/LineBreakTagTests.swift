@@ -735,27 +735,16 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertNil(HTMLBlockSyntax.lineBreakCount((String(repeating: "<br> ", count: 1000) + "x")[...]))
     }
 
-    /// An item's or a definition's text with many `<br>` lines costs linear
-    /// time: each break was found by a search of the text after the last
-    /// one (`markBreaks`), 0.86 s for 20 000 under an item and 2.9 s for
-    /// 40 000 under a definition (rev-p5). CPU cost at n and 8n.
-    func testManyBreaksInAnItemOrADefinitionCostLinearTime() {
-        let parser = MarkdownBlockParser(theme: theme)
-        for head in ["- a\n", "Term\n: def\n", "1. a\n   - b\n"] {
-            let cost = CostScaling.compare(small: 1_000, limit: 16) { count in
-                let markdown = head + String(repeating: "<br>\n", count: count) + "end"
-                return { _ = parser.parse(markdown) }
-            }
-            XCTAssertLessThan(cost.ratio, 16, "\(head.debugDescription): \(cost)")
-        }
-    }
-
-    /// The pin of the walk itself: the whole parse above runs as Debug code
-    /// in a test, so at sizes a test can afford its linear share hides the
-    /// old search's quadratic one (measured: the parse pin passed with the
-    /// search back). Marking n breaks costs linear time, and marks exactly
-    /// what the search marked: each break, none of its neighbours, every
-    /// other attribute and character kept.
+    /// The pin of the walk that marks an item's or a definition's `<br>`
+    /// lines (each break was found by a search of the text after the last
+    /// one: 0.86 s for 20 000 under an item, 2.9 s for 40 000 under a
+    /// definition, rev-p5). A parse-level pin cannot hold it: the parse runs
+    /// as Debug code in a test, so at sizes a test can afford its linear
+    /// share hides the old search's quadratic one (measured: such a pin
+    /// passed with the search back, so it is gone, rev-p6). Marking n
+    /// breaks costs linear time, and marks exactly what the search marked:
+    /// each break, none of its neighbours, every other attribute and
+    /// character kept.
     func testMarkingBreaksIsOneLinearWalk() {
         var lead = AttributedString("    ")
         lead.inlinePresentationIntent = .stronglyEmphasized
