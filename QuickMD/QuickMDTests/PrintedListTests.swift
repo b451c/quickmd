@@ -2344,4 +2344,183 @@ final class RightToLeftPrintedItemTests: XCTestCase {
         let code = english.filter { "\\{}".contains($0.character) || ["f", "x"].contains($0.character) }
         XCTAssertEqual(code.sorted { $0.box.minX < $1.box.minX }.first?.character, "\\", "left to right")
     }
+
+    /// One drawn line of a text: its characters' boxes, left to right as
+    /// laid out (no white space, no control, no formula picture).
+    private typealias DrawnLine = [(character: Character, minX: CGFloat, maxX: CGFloat)]
+
+    /// The window's lines of `string` laid out `width` wide (a document text
+    /// view's stack, `DrawnLines.laidOut`), top to bottom: each character's
+    /// x from the layout — its glyph's origin on the line (`boundingRect`
+    /// of one glyph inside a right-to-left run is not where it is drawn) —
+    /// a formula's attachment and the layout's marks left out.
+    private func windowLines(_ string: NSAttributedString, width: CGFloat) -> [DrawnLine] {
+        let view = DrawnLines.laidOut(string, width: width)
+        guard let manager = view.layoutManager, let container = view.textContainer else { return [] }
+        let text = string.string as NSString
+        var placed: [(character: Character, minX: CGFloat, maxX: CGFloat, midY: CGFloat, height: CGFloat)] = []
+        for index in 0..<text.length {
+            guard let scalar = Unicode.Scalar(text.character(at: index)), Self.isDrawnLetter(scalar) else { continue }
+            let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: index, length: 1),
+                                            actualCharacterRange: nil)
+            guard glyphs.length > 0 else { continue }
+            let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+            guard rect.width > 0 else { continue }
+            let fragment = manager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let x = manager.location(forGlyphAt: glyphs.location).x + fragment.minX
+            placed.append((Character(scalar), x, x + rect.width, rect.midY, rect.height))
+        }
+        return Self.lines(placed, downward: true)
+    }
+
+    /// The printed lines of `markdown` exported to PDF, top to bottom.
+    @MainActor
+    private func paperLines(_ markdown: String) async throws -> [DrawnLine] {
+        let characters = try await exportedCharacters(markdown)
+        return Self.lines(characters.compactMap { character, box in
+            guard let scalar = character.unicodeScalars.first, Self.isDrawnLetter(scalar) else { return nil }
+            return (character, box.minX, box.maxX, box.midY, box.height)
+        }, downward: false)
+    }
+
+    /// A character that draws a glyph of the text (no space, line end, bidi
+    /// control, joiner or attachment).
+    private static func isDrawnLetter(_ scalar: Unicode.Scalar) -> Bool {
+        !CharacterSet.whitespacesAndNewlines.contains(scalar) && scalar.value != 0xFFFC && scalar.value != 0x2060
+            && scalar.value != 0x061C && !(0x200B...0x200F).contains(scalar.value)
+            && !(0x2066...0x2069).contains(scalar.value) && !(0x202A...0x202E).contains(scalar.value)
+            && !(0x2028...0x2029).contains(scalar.value)
+    }
+
+    /// `placed` grouped into lines by their middles, top to bottom
+    /// (`downward`: y grows down the page, as in a flipped view), each line
+    /// left to right.
+    private static func lines(_ placed: [(character: Character, minX: CGFloat, maxX: CGFloat, midY: CGFloat,
+                                          height: CGFloat)], downward: Bool) -> [DrawnLine] {
+        let sorted = placed.sorted { downward ? $0.midY < $1.midY : $0.midY > $1.midY }
+        var result: [(y: CGFloat, height: CGFloat, line: DrawnLine)] = []
+        for item in sorted {
+            if let last = result.last, abs(item.midY - last.y) < max(last.height, item.height) / 2 {
+                result[result.count - 1].line.append((item.character, item.minX, item.maxX))
+            } else {
+                result.append((item.midY, item.height, [(item.character, item.minX, item.maxX)]))
+            }
+        }
+        return result.map { $0.line.sorted { $0.minX < $1.minX } }
+    }
+
+    /// Every line after a hard break draws on paper as the window reads it,
+    /// in every text kind: a paragraph, a quote, an alert, a heading, a table
+    /// cell, a footnote and a definition (rev of round 4 on bac15f3: a
+    /// paragraph's, a quote's, an alert's, a heading's and a cell's
+    /// "hello<br>שלום עולם." read its second line right to left in the
+    /// window and left to right on paper — a `Text` reads one paragraph in
+    /// one direction, TextKit each line between hard breaks by its own first
+    /// strong letter: `PrintedText.naturalLines`). Per line, top to bottom in
+    /// the source's order, the window's and the paper's: where its first
+    /// glyph (`anchor`) stands, where the line starts, and on which side of
+    /// its letters its full stop is. A line with no strong letter ("123.", a
+    /// formula and a full stop, a formula's source) reads left to right as
+    /// the window's; a line led by a code span reads by the code's letters
+    /// in a paragraph (TextKit's) and past them in an item or a note (the
+    /// window's embedding). In a `Text` that holds a link, PDFKit's box of a
+    /// Hebrew letter is not that glyph's: there only the side of the full
+    /// stop is compared. On paper a note has no ↩: its line's start is not
+    /// compared where the window's holds one.
+    @MainActor
+    func testEveryHardBreakLineOfEveryTextKindPrintsInTheWindowsDirection() async throws {
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        let kinds: [(kind: String, make: (String) -> String)] = [
+            ("paragraph", { "\($0)\n" }), ("quote", { "> \($0)\n" }), ("alert", { "> [!NOTE]\n> \($0)\n" }),
+            ("heading", { "## \($0)\n" }), ("cell", { "| a |\n|---|\n| \($0) |\n" }),
+            ("note", { "Text[^1].\n\n[^1]: \($0)\n" }), ("definition", { "Term\n: \($0)\n" }),
+        ]
+        // Each case: its lines (joined by `<br>`) and each line's first glyph
+        // (nil: a line of only a formula, which draws no letter).
+        let cases: [[(line: String, anchor: Character?)]] = [
+            [("hello", "h"), ("שלום עולם.", "ש")],
+            [("hello", "h"), ("$y^2$ שלום עולם.", "ש")],
+            [("hello", "h"), ("$\\foo{a}$ שלום עולם.", "\\")],
+            [("שלום", "ש"), ("hello", "h"), ("עולם", "ע")],
+            [("שלום עולם.", "ש"), ("hello world.", "h"), ("עולם שלום.", "ע")],
+            [("שלום עולם.", "ש"), ("$y^2$", nil), ("hello world.", "h")],
+            [("שלום עולם.", "ש"), ("$y^2$.", "."), ("hello", "h")],
+            [("hello world.", "h"), ("[שלום עולם.](https://e.com)", "ש")],
+            [("שלום עולם.", "ש"), ("[hello world.](https://e.com)", "h")],
+            [("שלום עולם.", "ש"), ("123.", "1"), ("hello world.", "h")],
+            [("hello world.", "h"), ("123.", "1"), ("שלום עולם.", "ש")],
+            [("שלום עולם.", "ש"), ("$\\foo{a}$.", "\\")],
+            [("hello", "h"), ("`code` שלום עולם.", "c")],
+        ]
+        let theme = MarkdownTheme.cached(for: .light)
+        var compared = 0
+        for (kind, make) in kinds {
+            for parts in cases {
+                let markdown = make(parts.map(\.line).joined(separator: "<br>"))
+                let label = "\(kind): \(parts.map(\.line).joined(separator: " | "))"
+                let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                           contentWidth: PrintedListTests.column, math: .swiftMath)
+                let block = try XCTUnwrap(blocks.last, label)
+                let string = try XCTUnwrap(measured.converted[block.id] ?? measured.tables[block.id]?.string, label)
+                // The lines of the case, in the source's order: for each, the
+                // first line after the last one found that holds its anchor;
+                // a note's number ("1.") and the window's ↩ are not its text.
+                func ours(_ lines: [DrawnLine]) -> [(line: DrawnLine, backLink: Bool)?] {
+                    var next = 0
+                    return parts.map { part in
+                        guard let anchor = part.anchor,
+                              let found = lines[next...].firstIndex(where: { $0.contains { $0.character == anchor } })
+                        else { return nil }
+                        var line = lines[found]
+                        if kind == "note", next == 0, let number = line.firstIndex(where: { $0.character == "1" }) {
+                            line.remove(at: number)
+                            if let stop = line.firstIndex(where: { $0.character == "." }) { line.remove(at: stop) }
+                        }
+                        next = found + 1
+                        let backLink = line.contains { $0.character == "\u{21A9}" }
+                        line.removeAll { $0.character == "\u{21A9}" }
+                        return (line, backLink)
+                    }
+                }
+                let window = ours(windowLines(string, width: PrintedListTests.column))
+                let paper = ours(try await paperLines(markdown))
+                let link = markdown.contains("](https:")
+                func left(_ lines: [(line: DrawnLine, backLink: Bool)?]) -> CGFloat {
+                    lines.compactMap { $0?.line.map(\.minX).min() }.min() ?? 0
+                }
+                let windowLeft = left(window), paperLeft = left(paper)
+                for (index, part) in parts.enumerated() {
+                    guard let anchor = part.anchor else { continue }
+                    let what = "\(label) line \(index + 1)"
+                    guard let (drawn, backLink) = window[index], let (printed, _) = paper[index] else {
+                        XCTFail("\(what): in the window \(window[index] != nil), on paper \(paper[index] != nil)")
+                        continue
+                    }
+                    // The full stop's side: right of the letters left to right, left of them right to left.
+                    func stopLeft(_ line: DrawnLine) -> Bool? {
+                        guard let stop = line.last(where: { $0.character == "." }),
+                              let letter = line.first(where: { $0.character.isLetter }) else { return nil }
+                        return stop.minX < letter.minX
+                    }
+                    XCTAssertEqual(stopLeft(printed), stopLeft(drawn), "\(what): the full stop's side")
+                    guard !link else { continue }
+                    let windowStart = drawn.map(\.minX).min() ?? 0, paperStart = printed.map(\.minX).min() ?? 0
+                    if !backLink {
+                        XCTAssertEqual(paperStart - paperLeft, windowStart - windowLeft, accuracy: 1,
+                                       "\(what): where the line starts")
+                    }
+                    let windowFirst = drawn.first { $0.character == anchor }?.minX ?? -100
+                    let paperFirst = printed.first { $0.character == anchor }?.minX ?? 100
+                    XCTAssertEqual(paperFirst - paperStart, windowFirst - windowStart, accuracy: 1,
+                                   "\(what): where its first glyph stands")
+                    compared += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(compared, 150, "the lines compared")
+    }
 }

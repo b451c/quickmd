@@ -67,7 +67,8 @@ enum PrintedText {
     /// One piece of a printed text block, top to bottom.
     enum Piece {
         /// Paragraphs that do not hang, as one `Text` — as they printed
-        /// before (their newlines inside).
+        /// before (their newlines inside), every line after a hard break in
+        /// the window's direction (`naturalLines`).
         case lines(AttributedString)
         case hanging(Hanging)
         /// A paragraph that runs right to left and has an indent style (an
@@ -103,7 +104,7 @@ enum PrintedText {
         func endRun() {
             guard let range = run else { return }
             run = nil
-            pieces.append(.lines(lines(attributed, range)))
+            pieces.append(.lines(naturalLines(lines(attributed, range))))
         }
         for (paragraph, layout) in layouts {
             switch layout {
@@ -370,6 +371,19 @@ enum PrintedText {
             return control(directions[0] ? "\u{200F}" : "\u{200E}", beside: text, at: text.startIndex) + text
         }
         var result = AttributedString()
+        appendIsolated(parts, directions, of: text, to: &result)
+        return result
+    }
+
+    /// `parts` of `text` (the hard-break parts of ONE paragraph, in order,
+    /// the breaks between them in `text`) appended to `result`, each in an
+    /// isolate of its own direction (`directions`, one per part: U+2067 /
+    /// U+2066 … U+2069), the breaks between them as they are. The one way
+    /// print gives lines of one `Text` paragraph different directions:
+    /// items and notes (`leftToRight`) and paragraphs of the natural
+    /// direction (`naturalLines`).
+    private static func appendIsolated(_ parts: [Range<AttributedString.Index>], _ directions: [Bool],
+                                       of text: AttributedString, to result: inout AttributedString) {
         for (index, part) in parts.enumerated() {
             if index > 0 {
                 result += text[text.characters.index(before: part.lowerBound)..<part.lowerBound]
@@ -380,7 +394,78 @@ enum PrintedText {
             result += text[part]
             result += control("\u{2069}", beside: text, at: at)
         }
+    }
+
+    /// `text` (what one printed `Text` draws: paragraphs of the NATURAL
+    /// direction — a paragraph, a quote's or an alert's text, a heading, a
+    /// table cell, a `<details>` summary) with every line after a hard break
+    /// in the direction the window gives it. TextKit reads each line of a
+    /// natural paragraph between hard breaks (U+2028) by its own first strong
+    /// letter — a formula's picture neutral, a code span's letters not — and a
+    /// line with none left to right ("123." after a Hebrew line, a line of
+    /// only a formula); a `Text` reads the whole paragraph in the direction
+    /// of its first one ("hello<br>שלום עולם." printed its second line left
+    /// to right, the window right to left). So a paragraph whose lines read
+    /// in different directions gets every line in an isolate of its own
+    /// (`appendIsolated`, as an item's: one rule); a paragraph whose lines
+    /// all read one way is left as it is — its `Text`'s first strong letter
+    /// is the window's then (a typeset formula is a picture to both, a
+    /// source is isolated, `PrintableMath.printedSource`). A text with no
+    /// hard break or no right-to-left letter — every text of a left-to-right
+    /// document — is answered by one pass over a plain copy of its
+    /// characters and returned as it is. Linear: the breaks and the
+    /// paragraph ends found in one pass, every line's direction in one walk
+    /// over the runs (`TextDirection.firstStrong`).
+    static func naturalLines(_ text: AttributedString) -> AttributedString {
+        let plain = String(text.characters)
+        guard plain.contains(MarkdownRenderer.lineBreak),
+              plain.unicodeScalars.contains(where: isStrongRightToLeft) else { return text }
+        let paragraphs = lineParts(of: text, plain: plain)
+        let directions = TextDirection.firstStrong(text, inEachOf: paragraphs.flatMap { $0 }, neutral: isFormula)
+        var result = AttributedString()
+        var copied = text.startIndex   // what is in `result` already
+        var first = 0                  // the first direction of the paragraph
+        for parts in paragraphs {
+            let own = directions[first..<first + parts.count].map { $0 ?? false }
+            first += parts.count
+            guard let last = parts.last, own.contains(where: { $0 != own[0] }) else { continue }
+            result += text[copied..<parts[0].lowerBound]
+            appendIsolated(parts, own, of: text, to: &result)
+            copied = last.upperBound
+        }
+        guard copied > text.startIndex else { return text }
+        result += text[copied...]
         return result
+    }
+
+    /// Every paragraph of `text` (`paragraphs(of:)`'s newlines) as its parts
+    /// between hard breaks (`TextDirection.hardBreakParts`' breaks), found in
+    /// ONE pass over `plain` — the text's characters as a `String` — each
+    /// break's index reached by moving forward from the last one.
+    private static func lineParts(of text: AttributedString, plain: String) -> [[Range<AttributedString.Index>]] {
+        let scalars = text.unicodeScalars
+        let lineBreak = MarkdownRenderer.lineBreak.unicodeScalars.first!
+        var paragraphs: [[Range<AttributedString.Index>]] = []
+        var parts: [Range<AttributedString.Index>] = []
+        var start = text.startIndex
+        var passed = 0   // scalars from `start` to the next break
+        var previous: Unicode.Scalar?
+        for scalar in plain.unicodeScalars {
+            defer { previous = scalar }
+            let newline = scalar == "\n" && previous != "\r"
+            guard newline || scalar == lineBreak else { passed += 1; continue }
+            let found = scalars.index(start, offsetBy: passed)
+            parts.append(start..<found)
+            if newline {
+                paragraphs.append(parts)
+                parts = []
+            }
+            start = scalars.index(after: found)
+            passed = 0
+        }
+        parts.append(start..<text.endIndex)
+        paragraphs.append(parts)
+        return paragraphs
     }
 
     /// Whether each of `parts` of `text` (in order, none overlapping the
@@ -616,7 +701,8 @@ enum PrintedText {
 
 /// A printed `.text` block (`MarkdownPrintableBlockView`): the pieces
 /// `PrintedText` splits it into, top to bottom with no space between them,
-/// or — no paragraph hangs — its single `Text`, as before. `text` makes a
+/// or — no paragraph hangs — its single `Text`, as before (its lines after a
+/// hard break in the window's direction, `PrintedText.naturalLines`). `text` makes a
 /// piece's `Text` for the width it is drawn in (`PrintableMath.text` with the
 /// export's palette: formulas fit that width, so a formula in an item fits
 /// the item's text, not the column). `column`: the block's printed width.
@@ -633,7 +719,7 @@ struct PrintedTextBlock: View {
                 }
             }
         } else {
-            text(attributed, column)
+            text(PrintedText.naturalLines(attributed), column)
         }
     }
 

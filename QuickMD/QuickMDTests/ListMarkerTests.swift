@@ -1836,7 +1836,9 @@ final class RightToLeftListItemTests: XCTestCase {
     /// text's start per part, 2 000 rich parts parsed in 6.6 s instead of
     /// 0.49 s). Rich parts (a code span, bold, a link: several runs each)
     /// and plain ones; Hebrew and English parts alternate, so print isolates
-    /// every part. A ratio at n and 8n (`CostScaling`), never the clock.
+    /// every part. A paragraph of the same parts too: print gives its lines
+    /// the window's directions (`PrintedText.naturalLines`) in one pass and
+    /// one walk. A ratio at n and 8n (`CostScaling`), never the clock.
     func testAnItemOfManyHardBreakPartsCostsLinearTime() {
         let parser = MarkdownBlockParser(theme: theme(.compact), fontScale: 1)
         for part in ["שלום `x` **עולם** [l](u) a<br>hello **world** b", "שלום עולם a<br>hello world b"] {
@@ -1853,6 +1855,19 @@ final class RightToLeftListItemTests: XCTestCase {
                 return { for text in texts { _ = PrintedText.pieces(of: text) } }
             }
             XCTAssertLessThanOrEqual(print.ratio, 24, "print \(part.prefix(8)): \(print) (quadratic would be ~64×)")
+            func paragraph(_ n: Int) -> String { Array(repeating: part, count: n).joined(separator: "<br>") + "\n" }
+            if case .text(let sample)? = parser.parse(paragraph(2)).first?.content {
+                XCTAssertTrue(String(PrintedText.naturalLines(sample).characters).contains("\u{2067}"),
+                              "the paragraph's lines isolated: \(part.prefix(8))")
+            }
+            let natural = CostScaling.compare(small: 100, limit: 24) { n in
+                let texts = parser.parse(paragraph(n)).compactMap { block -> AttributedString? in
+                    if case .text(let attributed) = block.content { return attributed } else { return nil }
+                }
+                return { for text in texts { _ = PrintedText.naturalLines(text) } }
+            }
+            XCTAssertLessThanOrEqual(natural.ratio, 24,
+                                     "paragraph \(part.prefix(8)): \(natural) (quadratic would be ~64×)")
         }
     }
 

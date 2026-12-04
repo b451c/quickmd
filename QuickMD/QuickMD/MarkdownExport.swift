@@ -404,8 +404,10 @@ struct PrintableTableView: View, TableAlignmentProvider {
         } else {
             source = index < headers.count ? headers[index] : ""
         }
-        return PrintableMath.text(from: TableTextBuilder.printableCell(source, isHeader: row == nil, renderer: renderer),
-                                  palette: palette, maxWidth: printedCellWidth,
+        // A cell's lines after a hard break read as the window's do.
+        let cell = PrintedText.naturalLines(TableTextBuilder.printableCell(source, isHeader: row == nil,
+                                                                           renderer: renderer))
+        return PrintableMath.text(from: cell, palette: palette, maxWidth: printedCellWidth,
                                   ground: row == nil ? palette.formulaTableHeader : nil)
             .foregroundColor(palette.text)
             .multilineTextAlignment(textAlignmentFor(index))
@@ -633,8 +635,9 @@ struct MarkdownPrintableBlockView: View {
                     // print shows every container open, the marker on the
                     // middle of the caption's first-line capitals.
                     PrintedContainerSummary(
-                        caption: PrintableMath.text(from: HTMLBlockSyntax.removingToggleLinks(attributedString),
-                                                    palette: palette),
+                        caption: PrintableMath.text(
+                            from: PrintedText.naturalLines(HTMLBlockSyntax.removingToggleLinks(attributedString)),
+                            palette: palette),
                         captionFont: PrintedContainerSummary.captionFont(
                             of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)),
                         color: palette.text)
@@ -687,7 +690,9 @@ struct MarkdownPrintableBlockView: View {
                     }
                     .foregroundColor(palette.text)
                 } else {
-                    PrintableMath.text(from: renderer.renderHeading(title, level: level, row: nil),
+                    // Its lines after a hard break read as the window's do.
+                    PrintableMath.text(from: PrintedText.naturalLines(renderer.renderHeading(title, level: level,
+                                                                                             row: nil)),
                                        palette: palette, fontSize: renderer.headerFontSize(level: level))
                         .foregroundColor(palette.text)
                 }

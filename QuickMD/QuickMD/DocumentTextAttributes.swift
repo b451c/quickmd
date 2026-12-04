@@ -111,8 +111,10 @@ enum TextDirection {
     /// overlapping the next): its FIRST STRONG letter by the bidi rules
     /// (`PrintedText.FirstStrongScan`: a Hebrew, Arabic… letter, a
     /// right-to-left sign or mark against a left-to-right letter or mark; an
-    /// isolate's content left out), the neutral runs (`isNeutral`) skipped
-    /// whole: true right to left, false left to right, nil none. Digits,
+    /// isolate's content left out), the runs `neutral` names skipped whole
+    /// (the window's embedding: `isNeutral`; a natural paragraph's line, which
+    /// TextKit reads with the code's letters: `PrintedText.isFormula`):
+    /// true right to left, false left to right, nil none. Digits,
     /// punctuation, spaces, symbols and an emoji (no letters), a footnote
     /// reference's superscript number and a picture's object character are
     /// neutral too. A link's text and emphasis are text like any other:
@@ -123,8 +125,8 @@ enum TextDirection {
     /// the scan starts afresh at each part and the runs before it are passed
     /// once (asked part by part from the text's start, every part walked the
     /// runs before it again: quadratic in the parts, rev-r2 2026-12-04).
-    static func firstStrong(_ text: AttributedString,
-                            inEachOf parts: [Range<AttributedString.Index>]) -> [Bool?] {
+    static func firstStrong(_ text: AttributedString, inEachOf parts: [Range<AttributedString.Index>],
+                            neutral: (AttributedString.Runs.Run) -> Bool = isNeutral) -> [Bool?] {
         let scalars = text.unicodeScalars
         let runs = text.runs
         var first = runs.startIndex   // the first run that may reach into the next part
@@ -137,7 +139,7 @@ enum TextDirection {
             while index < runs.endIndex {
                 let run = runs[index]
                 guard run.range.lowerBound < part.upperBound else { break }
-                if !isNeutral(run) {
+                if !neutral(run) {
                     var at = max(run.range.lowerBound, part.lowerBound)
                     let end = min(run.range.upperBound, part.upperBound)
                     while at < end {
