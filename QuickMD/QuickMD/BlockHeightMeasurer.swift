@@ -2021,9 +2021,11 @@ enum BlockTextConverter {
                         textSize = run[FormulaTextSizeAttribute.self]
                         ink = textInk(of: run)
                     }
-                    // A heading's formula (a page heading's size given, or a
-                    // quoted heading's text size above the body's).
-                    if givenSize != nil || (textSize ?? 0) > 14 * fontScale + 0.001 {
+                    // A heading's formula: a page heading's (its size given)
+                    // or a quoted heading's (its mark) — never told by a size,
+                    // an h6 is as large as the body's text (rev-h3: `> a⏎>⏎>
+                    // ###### $x$` lost its mark, its air and its line).
+                    if givenSize != nil || source.runs.first?[QuotedHeadingAttribute.self] != nil {
                         heading = HeadingLine(of: source)
                     }
                     attrIndex = end
@@ -2066,6 +2068,9 @@ enum BlockTextConverter {
                     let fallback = NSMutableAttributedString(attributedString: inlineFallback(
                         latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
                     line?.apply(to: fallback)
+                    // A heading's line and mark, the literal keeping its own
+                    // italic face (rev-h3: `> a⏎>⏎> ## $\badcmd$` lost both).
+                    heading?.apply(to: fallback, keepingFont: true)
                     result.append(fallback)
                 }
             }
@@ -2127,8 +2132,13 @@ enum BlockTextConverter {
             attributes = found
         }
 
-        func apply(to string: NSMutableAttributedString) {
-            string.addAttributes(attributes, range: NSRange(location: 0, length: string.length))
+        /// With `keepingFont`, all but the heading's font: a formula's
+        /// source drawn as an italic literal (it could not be typeset) keeps
+        /// its face and takes the heading's line and mark.
+        func apply(to string: NSMutableAttributedString, keepingFont: Bool = false) {
+            var laid = attributes
+            if keepingFont { laid[.font] = nil }
+            string.addAttributes(laid, range: NSRange(location: 0, length: string.length))
         }
     }
 

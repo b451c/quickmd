@@ -1062,6 +1062,53 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertNotNil(quoted.attribute(.attachment, at: start, effectiveRange: nil), "the formula opens the heading")
     }
 
+    /// A quoted heading's formula takes the heading's line and mark because
+    /// it is a heading's, at every level: an h6 is as large as the body's
+    /// text, so a size test left `> a⏎>⏎> ###### $x$` without its mark (a
+    /// Contents jump found nothing), its air and its line (8.10 pt; rev-h3).
+    /// A formula that does not typeset, drawn as its italic source, keeps
+    /// them too, in its own face. At several zooms: as tall as the heading
+    /// in text, line by line, and as its twin without the blank line.
+    func testEveryLevelsHeadingOfFormulasKeepsItsMarkAndLine() throws {
+        let math = MathRendering(inlineImage: { latex, _, size in
+                                    latex.contains("bad") ? nil : NSImage(size: NSSize(width: 2 * size, height: size))
+                                 },
+                                 displayHeight: { _, _, _ in 40 })
+        func measured(_ markdown: String, zoom: CGFloat) -> (heights: [CGFloat], lines: [CGFloat], string: NSAttributedString?) {
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom, contentWidth: 700,
+                                                       math: math)
+            let string = blocks.first.flatMap { measured.converted[$0.id] }
+            var lines: [CGFloat] = []
+            if let string, let layout = DrawnLines.laidOut(string, width: 700).layoutManager {
+                layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) {
+                    rect, _, _, _, _ in lines.append(rect.height)
+                }
+            }
+            return (measured.table.heights, lines, string)
+        }
+        for zoom in [1, 1.25, 1.5, 2] as [CGFloat] {
+            for level in 1...6 {
+                let hashes = String(repeating: "#", count: level), label = "h\(level) at \(zoom)"
+                let formula = measured("> a\n>\n> \(hashes) $x$", zoom: zoom)
+                let text = measured("> a\n>\n> \(hashes) a", zoom: zoom)
+                XCTAssertEqual(formula.heights, text.heights, label)
+                XCTAssertEqual(formula.lines, text.lines, label)
+                XCTAssertEqual(formula.heights, measured("> a\n> \(hashes) $x$", zoom: zoom).heights, label)
+                let string = try XCTUnwrap(formula.string, label)
+                let start = try XCTUnwrap(QuotedHeadings.start(of: 0, in: string), label)
+                XCTAssertNotNil(string.attribute(.attachment, at: start, effectiveRange: nil), label)
+            }
+            let literal = measured("> a\n>\n> ## $\\badcmd$", zoom: zoom)
+            XCTAssertEqual(literal.heights, measured("> a\n> ## $\\badcmd$", zoom: zoom).heights, "\(zoom)")
+            let string = try XCTUnwrap(literal.string)
+            let start = try XCTUnwrap(QuotedHeadings.start(of: 0, in: string), "\(zoom)")
+            XCTAssertNil(string.attribute(.attachment, at: start, effectiveRange: nil))
+            let font = try XCTUnwrap(string.attribute(.font, at: start, effectiveRange: nil) as? NSFont)
+            XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.italic), "the literal keeps its face")
+        }
+    }
+
     /// A jump to a quoted heading aims at its text, not at the air above it
     /// (`QuotedHeadings.landingLine`): from the aimed top to the heading's
     /// baseline is what it is for the same heading at the body's top (no
