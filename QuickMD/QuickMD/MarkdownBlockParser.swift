@@ -2408,7 +2408,7 @@ struct MarkdownBlockParser: Sendable {
 
     /// Whether `marker` (a line's text from its first `<`) starts a
     /// CommonMark HTML block of kind 1 (`<pre`, `<script`, `<style`,
-    /// `<textarea`) or 3-5 (`<?`, `<!` and a letter, `<![CDATA[`) that its
+    /// `<textarea`) or 3-5 (`<?`, `<!` and an upper-case letter, `<![CDATA[`) that its
     /// own line also ends: the line holds its end (any of `</pre>`,
     /// `</script>`, `</style>`, `</textarea>`; `?>`; `>`; `]]>`). Comments
     /// (kind 2) are `HTMLBlockSyntax.commentStart`'s.
@@ -2416,7 +2416,9 @@ struct MarkdownBlockParser: Sendable {
         if marker.hasPrefix("<?") { return marker.contains("?>") }
         if marker.hasPrefix("<![CDATA[") { return marker.contains("]]>") }
         if marker.hasPrefix("<!") {
-            guard let letter = marker.dropFirst(2).first, letter.isASCII, letter.isLetter else { return false }
+            // An upper-case letter (cmark-gfm, which GitHub runs; CommonMark
+            // 0.30 takes any): `1. <!x>⏎   2. b` is one paragraph (rev-p5).
+            guard let letter = marker.dropFirst(2).first, letter.isASCII, letter.isUppercase else { return false }
             return marker.contains(">")
         }
         let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()

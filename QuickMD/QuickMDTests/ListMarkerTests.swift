@@ -756,6 +756,10 @@ final class ListMarkerTests: XCTestCase {
             ("1. [ ]:\n   http://u\n   2. b", ["1. [ ]: http://u 2. b"]),
             ("1. [ ]: http://u\n   2. b", ["1. [ ]: http://u 2. b"]),
             ("- [  ]:\n  http://u\n  2. b", ["• [  ]: http://u 2. b"]),
+            // `<!` opens an HTML block only before an upper-case letter
+            // (cmark-gfm, rev-p5; CommonMark 0.30 takes any letter).
+            ("1. <!x>\n   2. b", ["1. <!x> 2. b"]),
+            ("1. <!doctype html>\n   2. b", ["1. <!doctype html> 2. b"]),
         ]
         for (markdown, expected) in joined {
             XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
