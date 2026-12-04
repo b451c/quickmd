@@ -900,6 +900,9 @@ struct MarkdownBlockParser: Sendable {
         // position in `blocks`: the item line's original line
         // (`ListOwners.headingItems`).
         var headingItems: [Int: Int] = [:]
+        // Those whose task box is no part of the title (`- [ ] ⏎  ===`), by
+        // position (`ListOwners.boxlessHeadingItems`).
+        var boxlessHeadingItems: Set<Int> = []
         // Where in `blocks` the definition lists stand (text rows that are
         // blocks of their own: `ListOwners.definitionLists`).
         var definitionLists: Set<Int> = []
@@ -1580,14 +1583,23 @@ struct MarkdownBlockParser: Sendable {
                Self.itemTextIsParagraph(textBuffer.last { $0.originalIndex == item.itemLine }?.line ?? line) {
                 let itemAt = textBuffer.lastIndex { $0.originalIndex == item.itemLine }
                 let itemLine = itemAt.map { textBuffer[$0].line } ?? line
+                // The title's lines from `start` on the item line. An empty
+                // item's first text is on the next line (`-⏎  a⏎  ---`).
+                let following = itemAt.map { textBuffer[($0 + 1)...].map(\.line) + [line] } ?? []
+                func title(from start: String.Index) -> [String] {
+                    ([String(itemLine[start...])] + following).filter { !Self.isBlank($0) }
+                }
                 // A task's title starts after its box, which the row draws
                 // (`- [ ] x⏎  ===` is "☐ x", rev-p5): as its item line's text.
-                let itemText = MarkdownRenderer.taskTextStart(itemLine)
-                    ?? MarkdownRenderer.itemMarkers(itemLine).last?.textStart ?? itemLine.startIndex
-                var parts = [String(itemLine[itemText...])]
-                if let itemAt { parts += textBuffer[(itemAt + 1)...].map(\.line) + [line] }
-                // An empty item's first text is on the next line (`-⏎  a⏎  ---`).
-                parts = parts.filter { !Self.isBlank($0) }
+                // Only when a title is left (rev-p6): `- [ ] ⏎  ===` is the h1
+                // "[ ]" under a bullet (markdown-it-py `<li><h1>[ ]</h1>`, the
+                // shape `- [ ]⏎  ===` has), never a box over an empty title.
+                let boxed = MarkdownRenderer.taskTextStart(itemLine).map(title(from:))
+                let boxless = boxed?.isEmpty == true
+                var parts = boxed ?? []
+                if parts.isEmpty {
+                    parts = title(from: MarkdownRenderer.itemMarkers(itemLine).last?.textStart ?? itemLine.startIndex)
+                }
                 var preceding = itemAt.map { Array(textBuffer[..<$0]) } ?? textBuffer
                 textBuffer.removeAll()
                 flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
@@ -1597,6 +1609,7 @@ struct MarkdownBlockParser: Sendable {
                 }
                 nesting.headingEndsParagraph()
                 headingItems[blocks.count] = item.itemLine
+                if boxless { boxlessHeadingItems.insert(blocks.count) }
                 blocks.append(.heading(index: blockIndex, level: underline.level,
                                        title: ReferenceLinks.inlinedHeading(Self.setextTitle(parts),
                                                                             definitions: referenceDefinitions,
@@ -2110,7 +2123,8 @@ struct MarkdownBlockParser: Sendable {
                           owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
                                              itemLevels: itemLevels,
                                              everyBlock: everyBlockOwner, definitionLists: definitionLists,
-                                             hidden: hiddenStarts, headingItems: headingItems))
+                                             hidden: hiddenStarts, headingItems: headingItems,
+                                             boxlessHeadingItems: boxlessHeadingItems))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
         for (id, line) in closingLines {
@@ -5816,6 +5830,11 @@ struct MarkdownBlockParser: Sendable {
         /// one, and its row is drawn from that layout
         /// (`MarkdownRenderer.itemHeadingRow`).
         var headingItems: [Int: Int] = [:]
+        /// The heading rows among `headingItems` whose item is a task with
+        /// no title after its box (`- [ ] ⏎  ===`): the title takes the box's
+        /// text ("[ ]"), so the row lays its item line out without the
+        /// white space that made it a task — a bullet, as `- [ ]⏎  ===` (rev-p6).
+        var boxlessHeadingItems: Set<Int> = []
     }
 
     /// Stands in for a non-text block when the ordered lists are worked
@@ -5900,7 +5919,11 @@ struct MarkdownBlockParser: Sendable {
                 if let parent = owners.itemParents[source] {
                     nestedItemRows.append((row: lines.count, parent: parent))
                 }
-                lines.append(allLines[source])
+                var itemLine = allLines[source]
+                if owners.boxlessHeadingItems.contains(position) {
+                    while itemLine.last == " " || itemLine.last == "\t" { itemLine.removeLast() }
+                }
+                lines.append(itemLine)
             } else {
                 let first = block.sourceLine >= 0 && block.sourceLine < allLines.count ? allLines[block.sourceLine] : ""
                 lines.append(String(first.prefix(while: { $0 == " " || $0 == "\t" })) + Self.blockStandIn)

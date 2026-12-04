@@ -357,9 +357,17 @@ final class HeadingsInItemsTests: XCTestCase {
     /// section around it copies the source as it is. The ATX form
     /// (`- [ ] # x`) is the task's text, as on GitHub.
     func testATaskItemsHeadingRowDrawsItsBoxThenTheTitle() throws {
+        // A box takes no title (rev-p6): `- [ ] ⏎  ===` is the h1 "[ ]" under
+        // a bullet, as `- [ ]⏎  ===` (markdown-it-py `<li><h1>[ ]</h1></li>`),
+        // never a box over an empty title (Contents, anchor and outline "").
         for (markdown, level, drawn, title) in [("- [ ] x\n  ===", 1, "☐ x", "x"),
                                                 ("- [x] done\n  ---", 2, "☑ done", "done"),
-                                                ("- [ ] a\n  b\n  ===", 1, "☐ a b", "a b")] {
+                                                ("- [ ] a\n  b\n  ===", 1, "☐ a b", "a b"),
+                                                ("- [ ] \n  b\n  ===", 1, "☐ b", "b"),
+                                                ("- [ ] \n  ===", 1, "• [ ]", "[ ]"),
+                                                ("- [x]\t\n  ---", 2, "• [x]", "[x]"),
+                                                ("1. [ ] \n   ===", 1, "1. [ ]", "[ ]"),
+                                                ("- [ ]\n  ===", 1, "• [ ]", "[ ]")] {
             let blocks = parse(markdown)
             XCTAssertEqual(blocks.count, 1, markdown)
             guard case .heading(level, _, 0) = blocks[0].content else {
@@ -378,6 +386,7 @@ final class HeadingsInItemsTests: XCTestCase {
             XCTAssertEqual(HeadingAnchors.headingId(forFragment: anchor,
                                                     in: HeadingAnchors.headings(of: blocks, renderer: renderer)), id)
         }
+        XCTAssertEqual(HeadingAnchors.headings(of: parse("- [ ] \n  ==="), renderer: renderer).map(\.text), ["[ ]"])
         let document = "# Top\n\n- [ ] x\n  ===\n\nafter"
         let blocks = parse(document)
         let entries = ToCEntry.entries(of: blocks)
