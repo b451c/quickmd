@@ -1895,6 +1895,9 @@ enum BlockTextConverter {
 
         let result = NSMutableAttributedString()
         var attrIndex = attributed.startIndex
+        // Whether the text holds right-to-left script, read once and only
+        // for a formula that does not typeset (`asSource`).
+        var holdsRightToLeft: Bool?
 
         for piece in InlineMathSegmenter.pieces(of: attributed) {
             switch piece.segment {
@@ -1939,6 +1942,40 @@ enum BlockTextConverter {
                     string.addAttribute(.writingDirection, value: direction,
                                         range: NSRange(location: 0, length: string.length))
                 }
+                // The source of a formula that does not typeset is LaTeX:
+                // it reads left to right wherever it stands, one embedding
+                // inside its text's (in Hebrew text "\foo{a}" read
+                // "foo{a}\": the backslash is neutral and took the text's
+                // side). Placed in the text's order as a whole. Only where
+                // the text holds right-to-left script: elsewhere nothing
+                // could turn it, and the string stays as it was.
+                // TextKit opens only the first of two embeddings that start
+                // on one character: a source that OPENS its text's
+                // right-to-left embedding (it leads an item's text, a line
+                // after a hard break) got the outer one alone on its first
+                // character — "foo{a}\" again. A left-to-right mark goes
+                // first there, in the outer embedding alone (a strong
+                // left-to-right character takes the inner level by itself);
+                // copy leaves it out (`layoutOnlyMark`).
+                func asSource(_ string: NSMutableAttributedString) {
+                    if holdsRightToLeft == nil {
+                        holdsRightToLeft = String(attributed.characters).unicodeScalars
+                            .contains(where: PrintedText.isStrongRightToLeft)
+                    }
+                    guard holdsRightToLeft == true, string.length > 0 else { return }
+                    if let direction, !direction.isEmpty,
+                       result.length == 0
+                        || result.attribute(.writingDirection, at: result.length - 1, effectiveRange: nil) as? [Int]
+                        != direction {
+                        let mark = NSMutableAttributedString(string: "\u{200E}",
+                                                             attributes: string.attributes(at: 0, effectiveRange: nil))
+                        mark.addAttribute(.layoutOnlyMark, value: true, range: NSRange(location: 0, length: 1))
+                        string.insert(mark, at: 0)
+                    }
+                    string.addAttribute(.writingDirection,
+                                        value: (direction ?? []) + [TextDirectionAttribute.leftToRightEmbedding],
+                                        range: NSRange(location: 0, length: string.length))
+                }
                 let mathFontSize = givenSize ?? inlineFormulaSize(textSize: textSize, fontScale: fontScale)
 
                 // A link's colour first (v1.16), then its text's ink (a note's).
@@ -1977,7 +2014,7 @@ enum BlockTextConverter {
                     let fallback = NSMutableAttributedString(attributedString: inlineFallback(
                         latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
                     line?.apply(to: fallback)
-                    inDirection(fallback)
+                    asSource(fallback)
                     result.append(fallback)
                 }
             }

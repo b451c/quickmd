@@ -881,6 +881,16 @@ enum DocumentCopyBuilder {
         return plain
     }
 
+    /// The characters the window holds for its layout only
+    /// (`NSAttributedString.Key.layoutOnlyMark`): not the document's text.
+    private static func removeLayoutMarks(from text: NSMutableAttributedString) {
+        var ranges: [NSRange] = []
+        text.enumerateAttribute(.layoutOnlyMark, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if value != nil { ranges.append(range) }
+        }
+        for range in ranges.reversed() { text.deleteCharacters(in: range) }
+    }
+
     private static func attributed(for piece: SelectionPiece) -> NSAttributedString {
         switch piece {
         case .text(let text):
@@ -888,6 +898,7 @@ enum DocumentCopyBuilder {
             holdEmptyLines(cleaned)
             // A note's ↩ is the view's way back, not the note's text (v1.17).
             FootnoteLinks.removeBackLinks(from: cleaned)
+            removeLayoutMarks(from: cleaned)
             trimBlankLines(cleaned)
             emptyWhitespaceLines(cleaned)
             collapseBlankLineRuns(cleaned)

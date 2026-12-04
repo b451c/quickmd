@@ -234,18 +234,48 @@ final class PrintedListTests: XCTestCase {
         }
     }
 
+    /// The same, each `Text` built by `text` (print's own: `PrintableMath.text`).
+    @MainActor
+    static func printedInk(_ block: MarkdownBlock,
+                           text: @escaping (AttributedString, CGFloat) -> Text) throws -> [InkLine] {
+        try autoreleasepool {
+            inkLines(try image(printed(block, background: .white, text: text)), background: .white)
+        }
+    }
+
+    /// The window's formulas at their size, drawing nothing: print's
+    /// placeholders draw nothing in a `Text` (the page draws each formula
+    /// over its placeholder, `PrintedFormula.inline`), so with these the two
+    /// drawings are the text's ink, every formula's room kept.
+    static let ghostMath: MathRendering = {
+        func ghost(_ image: NSImage?) -> NSImage? {
+            guard let image else { return nil }
+            let ghost = NSImage(size: image.size)
+            ghost.alignmentRect = image.alignmentRect
+            return ghost
+        }
+        var math = MathRendering(inlineImage: { ghost(MathRendering.swiftMath.inlineImage($0, $1, $2)) },
+                                 displayHeight: MathRendering.swiftMath.displayHeight)
+        math.inlineImageInColor = { latex, theme, size, color, ground in
+            ghost(MathRendering.swiftMath.inlineImageInColor?(latex, theme, size, color, ground))
+        }
+        return math
+    }()
+
     /// The block as the window lays it out and draws it: its AppKit string,
     /// paragraph styles and all, on the measurer's TextKit 1 stack
     /// (`lineFragmentPadding` 0, `TaskBoxLine.rule`), moved in by the
     /// window's list inset, in the page's column.
+    /// `math`: the formulas as the window draws them through that engine
+    /// (`BlockTextConverter.makeNSAttributedString`); nil, their source as text.
     static func screenInk(_ block: MarkdownBlock, background: NSColor = .white,
-                          threshold: Int = 48) throws -> [InkLine] {
-        try autoreleasepool { try drawnInWindow(block, background: background, threshold: threshold) }
+                          threshold: Int = 48, math: MathRendering? = nil) throws -> [InkLine] {
+        try autoreleasepool { try drawnInWindow(block, background: background, threshold: threshold, math: math) }
     }
 
     private static func drawnInWindow(_ block: MarkdownBlock, background: NSColor,
-                                      threshold: Int) throws -> [InkLine] {
-        let (layoutManager, container, storage, inset) = try windowLayout(block)
+                                      threshold: Int, math: MathRendering?) throws -> [InkLine] {
+        let (layoutManager, container, storage, inset) = try windowLayout(block, math: math)
         defer { withExtendedLifetime(storage) {} }
         let height = ceil(layoutManager.usedRect(for: container).height)
         let width = Int(column * scale), pixelHeight = Int(height * scale)
@@ -269,11 +299,15 @@ final class PrintedListTests: XCTestCase {
     /// less the window's list inset. Converted as the window converts it
     /// (`\.documentText`): a right-to-left text's embedding
     /// (`TextDirectionAttribute`) is not in the AppKit scope.
-    static func windowLayout(_ block: MarkdownBlock) throws
+    static func windowLayout(_ block: MarkdownBlock, math: MathRendering? = nil) throws
         -> (NSLayoutManager, NSTextContainer, NSTextStorage, inset: CGFloat) {
         guard case .text(let attributed) = block.content else { preconditionFailure("a text block") }
         let inset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: column)
-        let storage = NSTextStorage(attributedString: try NSAttributedString(attributed, including: \.documentText))
+        let converted = try math.map {
+            BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: true,
+                                                      theme: MarkdownTheme.cached(for: .light), fontScale: 1, math: $0)
+        } ?? NSAttributedString(attributed, including: \.documentText)
+        let storage = NSTextStorage(attributedString: converted)
         let layoutManager = NSLayoutManager()
         layoutManager.delegate = TaskBoxLine.rule
         let container = NSTextContainer(size: NSSize(width: column - inset, height: .greatestFiniteMagnitude))
@@ -1212,42 +1246,78 @@ final class PrintedListTests: XCTestCase {
         XCTAssertTrue(lines.allSatisfy { $0.text.characters.first == "\u{200F}" }, "a right-to-left mark first")
     }
 
-    /// Where a code span or a formula leads an item's text, the window's
-    /// direction and the one a `Text` takes from its first strong character
-    /// part: the window skips the code span or the formula
-    /// (`TextDirection.startsRightToLeft`), the `Text` reads the code's
-    /// letters (a formula's source is still text here; it becomes a picture
-    /// later, `PrintedFormula`). So print puts a mark in front exactly there
-    /// — a right-to-left one where the window embeds (`` `code` `` or `$w$`
-    /// then Hebrew), a left-to-right one where it does not (`` `קוד` `` then
-    /// English) — and every printed line starts and ends where the window's
-    /// does (the code spans; the window's formula is a picture of its own
-    /// size, so its lines are compared on the PDF board instead).
+    /// Where a code span leads an item's text, the window's direction and
+    /// the one a `Text` takes from its first strong character part: the
+    /// window skips the code span (`TextDirection.firstStrong`), the `Text`
+    /// reads the code's letters. So print puts a mark in front exactly there
+    /// — a right-to-left one where the window embeds (`` `code` `` then
+    /// Hebrew), a left-to-right one where it does not (`` `קוד` `` then
+    /// English). A formula is a picture to both (the source of one that does
+    /// not typeset is isolated in print, `PrintableMath.text`): no mark for
+    /// it (`$w$`, `$\foo{x}$` then Hebrew); a mark it is still needed for
+    /// (`$x$`, `` `קוד` ``, English) carries none of the formula's
+    /// attributes, so the formula's source stays its own — the segmenter
+    /// gives print every formula as written (rev-r1 on 06efca0: a mark that
+    /// took the first run's attributes joined the formula's run, and
+    /// "<RLM>$\foo{x}$" printed "$\foo{x}" with a stray "$" and the line
+    /// left to right). An inline image's placeholder ("[Image: alt]") is a
+    /// picture to the window and words to a `Text`: a right-to-left mark
+    /// before Hebrew. Every printed line starts and ends where the window's
+    /// does, formulas at their size (`ghostMath`: both draw the text's ink
+    /// only) — but the end of the line holding the source of `$\foo{x}$`:
+    /// print sets a source in `Text`'s own font, the window in the theme's
+    /// italic at the formula's size (an old difference, reported; the
+    /// source's place and direction: `RightToLeftPrintedItemTests
+    /// .testAPrintedFormulasSourceReadsLeftToRightInRightToLeftText`).
     @MainActor
     func testAPrintedItemLedByACodeSpanTakesTheWindowsDirection() throws {
-        let cases: [(markdown: String, mark: Character, embedded: Bool)] = [
-            ("- `code` \(Self.hebrew)\n", "\u{200F}", true),
-            ("- `קוד` \(Self.words)\n", "\u{200E}", false),
-            ("- $w$ \(Self.hebrew)\n", "\u{200F}", true),
+        let cases: [(markdown: String, mark: Character?, embedded: Bool, formulas: [String])] = [
+            ("- `code` \(Self.hebrew)\n", "\u{200F}", true, []),
+            ("- `קוד` \(Self.words)\n", "\u{200E}", false, []),
+            ("- $w$ \(Self.hebrew)\n", nil, true, ["w"]),
+            ("- $\\foo{x}$ \(Self.hebrew)\n", nil, true, ["\\foo{x}"]),
+            ("- $x$ `קוד` \(Self.words)\n", "\u{200E}", false, ["x"]),
+            // An inline image's placeholder: a picture to the window, words to a `Text`.
+            ("- ![alt](x.png) \(Self.hebrew)\n", "\u{200F}", true, []),
         ]
-        for (markdown, mark, embedded) in cases {
-            let label = String(markdown.prefix(10))
+        let sourceLine = 0   // `$\foo{x}$` leads its item: its source is on the first line
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        let palette = PrintPalette.standard(theme: MarkdownTheme.cached(for: .light))
+        for (markdown, mark, embedded, formulas) in cases {
+            let label = String(markdown.prefix(12))
             let blocks = PrintPreparation.printable(Self.parse(markdown))
             let block = try XCTUnwrap(blocks.first, label)
             guard case .text(let attributed) = block.content,
                   case .hanging(let hanging)? = PrintedText.pieces(of: attributed)?.first else {
                 XCTFail("one hung item: \(label)"); continue
             }
-            XCTAssertEqual(hanging.text.characters.first, mark, label)
+            let first = try XCTUnwrap(hanging.text.characters.first, label)
+            if let mark {
+                XCTAssertEqual(first, mark, label)
+                let run = try XCTUnwrap(hanging.text.runs.first, label)
+                XCTAssertNil(run[InlineFormulaAttribute.self], "the mark is no part of a formula: \(label)")
+                XCTAssertNil(run.link, "nor of a link: \(label)")
+            } else {
+                XCTAssertFalse(["\u{200E}", "\u{200F}"].contains(first), "no mark: \(label)")
+            }
             XCTAssertEqual(hanging.text.runs.contains { $0[TextDirectionAttribute.self] != nil }, embedded, label)
-            guard !markdown.contains("$") else { continue }
-            let paper = try Self.printedInk(block)
-            let window = try Self.screenInk(block)
+            let printed = InlineMathSegmenter.pieces(of: hanging.text).compactMap { piece -> String? in
+                if case .math(let latex) = piece.segment { return latex } else { return nil }
+            }
+            XCTAssertEqual(printed, formulas, "print typesets each formula as written: \(label)")
+            let paper = try Self.printedInk(block) { text, width in
+                PrintableMath.text(from: text, palette: palette, maxWidth: width)
+            }
+            let window = try Self.screenInk(block, math: Self.ghostMath)
             XCTAssertGreaterThan(window.count, 1, "\(label): the item wraps")
             XCTAssertEqual(paper.count, window.count, "\(label): as many lines as the window")
             for (index, (printed, drawn)) in zip(paper, window).enumerated() {
                 XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
                                "\(label) line \(index): where it starts")
+                if markdown.contains("foo"), index == sourceLine { continue }
                 XCTAssertEqual(printed.last?.upperBound ?? -1, drawn.last?.upperBound ?? -2, accuracy: 0.5,
                                "\(label) line \(index): where it ends")
             }
@@ -2076,6 +2146,8 @@ final class RightToLeftPrintedItemTests: XCTestCase {
     /// the box of a selection of that one character (`characterBounds(at:)`
     /// places a right-to-left run's characters in their logical order, as
     /// if they ran left to right; a selection's bounds are where they are).
+    /// The bidi controls print may add to a `Text` (marks, isolates): none
+    /// of them reaches the page's text (copy, search, a screen reader).
     @MainActor
     private func exportedCharacters(_ markdown: String) async throws -> [(character: Character, box: CGRect)] {
         let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
@@ -2084,6 +2156,11 @@ final class RightToLeftPrintedItemTests: XCTestCase {
         var characters: [(character: Character, box: CGRect)] = []
         for index in 0..<pdf.pageCount {
             guard let page = pdf.page(at: index), let text = page.string as NSString? else { continue }
+            let controls = (page.string ?? "").unicodeScalars.filter {
+                [0x200E, 0x200F, 0x061C].contains($0.value) || (0x2066...0x2069).contains($0.value)
+                    || (0x202A...0x202E).contains($0.value)
+            }
+            XCTAssertTrue(controls.isEmpty, "no bidi control in the page's text: \(markdown)")
             for offset in 0..<text.length {
                 guard let scalar = Unicode.Scalar(text.character(at: offset)),
                       !CharacterSet.whitespacesAndNewlines.contains(scalar),
@@ -2144,5 +2221,117 @@ final class RightToLeftPrintedItemTests: XCTestCase {
             let twinStart = twinLine.filter { $0.character.isLetter }.map(\.box.minX).min() ?? -1
             XCTAssertEqual(stop.box.minX, twinStart, accuracy: 1, "the text column: \(label)")
         }
+    }
+
+    /// The printed characters on the line of `character`'s first box.
+    private func line(of character: Character, in characters: [(character: Character, box: CGRect)])
+        -> [(character: Character, box: CGRect)] {
+        guard let box = characters.first(where: { $0.character == character })?.box else { return [] }
+        return characters.filter { abs($0.box.midY - box.midY) < box.height / 2 }
+    }
+
+    /// On paper too, every line after a hard break reads in its own
+    /// direction (as the window, `RightToLeftListItemTests
+    /// .testEveryLineAfterAHardBreakReadsInItsOwnDirection`): a `Text` is
+    /// ONE bidi paragraph, so print gives each part between breaks an
+    /// isolate of its own direction when they differ
+    /// (`PrintedText.leftToRight`). The Hebrew line: its full stop left of
+    /// its letters, its first word rightmost; the English line: its full
+    /// stop right of its letters, left to right. Items and notes, both
+    /// orders. No control character reaches the page's text.
+    @MainActor
+    func testEveryPrintedLineAfterAHardBreakReadsInItsOwnDirection() async throws {
+        let item = { (first: String, second: String) in "- \(first)<br>\(second)\n" }
+        let note = { (first: String, second: String) in "Cited[^1].\n\n[^1]: \(first)<br>\(second)\n" }
+        for (kind, document) in [("item", item), ("note", note)] {
+            for (first, second) in [("שלום עולם.", "hello world."), ("hello world.", "שלום עולם.")] {
+                let label = "\(kind) \(first.prefix(5))/\(second.prefix(5))"
+                let characters = try await exportedCharacters(document(first, second))
+                let hebrew = line(of: "ש", in: characters), english = line(of: "h", in: characters)
+                let hebrewLetters = hebrew.filter { $0.character.isLetter }.map(\.box)
+                let latinLetters = english.filter { $0.character.isLetter }.map(\.box)
+                guard let hebrewLeft = hebrewLetters.map(\.minX).min(), let latinRight = latinLetters.map(\.maxX).max(),
+                      let shin = hebrew.first(where: { $0.character == "ש" }), let ayin = hebrew.first(where: { $0.character == "ע" }),
+                      let h = english.first(where: { $0.character == "h" }), let w = english.first(where: { $0.character == "w" }),
+                      abs(shin.box.midY - h.box.midY) > shin.box.height / 2 else {
+                    XCTFail("two printed lines: \(label)"); continue
+                }
+                let hebrewStops = hebrew.filter { $0.character == "." }.map(\.box)
+                XCTAssertFalse(hebrewStops.isEmpty, label)
+                XCTAssertTrue(hebrewStops.allSatisfy { $0.maxX <= hebrewLeft + 0.5 }, "Hebrew: the full stop at the left: \(label)")
+                XCTAssertGreaterThan(shin.box.minX, ayin.box.minX, "Hebrew: its first word rightmost: \(label)")
+                let latinStop = try XCTUnwrap(english.filter { $0.character == "." }.map(\.box).max { $0.minX < $1.minX }, label)
+                XCTAssertGreaterThanOrEqual(latinStop.minX, latinRight - 0.5, "English: the full stop at the right: \(label)")
+                XCTAssertLessThan(h.box.minX, w.box.minX, "English: left to right: \(label)")
+            }
+        }
+    }
+
+    /// A formula that does not typeset, printed as its source, in Hebrew
+    /// text: no "$" printed (rev-r1 on 06efca0: a mark that took the first
+    /// run's attributes joined a leading formula's run — "$\foo{x}" with a
+    /// stray "$" at the left, the line left to right); the source reads left
+    /// to right — its backslash its leftmost glyph — and stands where the
+    /// text's reading puts it (`PrintableMath.text`): leading the item or a
+    /// line after a hard break, at the right end (an isolate: print sets an
+    /// item's direction itself); between two words, between them; the full
+    /// stop at the left end. Items and a paragraph. A paragraph, a quote and
+    /// a table cell of the natural direction LED by the source read left to
+    /// right, as the window's (`RightToLeftListItemTests
+    /// .testAFormulasSourceReadsLeftToRightInRightToLeftText`: TextKit's
+    /// first strong letter is the source's) — an embedding, not an isolate,
+    /// whose letters the `Text`'s direction counts too (an isolate turned
+    /// them right to left on paper only: the source at the right, the full
+    /// stop at the left). A left-to-right text prints its source as it did.
+    @MainActor
+    func testAPrintedFormulasSourceReadsLeftToRightInRightToLeftText() async throws {
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        let source = "\\foo{x}"
+        let cases: [(markdown: String, leads: Bool)] = [
+            ("- $\(source)$ שלום עולם.\n", true), ("- שלום $\(source)$ עולם.\n", false),
+            ("שלום $\(source)$ עולם.\n", false), ("- hello<br>$\(source)$ שלום עולם.\n", true),
+        ]
+        for (markdown, leads) in cases {
+            let characters = try await exportedCharacters(markdown)
+            XCTAssertFalse(characters.contains { $0.character == "$" }, "no $ printed: \(markdown)")
+            let printed = line(of: "ש", in: characters)
+            let code = printed.filter { $0.character.isASCII && $0.character != "." && !"•".contains($0.character) }
+            XCTAssertEqual(code.sorted { $0.box.minX < $1.box.minX }.map(\.character), Array(source),
+                           "the source left to right, its backslash leftmost: \(markdown)")
+            let first = try XCTUnwrap(printed.first { $0.character == "ש" }?.box, markdown)
+            let last = try XCTUnwrap(printed.first { $0.character == "ע" }?.box, markdown)
+            let stop = try XCTUnwrap(printed.filter { $0.character == "." }.map(\.box).min { $0.minX < $1.minX }, markdown)
+            let codeLeft = code.map(\.box.minX).min() ?? 0, codeRight = code.map(\.box.maxX).max() ?? 0
+            let hebrewLeft = printed.filter { !$0.character.isASCII && $0.character.isLetter }.map(\.box.minX).min() ?? 0
+            if leads {
+                XCTAssertGreaterThan(codeLeft, first.maxX, "leading: the source at the right end: \(markdown)")
+            } else {
+                XCTAssertGreaterThan(first.minX, codeRight, "the word before it on its right: \(markdown)")
+                XCTAssertLessThan(last.maxX, codeLeft, "the word after it on its left: \(markdown)")
+            }
+            XCTAssertLessThanOrEqual(stop.maxX, hebrewLeft + 0.5, "the full stop at the left end: \(markdown)")
+        }
+        for markdown in ["$\(source)$ שלום עולם.\n", "> $\(source)$ שלום עולם.\n",
+                         "| a |\n|---|\n| $\(source)$ שלום עולם. |\n"] {
+            let characters = try await exportedCharacters(markdown)
+            XCTAssertFalse(characters.contains { $0.character == "$" }, "no $ printed: \(markdown)")
+            let printed = line(of: "ש", in: characters)
+            let code = printed.filter { $0.character.isASCII && $0.character != "." }
+            XCTAssertEqual(code.sorted { $0.box.minX < $1.box.minX }.map(\.character), Array(source),
+                           "the source left to right, its backslash leftmost: \(markdown)")
+            let hebrew = printed.filter { !$0.character.isASCII && $0.character.isLetter }.map(\.box)
+            let stop = try XCTUnwrap(printed.filter { $0.character == "." }.map(\.box).max { $0.minX < $1.minX },
+                                     markdown)
+            XCTAssertLessThan(code.map(\.box.maxX).max() ?? .infinity, hebrew.map(\.minX).min() ?? -1,
+                              "led by the source: left to right, the source at the left end: \(markdown)")
+            XCTAssertGreaterThanOrEqual(stop.minX, (hebrew.map(\.maxX).max() ?? .infinity) - 0.5,
+                                        "the full stop at the right end: \(markdown)")
+        }
+        let english = try await exportedCharacters("- hello $\(source)$ world.\n")
+        let code = english.filter { "\\{}".contains($0.character) || ["f", "x"].contains($0.character) }
+        XCTAssertEqual(code.sorted { $0.box.minX < $1.box.minX }.first?.character, "\\", "left to right")
     }
 }

@@ -2639,7 +2639,9 @@ struct MarkdownRenderer: Sendable {
     /// The TEXT after the prefix reads in its own direction: when its first
     /// strong letter is right to left it is a right-to-left embedding inside
     /// the left-to-right paragraph (`TextDirectionAttribute`), so a Hebrew
-    /// sentence keeps its word order and its full stop at its left end.
+    /// sentence keeps its word order and its full stop at its left end; each
+    /// line after a hard break by its own first strong letter
+    /// (`TextDirection.embedRightToLeft`).
     private func applyHangingIndent(_ attr: inout AttributedString, indent: CGFloat,
                                     firstLineLead: CGFloat, hangWidth: CGFloat, prefixLength: Int,
                                     line: BodyLeading.Kind) {
@@ -3448,6 +3450,8 @@ struct MarkdownRenderer: Sendable {
         var attr = AttributedString(image.alt.isEmpty ? "[Image]" : "[Image: \(decodedText(image.alt))]")
         attr.setDualFont(size: scaled(14), italic: true, fonts: theme.fonts)
         attr.setDualForeground(theme.secondaryTextColor)
+        // A picture: neutral to the direction of the text around it.
+        attr[ImagePlaceholderAttribute.self] = true
         // No link for an embedded `data:` image: clicking it would hand a
         // multi-megabyte URL to the "Open link?" alert.
         if !InlineSyntaxScanner.isDataURI(image.url), let url = Self.linkURL(for: image.url) {

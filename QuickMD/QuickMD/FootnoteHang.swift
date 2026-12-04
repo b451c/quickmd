@@ -61,7 +61,8 @@ enum FootnoteHang {
     /// Each paragraph's TEXT reads in its own direction, as an item's does
     /// (`TextDirectionAttribute`): the first from after the number, every
     /// later one whole, a right-to-left embedding when its first strong
-    /// letter is right to left. The ↩ is part of the last paragraph's text:
+    /// letter is right to left (each line after a hard break by its own,
+    /// `TextDirection.embedRightToLeft`). The ↩ is part of the last paragraph's text:
     /// it ends the note where its reading ends.
     static func apply(to note: inout AttributedString, prefixLength: Int = 0, prefixWidth: CGFloat, hang: CGFloat) {
         let characters = note.characters

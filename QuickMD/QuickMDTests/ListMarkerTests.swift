@@ -1714,11 +1714,16 @@ final class RightToLeftListItemTests: XCTestCase {
         }
     }
 
-    /// Which text runs right to left — its FIRST STRONG letter decides
-    /// (`TextDirection.startsRightToLeft`): digits, punctuation, an emoji, a
-    /// code span and a formula are skipped; a link's text and emphasis are
-    /// text. Only the text after the marker carries the embedding, to the
-    /// paragraph's end; a text that starts left to right carries nothing.
+    /// Which text runs right to left — its FIRST STRONG character decides,
+    /// by the bidi rules (`TextDirection.firstStrong`): digits, punctuation,
+    /// an emoji, a code span, a formula and an inline image's placeholder
+    /// ("[Image: alt]": a picture) are skipped, and what an isolate encloses
+    /// (U+2066…U+2069) — an embedding's content (U+202A…U+202E) is text; a
+    /// link's text and emphasis are text; a right-to-left sign is strong (the
+    /// Hebrew maqaf, the Arabic question mark: bidi R, AL), a neutral one is
+    /// not (the Arabic comma: CS). Only the text after the marker carries
+    /// the embedding, to the paragraph's end; a text that starts left to
+    /// right carries nothing.
     func testOnlyATextWhoseFirstStrongLetterIsRightToLeftIsEmbedded() {
         let renderer = MarkdownRenderer(theme: theme(.compact), fontScale: 1)
         let cases: [(String, Bool)] = [
@@ -1727,6 +1732,14 @@ final class RightToLeftListItemTests: XCTestCase {
             ("- [שלום](https://example.com) world", true), ("- [world](https://example.com) שלום", false),
             ("- $x$ שלום", true), ("1. مرحبا", true), ("- [ ] שלום", true), ("- hello", false),
             ("- \u{200E}שלום", false), ("- \u{200F}hello", true),
+            // Isolates and embeddings, as the bidi rules read them.
+            ("- \u{2067}abc\u{2069} שלום", true), ("- \u{2066}שלום\u{2069} hello", false),
+            ("- \u{2068}abc\u{2069} \u{2067}x\u{2069} שלום", true), ("- \u{202B}hello\u{202C} שלום", false),
+            // Right-to-left signs; a neutral one.
+            ("- \u{05BE} hello", true), ("- \u{061F} hello", true), ("- \u{060C} hello", false),
+            ("- \u{060C} שלום", true),
+            // An inline image is a picture.
+            ("- ![alt text](x.png) שלום", true), ("- ![](x.png) שלום", true), ("- ![alt](x.png) hello", false),
         ]
         for (markdown, embedded) in cases {
             let item = renderer.render(markdown)
@@ -1752,6 +1765,151 @@ final class RightToLeftListItemTests: XCTestCase {
             }
         }
         XCTAssertTrue(string.contains("English later."))
+    }
+
+    /// A hard break (`<br>` or two trailing spaces: U+2028, where TextKit
+    /// ends a bidi paragraph) starts a line that reads in ITS OWN direction,
+    /// by its own first strong letter (`TextDirection.embedRightToLeft`): a
+    /// Hebrew line after an English one has its full stop at its LEFT end and
+    /// its first word rightmost; an English line after a Hebrew one has its
+    /// full stop at its RIGHT end and its words left to right. Items and
+    /// notes, both orders, both kinds of break; a line with no strong letter
+    /// reads as the line before it. One embedding from the first line's
+    /// letter to the paragraph's end (rev-r1 on 06efca0) turned an English
+    /// line after a Hebrew one (".hello world") and left a Hebrew line after
+    /// an English one left to right (its full stop at the right).
+    func testEveryLineAfterAHardBreakReadsInItsOwnDirection() throws {
+        let hebrew = "שלום עולם.", english = "hello world."
+        let documents: [(kind: String, make: (String, String, String) -> String)] = [
+            ("item", { first, second, lineBreak in "- \(first)\(lineBreak)\(second)\n" }),
+            ("note", { first, second, lineBreak in "Text[^1].\n\n[^1]: \(first)\(lineBreak)\(second)\n" }),
+        ]
+        for (kind, make) in documents {
+            for lineBreak in ["<br>", "  \n  "] {
+                for (first, second) in [(hebrew, english), (english, hebrew)] {
+                    let label = "\(kind) \(first.prefix(5))/\(second.prefix(5)) \(lineBreak == "<br>" ? "br" : "spaces")"
+                    let (blocks, measured) = rows(make(first, second, lineBreak), .compact, zoom: 1, width: 400)
+                    let string = try XCTUnwrap(blocks.last.flatMap { measured.converted[$0.id] }, label)
+                    let glyphs = Glyphs(string, width: 400)
+                    let text = glyphs.text
+                    var lines: [CGFloat] = []
+                    for line in [first, second] {
+                        let range = text.range(of: line)
+                        guard range.location != NSNotFound else { XCTFail("\(line): \(label)"); continue }
+                        let stop = NSMaxRange(range) - 1
+                        let letters = glyphs.ink(range).filter { $0 != stop }
+                        let xs = letters.map { glyphs.x[$0] }
+                        lines.append(glyphs.line[stop])
+                        if line == hebrew {
+                            XCTAssertLessThan(glyphs.x[stop], xs.min() ?? -1, "Hebrew: its full stop at the left: \(label)")
+                            XCTAssertGreaterThan(glyphs.x(of: "שלום", after: range.location),
+                                                 glyphs.x(of: "עולם", after: range.location),
+                                                 "Hebrew: its first word rightmost: \(label)")
+                        } else {
+                            XCTAssertGreaterThan(glyphs.x[stop], xs.max() ?? .infinity,
+                                                 "English: its full stop at the right: \(label)")
+                            XCTAssertLessThan(glyphs.x(of: "hello", after: range.location),
+                                              glyphs.x(of: "world", after: range.location),
+                                              "English: left to right: \(label)")
+                        }
+                    }
+                    XCTAssertEqual(Set(lines).count, 2, "two lines: \(label)")
+                }
+            }
+        }
+        // A line with no strong letter: the direction of the line before it.
+        let renderer = MarkdownRenderer(theme: theme(.compact), fontScale: 1)
+        for (markdown, embedded) in [("- שלום<br>123.", true), ("- hello<br>123.", false),
+                                     ("- שלום<br>hello<br>123.", false), ("- hello<br>שלום<br>123.", true),
+                                     ("- hello<br>123.<br>שלום", false)] {
+            let item = renderer.render(markdown)
+            let digits = try XCTUnwrap(item.characters.firstIndex(of: "1"), markdown)
+            XCTAssertEqual(item[digits..<item.characters.index(after: digits)].runs.first?[TextDirectionAttribute.self] != nil,
+                           embedded, markdown)
+        }
+    }
+
+    /// The source of a formula that does not typeset is LaTeX, shown as
+    /// text (`inlineFallback`): in Hebrew text it reads left to right too —
+    /// its backslash its leftmost glyph, its characters in their order — and
+    /// stands where the text's reading puts it: between two words, left of
+    /// the word before it and right of the word after it; leading an item's
+    /// text or a line after a hard break, at the right end, right of the
+    /// words after it (a left-to-right embedding inside the text's,
+    /// `makeNSAttributedString`; where the source opens the text's
+    /// embedding, behind a left-to-right mark TextKit needs there, which
+    /// copy leaves out). An item, a paragraph and a note. Before, the
+    /// backslash (a neutral) took the text's side: "foo{a}\". A text with
+    /// no right-to-left script carries no writing direction.
+    func testAFormulasSourceReadsLeftToRightInRightToLeftText() throws {
+        let source = "\\foo{a}"
+        let cases: [(markdown: String, leads: Bool)] = [
+            ("- שלום $\(source)$ עולם.", false), ("שלום $\(source)$ עולם.", false),
+            ("Text[^1].\n\n[^1]: שלום $\(source)$ עולם.", false),
+            ("- $\(source)$ שלום עולם.", true), ("- hello<br>$\(source)$ שלום עולם.", true),
+            ("Text[^1].\n\n[^1]: $\(source)$ שלום עולם.", true),
+        ]
+        // The window's string of a text with formulas (`makeNSAttributedString`;
+        // no engine: every formula is its source).
+        func converted(_ block: MarkdownBlock) -> NSAttributedString? {
+            guard case .text(let attributed) = block.content else { return nil }
+            return BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: true,
+                                                             theme: theme(.compact), fontScale: 1, math: .none)
+        }
+        for (markdown, leads) in cases {
+            let block = try XCTUnwrap(MarkdownBlockParser(theme: theme(.compact), fontScale: 1).parse(markdown).last,
+                                      markdown)
+            let string = try XCTUnwrap(converted(block), markdown)
+            let glyphs = Glyphs(string, width: 400)
+            let range = glyphs.text.range(of: source)
+            guard range.location != NSNotFound else { XCTFail("the source: \(markdown)"); continue }
+            let xs = (range.location..<NSMaxRange(range)).map { glyphs.x[$0] }
+            XCTAssertEqual(xs, xs.sorted(), "the source left to right, its backslash leftmost: \(markdown)")
+            if leads {
+                XCTAssertLessThan(glyphs.x(of: "שלום", after: NSMaxRange(range)), xs.min() ?? -1,
+                                  "leading: the words after it on its left: \(markdown)")
+            } else {
+                XCTAssertGreaterThan(glyphs.x(of: "שלום"), xs.max() ?? .infinity,
+                                     "the word before it on its right: \(markdown)")
+                XCTAssertLessThan(glyphs.x(of: "עולם"), xs.min() ?? -1, "the word after it on its left: \(markdown)")
+            }
+            // Copy: the document's characters, no mark of the layout's.
+            let copied = DocumentCopyBuilder.build([.text(string)]).plain
+            XCTAssertFalse(copied.contains("\u{200E}"), "no left-to-right mark copied: \(markdown)")
+            XCTAssertTrue(copied.contains(source + " שלום") || copied.contains(source + " עולם"), markdown)
+        }
+        let english = MarkdownBlockParser(theme: theme(.compact), fontScale: 1)
+            .parse("- hello $\(source)$ world.\n\nhello $\(source)$ world.")
+        XCTAssertEqual(english.count, 2)
+        for block in english {
+            let string = try XCTUnwrap(converted(block))
+            string.enumerateAttribute(.writingDirection, in: NSRange(location: 0, length: string.length)) { value, _, _ in
+                XCTAssertNil(value, "no writing direction in a left-to-right text: \(block.id)")
+            }
+            let glyphs = Glyphs(string, width: 400)
+            let range = glyphs.text.range(of: source)
+            let xs = (range.location..<NSMaxRange(range)).map { glyphs.x[$0] }
+            XCTAssertEqual(xs, xs.sorted(), "left to right: \(block.id)")
+        }
+        // A paragraph of the natural direction led by the source: TextKit's
+        // first strong letter is the source's (an embedding's letters count),
+        // so the paragraph reads left to right, as it did before — the source
+        // at the left end, the Hebrew words on its right, the full stop
+        // right of them. Print follows it (`RightToLeftPrintedItemTests
+        // .testAPrintedFormulasSourceReadsLeftToRightInRightToLeftText`).
+        let natural = "$\(source)$ שלום עולם."
+        let block = try XCTUnwrap(MarkdownBlockParser(theme: theme(.compact), fontScale: 1).parse(natural).last)
+        let glyphs = Glyphs(try XCTUnwrap(converted(block)), width: 400)
+        let range = glyphs.text.range(of: source)
+        XCTAssertNotEqual(range.location, NSNotFound, natural)
+        let xs = (range.location..<NSMaxRange(range)).map { glyphs.x[$0] }
+        XCTAssertEqual(xs, xs.sorted(), "the source left to right: \(natural)")
+        let hebrew = glyphs.text.range(of: "שלום עולם")
+        let stop = NSMaxRange(hebrew)
+        XCTAssertLessThan(xs.max() ?? .infinity, glyphs.ink(hebrew).map { glyphs.x[$0] }.min() ?? -1,
+                          "the source left of the words: \(natural)")
+        XCTAssertGreaterThan(glyphs.x[stop], glyphs.ink(hebrew).map { glyphs.x[$0] }.max() ?? .infinity,
+                             "the full stop at the right: \(natural)")
     }
 
     /// Select All and a drag through Hebrew and Arabic items highlight whole
@@ -1873,9 +2031,14 @@ final class RightToLeftListItemTests: XCTestCase {
         }
     }
 
-    /// Measured = drawn for the rows of those items and notes, in every
-    /// script, both spacings, 100 % and 125 %: the direction is in the
-    /// string the view and the measurer both lay out.
+    /// Measured = laid out for the rows of those items and notes, in every
+    /// script, both spacings, 100 % and 125 %. The view draws the
+    /// measurer's own string (`converted`), embedding and all, so this
+    /// cannot catch a direction the two would read differently — there is
+    /// one string (rev-r1: it passes by construction there). What it pins:
+    /// the measurer's TextKit stack and a text view lay that string out to
+    /// the same height — a writing direction changes no line's height or
+    /// break in either.
     func testTheMeasurerAgreesWithTheViewForRightToLeftItemsAndNotes() {
         for (name, words) in Self.scripts {
             for spacing in BodySpacing.allCases {

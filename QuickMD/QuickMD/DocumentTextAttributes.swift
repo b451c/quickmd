@@ -48,10 +48,13 @@ extension AttributeScopes {
 
 /// On the TEXT of a hanging paragraph — an item's or a note's after its
 /// marker, a later paragraph's, a definition's — whose first strong letter
-/// is right to left (`TextDirection.startsRightToLeft`), from there to the
-/// paragraph's end: a right-to-left embedding, TextKit's own writing
-/// direction attribute (the key IS `NSAttributedString.Key.writingDirection`,
-/// so the text view and the measurer lay it out with no step of ours).
+/// is right to left (`TextDirection.firstStrong`), from there to the
+/// paragraph's end or its next hard break (each line after a `<br>` or a
+/// two-space break decides by its own first strong letter,
+/// `TextDirection.embedRightToLeft`): a right-to-left embedding, TextKit's
+/// own writing direction attribute (the key IS
+/// `NSAttributedString.Key.writingDirection`, so the text view and the
+/// measurer lay it out with no step of ours).
 ///
 /// The paragraph stays left to right (`MarkdownRenderer.applyHangingIndent`,
 /// `FootnoteHang`): the marker, the hang, the nesting and the left-aligned
@@ -69,58 +72,113 @@ enum TextDirectionAttribute: AttributedStringKey {
     /// `NSWritingDirection.rightToLeft` as an embedding (`NSWritingDirectionFormatType`).
     static let rightToLeftEmbedding = [NSWritingDirection.rightToLeft.rawValue
                                        | NSWritingDirectionFormatType.embedding.rawValue]
+    /// `NSWritingDirection.leftToRight` as an embedding: one level inside
+    /// the embeddings a value lists before it (a formula's LaTeX source
+    /// shown as text, `BlockTextConverter.makeNSAttributedString`).
+    static let leftToRightEmbedding = NSWritingDirection.leftToRight.rawValue
+        | NSWritingDirectionFormatType.embedding.rawValue
+}
+
+extension NSAttributedString.Key {
+    /// A character the window's string holds for TextKit's layout only: a
+    /// left-to-right mark before a formula's source that opens a
+    /// right-to-left text (`BlockTextConverter.makeNSAttributedString`).
+    /// Not the document's: copy leaves it out (`DocumentCopyBuilder`).
+    static let layoutOnlyMark = NSAttributedString.Key("qmdLayoutOnlyMark")
+}
+
+/// On an inline image's placeholder text ("[Image: alt]",
+/// `MarkdownRenderer.tryParseImage`): it stands for a picture, so it is
+/// neutral to the direction of the text around it (`TextDirection`), as an
+/// image is. Not part of the AppKit scope.
+enum ImagePlaceholderAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "qmdImagePlaceholder"
 }
 
 enum TextDirection {
-    /// Whether `range` of `text` starts right to left: its FIRST STRONG
-    /// letter, in one pass over its characters (no regex, nothing allocated
-    /// per character) — a Hebrew, Arabic… letter or a right-to-left mark
-    /// before any left-to-right letter or left-to-right mark
-    /// (`PrintedText.isStrongRightToLeft`, the bidi classes print reads).
-    /// Neutral, skipped: digits, punctuation, spaces, symbols and an emoji
-    /// (not letters), a footnote reference's superscript number, a
-    /// picture's object character, and two kinds of runs whole — a code span
-    /// (its chip: the background colour only code spans carry) and a formula
-    /// (its LaTeX source, which the view draws as a picture). A link's text
-    /// and emphasis are text like any other: their letters decide (the
-    /// Markdown markers are gone by now; one left standing, a `*`, is
-    /// punctuation).
-    ///
-    /// Every item of every list pays for this scan, so it is built on what
-    /// is cheap in an `AttributedString` (measured per item, 2026-12-04): a
-    /// text with no right-to-left letter at all — nearly every item of a
-    /// left-to-right document — is answered by one pass over a plain copy of
-    /// its characters (a `String`: its scalars cost a few instructions each,
-    /// an attributed string's several hundred); only a text with one reads
-    /// the runs, on `text` itself (a slice's runs cost several times the
-    /// whole string's), and stops at the first strong letter.
-    static func startsRightToLeft(_ text: AttributedString, in range: Range<AttributedString.Index>) -> Bool {
-        guard String(text.characters[range]).unicodeScalars.contains(where: PrintedText.isStrongRightToLeft) else {
-            return false
-        }
+    /// Whether a run is neutral as a whole to the window's direction: a
+    /// code span (its chip: the background colour only code spans carry), a
+    /// formula (its LaTeX source, which the view draws as a picture) and an
+    /// inline image's placeholder (`ImagePlaceholderAttribute`).
+    static func isNeutral(_ run: AttributedString.Runs.Run) -> Bool {
+        run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+            || run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil
+            || run[ImagePlaceholderAttribute.self] != nil
+    }
+
+    /// The direction of `range` of `text`: its FIRST STRONG letter by the
+    /// bidi rules (`PrintedText.FirstStrongScan`: a Hebrew, Arabic… letter,
+    /// a right-to-left sign or mark against a left-to-right letter or mark;
+    /// an isolate's content left out), the neutral runs (`isNeutral`)
+    /// skipped whole: true right to left, false left to right, nil none.
+    /// Digits, punctuation, spaces, symbols and an emoji (no letters), a
+    /// footnote reference's superscript number and a picture's object
+    /// character are neutral too. A link's text and emphasis are text like
+    /// any other: their letters decide (the Markdown markers are gone by
+    /// now; one left standing, a `*`, is punctuation). The runs and the
+    /// scalars are read on `text` itself, never on a slice of it: a slice's
+    /// runs cost several times the whole string's.
+    static func firstStrong(_ text: AttributedString, in range: Range<AttributedString.Index>) -> Bool? {
         let scalars = text.unicodeScalars
+        var scan = PrintedText.FirstStrongScan()
         for run in text.runs {
             guard run.range.upperBound > range.lowerBound else { continue }
             guard run.range.lowerBound < range.upperBound else { break }
-            if run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
-                || run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil { continue }
+            if isNeutral(run) { continue }
             var index = max(run.range.lowerBound, range.lowerBound)
             let end = min(run.range.upperBound, range.upperBound)
             while index < end {
-                let scalar = scalars[index]
-                if PrintedText.isStrongRightToLeft(scalar) { return true }
-                if scalar.value == 0x200E || PrintedText.isLeftToRightLetter(scalar) { return false }
+                if let rightToLeft = scan.feed(scalars[index]) { return rightToLeft }
                 index = scalars.index(after: index)
             }
         }
-        return false
+        return nil
     }
 
-    /// `range` of `text` made a right-to-left embedding when it starts right
-    /// to left (`TextDirectionAttribute`); otherwise untouched.
+    /// `range` of `text` (a hanging paragraph's text) as the window reads
+    /// it: each part between hard breaks (`MarkdownRenderer.lineBreak`,
+    /// U+2028, which TextKit takes as the end of a bidi paragraph) by its
+    /// own first strong letter (`firstStrong`) — a right-to-left one made a
+    /// right-to-left embedding (`TextDirectionAttribute`), a left-to-right
+    /// one left as it is, one with no strong letter in the direction of the
+    /// part before it (the first: left to right). One embedding from the
+    /// first part's letter to the paragraph's end turned a later line's
+    /// English the wrong way ("- שלום<br>hello world." ended ".hello world").
+    ///
+    /// Every item of every list pays for this, so it is built on what is
+    /// cheap in an `AttributedString` (measured per item, 2026-12-04): a
+    /// text with no right-to-left character at all — nearly every item of a
+    /// left-to-right document — is answered by one pass over a plain copy
+    /// of its characters (a `String`: its scalars cost a few instructions
+    /// each, an attributed string's several hundred); only a text with one
+    /// reads the runs, and looks for hard breaks only when the copy has one.
     static func embedRightToLeft(_ text: inout AttributedString, _ range: Range<AttributedString.Index>) {
-        guard !range.isEmpty, startsRightToLeft(text, in: range) else { return }
-        text[range][TextDirectionAttribute.self] = TextDirectionAttribute.rightToLeftEmbedding
+        guard !range.isEmpty else { return }
+        let plain = String(text.characters[range])
+        guard plain.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft) else { return }
+        var parts: [Range<AttributedString.Index>] = []
+        if plain.contains(MarkdownRenderer.lineBreak) {
+            var start = range.lowerBound
+            while let found = text[start..<range.upperBound].range(of: MarkdownRenderer.lineBreak) {
+                parts.append(start..<found.lowerBound)
+                start = found.upperBound
+            }
+            parts.append(start..<range.upperBound)
+        } else {
+            parts = [range]
+        }
+        // Every part decided before anything is written: the characters
+        // never change, so the ranges stay the text's.
+        var previous = false
+        let embedded = parts.filter { part in
+            let rightToLeft = firstStrong(text, in: part) ?? previous
+            previous = rightToLeft
+            return rightToLeft && !part.isEmpty
+        }
+        for part in embedded {
+            text[part][TextDirectionAttribute.self] = TextDirectionAttribute.rightToLeftEmbedding
+        }
     }
 }
 

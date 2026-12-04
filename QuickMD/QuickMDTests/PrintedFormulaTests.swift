@@ -766,6 +766,45 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
+    /// In right-to-left link text the words before a formula stand on its
+    /// RIGHT, the words after it on its LEFT: its line joins the link's
+    /// words on the side they stand and ends with the formula where the
+    /// link ends or starts (`LinkUnderline.rightToLeft`), as a left-to-right
+    /// link's does, mirrored — `Text` stops a right-to-left run's line short
+    /// at its LEFT end, so the formula's reaches that much further toward the
+    /// words before it. A formula ending the link (in an item), starting it
+    /// and inside it (Hebrew paragraphs). Release took the logically earlier words
+    /// for the left side: a formula ending a Hebrew link left about a point
+    /// of gap toward the link's words (rev-r1 on 06efca0).
+    func testARightToLeftLinkFormulaIsUnderlinedTowardItsWords() async throws {
+        let cases: [(markdown: String, rightOfWord: Bool, before: Bool, after: Bool)] = [
+            ("- [שלום $x^2$](https://e.com/1) עוד", false, false, true),
+            ("טקסט [$y^2$ שלום](https://e.com/2) עוד.", true, true, false),
+            ("טקסט [שלום $z^2$ עולם](https://e.com/3) עוד.", false, true, true),
+        ]
+        let options = options()
+        for (markdown, rightOfWord, before, after) in cases {
+            let data = try await export(markdown + "\n", options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let pdfPage = try XCTUnwrap(pdf.page(at: 0))
+            let page = try XCTUnwrap(try pages(data).first)
+            // The link's word "שלום": its characters' boxes (a selection of
+            // each; PDFKit's find reads a right-to-left run in its own order).
+            let text = try XCTUnwrap(pdfPage.string) as NSString
+            let found = [text.range(of: "שלום"), text.range(of: "םולש")].first { $0.location != NSNotFound }
+                ?? NSRange(location: NSNotFound, length: 0)
+            XCTAssertNotEqual(found.location, NSNotFound, markdown)
+            let box = (found.location..<NSMaxRange(found)).compactMap {
+                pdfPage.selection(for: NSRange(location: $0, length: 1))?.bounds(for: pdfPage)
+            }.reduce(CGRect.null) { $0.union($1) }
+            let rect = try XCTUnwrap(placeholders(page).first, "\(markdown): the formula")
+            XCTAssertTrue(rightOfWord ? rect.minX > box.maxX - 1 : rect.maxX < box.minX + 1,
+                          "\(markdown): the formula where the reading puts it")
+            try assertUnderlined(page, formula: rect, beside: box, before: before, after: after, rightToLeft: true,
+                                 options: options, markdown)
+        }
+    }
+
     /// WHERE a linked formula is underlined follows the window's rule (the
     /// lead's ruling of 2026-12-03; ONE rule, `FittingMathAttachment
     /// .underlineTakesTextRows`, the window's and the page's): the window's
@@ -913,8 +952,8 @@ final class PrintedFormulaTests: XCTestCase {
     /// joined with no gap to the underlined words `before` / `after` it, or
     /// ending at the formula where there are none.
     private func assertUnderlined(_ page: CGPDFPage, formula: CGRect, beside box: CGRect, before: Bool, after: Bool,
-                                  options: ExportOptions, _ label: String, file: StaticString = #filePath,
-                                  line: UInt = #line) throws {
+                                  rightToLeft: Bool = false, options: ExportOptions, _ label: String,
+                                  file: StaticString = #filePath, line: UInt = #line) throws {
         let ground = options.palette.formulaPage
         func band(_ x0: CGFloat, _ x1: CGFloat) throws -> Raster {
             try raster(page, underlineStrip(of: box, from: x0, to: x1), background: ground)
@@ -953,9 +992,14 @@ final class PrintedFormulaTests: XCTestCase {
                 CGFloat(wordRows.filter { off(raster.pixel(x, $0)) < 0.1 }.count) / CGFloat(wordRows.count)
             }
         }
+        // `rightToLeft`: the link reads right to left — it starts at the
+        // formula's right and ends at its left, where the line stops short.
         if before {
             XCTAssertEqual(try columns(formula.minX - 3, formula.minX + 2).min() ?? 0, 1, accuracy: 0.01,
                            "\(label): joined on the left", file: file, line: line)
+        } else if rightToLeft {
+            XCTAssertEqual(try columns(formula.minX - 2, formula.minX + 0.75).max() ?? 1, 0, accuracy: 0.01,
+                           "\(label): ends with the formula, as words end their line", file: file, line: line)
         } else {
             XCTAssertEqual(try columns(formula.minX - 2.5, formula.minX - 0.25).max() ?? 1, 0, accuracy: 0.01,
                            "\(label): nothing left of the formula", file: file, line: line)
@@ -963,6 +1007,9 @@ final class PrintedFormulaTests: XCTestCase {
         if after {
             XCTAssertEqual(try columns(formula.maxX - 3, formula.maxX + 3).min() ?? 0, 1, accuracy: 0.01,
                            "\(label): joined on the right", file: file, line: line)
+        } else if rightToLeft {
+            XCTAssertEqual(try columns(formula.maxX + 0.25, formula.maxX + 2.5).max() ?? 1, 0, accuracy: 0.01,
+                           "\(label): nothing right of the formula", file: file, line: line)
         } else {
             XCTAssertEqual(try columns(formula.maxX - 0.75, formula.maxX + 2).max() ?? 1, 0, accuracy: 0.01,
                            "\(label): ends with the formula, as words end their line", file: file, line: line)

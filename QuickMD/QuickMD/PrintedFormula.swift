@@ -491,6 +491,9 @@ enum PrintedFormula {
         /// its text (on its line or not: `rect` asks the page).
         let followsUnderlined: Bool
         let precedesUnderlined: Bool
+        /// Whether the formula reads right to left where it stands
+        /// (`readsRightToLeft`): the text before it is then on its RIGHT.
+        let rightToLeft: Bool
         /// The size the formula is typeset at (`PrintedFormula.inline`): the
         /// window centres it on the cap height of the text font at that size.
         var formulaSize: CGFloat?
@@ -519,6 +522,46 @@ enum PrintedFormula {
             }
             followsUnderlined = start > text.startIndex && underlined(text.characters.index(before: start)..<start)
             precedesUnderlined = end < text.endIndex && underlined(end..<text.characters.index(after: end))
+            rightToLeft = Self.readsRightToLeft(in: text, from: start, to: end,
+                                                embedded: run[TextDirectionAttribute.self] != nil)
+        }
+
+        /// Whether the formula `start..<end` of `text` reads right to left,
+        /// by the bidi rule for a neutral (a picture is one: N1, N2): the
+        /// nearest strong characters before and after it on its line of the
+        /// source (from the hard break before it to the one after; other
+        /// formulas left out), where none stands the direction of its text;
+        /// when the two agree, theirs, else its text's. Its text's direction:
+        /// the window's right-to-left embedding (`TextDirectionAttribute`,
+        /// `embedded`: print gives that part of the `Text` the window's
+        /// direction, `PrintedText.leftToRight`), else the `Text`'s own (its
+        /// first strong character). Asked for a formula in link text only.
+        static func readsRightToLeft(in text: AttributedString, from start: AttributedString.Index,
+                                     to end: AttributedString.Index, embedded: Bool) -> Bool {
+            let base = embedded
+                || PrintedText.firstStrongIsRightToLeft(text[text.startIndex..<text.endIndex],
+                                                        skipping: PrintedText.isFormula) == true
+            func strong(_ scalar: Unicode.Scalar) -> Bool? {
+                if PrintedText.isStrongRightToLeft(scalar) { return true }
+                if scalar.value == 0x200E || PrintedText.isLeftToRightLetter(scalar) { return false }
+                return nil
+            }
+            let lineBreak = Unicode.Scalar(0x2028)!
+            var before: Bool?
+            for run in text[text.startIndex..<start].runs where !PrintedText.isFormula(run) {
+                for scalar in text[run.range].unicodeScalars {
+                    if scalar == lineBreak { before = nil } else if let found = strong(scalar) { before = found }
+                }
+            }
+            var after: Bool?
+            search: for run in text[end..<text.endIndex].runs where !PrintedText.isFormula(run) {
+                for scalar in text[run.range].unicodeScalars {
+                    if scalar == lineBreak { break search }
+                    if let found = strong(scalar) { after = found; break search }
+                }
+            }
+            let left = before ?? base, right = after ?? base
+            return left == right ? left : base
         }
 
         /// A formula's baseline in the rect it is drawn in (y up): its
@@ -566,19 +609,38 @@ enum PrintedFormula {
             }
             func rounded(_ y: CGFloat) -> CGFloat { height - (height - y).rounded() }
             let top = rounded(baseline + font.underlinePosition + font.underlineThickness)
-            let joinsBefore = followsUnderlined && text.contains {
-                $0.maxX > rect.minX - reach && $0.maxX <= rect.minX + 0.5
+            // The words on each side, as they stand on the line: in
+            // right-to-left text the words before the formula are on its
+            // right (`rightToLeft`). There PDFKit's boxes fall short of the
+            // words' ink by up to a glyph (`characterBounds` spans a
+            // character of a right-to-left run from its glyph's origin to
+            // the next one's, in the string's order: a word's outer glyph
+            // keeps only its origin — "שלום" ended 8 pt short of its ש), so
+            // the words are looked for one em further.
+            let sideReach = rightToLeft ? reach + font.pointSize : reach
+            let joinsLeft = (rightToLeft ? precedesUnderlined : followsUnderlined) && text.contains {
+                $0.maxX > rect.minX - sideReach && $0.maxX <= rect.minX + 0.5
             }
-            let joinsAfter = precedesUnderlined && text.contains {
-                $0.minX >= rect.maxX - 0.5 && $0.minX < rect.maxX + reach
+            let joinsRight = (rightToLeft ? followsUnderlined : precedesUnderlined) && text.contains {
+                $0.minX >= rect.maxX - 0.5 && $0.minX < rect.maxX + sideReach
             }
             // Where it meets the words' line it reaches half a point into it:
             // two edges meeting inside one pixel left it lighter (a seam at
             // 400 %). An opaque line drawn twice is no darker; a translucent
-            // one would be, so that one only meets the words'.
+            // one would be, so that one only meets the words'. `Text` stops a
+            // run's line `runEndInset` short of the run's END — its right in
+            // left-to-right text, its left in right-to-left text — so the
+            // line reaches that much further toward the words before it, and
+            // stops that much short where the formula ends the run.
             let overlap: CGFloat = color.cgColor.alpha >= 1 ? Self.joinOverlap : 0
-            let minX = joinsBefore ? rect.minX - Self.runEndInset - overlap : rect.minX
-            let maxX = joinsAfter ? rect.maxX + overlap : rect.maxX - Self.runEndInset
+            let minX: CGFloat, maxX: CGFloat
+            if rightToLeft {
+                minX = joinsLeft ? rect.minX - overlap : rect.minX + Self.runEndInset
+                maxX = joinsRight ? rect.maxX + Self.runEndInset + overlap : rect.maxX
+            } else {
+                minX = joinsLeft ? rect.minX - Self.runEndInset - overlap : rect.minX
+                maxX = joinsRight ? rect.maxX + overlap : rect.maxX - Self.runEndInset
+            }
             return CGRect(x: minX, y: top - thickness, width: max(0, maxX - minX), height: thickness)
         }
 
