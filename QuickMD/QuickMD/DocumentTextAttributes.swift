@@ -107,34 +107,78 @@ enum TextDirection {
             || run[ImagePlaceholderAttribute.self] != nil
     }
 
-    /// The direction of `range` of `text`: its FIRST STRONG letter by the
-    /// bidi rules (`PrintedText.FirstStrongScan`: a Hebrew, Arabic… letter,
-    /// a right-to-left sign or mark against a left-to-right letter or mark;
-    /// an isolate's content left out), the neutral runs (`isNeutral`)
-    /// skipped whole: true right to left, false left to right, nil none.
-    /// Digits, punctuation, spaces, symbols and an emoji (no letters), a
-    /// footnote reference's superscript number and a picture's object
-    /// character are neutral too. A link's text and emphasis are text like
-    /// any other: their letters decide (the Markdown markers are gone by
-    /// now; one left standing, a `*`, is punctuation). The runs and the
-    /// scalars are read on `text` itself, never on a slice of it: a slice's
-    /// runs cost several times the whole string's.
-    static func firstStrong(_ text: AttributedString, in range: Range<AttributedString.Index>) -> Bool? {
+    /// The direction of each of `parts` of `text` (in order, none
+    /// overlapping the next): its FIRST STRONG letter by the bidi rules
+    /// (`PrintedText.FirstStrongScan`: a Hebrew, Arabic… letter, a
+    /// right-to-left sign or mark against a left-to-right letter or mark; an
+    /// isolate's content left out), the neutral runs (`isNeutral`) skipped
+    /// whole: true right to left, false left to right, nil none. Digits,
+    /// punctuation, spaces, symbols and an emoji (no letters), a footnote
+    /// reference's superscript number and a picture's object character are
+    /// neutral too. A link's text and emphasis are text like any other:
+    /// their letters decide (the Markdown markers are gone by now; one left
+    /// standing, a `*`, is punctuation). The runs and the scalars are read on
+    /// `text` itself, never on a slice of it: a slice's runs cost several
+    /// times the whole string's. ONE walk over the runs for all the parts:
+    /// the scan starts afresh at each part and the runs before it are passed
+    /// once (asked part by part from the text's start, every part walked the
+    /// runs before it again: quadratic in the parts, rev-r2 2026-12-04).
+    static func firstStrong(_ text: AttributedString,
+                            inEachOf parts: [Range<AttributedString.Index>]) -> [Bool?] {
         let scalars = text.unicodeScalars
-        var scan = PrintedText.FirstStrongScan()
-        for run in text.runs {
-            guard run.range.upperBound > range.lowerBound else { continue }
-            guard run.range.lowerBound < range.upperBound else { break }
-            if isNeutral(run) { continue }
-            var index = max(run.range.lowerBound, range.lowerBound)
-            let end = min(run.range.upperBound, range.upperBound)
-            while index < end {
-                if let rightToLeft = scan.feed(scalars[index]) { return rightToLeft }
-                index = scalars.index(after: index)
+        let runs = text.runs
+        var first = runs.startIndex   // the first run that may reach into the next part
+        return parts.map { part in
+            while first < runs.endIndex, runs[first].range.upperBound <= part.lowerBound {
+                runs.formIndex(after: &first)
             }
+            var scan = PrintedText.FirstStrongScan()
+            var index = first
+            while index < runs.endIndex {
+                let run = runs[index]
+                guard run.range.lowerBound < part.upperBound else { break }
+                if !isNeutral(run) {
+                    var at = max(run.range.lowerBound, part.lowerBound)
+                    let end = min(run.range.upperBound, part.upperBound)
+                    while at < end {
+                        if let rightToLeft = scan.feed(scalars[at]) { return rightToLeft }
+                        at = scalars.index(after: at)
+                    }
+                }
+                runs.formIndex(after: &index)
+            }
+            return nil
         }
-        return nil
     }
+
+    /// The parts of `range` of `text` between its hard breaks
+    /// (`MarkdownRenderer.lineBreak`, the breaks themselves left out), found
+    /// in ONE pass over `plain` — the range's characters as a `String`, which
+    /// the callers hold already — each break's index reached by moving
+    /// forward from the last one, in scalars (a hard break is a grapheme of
+    /// its own, so every part is whole characters). A search per part on the
+    /// attributed string copied the rest of it each time: one item of 2 000
+    /// `<br>` parts took 6.6 s to parse instead of 0.49 s (rev-r2
+    /// 2026-12-04). The window's (`embedRightToLeft`) and print's
+    /// (`PrintedText.leftToRight`).
+    static func hardBreakParts(of text: AttributedString, in range: Range<AttributedString.Index>,
+                               plain: String) -> [Range<AttributedString.Index>] {
+        let scalars = text.unicodeScalars
+        var parts: [Range<AttributedString.Index>] = []
+        var start = range.lowerBound
+        var passed = 0   // scalars from `start` to the next break
+        for scalar in plain.unicodeScalars {
+            guard scalar == lineBreakScalar else { passed += 1; continue }
+            let found = scalars.index(start, offsetBy: passed)
+            parts.append(start..<found)
+            start = scalars.index(after: found)
+            passed = 0
+        }
+        parts.append(start..<range.upperBound)
+        return parts
+    }
+
+    private static let lineBreakScalar = MarkdownRenderer.lineBreak.unicodeScalars.first!
 
     /// `range` of `text` (a hanging paragraph's text) as the window reads
     /// it: each part between hard breaks (`MarkdownRenderer.lineBreak`,
@@ -153,29 +197,23 @@ enum TextDirection {
     /// of its characters (a `String`: its scalars cost a few instructions
     /// each, an attributed string's several hundred); only a text with one
     /// reads the runs, and looks for hard breaks only when the copy has one.
+    /// Linear in the parts: the breaks found in one pass over the copy
+    /// (`hardBreakParts`), every part's letter in one walk over the runs
+    /// (`firstStrong(_:inEachOf:)`).
     static func embedRightToLeft(_ text: inout AttributedString, _ range: Range<AttributedString.Index>) {
         guard !range.isEmpty else { return }
         let plain = String(text.characters[range])
         guard plain.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft) else { return }
-        var parts: [Range<AttributedString.Index>] = []
-        if plain.contains(MarkdownRenderer.lineBreak) {
-            var start = range.lowerBound
-            while let found = text[start..<range.upperBound].range(of: MarkdownRenderer.lineBreak) {
-                parts.append(start..<found.lowerBound)
-                start = found.upperBound
-            }
-            parts.append(start..<range.upperBound)
-        } else {
-            parts = [range]
-        }
+        let parts = plain.contains(MarkdownRenderer.lineBreak)
+            ? hardBreakParts(of: text, in: range, plain: plain) : [range]
         // Every part decided before anything is written: the characters
         // never change, so the ranges stay the text's.
         var previous = false
-        let embedded = parts.filter { part in
-            let rightToLeft = firstStrong(text, in: part) ?? previous
+        let embedded = zip(parts, firstStrong(text, inEachOf: parts)).filter { part, firstStrong in
+            let rightToLeft = firstStrong ?? previous
             previous = rightToLeft
             return rightToLeft && !part.isEmpty
-        }
+        }.map(\.0)
         for part in embedded {
             text[part][TextDirectionAttribute.self] = TextDirectionAttribute.rightToLeftEmbedding
         }

@@ -1895,7 +1895,6 @@ enum PrintableMath {
                     index = end
                 }
             case .math(let latex):
-                let start = index
                 // A formula in link text takes the link's colour, as on
                 // screen (v1.16), and the link's underline (v1.17): SwiftUI
                 // `Text` underlines no image, so the page draws it
@@ -1928,8 +1927,12 @@ enum PrintableMath {
                     // goes below. The formula is drawn over it as outlines.
                     result = result + Text(Image(nsImage: printed.image)).baselineOffset(-printed.descent)
                 } else {
-                    let source = Text(Self.printedSource(latex, attributed[start..<index], in: attributed,
-                                                         holdsRightToLeft: &holdsRightToLeft)).italic()
+                    // In the window's font: the theme's italic at the
+                    // formula's size (`inlineFallback`), so a line ends
+                    // where the window's does — `Text`'s own was the 13 pt
+                    // system italic, wider or narrower than the window's.
+                    let source = Text(Self.printedSource(latex, in: attributed, holdsRightToLeft: &holdsRightToLeft))
+                        .font(palette.fonts.swiftUI(size: fontSize, italic: true))
                     if let linkColor {
                         // Link-coloured and underlined like the screen's
                         // fallback (`inlineFallback(link:)`).
@@ -1945,29 +1948,25 @@ enum PrintableMath {
         return result
     }
 
-    /// The source of a formula that does not typeset (`latex`, the run
-    /// `formula` of `attributed`) as `text(from:)` prints it: LaTeX, left to
-    /// right wherever it stands. In text that holds right-to-left script
-    /// (`holdsRightToLeft`: read once per text) it is wrapped as the window
-    /// embeds it (`makeNSAttributedString`'s `asSource`). In a paragraph of
-    /// the natural direction a left-to-right EMBEDDING (U+202A…U+202C), as
-    /// the window's: its letters count for the paragraph's direction there
-    /// (TextKit's first strong letter) and so here ("$\foo{a}$ שלום." reads
-    /// left to right in both; an isolate turned it right to left on paper
-    /// only). In a paragraph the renderer made left to right (an item's, a
-    /// note's), whose `Text` print gives the window's direction itself
-    /// (`PrintedText.leftToRight`, reading every formula as neutral), an
-    /// ISOLATE (U+2066…U+2069): the `Text`'s first strong letter skips it
-    /// too (an embedding there turned "- $\foo{x}$ שלום." left to right).
-    private static func printedSource(_ latex: String, _ formula: AttributedSubstring,
-                                      in attributed: AttributedString,
+    /// The source of a formula that does not typeset (`latex`, in
+    /// `attributed`) as `text(from:)` prints it: LaTeX, left to right
+    /// wherever it stands. In text that holds right-to-left script
+    /// (`holdsRightToLeft`: read once per text) it is wrapped in a
+    /// left-to-right ISOLATE (U+2066…U+2069), so it reads left to right
+    /// inside and is NEUTRAL for its paragraph's direction, as a typeset
+    /// formula is (the lead's decision of 2026-12-04): the `Text`'s first
+    /// strong letter skips it, so "$\foo{a}$ שלום עולם." reads right to
+    /// left like "$y^2$ שלום עולם." — in a paragraph of the natural
+    /// direction as in one the renderer made left to right (an item's, a
+    /// note's: `PrintedText.leftToRight` reads every formula as neutral).
+    /// The window gives the same lines (`leadingSourcesAreNeutral`).
+    private static func printedSource(_ latex: String, in attributed: AttributedString,
                                       holdsRightToLeft: inout Bool?) -> String {
         if holdsRightToLeft == nil {
             holdsRightToLeft = String(attributed.characters).unicodeScalars.contains(where: PrintedText.isStrongRightToLeft)
         }
         guard holdsRightToLeft == true else { return latex }
-        let setsDirection = PrintedText.paragraphStyle(of: formula)?.baseWritingDirection == .leftToRight
-        return setsDirection ? "\u{2066}" + latex + "\u{2069}" : "\u{202A}" + latex + "\u{202C}"
+        return "\u{2066}" + latex + "\u{2069}"
     }
 }
 

@@ -1829,6 +1829,33 @@ final class RightToLeftListItemTests: XCTestCase {
         }
     }
 
+    /// One item of many hard-break parts costs linear time in the window
+    /// (the renderer's `embedRightToLeft`) and in print (`PrintedText.pieces`):
+    /// the breaks are found in one pass and every part's direction in one
+    /// walk over the runs (rev-r2 on 7f26df7: a search and a walk from the
+    /// text's start per part, 2 000 rich parts parsed in 6.6 s instead of
+    /// 0.49 s). Rich parts (a code span, bold, a link: several runs each)
+    /// and plain ones; Hebrew and English parts alternate, so print isolates
+    /// every part. A ratio at n and 8n (`CostScaling`), never the clock.
+    func testAnItemOfManyHardBreakPartsCostsLinearTime() {
+        let parser = MarkdownBlockParser(theme: theme(.compact), fontScale: 1)
+        for part in ["שלום `x` **עולם** [l](u) a<br>hello **world** b", "שלום עולם a<br>hello world b"] {
+            func item(_ n: Int) -> String { "- " + Array(repeating: part, count: n).joined(separator: "<br>") + "\n" }
+            let window = CostScaling.compare(small: 100, limit: 24) { n in
+                let markdown = item(n)
+                return { _ = parser.parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(window.ratio, 24, "window \(part.prefix(8)): \(window) (quadratic would be ~64×)")
+            let print = CostScaling.compare(small: 100, limit: 24) { n in
+                let texts = PrintPreparation.printable(parser.parse(item(n))).compactMap { block -> AttributedString? in
+                    if case .text(let attributed) = block.content { return attributed } else { return nil }
+                }
+                return { for text in texts { _ = PrintedText.pieces(of: text) } }
+            }
+            XCTAssertLessThanOrEqual(print.ratio, 24, "print \(part.prefix(8)): \(print) (quadratic would be ~64×)")
+        }
+    }
+
     /// The source of a formula that does not typeset is LaTeX, shown as
     /// text (`inlineFallback`): in Hebrew text it reads left to right too —
     /// its backslash its leftmost glyph, its characters in their order — and
@@ -1891,25 +1918,88 @@ final class RightToLeftListItemTests: XCTestCase {
             let xs = (range.location..<NSMaxRange(range)).map { glyphs.x[$0] }
             XCTAssertEqual(xs, xs.sorted(), "left to right: \(block.id)")
         }
-        // A paragraph of the natural direction led by the source: TextKit's
-        // first strong letter is the source's (an embedding's letters count),
-        // so the paragraph reads left to right, as it did before — the source
-        // at the left end, the Hebrew words on its right, the full stop
-        // right of them. Print follows it (`RightToLeftPrintedItemTests
+        // A paragraph, a quote, a heading, a table cell and a line after a
+        // hard break, of the natural direction and led by the source: the
+        // source is neutral for their direction, as a typeset formula is (the
+        // lead's decision of 2026-12-04, `leadingSourcesAreNeutral`): the
+        // words decide, so the line reads right to left — the source at the
+        // right end, the Hebrew words on its left, the full stop left of
+        // them, the source itself still left to right. Led by the source and
+        // an English word it reads left to right. Before, TextKit's first
+        // strong letter was the source's "f": every one read left to right.
+        // Find reads across the right-to-left mark that does it, and copy
+        // leaves it out. Print follows it (`RightToLeftPrintedItemTests
         // .testAPrintedFormulasSourceReadsLeftToRightInRightToLeftText`).
-        let natural = "$\(source)$ שלום עולם."
-        let block = try XCTUnwrap(MarkdownBlockParser(theme: theme(.compact), fontScale: 1).parse(natural).last)
-        let glyphs = Glyphs(try XCTUnwrap(converted(block)), width: 400)
-        let range = glyphs.text.range(of: source)
-        XCTAssertNotEqual(range.location, NSNotFound, natural)
-        let xs = (range.location..<NSMaxRange(range)).map { glyphs.x[$0] }
-        XCTAssertEqual(xs, xs.sorted(), "the source left to right: \(natural)")
-        let hebrew = glyphs.text.range(of: "שלום עולם")
-        let stop = NSMaxRange(hebrew)
-        XCTAssertLessThan(xs.max() ?? .infinity, glyphs.ink(hebrew).map { glyphs.x[$0] }.min() ?? -1,
-                          "the source left of the words: \(natural)")
-        XCTAssertGreaterThan(glyphs.x[stop], glyphs.ink(hebrew).map { glyphs.x[$0] }.max() ?? .infinity,
-                             "the full stop at the right: \(natural)")
+        let naturals: [(markdown: String, rightToLeft: Bool)] = [
+            ("$\(source)$ שלום עולם.", true), ("> $\(source)$ שלום עולם.", true),
+            ("# $\(source)$ שלום עולם.", true), ("| a |\n|---|\n| $\(source)$ שלום עולם. |", true),
+            ("hello<br>$\(source)$ שלום עולם.", true), ("$\(source)$ yes שלום עולם.", false),
+        ]
+        for (natural, rightToLeft) in naturals {
+            let blocks = MarkdownBlockParser(theme: theme(.compact), fontScale: 1).parse(natural)
+            let block = try XCTUnwrap(blocks.last, natural)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme(.compact), fontScale: 1,
+                                                       contentWidth: 400, math: MathRendering.none)
+            let string = try XCTUnwrap(measured.converted[block.id] ?? measured.tables[block.id]?.string, natural)
+            let glyphs = Glyphs(string, width: 400)
+            let range = glyphs.text.range(of: source)
+            guard range.location != NSNotFound else { XCTFail("the source: \(natural)"); continue }
+            let xs = (range.location..<NSMaxRange(range)).map { glyphs.x[$0] }
+            XCTAssertEqual(xs, xs.sorted(), "the source left to right: \(natural)")
+            let hebrew = glyphs.ink(glyphs.text.range(of: "שלום עולם")).map { glyphs.x[$0] }
+            let stop = glyphs.x(of: ".", after: range.location)
+            if rightToLeft {
+                XCTAssertGreaterThan(xs.min() ?? -1, hebrew.max() ?? .infinity, "the source at the right end: \(natural)")
+                XCTAssertLessThan(stop, hebrew.min() ?? -1, "the full stop at the left end: \(natural)")
+            } else {
+                XCTAssertLessThan(xs.max() ?? .infinity, hebrew.min() ?? -1, "the source at the left end: \(natural)")
+                XCTAssertGreaterThan(stop, hebrew.max() ?? .infinity, "the full stop at the right end: \(natural)")
+            }
+            XCTAssertEqual(searchMatchRanges(in: string, term: "\(source) " + (rightToLeft ? "שלום" : "yes")).count, 1,
+                           "Find reads across the mark: \(natural)")
+            let copied = DocumentCopyBuilder.build([.text(string)]).plain
+            XCTAssertFalse(copied.contains("\u{200F}"), "no right-to-left mark copied: \(natural)")
+        }
+    }
+
+    /// Find reads across the characters the window holds for its layout
+    /// only (`layoutOnlyMark`, `ReadText`): "שלום \foo" finds the source on
+    /// the line after a hard break in a Hebrew item (rev-r2 on 7f26df7: no
+    /// match, the left-to-right mark stood between the two), as does a
+    /// query across two adjacent sources; counted once
+    /// (`DocumentSearch.computeMatches`, the "n of m"), highlighted on both
+    /// words and the mark between them, nothing else; the focused match has
+    /// a rect. A mark right before a match stays out of its highlight. A
+    /// document's own U+200E is text: found as before.
+    func testFindReadsAcrossTheWindowsLayoutMarks() throws {
+        let cases: [(markdown: String, query: String, from: String, to: String)] = [
+            ("- שלום<br>$\\foo{a}$ עולם", "שלום \\foo", "שלום", "\\foo"),
+            ("- שלום $\\foo{a}$$\\baz{b}$ עולם", "a}\\baz", "a}", "\\baz"),
+            ("- $\\foo{a}$ שלום", "\\foo{a} שלום", "\\foo", "שלום"),
+            ("a\u{200E}b and c", "a\u{200E}b", "a", "b"),
+        ]
+        for (markdown, query, from, to) in cases {
+            let blocks = MarkdownBlockParser(theme: theme(.compact), fontScale: 1).parse(markdown)
+            let block = try XCTUnwrap(blocks.last, markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme(.compact), fontScale: 1,
+                                                       contentWidth: 400, math: MathRendering.none)
+            let string = try XCTUnwrap(measured.converted[block.id], markdown)
+            let text = string.string as NSString
+            let results = DocumentSearch.computeMatches(in: blocks, term: query, converted: measured.converted,
+                                                        theme: theme(.compact))
+            XCTAssertEqual(results.matchBlockIds, [block.id], "one match: \(markdown)")
+            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 10))
+            textView.textStorage?.setAttributedString(string)
+            applyNSSearchHighlight(in: textView, term: query, focusedOccurrence: 0)
+            let layoutManager = try XCTUnwrap(textView.layoutManager)
+            let start = text.range(of: from).location
+            let end = NSMaxRange(text.range(of: to, range: NSRange(location: start, length: text.length - start)))
+            let highlighted = (0..<text.length).filter {
+                layoutManager.temporaryAttribute(.backgroundColor, atCharacterIndex: $0, effectiveRange: nil) != nil
+            }
+            XCTAssertEqual(highlighted, Array(start..<end), "both words highlighted, nothing else: \(markdown)")
+            XCTAssertNotNil(textView.searchMatchRect(term: query, occurrence: 0), markdown)
+        }
     }
 
     /// Select All and a drag through Hebrew and Arabic items highlight whole

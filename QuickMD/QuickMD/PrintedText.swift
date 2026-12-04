@@ -354,12 +354,13 @@ enum PrintedText {
         guard plain.unicodeScalars.contains(where: isStrongRightToLeft) else { return text }
         // Parts in different directions need an embedding and a hard break.
         let embedded = text.runs.contains { $0[TextDirectionAttribute.self] != nil }
+        let whole = text.startIndex..<text.endIndex
         let parts = embedded && plain.contains(MarkdownRenderer.lineBreak)
-            ? hardBreakParts(of: text) : [text.startIndex..<text.endIndex]
+            ? TextDirection.hardBreakParts(of: text, in: whole, plain: plain) : [whole]
         // An empty part (two breaks in a row) has no direction: the one before it.
         var previous = false
-        let directions = parts.map { part in
-            if !part.isEmpty { previous = text[part].runs.contains { $0[TextDirectionAttribute.self] != nil } }
+        let directions = zip(parts, Self.embeddedParts(text, parts)).map { part, embedded in
+            if !part.isEmpty { previous = embedded }
             return previous
         }
         if directions.allSatisfy({ $0 == directions[0] }) {
@@ -382,16 +383,25 @@ enum PrintedText {
         return result
     }
 
-    /// The parts of `text` between its hard breaks (`MarkdownRenderer.lineBreak`).
-    private static func hardBreakParts(of text: AttributedString) -> [Range<AttributedString.Index>] {
-        var parts: [Range<AttributedString.Index>] = []
-        var start = text.startIndex
-        while let found = text[start...].range(of: MarkdownRenderer.lineBreak) {
-            parts.append(start..<found.lowerBound)
-            start = found.upperBound
+    /// Whether each of `parts` of `text` (in order, none overlapping the
+    /// next) holds the window's right-to-left embedding
+    /// (`TextDirectionAttribute`): one walk over the runs for all of them
+    /// (a slice's runs per part cost the text's again and again, rev-r2).
+    private static func embeddedParts(_ text: AttributedString,
+                                      _ parts: [Range<AttributedString.Index>]) -> [Bool] {
+        let runs = text.runs
+        var first = runs.startIndex   // the first run that may reach into the next part
+        return parts.map { part in
+            while first < runs.endIndex, runs[first].range.upperBound <= part.lowerBound {
+                runs.formIndex(after: &first)
+            }
+            var index = first
+            while index < runs.endIndex, runs[index].range.lowerBound < part.upperBound {
+                if runs[index][TextDirectionAttribute.self] != nil { return true }
+                runs.formIndex(after: &index)
+            }
+            return false
         }
-        parts.append(start..<text.endIndex)
-        return parts
     }
 
     /// `character` (a bidi mark or isolate print adds) in the look of the
@@ -579,7 +589,7 @@ enum PrintedText {
     /// (as `FootnoteHang` reads it): every typed use of the
     /// `ParagraphStyleAttribute` key warns that NSParagraphStyle is not
     /// Sendable (an error in the Swift 6 language mode).
-    static func paragraphStyle(of run: AttributedSubstring) -> NSParagraphStyle? {
+    private static func paragraphStyle(of run: AttributedSubstring) -> NSParagraphStyle? {
         guard let appKit = try? NSAttributedString(AttributedString(run), including: \.appKit),
               appKit.length > 0 else { return nil }
         return appKit.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle

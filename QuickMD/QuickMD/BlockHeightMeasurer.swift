@@ -1898,6 +1898,8 @@ enum BlockTextConverter {
         // Whether the text holds right-to-left script, read once and only
         // for a formula that does not typeset (`asSource`).
         var holdsRightToLeft: Bool?
+        // Where those sources are in `result` (`leadingSourcesAreNeutral`).
+        var sources: [NSRange] = []
 
         for piece in InlineMathSegmenter.pieces(of: attributed) {
             switch piece.segment {
@@ -2015,13 +2017,77 @@ enum BlockTextConverter {
                         latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
                     line?.apply(to: fallback)
                     asSource(fallback)
+                    if holdsRightToLeft == true, direction == nil {
+                        sources.append(NSRange(location: result.length, length: fallback.length))
+                    }
                     result.append(fallback)
                 }
             }
         }
 
+        leadingSourcesAreNeutral(result, sources: sources)
         if let leading { raiseLines(result, leading: leading) }
         return result
+    }
+
+    /// A formula's source is NEUTRAL for the direction of a paragraph of
+    /// the natural direction, as a typeset formula (a picture) is: in
+    /// "$\foo{a}$ שלום עולם." the words decide, and the line reads right to
+    /// left like "$y^2$ שלום עולם." (the lead's decision of 2026-12-04;
+    /// before, TextKit's first strong letter was the source's "f" and the
+    /// line read left to right). TextKit takes the first strong letter of
+    /// each line between hard breaks (an embedding's letters count; only an
+    /// isolate's would not, and an attribute makes no isolate), so where a
+    /// source comes before the first strong letter of its line and the line's
+    /// first strong letter outside its sources is right to left, a
+    /// right-to-left mark goes in front of the line's first source: outside
+    /// its left-to-right embedding, a layout-only character
+    /// (`layoutOnlyMark`: copy and Find leave it out). A line whose words
+    /// read left to right, or have no strong letter, is left as it is (its
+    /// source's letter already says left to right). Paragraphs that set their
+    /// own direction — an item's, a note's (`TextDirection`) — are not
+    /// touched. `sources`: the ranges of the sources in `string`, in order.
+    static func leadingSourcesAreNeutral(_ string: NSMutableAttributedString, sources: [NSRange]) {
+        guard !sources.isEmpty else { return }
+        let text = string.string as NSString
+        let breaks = CharacterSet(charactersIn: "\n\u{2028}\u{2029}")
+        var marks: [Int] = []
+        var decidedLine = -1
+        for source in sources {
+            let style = string.attribute(.paragraphStyle, at: source.location, effectiveRange: nil) as? NSParagraphStyle
+            guard (style?.baseWritingDirection ?? .natural) == .natural else { continue }
+            let before = text.rangeOfCharacter(from: breaks, options: .backwards,
+                                               range: NSRange(location: 0, length: source.location))
+            let lineStart = before.location == NSNotFound ? 0 : NSMaxRange(before)
+            guard lineStart != decidedLine else { continue }   // its line's first source decided
+            decidedLine = lineStart
+            let after = text.rangeOfCharacter(from: breaks, options: [],
+                                              range: NSRange(location: source.location,
+                                                             length: text.length - source.location))
+            let lineEnd = after.location == NSNotFound ? text.length : after.location
+            var scan = PrintedText.FirstStrongScan()
+            var sourceFirst = false
+            var offset = lineStart
+            var next = 0   // the first source not yet behind `offset`
+            for scalar in text.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart)).unicodeScalars {
+                while next < sources.count, NSMaxRange(sources[next]) <= offset { next += 1 }
+                let inSource = next < sources.count && NSLocationInRange(offset, sources[next])
+                offset += scalar.utf16.count
+                if inSource {
+                    if PrintedText.isLeftToRightLetter(scalar) { sourceFirst = true }
+                    continue
+                }
+                guard let rightToLeft = scan.feed(scalar) else { continue }
+                if rightToLeft && sourceFirst { marks.append(source.location) }
+                break
+            }
+        }
+        for location in marks.reversed() {
+            var attributes = string.attributes(at: location, effectiveRange: nil)
+            attributes[.writingDirection] = nil
+            attributes[.layoutOnlyMark] = true
+            string.insert(NSAttributedString(string: "\u{200F}", attributes: attributes), at: location)
+        }
     }
 
     /// The raised half of the spacing's line (`BodyLeading`): every

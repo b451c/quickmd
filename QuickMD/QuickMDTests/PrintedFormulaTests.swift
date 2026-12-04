@@ -805,6 +805,47 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
+    /// Where the link's words read against the formula's direction, the join
+    /// is decided by the direction of the RUN of text beside the formula
+    /// (`LinkUnderline.Reading.runBefore` / `.runAfter`): `Text` stops a
+    /// run's line short at the run's END. " hello" in a Hebrew item (the
+    /// formula right to left, the run on its left left to right) ends at its
+    /// right, facing the formula; "שלום " in an English item (the formula
+    /// left to right, the space after the word left to right with its text)
+    /// too, and its word's boxes fall short (looked for an em further). The
+    /// joins have no gap; the formula's other end is as its own direction
+    /// gives. rev-r2 on 7f26df7: half a point of gap in the first, a whole
+    /// point in the second (decided by the formula's direction). The lead's
+    /// mirror, "- hello [$x^2$ שלום](u) world.", had no gap and has none.
+    func testALinkFormulaJoinsWordsThatReadAgainstIt() async throws {
+        let cases: [(markdown: String, word: String, before: Bool, after: Bool, rightToLeft: Bool)] = [
+            ("- שלום [$x^2$ hello](https://e.com/5) עוד.", "hello", true, false, true),
+            ("- hello [שלום $x^2$](https://e.com/6) world.", "שלום", true, false, false),
+            ("- hello [$x^2$ שלום](https://e.com/9) world.", "שלום", false, true, false),
+        ]
+        let options = options()
+        for (markdown, word, before, after, rightToLeft) in cases {
+            let data = try await export(markdown + "\n", options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let pdfPage = try XCTUnwrap(pdf.page(at: 0))
+            let page = try XCTUnwrap(try pages(data).first)
+            // The link's word: its characters' boxes (PDFKit's find reads a
+            // right-to-left run in its own order).
+            let text = try XCTUnwrap(pdfPage.string) as NSString
+            let found = [text.range(of: word), text.range(of: String(word.reversed()))]
+                .first { $0.location != NSNotFound } ?? NSRange(location: NSNotFound, length: 0)
+            XCTAssertNotEqual(found.location, NSNotFound, markdown)
+            let box = (found.location..<NSMaxRange(found)).compactMap {
+                pdfPage.selection(for: NSRange(location: $0, length: 1))?.bounds(for: pdfPage)
+            }.reduce(CGRect.null) { $0.union($1) }
+            let rect = try XCTUnwrap(placeholders(page).first, "\(markdown): the formula")
+            XCTAssertTrue(before ? rect.minX > box.maxX - 1 : rect.maxX < box.minX + 1,
+                          "\(markdown): the word on the side it joins")
+            try assertUnderlined(page, formula: rect, beside: box, before: before, after: after,
+                                 rightToLeft: rightToLeft, options: options, markdown)
+        }
+    }
+
     /// WHERE a linked formula is underlined follows the window's rule (the
     /// lead's ruling of 2026-12-03; ONE rule, `FittingMathAttachment
     /// .underlineTakesTextRows`, the window's and the page's): the window's

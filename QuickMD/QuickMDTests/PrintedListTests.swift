@@ -1264,10 +1264,11 @@ final class PrintedListTests: XCTestCase {
     /// picture to the window and words to a `Text`: a right-to-left mark
     /// before Hebrew. Every printed line starts and ends where the window's
     /// does, formulas at their size (`ghostMath`: both draw the text's ink
-    /// only) — but the end of the line holding the source of `$\foo{x}$`:
-    /// print sets a source in `Text`'s own font, the window in the theme's
-    /// italic at the formula's size (an old difference, reported; the
-    /// source's place and direction: `RightToLeftPrintedItemTests
+    /// only), the line holding the source of `$\foo{x}$` too: print sets a
+    /// source in the window's font, the theme's italic at the formula's size
+    /// (until round 4 of 1.17 in `Text`'s own 13 pt system italic, and that
+    /// line ended elsewhere; the source's place and direction:
+    /// `RightToLeftPrintedItemTests
     /// .testAPrintedFormulasSourceReadsLeftToRightInRightToLeftText`).
     @MainActor
     func testAPrintedItemLedByACodeSpanTakesTheWindowsDirection() throws {
@@ -1280,7 +1281,6 @@ final class PrintedListTests: XCTestCase {
             // An inline image's placeholder: a picture to the window, words to a `Text`.
             ("- ![alt](x.png) \(Self.hebrew)\n", "\u{200F}", true, []),
         ]
-        let sourceLine = 0   // `$\foo{x}$` leads its item: its source is on the first line
         let fonts = MathFontsBundle.overrideURL
         MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
@@ -1317,7 +1317,6 @@ final class PrintedListTests: XCTestCase {
             for (index, (printed, drawn)) in zip(paper, window).enumerated() {
                 XCTAssertEqual(printed.first?.lowerBound ?? -1, drawn.first?.lowerBound ?? -2, accuracy: 0.5,
                                "\(label) line \(index): where it starts")
-                if markdown.contains("foo"), index == sourceLine { continue }
                 XCTAssertEqual(printed.last?.upperBound ?? -1, drawn.last?.upperBound ?? -2, accuracy: 0.5,
                                "\(label) line \(index): where it ends")
             }
@@ -2275,14 +2274,17 @@ final class RightToLeftPrintedItemTests: XCTestCase {
     /// text's reading puts it (`PrintableMath.text`): leading the item or a
     /// line after a hard break, at the right end (an isolate: print sets an
     /// item's direction itself); between two words, between them; the full
-    /// stop at the left end. Items and a paragraph. A paragraph, a quote and
-    /// a table cell of the natural direction LED by the source read left to
-    /// right, as the window's (`RightToLeftListItemTests
-    /// .testAFormulasSourceReadsLeftToRightInRightToLeftText`: TextKit's
-    /// first strong letter is the source's) — an embedding, not an isolate,
-    /// whose letters the `Text`'s direction counts too (an isolate turned
-    /// them right to left on paper only: the source at the right, the full
-    /// stop at the left). A left-to-right text prints its source as it did.
+    /// stop at the left end. Items and a paragraph. A paragraph, a quote, a
+    /// heading and a table cell of the natural direction LED by the source
+    /// read right to left too: the source is neutral for their direction, as
+    /// a typeset formula is (the lead's decision of 2026-12-04: an isolate
+    /// everywhere, the `Text`'s first strong letter skips it) — the source
+    /// at the right end, the full stop at the left, as the window's
+    /// (`RightToLeftListItemTests
+    /// .testAFormulasSourceReadsLeftToRightInRightToLeftText`); led by the
+    /// source and an English word, left to right (the words decide). Before,
+    /// these read left to right on paper and in the window, as the source's
+    /// "f" said. A left-to-right text prints its source as it did.
     @MainActor
     func testAPrintedFormulasSourceReadsLeftToRightInRightToLeftText() async throws {
         let fonts = MathFontsBundle.overrideURL
@@ -2314,21 +2316,29 @@ final class RightToLeftPrintedItemTests: XCTestCase {
             }
             XCTAssertLessThanOrEqual(stop.maxX, hebrewLeft + 0.5, "the full stop at the left end: \(markdown)")
         }
-        for markdown in ["$\(source)$ שלום עולם.\n", "> $\(source)$ שלום עולם.\n",
-                         "| a |\n|---|\n| $\(source)$ שלום עולם. |\n"] {
+        let naturals: [(markdown: String, rightToLeft: Bool)] = [
+            ("$\(source)$ שלום עולם.\n", true), ("> $\(source)$ שלום עולם.\n", true),
+            ("# $\(source)$ שלום עולם.\n", true), ("| a |\n|---|\n| $\(source)$ שלום עולם. |\n", true),
+            ("$\(source)$ yes שלום עולם.\n", false),
+        ]
+        for (markdown, rightToLeft) in naturals {
             let characters = try await exportedCharacters(markdown)
             XCTAssertFalse(characters.contains { $0.character == "$" }, "no $ printed: \(markdown)")
             let printed = line(of: "ש", in: characters)
-            let code = printed.filter { $0.character.isASCII && $0.character != "." }
+            let code = printed.filter { Set(source).contains($0.character) }
             XCTAssertEqual(code.sorted { $0.box.minX < $1.box.minX }.map(\.character), Array(source),
                            "the source left to right, its backslash leftmost: \(markdown)")
             let hebrew = printed.filter { !$0.character.isASCII && $0.character.isLetter }.map(\.box)
-            let stop = try XCTUnwrap(printed.filter { $0.character == "." }.map(\.box).max { $0.minX < $1.minX },
-                                     markdown)
-            XCTAssertLessThan(code.map(\.box.maxX).max() ?? .infinity, hebrew.map(\.minX).min() ?? -1,
-                              "led by the source: left to right, the source at the left end: \(markdown)")
-            XCTAssertGreaterThanOrEqual(stop.minX, (hebrew.map(\.maxX).max() ?? .infinity) - 0.5,
-                                        "the full stop at the right end: \(markdown)")
+            let stop = try XCTUnwrap(printed.first { $0.character == "." }?.box, markdown)
+            let codeLeft = code.map(\.box.minX).min() ?? -1, codeRight = code.map(\.box.maxX).max() ?? .infinity
+            let hebrewLeft = hebrew.map(\.minX).min() ?? .infinity, hebrewRight = hebrew.map(\.maxX).max() ?? -1
+            if rightToLeft {
+                XCTAssertGreaterThan(codeLeft, hebrewRight - 0.5, "the source at the right end: \(markdown)")
+                XCTAssertLessThanOrEqual(stop.maxX, hebrewLeft + 0.5, "the full stop at the left end: \(markdown)")
+            } else {
+                XCTAssertLessThan(codeRight, hebrewLeft, "the words decide: the source at the left end: \(markdown)")
+                XCTAssertGreaterThanOrEqual(stop.minX, hebrewRight - 0.5, "the full stop at the right end: \(markdown)")
+            }
         }
         let english = try await exportedCharacters("- hello $\(source)$ world.\n")
         let code = english.filter { "\\{}".contains($0.character) || ["f", "x"].contains($0.character) }
