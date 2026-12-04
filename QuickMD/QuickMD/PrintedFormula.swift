@@ -116,6 +116,7 @@ enum PrintedFormula {
         }
         var underline = underline
         underline?.formulaSize = fontSize
+        underline?.formula = latex
         overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size,
                                                  key: FormulaKey(latex: latex, size: fontSize, ink: color,
                                                                  ground: background, column: 0),
@@ -466,27 +467,21 @@ enum PrintedFormula {
     ///   right before them ends at its edge, and one that ends the link's
     ///   run on its line ends 1 pt early, as words would; where it meets
     ///   the words' line it reaches `joinOverlap` into it;
-    /// - WHICH line by the window's own class
-    ///   (`FittingMathAttachment.underlineClass`, one rule, two callers), in
-    ///   points against the font's metrics, with the formula placed as the
-    ///   window places it (centred on the cap height, `bottomAboveBaseline`):
-    ///   the words' rows when it reaches no deeper than the text's descender
-    ///   and its line reaches the underline's position; the words' line,
-    ///   level and cut at its ink, when it ends just under that line beside
-    ///   the words; else just under the formula's OWN ink, as thick as the
-    ///   font's underline. At 14 pt ϕ(n) and y² keep the words' rows; p_n²
-    ///   keeps them level; a fraction or a sum with limits drops.
-    /// - Under its own ink (the window's `UnderlineLook.own`): on the
-    ///   whole-point row under the formula's ink (`PrintedInk`) — never at
-    ///   its line's bottom, which a deeper neighbour sets —, and none where
-    ///   that row would cover other ink (a neighbour formula, the next
-    ///   line's glyphs). Paper is judged on its own geometry (rev-u1): the
-    ///   page has room under a block's last line, where the window's line
-    ///   ends at the formula's ink.
-    /// - The level line (the window's `UnderlineLook.level`): the words'
-    ///   rows cut at the formula's ink with half a point of air; a piece
-    ///   inside it shorter than a quarter of the font size left out, one at
-    ///   its edge kept where it joins the words.
+    /// - WHICH line is the window's look (`FittingMathAttachment.underlineLook`,
+    ///   one rule, two callers; the lead's rule of 2026-12-04, round 5),
+    ///   chosen in ems from the same reading of the formula's ink
+    ///   (`FittingMathAttachment.EmInk`, kept per formula: the window's,
+    ///   where it read it first) with the formula placed as the window
+    ///   places it (centred on the cap height, `bottomAboveBaseline`), and
+    ///   the line's context read off the page (`UnderlineContext`: paper is
+    ///   Compact, no raise): the words' rows, whole or cut around the ink;
+    ///   the formula's own line under its ink; else the release's line.
+    /// - Always over at least half the formula's width: a cut that would
+    ///   keep less draws the line whole (`FittingMathAttachment.keepsHalf`).
+    /// - Cut where the formula's ink lies INSIDE the line's rows (the
+    ///   window's rule, rev-u2), half a point of air each way; a piece shorter
+    ///   than a quarter em left out, one at its edge kept where it joins
+    ///   the words.
     /// - A printed line is the text and formulas on the formula's baseline
     ///   that run into one another with no gap wider than `reach` (a table
     ///   row's cells are separate lines, as the window's cells are).
@@ -498,9 +493,20 @@ enum PrintedFormula {
         /// its text (on its line or not: `rect` asks the page).
         let followsUnderlined: Bool
         let precedesUnderlined: Bool
+        /// A hard break follows the formula in its paragraph: the next
+        /// printed line is the paragraph's (the window's
+        /// `nextTakesUnderline`).
+        let breakFollows: Bool
+        /// The characters with ink that follow the formula in its paragraph
+        /// (up to a hard break; formulas aside): more than its printed line
+        /// holds after it, and the paragraph goes on on the next line.
+        let charactersFollowing: Int
         /// The size the formula is typeset at (`PrintedFormula.inline`): the
         /// window centres it on the cap height of the text font at that size.
         var formulaSize: CGFloat?
+        /// The formula's source (`PrintedFormula.inline`): its ink is read
+        /// once per formula, shared with the window.
+        var formula = ""
 
         /// The run of underlined text `Text` stops short of its end, measured.
         static let runEndInset: CGFloat = 1
@@ -526,7 +532,24 @@ enum PrintedFormula {
             }
             followsUnderlined = start > text.startIndex && underlined(text.characters.index(before: start)..<start)
             precedesUnderlined = end < text.endIndex && underlined(end..<text.characters.index(after: end))
+            // The rest of its paragraph (to its newline).
+            var breaks = false, follows = 0
+            for character in text.characters[end...] {
+                if character == "\n" || character == "\r\n" || character == "\u{2029}" { break }
+                if character == "\u{2028}" { breaks = true; break }
+                if !character.isWhitespace && character != "\u{FFFC}" { follows += 1 }
+            }
+            breakFollows = breaks
+            charactersFollowing = follows
+            #if DEBUG
+            linkForTesting = run.link?.lastPathComponent ?? ""
+            #endif
         }
+
+        #if DEBUG
+        /// Tests: the last part of the link's URL (which case of a test document it is).
+        var linkForTesting = ""
+        #endif
 
         /// A formula's baseline in the rect it is drawn in (y up): its
         /// descent lies below, scaled with it.
@@ -536,30 +559,54 @@ enum PrintedFormula {
 
         /// The underline under `typeset` drawn in `rect` (the block's
         /// coordinates, y up), in pieces (one but where it keeps the words'
-        /// line with a gap at the formula's ink); none: empty (its row would
-        /// cover other ink or leave the block). `formulas`: every formula found on the block
-        /// (its typeset and rect), `glyphs`: the block's characters on its
-        /// scratch page — what else is on the formula's printed line (the
-        /// window's rule asks whether the line holds text, its bottom is the
-        /// lowest ink on it; a link wrapped so that the formula starts or
-        /// ends a line joins no words there). `height`: the block's — `Text`
-        /// rounds from the block's top (y down), so the rows are rounded there.
+        /// line with a gap at the formula's ink); never empty. `formulas`:
+        /// every formula found on the block (its typeset and rect), `glyphs`:
+        /// the block's characters on its scratch page — what else is on the
+        /// formula's printed line and the next (the context of the window's
+        /// look; a link wrapped so that the formula starts or ends a line
+        /// joins no words there). `height`: the block's — `Text` rounds from
+        /// the block's top (y down), so the rows are rounded there.
         func rects(under rect: CGRect, of typeset: MathFormula.Typeset,
                    among formulas: [(typeset: MathFormula.Typeset, rect: CGRect)], glyphs: [CGRect],
                    height: CGFloat) -> [CGRect] {
+            plan(under: rect, of: typeset, among: formulas, glyphs: glyphs, height: height).rects
+        }
+
+        /// `rects`, with the look they draw (tests hold it against the window's).
+        func plan(under rect: CGRect, of typeset: MathFormula.Typeset,
+                  among formulas: [(typeset: MathFormula.Typeset, rect: CGRect)], glyphs: [CGRect],
+                  height: CGFloat) -> (look: FittingMathAttachment.UnderlineLook, rects: [CGRect]) {
             let baseline = Self.baseline(of: typeset, in: rect)
             let thickness = max(1, ceil(font.underlineThickness - 0.001))
             let reach = font.pointSize * 0.6
+            let em = max(font.pointSize, 1)
             // A glyph box is its ink's (an "f" starts at the baseline).
             let text = glyphs.filter { $0.minY < baseline + 1 && $0.maxY > baseline }
             let line = Self.line(of: rect, baseline: baseline, formulas: formulas, text: text, reach: reach)
-            // The window's class, from the window's placement: centred on the
-            // cap height there, its ink as far under that middle as here.
+            // The formula placed as the window places it: centred on the cap
+            // height of the regular text font at its size.
             let size = formulaSize ?? font.pointSize
-            let capHeight = font.capHeight * size / max(font.pointSize, 1)
-            let windowDepth = -FittingMathAttachment.bottomAboveBaseline(imageSize: typeset.size,
-                                                                         alignment: Self.alignment(of: typeset),
-                                                                         capHeight: capHeight, laidOut: rect.size)
+            let regular = NSFontManager.shared.convert(font, toNotHaveTrait: [.boldFontMask, .italicFontMask])
+            let capHeight = regular.capHeight * size / max(regular.pointSize, 1)
+            func bottomAboveBaseline(_ formula: (typeset: MathFormula.Typeset, rect: CGRect)) -> CGFloat {
+                FittingMathAttachment.bottomAboveBaseline(imageSize: formula.typeset.size,
+                                                          alignment: Self.alignment(of: formula.typeset),
+                                                          capHeight: capHeight, laidOut: formula.rect.size)
+            }
+            /// How far the engine's box reaches below the window's baseline.
+            func engineDepth(_ formula: (typeset: MathFormula.Typeset, rect: CGRect)) -> CGFloat {
+                (Self.alignment(of: formula.typeset).height * formula.rect.height / max(formula.typeset.size.height, 1)
+                    - capHeight) / 2
+            }
+            let lifted = bottomAboveBaseline((typeset, rect))
+            let read = {
+                FittingMathAttachment.EmInk.reading(MathFormula.rendered(typeset).image, laidOut: rect.size,
+                                                    bottomAboveBaseline: lifted, em: em)
+            }
+            let ink = FittingMathAttachment.EmInk.key(formula: formula, font: font, capHeight: capHeight,
+                                                      alignmentHeight: Self.alignment(of: typeset).height,
+                                                      scale: rect.width / max(typeset.size.width, 1))
+                .map { FittingMathAttachment.EmInk.kept($0, make: read) } ?? read()
             // The words' line across the formula.
             func rounded(_ y: CGFloat) -> CGFloat { height - (height - y).rounded() }
             let top = rounded(baseline + font.underlinePosition + font.underlineThickness)
@@ -577,62 +624,122 @@ enum PrintedFormula {
             let minX = joinsBefore ? rect.minX - Self.runEndInset - overlap : rect.minX
             let maxX = joinsAfter ? rect.maxX + overlap : rect.maxX - Self.runEndInset
             let words = CGRect(x: minX, y: top - thickness, width: max(0, maxX - minX), height: thickness)
-            let ink = PrintedInk(typeset, in: rect)
-            let reachBelowCentre = ink.map { (windowDepth - ($0.bottom - rect.minY) + capHeight / 2) / max(size, 1) }
-            switch FittingMathAttachment.underlineClass(inkBelowCentre: reachBelowCentre, lineHoldsText: line.hasText) {
-            case .words: return [words]
-            case .level:
-                // Just under the words' line, beside them: theirs, level, with
-                // a gap at the formula's ink.
-                guard let ink else { return [words] }
-                return levelWithGaps(words, ink: ink, formula: rect, joinsBefore: joinsBefore, joinsAfter: joinsAfter)
-            case .own: break
-            }
-            guard let ink else { return [] }
-            // The whole-point row under the formula's INK (a quarter point of
-            // air at least), never its alignment box's bottom, which lay up to
-            // 0.17 pt inside the ink (rev-u1). Paper is judged on its own
-            // geometry: printed whenever it covers no ink — under the last
-            // line of a block too (the window's line ends at its ink, the
-            // paper's block does not end its page): there it lies at most a
-            // point and a quarter under the ink, in the gap under the block
-            // (bare text printed whole may ink 8 pt past its frame,
-            // `PrintRhythm.segmentClip`; a box holds it in its padding).
-            let row = height - (height - (ink.bottom - 0.25)).rounded(.up)
-            let underline = CGRect(x: rect.minX, y: row - thickness, width: rect.width, height: thickness)
-            // Covering other ink (half a point of air above and below; a
-            // neighbour that only touches its ends is not under it): none.
-            let under = underline.insetBy(dx: 0.25, dy: -0.5)
-            // (A formula's own object character, if the page reports one, is
-            // its placeholder: not text.)
-            let others = formulas.filter { $0.rect != rect }.map(\.rect) + glyphs.filter { glyph in
-                !formulas.contains { $0.rect.insetBy(dx: -0.5, dy: -0.5).contains(glyph) }
-            }
-            return others.contains { $0.intersects(under) } ? [] : [underline]
-        }
-
-        /// The words' line `words` cut where the formula's ink (drawn in
-        /// `formula`) lies in its rows or half a point either side, with half
-        /// a point of air each way; a piece inside the formula shorter than a
-        /// quarter of the font size left out, one at an edge kept where it
-        /// joins the words there.
-        private func levelWithGaps(_ words: CGRect, ink: PrintedInk, formula: CGRect, joinsBefore: Bool,
-                                   joinsAfter: Bool) -> [CGRect] {
-            var pieces = [words.minX..<words.maxX]
-            for span in ink.columns(from: words.minY - 0.5, to: words.maxY + 0.5) {
-                let gap = (span.lowerBound - 0.5)..<(span.upperBound + 0.5)
-                pieces = pieces.flatMap { piece -> [Range<CGFloat>] in
-                    guard piece.overlaps(gap) else { return [piece] }
-                    return [piece.lowerBound..<max(piece.lowerBound, gap.lowerBound),
-                            min(piece.upperBound, gap.upperBound)..<piece.upperBound].filter { !$0.isEmpty }
+            guard let ink, let metrics = FittingMathAttachment.emFont(of: .init(font: font, color: color, style: 1))
+            else { return (.words, [words]) }
+            // The window's baseline in the block (y up), and one unit of the
+            // reading in points.
+            let unit = em / CGFloat(ink.perEm)
+            let windowBaseline = rect.minY - lifted
+            /// The formula's ink inside `band` (y up): its rows whose middle
+            /// lies in it, as the window takes them; its columns, half a point
+            /// of air each way.
+            func inkGaps(in band: CGRect) -> [Range<CGFloat>] {
+                let rows = FittingMathAttachment.EmInk.rows(from: (windowBaseline - band.maxY) / unit,
+                                                            to: (windowBaseline - band.minY) / unit)
+                return ink.spans(in: rows).map {
+                    (rect.minX + CGFloat($0.lowerBound) * unit - 0.5)..<(rect.minX + CGFloat($0.upperBound) * unit + 0.5)
                 }
             }
-            let shortest = font.pointSize / 4
-            return pieces.filter { piece in
-                piece.upperBound - piece.lowerBound >= shortest
-                    || (joinsBefore && piece.lowerBound <= formula.minX) || (joinsAfter && piece.upperBound >= formula.maxX)
-            }.map { CGRect(x: $0.lowerBound, y: words.minY, width: $0.upperBound - $0.lowerBound, height: words.height) }
+            // The context, as the window reads its own (`inkAround`).
+            let others = line.formulas.filter { $0.rect != rect }
+            // The paragraph goes on on the next printed line: a hard break,
+            // or more of its text follows than this line holds after the
+            // formula (glyphs are ink boxes: one a character, but for a
+            // ligature, which only makes the count smaller) — and a line of
+            // text is there.
+            let after = glyphs.filter {
+                $0.minX >= rect.maxX - 0.5 && $0.width > 0 && $0.height > 0
+                    && $0.minY < baseline + font.ascender && $0.maxY > baseline + font.descender
+            }.count
+            let below = glyphs.contains { $0.maxY < baseline + font.descender && $0.maxY > baseline - 2 * em }
+            let context = FittingMathAttachment.UnderlineContext(
+                holdsText: line.hasText, descender: line.hasText ? -font.descender / em : 0,
+                otherDepth: (others.map(engineDepth).max() ?? 0) / em, raise: 0,
+                nextIsParagraph: breakFollows || (charactersFollowing > after && below),
+                joinsBefore: joinsBefore, joinsAfter: joinsAfter)
+            // The look, from the formula's reference reading: the window's
+            // (`FittingMathAttachment.EmFormula`), the same at every size.
+            let sizePerEm = size / em
+            let reference = FittingMathAttachment.EmFormula.key(latex: formula, capHeightPerEm: capHeight / em,
+                                                                sizePerEm: sizePerEm).flatMap { key in
+                FittingMathAttachment.EmFormula.kept(key) {
+                    FittingMathAttachment.EmFormula.typeset(formula, sizePerEm: sizePerEm, capHeightPerEm: capHeight / em)
+                }
+            }
+            let choice = FittingMathAttachment.underlineChoice(
+                ink: reference?.ink ?? ink, engineDepth: reference?.depth ?? engineDepth((typeset, rect)) / em,
+                font: metrics, context: context)
+            let look = choice.look
+            #if DEBUG
+            Self.looksRecordedForTesting?.append((formula, linkForTesting, look, context))
+            #endif
+            /// The look's cuts on the page: the ink this picture holds in the
+            /// rows the look cuts in ems, two units of air each way.
+            let factor = CGFloat(ink.perEm) / CGFloat(FittingMathAttachment.EmInk.unitsPerEm)
+            let cuts = ink.spans(in: Int((CGFloat(choice.rows.lowerBound) * factor).rounded(.down))
+                                    ..< Int((CGFloat(choice.rows.upperBound) * factor).rounded(.up))).map {
+                (rect.minX + (CGFloat($0.lowerBound) - 2 * factor) * unit)
+                    ..< (rect.minX + (CGFloat($0.upperBound) + 2 * factor) * unit)
+            }
+            /// `band` cut at the look's cuts and at `gaps` (ink in its own
+            /// rows); where that keeps less than half, at the look's cuts
+            /// alone; where even that does, whole — as the window cuts.
+            func cut(_ band: CGRect, at gaps: [Range<CGFloat>], joins: Bool) -> [CGRect] {
+                let whole = band.minX..<band.maxX
+                func pieces(_ gaps: [Range<CGFloat>]) -> [Range<CGFloat>] {
+                    FittingMathAttachment.pieces(of: whole, cutAt: gaps, shortest: em / 4,
+                                                 joinsBefore: joins && joinsBefore, joinsAfter: joins && joinsAfter)
+                }
+                let kept = [pieces(cuts + gaps), pieces(cuts)].first { FittingMathAttachment.keepsHalf($0, of: whole) }
+                    ?? [whole]
+                return kept.map { CGRect(x: $0.lowerBound, y: band.minY, width: $0.upperBound - $0.lowerBound,
+                                         height: band.height) }
+            }
+            switch look {
+            case .words, .wordsCut, .release(words: true, cut: true):
+                return (look, cut(words, at: inkGaps(in: words), joins: true))
+            case .release(words: true, cut: false):
+                return (look, [words])
+            case .own:
+                // The whole-point row under the formula's ink, with the
+                // window's air (half the line's thickness in units, at least
+                // a quarter point), cut where other ink meets it.
+                let air = max(0.25, CGFloat(max(1, metrics.words.count / 2)) * unit)
+                let inkBottom = windowBaseline - CGFloat(ink.bottom) * unit
+                let row = height - (height - (inkBottom - air)).rounded(.up)
+                let underline = CGRect(x: rect.minX, y: row - thickness, width: rect.width, height: thickness)
+                // (A formula's own object character, if the page reports one,
+                // is its placeholder: not text.)
+                let near = formulas.filter { $0.rect != rect }.map(\.rect) + glyphs.filter { glyph in
+                    !formulas.contains { $0.rect.insetBy(dx: -0.5, dy: -0.5).contains(glyph) }
+                }
+                // Only ink under the formula, as the window takes it
+                // (`InkAround.boxes(meeting:across:)`): a neighbour that only
+                // touches its end leaves the line whole.
+                let gaps = near.filter {
+                    $0.minY < underline.maxY && $0.maxY > underline.minY && $0.maxX > rect.minX && $0.minX < rect.maxX
+                }.map { ($0.minX - 0.5)..<($0.maxX + 0.5) }
+                return (look, cut(underline, at: gaps, joins: false))
+            case .release(words: false, let cutsInk):
+                // The release's (6b03eee) row: under the line's bottom (its
+                // formulas' engine boxes, its text's descent).
+                let bottoms = line.formulas.map { formula in
+                    formula.rect.minY + Self.alignment(of: formula.typeset).minY * formula.rect.height
+                        / max(formula.typeset.size.height, 1)
+                }
+                let lowest = (bottoms + (line.hasText ? [baseline + font.descender] : [])).min() ?? rect.minY
+                let top = height - (height - lowest).rounded(.up)
+                let underline = CGRect(x: rect.minX, y: top - thickness, width: rect.width, height: thickness)
+                return (look, cutsInk ? cut(underline, at: inkGaps(in: underline), joins: false) : [underline])
+            }
         }
+
+        #if DEBUG
+        /// Tests: when set, every look the page chooses (`plan`), in order,
+        /// with its formula and context.
+        static var looksRecordedForTesting: [(formula: String, link: String, look: FittingMathAttachment.UnderlineLook,
+                                               context: FittingMathAttachment.UnderlineContext)]?
+        #endif
 
         /// The image's alignment box, as the window takes it (`FittingMathAttachment`).
         private static func alignment(of typeset: MathFormula.Typeset) -> CGRect {
@@ -661,65 +768,6 @@ enum PrintedFormula {
             }
             guard run.contains(where: { $0.formula?.rect == rect }) else { return (false, []) }
             return (run.contains { $0.formula == nil }, run.compactMap(\.formula))
-        }
-    }
-
-    /// A formula's ink as printed in `rect` (the block's coordinates, y up),
-    /// read from a raster of it at 8 pixels a point: where its ink ends
-    /// (`bottom`) and which columns it inks between two heights — what a
-    /// link's underline keeps clear of (`LinkUnderline.levelWithGaps`) and
-    /// what its class is read from (`FittingMathAttachment.underlineClass`).
-    /// Made for each linked formula, once per placement.
-    struct PrintedInk {
-        static let perPoint: CGFloat = 8
-        /// Per raster row from the bottom: its inked column spans (points
-        /// from the formula's left).
-        private let rows: [Int: [Range<CGFloat>]]
-        private let rect: CGRect
-        /// The bottom of its lowest ink.
-        let bottom: CGFloat
-
-        init?(_ typeset: MathFormula.Typeset, in rect: CGRect) {
-            let width = Int((rect.width * Self.perPoint).rounded(.up)), height = Int((rect.height * Self.perPoint).rounded(.up))
-            guard width > 0, height > 0, width * height <= 4_000_000, typeset.size.width > 0, typeset.size.height > 0,
-                  let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                                         space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-                  let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-            bitmap.scaleBy(x: Self.perPoint, y: Self.perPoint)
-            bitmap.scaleBy(x: rect.width / typeset.size.width, y: rect.height / typeset.size.height)
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
-            MathFormula.drawUpright(typeset.display, in: bitmap)
-            NSGraphicsContext.restoreGraphicsState()
-            var found: [Int: [Range<CGFloat>]] = [:]
-            // Memory rows run from the top; `found` keys from the bottom.
-            for line in 0..<height {
-                var start: Int?
-                for column in 0...width {
-                    let inked = column < width && pixels[line * width * 4 + column * 4 + 3] > 20
-                    if inked, start == nil { start = column }
-                    if !inked, let first = start {
-                        found[height - 1 - line, default: []]
-                            .append(CGFloat(first) / Self.perPoint..<CGFloat(column) / Self.perPoint)
-                        start = nil
-                    }
-                }
-            }
-            guard let lowest = found.keys.min() else { return nil }
-            rows = found
-            self.rect = rect
-            bottom = rect.minY + CGFloat(lowest) / Self.perPoint
-        }
-
-        /// The column spans (the block's x) its ink covers between `low` and
-        /// `high` (the block's y).
-        func columns(from low: CGFloat, to high: CGFloat) -> [Range<CGFloat>] {
-            let first = Int(((low - rect.minY) * Self.perPoint).rounded(.down))
-            let last = Int(((high - rect.minY) * Self.perPoint).rounded(.up))
-            guard last > first else { return [] }
-            return (first..<last).flatMap { rows[$0] ?? [] }
-                .map { (rect.minX + $0.lowerBound)..<(rect.minX + $0.upperBound) }
         }
     }
 
