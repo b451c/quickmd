@@ -3558,15 +3558,40 @@ struct MarkdownRenderer: Sendable {
     /// break (`CopiedLineLeadAttribute`, `DocumentCopyBuilder`): the line
     /// after a hard break pastes under the item's text, as it did when a
     /// hard break was a new paragraph that started with them (before T5p).
-    private static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
+    ///
+    /// One walk over the text's scalars, the marked text built by appending
+    /// (a break is a scalar of its own, always between characters): a
+    /// search per break made a String of the rest of the text each time —
+    /// 40 000 `<br>` lines under an item or a definition cost seconds
+    /// (rev-p5). Not private: its cost is pinned on its own
+    /// (`LineBreakTagTests`), as a whole parse in a Debug test spends its time
+    /// elsewhere and hides the search's quadratic share.
+    static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
+        let scalars = content.unicodeScalars
         let copied = String(lead.characters)
-        var index = content.startIndex
-        while let found = content[index...].range(of: lineBreak) {
-            content[found][PrintedLineLeadAttribute.self] = lead
-            content[found][CopiedLineLeadAttribute.self] = copied
-            index = found.upperBound
+        var marked: AttributedString?
+        var start = scalars.startIndex
+        var index = start
+        while index < scalars.endIndex {
+            let next = scalars.index(after: index)
+            if scalars[index] == lineBreakScalar {
+                var mark = AttributedString(content[index..<next])
+                mark[PrintedLineLeadAttribute.self] = lead
+                mark[CopiedLineLeadAttribute.self] = copied
+                marked = marked ?? AttributedString()
+                marked?.append(content[start..<index])
+                marked?.append(mark)
+                start = next
+            }
+            index = next
         }
+        guard var marked else { return }
+        marked.append(content[start...])
+        content = marked
     }
+
+    /// `lineBreak` as the one scalar it is.
+    private static let lineBreakScalar: Unicode.Scalar = "\u{2028}"
 
     /// `attributed` as print writes it (`PrintableMath.text`): after every
     /// break `markBreaks` marked, the characters it carries, as they are: a

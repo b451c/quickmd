@@ -735,6 +735,60 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertNil(HTMLBlockSyntax.lineBreakCount((String(repeating: "<br> ", count: 1000) + "x")[...]))
     }
 
+    /// An item's or a definition's text with many `<br>` lines costs linear
+    /// time: each break was found by a search of the text after the last
+    /// one (`markBreaks`), 0.86 s for 20 000 under an item and 2.9 s for
+    /// 40 000 under a definition (rev-p5). CPU cost at n and 8n.
+    func testManyBreaksInAnItemOrADefinitionCostLinearTime() {
+        let parser = MarkdownBlockParser(theme: theme)
+        for head in ["- a\n", "Term\n: def\n", "1. a\n   - b\n"] {
+            let cost = CostScaling.compare(small: 1_000, limit: 16) { count in
+                let markdown = head + String(repeating: "<br>\n", count: count) + "end"
+                return { _ = parser.parse(markdown) }
+            }
+            XCTAssertLessThan(cost.ratio, 16, "\(head.debugDescription): \(cost)")
+        }
+    }
+
+    /// The pin of the walk itself: the whole parse above runs as Debug code
+    /// in a test, so at sizes a test can afford its linear share hides the
+    /// old search's quadratic one (measured: the parse pin passed with the
+    /// search back). Marking n breaks costs linear time, and marks exactly
+    /// what the search marked: each break, none of its neighbours, every
+    /// other attribute and character kept.
+    func testMarkingBreaksIsOneLinearWalk() {
+        var lead = AttributedString("    ")
+        lead.inlinePresentationIntent = .stronglyEmphasized
+        // The search it replaced, kept here as the reference.
+        func searched(_ text: AttributedString) -> AttributedString {
+            var content = text
+            var index = content.startIndex
+            while let found = content[index...].range(of: MarkdownRenderer.lineBreak) {
+                content[found][PrintedLineLeadAttribute.self] = lead
+                content[found][CopiedLineLeadAttribute.self] = "    "
+                index = found.upperBound
+            }
+            return content
+        }
+        var mixed = AttributedString("a\u{2028}b") + AttributedString("c\u{2028}\u{2028}é")
+            + AttributedString("\u{2028}") + AttributedString("e\u{0301}\u{2028}")
+        mixed[mixed.characters.index(mixed.startIndex, offsetBy: 1)..<mixed.characters.index(mixed.startIndex, offsetBy: 4)]
+            .link = URL(string: "https://x.example")
+        for text in [mixed, AttributedString("no break"), AttributedString(""), AttributedString("\u{2028}")] {
+            var walked = text
+            MarkdownRenderer.markBreaks(&walked, lead: lead)
+            XCTAssertEqual(walked, searched(text), String(text.characters).debugDescription)
+        }
+        let cost = CostScaling.compare(small: 2_000, limit: 16) { count in
+            let text = AttributedString(String(repeating: "x\u{2028}", count: count) + "end")
+            return {
+                var content = text
+                MarkdownRenderer.markBreaks(&content, lead: lead)
+            }
+        }
+        XCTAssertLessThan(cost.ratio, 16, "\(cost)")
+    }
+
     /// Each byte another inline scanner reads ends a tag as text — quoted
     /// or not (B4: `$`, a backtick and a backslash each pinned, as the
     /// brackets and `<` are).
