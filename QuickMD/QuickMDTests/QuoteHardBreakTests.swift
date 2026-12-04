@@ -1479,9 +1479,23 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("> [!NOTE]\n>     code\n>     more", [["text:code more"]]),
             ("> [!NOTE]\n>\n>     code", [["code:code"]]),
             ("> > x\n> >\n> >     code", [["text:x", "blank", "code:code"]]),
+            // After a display formula, one line or several: code, as on the
+            // page (rev-h3: joined to the formula's line, "$$ x $$ b").
+            ("> $$x$$\n>     b", [["math:x", "code:b"]]),
+            ("> $$\n> x\n> $$\n>     b", [["math:x", "code:b"]]),
+            (">     a\n> $$x$$\n>     b", [["code:a", "math:x", "code:b"]]),
         ]
         for (markdown, expected) in cases {
             XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+        }
+        for page in ["$$x$$\n    b", "$$\nx\n$$\n    b"] {
+            XCTAssertEqual(parse(page).map { block -> String in
+                switch block.content {
+                case .mathBlock(let latex): return "math:" + latex
+                case .codeBlock(let code, _): return "code:" + code
+                default: return "other"
+                }
+            }, ["math:x", "code:b"], page.debugDescription)
         }
         // A block's start there is text too: no heading, no fence.
         XCTAssertEqual(try drawn("> [!NOTE]\n>     # h\n>     ```").map(\.text), ["# h ```"])
