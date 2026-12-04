@@ -1378,6 +1378,28 @@ final class QuoteListTests: XCTestCase {
         MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = 0
         _ = parse("> text\n> ~~~\n> code\n> ~~~")
         XCTAssertGreaterThan(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        // A body opened by indented code, then prose with indented lines:
+        // the code question is answered from the line before each candidate
+        // (`QuoteBodyItems.indentedCodeColumns`), and the reading stops past
+        // the last one (`readingQuoteBody`), so the body's items are read for
+        // a handful of lines, not for every line, parsed and drawn (rev-h1:
+        // such a quote's parse cost a fifth more, its lines read twice).
+        let savedItems = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
+        defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedItems }
+        for count in [500, 4_000] {
+            let indented = ">     code\n" + (1...count).map { "> prose \($0)\n>     goes on \($0)" }.joined(separator: "\n")
+            MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0
+            MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = 0
+            for block in parse(indented) {
+                if case .blockquote(let body, _) = block.content { _ = renderer.renderQuotedBody(body) }
+            }
+            XCTAssertLessThanOrEqual(MarkdownBlockParser.quoteBodyItemLinesReadForTesting, 20, "\(count)")
+            XCTAssertLessThanOrEqual(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 40, "\(count)")
+        }
+        // A body with an item still reads its items from it on.
+        MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0
+        _ = parse(">     code\n> - a\n>\n>       more code")
+        XCTAssertGreaterThan(MarkdownBlockParser.quoteBodyItemLinesReadForTesting, 0)
         let fences = MarkdownBlockParser.quoteBodyFences(["a", "  ````", "``", "````"])
         XCTAssertEqual(fences.opens, [false, true, false, false])
         XCTAssertEqual(fences.inside, [false, false, true, true])

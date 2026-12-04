@@ -284,8 +284,8 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// reference, so a body line's index is no offset from `sourceLine`.
     /// What a quoted heading's `sourceLine` is read from
     /// (`QuotedHeadings.of`; constraint 15: parser-assigned, never
-    /// re-derived; rev-h1). Set only for a body that may hold a heading
-    /// (`QuotedHeadings.mayHoldHeading`); nil for every other block.
+    /// re-derived; rev-h1). Set for every quote and alert the parser
+    /// builds; nil for every other block.
     let bodySourceLines: [Int]?
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
