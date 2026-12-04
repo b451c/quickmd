@@ -5792,28 +5792,33 @@ struct MarkdownBlockParser: Sendable {
     /// CommonMark reads as the destination's), so `- [x]: http://u  ⏎  more`
     /// and `- [x]: http://u\⏎  more` are "• more", as the top-level twin
     /// draws "more" (markdown-it-py `<li>more</li>`) — not an empty first
-    /// line, and never the definition drawn while `x` is defined.
+    /// line, and never the definition drawn while `x` is defined. A break
+    /// the line does not end with is the next line's (`- [x]: u⏎<br>⏎more`,
+    /// a `<br>` line): it stays, "• ⏎more", as before.
     static func drawingItemDefinitions(_ row: PendingTextRow, items: [Int: String]) -> PendingTextRow {
         guard row.sources.contains(where: { items[$0] != nil }) else { return row }
         var lines = row.lines
         for (k, source) in row.sources.enumerated() {
-            guard var item = items[source] else { continue }
+            guard let kept = items[source] else { continue }
+            var item = kept
             while item.last == " " || item.last == "\t" { item.removeLast() }
             guard let marker = markerLinkDefinition(item)?.marker else { continue }
             let line = lines[k]
+            let join = MarkdownRenderer.hardBreakJoin
             var rest: Substring
             if line.hasPrefix(item) {
                 rest = line.dropFirst(item.count)
-            } else if item.hasSuffix("\\"), line.hasPrefix(item.dropLast() + MarkdownRenderer.hardBreakJoin) {
-                // A backslash break: the join took its `\` off.
-                rest = line.dropFirst(item.count - 1)
+                if kept.hasSuffix("  "), rest.hasPrefix(join) {
+                    // Its two spaces' break.
+                    rest = rest.dropFirst(join.count)
+                } else if rest.first == " " {
+                    rest = rest.dropFirst()
+                }
+            } else if item.hasSuffix("\\"), line.hasPrefix(item.dropLast() + join) {
+                // Its backslash's break: the join took the `\` off.
+                rest = line.dropFirst(item.count - 1 + join.count)
             } else {
                 continue
-            }
-            if rest.hasPrefix(MarkdownRenderer.hardBreakJoin) {
-                rest = rest.dropFirst(MarkdownRenderer.hardBreakJoin.count)
-            } else if rest.first == " " {
-                rest = rest.dropFirst()
             }
             lines[k] = marker + rest
         }

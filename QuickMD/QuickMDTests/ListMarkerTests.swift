@@ -740,6 +740,9 @@ final class ListMarkerTests: XCTestCase {
             ("1. [x]: http://u\\\n   more\n\n[x]", ["1. more", "x"]),
             ("1. [x]:\n   http://u\\\n   more\n\n[x]", ["1. more", "x"]),
             ("- a\n  - [x]: http://u\\\n    more\n\n[x]", ["• a | • more", "x"]),
+            // A break of the next line's own (`<br>`) stays, as before.
+            ("- [x]: http://u\n<br>\nmore\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
             // Inside an HTML block that runs on (`<div>` to the blank line)
             // the definition is the block's text in both passes, as its plain
             // twin's: drawn, x undefined (rev-p6; markdown-it-py and GitHub
