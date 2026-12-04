@@ -771,21 +771,27 @@ final class PrintedFormulaTests: XCTestCase {
     /// .underlineTakesTextRows`, the window's and the page's): the window's
     /// own code on its own layout of the same paragraph decides, and the
     /// printed ink must show the same choice. At 14 pt ϕ(n) and y² keep the
-    /// words' rows (no step); a fraction and a sum with limits drop to the
-    /// bottom of their line and are NOT crossed: no underline row among the
-    /// formula's rows of ink, the line within a point under its last one. A
+    /// words' rows (no step); a fraction and a sum with limits drop under
+    /// their own ink and are NOT crossed: no underline row among the
+    /// formula's rows of ink, the line within a point under its last one —
+    /// where the block has room for it: a sum with limits on its paragraph's
+    /// last line has none (its row would leave the block), as in the window
+    /// (its line ends at the sum's ink), and has one with a line after it. A
     /// formula alone in a table cell, beside a linked word in the next cell:
     /// its line holds no text, so it drops too (the window's "a formula alone
     /// on its line or in a table cell").
     func testALinkFormulaIsUnderlinedWhereTheWindowUnderlinesIt() async throws {
-        let cases: [(markdown: String, latex: String, word: String, textRows: Bool)] = [
-            ("Phi: [Euler s $\\phi(n)$ function](https://e.com/1) here.", "\\phi(n)", "Euler", true),
-            ("Ysq: [the $y^2$ value](https://e.com/2) here.", "y^2", "value", true),
-            ("Deep: [the ratio $\\frac{a}{b}$ link](https://e.com/3) here.", "\\frac{a}{b}", "ratio", false),
-            ("Sum: [the sum $\\sum_{i=1}^{n} i$ link](https://e.com/4) here.", "\\sum_{i=1}^{n} i", "sum", false),
+        // `drawn`: true = the words' rows, false = under its own ink, nil = none.
+        let cases: [(markdown: String, latex: String, word: String, textRows: Bool, drawn: Bool?)] = [
+            ("Phi: [Euler s $\\phi(n)$ function](https://e.com/1) here.", "\\phi(n)", "Euler", true, true),
+            ("Ysq: [the $y^2$ value](https://e.com/2) here.", "y^2", "value", true, true),
+            ("Deep: [the ratio $\\frac{a}{b}$ link](https://e.com/3) here.", "\\frac{a}{b}", "ratio", false, false),
+            ("Sum: [the sum $\\sum_{i=1}^{n} i$ link](https://e.com/4) here.", "\\sum_{i=1}^{n} i", "sum", false, nil),
+            ("Sum: [the sum $\\sum_{i=1}^{n} i$ link](https://e.com/4) here.\\\nAnd a next line.",
+             "\\sum_{i=1}^{n} i", "sum", false, false),
         ]
-        for (markdown, latex, word, textRows) in cases {
-            XCTAssertEqual(try windowTakesTextRows(markdown), [textRows], "\(latex): the window's choice")
+        for (markdown, latex, word, textRows, drawn) in cases {
+            XCTAssertEqual(try windowTakesTextRows(markdown).first, textRows, "\(latex): the window's choice")
             for theme in [nil, nord] as [MarkdownTheme?] {
                 let options = options(theme)
                 let data = try await export(markdown, options)
@@ -795,8 +801,8 @@ final class PrintedFormulaTests: XCTestCase {
                     .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
                 let rect = try XCTUnwrap(placeholders(page).first)
                 XCTAssertEqual(try printedTakesTextRows(page, formula: rect, latex: latex, beside: box,
-                                                        options: options, latex),
-                               textRows, "\(latex): print chooses as the window")
+                                                        options: options, latex, allowsNone: drawn == nil),
+                               drawn, "\(latex): print chooses as the window")
             }
         }
         // p_q: shallow as the window centres it (1.1 pt), 5.4 pt deep as printed —
@@ -814,6 +820,140 @@ final class PrintedFormulaTests: XCTestCase {
                                                     options: options, "p_q alone in a cell"),
                            false, "a formula alone in its cell: the line's bottom")
         }
+    }
+
+    /// A fraction beside a deeper sum with limits, both link text: on paper
+    /// as in the window (one rule, `drawUnderOwnInk`), the fraction's
+    /// underline lies just under ITS OWN ink — within a point under its last
+    /// ink row — never at the bottom of the line the sum sets (where it
+    /// floated under the fraction). Standard and Nord.
+    func testALinkFormulaIsUnderlinedUnderItsOwnInkOnPaper() async throws {
+        let markdown = "Both: [the ratio $\\frac{a}{b}$ and $\\sum_{i=1}^{n} i$ link](https://e.com/5) here."
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let data = try await export(markdown, options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let page = try XCTUnwrap(try pages(data).first)
+            let box = try XCTUnwrap(pdf.findString("ratio", withOptions: [.literal]).first)
+                .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+            let fraction = try XCTUnwrap(placeholders(page).min { $0.minX < $1.minX })
+            XCTAssertEqual(try printedTakesTextRows(page, formula: fraction, latex: "\\frac{a}{b}", beside: box,
+                                                    options: options, "a fraction beside a sum"),
+                           false, "under its own ink")
+        }
+    }
+
+    /// Beside the link's words, a formula whose ink ends less than 2 pt
+    /// under the words' underline (p_n²) keeps their line on paper as in the
+    /// window (`drawLevelWithGaps`): level with the words' rows, some of it
+    /// across the formula, none of it lower. Standard and Nord.
+    func testAPrintedFormulaJustUnderTheWordsKeepsTheirLine() async throws {
+        let markdown = "Gap: [a link $p_n^2$ here](https://e.com/6) and more."
+        XCTAssertEqual(try windowTakesTextRows(markdown), [false], "reaching below the text")
+        for theme in [nil, nord] as [MarkdownTheme?] {
+            let options = options(theme)
+            let data = try await export(markdown, options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let page = try XCTUnwrap(try pages(data).first)
+            let word = try XCTUnwrap(pdf.findString("link", withOptions: [.literal]).first)
+                .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+            let rect = try XCTUnwrap(placeholders(page).first)
+            let ground = options.palette.formulaPage
+            let ink = try XCTUnwrap(inkColour(try raster(page, word, background: ground), background: ground))
+            let y0 = (min(rect.minY, word.minY) - 3).rounded(.down), y1 = (word.minY + word.height * 0.15).rounded(.up)
+            let words = underlineRows(try raster(page, CGRect(x: word.minX + 1, y: y0, width: word.width - 2,
+                                                              height: y1 - y0), background: ground),
+                                      of: ink, matching: true)
+            XCTAssertFalse(words.isEmpty, "the words are underlined")
+            // Link-coloured pixels across the formula where its own drawing
+            // (alone) has no ink within two pixels: its underline.
+            let region = CGRect(x: rect.minX, y: y0, width: rect.width, height: y1 - y0)
+            let printed = try raster(page, region, background: ground)
+            let typeset = try inline("p_n^2")
+            let own = try raster(region) { context in
+                context.translateBy(x: rect.minX, y: rect.minY)
+                context.scaleBy(x: rect.width / typeset.size.width, y: rect.height / typeset.size.height)
+                MathFormula.drawUpright(typeset.display, in: context)
+            }
+            func inked(_ x: Int, _ y: Int) -> Bool {
+                (max(0, x - 2)...min(own.width - 1, x + 2)).contains { x in
+                    (max(0, y - 2)...min(own.height - 1, y + 2)).contains { y in
+                        let p = own.pixel(x, y); return min(p.r, p.g, p.b) < 0.9
+                    }
+                }
+            }
+            var rows = Set<Int>()
+            for y in 0..<printed.height {
+                for x in 0..<printed.width where !inked(x, y) {
+                    let p = printed.pixel(x, y)
+                    if max(abs(p.r - ink.r), abs(p.g - ink.g), abs(p.b - ink.b)) < 0.15 { rows.insert(y) }
+                }
+            }
+            XCTAssertFalse(rows.isEmpty, "\(theme?.name ?? "standard"): some of the line across it")
+            XCTAssertTrue(rows.isSubset(of: Set(words)), "\(theme?.name ?? "standard"): level with the words' rows \(words), not \(rows.sorted())")
+        }
+    }
+
+    /// The pieces of that line (`PrintedFormula.LinkUnderline.rects`): beside
+    /// the words, p_n²'s line lies at the words' height above its ink's
+    /// bottom, in at least two pieces, none within a third of a point of its
+    /// ink in that height or half a point either side, and joins the words
+    /// at both edges.
+    @MainActor
+    func testAPrintedLevelUnderlineHasAGapAtTheInk() throws {
+        var text = AttributedString("ab\u{FFFC}cd")
+        text.swiftUI.underlineStyle = .single
+        text.swiftUI.foregroundColor = .blue
+        text.appKit.font = NSFont.systemFont(ofSize: 14)
+        let start = text.index(text.startIndex, offsetByCharacters: 2)
+        let end = text.index(afterCharacter: start)
+        let link = try XCTUnwrap(PrintedFormula.LinkUnderline(run: try XCTUnwrap(text.runs.first), in: text,
+                                                              from: start, to: end, palette: options().palette))
+        let typeset = try inline("p_n^2")
+        let rect = CGRect(origin: CGPoint(x: 40, y: 50), size: typeset.size)
+        let baseline = PrintedFormula.LinkUnderline.baseline(of: typeset, in: rect)
+        let glyphs = [CGRect(x: rect.minX - 6, y: baseline, width: 5, height: 7),
+                      CGRect(x: rect.maxX + 1, y: baseline, width: 5, height: 7)]
+        let pieces = link.rects(under: rect, of: typeset, among: [(typeset, rect)], glyphs: glyphs, height: 200)
+        let ink = try XCTUnwrap(PrintedFormula.PrintedInk(typeset, in: rect))
+        XCTAssertGreaterThanOrEqual(pieces.count, 2, "a gap: \(pieces)")
+        XCTAssertEqual(Set(pieces.map(\.minY)).count, 1, "level")
+        XCTAssertGreaterThan(pieces.first?.minY ?? 0, ink.bottom, "above the ink's bottom: the words' height")
+        if let line = pieces.first {
+            for span in ink.columns(from: line.minY - 0.5, to: line.maxY + 0.5) {
+                XCTAssertFalse(pieces.contains { $0.minX < span.upperBound + 0.3 && $0.maxX > span.lowerBound - 0.3 },
+                               "clear of its ink at \(span)")
+            }
+        }
+        XCTAssertLessThan(pieces.map(\.minX).min() ?? .infinity, rect.minX, "joins the words before")
+        XCTAssertGreaterThan(pieces.map(\.maxX).max() ?? 0, rect.maxX, "joins the words after")
+    }
+
+    /// The printed underline of a deep formula is not drawn where its row
+    /// would cover other ink (a glyph of the next line reaching up, a
+    /// neighbour formula): none across it, never over ink. The rule asked
+    /// directly (`PrintedFormula.LinkUnderline.rect`): under a fraction with
+    /// nothing below, a line; with a glyph's ink in that row, none.
+    @MainActor
+    func testAPrintedFormulaUnderlineCoversNoOtherInk() throws {
+        var text = AttributedString("\u{FFFC}")
+        text.swiftUI.underlineStyle = .single
+        text.swiftUI.foregroundColor = .blue
+        text.appKit.font = NSFont.systemFont(ofSize: 14)
+        let link = try XCTUnwrap(PrintedFormula.LinkUnderline(run: try XCTUnwrap(text.runs.first), in: text,
+                                                              from: text.startIndex, to: text.endIndex,
+                                                              palette: options().palette))
+        let typeset = try inline("\\frac{a}{b}")
+        let rect = CGRect(origin: CGPoint(x: 40, y: 50), size: typeset.size)
+        let free = try XCTUnwrap(link.rects(under: rect, of: typeset, among: [(typeset, rect)], glyphs: [], height: 200).first,
+                                 "nothing below: underlined")
+        XCTAssertLessThanOrEqual(free.maxY, rect.minY + 0.001, "under the formula")
+        let below = CGRect(x: rect.midX - 2, y: free.minY - 0.25, width: 4, height: 3)
+        XCTAssertEqual(link.rects(under: rect, of: typeset, among: [(typeset, rect)], glyphs: [below], height: 200), [],
+                       "a glyph's ink in its row: none")
+        let beside = CGRect(x: rect.maxX + 0.1, y: free.minY - 1, width: 6, height: 8)
+        XCTAssertEqual(link.rects(under: rect, of: typeset, among: [(typeset, rect)], glyphs: [beside], height: 200).count, 1,
+                       "a neighbour that only touches its end is not under it")
     }
 
     /// The window's choice for each linked formula of `markdown`'s first
@@ -848,7 +988,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// formula's rows of ink (its own drawing over the same pixels), the
     /// first one within a point under its last. Nil when there is none.
     private func printedTakesTextRows(_ page: CGPDFPage, formula rect: CGRect, latex: String, beside box: CGRect,
-                                      options: ExportOptions, _ label: String) throws -> Bool? {
+                                      options: ExportOptions, _ label: String, allowsNone: Bool = false) throws -> Bool? {
         let ground = options.palette.formulaPage
         // From 3 pt under the lowest of them to just under the words'
         // baseline (a sixth of the box up): a fraction's rule lies above it.
@@ -860,7 +1000,7 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertFalse(words.isEmpty, "\(label): the words are underlined")
         let columns = region(rect.minX + 1, rect.maxX - 1.5)
         let under = underlineRows(try raster(page, columns, background: ground), of: ink, matching: true)
-        XCTAssertFalse(under.isEmpty, "\(label): the formula is underlined")
+        if !allowsNone { XCTAssertFalse(under.isEmpty, "\(label): the formula is underlined") }
         guard !under.isEmpty, !words.isEmpty else { return nil }
         if under == words { return true }
         let typeset = try inline(latex)

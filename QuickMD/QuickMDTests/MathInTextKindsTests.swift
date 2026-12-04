@@ -1302,9 +1302,9 @@ final class MathInTextKindsTests: XCTestCase {
 
     /// The drawn result (M1, M2, M4): a linked formula is underlined at the
     /// rows AppKit underlines the link text beside it, in the link colour, at
-    /// 1× and 2×; a formula deeper than the text is underlined at the bottom
-    /// of its line, inside it; a formula scaled down to fit keeps both; an
-    /// unlinked formula has nothing under it.
+    /// 1× and 2×; a formula deeper than the text is underlined just under its
+    /// own ink (one row of air), inside its line; a formula scaled down to fit
+    /// keeps both; an unlinked formula has nothing under it.
     @MainActor
     func testLinkedFormulaIsDrawnUnderlinedLikeTheLinkText() {
         let theme = self.theme
@@ -1329,8 +1329,13 @@ final class MathInTextKindsTests: XCTestCase {
                 if atTextRows {
                     XCTAssertEqual(under, underline, "\(label): the formula's underline is the text's")
                 } else {
+                    // Its ink fills the box's top half: the rows below its
+                    // middle are its underline's, after one row of air.
+                    let ink = drawn.rows(in: columns, below: formula.minY) { self.role($0) == "link" }
+                    let lastInk = ink.filter { $0 < Int(formula.midY * CGFloat(scale)) }.max()
                     XCTAssertFalse(under.isEmpty, "\(label): underlined")
-                    XCTAssertEqual(under.max(), drawn.lineBottomRow(of: formula), "\(label): at the line's bottom")
+                    XCTAssertEqual(under.min().map { $0 - 2 }, lastInk, "\(label): just under its own ink")
+                    XCTAssertLessThanOrEqual(under.max() ?? .max, drawn.lineBottomRow(of: formula), "\(label): inside its line")
                 }
             }
         }
