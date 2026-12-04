@@ -1701,15 +1701,35 @@ struct MarkdownRenderer: Sendable {
                 // A collapsed blank line beside it prints as nothing: its
                 // point is the heading's air again, on the side whose air
                 // counted it (`spacingQuotedHeadings`: none under a heading
-                // with another right below it).
-                func collapsed(_ row: Int) -> Bool {
-                    guard rendered.indices.contains(row), case .blank = rendered[row].line else { return false }
-                    return BlockLayout.QuotedHeading.isCollapsed(rendered[row].text)
+                // with another heading next below it). Every one of the run
+                // of blank lines and `<br>` lines on that side, as the
+                // window's air counts them (rev-h3: only the one next to the
+                // heading, so "blank, <br>, blank" lost a point on paper).
+                /// The collapsed blank lines from `row` on in `step`'s
+                /// direction, up to the first line that is neither one nor
+                /// an empty line, and whether that line is a heading.
+                func collapsed(from row: Int, step: Int) -> (count: Int, endsAtHeading: Bool) {
+                    var count = 0
+                    var row = row
+                    while rendered.indices.contains(row) {
+                        switch rendered[row].line {
+                        case .blank:
+                            if BlockLayout.QuotedHeading.isCollapsed(rendered[row].text) { count += 1 }
+                        case .emptyLines:
+                            break
+                        case .heading:
+                            return (count, true)
+                        default:
+                            return (count, false)
+                        }
+                        row += step
+                    }
+                    return (count, false)
                 }
-                var nextIsHeading = false
-                if rendered.indices.contains(index + 2), case .heading = rendered[index + 2].line { nextIsHeading = true }
+                let below = collapsed(from: index + 1, step: 1)
                 return .heading(BlockLayout.QuotedHeading.restoringCollapsedLines(
-                    line.text, above: collapsed(index - 1), below: collapsed(index + 1) && !nextIsHeading),
+                    line.text, above: collapsed(from: index - 1, step: -1).count,
+                    below: below.endsAtHeading ? 0 : below.count),
                                 level: level)
             }
         }

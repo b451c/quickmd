@@ -1374,6 +1374,28 @@ final class HeadingsInQuotesTests: XCTestCase {
                        BlockLayout.QuotedHeading.printedPadding(of: stackedTight).top)
         XCTAssertEqual(BlockLayout.QuotedHeading.printedPadding(of: try heading("## A\n\n### B")).bottom, 0)
         XCTAssertEqual(BlockLayout.QuotedHeading.printedPadding(of: try heading("## H\nb")).top, 0, "the body's first line")
+        // Every collapsed line of the run beside the heading comes back, a
+        // `<br>` line between them too: the window's spacing plus a point
+        // for each (rev-h3: only the one next to the heading, so "blank,
+        // <br>, blank" lost a point on paper); none under a heading whose run
+        // ends at another heading (that one's air counted them).
+        let point = BlockLayout.QuotedHeading.collapsedLine
+        for (body, index, above, below) in [("a\n\n<br>\n\n### H\n\nb", 0, 2, 1), ("a\n\n### H\n\n<br>\n\nb", 0, 1, 2),
+                                            ("a\n\n<br>\n\n<br>\n\n### H\nb", 0, 3, 0),
+                                            ("## A\n\n<br>\n\n### B\n\nb", 0, 0, 0),
+                                            ("## A\n\n<br>\n\n### B\n\nb", 1, 2, 1)] {
+            let window = DrawnLines.viewString(renderer.renderQuotedBody(body))
+            let start = try XCTUnwrap(QuotedHeadings.start(of: index, in: window), body.debugDescription)
+            let shown = try XCTUnwrap(window.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle)
+            let printed = try XCTUnwrap(renderer.printedQuotedBody(body).compactMap { line -> AttributedString? in
+                if case .heading(let text, _) = line { return text }
+                return nil
+            }.dropFirst(index).first?.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self])
+            XCTAssertEqual(printed.paragraphSpacingBefore, shown.paragraphSpacingBefore + CGFloat(above) * point,
+                           accuracy: 0.001, "\(body.debugDescription) \(index)")
+            XCTAssertEqual(printed.paragraphSpacing, shown.paragraphSpacing + CGFloat(below) * point,
+                           accuracy: 0.001, "\(body.debugDescription) \(index)")
+        }
     }
 
     /// The laid-out lines of `markdown`'s first quote or alert body (TextKit

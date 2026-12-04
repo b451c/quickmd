@@ -475,17 +475,17 @@ enum BlockLayout {
         }
 
         /// `heading` with the collapsed blank lines beside it given back to
-        /// its spacing (`above`: the one over it, `below`: under it): on
+        /// its spacing (`above`: how many over it, `below`: under it): on
         /// paper such a line is no line, so the point the window's air
-        /// counted for it (`collapsedLine`, `spacingQuotedHeadings`) is the
-        /// heading's again — print's air is the pair's, as before.
-        static func restoringCollapsedLines(_ heading: AttributedString, above: Bool, below: Bool)
+        /// counted for each (`collapsedLine`, `spacingQuotedHeadings`) is
+        /// the heading's again — print's air is the pair's, as before.
+        static func restoringCollapsedLines(_ heading: AttributedString, above: Int, below: Int)
             -> AttributedString {
-            guard above || below else { return heading }
+            guard above > 0 || below > 0 else { return heading }
             let style = (paragraphStyle(of: heading)?.mutableCopy() as? NSMutableParagraphStyle)
                 ?? NSMutableParagraphStyle()
-            if above { style.paragraphSpacingBefore += collapsedLine }
-            if below { style.paragraphSpacing += collapsedLine }
+            style.paragraphSpacingBefore += CGFloat(above) * collapsedLine
+            style.paragraphSpacing += CGFloat(below) * collapsedLine
             var result = heading
             if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
                 result.mergeAttributes(container, mergePolicy: .keepNew)
