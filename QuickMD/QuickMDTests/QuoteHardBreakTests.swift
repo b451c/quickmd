@@ -862,6 +862,26 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(try font(of: "a", in: "> a\n> ---").pointSize, renderer.headerFontSize(level: 2), accuracy: 0.01)
     }
 
+    /// A lazy line shaped like an underline keeps its text as written: it
+    /// goes onto the paragraph line above it (a soft break, as the body's
+    /// join draws it), so a code span or a formula across it holds it
+    /// unchanged (`> \`a⏎===⏎> b\`` is the code "a === b", markdown-it-py and
+    /// the release). rev-h1: the line was escaped, and the code span showed
+    /// "a \=== b", a formula `a \= b`. After a hard break or an alert's
+    /// marker it is still a line of its own, escaped, drawn "===".
+    func testALazyUnderlineShapeKeepsItsTextInAQuote() throws {
+        XCTAssertEqual(try drawn("> `a\n===\n> b`").map(\.text), ["a === b"])
+        XCTAssertEqual(try drawn("> > `a\n> ===\n> > b`").map(\.text), ["a === b"])
+        for (markdown, body) in [("> $a\n=\n> b$", "$a =\nb$"), ("> `a\n--\n> b`", "`a --\nb`"),
+                                 ("> - `a\n===\n>   b`", "- `a ===\n  b`")] {
+            XCTAssertEqual(contents(markdown), [body], markdown.debugDescription)
+        }
+        XCTAssertEqual(kinds("> a\n===\n> # h"), [["text:a ===", "h1:h"]])
+        XCTAssertEqual(ToCEntry.entries(of: parse("x\n\n> a\n===\n> # h")).map(\.sourceLine), [4])
+        XCTAssertEqual(try drawn("> a  \n===").map(\.text), ["a", "==="])
+        XCTAssertEqual(contents("> [!NOTE]\n==="), ["\\==="])
+    }
+
     /// Dashes in a quote with a list (markdown-it-py): left of an item's
     /// text a rule (`> - a⏎> ---`: `<ul><li>a</li></ul><hr />`; `> - a⏎>⏎>
     /// ␣␣b⏎> ---`: the item's two paragraphs, then `<hr />`); at the item's

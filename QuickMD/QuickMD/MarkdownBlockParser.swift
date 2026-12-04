@@ -1689,6 +1689,26 @@ struct MarkdownBlockParser: Sendable {
                         groupLines.append(line)
                         groupSources.append(lineMap[i])
                     }
+                    // A lazy line (`lazyQuoteLine`). A Setext underline's
+                    // shape (`===`, `--`, `=`) goes onto the paragraph line
+                    // above it, after a space, as the body's join draws a
+                    // soft break — in a code span or a formula too — so the
+                    // body never reads it as an underline and its text stays
+                    // as written (rev-h1: the escape showed as `\===` in a
+                    // code span). After a hard break, which joining would
+                    // drop, or an alert's marker, which must stand alone,
+                    // it is escaped as before.
+                    func appendLazyGroupLine(_ line: String) {
+                        if SetextUnderline(line) != nil,
+                           MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) == nil,
+                           let last = groupLines.indices.last, Self.isQuoteTextLine(groupLines[last]),
+                           !MarkdownRenderer.endsWithHardBreak(groupLines[last]),
+                           AlertKind(markerLine: Self.markerLine(groupLines[last])) == nil {
+                            groupLines[last] += " " + Self.markerLine(line)
+                            return
+                        }
+                        appendGroupLine(Self.lazyQuoteLine(line))
+                    }
                     var tip = QuoteTip()
                     // A line of the group itself. A line of a comment block
                     // (`QuoteTip.take`) draws only the text beside its
@@ -1765,7 +1785,7 @@ struct MarkdownBlockParser: Sendable {
                                 }
                                 break
                             }
-                            appendGroupLine(Self.lazyQuoteLine(lines[i]))
+                            appendLazyGroupLine(lines[i])
                             traceGroupLine()
                             groupSourceLine = groupSourceLine ?? lineMap[i]
                             tip.takeLazy()
@@ -1818,7 +1838,7 @@ struct MarkdownBlockParser: Sendable {
                                 // Read trimmed above, kept with its hard break.
                                 // Paragraph text: no item's tabs expanded.
                                 let text = Self.quoteParagraphText(lines[i], level: nextLevel, expanded: nextScanner)
-                                appendGroupLine(Self.lazyQuoteLine(Self.quoteLineText(text, of: lines[i])))
+                                appendLazyGroupLine(Self.quoteLineText(text, of: lines[i]))
                                 traceGroupLine()
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
                                 tip.takeLazy()
@@ -2749,7 +2769,10 @@ struct MarkdownBlockParser: Sendable {
         if let text = MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) { return text }
         // A Setext underline's shape (`===`, `--`, `-`): never an underline
         // as a lazy line (CommonMark: `> a⏎===` is "a ==="), so the body
-        // never reads it as one under its paragraph (`bodyLine`).
+        // never reads it as one under its paragraph (`bodyLine`). The quote
+        // branch joins it onto the line above instead where it can (its
+        // `appendLazyGroupLine`); escaped only after a hard break or an
+        // alert's marker, and in the definitions pre-pass's reading.
         if SetextUnderline(line) != nil {
             let indent = line.prefix { $0 == " " || $0 == "\t" }
             return String(indent) + "\\" + String(line.dropFirst(indent.count))
