@@ -2463,20 +2463,47 @@ struct MarkdownBlockParser: Sendable {
         return end.next() == UInt8(ascii: ":") && end.next() == UInt8(ascii: "]")
     }
 
+    /// CommonMark's HTML blocks of kinds 3-5, by the start of `marker` (a
+    /// line's text from its first `<`).
+    enum DeclarationBlock {
+        /// `<?` (kind 3).
+        case processingInstruction
+        /// `<!` and an UPPER-case ASCII letter (kind 4): cmark-gfm, which
+        /// GitHub runs, and markdown-it-py; CommonMark 0.31 takes any
+        /// letter.
+        case declaration
+        /// `<![CDATA[` (kind 5).
+        case characterData
+    }
+
+    /// The HTML block of kinds 3-5 `marker` starts, or nil: THE reading of
+    /// `<!` and `<?` for an item's first content (`oneLineHTMLBlock`), a
+    /// lazy line, a paragraph's end and a note's line (`startsHTMLBlock`)
+    /// and the list nesting (`htmlBlockStart`). `<!x>`, `<!1>`, `<!>` start
+    /// none: text, so `> a⏎<!x>` is one quote paragraph "a <!x>", as
+    /// `a⏎<!x>` and `- a⏎<!x>` are (rev-p6; markdown-it-py). Comments (kind
+    /// 2) are `HTMLBlockSyntax`'s.
+    static func declarationBlock(_ marker: String) -> DeclarationBlock? {
+        if marker.hasPrefix("<?") { return .processingInstruction }
+        if marker.hasPrefix("<![CDATA[") { return .characterData }
+        guard marker.hasPrefix("<!"), let letter = marker.dropFirst(2).first,
+              letter.isASCII, letter.isUppercase else { return nil }
+        return .declaration
+    }
+
     /// Whether `marker` (a line's text from its first `<`) starts a
     /// CommonMark HTML block of kind 1 (`<pre`, `<script`, `<style`,
     /// `<textarea`) or 3-5 (`<?`, `<!` and an upper-case letter, `<![CDATA[`) that its
     /// own line also ends: the line holds its end (any of `</pre>`,
     /// `</script>`, `</style>`, `</textarea>`; `?>`; `>`; `]]>`). Comments
-    /// (kind 2) are `HTMLBlockSyntax.commentStart`'s.
+    /// (kind 2) are `HTMLBlockSyntax.commentStart`'s; kinds 3-5 are
+    /// `declarationBlock`'s.
     static func oneLineHTMLBlock(_ marker: String) -> Bool {
-        if marker.hasPrefix("<?") { return marker.contains("?>") }
-        if marker.hasPrefix("<![CDATA[") { return marker.contains("]]>") }
-        if marker.hasPrefix("<!") {
-            // An upper-case letter (cmark-gfm, which GitHub runs; CommonMark
-            // 0.30 takes any): `1. <!x>⏎   2. b` is one paragraph (rev-p5).
-            guard let letter = marker.dropFirst(2).first, letter.isASCII, letter.isUppercase else { return false }
-            return marker.contains(">")
+        switch declarationBlock(marker) {
+        case .processingInstruction?: return marker.contains("?>")
+        case .characterData?: return marker.contains("]]>")
+        case .declaration?: return marker.contains(">")
+        case nil: break
         }
         let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
         guard rawHTMLTags.contains(name) else { return false }
@@ -5665,8 +5692,9 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// CommonMark's HTML block starts (kinds 1-7), as far as a lazy line needs
-    /// them: `<!…`/`<?…`, a block-level or raw tag (`<div`, `</p>`, `<pre`),
-    /// or a line that is one complete tag. `<span>text` is inline HTML.
+    /// them: `<!X…`/`<?…`/`<![CDATA[` (`declarationBlock`), a block-level or
+    /// raw tag (`<div`, `</p>`, `<pre`), or a line that is one complete tag.
+    /// `<span>text` and `<!x>` are inline text.
     /// `marker` is `markerLine(line)`, which the callers have.
     ///
     /// A comment (kind 2) is decided by the one rule on the LINE
@@ -5677,8 +5705,8 @@ struct MarkdownBlockParser: Sendable {
     static func startsHTMLBlock(_ line: String, marker: String, interruptingParagraph: Bool = false) -> Bool {
         guard marker.hasPrefix("<") else { return false }
         if HTMLBlockSyntax.opensComment(marker[...]) { return HTMLBlockSyntax.commentStart(in: line) != nil }
-        // Kinds 3-5 (`<?`, `<!X`, `<![CDATA[`), read as loosely as ever.
-        if marker.hasPrefix("<!") || marker.hasPrefix("<?") { return true }
+        // Kinds 3-5 (`<?`, `<!X`, `<![CDATA[`): the one reading.
+        if declarationBlock(marker) != nil { return true }
         let afterBracket = marker.dropFirst().drop(while: { $0 == "/" })
         let name = afterBracket.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }).lowercased()
         guard !name.isEmpty, name.first!.isLetter else { return false }
@@ -5716,7 +5744,7 @@ struct MarkdownBlockParser: Sendable {
         }
         guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<"), columns < contentColumn() + 4 else { return nil }
         let marker = markerLine(line)
-        if marker.hasPrefix("<!") || marker.hasPrefix("<?") { return nil }
+        if HTMLBlockSyntax.opensComment(marker[...]) || declarationBlock(marker) != nil { return nil }
         guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return nil }
         let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
         return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
