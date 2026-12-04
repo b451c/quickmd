@@ -1425,13 +1425,15 @@ final class HeadingsInItemsTests: XCTestCase {
             bytes = data
         }
 
-        /// The top and bottom of the dark ink inside `rect` (a word's box).
-        func extent(of rect: CGRect) -> (top: CGFloat, bottom: CGFloat)? {
+        /// The top and bottom of the dark ink inside `rect` (a word's box):
+        /// pixels whose green is under `threshold` (a checked task's grey
+        /// title needs a lighter one than black text).
+        func extent(of rect: CGRect, threshold: UInt8 = 128) -> (top: CGFloat, bottom: CGFloat)? {
             var top: Int?, bottom: Int?
             let columns = max(0, Int(rect.minX * Self.scale))...min(width - 1, Int(rect.maxX * Self.scale))
             let rows = max(0, height - Int(rect.maxY * Self.scale))...min(height - 1, height - Int(rect.minY * Self.scale))
             for row in rows {
-                for column in columns where bytes[(row * width + column) * 4 + 1] < 128 {
+                for column in columns where bytes[(row * width + column) * 4 + 1] < threshold {
                     if top == nil { top = row }
                     bottom = row
                     break
@@ -1531,6 +1533,77 @@ final class HeadingsInItemsTests: XCTestCase {
                            "\(label): the window above")
             XCTAssertEqual(realized(index + 1), BlockLayout.Spacing.headingBelow * unit, accuracy: 0.5,
                            "\(label): the window below")
+        }
+    }
+
+    /// A task row sits on paper where the window puts it, unchecked and
+    /// checked, after a paragraph, an H1, an H2, a plain item, another task
+    /// and as a nested item, and so does the line after it (a paragraph, a
+    /// heading, an item): the distance from the line above's baseline to the
+    /// next line's baseline is the window's.
+    /// - Paper: from the page's ink (4 px per point), the bottom of a word
+    ///   with no descender on each line.
+    /// - The window in Compact: paper is Compact whatever the window shows
+    ///   (`ExportOptions`), so Comfortable's taller lines are never paper's.
+    ///   Read from the measurer that sizes the rows, at the printed column's
+    ///   width: across two rows the line above's ink below, the space
+    ///   between, the lower row's ink above and its first cap height (its
+    ///   first baseline); inside one list the text's own lines
+    ///   (`BlockHeightMeasurer.textInk`, last minus first baseline).
+    /// The box is drawn from a fallback font taller than the text, which
+    /// the window's line rule (`TaskBoxLine`) takes out of the line and print
+    /// (SwiftUI `Text`) never counts: without the rule the window's task line
+    /// is taller than paper's (the line after it 2 pt lower).
+    @MainActor
+    func testAPrintedTaskRowSitsWhereTheWindowPutsIt() async throws {
+        let cases = ["Nnna above\n\n- [ ] Nnnb task", "Nnna above\n\n- [x] Nnnb task",
+                     "Nnna above\n- [ ] Nnnb task",
+                     "# Nnna\n\n- [ ] Nnnb task", "# Nnna\n\n- [x] Nnnb task",
+                     "## Nnna\n\n- [ ] Nnnb task", "## Nnna\n\n- [x] Nnnb task",
+                     "- Nnna item\n- [ ] Nnnb task", "- Nnna item\n- [x] Nnnb task",
+                     "- [ ] Nnna task\n- [x] Nnnb task", "- [x] Nnna task\n- [ ] Nnnb task",
+                     "- Nnna item\n  - [ ] Nnnb task",
+                     // The line after a task row.
+                     "- [ ] Nnna task\n\nNnnb after", "- [x] Nnna task\n\nNnnb after",
+                     "- [ ] Nnna task\n\n## Nnnb", "- [x] Nnna task\n\n# Nnnb",
+                     "- [ ] Nnna task\n- Nnnb item", "- [x] Nnna task\n- Nnnb item"]
+        let compact = theme.withSpacing(.compact)
+        let width = PrintedText.columnWidth
+        for markdown in cases {
+            let label = markdown.debugDescription
+            let (words, ink) = try await printed(markdown)
+            func baseline(_ word: String) throws -> CGFloat {
+                let printed = try XCTUnwrap(words.first { $0.text == word }, "\(label): \(word)")
+                return try XCTUnwrap(ink.extent(of: printed.box, threshold: 200), "\(label): \(word)").bottom
+            }
+            let paper = try baseline("Nnna") - baseline("Nnnb")
+            let blocks = MarkdownBlockParser(theme: compact).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: compact, fontScale: 1,
+                                                       contentWidth: width, math: nil)
+            func row(of word: String) throws -> Int {
+                try XCTUnwrap(blocks.firstIndex { block in
+                    switch block.content {
+                    case .heading(_, let title, _): return title.contains(word)
+                    case .text(let text): return String(text.characters).contains(word)
+                    default: return false
+                    }
+                }, "\(label): \(word)")
+            }
+            let (above, below) = (try row(of: "Nnna"), try row(of: "Nnnb"))
+            let window: CGFloat
+            if above == below {
+                let text = try XCTUnwrap(measured.converted[blocks[below].id], label)
+                XCTAssertEqual(text.string.components(separatedBy: "\n").count, 2, "\(label): two lines")
+                let lines = BlockHeightMeasurer.textInk(text: text, width: width)
+                window = lines.lastBaseline - lines.firstBaseline
+            } else {
+                XCTAssertEqual(below, above + 1, label)
+                let text = try XCTUnwrap(measured.converted[blocks[below].id], label)
+                window = measured.rhythm[above].edges.inkBelow + measured.table.spacingAbove[below]
+                    + measured.rhythm[below].edges.inkAbove
+                    + BlockHeightMeasurer.textInk(text: text, width: width).firstCapHeight
+            }
+            XCTAssertEqual(paper, window, accuracy: 0.5, "\(label): paper \(paper) pt, window \(window) pt")
         }
     }
 
