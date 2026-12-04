@@ -2381,20 +2381,27 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// its own left a column of the page (rev-s5 2026-12-04: a match and
     /// the wrapped rest of its chip, x 314 at 1×; one-line runs in the
     /// release) or covered one twice (a translucent match over a chip). A
-    /// chip and a match right after it, two code spans with nothing between,
-    /// a match inside a chip, a match inside a wrapped chip whose rest runs
-    /// on to the next line; words of five widths before them (the meeting
-    /// point at different fractions of a pixel), both find colours, 1× and
-    /// 2×, the view off the grid. No ink is drawn.
+    /// chip and a match right after it, the focused match and the next one
+    /// (two calls of two colours: two code spans with nothing between are ONE
+    /// fill call, AppKit merges a colour's adjacent runs, so they meet
+    /// nowhere), a match inside a chip, a match inside a wrapped chip whose
+    /// rest runs on to the next line, a match between the two rects of a
+    /// chip split by direction (the chip's left rect meets the match's LAST
+    /// letter: by the characters' order it met nothing, rev-s6 2026-12-04);
+    /// words of five widths before them (the meeting point at different
+    /// fractions of a pixel), both find colours, 1× and 2×, the view off the
+    /// grid. Where two fills meet is found by POSITION: every fill's line
+    /// rects, two of them touching on a line. No ink is drawn.
     @MainActor
     func testFillsThatTouchMeetOnOneDeviceColumn() throws {
         let renderer = MarkdownRenderer(theme: .cached(for: .light))
         let width: CGFloat = 400
         let cases: [(markdown: String, term: String?)] = [
             ("`chip`match then words", "match"),
-            ("`a`*`b`* two spans", nil),
+            ("AVAVAV then words", "AV"),
             ("a `some chip here` b", "chip"),
             ("- an item with a long `wrapped chip inside a list item that runs past the end of the line` tail", "chip"),
+            ("abc `abc קוד`עולם xyz", "עולם"),
         ]
         for (markdown, term) in cases {
             var met = 0
@@ -2413,29 +2420,35 @@ final class SelectionAcrossCutTests: XCTestCase {
                     layoutManager.selectionCoveredRange = nil
                     if let term { applyNSSearchHighlight(in: view, term: term, focusedOccurrence: focused) }
                     let matches = term.map { searchMatchRanges(in: text.string, term: $0) } ?? []
-                    /// Which fill covers `character`: a match's number, the text's background, or none.
-                    func fill(_ character: Int) -> Int? {
-                        if let match = matches.firstIndex(where: { NSLocationInRange(character, $0) }) { return match }
-                        return text.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil ? -1 : nil
-                    }
-                    // Where two fills meet: a character whose fill is not the one before it, both filled, on one line.
-                    let origin = view.textContainerOrigin
-                    var meetings: [(x: CGFloat, y: CGFloat, left: NSRect, right: NSRect)] = []
-                    for character in 1..<text.length {
-                        guard let right = fill(character), let left = fill(character - 1), left != right
-                                || (left == -1 && text.attribute(.font, at: character, effectiveRange: nil) as? NSFont
-                                    != text.attribute(.font, at: character - 1, effectiveRange: nil) as? NSFont) else { continue }
-                        let glyph = layoutManager.glyphIndexForCharacter(at: character)
-                        var line = NSRange()
-                        let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line)
-                        let used = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
-                        guard NSLocationInRange(glyph - 1, line) else { continue }
-                        let glyphRect = { (index: Int) in
-                            layoutManager.boundingRect(forGlyphRange: NSRange(location: index, length: 1),
-                                                       in: view.textContainer!).offsetBy(dx: origin.x, dy: origin.y)
+                    // Every fill: each match (a temporary background wins where it lies) and each run of the
+                    // text's background outside the matches.
+                    var fills = matches
+                    text.enumerateAttribute(.backgroundColor, in: whole) { value, range, _ in
+                        guard value != nil else { return }
+                        var start = range.location
+                        for match in matches where NSIntersectionRange(match, range).length > 0 {
+                            if match.location > start { fills.append(NSRange(location: start, length: match.location - start)) }
+                            start = max(start, NSMaxRange(match))
                         }
-                        meetings.append((layoutManager.location(forGlyphAt: glyph).x + fragment.minX + origin.x,
-                                         used.midY + origin.y, glyphRect(glyph - 1), glyphRect(glyph)))
+                        if start < NSMaxRange(range) { fills.append(NSRange(location: start, length: NSMaxRange(range) - start)) }
+                    }
+                    // Where two fills meet: a line rect of one ending where a line rect of another starts, on one line.
+                    let origin = view.textContainerOrigin
+                    let lineRects = fills.map {
+                        layoutManager.lineGlyphRects(forGlyphRange: layoutManager.glyphRange(forCharacterRange: $0,
+                                                                                             actualCharacterRange: nil),
+                                                     origin: origin).rects
+                    }
+                    var meetings: [(x: CGFloat, y: CGFloat, left: NSRect, right: NSRect)] = []
+                    for (one, lefts) in lineRects.enumerated() {
+                        for (other, rights) in lineRects.enumerated() where other != one {
+                            for left in lefts {
+                                for right in rights where abs(left.maxX - right.minX) < 0.01
+                                    && left.minY < right.maxY && left.maxY > right.minY {
+                                    meetings.append((right.minX, left.midY, left, right))
+                                }
+                            }
+                        }
                     }
                     for scale in [1, 2] as [CGFloat] {
                         for offset in [0, 0.5] as [CGFloat] {
@@ -2446,7 +2459,7 @@ final class SelectionAcrossCutTests: XCTestCase {
                             for meeting in meetings {
                                 let point = NSPoint(x: meeting.x, y: meeting.y).applying(transform)
                                 let column = Int(point.x.rounded()), row = Int(point.y)
-                                // Each fill's own colour, from the middle of a glyph of it.
+                                // Each fill's own colour, from the middle of its line rect.
                                 let leftInk = bytes(rep, Int(NSPoint(x: meeting.left.midX, y: 0).applying(transform).x), row)
                                 let rightInk = bytes(rep, Int(NSPoint(x: meeting.right.midX, y: 0).applying(transform).x), row)
                                 XCTAssertTrue(leftInk[3] > 0 && rightInk[3] > 0, "both drawn: \(label)")
@@ -2459,6 +2472,55 @@ final class SelectionAcrossCutTests: XCTestCase {
                 }
             }
             XCTAssertGreaterThan(met, 0, "fills meet: \(markdown)")
+        }
+    }
+
+    /// A line's glyphs from left to right (`drawnLine(levels:)`: Unicode's
+    /// reordering, L2, of the bidi levels TextKit laid them out at) stand
+    /// where TextKit draws them: along that order no glyph starts left of
+    /// the one before (an Arabic letter drawn as two glyphs: both where the
+    /// letter is). One level is `.oneWay` (the characters' order, or its
+    /// reverse). Two fills that meet on a line split by direction are found
+    /// in this order (`glyphRectsOfFillsBeside`), so it must be TextKit's.
+    @MainActor
+    func testALinesDrawnOrderIsTheOrderTextKitDrawsItsGlyphsIn() throws {
+        typealias Manager = DocumentSelectionLayoutManager
+        XCTAssertEqual(Manager.drawnLine(levels: [0, 0, 0]), .oneWay)
+        XCTAssertEqual(Manager.drawnLine(levels: [1, 1]), .oneWay)
+        XCTAssertEqual(Manager.drawnLine(levels: [0, 0, 1, 1, 1, 0]),
+                       .mixed(order: [0, 1, 4, 3, 2, 5], place: [0, 1, 4, 3, 2, 5]))
+        // A right-to-left paragraph holding a left-to-right word: the word reads left to right inside it.
+        XCTAssertEqual(Manager.drawnLine(levels: [1, 1, 2, 2, 1]), .mixed(order: [4, 2, 3, 1, 0], place: [4, 3, 1, 2, 0]))
+        // Digits inside right-to-left words inside a left-to-right paragraph.
+        XCTAssertEqual(Manager.drawnLine(levels: [0, 1, 2, 2, 1, 0]),
+                       .mixed(order: [0, 4, 2, 3, 1, 5], place: [0, 4, 2, 3, 1, 5]))
+        let renderer = MarkdownRenderer(theme: .cached(for: .light))
+        for markdown in ["abc `abc קוד`עולם xyz", "abc עולם`abc קוד` xyz", "שלום abc 123 עולם, x",
+                         "abc مرحبا 42 بالعالم def", "עולם`ab` x"] {
+            let text = try NSAttributedString(renderer.render(markdown), including: \.appKit)
+            let view = selectedView(text, width: 400).view
+            let manager = try XCTUnwrap(view.layoutManager as? DocumentSelectionLayoutManager)
+            var line = NSRange()
+            _ = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &line)
+            var levels = [UInt8](repeating: 0, count: line.length)
+            let count = levels.withUnsafeMutableBufferPointer {
+                manager.getGlyphs(in: line, glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: $0.baseAddress)
+            }
+            guard case .mixed(let order, _) = Manager.drawnLine(levels: Array(levels.prefix(count))) else {
+                XCTFail("split by direction: \(markdown)")
+                continue
+            }
+            XCTAssertEqual(order.count, line.length, markdown)
+            // Where TextKit draws each glyph: its rect as a selection's (a mark's is its letter's); a line end has
+            // none (drawn at the line's start, nothing to meet).
+            let drawn = order.compactMap { glyph in
+                manager.lineGlyphRects(forGlyphRange: NSRange(location: line.location + glyph, length: 1), origin: .zero)
+                    .rects.first.map { (glyph, $0.minX) }
+            }
+            XCTAssertGreaterThanOrEqual(drawn.count, markdown.count - 4, markdown)
+            for (left, right) in zip(drawn, drawn.dropFirst()) {
+                XCTAssertLessThanOrEqual(left.1, right.1 + 0.01, "\(markdown): glyph \(left.0) then \(right.0)")
+            }
         }
     }
 }

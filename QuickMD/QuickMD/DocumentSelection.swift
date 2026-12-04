@@ -453,14 +453,15 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// (`fillBackgroundRectArray`).
     ///
     /// `beside`: the rects of the glyphs of other fills right beside the
-    /// run on its lines (`glyphRectsOfFillsBeside`). A rect whose right side
-    /// meets the left side of one of them on its line ends on the column
-    /// that fill starts on (its left side rounded, as its own is): each run's
-    /// width rounded on its own, two runs that touch — a search match and
-    /// the rest of the chip it lies in, a chip and a match right after it —
-    /// left a column of the page between them, or filled one twice (rev-s5
-    /// 2026-12-04: a match and the wrapped rest of its chip, x 314 at 1×; the
-    /// release already left 37 such pixels at 1× between one-line runs).
+    /// run on its lines, by position (`glyphRectsOfFillsBeside`). A rect
+    /// whose right side meets the left side of one of them on its line ends
+    /// on the column that fill starts on (its left side rounded, as its own
+    /// is): each run's width rounded on its own, two runs that touch — a
+    /// search match and the rest of the chip it lies in, a chip and a match
+    /// right after it — left a column of the page between them, or filled
+    /// one twice (rev-s5 2026-12-04: a match and the wrapped rest of its
+    /// chip, x 314 at 1×; the release already left 37 such pixels at 1×
+    /// between one-line runs).
     /// A rect nothing touches keeps AppKit's rule exactly.
     static func onDevicePixelGrid(_ rects: [NSRect], beside: [NSRect] = []) -> [NSRect] {
         guard let context = NSGraphicsContext.current?.cgContext else { return rects }
@@ -602,7 +603,26 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         backgroundOrigin = origin
+        drawnLines = [:]
+        defer { drawnLines = nil }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
+    /// `drawnLine` of the lines a background pass has asked about, by their
+    /// first glyph: the fills of one line ask once (a paragraph of 500 chips
+    /// each with a match after it: a line's levels read once per draw, not
+    /// once per fill). Only while `drawBackground` runs; nil otherwise, when
+    /// layout may have changed.
+    private var drawnLines: [Int: DrawnLine]?
+
+    /// How a laid-out line's glyphs stand from left to right.
+    enum DrawnLine: Equatable {
+        /// Every glyph at one bidi level: in the characters' order, or all in
+        /// its reverse.
+        case oneWay
+        /// Split by direction: the line's glyphs (offsets from its first)
+        /// from left to right, and each glyph's place in that order.
+        case mixed(order: [Int], place: [Int])
     }
 
     /// The line rects of a background run — an inline `code` chip (the
@@ -646,36 +666,100 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return walked.rects.isEmpty && !walked.leftOutLineEnd ? nil : walked.rects
     }
 
-    /// The rects of the glyphs right beside `charRange` — the one before
-    /// and the one after its part on each of its lines, on that same line —
-    /// that carry a background of their own (a search match, the text's
+    /// The rects of the glyphs right beside `charRange` on its lines that
+    /// carry a background of their own (a search match, the text's
     /// background: another chip, the rest of the chip a match lies in), as
     /// `lineGlyphRects` gives them: another fill starts or ends there
-    /// (`onDevicePixelGrid(_:beside:)`). Glyphs beside the run in the
-    /// characters' order, compared by position: in a right-to-left line the
-    /// fill on the run's right comes BEFORE it. Empty — the common case —
-    /// when no fill touches the run. Drawing only, no layout: two glyphs per
-    /// line of the run.
+    /// (`onDevicePixelGrid(_:beside:)`, which compares the sides: a glyph
+    /// that does not start where a rect of the run ends is passed over).
+    /// "Beside" by POSITION on the line, not by the characters' order. On a
+    /// line laid out in one direction (`DrawnLine.oneWay`) the glyph before
+    /// and the one after the run's part in the characters' order are the
+    /// ones beside it (in a right-to-left line the one on its right comes
+    /// BEFORE it). On a line split by direction they need not be: "abc `abc
+    /// קוד`עולם xyz", Find "עולם" — the chip's two rects hold the match
+    /// between them, and the left one meets the match's LAST letter; taken
+    /// by the characters' order the chip's neighbour was the match's first
+    /// letter, drawn at its right end, and the left rect was rounded on its
+    /// own (16 columns of the page between them and 8 filled twice in 352
+    /// checks, rev-s6 2026-12-04). There the glyph right of each of the
+    /// run's glyphs in the line's drawn order (`DrawnLine.mixed`) that is
+    /// not the run's: the glyph each of its rects meets on the right, where
+    /// `onDevicePixelGrid` moves a side (a rect's left side is rounded on
+    /// its own, and the fill on its left meets it there). Empty — the common
+    /// case — when no fill touches the run. Drawing only, no layout: the
+    /// levels the typesetter gave the line, read once per line per pass.
     func glyphRectsOfFillsBeside(_ charRange: NSRange, origin: NSPoint) -> [NSRect] {
         guard let storage = textStorage else { return [] }
         let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
-        var rects: [NSRect] = []
+        var beside: [NSRect] = []
+        func take(_ glyph: Int) {
+            let character = characterIndexForGlyph(at: glyph)
+            guard character < storage.length, !NSLocationInRange(character, charRange),
+                  temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
+                    || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { return }
+            beside += lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
+        }
         var index = glyphs.location
         while index < NSMaxRange(glyphs) {
             var line = NSRange()
             _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
             let part = NSIntersectionRange(glyphs, line)
             guard part.length > 0 else { break }
-            for glyph in [part.location - 1, NSMaxRange(part)] where NSLocationInRange(glyph, line) {
-                let character = characterIndexForGlyph(at: glyph)
-                guard character < storage.length, !NSLocationInRange(character, charRange),
-                      temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
-                        || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { continue }
-                rects += lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
+            switch drawnLine(line) {
+            case .oneWay:
+                for glyph in [part.location - 1, NSMaxRange(part)] where NSLocationInRange(glyph, line) { take(glyph) }
+            case .mixed(let order, let place):
+                for glyph in part.location..<NSMaxRange(part) {
+                    let right = place[glyph - line.location] + 1
+                    guard right < order.count else { continue }
+                    let neighbour = line.location + order[right]
+                    if !NSLocationInRange(neighbour, part) { take(neighbour) }
+                }
             }
             index = NSMaxRange(line)
         }
-        return rects
+        return beside
+    }
+
+    /// How `line`'s glyphs stand (`DrawnLine`), from the bidi levels the
+    /// typesetter laid them out at (`getGlyphs(in:…bidiLevels:)`).
+    private func drawnLine(_ line: NSRange) -> DrawnLine {
+        if let known = drawnLines?[line.location] { return known }
+        var levels = [UInt8](repeating: 0, count: line.length)
+        let count = levels.withUnsafeMutableBufferPointer {
+            getGlyphs(in: line, glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: $0.baseAddress)
+        }
+        let found = Self.drawnLine(levels: Array(levels.prefix(count)))
+        drawnLines?[line.location] = found
+        return found
+    }
+
+    /// The order of a line's glyphs, from left to right, given their bidi
+    /// levels in the characters' order: Unicode's reordering (UAX #9, L2) —
+    /// from the highest level down to the lowest odd one, every run of
+    /// glyphs at that level or higher reversed. One level: `.oneWay`.
+    static func drawnLine(levels: [UInt8]) -> DrawnLine {
+        guard let highest = levels.max(), let lowest = levels.min(), highest != lowest else { return .oneWay }
+        var order = Array(levels.indices)
+        var drawn = levels
+        let lowestOdd = lowest % 2 == 1 ? lowest : lowest + 1
+        var level = highest
+        while level >= lowestOdd {
+            var start = 0
+            while start < drawn.count {
+                guard drawn[start] >= level else { start += 1; continue }
+                var end = start
+                while end < drawn.count, drawn[end] >= level { end += 1 }
+                order[start..<end].reverse()
+                drawn[start..<end].reverse()
+                start = end
+            }
+            level -= 1
+        }
+        var place = [Int](repeating: 0, count: order.count)
+        for (index, glyph) in order.enumerated() { place[glyph] = index }
+        return .mixed(order: order, place: place)
     }
 
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
