@@ -1406,6 +1406,75 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["`` ` ``", "~~x~~"]).opens, [false, false])
     }
 
+    /// Deterministic pseudo-random numbers (SplitMix64): the generated
+    /// bodies are the same every run.
+    private struct SeededGenerator {
+        var state: UInt64
+        mutating func next(below count: Int) -> Int {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Int((z ^ (z >> 31)) % UInt64(count))
+        }
+    }
+
+    /// The bounds of a body's reading (1.17: `readingQuoteBody` stops past
+    /// the last line that may open indented code or be a rule shape, that
+    /// line is judged by the one before it, `mayEndParagraph`, and
+    /// `QuoteBodyItems` reads the items only from the first line that may be
+    /// one) promise the answers of reading every body whole. They broke it
+    /// (rev-h3: `$$`, a nested `>` and `[^` were missing from
+    /// `mayEndParagraph`, so `>     a⏎> $$x$$⏎>     b` drew "b" after the
+    /// formula as text, not as code). A counter cannot see that: every body
+    /// of a generated set is parsed, converted and measured both ways, and
+    /// its blocks, strings and heights must be equal.
+    func testABoundedQuoteBodyReadsAsTheWholeBody() {
+        let saved = MarkdownBlockParser.quoteBodyReadWholeForTesting
+        defer { MarkdownBlockParser.quoteBodyReadWholeForTesting = saved }
+        func drawn(_ markdown: String, whole: Bool) -> [String] {
+            MarkdownBlockParser.quoteBodyReadWholeForTesting = whole
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: Self.stubMath)
+            return blocks.enumerated().map { index, block in
+                let content: String
+                if case .text(let text) = block.content { content = String(text.characters) } else {
+                    content = "\(block.content)"
+                }
+                let string = measured.converted[block.id].map { signature($0).joined(separator: " ¶ ") } ?? "-"
+                return "\(block.sourceLine) \(block.bodySourceLines ?? []) \(content) "
+                    + String(format: "%.2f ", measured.table.heights[index]) + string
+            }
+        }
+        // rev-h3's four inputs, then bodies of the shapes that close a
+        // paragraph or open code, in random order.
+        var cases = [">     a\n> $$x$$\n>     b", ">     a\n> $$\n> x\n> $$\n>     b",
+                     ">     a\n>   - sub\n>  > n\n>     ---", ">       icode\n>  > n\n>     ***",
+                     ">     a\n> [^1]: fn\n>     b\n\n[^1]: n", ">     a\n> > n\n>     b"]
+        let shapes = [">     code", ">", ">", "> text", "> - item", ">   - sub", ">       icode", "> ```", "> ~~~",
+                      ">     ***", ">     ---", "> ***", "> 1. one", ">    cont", "lazy", ">\tcode", "> $$x$$", "> $$",
+                      "> x", "> <div>", "> | a |", "> |---|", ">         deep", ">     ```", ">   ```", "> - ```",
+                      ">  > n", "> > n", "> > ~~~", ">     ~~~", "> 2) two", ">      x", "> [^1]: fn", "> [r]: /u",
+                      "> ## h", "> ===", "===", "> <br>", "> \\[x\\]", "> $y$ text"]
+        var random = SeededGenerator(state: 0x5157_4F54_4553)
+        for _ in 0..<1_200 {
+            var lines = (0..<(2 + random.next(below: 8))).map { _ in shapes[random.next(below: shapes.count)] }
+            if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
+            cases.append("x\n\n" + lines.joined(separator: "\n") + "\n\n[r]: /u\n[^1]: n")
+        }
+        let differing = cases.filter { drawn($0, whole: false) != drawn($0, whole: true) }
+        XCTAssertEqual(differing, [], "\(differing.count) of \(cases.count) bodies read otherwise when bounded")
+        // The first input as a whole reading draws it: code, the formula, code.
+        MarkdownBlockParser.quoteBodyReadWholeForTesting = false
+        let fences = MarkdownBlockParser.quoteBodyFences(["    a", "$$x$$", "    b"])
+        XCTAssertEqual(fences.opens, [true, false, true])
+        XCTAssertEqual(fences.indented, [4, 0, 4])
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["    a", "$$", "x", "$$", "    b"]).opens,
+                       [true, false, false, false, true])
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["      icode", " > n", "    ***"]).opens, [true, false, true])
+    }
+
     /// The quote path's checks for ```` ``` ````, `~~~` and `$$` read bytes
     /// (`containsRun`): a run of exactly that many, anywhere, longer runs too.
     func testTheBodysFenceAndFormulaChecksReadRuns() {

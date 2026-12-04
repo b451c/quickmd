@@ -3207,9 +3207,15 @@ struct MarkdownBlockParser: Sendable {
         // rule shape the items place) nothing is left to read when there is
         // no fence — a quote opened by an indented line and then 30 000 lines
         // of prose was read whole (rev-h1: parse +21 %).
+        #if DEBUG
+        let whole = quoteBodyReadWholeForTesting
+        #else
+        let whole = false
+        #endif
         let lastCode = !indentedCode ? nil : lines.indices.last { index in
             startsFourColumnsIn(lines[index][...]) && !MarkdownRenderer.isBlankLine(lines[index])
-                && (index == 0 || MarkdownRenderer.isBlankLine(lines[index - 1]) || mayEndParagraph(lines[index - 1]))
+                && (whole || index == 0 || MarkdownRenderer.isBlankLine(lines[index - 1])
+                    || mayEndParagraph(lines[index - 1]))
         }
         let mayHaveCode = lastCode != nil
         guard mayHaveFence || mayHaveCode || rulesAsText else { return (result, (opens, inside, indented)) }
@@ -3232,7 +3238,7 @@ struct MarkdownBlockParser: Sendable {
             indentColumns(line) >= 2 && fenceOpening(markerLine(line)) != nil
         })
         // Without a fence, the line after which nothing is left to read.
-        let lastNeeded = mayHaveFence ? nil : max(afterCode, rulesAsText ? lastRule ?? -1 : -1)
+        let lastNeeded = mayHaveFence || whole ? nil : max(afterCode, rulesAsText ? lastRule ?? -1 : -1)
         guard mayHaveFence || readsItems else { return (result, (opens, inside, indented)) }
         var items = QuoteBodyItems()
         var fence: Fence?
@@ -3336,6 +3342,13 @@ struct MarkdownBlockParser: Sendable {
     /// a rule, a fence, an item's marker alone… — or an indented line that
     /// may be code itself. A byte look at its first character, so a body of
     /// prose with deep lazy lines is not read for code (`readingQuoteBody`).
+    /// It must answer yes for EVERY line `ListNesting.read` takes as a block
+    /// (`startsNoBlock` false): `$$` (display math), `>` (a quote nested in
+    /// the body) and `[^` (a footnote definition) close the paragraph too —
+    /// without them `>     a⏎> $$x$$⏎>     b` drew "b" as text after the
+    /// formula, not as code (rev-h3). A yes too many costs a read, never a
+    /// wrong answer; the pin reads every body whole and compares
+    /// (`quoteBodyReadWholeForTesting`).
     private static func mayEndParagraph(_ line: String) -> Bool {
         guard let first = line.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) else {
             return true
@@ -3343,6 +3356,7 @@ struct MarkdownBlockParser: Sendable {
         switch first {
         case UInt8(ascii: "#"), UInt8(ascii: "-"), UInt8(ascii: "*"), UInt8(ascii: "_"), UInt8(ascii: "="),
              UInt8(ascii: "`"), UInt8(ascii: "~"), UInt8(ascii: "+"), UInt8(ascii: "<"), UInt8(ascii: "|"),
+             UInt8(ascii: "$"), UInt8(ascii: ">"), UInt8(ascii: "["),
              UInt8(ascii: "0")...UInt8(ascii: "9"):
             return true
         default:
@@ -3360,7 +3374,11 @@ struct MarkdownBlockParser: Sendable {
     /// (`readingQuoteBody`) and by a quote group's tip (`QuoteTip`).
     struct QuoteBodyItems {
         private var nesting = ListNesting()
+        #if DEBUG
+        private var reading = MarkdownBlockParser.quoteBodyReadWholeForTesting
+        #else
         private var reading = false
+        #endif
         private var last: (line: String, startsBlock: Bool)?
 
         /// `ListNesting.contentColumn(owning:)`.
@@ -3455,6 +3473,12 @@ struct MarkdownBlockParser: Sendable {
     /// Tests: how many body lines a body's items were read for, line by line
     /// (`QuoteBodyItems`), in every reader of a quote's body.
     static var quoteBodyItemLinesReadForTesting = 0
+    /// Tests: read every quote body whole — every line for code and rules,
+    /// every line's items from the first — as before the bounds of 1.17
+    /// (`readingQuoteBody`'s `lastNeeded`, `mayEndParagraph`,
+    /// `QuoteBodyItems`'s first item line). The bounds promise the same
+    /// answers; a pin compares the two readings over generated bodies.
+    static var quoteBodyReadWholeForTesting = false
     #endif
 
     /// The column an HTML comment starting on `line` counts its indentation
