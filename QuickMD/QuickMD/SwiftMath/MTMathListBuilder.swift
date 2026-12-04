@@ -120,7 +120,27 @@ public struct MTMathListBuilder {
         assert(self.hasCharacters, "Retrieving character at index \(self.currentCharIndex) beyond length \(self.string.count)")
         let ch = string[currentCharIndex]
         currentCharIndex = string.index(after: currentCharIndex)
-        return ch
+        return Self.withoutFormatCharacters(ch)
+    }
+
+    /// QuickMD (v1.17): `ch` without the invisible format characters (a
+    /// zero-width joiner, a word joiner, a zero-width non-joiner) that Swift
+    /// counts as part of an ASCII character they follow. "a" + U+200D is ONE
+    /// `Character`, which no mapping knows (`atom(forCharacter:)` reads the
+    /// sum of its scalars, `atom(forUnicodeCharacter:)` only non-ASCII
+    /// ones), so the letter was dropped with the joiner — in the window and
+    /// on paper (`\text{a<ZWJ>b}` drew "b"). They draw nothing: the
+    /// character is read as itself. A character that starts with any other
+    /// scalar (an emoji's joined sequence) is left whole.
+    static func withoutFormatCharacters(_ ch: Character) -> Character {
+        let scalars = ch.unicodeScalars
+        guard scalars.count > 1, let first = scalars.first, first.isASCII else { return ch }
+        let kept = scalars.filter { $0.properties.generalCategory != .format }
+        guard !kept.isEmpty, kept.count < scalars.count else { return ch }
+        var bare = String.UnicodeScalarView()
+        bare.append(contentsOf: kept)
+        let string = String(bare)
+        return string.count == 1 ? Character(string) : ch
     }
     
     mutating func unlookCharacter() {

@@ -305,9 +305,14 @@ enum PrintedFormula {
         var isFound: Bool { scratch != nil }
 
         #if DEBUG
-        /// Tests only: every scratch page loses its last placeholder, so a
-        /// formula drawn is not found (`locate(on:)`'s guard).
-        static var dropsAPlaceholderForTesting = false
+        /// Tests only: from the scratch page read this many times since it was
+        /// set (1-based; 1 = every page), each page loses its last
+        /// placeholder, so a formula drawn there is not found (`locate(on:)`'s
+        /// guard). Nil: none.
+        static var dropsAPlaceholderFromPageForTesting: Int? {
+            didSet { pagesReadForTesting = 0 }
+        }
+        private static var pagesReadForTesting = 0
         #endif
 
         /// Where each formula landed: `draw` (the render callback's) into a
@@ -342,8 +347,9 @@ enum PrintedFormula {
             var reported = Set<Int>()
             let order = drawn.filter { formulas.indices.contains($0) && reported.insert($0).inserted }
             #if DEBUG
-            let placeholders = Self.dropsAPlaceholderForTesting ? Array(page.placeholders.dropLast())
-                : page.placeholders
+            Self.pagesReadForTesting += 1
+            let drops = Self.dropsAPlaceholderFromPageForTesting.map { Self.pagesReadForTesting >= $0 } ?? false
+            let placeholders = drops ? Array(page.placeholders.dropLast()) : page.placeholders
             #else
             let placeholders = page.placeholders
             #endif
@@ -746,6 +752,9 @@ enum PrintedFormula {
     /// paths.
     static func printsGlyphForms(into context: CGContext) {
         guard MTDisplay.glyphOutlineCache != nil else { return }
+        #if DEBUG
+        if printsNoFormsForTesting { return }
+        #endif
         MTDisplay.glyphForms = MTDisplay.GlyphForms(context: context)
         formulaForms = FormulaForms(context: context)
     }
@@ -753,6 +762,12 @@ enum PrintedFormula {
     /// The print job's formula forms, for the PDF context its pages are
     /// drawn into (`printsGlyphForms(into:)`); nil outside a job.
     static var formulaForms: FormulaForms?
+
+    #if DEBUG
+    /// Tests only: an export writes every formula as its outlines, glyph by
+    /// glyph, as outside a job — what the forms are measured against.
+    static var printsNoFormsForTesting = false
+    #endif
 
     /// Each formula a document prints AGAIN — the same source, size, colours
     /// (`FormulaKey`) — drawn once as outlines into a layer of the pages' PDF
@@ -784,18 +799,20 @@ enum PrintedFormula {
             guard !printedOnce.insert(key).inserted,
                   let layer = CGLayer(context, size: typeset.size, auxiliaryInfo: nil),
                   let drawing = layer.context else { return nil }
-            // The form's box is the formula's image (two marks of no area at
-            // its corners: the PDF context boxes a form to what is drawn in
-            // it), marked in the formula's own ink — sRGB, as the page's text:
-            // the context's default grey would add its profile to the file.
-            if let ink = typeset.display.textColor?.cgColor { drawing.setFillColor(ink) }
-            let marks = CGMutablePath()
-            for corner in [CGPoint.zero, CGPoint(x: typeset.size.width, y: typeset.size.height)] {
-                marks.move(to: corner)
-                marks.addLine(to: corner)
+            // The form's box is the formula's image: two marks of no area at
+            // its corners (the PDF context boxes a form to what is drawn in
+            // it), painted with nothing — the formula's own ink at alpha 0
+            // (sRGB, as the page's text: the context's default grey would add
+            // its profile to the file). Opaque, a reader may paint each as a
+            // device pixel (Ghostscript does: a dot at two corners of every
+            // repeated formula).
+            if let ink = typeset.display.textColor?.cgColor {
+                drawing.saveGState()
+                drawing.setFillColor(ink.copy(alpha: 0) ?? ink)
+                drawing.addPath(MTDisplay.GlyphForms.cornerMarks(of: CGRect(origin: .zero, size: typeset.size)))
+                drawing.fillPath()
+                drawing.restoreGState()
             }
-            drawing.addPath(marks)
-            drawing.fillPath()
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: drawing, flipped: false)
             MathFormula.drawUpright(typeset.display, in: drawing, asPaths: true)

@@ -1678,17 +1678,19 @@ final class MathEngineTests: XCTestCase {
             XCTAssertGreaterThan(twice.forms, 0, "\(kind): a glyph drawn again is a form")
             XCTAssertLessThan(once.forms, twice.forms, "\(kind): a glyph's first use is a path")
             XCTAssertEqual(thrice.forms, twice.forms, "\(kind): drawn a third time, no form more")
-            let source = String(decoding: twice.data, as: UTF8.self), again = String(decoding: thrice.data, as: UTF8.self)
-            let written = source.components(separatedBy: "/Subtype /Form").count - 1
+            let written = PDFObjects.forms(in: twice.data)
             XCTAssertGreaterThan(written, 0, "\(kind): forms in the PDF")
             XCTAssertLessThanOrEqual(written, twice.forms, "\(kind): each form written once")
-            XCTAssertEqual(again.components(separatedBy: "/Subtype /Form").count - 1, written,
-                           "\(kind): drawn a third time, written once")
-            XCTAssertFalse(source.contains("/Font"), "\(kind): no font, no text")
+            XCTAssertEqual(PDFObjects.forms(in: thrice.data), written, "\(kind): drawn a third time, written once")
+            XCTAssertEqual(PDFObjects.fontNames(in: twice.data), [], "\(kind): no font, no text")
+            // Each form's box is marked by fills of no area, painted with
+            // nothing: never ink a reader may paint as a dot (Ghostscript does).
+            let marks = PDFObjects.fillsOfNoArea(in: twice.data)
+            XCTAssertFalse(marks.isEmpty, "\(kind): the forms' boxes are marked")
+            XCTAssertEqual(marks.filter { $0 != 0 }.count, 0, "\(kind): every mark at alpha 0")
             let paths = try Self.printed(typeset, copies: 2, forms: false)
             XCTAssertEqual(paths.forms, 0, "\(kind): no forms unless asked")
-            XCTAssertEqual(String(decoding: paths.data, as: UTF8.self).components(separatedBy: "/Subtype /Form").count,
-                           1, "\(kind): paths, no form")
+            XCTAssertEqual(PDFObjects.forms(in: paths.data), 0, "\(kind): paths, no form")
             // Both PDFs rasterized alike: only the forms differ.
             let size = CGSize(width: typeset.size.width * 2, height: typeset.size.height)
             func raster(_ data: Data) throws -> NSBitmapImageRep {
@@ -1726,22 +1728,31 @@ final class MathEngineTests: XCTestCase {
     /// A glyph with no outline — a colour emoji in `\text{}` (Apple Color
     /// Emoji's glyphs are pictures) — prints as its picture where the text
     /// draws it: as outlines it vanished from a printed formula ("a  b").
-    /// Its warm pixels are there, as many as the text draws, with and
+    /// Its colours (pixels that are not grey) are there, inside the
+    /// emoji's own box and nowhere else, as many as the text draws, with and
     /// without the print job's forms, and the PDF holds no text.
     func testAColourGlyphPrintsAsItsPicture() throws {
         let typeset = try XCTUnwrap(MathFormula.typeset(#"\text{a😀b}"#, fontSize: 20, textColor: .black,
                                                         background: .white, labelMode: .text, textAlignment: .left))
-        func warm(_ bitmap: NSBitmapImageRep) -> Int {
-            var count = 0
-            for y in 0..<bitmap.pixelsHigh {
+        let span = try XCTUnwrap(TypesetLines.span(of: "😀", in: typeset), "the emoji's line")
+        // Coloured pixels of a 2x bitmap of `copies` formulas side by side:
+        // inside an emoji's box (a point of air around its advance), outside.
+        func coloured(_ bitmap: NSBitmapImageRep, copies: Int = 1) -> (inside: Int, outside: Int) {
+            var inside = 0, outside = 0
+            for y in 0..<bitmap.pixelsHigh { autoreleasepool {
                 for x in 0..<bitmap.pixelsWide {
                     guard let colour = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                    if colour.redComponent > 0.75, colour.greenComponent > 0.45, colour.blueComponent < 0.35 {
-                        count += 1
+                    let channels = [colour.redComponent, colour.greenComponent, colour.blueComponent]
+                    guard channels.max()! - channels.min()! > 0.25 else { continue }
+                    let point = CGFloat(x) / 2
+                    let inBox = (0..<copies).contains { copy in
+                        let offset = typeset.size.width * CGFloat(copy)
+                        return point >= offset + span.lowerBound - 1 && point <= offset + span.upperBound + 1
                     }
+                    if inBox { inside += 1 } else { outside += 1 }
                 }
-            }
-            return count
+            } }
+            return (inside, outside)
         }
         func drawn(asPaths: Bool) -> NSBitmapImageRep {
             Self.bitmap(typeset.size) {
@@ -1749,19 +1760,41 @@ final class MathEngineTests: XCTestCase {
                 MathFormula.drawUpright(typeset.display, in: context, asPaths: asPaths)
             }
         }
-        let text = warm(drawn(asPaths: false)), outlines = warm(drawn(asPaths: true))
-        XCTAssertGreaterThan(text, 50, "the text draws the emoji")
-        XCTAssertEqual(Double(outlines), Double(text), accuracy: Double(text) * 0.2, "the outlines draw it too")
+        let text = coloured(drawn(asPaths: false)), outlines = coloured(drawn(asPaths: true))
+        let box = Double((span.upperBound - span.lowerBound) * 2 * typeset.size.height * 2)
+        XCTAssertGreaterThan(Double(text.inside), box * 0.2, "the text draws the emoji's colours")
+        XCTAssertEqual(text.outside, 0, "the text: no colour where the letters are")
+        XCTAssertEqual(Double(outlines.inside), Double(text.inside), accuracy: Double(text.inside) * 0.2,
+                       "the outlines draw it too")
+        XCTAssertEqual(outlines.outside, 0, "the outlines: no colour where the letters are")
         for forms in [false, true] {
             let printed = try Self.printed(typeset, copies: 2, forms: forms)
             let page = try XCTUnwrap(CGDataProvider(data: printed.data as CFData).flatMap { CGPDFDocument($0) }?
                 .page(at: 1))
             let size = CGSize(width: typeset.size.width * 2, height: typeset.size.height)
-            let raster = Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) }
-            XCTAssertEqual(Double(warm(raster)), Double(text * 2), accuracy: Double(text) * 0.4,
+            let raster = coloured(Self.bitmap(size) { NSGraphicsContext.current?.cgContext.drawPDFPage(page) },
+                                  copies: 2)
+            XCTAssertEqual(Double(raster.inside), Double(text.inside * 2), accuracy: Double(text.inside) * 0.4,
                            "in a PDF (forms: \(forms)): both emoji")
-            XCTAssertFalse(String(decoding: printed.data, as: UTF8.self).contains("/Font"), "no text (forms: \(forms))")
+            XCTAssertEqual(raster.outside, 0, "in a PDF (forms: \(forms)): no colour where the letters are")
+            XCTAssertEqual(PDFObjects.fontNames(in: printed.data), [], "no text (forms: \(forms))")
         }
+    }
+
+    /// An invisible format character after an ASCII character (a
+    /// zero-width joiner, a word joiner, a zero-width non-joiner) is ONE
+    /// Swift `Character` with it, which no mapping knew: the letter was
+    /// dropped with the joiner, in the window and on paper
+    /// (`\text{a<ZWJ>b<ZWSP>c}` drew "bc"). The letter stays; the joiner
+    /// draws nothing; an emoji's joined sequence stays one character.
+    func testAFormatCharacterAfterALetterKeepsTheLetter() {
+        XCTAssertEqual(drawn("\\text{a\u{200D}b\u{200B}c}"), "abc")
+        XCTAssertEqual(drawn("a\u{200D}b"), "ab")
+        XCTAssertEqual(drawn("\\text{x\u{2060}y\u{200C}z}"), "xyz")
+        XCTAssertEqual(drawn("x^{a\u{200D}}"), "xa")
+        XCTAssertEqual(drawn("\\text{(\u{200D}1)}"), "(1)")
+        XCTAssertEqual(Self.nuclei(of: build("\\text{\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}}")),
+                       ["\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"], "an emoji's joined sequence stays whole")
     }
 
     /// Formulas shorter than half their font size: MathImage centred them as
