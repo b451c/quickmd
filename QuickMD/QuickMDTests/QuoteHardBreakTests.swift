@@ -845,6 +845,9 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("> a\n> b\n> ===", [["h1:a\nb"]]),
             ("> a  \n> ===", [["h1:a"]]),
             ("> # h\n> ===", [["h1:h", "text:==="]]),
+            // A deliberate deviation (rev-h1, kept): GitHub reads the marker
+            // as the paragraph's first line and makes "[!NOTE] a" a heading
+            // of a plain quote; QuickMD keeps the alert and its heading "a".
             ("> [!NOTE]\n> a\n> ---", [["h2:a"]]),
             ("> > a\n> > ===", [["h1:a"]]),
             ("> x\n>\n> a\n> ===\n> b", [["text:x", "blank", "h1:a", "text:b"]]),
@@ -1371,12 +1374,19 @@ final class HeadingsInQuotesTests: XCTestCase {
             // never expanded as a list marker's.
             ("> a\n>\n>     -\tx", [["text:a", "blank", "code:-\tx"]]),
             (">\t\tcode", [["code:  code"]]),
-            ("> [!NOTE]\n>     code", [["code:code"]]),
+            // Right under an alert's marker: more of the marker's paragraph
+            // (GitHub: the note's text "code"; rev-h1), after a blank line
+            // code.
+            ("> [!NOTE]\n>     code", [["text:code"]]),
+            ("> [!NOTE]\n>     code\n>     more", [["text:code more"]]),
+            ("> [!NOTE]\n>\n>     code", [["code:code"]]),
             ("> > x\n> >\n> >     code", [["text:x", "blank", "code:code"]]),
         ]
         for (markdown, expected) in cases {
             XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
         }
+        // A block's start there is text too: no heading, no fence.
+        XCTAssertEqual(try drawn("> [!NOTE]\n>     # h\n>     ```").map(\.text), ["# h ```"])
         // Two columns past the item's text: its paragraph, at its text.
         XCTAssertEqual(kinds("> - a\n>\n>     b").first?.last?.hasPrefix("text:"), true)
         XCTAssertEqual(try drawn("> - a\n>\n>     b").last?.x ?? 0, try drawn("> - a\n>\n>   b").last?.x ?? -1,

@@ -1892,7 +1892,7 @@ struct MarkdownBlockParser: Sendable {
                         // Each body is built once, and only the one drawn: an
                         // alert's from the lines after its marker, a quote's
                         // from all of them (`quoteBody` reads every line).
-                        let rawBody = alertMarker.map { Self.quoteBody(groupLines[($0.at + 1)...]) } ?? ""
+                        let rawBody = alertMarker.map { Self.alertBody(groupLines, marker: $0.at) } ?? ""
                         /// The source line of each line of `raw`, a body
                         /// built from `groupLines[from...]` (`quoteBody`
                         /// starts at its first text line), carried through
@@ -2834,7 +2834,26 @@ struct MarkdownBlockParser: Sendable {
     static func quoteBodyDrawn(_ groupLines: [String], level: Int) -> String {
         let lines = collapsingBlankRuns(groupLines)
         guard let marker = alertMarker(in: lines, level: level) else { return quoteBody(lines[...]) }
-        return quoteBody(lines[(marker.at + 1)...])
+        return alertBody(lines, marker: marker.at)
+    }
+
+    /// An alert's body (`quoteBody`) from its group's lines, its marker at
+    /// `marker`. The marker line is a paragraph's first line (GitHub reads
+    /// `[!NOTE]` as the quote's first paragraph and takes it off), so a line
+    /// right under it — no blank line between — goes on with that
+    /// paragraph: four columns in it is its text, never indented code, as
+    /// `> a⏎>     b` is "a b" (rev-h1: `> [!NOTE]⏎>     code` drew a code
+    /// box; GitHub: the note's text "code"). Read as paragraph text
+    /// (`quotedParagraphLine`: its leading white space is no text, and a
+    /// block start on it stays text); the lines after it go on with it.
+    static func alertBody(_ lines: [String], marker: Int) -> String {
+        let first = marker + 1
+        guard first < lines.count, !isBlank(lines[first]), indentColumns(lines[first]) >= 4 else {
+            return quoteBody(lines[first...])
+        }
+        var body = Array(lines[first...])
+        body[0] = quotedParagraphLine(markerLine(body[0]))
+        return quoteBody(body[...])
     }
 
     /// A quote's or an alert's body from its lines (`quoteLineText` each, as
