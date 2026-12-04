@@ -1871,6 +1871,43 @@ final class RightToLeftListItemTests: XCTestCase {
         }
     }
 
+    /// The hard-break splitters never trap (`TextDirection.hardBreakParts`,
+    /// `PrintedText.lineParts`; rev-r3 on a4e1ea0: a range that starts
+    /// inside a character — a run may start on a combining mark — made an
+    /// index past the range's end, "Range requires lowerBound <= upperBound";
+    /// no caller passes one, a later one must not crash the app). Such a
+    /// range's characters round to the whole character, so its `plain` holds
+    /// a scalar the range does not: every break is checked where it is
+    /// found, and the range is ONE part, as a text without a break. A
+    /// `plain` that is not the text's gives the text as one line. Aligned,
+    /// both still split at every break, an empty part between two breaks.
+    func testAHardBreakSplitNeverTrapsOnARangeInsideACharacter() {
+        let lineBreak = MarkdownRenderer.lineBreak
+        for tail in ["a\(lineBreak)b\(lineBreak)\(lineBreak)c", "\(lineBreak)\(lineBreak)", "a\(lineBreak)"] {
+            let text = AttributedString("e\u{301}\u{301}" + tail)
+            let scalars = text.unicodeScalars
+            for offset in [1, 2] {
+                let inside = scalars.index(scalars.startIndex, offsetBy: offset)
+                let range = inside..<text.endIndex
+                let plain = String(text.characters[range])
+                XCTAssertNotEqual(Array(plain.unicodeScalars), Array(text.unicodeScalars[range]),
+                                  "the range starts inside a character: \(offset)")
+                XCTAssertEqual(TextDirection.hardBreakParts(of: text, in: range, plain: plain), [range],
+                               "one part: \(offset) \(tail.debugDescription)")
+            }
+            let whole = text.startIndex..<text.endIndex
+            XCTAssertEqual(PrintedText.lineParts(of: text, plain: "x" + String(text.characters)), [[whole]],
+                           "a plain that is not the text's: one line")
+            XCTAssertEqual(PrintedText.lineParts(of: text, plain: String(text.characters.dropFirst())), [[whole]],
+                           "one scalar short: one line")
+            let breaks = tail.filter { String($0) == lineBreak }.count
+            XCTAssertEqual(TextDirection.hardBreakParts(of: text, in: whole, plain: String(text.characters)).count,
+                           breaks + 1, "aligned: split at every break")
+            XCTAssertEqual(PrintedText.lineParts(of: text, plain: String(text.characters)).flatMap { $0 }.count,
+                           breaks + 1, "aligned: split at every break")
+        }
+    }
+
     /// The source of a formula that does not typeset is LaTeX, shown as
     /// text (`inlineFallback`): in Hebrew text it reads left to right too —
     /// its backslash its leftmost glyph, its characters in their order — and
@@ -1974,6 +2011,51 @@ final class RightToLeftListItemTests: XCTestCase {
                            "Find reads across the mark: \(natural)")
             let copied = DocumentCopyBuilder.build([.text(string)]).plain
             XCTAssertFalse(copied.contains("\u{200F}"), "no right-to-left mark copied: \(natural)")
+        }
+    }
+
+    /// Text that sets its own direction — an item (bullet, numbered, task, a
+    /// paragraph inside an item), a footnote and a definition: left to right,
+    /// its right-to-left text embedded (`TextDirection.embedRightToLeft`) —
+    /// never takes the right-to-left mark a natural paragraph led by a
+    /// formula's source takes: `leadingSourcesAreNeutral` reads the
+    /// paragraph's style where TextKit does, at its first character. rev-r3
+    /// on a4e1ea0: it read the source's own run, which carries no paragraph
+    /// style, so every item, numbered item and note took the mark —
+    /// "- ١٢٣ $\foo{a}$ `שלום` hello" drew "• \foo{a} ١٢٣ םולש hello", not
+    /// 7f26df7's "• ١٢٣ \foo{a} םולש hello". Both spacings (a set leading
+    /// puts the line's style on the source's run). Where the order is given,
+    /// the window's left to right, from the layout: the digits, the source,
+    /// the code span, the English word (print follows it:
+    /// `RightToLeftPrintedItemTests.testASourceBesideDigitsPrintsInTheWindowsOrder`).
+    func testTextThatSetsItsOwnDirectionTakesNoRightToLeftMark() throws {
+        let source = "\\foo{a}"
+        let documents: [(markdown: String, order: [Character]?)] = [
+            ("- ١٢٣ $\(source)$ `שלום` hello", ["١", "\\", "ש", "h"]),
+            ("1. ١٢ $\(source)$ `مرحبا` hello", ["١", "\\", "م", "h"]),
+            ("Cited[^1].\n\n[^1]: ١٢٣ $\(source)$ `שלום` hello", ["١", "\\", "ש", "h"]),
+            ("- $\(source)$ שלום עולם.", nil), ("1. $\(source)$ שלום עולם.", nil),
+            ("- [ ] $\(source)$ שלום עולם.", nil), ("- a\n\n  $\(source)$ שלום עולם.", nil),
+            ("- a<br>$\(source)$ שלום עולם.", nil), ("Cited[^1].\n\n[^1]: $\(source)$ שלום עולם.", nil),
+            ("Term\n: $\(source)$ שלום עולם.", nil),
+        ]
+        for spacing in BodySpacing.allCases {
+            for (markdown, order) in documents {
+                let label = "\(markdown) \(spacing)"
+                let blocks = MarkdownBlockParser(theme: theme(spacing), fontScale: 1).parse(markdown)
+                let block = try XCTUnwrap(blocks.last, label)
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme(spacing), fontScale: 1,
+                                                           contentWidth: 400, math: MathRendering.none)
+                let string = try XCTUnwrap(measured.converted[block.id], label)
+                XCTAssertTrue(string.string.contains(source), "the source drawn: \(label)")
+                XCTAssertFalse(string.string.contains("\u{200F}"), "no right-to-left mark: \(label)")
+                guard let order else { continue }
+                let glyphs = Glyphs(string, width: 400)
+                let xs = order.map { glyphs.x(of: String($0)) }
+                XCTAssertFalse(xs.contains { $0.isNaN }, "every part drawn: \(label)")
+                let drawn = zip(order, xs).sorted { $0.1 < $1.1 }.map { $0.0 }
+                XCTAssertEqual(drawn, order, "the window's order, left to right: \(label)")
+            }
         }
     }
 

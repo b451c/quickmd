@@ -564,10 +564,15 @@ enum PrintedFormula {
         /// first strong character). And how the words on each side of it
         /// read (`before`, `after`): as their nearest strong character on
         /// the line, else as its text. And the run of text right beside it
-        /// (`runBefore`, `runAfter`): a letter's, where a letter touches the
-        /// formula; else a space or sign stands between, and that goes with
-        /// the words beside it where they read left to right, else with its
-        /// text — as `Text` lays them out (measured at 8× on rev-r2's cases:
+        /// (`runBefore`, `runAfter`), by the character that touches the
+        /// formula as `Text` resolves it: a letter's direction (a combining
+        /// mark goes with the letter it sits on); a digit's left to right —
+        /// numbers lie on an even level in text of either direction
+        /// (rev-r3 on a4e1ea0: "שלום [$x^2$١٢](u) עוד." left half a point
+        /// open between the digits' line and the formula's, read as the
+        /// Hebrew text's); else a space or sign stands between, and that goes
+        /// with the words beside it where they read left to right, else with
+        /// its text — as `Text` lays them out (measured at 8× on rev-r2's cases:
         /// in "- שלום [$x^2$ hello](u) עוד." the space before "hello" ran
         /// left to right with it, in "- hello [שלום $x^2$](u) world." the
         /// space after "שלום" left to right with its text, in "טקסט [$y^2$
@@ -585,30 +590,51 @@ enum PrintedFormula {
             }
             let lineBreak = Unicode.Scalar(0x2028)!
             var before: Bool?
-            var touchesBefore = false   // the last character before it is a letter
+            // The run of the last character before it, where that character
+            // decides it: a letter's direction, a digit's left to right.
+            var touchingBefore: Bool?
             for run in text[text.startIndex..<start].runs where !PrintedText.isFormula(run) {
                 for scalar in text[run.range].unicodeScalars {
-                    if scalar == lineBreak { before = nil; touchesBefore = false; continue }
+                    if scalar == lineBreak { before = nil; touchingBefore = nil; continue }
+                    // A combining mark (a Hebrew point, an Arabic haraka, an
+                    // accent) goes with the letter it sits on (bidi W1).
+                    if Self.isCombiningMark(scalar) { continue }
                     let found = strong(scalar)
-                    touchesBefore = found != nil
+                    touchingBefore = found ?? (Self.isDigit(scalar) ? false : nil)
                     if let found { before = found }
                 }
             }
             var after: Bool?
-            var touchesAfter = false   // the first character after it is a letter
+            var touchingAfter: Bool?   // the first character after it, as `touchingBefore`
             var first = true
             search: for run in text[end..<text.endIndex].runs where !PrintedText.isFormula(run) {
                 for scalar in text[run.range].unicodeScalars {
                     if scalar == lineBreak { break search }
                     let found = strong(scalar)
-                    if first { touchesAfter = found != nil; first = false }
+                    if first { touchingAfter = found ?? (Self.isDigit(scalar) ? false : nil); first = false }
                     if let found { after = found; break search }
                 }
             }
             let left = before ?? base, right = after ?? base
             return Reading(formula: left == right ? left : base, before: left, after: right,
-                           runBefore: touchesBefore ? left : (before == false ? false : base),
-                           runAfter: touchesAfter ? right : (after == false ? false : base))
+                           runBefore: touchingBefore ?? (before == false ? false : base),
+                           runAfter: touchingAfter ?? (after == false ? false : base))
+        }
+
+        /// A digit of any script (general category Nd): `Text` lays a run of
+        /// them out left to right in text of either direction (the bidi
+        /// algorithm puts numbers on an even level).
+        static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
+            scalar.properties.generalCategory == .decimalNumber
+        }
+
+        /// A mark that takes the direction of the character it follows (bidi
+        /// class NSM: nonspacing and enclosing marks).
+        static func isCombiningMark(_ scalar: Unicode.Scalar) -> Bool {
+            switch scalar.properties.generalCategory {
+            case .nonspacingMark, .enclosingMark: return true
+            default: return false
+            }
         }
 
         /// A formula's baseline in the rect it is drawn in (y up): its
@@ -668,14 +694,21 @@ enum PrintedFormula {
             let rightWordsRightToLeft = rightToLeft ? wordsBeforeRightToLeft : wordsAfterRightToLeft
             let leftRunRightToLeft = rightToLeft ? runAfterRightToLeft : runBeforeRightToLeft
             let rightRunRightToLeft = rightToLeft ? runBeforeRightToLeft : runAfterRightToLeft
-            let joinsLeft = (rightToLeft ? precedesUnderlined : followsUnderlined) && text.contains {
+            // Another formula of the link on this line across a space or two
+            // (a space has no glyph box; `Text` underlines it): its line runs
+            // through the space's, as a word's does — two formulas with a
+            // space between left a point open on each side of the space's
+            // line (rev-r3 on a4e1ea0: "hello [$x^2$ $y^2$](u) world.").
+            // Formulas that touch draw one line already.
+            let others = line.formulas.map(\.rect).filter { $0 != rect }
+            let joinsLeft = (rightToLeft ? precedesUnderlined : followsUnderlined) && (text.contains {
                 $0.maxX > rect.minX - reach - (leftWordsRightToLeft ? font.pointSize : 0)
                     && $0.maxX <= rect.minX + 0.5
-            }
-            let joinsRight = (rightToLeft ? followsUnderlined : precedesUnderlined) && text.contains {
+            } || others.contains { $0.maxX > rect.minX - reach && $0.maxX <= rect.minX - 0.5 })
+            let joinsRight = (rightToLeft ? followsUnderlined : precedesUnderlined) && (text.contains {
                 $0.minX >= rect.maxX - 0.5
                     && $0.minX < rect.maxX + reach + (rightWordsRightToLeft ? font.pointSize : 0)
-            }
+            } || others.contains { $0.minX >= rect.maxX + 0.5 && $0.minX < rect.maxX + reach })
             // Where it meets the words' line it reaches half a point into it:
             // two edges meeting inside one pixel left it lighter (a seam at
             // 400 %). An opaque line drawn twice is no darker; a translucent

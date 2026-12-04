@@ -2045,20 +2045,34 @@ enum BlockTextConverter {
     /// (`layoutOnlyMark`: copy and Find leave it out). A line whose words
     /// read left to right, or have no strong letter, is left as it is (its
     /// source's letter already says left to right). Paragraphs that set their
-    /// own direction — an item's, a note's (`TextDirection`) — are not
-    /// touched. `sources`: the ranges of the sources in `string`, in order.
+    /// own direction — an item's, a note's, a definition's
+    /// (`MarkdownRenderer.applyHangingIndent`, `FootnoteHang`: left to right,
+    /// their text embedded by `TextDirection`) — are not touched: their
+    /// direction is read where TextKit reads it, the paragraph style of the
+    /// paragraph's FIRST character (a source's own run carries none in
+    /// compact, `inlineFallback`: read there, the guard never fired and an
+    /// item's "١٢٣ $\foo{a}$ `שלום` hello" got the mark, its digits moved
+    /// right of the source — rev-r3 on a4e1ea0). `sources`: the ranges of
+    /// the sources in `string`, in order. Linear: each break is looked for
+    /// once, between one source and the next.
     static func leadingSourcesAreNeutral(_ string: NSMutableAttributedString, sources: [NSRange]) {
         guard !sources.isEmpty else { return }
         let text = string.string as NSString
         let breaks = CharacterSet(charactersIn: "\n\u{2028}\u{2029}")
+        let paragraphBreaks = CharacterSet(charactersIn: "\n\u{2029}")
         var marks: [Int] = []
         var decidedLine = -1
-        for source in sources {
-            let style = string.attribute(.paragraphStyle, at: source.location, effectiveRange: nil) as? NSParagraphStyle
+        var lineStart = 0, paragraphStart = 0
+        var searched = 0   // the breaks before here are behind `lineStart` / `paragraphStart`
+        for (index, source) in sources.enumerated() {
+            let gap = NSRange(location: searched, length: source.location - searched)
+            let lineBreak = text.rangeOfCharacter(from: breaks, options: .backwards, range: gap)
+            if lineBreak.location != NSNotFound { lineStart = NSMaxRange(lineBreak) }
+            let paragraphBreak = text.rangeOfCharacter(from: paragraphBreaks, options: .backwards, range: gap)
+            if paragraphBreak.location != NSNotFound { paragraphStart = NSMaxRange(paragraphBreak) }
+            searched = source.location
+            let style = string.attribute(.paragraphStyle, at: paragraphStart, effectiveRange: nil) as? NSParagraphStyle
             guard (style?.baseWritingDirection ?? .natural) == .natural else { continue }
-            let before = text.rangeOfCharacter(from: breaks, options: .backwards,
-                                               range: NSRange(location: 0, length: source.location))
-            let lineStart = before.location == NSNotFound ? 0 : NSMaxRange(before)
             guard lineStart != decidedLine else { continue }   // its line's first source decided
             decidedLine = lineStart
             let after = text.rangeOfCharacter(from: breaks, options: [],
@@ -2068,7 +2082,7 @@ enum BlockTextConverter {
             var scan = PrintedText.FirstStrongScan()
             var sourceFirst = false
             var offset = lineStart
-            var next = 0   // the first source not yet behind `offset`
+            var next = index   // the first source not yet behind `offset` (the ones before: earlier lines)
             for scalar in text.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart)).unicodeScalars {
                 while next < sources.count, NSMaxRange(sources[next]) <= offset { next += 1 }
                 let inSource = next < sources.count && NSLocationInRange(offset, sources[next])

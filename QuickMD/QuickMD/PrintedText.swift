@@ -441,8 +441,12 @@ enum PrintedText {
     /// Every paragraph of `text` (`paragraphs(of:)`'s newlines) as its parts
     /// between hard breaks (`TextDirection.hardBreakParts`' breaks), found in
     /// ONE pass over `plain` — the text's characters as a `String` — each
-    /// break's index reached by moving forward from the last one.
-    private static func lineParts(of text: AttributedString, plain: String) -> [[Range<AttributedString.Index>]] {
+    /// break's index reached by moving forward from the last one. Every
+    /// break is checked where it is found, never past the text's end: a
+    /// `plain` that is not the text's characters gives the text as one
+    /// paragraph of one part (read as it is) instead of trapping, as
+    /// `TextDirection.hardBreakParts` does (rev-r3 on a4e1ea0).
+    static func lineParts(of text: AttributedString, plain: String) -> [[Range<AttributedString.Index>]] {
         let scalars = text.unicodeScalars
         let lineBreak = MarkdownRenderer.lineBreak.unicodeScalars.first!
         var paragraphs: [[Range<AttributedString.Index>]] = []
@@ -454,7 +458,10 @@ enum PrintedText {
             defer { previous = scalar }
             let newline = scalar == "\n" && previous != "\r"
             guard newline || scalar == lineBreak else { passed += 1; continue }
-            let found = scalars.index(start, offsetBy: passed)
+            guard let found = scalars.index(start, offsetBy: passed, limitedBy: text.endIndex),
+                  found < text.endIndex, scalars[found] == scalar else {
+                return [[text.startIndex..<text.endIndex]]
+            }
             parts.append(start..<found)
             if newline {
                 paragraphs.append(parts)

@@ -163,6 +163,15 @@ enum TextDirection {
     /// `<br>` parts took 6.6 s to parse instead of 0.49 s (rev-r2
     /// 2026-12-04). The window's (`embedRightToLeft`) and print's
     /// (`PrintedText.leftToRight`).
+    ///
+    /// Every break is checked where it is found, never past the range: a
+    /// `plain` that is not the range's characters — a range that starts
+    /// inside a character (a run may start on a combining mark: the
+    /// characters of such a range round down to the whole character: more
+    /// scalars than the range holds) — gives the range as ONE part, as
+    /// a text without a hard break does, instead of trapping on an index past
+    /// its end (rev-r3 on a4e1ea0; no caller passes one, a later one cannot
+    /// crash the app).
     static func hardBreakParts(of text: AttributedString, in range: Range<AttributedString.Index>,
                                plain: String) -> [Range<AttributedString.Index>] {
         let scalars = text.unicodeScalars
@@ -171,7 +180,8 @@ enum TextDirection {
         var passed = 0   // scalars from `start` to the next break
         for scalar in plain.unicodeScalars {
             guard scalar == lineBreakScalar else { passed += 1; continue }
-            let found = scalars.index(start, offsetBy: passed)
+            guard let found = scalars.index(start, offsetBy: passed, limitedBy: range.upperBound),
+                  found < range.upperBound, scalars[found] == lineBreakScalar else { return [range] }
             parts.append(start..<found)
             start = scalars.index(after: found)
             passed = 0

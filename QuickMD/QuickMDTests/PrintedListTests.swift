@@ -2272,13 +2272,15 @@ final class RightToLeftPrintedItemTests: XCTestCase {
     /// stray "$" at the left, the line left to right); the source reads left
     /// to right — its backslash its leftmost glyph — and stands where the
     /// text's reading puts it (`PrintableMath.text`): leading the item or a
-    /// line after a hard break, at the right end (an isolate: print sets an
-    /// item's direction itself); between two words, between them; the full
-    /// stop at the left end. Items and a paragraph. A paragraph, a quote, a
-    /// heading and a table cell of the natural direction LED by the source
-    /// read right to left too: the source is neutral for their direction, as
-    /// a typeset formula is (the lead's decision of 2026-12-04: an isolate
-    /// everywhere, the `Text`'s first strong letter skips it) — the source
+    /// line after a hard break, at the right end (print sets an item's
+    /// direction itself); between two words, between them; the full stop at
+    /// the left end. Items and a paragraph. A paragraph, a quote, a heading
+    /// and a table cell of the natural direction LED by the source read
+    /// right to left too: the source is neutral for their direction, as a
+    /// typeset formula is (the lead's decision of 2026-12-04; on paper the
+    /// window's own means since rev-r3: the source a left-to-right
+    /// embedding, a right-to-left mark before it where it leads words that
+    /// read right to left, `PrintedSourceLeads`) — the source
     /// at the right end, the full stop at the left, as the window's
     /// (`RightToLeftListItemTests
     /// .testAFormulasSourceReadsLeftToRightInRightToLeftText`); led by the
@@ -2343,6 +2345,70 @@ final class RightToLeftPrintedItemTests: XCTestCase {
         let english = try await exportedCharacters("- hello $\(source)$ world.\n")
         let code = english.filter { "\\{}".contains($0.character) || ["f", "x"].contains($0.character) }
         XCTAssertEqual(code.sorted { $0.box.minX < $1.box.minX }.first?.character, "\\", "left to right")
+    }
+
+    /// A formula's source beside digits, code and words prints in the
+    /// window's order. In the window the source is a left-to-right
+    /// embedding: its letters decide nothing (`leadingSourcesAreNeutral`)
+    /// but to the text beside it it is a left-to-right edge — Arabic-Indic
+    /// digits before it stay left of it. Print printed it as an isolate,
+    /// neutral to its neighbours: "- ١٢٣ $\foo{a}$ `שלום` hello" drew
+    /// "• ١٢٣ \foo{a} םולש hello" in the window and "• םולש \foo{a} ١٢٣
+    /// hello" on paper; "שלום $\foo{a}$ hello." ". \foo{a} hello םולש" and
+    /// ". hello \foo{a} םולש" (rev-r3 on a4e1ea0). Now the window's own means
+    /// on paper (`PrintableMath.printedSource`, `PrintedSourceLeads`). Per
+    /// case the parts' order left to right on the source's line — a part's
+    /// place the mean of its glyphs' left edges (the window's from the
+    /// layout's glyph origin: one glyph's bounding rect in a right-to-left
+    /// run is not its own) — window = paper; for an item, a
+    /// numbered item and a note led by digits, 7f26df7's window order
+    /// (digits, source, code, word).
+    @MainActor
+    func testASourceBesideDigitsPrintsInTheWindowsOrder() async throws {
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        typealias Part = (name: String, matches: (Character) -> Bool)
+        func of(_ characters: String) -> (Character) -> Bool { { characters.contains($0) } }
+        // PDFKit may read Arabic letters as their presentation forms.
+        let arabic: (Character) -> Bool = {
+            $0.unicodeScalars.contains { (0x0620...0x064A).contains($0.value) || (0xFB50...0xFEFF).contains($0.value) }
+        }
+        let indic = of("١٢٣"), source: Part = ("source", of("\\")), hello: Part = ("hello", of("h"))
+        let leading: [String] = ["digits", "source", "code", "hello"]
+        let cases: [(markdown: String, parts: [Part], expected: [String]?)] = [
+            ("- ١٢٣ $\\foo{a}$ `שלום` hello", [("digits", indic), source, ("code", of("שלום")), hello], leading),
+            ("1. ١٢ $\\foo{a}$ `مرحبا` hello", [("digits", indic), source, ("code", arabic), hello], leading),
+            ("Cited[^1].\n\n[^1]: ١٢٣ $\\foo{a}$ `שלום` hello",
+             [("digits", indic), source, ("code", of("שלום")), hello], leading),
+            ("שלום $\\foo{a}$ hello.", [("hebrew", of("שלום")), source, hello, ("stop", of("."))], nil),
+            ("مرحبا $\\foo{a}$ 12 hello", [("arabic", arabic), source, ("digits", of("12")), hello], nil),
+            ("hello ١٢٣ $\\foo{a}$ שלום", [hello, ("digits", indic), source, ("hebrew", of("שלום"))], nil),
+            ("- שלום $\\foo{a}$ hello.", [("hebrew", of("שלום")), source, hello, ("stop", of("."))], nil),
+        ]
+        let theme = MarkdownTheme.cached(for: .light)
+        for (markdown, parts, expected) in cases {
+            let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                       contentWidth: PrintedListTests.column, math: .swiftMath)
+            let block = try XCTUnwrap(blocks.last, markdown)
+            let string = try XCTUnwrap(measured.converted[block.id], markdown)
+            // The parts left to right on the line that holds the source.
+            func order(_ lines: [DrawnLine]) -> [String] {
+                guard let line = lines.first(where: { $0.contains { source.matches($0.character) } }) else { return [] }
+                return parts.compactMap { part -> (String, CGFloat)? in
+                    let placed = line.filter { part.matches($0.character) }
+                    guard !placed.isEmpty else { return nil }
+                    return (part.name, placed.map(\.minX).reduce(0, +) / CGFloat(placed.count))
+                }.sorted { $0.1 < $1.1 }.map { $0.0 }
+            }
+            let window = order(windowLines(string, width: PrintedListTests.column))
+            let paper = order(try await paperLines(markdown + "\n"))
+            XCTAssertEqual(window.count, parts.count, "every part drawn in the window: \(markdown)")
+            XCTAssertEqual(paper, window, "paper in the window's order: \(markdown)")
+            if let expected { XCTAssertEqual(window, expected, "the window's order: \(markdown)") }
+        }
     }
 
     /// One drawn line of a text: its characters' boxes, left to right as

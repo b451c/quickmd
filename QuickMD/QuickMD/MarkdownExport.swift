@@ -1891,7 +1891,9 @@ enum PrintableMath {
         var result = Text("")
         var index = attributed.startIndex
         var holdsRightToLeft: Bool?   // read once, for a source (`printedSource`)
-        for piece in InlineMathSegmenter.pieces(of: attributed) {
+        let pieces = InlineMathSegmenter.pieces(of: attributed)
+        var leads: PrintedSourceLeads?   // read once, for a source in right-to-left text
+        for (number, piece) in pieces.enumerated() {
             switch piece.segment {
             case .text:
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
@@ -1936,7 +1938,12 @@ enum PrintableMath {
                     // formula's size (`inlineFallback`), so a line ends
                     // where the window's does — `Text`'s own was the 13 pt
                     // system italic, wider or narrower than the window's.
-                    let source = Text(Self.printedSource(latex, in: attributed, holdsRightToLeft: &holdsRightToLeft))
+                    var printed = Self.printedSource(latex, in: attributed, holdsRightToLeft: &holdsRightToLeft)
+                    if holdsRightToLeft == true {
+                        if leads == nil { leads = PrintedSourceLeads(pieces) }
+                        if leads?.opensRightToLeft(number) == true { printed = "\u{200F}" + printed }
+                    }
+                    let source = Text(printed)
                         .font(palette.fonts.swiftUI(size: fontSize, italic: true))
                     if let linkColor {
                         // Link-coloured and underlined like the screen's
@@ -1957,21 +1964,89 @@ enum PrintableMath {
     /// `attributed`) as `text(from:)` prints it: LaTeX, left to right
     /// wherever it stands. In text that holds right-to-left script
     /// (`holdsRightToLeft`: read once per text) it is wrapped in a
-    /// left-to-right ISOLATE (U+2066…U+2069), so it reads left to right
-    /// inside and is NEUTRAL for its paragraph's direction, as a typeset
-    /// formula is (the lead's decision of 2026-12-04): the `Text`'s first
-    /// strong letter skips it, so "$\foo{a}$ שלום עולם." reads right to
-    /// left like "$y^2$ שלום עולם." — in a paragraph of the natural
-    /// direction as in one the renderer made left to right (an item's, a
-    /// note's: `PrintedText.leftToRight` reads every formula as neutral).
-    /// The window gives the same lines (`leadingSourcesAreNeutral`).
+    /// left-to-right EMBEDDING (U+202A…U+202C), the window's own
+    /// (`BlockTextConverter.makeNSAttributedString`, `asSource`): it reads
+    /// left to right inside and stands for its neighbours as the window's
+    /// does — a left-to-right edge on each side, so digits, spaces and words
+    /// beside it take the window's order. An isolate (until rev-r3 on
+    /// a4e1ea0) was neutral to them: "- ١٢٣ $\foo{a}$ `שלום` hello" printed
+    /// "שלום \foo{a} ١٢٣" against the window's "١٢٣ \foo{a} שלום", "שלום
+    /// $\foo{a}$ hello." its "hello" left of the source. It is still NEUTRAL
+    /// for its paragraph's direction, as a typeset formula is (the lead's
+    /// decision of 2026-12-04): where it would be the first strong letter
+    /// of a right-to-left `Text` paragraph a right-to-left mark goes first
+    /// (`PrintedSourceLeads`), as the window's (`leadingSourcesAreNeutral`)
+    /// — "$\foo{a}$ שלום עולם." reads right to left like "$y^2$ שלום עולם.".
     private static func printedSource(_ latex: String, in attributed: AttributedString,
                                       holdsRightToLeft: inout Bool?) -> String {
         if holdsRightToLeft == nil {
             holdsRightToLeft = String(attributed.characters).unicodeScalars.contains(where: PrintedText.isStrongRightToLeft)
         }
         guard holdsRightToLeft == true else { return latex }
-        return "\u{2066}" + latex + "\u{2069}"
+        return "\u{202A}" + latex + "\u{202C}"
+    }
+}
+
+/// The window's rule that a formula's source is NEUTRAL for its paragraph's
+/// direction (`BlockTextConverter.leadingSourcesAreNeutral`), on paper: a
+/// printed `Text` paragraph (between newlines; a `Text` reads hard breaks
+/// inside one) takes the direction of its first strong character outside
+/// isolates (`PrintedText.FirstStrongScan`), and a printed source is an
+/// embedding whose letters count (`PrintableMath.printedSource`). So the
+/// formulas that come before every strong character of their paragraph —
+/// outside isolates (`PrintedText.leftToRight` and `naturalLines` give an
+/// isolate its direction; a mark they put first is strong) and outside
+/// formulas — LEAD it, and the first of them printed as its source opens
+/// it with a right-to-left mark when the paragraph's first strong letter
+/// outside formulas is right to left. A typeset formula is a picture: no
+/// mark. Read once per text, in one pass over its pieces' text.
+struct PrintedSourceLeads {
+    /// Per piece: the paragraph a leading formula leads, when its first
+    /// strong letter outside formulas is right to left.
+    private var rightToLeftLead: [Int: Int] = [:]
+    /// The paragraphs a source already opened.
+    private var opened: Set<Int> = []
+
+    init(_ pieces: [InlineMathSegmenter.Piece]) {
+        var paragraph = 0
+        var scan = PrintedText.FirstStrongScan()
+        var decided = false       // a strong character outside isolates in this paragraph
+        var isolates = 0
+        var leading: [Int] = []   // the paragraph's formulas before its first strong character
+        for (number, piece) in pieces.enumerated() {
+            switch piece.segment {
+            case .math:
+                if !decided && isolates == 0 { leading.append(number) }
+            case .text(let text):
+                for scalar in text.unicodeScalars {
+                    switch scalar {
+                    case "\n", "\u{2029}":
+                        paragraph += 1
+                        scan = PrintedText.FirstStrongScan()
+                        decided = false
+                        isolates = 0
+                        leading = []
+                        continue
+                    case "\u{2066}", "\u{2067}", "\u{2068}": isolates += 1
+                    case "\u{2069}": isolates = max(0, isolates - 1)
+                    default: break
+                    }
+                    guard !decided, let rightToLeft = scan.feed(scalar) else { continue }
+                    decided = true
+                    if rightToLeft { for formula in leading { rightToLeftLead[formula] = paragraph } }
+                    leading = []
+                }
+            }
+        }
+    }
+
+    /// Whether the source of formula `piece` (printed: it did not typeset)
+    /// opens its paragraph with a right-to-left mark: the first source
+    /// printed among the formulas that lead a right-to-left paragraph.
+    mutating func opensRightToLeft(_ piece: Int) -> Bool {
+        guard let paragraph = rightToLeftLead[piece], !opened.contains(paragraph) else { return false }
+        opened.insert(paragraph)
+        return true
     }
 }
 
