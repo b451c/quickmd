@@ -450,6 +450,18 @@ final class DocumentSelectionTests: XCTestCase {
         return rep
     }
 
+    /// `view` drawn at the scale AppKit aligns it to: a windowless view's
+    /// backing scale is the HIGHEST of the machine's screens (2 beside a
+    /// Retina display; 1 where every screen is 1×: CI's virtual machine, a
+    /// Mac with its lid closed on a 1× display). AppKit aligns a one-line
+    /// background run to that grid when it lays out; we align it where it is
+    /// drawn, to the bitmap's grid. Drawn at 2× on a machine of 1× screens
+    /// the two differ by a column at a chip's side (rev-s5 2026-12-04, the
+    /// views in a window on a 1× screen: 136, 272 and 208 bytes).
+    private func drawnAtItsBacking(_ view: NSView) -> NSBitmapImageRep {
+        drawn(view, backing: Int(view.convertToBacking(NSSize(width: 1, height: 1)).width))
+    }
+
     private func pixels(_ rep: NSBitmapImageRep) -> Data {
         Data(bytes: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh)
     }
@@ -562,15 +574,17 @@ final class DocumentSelectionTests: XCTestCase {
     }
 
     /// A chip on one line is drawn exactly as AppKit draws it (same pixels),
-    /// alone and next to a wrapped one; selected or not.
+    /// alone and next to a wrapped one; selected or not. Drawn at the scale
+    /// AppKit aligns the view to (`drawnAtItsBacking`), whatever the
+    /// machine's screens.
     func testAOneLineCodeChipIsDrawnAsAppKitDrawsIt() throws {
         let renderer = MarkdownRenderer(theme: .cached(for: .light))
         for markdown in ["Plain `short` span and `another one` here.",
                          "- An item with `short` and `x` chips.",
                          "### A `code` heading"] {
             let text = try NSAttributedString(renderer.render(markdown), including: \.appKit)
-            let ours = drawn(laidOut(text, width: 400))
-            let appKit = drawn(laidOut(text, width: 400, selectionLayoutManager: false))
+            let ours = drawnAtItsBacking(laidOut(text, width: 400))
+            let appKit = drawnAtItsBacking(laidOut(text, width: 400, selectionLayoutManager: false))
             XCTAssertEqual(pixels(ours), pixels(appKit), markdown)
         }
     }
@@ -785,15 +799,24 @@ final class DocumentSelectionTests: XCTestCase {
         }
     }
 
-    /// A match on one line is drawn exactly as AppKit draws it, focused or not.
+    /// A match on one line is drawn exactly as AppKit draws it, focused or
+    /// not; at the scale AppKit aligns the view to (`drawnAtItsBacking`).
+    /// Several lead-ins, so that some match starts and ends inside a point
+    /// (with "Before" alone both sides fell where whole points and half
+    /// points round alike, and a wrong scale passed).
     func testAOneLineSearchMatchIsDrawnAsAppKitDrawsIt() throws {
-        let text = try NSAttributedString(MarkdownRenderer(theme: .cached(for: .light))
-            .render("Before \(Self.phrase), `code` after."), including: \.appKit)
-        for focused in [nil, 0] as [Int?] {
-            let ours = searched(text, width: 600, focused: focused, appearance: .aqua).0
-            let appKit = searched(text, width: 600, focused: focused, appearance: .aqua, selectionLayoutManager: false).0
-            XCTAssertEqual(glyphRectsPerLine(of: searchMatchRanges(in: ours.string, term: Self.phrase), in: ours).count, 1)
-            XCTAssertEqual(pixels(drawn(ours)), pixels(drawn(appKit)), "focused \(focused != nil)")
+        for lead in ["Before", "Just before", "iii before", "Wm before"] {
+            let text = try NSAttributedString(MarkdownRenderer(theme: .cached(for: .light))
+                .render("\(lead) \(Self.phrase), `code` after."), including: \.appKit)
+            for focused in [nil, 0] as [Int?] {
+                let ours = searched(text, width: 600, focused: focused, appearance: .aqua).0
+                let appKit = searched(text, width: 600, focused: focused, appearance: .aqua,
+                                      selectionLayoutManager: false).0
+                XCTAssertEqual(glyphRectsPerLine(of: searchMatchRanges(in: ours.string, term: Self.phrase),
+                                                 in: ours).count, 1)
+                XCTAssertEqual(pixels(drawnAtItsBacking(ours)), pixels(drawnAtItsBacking(appKit)),
+                               "\(lead), focused \(focused != nil)")
+            }
         }
     }
 
@@ -2274,6 +2297,168 @@ final class SelectionAcrossCutTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    /// A selection that starts inside a wrapped chip's first line keeps the
+    /// column its edge cuts as it is — the chip's unselected part beside the
+    /// selection — whatever the chip's NEXT line is: `onFillSides` compares a
+    /// hole only with the fill's lines on the hole's rows. It compared with
+    /// every line, and where the next line's fill ended within a device pixel
+    /// of the selection's edge, the edge moved onto it (rev-s5 2026-12-04:
+    /// "wwww some words `aaaa … hhhhiiiiiiiii` tail" at 400 pt, 2×, selected
+    /// from character 18: column 289 showed the selection). Searched as the
+    /// reviewer's probe searched (the words before the chip, its length) for
+    /// such a selection edge at 1× and 2× — less than a pixel to the RIGHT of
+    /// the next line's side: moved left onto it, the hole takes the column
+    /// the edge cut (moved right, it takes none it did not cover; nothing
+    /// shows) — and line 1 is drawn against the same text with the chip four
+    /// characters longer, its line 1 unchanged.
+    @MainActor
+    func testASelectionsEdgeInsideAChipStaysWhateverTheChipsNextLine() throws {
+        let renderer = MarkdownRenderer(theme: .cached(for: .light))
+        let width: CGFloat = 400
+        func layout(_ markdown: String) throws -> (text: NSAttributedString, chip: NSRange, lines: [NSRect],
+                                                    view: SelectionPaintingView) {
+            let (text, chips) = redChipped(try NSAttributedString(renderer.render(markdown), including: \.appKit))
+            let view = selectedView(text, width: width).view
+            let chip = try XCTUnwrap(chips.first, markdown)
+            return (text, chip, chipFills(view, [chip]).first?.rects ?? [], view)
+        }
+        for scale in [1, 2] as [CGFloat] {
+            /// The device columns a line of the chip is filled to.
+            func sides(_ line: NSRect) -> [CGFloat] {
+                let left = (line.minX * scale).rounded()
+                return [left, left + (line.width * scale).rounded()]
+            }
+            var found = 0
+            search: for prefix in 0..<40 {
+                for extra in 0..<12 {
+                    let words = "aaaa bbbb cccc dddd eeee ffff gggg hhhh" + String(repeating: "i", count: extra)
+                    let start = String(repeating: "w", count: prefix) + " some words `"
+                    let laid = try layout(start + words + "` tail")
+                    guard laid.lines.count == 2, let layoutManager = laid.view.layoutManager else { continue }
+                    let first = sides(laid.lines[0]), next = sides(laid.lines[1])
+                    for character in laid.chip.location + 2 ..< NSMaxRange(laid.chip) {
+                        let glyph = layoutManager.glyphIndexForCharacter(at: character)
+                        let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                        let origin = laid.view.textContainerOrigin
+                        guard abs(fragment.minY + origin.y - laid.lines[0].minY) < 0.5 else { break }
+                        let x = (layoutManager.location(forGlyphAt: glyph).x + fragment.minX + origin.x) * scale
+                        guard first.allSatisfy({ abs(x - $0) >= 1 }), next.contains(where: { x > $0 && x - $0 < 1 }) else {
+                            continue
+                        }
+                        let longer = try layout(start + words + "jjjj` tail")
+                        guard longer.lines.count == 2, longer.lines[0] == laid.lines[0] else { continue }
+                        let label = "\(Int(scale))x, \(prefix) w, \(extra) i, from character \(character)"
+                        let drawings = [laid.text, longer.text].map { text -> NSBitmapImageRep in
+                            let view = selectedView(text, width: width, start: character).view
+                            return drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: width,
+                                                         offset: 0, scale: scale) { $0.draw($0.bounds) }
+                        }
+                        var differ: [String] = []
+                        let rows = Int((laid.lines[0].minY * scale).rounded())..<Int((laid.lines[0].maxY * scale).rounded())
+                        for y in rows {
+                            for column in 0..<drawings[0].pixelsWide
+                            where bytes(drawings[0], column, y) != bytes(drawings[1], column, y) && differ.count < 3 {
+                                differ.append("(\(column), \(y)) \(bytes(drawings[0], column, y)) vs \(bytes(drawings[1], column, y))")
+                            }
+                        }
+                        XCTAssertEqual(differ, [], "line 1 drawn alike whatever line 2: \(label)")
+                        found += 1
+                        if found == 2 { break search }
+                    }
+                }
+            }
+            if scale == 2 { XCTAssertGreaterThan(found, 0, "a selection edge within a pixel of line 2's side at 2x") }
+        }
+    }
+
+    /// Two fills that touch on a line meet on ONE device column: the left
+    /// one ends on the column the right one starts on
+    /// (`onDevicePixelGrid(_:beside:)`), so no column of the page shows
+    /// between them and none is filled by both. Each run's width rounded on
+    /// its own left a column of the page (rev-s5 2026-12-04: a match and
+    /// the wrapped rest of its chip, x 314 at 1×; one-line runs in the
+    /// release) or covered one twice (a translucent match over a chip). A
+    /// chip and a match right after it, two code spans with nothing between,
+    /// a match inside a chip, a match inside a wrapped chip whose rest runs
+    /// on to the next line; words of five widths before them (the meeting
+    /// point at different fractions of a pixel), both find colours, 1× and
+    /// 2×, the view off the grid. No ink is drawn.
+    @MainActor
+    func testFillsThatTouchMeetOnOneDeviceColumn() throws {
+        let renderer = MarkdownRenderer(theme: .cached(for: .light))
+        let width: CGFloat = 400
+        let cases: [(markdown: String, term: String?)] = [
+            ("`chip`match then words", "match"),
+            ("`a`*`b`* two spans", nil),
+            ("a `some chip here` b", "chip"),
+            ("- an item with a long `wrapped chip inside a list item that runs past the end of the line` tail", "chip"),
+        ]
+        for (markdown, term) in cases {
+            var met = 0
+            for prefix in ["", "i ", "W ", "mm ", "iii "] {
+                let text = NSMutableAttributedString(attributedString: try NSAttributedString(
+                    renderer.render(markdown.hasPrefix("- ") ? "- " + prefix + markdown.dropFirst(2) : prefix + markdown),
+                    including: \.appKit))
+                let whole = NSRange(location: 0, length: text.length)
+                text.addAttribute(.foregroundColor, value: NSColor.clear, range: whole)
+                text.enumerateAttribute(.backgroundColor, in: whole) { value, range, _ in
+                    if value != nil { text.addAttribute(.backgroundColor, value: Self.chipRed, range: range) }
+                }
+                for focused in (term == nil ? [nil] : [nil, 0]) as [Int?] {
+                    let view = selectedView(text, width: width).view
+                    guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { continue }
+                    layoutManager.selectionCoveredRange = nil
+                    if let term { applyNSSearchHighlight(in: view, term: term, focusedOccurrence: focused) }
+                    let matches = term.map { searchMatchRanges(in: text.string, term: $0) } ?? []
+                    /// Which fill covers `character`: a match's number, the text's background, or none.
+                    func fill(_ character: Int) -> Int? {
+                        if let match = matches.firstIndex(where: { NSLocationInRange(character, $0) }) { return match }
+                        return text.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil ? -1 : nil
+                    }
+                    // Where two fills meet: a character whose fill is not the one before it, both filled, on one line.
+                    let origin = view.textContainerOrigin
+                    var meetings: [(x: CGFloat, y: CGFloat, left: NSRect, right: NSRect)] = []
+                    for character in 1..<text.length {
+                        guard let right = fill(character), let left = fill(character - 1), left != right
+                                || (left == -1 && text.attribute(.font, at: character, effectiveRange: nil) as? NSFont
+                                    != text.attribute(.font, at: character - 1, effectiveRange: nil) as? NSFont) else { continue }
+                        let glyph = layoutManager.glyphIndexForCharacter(at: character)
+                        var line = NSRange()
+                        let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line)
+                        let used = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+                        guard NSLocationInRange(glyph - 1, line) else { continue }
+                        let glyphRect = { (index: Int) in
+                            layoutManager.boundingRect(forGlyphRange: NSRange(location: index, length: 1),
+                                                       in: view.textContainer!).offsetBy(dx: origin.x, dy: origin.y)
+                        }
+                        meetings.append((layoutManager.location(forGlyphAt: glyph).x + fragment.minX + origin.x,
+                                         used.midY + origin.y, glyphRect(glyph - 1), glyphRect(glyph)))
+                    }
+                    for scale in [1, 2] as [CGFloat] {
+                        for offset in [0, 0.5] as [CGFloat] {
+                            let label = "\(prefix)\(markdown.prefix(24)) focused \(focused != nil) \(Int(scale))x offset \(offset)"
+                            let rep = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: width,
+                                                            offset: offset, scale: scale) { $0.draw($0.bounds) }
+                            let transform = view.deviceTransform
+                            for meeting in meetings {
+                                let point = NSPoint(x: meeting.x, y: meeting.y).applying(transform)
+                                let column = Int(point.x.rounded()), row = Int(point.y)
+                                // Each fill's own colour, from the middle of a glyph of it.
+                                let leftInk = bytes(rep, Int(NSPoint(x: meeting.left.midX, y: 0).applying(transform).x), row)
+                                let rightInk = bytes(rep, Int(NSPoint(x: meeting.right.midX, y: 0).applying(transform).x), row)
+                                XCTAssertTrue(leftInk[3] > 0 && rightInk[3] > 0, "both drawn: \(label)")
+                                XCTAssertEqual(bytes(rep, column - 1, row), leftInk, "the left fill up to the column they meet on: \(label)")
+                                XCTAssertEqual(bytes(rep, column, row), rightInk, "the right fill from it: \(label)")
+                                met += 1
+                            }
+                        }
+                    }
+                }
+            }
+            XCTAssertGreaterThan(met, 0, "fills meet: \(markdown)")
         }
     }
 }

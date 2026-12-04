@@ -451,13 +451,29 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// so it holds wherever the view sits (a scroll position, a cached
     /// bitmap), and for every line of a wrapped run alike
     /// (`fillBackgroundRectArray`).
-    static func onDevicePixelGrid(_ rects: [NSRect]) -> [NSRect] {
+    ///
+    /// `beside`: the rects of the glyphs of other fills right beside the
+    /// run on its lines (`glyphRectsOfFillsBeside`). A rect whose right side
+    /// meets the left side of one of them on its line ends on the column
+    /// that fill starts on (its left side rounded, as its own is): each run's
+    /// width rounded on its own, two runs that touch — a search match and
+    /// the rest of the chip it lies in, a chip and a match right after it —
+    /// left a column of the page between them, or filled one twice (rev-s5
+    /// 2026-12-04: a match and the wrapped rest of its chip, x 314 at 1×; the
+    /// release already left 37 such pixels at 1× between one-line runs).
+    /// A rect nothing touches keeps AppKit's rule exactly.
+    static func onDevicePixelGrid(_ rects: [NSRect], beside: [NSRect] = []) -> [NSRect] {
         guard let context = NSGraphicsContext.current?.cgContext else { return rects }
         return rects.map { rect in
             let device = context.convertToDeviceSpace(rect)
-            let minX = device.minX.rounded(), width = device.width.rounded()
-            let minY = device.minY.rounded(), maxY = device.maxY.rounded()
-            return context.convertToUserSpace(CGRect(x: minX, y: minY, width: width, height: maxY - minY))
+            let minX = device.minX.rounded(), minY = device.minY.rounded(), maxY = device.maxY.rounded()
+            var maxX = minX + device.width.rounded()
+            if let next = beside.first(where: {
+                abs($0.minX - rect.maxX) < 0.01 && $0.minY < rect.maxY && $0.maxY > rect.minY
+            }) {
+                maxX = max(minX, context.convertToDeviceSpace(next).minX.rounded())
+            }
+            return context.convertToUserSpace(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
         }
     }
 
@@ -630,6 +646,38 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return walked.rects.isEmpty && !walked.leftOutLineEnd ? nil : walked.rects
     }
 
+    /// The rects of the glyphs right beside `charRange` — the one before
+    /// and the one after its part on each of its lines, on that same line —
+    /// that carry a background of their own (a search match, the text's
+    /// background: another chip, the rest of the chip a match lies in), as
+    /// `lineGlyphRects` gives them: another fill starts or ends there
+    /// (`onDevicePixelGrid(_:beside:)`). Glyphs beside the run in the
+    /// characters' order, compared by position: in a right-to-left line the
+    /// fill on the run's right comes BEFORE it. Empty — the common case —
+    /// when no fill touches the run. Drawing only, no layout: two glyphs per
+    /// line of the run.
+    func glyphRectsOfFillsBeside(_ charRange: NSRange, origin: NSPoint) -> [NSRect] {
+        guard let storage = textStorage else { return [] }
+        let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        var rects: [NSRect] = []
+        var index = glyphs.location
+        while index < NSMaxRange(glyphs) {
+            var line = NSRange()
+            _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
+            let part = NSIntersectionRange(glyphs, line)
+            guard part.length > 0 else { break }
+            for glyph in [part.location - 1, NSMaxRange(part)] where NSLocationInRange(glyph, line) {
+                let character = characterIndexForGlyph(at: glyph)
+                guard character < storage.length, !NSLocationInRange(character, charRange),
+                      temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
+                        || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { continue }
+                rects += lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
+            }
+            index = NSMaxRange(line)
+        }
+        return rects
+    }
+
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                           forCharacterRange charRange: NSRange, color: NSColor) {
         // Every chip and every search match — on one line or wrapped — is
@@ -650,9 +698,11 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         // moves by less than a pixel. A wrapped run's lines, filled out to
         // every column their sides cut into until 1.17, are aligned as a
         // one-line run is. A table cell's band is not such a run (nil):
-        // AppKit's.
+        // AppKit's. Two runs that touch on a line share the column where they
+        // meet (`onDevicePixelGrid(_:beside:)`).
         if let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
-            let snapped = Self.onDevicePixelGrid(rects)
+            let snapped = Self.onDevicePixelGrid(rects, beside: glyphRectsOfFillsBeside(charRange,
+                                                                                      origin: backgroundOrigin))
             snapped.withUnsafeBufferPointer { buffer in
                 guard let first = buffer.baseAddress else { return }
                 fillOutsideSelection(first, count: buffer.count, forCharacterRange: charRange, color: color)
@@ -677,7 +727,11 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// within a chip, a character or more from its sides — stays: the
     /// selection's own edge cuts that column, and the chip's colour beside
     /// it belongs to the unselected part. Right-to-left runs alike: sides are
-    /// compared, not the order of the characters.
+    /// compared, not the order of the characters. Only the fill's lines on
+    /// the hole's rows count: a wrapped chip's next line ending within a
+    /// pixel of a selection's edge on the line above moved that edge, and
+    /// the column it cuts showed the selection where the chip's unselected
+    /// part belongs (rev-s5 2026-12-04: x 289 at 2×).
     static func onFillSides(_ hole: NSRect, fills: UnsafeBufferPointer<NSRect>, in context: CGContext) -> NSRect {
         func fillSide(near x: CGFloat) -> CGFloat? {
             var nearest: (side: CGFloat, distance: CGFloat)?
@@ -685,7 +739,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                 let distance = abs(context.convertToDeviceSpace(CGSize(width: side - x, height: 0)).width)
                 if distance < 1, distance < nearest?.distance ?? .infinity { nearest = (side, distance) }
             }
-            for fill in fills {
+            for fill in fills where fill.minY < hole.maxY && fill.maxY > hole.minY {
                 consider(fill.minX)
                 consider(fill.maxX)
             }
