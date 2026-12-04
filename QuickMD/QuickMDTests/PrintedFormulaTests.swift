@@ -766,32 +766,34 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
-    /// WHERE a linked formula is underlined follows the window's rule (the
-    /// lead's ruling of 2026-12-03; ONE rule, `FittingMathAttachment
-    /// .underlineTakesTextRows`, the window's and the page's): the window's
-    /// own code on its own layout of the same paragraph decides, and the
-    /// printed ink must show the same choice. At 14 pt ϕ(n) and y² keep the
-    /// words' rows (no step); a fraction and a sum with limits drop under
-    /// their own ink and are NOT crossed: no underline row among the
-    /// formula's rows of ink, the line within a point under its last one —
-    /// where the block has room for it: a sum with limits on its paragraph's
-    /// last line has none (its row would leave the block), as in the window
-    /// (its line ends at the sum's ink), and has one with a line after it. A
-    /// formula alone in a table cell, beside a linked word in the next cell:
-    /// its line holds no text, so it drops too (the window's "a formula alone
-    /// on its line or in a table cell").
+    /// WHICH line a linked formula is underlined with follows the window's
+    /// class (ONE rule, `FittingMathAttachment.underlineClass`, the window's
+    /// and the page's): the window's own code on its own layout of the same
+    /// paragraph decides, and the printed ink must show the same choice. At
+    /// 14 pt ϕ(n) and y² keep the words' rows (no step); a fraction and a sum
+    /// with limits drop under their own ink and are NOT crossed: no underline
+    /// row among the formula's rows of ink, the line within a point under its
+    /// last one. Paper is judged on its own geometry (rev-u1, 2026-12-04): a
+    /// sum with limits on its paragraph's last line keeps its underline on
+    /// paper (the window's Compact line ends at its ink: none there), and so
+    /// with a line after it. A formula alone in a table cell, beside a
+    /// linked word in the next cell: its line holds no text, so it drops too
+    /// (the window's "a formula alone on its line or in a table cell").
     func testALinkFormulaIsUnderlinedWhereTheWindowUnderlinesIt() async throws {
         // `drawn`: true = the words' rows, false = under its own ink, nil = none.
         let cases: [(markdown: String, latex: String, word: String, textRows: Bool, drawn: Bool?)] = [
             ("Phi: [Euler s $\\phi(n)$ function](https://e.com/1) here.", "\\phi(n)", "Euler", true, true),
             ("Ysq: [the $y^2$ value](https://e.com/2) here.", "y^2", "value", true, true),
             ("Deep: [the ratio $\\frac{a}{b}$ link](https://e.com/3) here.", "\\frac{a}{b}", "ratio", false, false),
-            ("Sum: [the sum $\\sum_{i=1}^{n} i$ link](https://e.com/4) here.", "\\sum_{i=1}^{n} i", "sum", false, nil),
+            ("Sum: [the sum $\\sum_{i=1}^{n} i$ link](https://e.com/4) here.", "\\sum_{i=1}^{n} i", "sum", false, false),
             ("Sum: [the sum $\\sum_{i=1}^{n} i$ link](https://e.com/4) here.\\\nAnd a next line.",
              "\\sum_{i=1}^{n} i", "sum", false, false),
+            // rev-u1's input: a one-line paragraph, its underline just under the
+            // block's text (the window's Compact line ends at the ink: none there).
+            ("Line 0 [sum $\\sum_{k=0}^{n} k$ end](https://e.com/0) more.", "\\sum_{k=0}^{n} k", "sum", false, false),
         ]
         for (markdown, latex, word, textRows, drawn) in cases {
-            XCTAssertEqual(try windowTakesTextRows(markdown).first, textRows, "\(latex): the window's choice")
+            XCTAssertEqual(try windowLooks(markdown).first.map { $0 == .words }, textRows, "\(latex): the window's choice")
             for theme in [nil, nord] as [MarkdownTheme?] {
                 let options = options(theme)
                 let data = try await export(markdown, options)
@@ -823,7 +825,7 @@ final class PrintedFormulaTests: XCTestCase {
     }
 
     /// A fraction beside a deeper sum with limits, both link text: on paper
-    /// as in the window (one rule, `drawUnderOwnInk`), the fraction's
+    /// as in the window (one rule, `UnderlineLook.own`), the fraction's
     /// underline lies just under ITS OWN ink — within a point under its last
     /// ink row — never at the bottom of the line the sum sets (where it
     /// floated under the fraction). Standard and Nord.
@@ -843,13 +845,13 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
-    /// Beside the link's words, a formula whose ink ends less than 2 pt
-    /// under the words' underline (p_n²) keeps their line on paper as in the
-    /// window (`drawLevelWithGaps`): level with the words' rows, some of it
+    /// Beside the link's words, a formula whose ink ends just under the
+    /// words' underline (p_n²) keeps their line on paper as in the window
+    /// (`UnderlineLook.level`): level with the words' rows, some of it
     /// across the formula, none of it lower. Standard and Nord.
     func testAPrintedFormulaJustUnderTheWordsKeepsTheirLine() async throws {
         let markdown = "Gap: [a link $p_n^2$ here](https://e.com/6) and more."
-        XCTAssertEqual(try windowTakesTextRows(markdown), [false], "reaching below the text")
+        XCTAssertEqual(try windowLooks(markdown), [.level], "the window keeps the words' line level")
         for theme in [nil, nord] as [MarkdownTheme?] {
             let options = options(theme)
             let data = try await export(markdown, options)
@@ -956,10 +958,42 @@ final class PrintedFormulaTests: XCTestCase {
                        "a neighbour that only touches its end is not under it")
     }
 
-    /// The window's choice for each linked formula of `markdown`'s first
+    /// A printed own-ink underline lies under the formula's INK (rev-u1,
+    /// 2026-12-04), never at its alignment box's bottom, which lay up to
+    /// 0.17 pt inside the ink at about 15 % of page positions: a fraction, a
+    /// sum with limits, a limit and y_{j_k}, each alone (no text on its line:
+    /// its own ink's rule), at 50 heights a fiftieth of a point apart — the
+    /// rule asked directly (`PrintedFormula.LinkUnderline.rects`): drawn, a
+    /// quarter point or more under the ink's last row, no ink in its rows or
+    /// that quarter point, within a point and a half of the ink.
+    @MainActor
+    func testAPrintedOwnUnderlineLiesUnderTheInk() throws {
+        var text = AttributedString("\u{FFFC}")
+        text.swiftUI.underlineStyle = .single
+        text.swiftUI.foregroundColor = .blue
+        text.appKit.font = NSFont.systemFont(ofSize: 14)
+        let link = try XCTUnwrap(PrintedFormula.LinkUnderline(run: try XCTUnwrap(text.runs.first), in: text,
+                                                              from: text.startIndex, to: text.endIndex,
+                                                              palette: options().palette))
+        for latex in ["\\frac{a}{b}", "\\sum_{i=1}^{n} i", "\\lim_{x\\to 0} f", "y_{j_k}"] {
+            let typeset = try inline(latex)
+            for step in 0..<50 {
+                let label = "\(latex) +\(step)/50 pt"
+                let rect = CGRect(origin: CGPoint(x: 40, y: 50 + CGFloat(step) / 50), size: typeset.size)
+                let ink = try XCTUnwrap(PrintedFormula.PrintedInk(typeset, in: rect), label)
+                let line = try XCTUnwrap(link.rects(under: rect, of: typeset, among: [(typeset, rect)], glyphs: [],
+                                                    height: 200).first, "\(label): underlined")
+                XCTAssertLessThanOrEqual(line.maxY, ink.bottom - 0.25 + 0.0001, "\(label): a quarter point under its ink")
+                XCTAssertEqual(ink.columns(from: line.minY, to: line.maxY + 0.25), [], "\(label): no ink in its rows")
+                XCTAssertGreaterThan(line.maxY, ink.bottom - 1.5, "\(label): just under its ink")
+            }
+        }
+    }
+
+    /// The window's look for each linked formula of `markdown`'s first
     /// block, by the window's code: its converter with the real engine, laid
     /// out by TextKit, asked as `drawLinkUnderlines` asks.
-    private func windowTakesTextRows(_ markdown: String) throws -> [Bool] {
+    private func windowLooks(_ markdown: String) throws -> [FittingMathAttachment.UnderlineLook] {
         let theme = MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)
         let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
         let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
@@ -972,21 +1006,19 @@ final class PrintedFormulaTests: XCTestCase {
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
         layoutManager.ensureLayout(for: container)
-        var sides: [Bool] = []
-        FittingMathAttachment.enumerateLinkedFormulas(
-            of: layoutManager, forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs), at: .zero
-        ) { formula, frame, baseline, lineBottom, raise in
-            sides.append(formula.underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: lineBottom,
-                                                        raise: raise))
+        return FittingMathAttachment.linkUnderlineLooks(of: layoutManager, at: .zero).map { entry in
+            // Where it lies is the grid's: only which one counts here.
+            if case .own = entry.look { return .own(top: 0, limit: 0) }
+            return entry.look
         }
-        return sides
     }
 
     /// Which side the printed underline under `formula` took: true = the
     /// words' rows (those of the linked words in `box`, on its line), false =
-    /// the bottom of its line — then checked: no underline row among the
+    /// under its own ink — then checked: no underline row among the
     /// formula's rows of ink (its own drawing over the same pixels), the
-    /// first one within a point under its last. Nil when there is none.
+    /// first one within a point and a quarter under its last. Nil when there
+    /// is none.
     private func printedTakesTextRows(_ page: CGPDFPage, formula rect: CGRect, latex: String, beside box: CGRect,
                                       options: ExportOptions, _ label: String, allowsNone: Bool = false) throws -> Bool? {
         let ground = options.palette.formulaPage
@@ -1015,7 +1047,9 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertTrue(Set(inkRows).isDisjoint(with: under), "\(label): no underline among the formula's ink rows")
         if let last = inkRows.max(), let first = under.min() {
             XCTAssertGreaterThan(first, last, "\(label): under the formula")
-            XCTAssertLessThan(first - last, 5, "\(label): within a point under its ink: the line's bottom")
+            // The whole-point row a quarter point or more under its ink:
+            // within a point and a quarter, at 4 pixels a point.
+            XCTAssertLessThanOrEqual(first - last, 6, "\(label): just under its ink")
         }
         return false
     }

@@ -987,15 +987,13 @@ final class BodySpacingTests: XCTestCase {
         return gaps
     }
 
-    /// A linked formula's underline takes the same branch in both spacings
-    /// (the shared rule `underlineTakesTextRows`, decided on Compact's line:
-    /// the line's bottom less Comfortable's raise), and a formula inside the
-    /// text's height is underlined exactly as in Compact (at the text's
-    /// rows): its free pixel rows down to the underline are the same, at
-    /// 100 % and 125 %, on 1× and 2×, in the pinned body fonts. One reaching
-    /// below the text takes its own ink's rule in both; where that underline
-    /// lies: `testADeepFormulasUnderlineLiesUnderItsOwnInk`,
-    /// `testOnlyADeepFormulasUnderlineChanges`.
+    /// A linked formula's underline takes the same look in both spacings
+    /// (the shared class `underlineClass`, from its ink: a box reaching deep
+    /// does not make it deep), and one at the words' rows is underlined
+    /// exactly as in Compact: its free pixel rows down to the underline are
+    /// the same, at 100 % and 125 %, on 1× and 2×, in the pinned body fonts.
+    /// The class's bounds, asked directly. Where a formula's own-ink
+    /// underline lies: `testADeepFormulasUnderlineLiesUnderItsOwnInk`.
     @MainActor
     func testALinkedFormulasUnderlineSitsAsInCompact() throws {
         // Ink in the box's top half: the free rows under it end at the underline.
@@ -1010,7 +1008,8 @@ final class BodySpacingTests: XCTestCase {
         }
         let link = "[" + Array(repeating: "xxxx $x$ xxx", count: 12).joined(separator: " ") + "](https://e.com)"
         for family in Self.installed(Self.pinnedFamilies) {
-            for (kind, height, textRows) in [("shallow", 0.45, true), ("deep", 2.0, false)] as [(String, CGFloat, Bool)] {
+            for (kind, height, look) in [("shallow", 0.45, FittingMathAttachment.UnderlineLook.words),
+                                         ("deep box, its ink ending at the cap height's middle", 2.0, .words)] {
                 for zoom in [1.0, 1.25] as [CGFloat] {
                     for scale in [1, 2] as [CGFloat] {
                         let label = "\(family.isEmpty ? "system" : family) \(kind) @\(zoom) \(scale)x"
@@ -1020,42 +1019,38 @@ final class BodySpacingTests: XCTestCase {
                                                           bodyFamily: family).first else { return XCTFail(label) }
                             let found = Self.formulaUnderlines(string, width: 220 * zoom, scale: scale)
                             XCTAssertEqual(found.count, 12, "\(label) \(spacing): every formula")
-                            XCTAssertTrue(found.allSatisfy { $0.gap != nil && $0.textRows == textRows },
-                                          "\(label) \(spacing): underlined, at the \(textRows ? "text's rows" : "formula's own ink")")
+                            XCTAssertTrue(found.allSatisfy { $0.gap != nil && $0.look == look },
+                                          "\(label) \(spacing): underlined, \(look): \(found.map(\.look))")
                             underlines[spacing] = found.map(\.gap)
                         }
-                        if textRows { XCTAssertEqual(underlines[.comfortable], underlines[.compact], label) }
+                        XCTAssertEqual(underlines[.comfortable], underlines[.compact], label)
                     }
                 }
             }
         }
-        // The branch is decided on Compact's line: a line one point short of
-        // the text's descent in Compact keeps the line's bottom however much
-        // the raise deepens it.
-        guard let (_, string) = shown(link, .comfortable, zoom: 1, math: formulas(0.45)).first else { return XCTFail() }
-        var attachment: FittingMathAttachment?
-        string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, stop in
-            if let formula = value as? FittingMathAttachment, formula.linkUnderline != nil {
-                attachment = formula
-                stop.pointee = true
-            }
+        // The class: where the line holds text, the words' rows to 0.53 em
+        // of ink below the cap height's middle, the level line to 0.62 em,
+        // else its own ink; with no text on the line, its own ink.
+        func look(_ reach: CGFloat?, text: Bool = true) -> FittingMathAttachment.UnderlineClass {
+            FittingMathAttachment.underlineClass(inkBelowCentre: reach, lineHoldsText: text)
         }
-        let formula = try XCTUnwrap(attachment)
-        let underline = try XCTUnwrap(formula.linkUnderline)
-        let descent = floor(-underline.font.descender)
-        let frame = CGRect(x: 0, y: 90, width: 20, height: 10)   // its bottom on the baseline
-        XCTAssertTrue(formula.underlineTakesTextRows(frame: frame, baseline: 100, lineBottom: 100 + descent, raise: 0))
-        XCTAssertFalse(formula.underlineTakesTextRows(frame: frame, baseline: 100, lineBottom: 100 + descent + 1,
-                                                      raise: 2), "Compact's line: one point short")
+        XCTAssertEqual(look(0.53), .words)
+        XCTAssertEqual(look(0.531), .level)
+        XCTAssertEqual(look(0.62), .level)
+        XCTAssertEqual(look(0.621), .own)
+        XCTAssertEqual(look(0.2, text: false), .own, "no text on its line: its own ink")
+        XCTAssertEqual(look(0.55, text: false), .own)
+        XCTAssertEqual(look(nil), .words, "no ink: the words' line")
+        XCTAssertEqual(look(nil, text: false), .own)
     }
 
     /// Per linked formula of `string` drawn at `scale` (white ground; its
     /// ink ends at its box's middle): the free pixel rows between its ink
     /// and its underline across the middle of its box (nil: none found), and
-    /// whether the rule puts the underline at the text's rows.
+    /// its underline's look.
     @MainActor
     private static func formulaUnderlines(_ string: NSAttributedString, width: CGFloat,
-                                          scale: CGFloat) -> [(gap: Int?, textRows: Bool)] {
+                                          scale: CGFloat) -> [(gap: Int?, look: FittingMathAttachment.UnderlineLook)] {
         let view = DrawnLines.laidOut(string, width: width)
         view.linkTextAttributes = [:]
         view.drawsBackground = true
@@ -1070,14 +1065,9 @@ final class BodySpacingTests: XCTestCase {
         bitmap.size = NSSize(width: width, height: height)
         NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
         let rowBytes = bitmap.bytesPerRow
-        var laidOut: [(frame: CGRect, textRows: Bool)] = []
-        let glyphs = NSRange(location: 0, length: view.layoutManager!.numberOfGlyphs)
-        FittingMathAttachment.enumerateLinkedFormulas(of: view.layoutManager!, forGlyphRange: glyphs,
-                                                      at: view.textContainerOrigin) { formula, frame, baseline, bottom, raise in
-            laidOut.append((frame, formula.underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: bottom,
-                                                                  raise: raise)))
-        }
-        return laidOut.map { frame, textRows in
+        let laidOut = FittingMathAttachment.linkUnderlineLooks(of: view.layoutManager!, at: view.textContainerOrigin)
+            .map { (frame: $0.frame, look: $0.look) }
+        return laidOut.map { frame, look in
             let columns = Int((frame.minX + frame.width * 0.3) * scale)..<Int((frame.minX + frame.width * 0.7) * scale)
             func ink(_ y: Int) -> Bool {
                 guard y >= 0, y < bitmap.pixelsHigh else { return false }
@@ -1091,7 +1081,7 @@ final class BodySpacingTests: XCTestCase {
             while y < bitmap.pixelsHigh, ink(y) { y += 1 }
             let below = y
             while y < bitmap.pixelsHigh, !ink(y) { y += 1 }
-            return (y < bitmap.pixelsHigh ? y - below : nil, textRows)
+            return (y < bitmap.pixelsHigh ? y - below : nil, look)
         }
     }
 
@@ -1146,22 +1136,25 @@ final class BodySpacingTests: XCTestCase {
     ]
 
     /// ONE rule for a formula reaching below the text (the owner,
-    /// 2026-12-03), in both spacings: its link's underline lies just under
-    /// ITS OWN ink — a device pixel of air under the lowest ink of its
-    /// picture drawn alone, as thick as the text's underline, across its
-    /// width — never at the line's bottom a deeper neighbour sets; and only
-    /// where that band lies in the room the line may draw in (its own rows,
-    /// the next line's top when that line is the same paragraph) and covers
-    /// no ink; else there is none across the formula, never pieces. Under a
-    /// fraction and a sum with limits — mid-line with words, capitals or
-    /// accented capitals below, a paragraph's last line, two lines, a list
-    /// item, a quote (with a line or a paragraph after it), a heading, a
-    /// table cell, beside a deeper formula — at 100 % and 125 %, on 1× and
-    /// 2×, in the pinned body fonts:
+    /// 2026-12-03), decided in points (rev-u1, 2026-12-04): its link's
+    /// underline lies just under ITS OWN ink — half the text underline's
+    /// thickness of air under the lowest ink of its picture where the room
+    /// allows, as thick as that underline, across its width, snapped to the
+    /// device grid and never on a row of its ink — never at the line's
+    /// bottom a deeper neighbour sets; and
+    /// only where that band lies in the room the line may draw in (its own
+    /// unrounded descent; the next line's top when that line is the same
+    /// paragraph) and meets no glyph outline or formula; else none across the
+    /// formula. Under a fraction and a sum with limits — mid-line with words,
+    /// capitals or accented capitals below, a paragraph's last line, two
+    /// lines, a list item, a quote (with a line or a paragraph after it), a
+    /// heading, a table cell, beside a deeper formula — at 100 % and 125 %,
+    /// on 1× and 2×, in the pinned body fonts:
     /// - no underline pixel on ink;
-    /// - drawn: exactly the band's rows, across the formula;
-    /// - none: the band leaves the room, or meets ink (a row or two columns
-    ///   of slack: the text's smoothing);
+    /// - the look (`linkUnderlineLooks`) is `.own` or `.none` (these are deep);
+    /// - `.own`: exactly its band's rows, across the formula, the band inside
+    ///   the line's rows (or the next line's, its paragraph's);
+    /// - `.none`: no underline pixel under it;
     /// - mid-line with words below, and beside a deeper formula: drawn.
     /// Each answer happens: drawn inside the line, drawn in the next line's
     /// top, none.
@@ -1183,17 +1176,20 @@ final class BodySpacingTests: XCTestCase {
                                         XCTAssertEqual(found.onInk, 0, "\(label): underline pixels on ink")
                                         for underline in found.formulas {
                                             formulas += 1
-                                            if underline.drawnRows.isEmpty {
-                                                answers.none += 1
-                                                XCTAssertTrue(!underline.inRoom || underline.meetsInk,
-                                                              "\(label): none, though its band is in the room and clear")
-                                            } else {
+                                            switch underline.look {
+                                            case .own:
                                                 if underline.inOwnLine { answers.inLine += 1 } else { answers.inNextLine += 1 }
                                                 XCTAssertEqual(underline.drawnRows, underline.band,
                                                                "\(label): just under its own ink")
+                                                XCTAssertTrue(underline.aired, "\(label): a row of air where the room has it")
                                                 XCTAssertTrue(underline.inRoom, "\(label): inside the room")
                                                 XCTAssertLessThanOrEqual(underline.columns - underline.widest, 2,
                                                                          "\(label): across the formula")
+                                            case .none:
+                                                answers.none += 1
+                                                XCTAssertEqual(underline.drawnRows, [], "\(label): none drawn")
+                                            default:
+                                                XCTFail("\(label): a deep formula's look is its own ink or none, not \(underline.look)")
                                             }
                                             let mustDraw = (name.hasPrefix("mid-line, words") && underline.isFirstLine
                                                             && spacing == .compact)
@@ -1220,7 +1216,7 @@ final class BodySpacingTests: XCTestCase {
 
     /// Only a deep formula's underline changes: a link of words and formulas
     /// inside the text's height (x², y, ϕ(n), y₁, x_i) draw exactly as the
-    /// release (a86727e, `drawsAsReleaseForTesting`), pixel for pixel, at
+    /// release (6b03eee, `drawsAsReleaseForTesting`), pixel for pixel, at
     /// 100 % and 125 %, on 1× and 2×, in the pinned body fonts and both
     /// spacings; a deep formula does change.
     @MainActor
@@ -1259,9 +1255,8 @@ final class BodySpacingTests: XCTestCase {
     /// next line, is there however the view is redrawn: drawing only the
     /// next line's rect (a selection or a search match changing there; the
     /// formula on the third of five lines) draws the same pixels in that
-    /// rect as drawing the whole text. And the
-    /// formula's picture is read for its ink once per placement, not at
-    /// every draw.
+    /// rect as drawing the whole text, from the plan the whole draw made
+    /// (`testALinkUnderlineIsPlannedOncePerPlacement`).
     @MainActor
     func testAnUnderlineUnderTheInkSurvivesARedrawOfTheNextLine() throws {
         try Self.withBlackFormulas { math in
@@ -1273,6 +1268,7 @@ final class BodySpacingTests: XCTestCase {
                         guard let string = viewStrings(markdown, .compact, zoom: zoom, math: math).first
                         else { return XCTFail(label) }
                         let whole = Self.drawnBitmap(string, width: 400 * zoom, scale: scale)
+                        let plans = FittingMathAttachment.underlinePlansMadeForTesting
                         let layout = whole.view.layoutManager!
                         // The formula's line and the one after it.
                         var lines: [NSRange] = []
@@ -1306,12 +1302,190 @@ final class BodySpacingTests: XCTestCase {
                             }
                         }
                         XCTAssertEqual(differing, 0, "\(label): the next line redrawn alone")
-                        // Drawn again: no new reading of the picture.
-                        let made = FittingMathAttachment.inkRastersMadeForTesting
-                        _ = Self.drawnBitmap(string, width: 400 * zoom, scale: scale)
-                        XCTAssertLessThanOrEqual(FittingMathAttachment.inkRastersMadeForTesting - made, 1,
-                                                 "\(label): read once per placement")
+                        // Redrawn: the plan made for the whole draw.
+                        XCTAssertEqual(FittingMathAttachment.underlinePlansMadeForTesting, plans,
+                                       "\(label): planned once per placement")
                     }
+                }
+            }
+        }
+    }
+
+    /// ONE look per linked formula (rev-u1, 2026-12-04): p_n², Q_j, ½, a sum
+    /// with limits and ∫f as link text — in a paragraph, a list item and a
+    /// quote, a line of words under each, and ½ with a code span right after
+    /// it — keep one look at every zoom step (70–300 %) on 1× and 2×, and
+    /// the same class in both spacings:
+    /// - p_n², Q_j: the words' line kept level (`.level`) in both; no pixel of
+    ///   it within a column of their ink in its rows, every gap at their ink
+    ///   there, and where their ink lies nowhere in its rows, the line WHOLE
+    ///   across them (the release drew it so; their ink always crosses the
+    ///   words' rows here: `testALevelLineIsCutOnlyWhereItCrossesInk` pins
+    ///   the whole line);
+    /// - ½, the sum, ∫f: under their own ink (`.own`, drawn: exactly the
+    ///   band, inside the room) in Comfortable everywhere and in Compact
+    ///   where the next line is their paragraph (a paragraph, a quote, the
+    ///   code span's); in a Compact list item none (`.none`, nothing drawn:
+    ///   its line ends at their ink and the next item is not theirs);
+    /// - the code span's chip beside ½ is no ink: drawn in both (the release
+    ///   drew a clean line there; 4cdf1f7 drew none).
+    @MainActor
+    func testALinkedFormulaKeepsOneLookAtEveryZoom() throws {
+        let contexts = [("a paragraph", "A [link $F$ here](https://e.com) and\\\nwords below it here"),
+                        ("a list item", "- [link $F$ here](https://e.com)\n- words below it here"),
+                        ("a quote", "> [link $F$ here](https://e.com)\\\n> words below it here"),
+                        ("a code span after it", "A [link $F$`c` here](https://e.com) and\\\nwords below it here")]
+        let formulas = [("p_n^2", "p_n^2"), ("Q_j", "Q_j"), ("a half", #"\frac12"#), ("a sum", #"\sum_{k=0}^{n} k"#),
+                        ("an integral", #"\int f"#)]
+        func name(_ look: FittingMathAttachment.UnderlineLook) -> String {
+            switch look {
+            case .words: return "words"
+            case .level: return "level"
+            case .own: return "own"
+            case .none: return "none"
+            }
+        }
+        try Self.withBlackFormulas { math in
+            for (formula, latex) in formulas {
+                for (context, markdown) in contexts where context != "a code span after it" || formula == "a half" {
+                    let source = markdown.replacingOccurrences(of: "$F$", with: "$\(latex)$")
+                    let level = formula == "p_n^2" || formula == "Q_j"
+                    for spacing in BodySpacing.allCases {
+                        let expected = level ? "level" : spacing == .compact && context == "a list item" ? "none" : "own"
+                        for zoom in MarkdownZoom.steps.map({ CGFloat($0) }) {
+                            for scale in [1, 2] as [CGFloat] {
+                                let label = "\(formula), \(context), \(spacing) @\(zoom) \(scale)x"
+                                guard let string = viewStrings(source, spacing, zoom: zoom, math: math).first else {
+                                    XCTFail(label)
+                                    continue
+                                }
+                                let view = DrawnLines.laidOut(string, width: 400 * zoom)
+                                let looks = FittingMathAttachment.linkUnderlineLooks(of: view.layoutManager!,
+                                                                                     at: view.textContainerOrigin)
+                                XCTAssertEqual(looks.map { name($0.look) }, [expected], label)
+                                if level {
+                                    guard let found = Self.levelUnderline(string, width: 400 * zoom, scale: scale) else {
+                                        XCTFail("\(label): the words' line kept level")
+                                        continue
+                                    }
+                                    XCTAssertTrue(Set(found.underline.map(\.y)).isSubset(of: found.words),
+                                                  "\(label): level with the words' rows \(found.words)")
+                                    XCTAssertEqual(found.nearInk, 0, "\(label): clear of its ink")
+                                    XCTAssertEqual(found.gapsWithoutInk, 0, "\(label): every gap at its ink")
+                                    if !found.crossesInk {
+                                        XCTAssertEqual(found.undrawn, 0, "\(label): crossing no ink, the line is whole")
+                                    }
+                                } else {
+                                    let found = Self.ownInkUnderlines(string, width: 400 * zoom, scale: scale)
+                                    XCTAssertEqual(found.onInk, 0, "\(label): underline pixels on ink")
+                                    guard let underline = found.formulas.first else {
+                                        XCTFail("\(label): its formula")
+                                        continue
+                                    }
+                                    if expected == "own" {
+                                        XCTAssertFalse(underline.band.isEmpty, "\(label): a band")
+                                        XCTAssertEqual(underline.drawnRows, underline.band, "\(label): just under its own ink")
+                                        XCTAssertTrue(underline.aired, "\(label): a row of air where the room has it")
+                                        XCTAssertTrue(underline.inRoom, "\(label): inside the room")
+                                    } else {
+                                        XCTAssertEqual(underline.drawnRows, [], "\(label): none drawn")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The underline is planned once per placement, never per draw
+    /// (constraint 7; rev-u1 measured 4cdf1f7 reading a glyph's outline into
+    /// a bitmap per next-line glyph per draw): fifteen linked fractions over
+    /// lines of accented capitals, drawn once, then drawn again three times
+    /// in the same view — no new plan, no new reading of a formula's ink, no
+    /// new device raster. A work count, never the clock.
+    @MainActor
+    func testALinkUnderlineIsPlannedOncePerPlacement() throws {
+        let markdown = Array(repeating: "A [link $\\frac{1}{2}$ i](https://e.com) word\\\nÀÉÎ ŚŻ ÀÉÎ ÓĆ", count: 15)
+            .joined(separator: "\\\n")
+        try Self.withBlackFormulas { math in
+            for spacing in BodySpacing.allCases {
+                for scale in [1, 2] as [CGFloat] {
+                    let label = "\(spacing) \(scale)x"
+                    guard let string = viewStrings(markdown, spacing, zoom: 1, math: math).first else { return XCTFail(label) }
+                    let plans = FittingMathAttachment.underlinePlansMadeForTesting
+                    let drawn = Self.drawnBitmap(string, width: 400, scale: scale)
+                    XCTAssertEqual(FittingMathAttachment.underlinePlansMadeForTesting - plans, 15, "\(label): one plan each")
+                    let counts = (FittingMathAttachment.underlinePlansMadeForTesting,
+                                  FittingMathAttachment.pointInksMadeForTesting,
+                                  FittingMathAttachment.inkRastersMadeForTesting)
+                    for _ in 0..<3 {
+                        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance {
+                            drawn.view.cacheDisplay(in: drawn.view.bounds, to: drawn.bitmap)
+                        }
+                    }
+                    XCTAssertEqual(FittingMathAttachment.underlinePlansMadeForTesting, counts.0, "\(label): no new plan")
+                    XCTAssertEqual(FittingMathAttachment.pointInksMadeForTesting, counts.1, "\(label): no new ink reading")
+                    XCTAssertEqual(FittingMathAttachment.inkRastersMadeForTesting, counts.2, "\(label): no new raster")
+                }
+            }
+        }
+    }
+
+    /// The ink around linked formulas is read once per line per drawing
+    /// pass, never once per formula on it (rev-u1's cost: a paragraph of 200
+    /// linked fractions spent 41 ms of its first draw at 2x reading the same
+    /// lines again): twelve fractions in one wrapped paragraph, drawn once —
+    /// no more lines read than the paragraph has —, and the ink found around
+    /// each formula through the shared lines is the ink found reading its
+    /// lines on its own. A work count, never the clock.
+    @MainActor
+    func testALineIsReadOncePerDrawingPass() throws {
+        let markdown = Array(repeating: "A [link $\\frac{1}{2}$ i](https://e.com) word", count: 12).joined(separator: " ")
+        try Self.withBlackFormulas { math in
+            for spacing in BodySpacing.allCases {
+                guard let string = viewStrings(markdown, spacing, zoom: 1, math: math).first else { return XCTFail() }
+                let read = FittingMathAttachment.inkLinesReadForTesting
+                let drawn = Self.drawnBitmap(string, width: 300, scale: 2)
+                let layout = drawn.view.layoutManager!
+                var lines = 0
+                layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) {
+                    _, _, _, _, _ in lines += 1
+                }
+                XCTAssertGreaterThan(lines, 2, "\(spacing): the paragraph wraps")
+                XCTAssertLessThanOrEqual(FittingMathAttachment.inkLinesReadForTesting - read, lines,
+                                         "\(spacing): each line read once")
+                let origin = drawn.view.textContainerOrigin
+                let looks = FittingMathAttachment.linkUnderlineLooks(of: layout, at: origin)
+                XCTAssertEqual(looks.count, 12, "\(spacing): every formula")
+                let shared = FittingMathAttachment.LineInk()
+                func described(_ near: FittingMathAttachment.InkAround) -> String {
+                    let inks = (near.beside + near.below).map { ink -> String in
+                        switch ink.kind {
+                        case .formula(let box): return "f\(box)"
+                        case .glyph(_, let glyph, let at): return "g\(glyph)@\(at)"
+                        }
+                    }
+                    return "\(near.beside.count)/\(near.below.count) \(near.lineDepth) \(near.lineHoldsText) "
+                        + "\(String(describing: near.nextBottom)) \(near.nextTakesUnderline) "
+                        + "\(near.underlinedBefore) \(near.underlinedAfter) \(inks)"
+                }
+                let storage = layout.textStorage!
+                for (formula, frame, _) in looks {
+                    var character = NSNotFound
+                    storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) {
+                        value, range, stop in
+                        if (value as AnyObject?) === formula { character = range.location; stop.pointee = true }
+                    }
+                    guard character != NSNotFound else { return XCTFail("\(spacing): its character") }
+                    let glyph = layout.glyphIndexForCharacter(at: character)
+                    let baseline = frame.maxY + formula.bottomAboveBaseline(laidOut: frame.size)
+                    let alone = FittingMathAttachment.inkAround(formulaAt: glyph, frame: frame, baseline: baseline,
+                                                                of: layout, at: origin)
+                    let together = FittingMathAttachment.inkAround(formulaAt: glyph, frame: frame, baseline: baseline,
+                                                                   of: layout, at: origin, lines: shared)
+                    XCTAssertEqual(described(together), described(alone), "\(spacing) glyph \(glyph): the same ink")
                 }
             }
         }
@@ -1350,33 +1524,41 @@ final class BodySpacingTests: XCTestCase {
         return (Data(bytes: bitmap.bitmapData!, count: bitmap.bytesPerRow * bitmap.pixelsHigh), view, bitmap)
     }
 
-    /// Beside the link's words, a formula whose ink ends less than 2 pt under
-    /// the words' underline (p_n², y_{j_k}: a subscript under a descender)
-    /// keeps THEIR line, level, with a gap at its ink (`drawLevelWithGaps`;
-    /// a step a pixel or two down and back read as a fault), at 100 % and
-    /// 125 %, on 1× and 2×, in the pinned body fonts and both spacings:
+    /// Beside the link's words, a formula whose ink ends just under the
+    /// words' underline (p_n², Q_j: a subscript under the text's) keeps
+    /// THEIR line, level (`UnderlineLook.level`; a step a pixel or two down
+    /// and back read as a fault), at 100 % and 125 %, on 1× and 2×, in the
+    /// pinned body fonts and both spacings — that look in every one of them:
     /// - every underline pixel across it lies in the words' underline rows
     ///   (read off the word "link" beside it);
-    /// - none on ink, none within a column of its ink in those rows or the
-    ///   row either side;
+    /// - none on ink, none within a column of its ink in those rows;
     /// - every gap holds its ink (a column of it in those rows);
     /// - no piece inside it shorter than a quarter of the font size (at 1×
-    ///   at 100 % p_n²'s ink leaves only such a piece: a gap across it).
+    ///   at 100 % p_n²'s ink leaves only such a piece: a gap across it);
+    /// - where its ink lies nowhere in the words' rows, the line is whole
+    ///   across it (the release drew it so; rev-u1, 2026-12-04; p_n² and
+    ///   Q_j always cross them: `testALevelLineIsCutOnlyWhereItCrossesInk`).
     /// It happens, with some of the line drawn across it, in each spacing.
     @MainActor
     func testAFormulaJustUnderTheWordsKeepsTheirLineWithAGap() throws {
         var drawnAcross: [BodySpacing: Int] = [:]
         try Self.withBlackFormulas { math in
             for family in Self.installed(Self.pinnedFamilies) {
-                for latex in ["p_n^2", "y_{j_k}"] {
+                for latex in ["p_n^2", "Q_j"] {
                     let markdown = "A [link $\(latex)$ here](https://e.com) and\\\nwords below it here"
                     for spacing in BodySpacing.allCases {
                         for zoom in [1.0, 1.25] as [CGFloat] {
                             for scale in [1, 2] as [CGFloat] {
                                 let label = "\(family.isEmpty ? "system" : family) \(latex) \(spacing) @\(zoom) \(scale)x"
                                 for string in viewStrings(markdown, spacing, zoom: zoom, math: math, bodyFamily: family) {
-                                    guard let found = Self.levelUnderline(string, width: 400 * zoom, scale: scale) else { continue }
+                                    guard let found = Self.levelUnderline(string, width: 400 * zoom, scale: scale) else {
+                                        XCTFail("\(label): the words' line kept level")
+                                        continue
+                                    }
                                     if !found.underline.isEmpty { drawnAcross[spacing, default: 0] += 1 }
+                                    if !found.crossesInk {
+                                        XCTAssertEqual(found.undrawn, 0, "\(label): crossing no ink, the line is whole")
+                                    }
                                     XCTAssertTrue(Set(found.underline.map(\.y)).isSubset(of: found.words),
                                                   "\(label): level with the words' rows \(found.words)")
                                     XCTAssertEqual(found.nearInk, 0, "\(label): clear of its ink")
@@ -1395,18 +1577,70 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// `string`'s first linked formula reaching below the text whose ink
-    /// ends less than 2 pt under the words' underline (nil: none such):
+    /// The words' line kept level across a formula is cut ONLY where it
+    /// crosses the formula's ink (rev-u1, 2026-12-04: never less than the
+    /// release, which drew a clean line where the ink missed it), asked of
+    /// the rule directly (`FittingMathAttachment.levelPieces`), device
+    /// columns 100..<130, the line in rows 20..<22:
+    /// - ink only in the rows above and below the line: the line whole;
+    /// - ink in its rows: a gap there with a column of air each way;
+    /// - a piece between two strokes shorter than `shortest`: left out; one
+    ///   at the edge kept where it joins the words' line, else left out;
+    /// - every piece left out: none (the drawing then draws nothing across).
+    func testALevelLineIsCutOnlyWhereItCrossesInk() {
+        let whole: Range<CGFloat> = 100..<130, line: Range<CGFloat> = 20..<22
+        func pieces(_ ink: [Int: [Range<CGFloat>]], before: Bool = true, after: Bool = true) -> [Range<CGFloat>] {
+            FittingMathAttachment.levelPieces(whole: whole, ink: ink, rows: line, shortest: 4,
+                                              joinsBefore: before, joinsAfter: after)
+        }
+        XCTAssertEqual(pieces([19: [100..<130], 22: [100..<130]]), [whole], "ink a row above and below: whole")
+        XCTAssertEqual(pieces([:]), [whole], "no ink: whole")
+        XCTAssertEqual(pieces([20: [110..<113]]), [100..<109, 114..<130], "a stroke across it: a gap with air")
+        XCTAssertEqual(pieces([21: [104..<106], 18: [100..<130]]), [100..<103, 107..<130],
+                       "a stroke near the start: the short edge piece joining the words is kept")
+        XCTAssertEqual(pieces([21: [104..<106]], before: false), [107..<130],
+                       "nothing to join before: the short edge piece is left out")
+        XCTAssertEqual(pieces([20: [104..<106, 109..<120]]), [100..<103, 121..<130],
+                       "a speck between two strokes is left out, the joining edge kept")
+        XCTAssertEqual(pieces([20: [100..<128]], before: false, after: false), [], "every piece left out: none")
+    }
+
+    /// Under its own ink the band keeps a device row of air above it where
+    /// the room has one ("never touching"), is never on a row of ink, never
+    /// past the room — and is never empty: the look was decided in points
+    /// (`FittingMathAttachment.ownBand`; lowest ink row 30, room to row 36).
+    func testAnOwnUnderlineKeepsARowOfAirWhereTheRoomHasIt() {
+        func band(_ top: CGFloat, _ last: CGFloat, _ pixels: CGFloat = 2) -> Range<CGFloat> {
+            FittingMathAttachment.ownBand(top: top, lowestInk: 30, lastRow: last, pixels: pixels)
+        }
+        XCTAssertEqual(band(32, 36), 32..<34, "snapped with air: where it is")
+        XCTAssertEqual(band(31, 36), 32..<34, "touching the ink: a row down")
+        XCTAssertEqual(band(29, 36), 32..<34, "on the ink: off it, with a row of air")
+        XCTAssertEqual(band(31, 33), 31..<33, "no room for air: touching, never on the ink")
+        XCTAssertEqual(band(34, 35), 33..<35, "past the room: up into the air")
+        XCTAssertEqual(band(31, 32), 31..<32, "a room of one row: thinner")
+        XCTAssertEqual(band(31, 31), 31..<32, "no room left on this grid: still one row (decided in points)")
+        XCTAssertEqual(FittingMathAttachment.ownBand(top: 12, lowestInk: nil, lastRow: 20, pixels: 1), 12..<13,
+                       "no ink in its columns: where it snapped")
+        XCTAssertEqual(FittingMathAttachment.ownBand(top: 31, lowestInk: 30, lastRow: 40, pixels: 2, inkBelow: 34),
+                       31..<33, "touching, the next line's ink two rows under: it stays (a row of air above that ink)")
+        XCTAssertEqual(FittingMathAttachment.ownBand(top: 31, lowestInk: 30, lastRow: 40, pixels: 2, inkBelow: 35),
+                       32..<34, "touching, room above the next line's ink: a row down")
+    }
+
+    /// `string`'s first linked formula whose look is the words' line kept
+    /// level (`linkUnderlineLooks`; nil: none such):
     /// the words' underline rows (under the word "link"), the underline
     /// pixels across it (with vs without the formulas' underlines), how many
-    /// lie within a column and a row of its own ink in those rows, how many
-    /// gaps (runs of its columns without underline in the words' rows) hold
-    /// none of its ink, its shortest piece not at its edge, and a quarter of
-    /// the font size in device pixels.
+    /// lie in those rows within a column of its own ink there, how many gaps
+    /// (runs of its columns without underline in the words' rows) hold none
+    /// of its ink there, its shortest piece not at its edge, a quarter of
+    /// the font size in device pixels, whether its ink lies in the words'
+    /// rows at all, and its inner columns without underline.
     @MainActor
     private static func levelUnderline(_ string: NSAttributedString, width: CGFloat, scale: CGFloat)
         -> (words: Set<Int>, underline: [(x: Int, y: Int)], nearInk: Int, gapsWithoutInk: Int,
-            shortestInnerPiece: Int?, shortest: Int)? {
+            shortestInnerPiece: Int?, shortest: Int, crossesInk: Bool, undrawn: Int)? {
         let with = drawnBitmap(string, width: width, scale: scale)
         let without = drawnBitmap(string, width: width, scale: scale, underlines: false)
         let rowBytes = with.bitmap.bytesPerRow, high = with.bitmap.pixelsHigh, wide = with.bitmap.pixelsWide
@@ -1424,12 +1658,12 @@ final class BodySpacingTests: XCTestCase {
         let link = layout.glyphRange(forCharacterRange: text.range(of: "link"), actualCharacterRange: nil)
         let word = layout.boundingRect(forGlyphRange: link, in: with.view.textContainer!).offsetBy(dx: origin.x, dy: origin.y)
         var result: (words: Set<Int>, underline: [(x: Int, y: Int)], nearInk: Int, gapsWithoutInk: Int,
-                     shortestInnerPiece: Int?, shortest: Int)?
-        FittingMathAttachment.enumerateLinkedFormulas(of: layout, forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs),
-                                                      at: origin) { formula, frame, baseline, bottom, raise in
-            guard result == nil, frame.minY < word.maxY, frame.maxY > word.minY,
-                  !formula.underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: bottom, raise: raise),
-                  let font = formula.linkUnderline?.font else { return }
+                     shortestInnerPiece: Int?, shortest: Int, crossesInk: Bool, undrawn: Int)?
+        for (formula, frame, look) in FittingMathAttachment.linkUnderlineLooks(of: layout, at: origin) {
+            guard result == nil, look == .level, frame.minY < word.maxY, frame.maxY > word.minY,
+                  let font = formula.linkUnderline?.font else { continue }
+            // Its line's baseline, as the drawing takes it (`enumerateLinkedFormulas`).
+            let baseline = frame.maxY + formula.bottomAboveBaseline(laidOut: frame.size)
             // The words' underline rows: under "link" (no descenders), the
             // lowest run of rows filled across (a serif's foot fills a row at
             // the baseline).
@@ -1437,23 +1671,32 @@ final class BodySpacingTests: XCTestCase {
             let filled = (Int(baseline * scale)..<Int((baseline + font.pointSize / 2) * scale)).filter { y in
                 wordColumns.filter { dark($0, y) }.count * 10 >= wordColumns.count * 8
             }
-            guard let wordsBottom = filled.last else { return }
+            guard let wordsBottom = filled.last else { continue }
             var wordsTop = wordsBottom
             while filled.contains(wordsTop - 1) { wordsTop -= 1 }
             let words = Set(wordsTop...wordsBottom)
             let columns = max(0, Int((frame.minX * scale).rounded()))..<min(wide, Int((frame.maxX * scale).rounded()))
             let ink = ownInk(formula, frame: frame, scale: scale, wide: wide, high: high, above: 20)
-            guard let lowest = (0..<high).last(where: { y in columns.contains { ink.contains(y * wide + $0) } }),
-                  CGFloat(lowest + 1 - (wordsBottom + 1)) < 2 * scale else { return }
-            let band = (wordsTop - 1)...(wordsBottom + 1)
+            // Its ink in the words' rows, within a column: where the line may
+            // not lie, and what alone may cut it.
+            let band = wordsTop...wordsBottom
             func inkNear(_ x: Int) -> Bool {
                 band.contains { y in (x - 1...x + 1).contains { ink.contains(y * wide + $0) } }
             }
             let rows = (max(0, Int(frame.minY * scale))..<high)
             let underline = rows.flatMap { y in columns.filter { differs($0, y) }.map { (x: $0, y: y) } }
             let nearInk = underline.filter { band.contains($0.y) && inkNear($0.x) }.count
-            // Runs along the words' rows.
-            let drawn = Set(underline.map(\.x))
+            // Runs along the words' rows: a column is lined where a pixel
+            // of its in those rows is the link's colour (the formulas are
+            // black) — the formula's underline or the words' own reaching
+            // into its edge column.
+            func lined(_ x: Int) -> Bool {
+                band.contains { y in
+                    let at = y * rowBytes + x * 4
+                    return Int(a[at + 2]) - Int(a[at]) > 60
+                }
+            }
+            let drawn = Set(columns.filter(lined))
             var runs: [(range: Range<Int>, drawn: Bool)] = []
             for x in columns {
                 if let last = runs.last, last.drawn == drawn.contains(x), last.range.upperBound == x {
@@ -1466,7 +1709,8 @@ final class BodySpacingTests: XCTestCase {
             let inner = runs.filter { $0.drawn && $0.range.lowerBound > columns.lowerBound
                 && $0.range.upperBound < columns.upperBound }
             result = (words, underline, nearInk, gapsWithoutInk, inner.map(\.range.count).min(),
-                      Int((font.pointSize * scale / 4).rounded()))
+                      Int((font.pointSize * scale / 4).rounded()), columns.contains(where: inkNear),
+                      ((columns.lowerBound + 1)..<(columns.upperBound - 1)).filter { !drawn.contains($0) }.count)
         }
         return result
     }
@@ -1475,19 +1719,20 @@ final class BodySpacingTests: XCTestCase {
     /// underlines: the underline pixels (the drawing differs from the one
     /// without) on ink (dark in the drawing without them: the formulas are
     /// black, so their ink, the words' and the next line's all count); and
-    /// per formula reaching below the text, in drawing order: the rows its
-    /// underline has pixels in under it, the band the rule asks for (a
-    /// device pixel of air under the lowest ink of its picture drawn alone,
-    /// as thick as the text's underline), whether that band lies in the room
-    /// (its line's rows; the next line's top when that is its paragraph,
-    /// read off the layout here), whether ink lies within a row and two
-    /// columns of it (its own picture's pixels aside), the widest row of
-    /// underline pixels, its columns, and whether it is on the first line,
-    /// the first formula, and its band inside its own line.
+    /// per formula whose look is its own ink or none, in drawing order: its
+    /// look, the rows its underline has pixels in under it, the band its
+    /// look asks for on this grid (`ownBand` with the lowest ink of its
+    /// picture drawn alone), whether that band keeps a row of air above it
+    /// where the room has one, whether that band lies in the room (its line's rows, a
+    /// row of rounding allowed; the next line's top when that is its
+    /// paragraph, read off the layout here), the widest row of underline
+    /// pixels, its columns, and whether it is on the first line, the first
+    /// formula, and its band inside its own line.
     @MainActor
     private static func ownInkUnderlines(_ string: NSAttributedString, width: CGFloat, scale: CGFloat)
-        -> (onInk: Int, formulas: [(drawnRows: [Int], band: [Int], inRoom: Bool, meetsInk: Bool, widest: Int,
-                                    columns: Int, isFirstLine: Bool, isFirst: Bool, inOwnLine: Bool)]) {
+        -> (onInk: Int, formulas: [(look: FittingMathAttachment.UnderlineLook, drawnRows: [Int], band: [Int],
+                                    inRoom: Bool, widest: Int, columns: Int, isFirstLine: Bool, isFirst: Bool,
+                                    inOwnLine: Bool, aired: Bool)]) {
         let with = drawnBitmap(string, width: width, scale: scale)
         let without = drawnBitmap(string, width: width, scale: scale, underlines: false)
         let rowBytes = with.bitmap.bytesPerRow, high = with.bitmap.pixelsHigh, wide = with.bitmap.pixelsWide
@@ -1504,48 +1749,55 @@ final class BodySpacingTests: XCTestCase {
         }
         var onInk = 0
         for y in 0..<high { for x in 0..<wide where differs(x, y) && ink(x, y) { onInk += 1 } }
-        var formulas: [(drawnRows: [Int], band: [Int], inRoom: Bool, meetsInk: Bool, widest: Int, columns: Int,
-                        isFirstLine: Bool, isFirst: Bool, inOwnLine: Bool)] = []
+        var formulas: [(look: FittingMathAttachment.UnderlineLook, drawnRows: [Int], band: [Int], inRoom: Bool,
+                        widest: Int, columns: Int, isFirstLine: Bool, isFirst: Bool, inOwnLine: Bool,
+                        aired: Bool)] = []
         let layout = with.view.layoutManager!, storage = with.view.textStorage!
         let origin = with.view.textContainerOrigin
-        var frames: [CGRect] = []
-        FittingMathAttachment.enumerateLinkedFormulas(of: layout, forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs),
-                                                      at: origin) { _, frame, _, _, _ in frames.append(frame) }
-        var index = -1
-        FittingMathAttachment.enumerateLinkedFormulas(of: layout, forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs),
-                                                      at: origin) { formula, frame, baseline, bottom, raise in
-            index += 1
-            guard !formula.underlineTakesTextRows(frame: frame, baseline: baseline, lineBottom: bottom, raise: raise),
-                  let underline = formula.linkUnderline else { return }
+        let looks = FittingMathAttachment.linkUnderlineLooks(of: layout, at: origin)
+        let frames = looks.map(\.frame)
+        for (index, entry) in looks.enumerated() {
+            let (formula, frame, look) = entry
+            switch look { case .own, .none: break; default: continue }
+            guard let underline = formula.linkUnderline else { continue }
             let columns = max(0, Int((frame.minX * scale).rounded()))..<min(wide, Int((frame.maxX * scale).rounded()))
             let own = ownInk(formula, frame: frame, scale: scale, wide: wide, high: high, above: 20)
-            let picture = ownInk(formula, frame: frame, scale: scale, wide: wide, high: high, above: 0)
             guard let lowest = (0..<high).last(where: { y in columns.contains { own.contains(y * wide + $0) } })
-            else { return }
+            else { continue }
             let thickness = max(1, Int(ceil(underline.font.underlineThickness * scale - 0.001)))
-            let band = Array((lowest + 2)..<(lowest + 2 + thickness))
-            // The room, from the layout.
+            // The formula's glyph and line, from the layout.
             var character = NSNotFound
             storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
                 if (value as AnyObject?) === formula { character = range.location; stop.pointee = true }
             }
-            let ownEnd = Int((bottom * scale).rounded())
-            var room = ownEnd
-            if character != NSNotFound {
-                var line = NSRange()
-                layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: character), effectiveRange: &line)
-                let next = NSMaxRange(line)
-                let paragraph = (storage.string as NSString).paragraphRange(for: NSRange(location: character, length: 0))
-                if next < layout.numberOfGlyphs, NSLocationInRange(layout.characterIndexForGlyph(at: next), paragraph) {
-                    room = Int(floor((origin.y + layout.lineFragmentRect(forGlyphAt: next, effectiveRange: nil).maxY)
-                                     * scale)) - 1
-                }
+            var band: [Int] = []
+            var aired = true
+            if case .own(let top, let limit) = look {
+                // As the drawing snaps it (`ownBand`, asked with this
+                // picture's own lowest ink and the ink under it): off the
+                // ink, a row of air where the room has it, inside the room.
+                let lastRow = Int(floor(limit * scale))
+                let near = FittingMathAttachment.inkAround(
+                    formulaAt: layout.glyphIndexForCharacter(at: max(0, character)), frame: frame,
+                    baseline: frame.maxY + formula.bottomAboveBaseline(laidOut: frame.size), of: layout, at: origin)
+                let inkBelow = near.topOfInk(below: top, across: frame.minX..<frame.maxX).map { ($0 * scale).rounded(.down) }
+                let rows = FittingMathAttachment.ownBand(top: (top * scale).rounded(), lowestInk: CGFloat(lowest),
+                                                         lastRow: CGFloat(lastRow), pixels: CGFloat(thickness),
+                                                         inkBelow: inkBelow)
+                band = Array(Int(rows.lowerBound)..<Int(rows.upperBound))
+                aired = rows.lowerBound >= CGFloat(lowest + 2)
+                    || rows.lowerBound + 1 + CGFloat(thickness) > min(CGFloat(lastRow), (inkBelow ?? .infinity) - 1)
             }
-            let near = (band[0] - 1)...(band[band.count - 1] + 2)
-            let meetsInk = near.contains { y in
-                ((columns.lowerBound - 2)..<(columns.upperBound + 2)).contains { x in
-                    ink(x, y) && !picture.contains(y * wide + x)
-                }
+            var line = NSRange()
+            let glyph = character == NSNotFound ? 0 : layout.glyphIndexForCharacter(at: character)
+            let used = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: &line)
+            let ownEnd = Int(((origin.y + used.maxY) * scale).rounded()) + 1
+            var room = ownEnd
+            let next = NSMaxRange(line)
+            let paragraph = (storage.string as NSString).paragraphRange(for: NSRange(location: max(0, character), length: 0))
+            if next < layout.numberOfGlyphs, NSLocationInRange(layout.characterIndexForGlyph(at: next), paragraph) {
+                room = Int(floor((origin.y + layout.lineFragmentRect(forGlyphAt: next, effectiveRange: nil).maxY)
+                                 * scale)) - 1
             }
             // Its rows: from its top down to the top of another formula
             // under it in its columns (whose underline is that one's).
@@ -1558,8 +1810,9 @@ final class BodySpacingTests: XCTestCase {
                 columns.contains { differs($0, y) }
             }
             let widest = drawnRows.map { y in columns.filter { differs($0, y) }.count }.max() ?? 0
-            formulas.append((drawnRows, band, band[band.count - 1] + 1 <= room, meetsInk, widest, columns.count,
-                             frame.minY < 1, index == 0, band[band.count - 1] + 1 <= ownEnd))
+            let bottom = (band.last ?? 0) + 1
+            formulas.append((look, drawnRows, band, bottom <= room, widest, columns.count, frame.minY < 1,
+                             index == 0, bottom <= ownEnd, aired))
         }
         return (onInk, formulas)
     }

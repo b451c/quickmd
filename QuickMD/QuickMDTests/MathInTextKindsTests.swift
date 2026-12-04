@@ -1204,13 +1204,14 @@ final class MathInTextKindsTests: XCTestCase {
     /// colour the formula was asked in (the theme's text colour through
     /// `inlineImage`), only its top `filled` part — so a line drawn under
     /// the box is told apart from the box itself.
-    private func paintingEngine(_ asked: ((String, String) -> Void)? = nil, filled: CGFloat = 1) -> MathRendering {
+    private func paintingEngine(_ asked: ((String, String) -> Void)? = nil, filled: CGFloat = 1,
+                                tallFilled: CGFloat? = nil) -> MathRendering {
         func box(_ latex: String, _ color: NSColor) -> NSImage {
             let tall = latex.contains("\\frac")
             let size = tall ? NSSize(width: 20, height: 30) : NSSize(width: 20, height: 6)
             return NSImage(size: size, flipped: true) { rect in
                 color.setFill()
-                NSRect(x: 0, y: 0, width: rect.width, height: rect.height * filled).fill()
+                NSRect(x: 0, y: 0, width: rect.width, height: rect.height * (tall ? tallFilled ?? filled : filled)).fill()
                 return true
             }
         }
@@ -1302,8 +1303,10 @@ final class MathInTextKindsTests: XCTestCase {
 
     /// The drawn result (M1, M2, M4): a linked formula is underlined at the
     /// rows AppKit underlines the link text beside it, in the link colour, at
-    /// 1× and 2×; a formula deeper than the text is underlined just under its
-    /// own ink (one row of air), inside its line; a formula scaled down to fit
+    /// 1× and 2×; a formula whose ink reaches well below the text is
+    /// underlined just under its own ink (one row of air), inside its line —
+    /// which one is decided from its INK, not its box (v1.17): the tall box
+    /// here is inked to 90 % of its height; a formula scaled down to fit
     /// keeps both; an unlinked formula has nothing under it.
     @MainActor
     func testLinkedFormulaIsDrawnUnderlinedLikeTheLinkText() {
@@ -1316,7 +1319,7 @@ final class MathInTextKindsTests: XCTestCase {
         for scale in [1, 2] {
             for (markdown, width, atTextRows) in cases {
                 let blocks = parse(markdown)
-                let measured = measure(blocks, math: paintingEngine(filled: 0.5), width: width)
+                let measured = measure(blocks, math: paintingEngine(filled: 0.5, tallFilled: 0.9), width: width)
                 guard let string = measured.converted[blocks[0].id] else { XCTFail(markdown); continue }
                 let drawn = DrawnText(string, width: width, scale: CGFloat(scale), theme: theme)
                 let label = "\(markdown) @\(scale)x"
@@ -1329,12 +1332,15 @@ final class MathInTextKindsTests: XCTestCase {
                 if atTextRows {
                     XCTAssertEqual(under, underline, "\(label): the formula's underline is the text's")
                 } else {
-                    // Its ink fills the box's top half: the rows below its
-                    // middle are its underline's, after one row of air.
-                    let ink = drawn.rows(in: columns, below: formula.minY) { self.role($0) == "link" }
-                    let lastInk = ink.filter { $0 < Int(formula.midY * CGFloat(scale)) }.max()
-                    XCTAssertFalse(under.isEmpty, "\(label): underlined")
-                    XCTAssertEqual(under.min().map { $0 - 2 }, lastInk, "\(label): just under its own ink")
+                    // Its ink runs down from the box's top; its underline is
+                    // the next run of link-coloured rows, after one row of air.
+                    let rows = drawn.rows(in: columns, below: formula.minY) { self.role($0) == "link" }
+                    let lastInk = rows.first.map { first in
+                        rows.enumerated().prefix { $0.element == first + $0.offset }.last!.element
+                    }
+                    let line = rows.filter { $0 > (lastInk ?? .max) }
+                    XCTAssertFalse(line.isEmpty, "\(label): underlined")
+                    XCTAssertEqual(line.min().map { $0 - 2 }, lastInk, "\(label): just under its own ink")
                     XCTAssertLessThanOrEqual(under.max() ?? .max, drawn.lineBottomRow(of: formula), "\(label): inside its line")
                 }
             }
