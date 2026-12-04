@@ -522,14 +522,16 @@ struct MarkdownBlockParser: Sendable {
             }
             // The lines a footnote definition goes on with are its text, read
             // before anything else (an indented fence in it opens no code).
-            if var open = openFootnote {
+            if openFootnote != nil {
                 if MarkdownRenderer.isBlankLine(line) {
                     blanksAfterFootnote.append(originalIndex)
                     continue
                 }
-                let step = open.body.take(line, afterBlank: !blanksAfterFootnote.isEmpty,
-                                          isLinkDefinition: { defineLink($0) })
-                openFootnote = open
+                // Taken in place: a copy of the open note (`if var`) copied
+                // its lines at every line it took — a note of 20 000 lazy
+                // lines parsed in 0.8 s (rev-p5).
+                let step = openFootnote!.body.take(line, afterBlank: !blanksAfterFootnote.isEmpty,
+                                                   isLinkDefinition: { defineLink($0) })
                 if step != .ended {
                     blanksAfterFootnote.removeAll()
                     // The definition's text, never a block start — a lazy
@@ -4641,14 +4643,14 @@ struct MarkdownBlockParser: Sendable {
             #endif
             let line = allLines[index]
             if index < linkEnd { return true }
-            if var body = footnote {
+            if footnote != nil {
                 if MarkdownRenderer.isBlankLine(line) {
                     blanks.append(index)
                     return true
                 }
-                let step = body.take(line, afterBlank: !blanks.isEmpty,
-                                     isLinkDefinition: { MarkdownBlockParser.linkDefinition(in: $0) != nil })
-                footnote = body
+                // Taken in place, as the parse's own reading does.
+                let step = footnote!.take(line, afterBlank: !blanks.isEmpty,
+                                          isLinkDefinition: { MarkdownBlockParser.linkDefinition(in: $0) != nil })
                 if step != .ended {
                     blanks.removeAll()
                     return true
